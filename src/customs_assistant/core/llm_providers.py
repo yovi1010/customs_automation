@@ -69,8 +69,9 @@ class OpenAIProvider(BaseLLMProvider):
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": max_tokens,
+            "max_completion_tokens": max_tokens,  # Modern OpenAI API
         }
+        
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
         
@@ -95,12 +96,14 @@ class OpenAIProvider(BaseLLMProvider):
             ]
         })
         
-        response = await self.client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=4096,
-        )
+        kwargs = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_completion_tokens": 4096,  # Modern OpenAI API
+        }
+        
+        response = await self.client.chat.completions.create(**kwargs)
         return response.choices[0].message.content
 
 
