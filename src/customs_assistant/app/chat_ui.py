@@ -77,8 +77,12 @@ def create_chat_area():
                 type="border",
                 fullscreen=False,
             ),
-            # Image preview
-            html.Div(id="image-preview", className="mb-2"),
+            # Image preview with clear button
+            html.Div([
+                html.Div(id="image-preview", className="d-inline-block"),
+                dbc.Button("✕ Clear", id="btn-clear-image-visible", color="link", size="sm", 
+                          style={"display": "none"}, className="ms-2"),
+            ], className="mb-2"),
             # Input area
             dbc.InputGroup([
                 dcc.Upload(
@@ -127,6 +131,8 @@ app.layout = dbc.Container([
     dcc.Store(id="uploaded-image", data=""),
     dcc.Store(id="chat-messages", data=[]),
     dcc.Store(id="pending-message", data=""),  # For immediate display
+    
+
     
     create_header(),
     
@@ -204,6 +210,7 @@ def new_session(n_clicks):
 @callback(
     Output("uploaded-image", "data"),
     Output("image-preview", "children"),
+    Output("btn-clear-image-visible", "style"),
     Input("upload-image", "contents"),
     State("upload-image", "filename"),
     prevent_initial_call=True,
@@ -211,7 +218,7 @@ def new_session(n_clicks):
 def handle_image_upload(contents, filename):
     """Handle image upload and show preview."""
     if contents is None:
-        return "", None
+        return "", None, {"display": "none"}
     
     logger.info(f"Image uploaded: {filename}")
     
@@ -221,21 +228,21 @@ def handle_image_upload(contents, filename):
     preview = html.Div([
         html.Img(src=contents, style={"maxHeight": "100px", "maxWidth": "100px"}),
         html.Span(f" {filename}", className="ms-2 text-muted"),
-        dbc.Button("✕", id="btn-clear-image", color="link", size="sm"),
     ], className="d-flex align-items-center")
     
-    return content_string, preview
+    return content_string, preview, {"display": "inline-block"}
 
 
 @callback(
     Output("uploaded-image", "data", allow_duplicate=True),
     Output("image-preview", "children", allow_duplicate=True),
-    Input("btn-clear-image", "n_clicks"),
+    Output("btn-clear-image-visible", "style", allow_duplicate=True),
+    Input("btn-clear-image-visible", "n_clicks"),
     prevent_initial_call=True,
 )
 def clear_image(n_clicks):
     """Clear uploaded image."""
-    return "", None
+    return "", None, {"display": "none"}
 
 
 # Step 1: Show user message immediately when send is clicked
