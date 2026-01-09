@@ -9,6 +9,7 @@ from typing import Optional
 
 from customs_assistant.core.models import ECJRuling, ConfidenceLevel
 from customs_assistant.core.llm_providers import get_search_provider, GoogleProviderWithSearch
+from customs_assistant.core.config import get_ecj_config
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +77,9 @@ class ECJSearchEngine:
     def provider(self) -> GoogleProviderWithSearch:
         """Lazy load the search provider."""
         if self._provider is None:
-            self._provider = get_search_provider()
+            config = get_ecj_config()
+            self._provider = get_search_provider(config=config)
+            logger.info(f"Initialized ECJ search with {config.provider.value}/{config.model}")
         return self._provider
     
     async def search(

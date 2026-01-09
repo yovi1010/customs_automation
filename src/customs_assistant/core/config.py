@@ -1,0 +1,138 @@
+"""
+Centralized configuration for Customs Assistant.
+Define all models, providers, and settings here.
+"""
+
+import os
+from enum import Enum
+from typing import Optional
+from pydantic import BaseModel, Field
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+class LLMProvider(str, Enum):
+    """Supported LLM providers."""
+    OPENAI = "openai"
+    ANTHROPIC = "anthropic"
+    GOOGLE = "google"
+
+
+class ModelConfig(BaseModel):
+    """Configuration for a specific task's LLM."""
+    provider: LLMProvider
+    model: str
+    temperature: float = 0.1
+    max_tokens: int = 4096
+
+
+class CustomsConfig(BaseModel):
+    """
+    Main configuration for Customs Assistant.
+    
+    Override via environment variables:
+    - CUSTOMS_CLASSIFICATION_PROVIDER=openai
+    - CUSTOMS_CLASSIFICATION_MODEL=gpt-4o-mini
+    - CUSTOMS_ECJ_PROVIDER=google
+    - CUSTOMS_ECJ_MODEL=gemini-2.0-flash
+    - CUSTOMS_ORIGIN_PROVIDER=openai
+    - CUSTOMS_ORIGIN_MODEL=gpt-4o-mini
+    """
+    
+    # Classification task (TARIC code determination)
+    classification: ModelConfig = Field(
+        default_factory=lambda: ModelConfig(
+            provider=LLMProvider(os.getenv("CUSTOMS_CLASSIFICATION_PROVIDER", "openai")),
+            model=os.getenv("CUSTOMS_CLASSIFICATION_MODEL", "gpt-4o-mini"),
+            temperature=0.1,
+            max_tokens=4096,
+        )
+    )
+    
+    # ECJ ruling search (requires web search capability)
+    ecj_search: ModelConfig = Field(
+        default_factory=lambda: ModelConfig(
+            provider=LLMProvider(os.getenv("CUSTOMS_ECJ_PROVIDER", "google")),
+            model=os.getenv("CUSTOMS_ECJ_MODEL", "gemini-2.0-flash"),
+            temperature=0.2,
+            max_tokens=2048,
+        )
+    )
+    
+    # Origin determination
+    origin: ModelConfig = Field(
+        default_factory=lambda: ModelConfig(
+            provider=LLMProvider(os.getenv("CUSTOMS_ORIGIN_PROVIDER", "openai")),
+            model=os.getenv("CUSTOMS_ORIGIN_MODEL", "gpt-4o-mini"),
+            temperature=0.1,
+            max_tokens=3072,
+        )
+    )
+    
+    # Valuation (invoice extraction)
+    valuation: ModelConfig = Field(
+        default_factory=lambda: ModelConfig(
+            provider=LLMProvider(os.getenv("CUSTOMS_VALUATION_PROVIDER", "openai")),
+            model=os.getenv("CUSTOMS_VALUATION_MODEL", "gpt-4o-mini"),
+            temperature=0.0,
+            max_tokens=2048,
+        )
+    )
+    
+    # Data paths
+    data_path: str = Field(
+        default=os.getenv(
+            "CUSTOMS_DATA_PATH",
+            os.path.join(os.path.dirname(__file__), "..", "data")
+        )
+    )
+    
+    # Logging
+    log_level: str = Field(default=os.getenv("CUSTOMS_LOG_LEVEL", "INFO"))
+    log_dir: str = Field(default=os.getenv("CUSTOMS_LOG_DIR", "logs"))
+
+
+# Global config instance
+_config: Optional[CustomsConfig] = None
+
+
+def get_config() -> CustomsConfig:
+    """Get the global configuration instance."""
+    global _config
+    if _config is None:
+        _config = CustomsConfig()
+    return _config
+
+
+def set_config(config: CustomsConfig):
+    """Set a custom configuration (useful for testing)."""
+    global _config
+    _config = config
+
+
+def reset_config():
+    """Reset to default configuration."""
+    global _config
+    _config = None
+
+
+# Convenience accessors
+def get_classification_config() -> ModelConfig:
+    """Get classification model config."""
+    return get_config().classification
+
+
+def get_ecj_config() -> ModelConfig:
+    """Get ECJ search model config."""
+    return get_config().ecj_search
+
+
+def get_origin_config() -> ModelConfig:
+    """Get origin determination model config."""
+    return get_config().origin
+
+
+def get_valuation_config() -> ModelConfig:
+    """Get valuation model config."""
+    return get_config().valuation

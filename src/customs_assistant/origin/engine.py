@@ -13,6 +13,7 @@ from customs_assistant.core.models import (
     OriginResult, HSRuleSource, ArticleSource, ConfidenceLevel
 )
 from customs_assistant.core.llm_providers import get_llm_provider
+from customs_assistant.core.config import get_origin_config
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +60,9 @@ class OriginEngine:
         self._db = None
         self._chroma = None
         self._collection = None
-        self.llm = get_llm_provider()
+        config = get_origin_config()
+        self.llm = get_llm_provider(config=config)
+        logger.info(f"Initialized origin engine with {config.provider.value}/{config.model}")
     
     @property
     def db(self):

@@ -11,6 +11,7 @@ from typing import Optional
 from dotenv import load_dotenv
 
 from customs_assistant.core.models import LLMProvider
+from customs_assistant.core.config import ModelConfig
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -275,28 +276,50 @@ class GoogleProviderWithSearch(GoogleProvider):
 
 
 def get_llm_provider(
+    config: ModelConfig = None,
     provider: LLMProvider = None,
     model: str = None,
 ) -> BaseLLMProvider:
-    """Factory function to get the configured LLM provider."""
+    """
+    Factory function to get the configured LLM provider.
     
-    provider = provider or LLMProvider(os.getenv("CUSTOMS_LLM_PROVIDER", "openai"))
+    Priority order:
+    1. Explicit config parameter (ModelConfig object)
+    2. Explicit provider/model parameters
+    3. Environment variables
+    4. Defaults from config.py
+    """
+    
+    # Use explicit config if provided
+    if config:
+        provider = config.provider
+        model = config.model
+    else:
+        provider = provider or LLMProvider(os.getenv("CUSTOMS_LLM_PROVIDER", "openai"))
+        model = model or os.getenv("CUSTOMS_LLM_MODEL", "gpt-4o-mini")
     
     match provider:
         case LLMProvider.OPENAI:
-            model = model or os.getenv("CUSTOMS_LLM_MODEL", "gpt-4o-mini")
             return OpenAIProvider(model=model)
         case LLMProvider.ANTHROPIC:
-            model = model or os.getenv("CUSTOMS_LLM_MODEL", "claude-sonnet-4-20250514")
             return AnthropicProvider(model=model)
         case LLMProvider.GOOGLE:
-            model = model or os.getenv("CUSTOMS_LLM_MODEL", "gemini-2.0-flash")
             return GoogleProvider(model=model)
         case _:
             raise ValueError(f"Unknown provider: {provider}")
 
 
-def get_search_provider() -> GoogleProviderWithSearch:
-    """Get Google provider with search capabilities for ECJ lookups."""
-    model = os.getenv("CUSTOMS_SEARCH_MODEL", "gemini-2.0-flash")
+def get_search_provider(config: ModelConfig = None) -> GoogleProviderWithSearch:
+    """
+    Get Google provider with search capabilities for ECJ lookups.
+    
+    Args:
+        config: Optional ModelConfig. If not provided, uses environment variable
+                or default "gemini-2.0-flash"
+    """
+    if config:
+        model = config.model
+    else:
+        model = os.getenv("CUSTOMS_SEARCH_MODEL", "gemini-2.0-flash")
+    
     return GoogleProviderWithSearch(model=model)

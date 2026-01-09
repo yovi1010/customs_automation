@@ -11,6 +11,7 @@ from customs_assistant.core.models import (
     Item, ClassificationResult, Alternative, ConfidenceLevel, ClarificationRequest
 )
 from customs_assistant.core.llm_providers import get_llm_provider, BaseLLMProvider
+from customs_assistant.core.config import get_classification_config
 from customs_assistant.classification.context import ContextEngine
 
 logger = logging.getLogger(__name__)
@@ -94,10 +95,12 @@ class TARICClassifier:
         
         Args:
             data_path: Path to HS/CN data files
-            llm_provider: LLM provider instance (default: from env config)
+            llm_provider: LLM provider instance (default: from config.py)
         """
         self.context_engine = ContextEngine(data_path=data_path)
-        self.llm = llm_provider or get_llm_provider()
+        config = get_classification_config()
+        self.llm = llm_provider or get_llm_provider(config=config)
+        logger.info(f"Initialized classifier with {config.provider.value}/{config.model}")
     
     async def classify(self, item: Item) -> ClassificationResult:
         """

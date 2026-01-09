@@ -61,10 +61,60 @@ origin = await assistant.determine_origin(
 
 ## Configuration
 
-Set your preferred LLM provider in environment:
+### Centralized Model Configuration
+
+All model settings are in `src/customs_assistant/core/config.py`. Override via environment variables:
 
 ```bash
-# Options: openai, anthropic, google
-export CUSTOMS_LLM_PROVIDER=openai
-export CUSTOMS_LLM_MODEL=gpt-5-mini
+# Copy example config
+cp .env.example .env
+
+# Edit .env with your API keys and model preferences
+# Classification (TARIC code)
+CUSTOMS_CLASSIFICATION_PROVIDER=openai
+CUSTOMS_CLASSIFICATION_MODEL=gpt-4o-mini
+
+# ECJ Search (requires web search - only Google supported)
+CUSTOMS_ECJ_PROVIDER=google
+CUSTOMS_ECJ_MODEL=gemini-2.0-flash
+
+# Origin determination
+CUSTOMS_ORIGIN_PROVIDER=openai
+CUSTOMS_ORIGIN_MODEL=gpt-4o-mini
+
+# Valuation
+CUSTOMS_VALUATION_PROVIDER=openai
+CUSTOMS_VALUATION_MODEL=gpt-4o-mini
+```
+
+### View Current Config
+
+```bash
+python config_tool.py              # Show current configuration
+python config_tool.py --show-models # List all available models
+```
+
+### Recommended Models
+
+| Task | Provider | Model | Why |
+|------|----------|-------|-----|
+| Classification | OpenAI | gpt-4o-mini | Fast, accurate, cost-effective |
+| ECJ Search | Google | gemini-2.0-flash | Only provider with web search |
+| Origin | OpenAI | gpt-4o-mini | Good balance of speed/accuracy |
+| Valuation | OpenAI | gpt-4o-mini | Structured output for invoices |
+
+### Where Models Are Used
+
+```
+src/customs_assistant/
+├── core/
+│   ├── config.py           ← 🎯 CENTRALIZED CONFIG (start here!)
+│   └── llm_providers.py    ← Factory that reads config
+├── classification/
+│   ├── classifier.py       ← Uses config.classification
+│   └── ecj_search.py       ← Uses config.ecj_search
+├── origin/
+│   └── engine.py           ← Uses config.origin
+└── valuation/
+    └── extractor.py        ← Uses config.valuation
 ```
