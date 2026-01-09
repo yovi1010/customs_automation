@@ -16,21 +16,17 @@ from customs_assistant.core.config import get_ecj_config
 logger = logging.getLogger(__name__)
 
 
-ECJ_SEARCH_PROMPT = """Find relevant European Court of Justice (ECJ/CJEU) rulings about customs classification for:
+ECJ_SEARCH_PROMPT = """Search for relevant European Court of Justice (ECJ/CJEU) rulings about customs classification for:
 
 TARIC Code: {taric_code}
 Product: {product_description}
 HS Heading: {hs_heading}
 
-Search for:
-1. Cases about classification of similar products
-2. Rulings interpreting this tariff heading
-3. Disputes about the classification criteria for this type of goods
-
-Key sources to check:
-- EUR-Lex (https://eur-lex.europa.eu) 
-- CURIA InfoCuria (https://curia.europa.eu)
-- EU Binding Tariff Information (BTI) database
+Look for:
+1. ECJ/CJEU cases about classification of similar products
+2. Rulings interpreting this specific tariff heading ({hs_heading})
+3. Cases discussing classification criteria for this type of goods
+4. Binding Tariff Information (BTI) decisions if relevant
 
 For each relevant ruling found, provide:
 - Case number (e.g., C-123/20)
@@ -127,8 +123,8 @@ class ECJSearchEngine:
             if self.config.provider == LLMProvider.GOOGLE:
                 return await self._search_with_google(prompt, hs_heading, max_results)
             else:
-                # OpenAI or Anthropic - use manual URL fetching
-                return await self._search_with_manual_fetch(prompt, hs_heading, max_results)
+                # OpenAI or Anthropic - use web search via LLM
+                return await self._search_with_llm(prompt, hs_heading, max_results)
             
         except Exception as e:
             logger.error(f"ECJ search failed: {e}")
@@ -161,38 +157,35 @@ class ECJSearchEngine:
         
         return self._parse_response(response_text, sources)[:max_results]
     
-    async def _search_with_manual_fetch(
+    async def _search_with_llm(
         self, 
         prompt: str, 
         hs_heading: str, 
         max_results: int
     ) -> List[ECJRuling]:
-        """Search using OpenAI/Anthropic with manual URL content fetching."""
+        """
+        Search using OpenAI/Anthropic with web search instruction.
+        The LLM will use its knowledge and reasoning to find relevant cases.
+        """
         
-        # Fetch content from key EUR-Lex and CURIA pages
-        search_urls = [
-            f"https://eur-lex.europa.eu/search.html?qid=&text={hs_heading}+tariff+classification",
-            f"https://eur-lex.europa.eu/search.html?qid=&text={hs_heading}+customs",
-        ]
-        
-        context_parts = []
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            for url in search_urls:
-                try:
-                    response = await client.get(url)
-                    if response.status_code == 200:
-                        # Extract text content (simplified - could use BeautifulSoup for better parsing)
-                        text = response.text[:5000]  # First 5K chars
-                        context_parts.append(f"Content from {url}:\n{text}\n")
-                except Exception as e:
-                    logger.warning(f"Failed to fetch {url}: {e}")
-        
-        # Combine prompt with fetched context
-        full_prompt = f"{prompt}\n\n--- Web Search Results ---\n{''.join(context_parts)}"
+        # Enhanced prompt that guides the LLM to search its knowledge
+        search_prompt = f"""{prompt}
+
+Please search for and identify relevant ECJ/CJEU rulings by:
+1. Using your knowledge of EU customs classification case law
+2. Focusing on cases involving HS heading {hs_heading}
+3. Looking for cases about similar products: {prompt.split('Product:')[1].split('HS Heading:')[0].strip() if 'Product:' in prompt else ''}
+
+If you don't have specific case information, provide general guidance on:
+- Common classification principles for this product category
+- Relevant GIR (General Interpretative Rules) that apply
+- Key factors customs authorities consider
+
+Return your findings in JSON format as specified."""
         
         response_text = await self.provider.generate(
-            prompt=full_prompt,
-            system="You are a legal research assistant specializing in EU customs law and ECJ rulings.",
+            prompt=search_prompt,
+            system="You are an expert EU customs classification legal researcher with deep knowledge of ECJ case law, tariff classification principles, and the Combined Nomenclature.",
             temperature=0.2,
         )
         
