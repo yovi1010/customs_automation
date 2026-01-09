@@ -1,0 +1,12 @@
+# Data directory structure
+# Copy your data files here:
+#
+# hs_notes/
+#   customs_hierarchy.json     <- Your 81K line HS explanatory notes
+#
+# cn_notes/
+#   cn_notes_parsed.json       <- Your 14K line CN explanatory notes
+#
+# origin_rules/
+#   origin.db                  <- SQLite database with origin rules
+#   chroma_db/                 <- ChromaDB for article embeddings

@@ -1,0 +1,180 @@
+"""
+Unified Pydantic models for all customs assistant components.
+"""
+
+from enum import Enum
+from typing import Optional
+from pydantic import BaseModel, Field
+from datetime import datetime
+
+
+# ============================================================================
+# Enums
+# ============================================================================
+
+class ConfidenceLevel(str, Enum):
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
+class SessionStage(str, Enum):
+    CLASSIFICATION = "classification"
+    ECJ_SEARCH = "ecj_search"
+    ORIGIN = "origin"
+    VALUATION = "valuation"
+    COMPLETE = "complete"
+
+
+class LLMProvider(str, Enum):
+    OPENAI = "openai"
+    ANTHROPIC = "anthropic"
+    GOOGLE = "google"
+
+
+# ============================================================================
+# Classification Models
+# ============================================================================
+
+class Item(BaseModel):
+    """Product to be classified."""
+    description: str
+    material: Optional[str] = None
+    intended_use: Optional[str] = None
+    country_of_origin: Optional[str] = None
+    image_base64: Optional[str] = None  # Optional product image
+
+
+class Alternative(BaseModel):
+    """Alternative classification considered."""
+    code: str
+    description: str
+    reason_rejected: str
+
+
+class ClassificationResult(BaseModel):
+    """Result of TARIC classification."""
+    taric_code: str = Field(..., description="10-digit TARIC code")
+    taric_code_formatted: str = Field(..., description="Formatted: XXXX.XX.XX.XX")
+    description: str = Field(..., description="Official code description")
+    confidence: ConfidenceLevel
+    reasoning: str = Field(..., description="Step-by-step reasoning citing legal notes")
+    alternatives: list[Alternative] = Field(default_factory=list)
+    legal_notes_used: list[str] = Field(default_factory=list)
+    needs_clarification: bool = False
+    clarification_question: Optional[str] = None
+
+
+class ClarificationRequest(BaseModel):
+    """Request for additional information from user."""
+    question: str
+    options: list[str] = Field(default_factory=list)  # Suggested answers
+    reason: str  # Why this info is needed
+
+
+# ============================================================================
+# ECJ Ruling Models
+# ============================================================================
+
+class ECJRuling(BaseModel):
+    """European Court of Justice ruling relevant to classification."""
+    case_number: str  # e.g., "C-123/20"
+    title: str
+    date: Optional[str] = None
+    taric_codes_discussed: list[str] = Field(default_factory=list)
+    summary: str
+    relevance: str  # Why this ruling is relevant to the query
+    url: Optional[str] = None
+
+
+# ============================================================================
+# Origin Models
+# ============================================================================
+
+class HSRuleSource(BaseModel):
+    """Source reference for an HS rule of origin."""
+    agreement: str
+    hs_range: str
+    rule_text: str
+    article_ref: Optional[str] = None
+
+
+class ArticleSource(BaseModel):
+    """Source reference for a trade agreement article."""
+    agreement: str
+    article_number: str
+    title: str
+    excerpt: str
+    similarity_score: float
+
+
+class OriginResult(BaseModel):
+    """Result of origin determination."""
+    hs_code: str
+    agreement: str
+    qualifies_preferential: Optional[bool] = None
+    confidence: ConfidenceLevel
+    explanation: str
+    applicable_rules: list[HSRuleSource] = Field(default_factory=list)
+    relevant_articles: list[ArticleSource] = Field(default_factory=list)
+    conditions: list[str] = Field(default_factory=list)  # Conditions to meet
+
+
+# ============================================================================
+# Valuation Models
+# ============================================================================
+
+class InvoiceData(BaseModel):
+    """Extracted data from commercial invoice."""
+    invoice_number: Optional[str] = None
+    invoice_date: Optional[str] = None
+    seller: Optional[str] = None
+    buyer: Optional[str] = None
+    currency: str = "EUR"
+    items: list[dict] = Field(default_factory=list)
+    total_value: Optional[float] = None
+    incoterm: Optional[str] = None  # e.g., CIF, FOB, EXW
+
+
+class ValuationResult(BaseModel):
+    """Result of customs valuation."""
+    transaction_value: float
+    currency: str
+    adjustments: list[dict] = Field(default_factory=list)  # Additions/deductions
+    customs_value: float  # Final value for duty calculation
+    valuation_method: str = "Transaction Value (Article 70)"
+    notes: list[str] = Field(default_factory=list)
+
+
+# ============================================================================
+# Session Models
+# ============================================================================
+
+class SessionState(BaseModel):
+    """Current state of a customs assistant session."""
+    session_id: str
+    stage: SessionStage = SessionStage.CLASSIFICATION
+    item: Optional[Item] = None
+    classification: Optional[ClassificationResult] = None
+    ecj_rulings: list[ECJRuling] = Field(default_factory=list)
+    origin: Optional[OriginResult] = None
+    valuation: Optional[ValuationResult] = None
+    messages: list[dict] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=datetime.now)
+    updated_at: datetime = Field(default_factory=datetime.now)
+
+
+# ============================================================================
+# API Response Models
+# ============================================================================
+
+class AssistantResponse(BaseModel):
+    """Unified response from the assistant."""
+    stage: SessionStage
+    message: str
+    classification: Optional[ClassificationResult] = None
+    ecj_rulings: list[ECJRuling] = Field(default_factory=list)
+    origin: Optional[OriginResult] = None
+    valuation: Optional[ValuationResult] = None
+    needs_input: bool = False
+    input_prompt: Optional[str] = None
