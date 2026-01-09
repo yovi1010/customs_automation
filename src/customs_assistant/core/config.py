@@ -33,18 +33,18 @@ class CustomsConfig(BaseModel):
     
     Override via environment variables:
     - CUSTOMS_CLASSIFICATION_PROVIDER=openai
-    - CUSTOMS_CLASSIFICATION_MODEL=gpt-4o-mini
+    - CUSTOMS_CLASSIFICATION_MODEL=gpt-5-mini
     - CUSTOMS_ECJ_PROVIDER=google
-    - CUSTOMS_ECJ_MODEL=gemini-2.0-flash
+    - CUSTOMS_ECJ_MODEL=gemini-3-flash-preview
     - CUSTOMS_ORIGIN_PROVIDER=openai
-    - CUSTOMS_ORIGIN_MODEL=gpt-4o-mini
+    - CUSTOMS_ORIGIN_MODEL=gpt-5-mini
     """
     
     # Classification task (TARIC code determination)
     classification: ModelConfig = Field(
         default_factory=lambda: ModelConfig(
             provider=LLMProvider(os.getenv("CUSTOMS_CLASSIFICATION_PROVIDER", "openai")),
-            model=os.getenv("CUSTOMS_CLASSIFICATION_MODEL", "gpt-4o-mini"),
+            model=os.getenv("CUSTOMS_CLASSIFICATION_MODEL", "gpt-5-mini"),
             temperature=0.1,
             max_tokens=4096,
         )
@@ -54,7 +54,7 @@ class CustomsConfig(BaseModel):
     ecj_search: ModelConfig = Field(
         default_factory=lambda: ModelConfig(
             provider=LLMProvider(os.getenv("CUSTOMS_ECJ_PROVIDER", "google")),
-            model=os.getenv("CUSTOMS_ECJ_MODEL", "gemini-2.0-flash"),
+            model=os.getenv("CUSTOMS_ECJ_MODEL", "gemini-3-flash-preview"),
             temperature=0.2,
             max_tokens=2048,
         )
@@ -64,7 +64,7 @@ class CustomsConfig(BaseModel):
     origin: ModelConfig = Field(
         default_factory=lambda: ModelConfig(
             provider=LLMProvider(os.getenv("CUSTOMS_ORIGIN_PROVIDER", "openai")),
-            model=os.getenv("CUSTOMS_ORIGIN_MODEL", "gpt-4o-mini"),
+            model=os.getenv("CUSTOMS_ORIGIN_MODEL", "gpt-5-mini"),
             temperature=0.1,
             max_tokens=3072,
         )
@@ -74,7 +74,7 @@ class CustomsConfig(BaseModel):
     valuation: ModelConfig = Field(
         default_factory=lambda: ModelConfig(
             provider=LLMProvider(os.getenv("CUSTOMS_VALUATION_PROVIDER", "openai")),
-            model=os.getenv("CUSTOMS_VALUATION_MODEL", "gpt-4o-mini"),
+            model=os.getenv("CUSTOMS_VALUATION_MODEL", "gpt-5-mini"),
             temperature=0.0,
             max_tokens=2048,
         )
