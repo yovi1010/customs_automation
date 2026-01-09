@@ -14,8 +14,12 @@ import dash_bootstrap_components as dbc
 
 from customs_assistant.core.session import CustomsAssistant
 from customs_assistant.core.models import SessionStage
+from customs_assistant.core.logging_config import setup_logging
 
+# Initialize logging first
+log_file = setup_logging()
 logger = logging.getLogger(__name__)
+logger.info(f"Dash UI starting - logs: {log_file}")
 
 # Initialize Dash app
 app = dash.Dash(
@@ -26,6 +30,7 @@ app = dash.Dash(
 
 # Global assistant instance
 assistant = CustomsAssistant()
+logger.info("CustomsAssistant initialized")
 
 
 # ============================================================================
@@ -183,9 +188,12 @@ def send_message(n_clicks, user_input, session_id, image_data, messages):
     if not user_input or not user_input.strip():
         return no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update
     
+    logger.info(f"User message: {user_input[:100]}...")
+    
     # Create session if needed
     if not session_id:
         session_id = assistant.create_session()
+        logger.info(f"Created new session: {session_id}")
     
     # Add user message to history
     messages = messages or []
@@ -199,6 +207,7 @@ def send_message(n_clicks, user_input, session_id, image_data, messages):
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     try:
+        logger.info(f"Processing message for session {session_id}")
         response = loop.run_until_complete(
             assistant.process_message(
                 session_id=session_id,
@@ -206,6 +215,10 @@ def send_message(n_clicks, user_input, session_id, image_data, messages):
                 image_base64=image_data if image_data else None,
             )
         )
+        logger.info(f"Response generated: {response.message[:100]}...")
+    except Exception as e:
+        logger.error(f"Error processing message: {e}", exc_info=True)
+        raise
     finally:
         loop.close()
     

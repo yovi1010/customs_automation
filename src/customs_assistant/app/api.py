@@ -14,8 +14,12 @@ from customs_assistant.core.models import (
     Item, ClassificationResult, OriginResult, ECJRuling, AssistantResponse
 )
 from customs_assistant.core.session import CustomsAssistant
+from customs_assistant.core.logging_config import setup_logging
 
+# Initialize logging
+log_file = setup_logging()
 logger = logging.getLogger(__name__)
+logger.info(f"API starting - logs: {log_file}")
 
 # Global assistant instance
 assistant: CustomsAssistant = None
