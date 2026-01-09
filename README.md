@@ -74,9 +74,11 @@ cp .env.example .env
 CUSTOMS_CLASSIFICATION_PROVIDER=openai
 CUSTOMS_CLASSIFICATION_MODEL=gpt-4o-mini
 
-# ECJ Search (requires web search - only Google supported)
-CUSTOMS_ECJ_PROVIDER=google
-CUSTOMS_ECJ_MODEL=gemini-2.0-flash
+# ECJ Search
+# Google: Native search (best results, requires billing)
+# OpenAI: Manual URL fetching (fallback)
+CUSTOMS_ECJ_PROVIDER=openai
+CUSTOMS_ECJ_MODEL=gpt-4o
 
 # Origin determination
 CUSTOMS_ORIGIN_PROVIDER=openai

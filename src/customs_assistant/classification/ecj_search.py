@@ -1,14 +1,16 @@
 """
 ECJ (European Court of Justice) Ruling Search.
 Searches for relevant customs classification rulings from EUR-Lex and CURIA.
+Supports both Google (with native search) and OpenAI (with manual URL fetching).
 """
 
 import logging
 import re
-from typing import Optional
+import httpx
+from typing import Optional, List
 
-from customs_assistant.core.models import ECJRuling, ConfidenceLevel
-from customs_assistant.core.llm_providers import get_search_provider, GoogleProviderWithSearch
+from customs_assistant.core.models import ECJRuling, ConfidenceLevel, LLMProvider
+from customs_assistant.core.llm_providers import get_llm_provider, BaseLLMProvider
 from customs_assistant.core.config import get_ecj_config
 
 logger = logging.getLogger(__name__)
@@ -60,27 +62,38 @@ If no relevant rulings are found, return an empty rulings array with an explanat
 
 class ECJSearchEngine:
     """
-    Searches for relevant ECJ rulings using Google Search.
-    Uses Gemini with Google Search grounding for real-time web access.
+    Searches for relevant ECJ rulings.
+    Supports:
+    - Google Gemini with native search grounding
+    - OpenAI with manual URL fetching
+    - Anthropic with manual URL fetching
     """
     
-    def __init__(self, search_provider: GoogleProviderWithSearch = None):
+    def __init__(self, llm_provider: BaseLLMProvider = None):
         """
         Initialize the ECJ search engine.
         
         Args:
-            search_provider: Google provider with search capability
+            llm_provider: LLM provider (auto-configured from config.py if not provided)
         """
-        self._provider = search_provider
+        self._provider = llm_provider
+        self._config = None
     
     @property
-    def provider(self) -> GoogleProviderWithSearch:
-        """Lazy load the search provider."""
+    def provider(self) -> BaseLLMProvider:
+        """Lazy load the LLM provider."""
         if self._provider is None:
-            config = get_ecj_config()
-            self._provider = get_search_provider(config=config)
-            logger.info(f"Initialized ECJ search with {config.provider.value}/{config.model}")
+            self._config = get_ecj_config()
+            self._provider = get_llm_provider(config=self._config)
+            logger.info(f"Initialized ECJ search with {self._config.provider.value}/{self._config.model}")
         return self._provider
+    
+    @property
+    def config(self):
+        """Get the config (lazy load)."""
+        if self._config is None:
+            self._config = get_ecj_config()
+        return self._config
     
     async def search(
         self,
@@ -109,26 +122,81 @@ class ECJSearchEngine:
             hs_heading=hs_heading,
         )
         
-        # Search URLs to check
+        try:
+            # Use different search strategies based on provider
+            if self.config.provider == LLMProvider.GOOGLE:
+                return await self._search_with_google(prompt, hs_heading, max_results)
+            else:
+                # OpenAI or Anthropic - use manual URL fetching
+                return await self._search_with_manual_fetch(prompt, hs_heading, max_results)
+            
+        except Exception as e:
+            logger.error(f"ECJ search failed: {e}")
+            return []
+    
+    async def _search_with_google(
+        self, 
+        prompt: str, 
+        hs_heading: str, 
+        max_results: int
+    ) -> List[ECJRuling]:
+        """Search using Google Gemini with native search grounding."""
+        from customs_assistant.core.llm_providers import GoogleProviderWithSearch
+        
+        if not isinstance(self.provider, GoogleProviderWithSearch):
+            logger.error("Google provider required for native search")
+            return []
+        
         urls = [
             f"https://eur-lex.europa.eu/search.html?qid=&text={hs_heading}+tariff+classification",
             "https://curia.europa.eu/juris/recherche.jsf",
         ]
         
-        try:
-            response_text, sources = await self.provider.generate_with_search(
-                prompt=prompt,
-                urls=urls,
-                system="You are a legal research assistant specializing in EU customs law and ECJ rulings.",
-                temperature=0.2,
-            )
-            
-            rulings = self._parse_response(response_text, sources)
-            return rulings[:max_results]
-            
-        except Exception as e:
-            logger.error(f"ECJ search failed: {e}")
-            return []
+        response_text, sources = await self.provider.generate_with_search(
+            prompt=prompt,
+            urls=urls,
+            system="You are a legal research assistant specializing in EU customs law and ECJ rulings.",
+            temperature=0.2,
+        )
+        
+        return self._parse_response(response_text, sources)[:max_results]
+    
+    async def _search_with_manual_fetch(
+        self, 
+        prompt: str, 
+        hs_heading: str, 
+        max_results: int
+    ) -> List[ECJRuling]:
+        """Search using OpenAI/Anthropic with manual URL content fetching."""
+        
+        # Fetch content from key EUR-Lex and CURIA pages
+        search_urls = [
+            f"https://eur-lex.europa.eu/search.html?qid=&text={hs_heading}+tariff+classification",
+            f"https://eur-lex.europa.eu/search.html?qid=&text={hs_heading}+customs",
+        ]
+        
+        context_parts = []
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            for url in search_urls:
+                try:
+                    response = await client.get(url)
+                    if response.status_code == 200:
+                        # Extract text content (simplified - could use BeautifulSoup for better parsing)
+                        text = response.text[:5000]  # First 5K chars
+                        context_parts.append(f"Content from {url}:\n{text}\n")
+                except Exception as e:
+                    logger.warning(f"Failed to fetch {url}: {e}")
+        
+        # Combine prompt with fetched context
+        full_prompt = f"{prompt}\n\n--- Web Search Results ---\n{''.join(context_parts)}"
+        
+        response_text = await self.provider.generate(
+            prompt=full_prompt,
+            system="You are a legal research assistant specializing in EU customs law and ECJ rulings.",
+            temperature=0.2,
+        )
+        
+        return self._parse_response(response_text, [])[:max_results]
     
     def _format_taric(self, code: str) -> str:
         """Format TARIC code as XXXX.XX.XX.XX."""

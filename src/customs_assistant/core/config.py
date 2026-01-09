@@ -50,11 +50,13 @@ class CustomsConfig(BaseModel):
         )
     )
     
-    # ECJ ruling search (requires web search capability)
+    # ECJ ruling search
+    # Google: uses native search grounding (recommended)
+    # OpenAI/Anthropic: uses manual URL fetching (fallback)
     ecj_search: ModelConfig = Field(
         default_factory=lambda: ModelConfig(
-            provider=LLMProvider(os.getenv("CUSTOMS_ECJ_PROVIDER", "google")),
-            model=os.getenv("CUSTOMS_ECJ_MODEL", "gemini-3-flash-preview"),
+            provider=LLMProvider(os.getenv("CUSTOMS_ECJ_PROVIDER", "openai")),
+            model=os.getenv("CUSTOMS_ECJ_MODEL", "gpt-4o"),
             temperature=0.2,
             max_tokens=2048,
         )
