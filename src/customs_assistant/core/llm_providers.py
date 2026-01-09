@@ -68,9 +68,13 @@ class OpenAIProvider(BaseLLMProvider):
         kwargs = {
             "model": self.model,
             "messages": messages,
-            "temperature": temperature,
-            "max_completion_tokens": max_tokens,  # Modern OpenAI API
+            "max_completion_tokens": max_tokens,
         }
+        
+        # GPT-5 reasoning models don't support temperature parameter
+        # They only support the default value of 1
+        if "gpt-5" not in self.model.lower():
+            kwargs["temperature"] = temperature
         
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
@@ -99,9 +103,12 @@ class OpenAIProvider(BaseLLMProvider):
         kwargs = {
             "model": self.model,
             "messages": messages,
-            "temperature": temperature,
-            "max_completion_tokens": 4096,  # Modern OpenAI API
+            "max_completion_tokens": 4096,
         }
+        
+        # GPT-5 reasoning models don't support temperature
+        if "gpt-5" not in self.model.lower():
+            kwargs["temperature"] = temperature
         
         response = await self.client.chat.completions.create(**kwargs)
         return response.choices[0].message.content
