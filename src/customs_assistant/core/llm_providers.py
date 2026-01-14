@@ -39,6 +39,7 @@ class BaseLLMProvider(ABC):
         image_base64: str,
         system: Optional[str] = None,
         temperature: float = 0.1,
+        json_mode: bool = False,
     ) -> str:
         """Generate a response with an image input."""
         pass
@@ -88,6 +89,7 @@ class OpenAIProvider(BaseLLMProvider):
         image_base64: str,
         system: Optional[str] = None,
         temperature: float = 0.1,
+        json_mode: bool = False,
     ) -> str:
         messages = []
         if system:
@@ -109,6 +111,9 @@ class OpenAIProvider(BaseLLMProvider):
         # GPT-5 reasoning models don't support temperature
         if "gpt-5" not in self.model.lower():
             kwargs["temperature"] = temperature
+        
+        if json_mode:
+            kwargs["response_format"] = {"type": "json_object"}
         
         response = await self.client.chat.completions.create(**kwargs)
         return response.choices[0].message.content
@@ -148,6 +153,7 @@ class AnthropicProvider(BaseLLMProvider):
         image_base64: str,
         system: Optional[str] = None,
         temperature: float = 0.1,
+        json_mode: bool = False,
     ) -> str:
         content = [
             {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": image_base64}},
@@ -208,6 +214,7 @@ class GoogleProvider(BaseLLMProvider):
         image_base64: str,
         system: Optional[str] = None,
         temperature: float = 0.1,
+        json_mode: bool = False,
     ) -> str:
         from google.genai import types
         import base64
@@ -218,6 +225,8 @@ class GoogleProvider(BaseLLMProvider):
         )
         if system:
             config.system_instruction = system
+        if json_mode:
+            config.response_mime_type = "application/json"
         
         # Decode base64 to bytes for Gemini
         image_bytes = base64.b64decode(image_base64)
