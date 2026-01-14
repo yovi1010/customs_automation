@@ -8,6 +8,7 @@ import uuid
 import json
 import base64
 import io
+import threading
 import pandas as pd
 from datetime import datetime
 from typing import Dict, List, Optional
@@ -48,10 +49,24 @@ class BatchProcessor:
         job = BatchJob(job_id=job_id, status=JobStatus.PROCESSING)
         self.jobs[job_id] = job
         
-        # Start processing in background
-        asyncio.create_task(self._process_job(job_id, invoice))
+        # Start processing in background thread
+        thread = threading.Thread(
+            target=self._run_async_job,
+            args=(job_id, invoice),
+            daemon=True
+        )
+        thread.start()
         
         return job_id
+    
+    def _run_async_job(self, job_id: str, invoice: UploadedInvoice):
+        """Run async processing in a new event loop (for thread safety)."""
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(self._process_job(job_id, invoice))
+        finally:
+            loop.close()
         
     def get_job(self, job_id: str) -> Optional[BatchJob]:
         """Get job status and results."""

@@ -66,10 +66,11 @@ class OriginEngine:
     
     @property
     def db(self):
-        """Lazy load database connection."""
+        """Lazy load database connection (thread-safe)."""
         if self._db is None:
             if os.path.exists(self.db_path):
-                self._db = sqlite3.connect(self.db_path)
+                # check_same_thread=False allows use across threads
+                self._db = sqlite3.connect(self.db_path, check_same_thread=False)
                 logger.info(f"Connected to origin database: {self.db_path}")
             else:
                 logger.warning(f"Origin database not found: {self.db_path}")
