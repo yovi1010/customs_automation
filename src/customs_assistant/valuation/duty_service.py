@@ -54,7 +54,6 @@ class TaricDutyService:
                 return self._parse_duty_rate(response.text)
 
             except Exception as e:
-                # ... existing error handling ...
                 if attempt == max_retries - 1:
                     logger.error(f"Failed to fetch duty rate: {e}")
                     return None
@@ -151,11 +150,7 @@ class TaricDutyService:
                             # For MVP, we'll return the first percentage rate found.
                             return rate
             
-            return 0.0 # Default if no percentage found
-            
-        except Exception as e:
-            logger.error(f"Error parsing TARIC XML: {e}")
-            return None
+            return None # No percentage rate found in measures
             
         except Exception as e:
             logger.error(f"Error parsing TARIC XML: {e}")
