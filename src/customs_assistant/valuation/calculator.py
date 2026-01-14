@@ -65,14 +65,14 @@ class ValuationCalculator:
                 adjustments.append({
                     "type": "addition",
                     "description": "Freight to EU border",
-                    "amount": freight_cost,
+                    "amount": round(freight_cost, 2),
                 })
                 customs_value += freight_cost
             if insurance_cost:
                 adjustments.append({
                     "type": "addition",
                     "description": "Insurance",
-                    "amount": insurance_cost,
+                    "amount": round(insurance_cost, 2),
                 })
                 customs_value += insurance_cost
         
@@ -82,20 +82,32 @@ class ValuationCalculator:
                 adjustments.append({
                     "type": "addition",
                     "description": "Freight (Ex Works to EU border)",
-                    "amount": freight_cost,
+                    "amount": round(freight_cost, 2),
                 })
                 customs_value += freight_cost
             if insurance_cost:
                 adjustments.append({
                     "type": "addition",
                     "description": "Insurance",
-                    "amount": insurance_cost,
+                    "amount": round(insurance_cost, 2),
                 })
                 customs_value += insurance_cost
-        
+
+        elif incoterm.upper() in ["CFR", "CPT"]:
+            # Cost and Freight paid to destination. Need to add Insurance only.
+            if insurance_cost:
+                adjustments.append({
+                    "type": "addition",
+                    "description": "Insurance",
+                    "amount": round(insurance_cost, 2),
+                })
+                customs_value += insurance_cost
+
         elif incoterm.upper() in ["DAP", "DDP"]:
-            # May need to deduct post-import costs
-            pass  # Typically no adjustment needed for basic calculation
+            # Delivered at Place/Duty Paid.
+            # Technically should separate EU transport costs if distinguished, 
+            # but for MVP basic import, we assume transaction value matches unless specified.
+            pass
         
         return ValuationResult(
             transaction_value=transaction_value,

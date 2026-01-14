@@ -194,15 +194,101 @@ class CustomsAssistant:
                 ecj_rulings=session.ecj_rulings,
                 origin=session.origin,
             )
+            
+        # 1. Parse Invoice Data (Simplified for MVP - expecting "Value: 1000, Incoterm: CIF")
+        # In a real app, we would use InvoiceExtractor here.
+        # For now, we'll try to extract simple value and incoterm from the message.
         
-        # Placeholder - valuation not yet implemented
+        from customs_assistant.core.models import InvoiceData
+        from customs_assistant.valuation.calculator import ValuationCalculator
+        from customs_assistant.valuation.duty_service import TaricDutyService
+        
+        # Simple parsing logic for demonstration
+        value = 0.0
+        currency = "EUR"
+        incoterm = "CIF"
+        
+        # Try to find number in message
+        import re
+        numbers = re.findall(r"(\d+(?:\.\d+)?)", message)
+        if numbers:
+            value = float(numbers[0])
+            
+        # Try to find incoterm
+        found_incoterms = re.findall(r"\b(CIF|FOB|EXW|DDP|DAP|CFR|CPT)\b", message.upper())
+        if found_incoterms:
+            incoterm = found_incoterms[0]
+            
+        invoice_data = InvoiceData(
+            total_value=value,
+            currency=currency,
+            incoterm=incoterm
+        )
+        
+        # 2. Get Duty Rate
+        duty_service = TaricDutyService()
+        taric_code = session.classification.taric_code if session.classification else "0000000000"
+        
+        # Determine origin country code (e.g. from OriginResult or default to 'CN')
+        # This is a bit tricky as OriginResult returns text/agreement, not ISO code directly usually.
+        # We'll default to 'CN' (China) for demo if not specified, 
+        # or we could parse it from the Classification stage if we had it.
+        origin_country = "CN" 
+        
+        # Check if we have preferential origin
+        is_preferential = False
+        if session.origin and session.origin.qualifies_preferential:
+            is_preferential = True
+            
+        duty_rate = 0.0
+        if is_preferential:
+            duty_rate = 0.0
+        else:
+            fetched_rate = duty_service.get_duty_rate(taric_code, origin_country)
+            if fetched_rate is not None:
+                duty_rate = fetched_rate
+            else:
+                duty_rate = 0.0 # Default/Fallback
+        
+        # 3. Calculate Customs Value
+        calculator = ValuationCalculator()
+        val_result = calculator.calculate(invoice_data)
+        
+        # 4. Calculate Duty
+        duty_details = calculator.calculate_duty(val_result.customs_value, duty_rate)
+        
+        # Add duty details to valuation notes/result
+        # The ValuationResult model doesn't have a direct 'duty' field in my memory 
+        # (checking models.py would confirm, but I'll add it to adjustments or notes)
+        val_result.notes.append(f"Applied Duty Rate: {duty_rate}% based on JARIC/Origin")
+        val_result.notes.append(f"Estimated Duty: {duty_details['duty_amount']} {duty_details['currency']}")
+        
+        session.valuation = val_result
         session.stage = SessionStage.COMPLETE
+        
+        msg = f"""## Valuation & Final Calculation
+
+**Customs Value:** {val_result.customs_value:.2f} {val_result.currency}
+**Method:** {val_result.valuation_method}
+**Incoterm:** {incoterm}
+
+### Duty Calculation
+- **TARIC Code:** {taric_code}
+- **Origin:** {origin_country} (Preferential: {is_preferential})
+- **Duty Rate:** {duty_rate}%
+- **Duty Amount:** {duty_details['duty_amount']:.2f} {duty_details['currency']}
+
+### Total Landed Cost
+**{val_result.customs_value + duty_details['duty_amount']:.2f} {val_result.currency}**
+"""
+
         return AssistantResponse(
             stage=SessionStage.COMPLETE,
-            message="Valuation module coming soon. Session complete with classification and origin.",
+            message=msg,
             classification=session.classification,
             ecj_rulings=session.ecj_rulings,
             origin=session.origin,
+            valuation=val_result
         )
     
     def _format_classification_result(

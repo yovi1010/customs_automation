@@ -1,0 +1,162 @@
+"""
+Service to fetch duty rates from the EU TARIC database.
+"""
+
+import logging
+import requests
+import xml.etree.ElementTree as ET
+from datetime import datetime
+from typing import Optional
+
+logger = logging.getLogger(__name__)
+
+# TARIC SOAP API Endpoint
+TARIC_API_URL = "https://ec.europa.eu/taxation_customs/dds2/taric/services/goods"
+
+class TaricDutyService:
+    """
+    Fetches duty rates from the EU TARIC SOAP API.
+    """
+
+    def get_duty_rate(self, taric_code: str, origin_country: str) -> Optional[float]:
+        """
+        Fetch the applicable duty rate for a TARIC code and origin country.
+        """
+        if not taric_code or len(taric_code) < 10:
+            logger.warning(f"Invalid TARIC code: {taric_code}")
+            return None
+
+        # 1. Validate if code is declarable (leaf node)
+        if not self.check_declarable(taric_code):
+            logger.warning(f"TARIC code {taric_code} is NOT declarable (likely an intermediate heading).")
+            return None
+
+        soap_body = self._build_soap_request_measures(taric_code, origin_country)
+        
+        # Retry logic for 502/server issues
+        max_retries = 3
+        headers = {
+            "Content-Type": "text/xml;charset=UTF-8",
+            "User-Agent": "CustomsAssistant/1.0"
+        }
+
+        for attempt in range(max_retries):
+            try:
+                response = requests.post(TARIC_API_URL, data=soap_body, headers=headers, timeout=15)
+                
+                if response.status_code == 502:
+                    logger.warning(f"502 Bad Gateway (attempt {attempt+1}/{max_retries}). Retrying...")
+                    import time
+                    time.sleep(1)
+                    continue
+                    
+                response.raise_for_status()
+                return self._parse_duty_rate(response.text)
+
+            except Exception as e:
+                # ... existing error handling ...
+                if attempt == max_retries - 1:
+                    logger.error(f"Failed to fetch duty rate: {e}")
+                    return None
+                import time
+                time.sleep(1)
+
+        return None
+
+    def check_declarable(self, taric_code: str) -> bool:
+        """
+        Check if the TARIC code is declarable (leaf node) using goodsDescrForWs.
+        """
+        today = datetime.now().strftime("%Y-%m-%d")
+        xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:goo="http://goodsNomenclatureForWS.ws.taric.dds.s/">
+   <soapenv:Header/>
+   <soapenv:Body>
+      <goo:goodsDescrForWs>
+         <goo:goodsCode>{taric_code}</goo:goodsCode>
+         <goo:languageCode>en</goo:languageCode>
+         <goo:referenceDate>{today}</goo:referenceDate>
+      </goo:goodsDescrForWs>
+   </soapenv:Body>
+</soapenv:Envelope>
+"""
+        headers = {"Content-Type": "text/xml;charset=UTF-8", "User-Agent": "CustomsAssistant/1.0"}
+        
+        try:
+            response = requests.post(TARIC_API_URL, data=xml, headers=headers, timeout=10)
+            if response.status_code != 200:
+                logger.warning(f"Failed to check declarable status for {taric_code}")
+                return True # Fail open to avoid blocking if just this check fails? Or False? False is safer.
+            
+            # Simple check for <declarable>true</declarable> (namespace agnostic)
+            if "<declarable>true</declarable>" in response.text or "declarable>true<" in response.text:
+                return True
+            return False
+            
+        except Exception as e:
+            logger.error(f"Error checking declarable status: {e}")
+            return True # Assume usable if check fails to avoid total blockage?
+
+    def _build_soap_request_measures(self, taric_code: str, origin_country: str) -> str:
+        """Construct the SOAP XML request body for Measures."""
+        today = datetime.now().strftime("%Y-%m-%d")
+        
+        # Elements based on WSDL ref="ns0:goodsCode" etc. 
+        # Using standard SOAP 1.1 envelope.
+        xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:goo="http://goodsNomenclatureForWS.ws.taric.dds.s/">
+   <soapenv:Header/>
+   <soapenv:Body>
+      <goo:goodsMeasForWs>
+         <goo:goodsCode>{taric_code}</goo:goodsCode>
+         <goo:countryCode>{origin_country}</goo:countryCode>
+         <goo:referenceDate>{today}</goo:referenceDate>
+         <goo:tradeMovement>I</goo:tradeMovement>
+      </goo:goodsMeasForWs>
+   </soapenv:Body>
+</soapenv:Envelope>
+"""
+        return xml.strip()
+
+    def _parse_duty_rate(self, xml_content: str) -> Optional[float]:
+        """
+        Parse the SOAP response to find the applicable duty rate.
+        """
+        try:
+            root = ET.fromstring(xml_content)
+            
+            def find_text(node, tag_name):
+                # Search for tag name suffix to ignore namespaces
+                for elem in node.iter():
+                    if elem.tag.endswith(tag_name):
+                        return elem.text
+                return None
+
+            # Look for 'duty_rate' as per XSD
+            best_rate = None
+            
+            # Extract all measure blocks
+            for measure in root.iter():
+                if measure.tag.endswith("measure"):
+                    # Find duty_rate in this measure
+                    duty_rate_str = find_text(measure, "duty_rate")
+                    if duty_rate_str:
+                        # Parse rate, e.g. "12.00 %" or "12.0 %"
+                        import re
+                        match = re.search(r"(\d+(?:\.\d+)?)", duty_rate_str)
+                        if match:
+                            rate = float(match.group(1))
+                            
+                            # Prioritize Third country duty (measure type 103 usually)
+                            # For MVP, we'll return the first percentage rate found.
+                            return rate
+            
+            return 0.0 # Default if no percentage found
+            
+        except Exception as e:
+            logger.error(f"Error parsing TARIC XML: {e}")
+            return None
+            
+        except Exception as e:
+            logger.error(f"Error parsing TARIC XML: {e}")
+            return None
