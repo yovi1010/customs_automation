@@ -13,6 +13,11 @@ from pydantic import BaseModel
 from customs_assistant.core.models import (
     Item, ClassificationResult, OriginResult, ECJRuling, AssistantResponse
 )
+from customs_assistant.batch.models import ProcessedLineItem, BatchJob
+from customs_assistant.batch.processor import BatchProcessor
+from customs_assistant.batch.export import generate_csv
+from customs_assistant.batch.models import UploadedInvoice
+from fastapi import UploadFile, File, Response
 from customs_assistant.core.session import CustomsAssistant
 from customs_assistant.core.logging_config import setup_logging
 
@@ -23,13 +28,15 @@ logger.info(f"API starting - logs: {log_file}")
 
 # Global assistant instance
 assistant: CustomsAssistant = None
+batch_processor: BatchProcessor = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialize assistant on startup."""
-    global assistant
+    global assistant, batch_processor
     assistant = CustomsAssistant()
+    batch_processor = BatchProcessor()
     logger.info("Customs Assistant initialized")
     yield
     logger.info("Customs Assistant shutdown")
@@ -165,6 +172,84 @@ async def get_session(session_id: str):
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
     return session
+
+
+@app.post("/batch/upload")
+async def batch_upload(file: UploadFile = File(...)):
+    """Upload an invoice for batch processing."""
+    content = await file.read()
+    
+    # Determine type from extension
+    ext = file.filename.split('.')[-1].lower() if '.' in file.filename else "txt"
+    if ext in ["xls", "xlsx"]:
+        file_type = "xlsx"
+    elif ext == "csv":
+        file_type = "csv"
+    elif ext in ["pdf"]:
+        file_type = "pdf"
+    elif ext in ["png", "jpg", "jpeg"]:
+        file_type = ext
+    else:
+        file_type = "txt"
+        
+    invoice = UploadedInvoice(
+        filename=file.filename,
+        file_type=file_type,
+        raw_content=content
+    )
+    
+    job_id = batch_processor.submit_job(invoice)
+    return {"job_id": job_id, "status": "processing"}
+
+
+@app.get("/batch/status/{job_id}")
+async def get_batch_status(job_id: str):
+    """Get status of a batch job."""
+    job = batch_processor.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+        
+    return {
+        "status": job.status,
+        "processed": job.processed_items,
+        "total": job.total_items,
+        "error": job.error
+    }
+
+
+@app.get("/batch/results/{job_id}", response_model=dict)
+async def get_batch_results(job_id: str):
+    """Get results for a batch job."""
+    job = batch_processor.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+        
+    return {"items": job.items}
+
+
+@app.put("/batch/item/{job_id}/{line_number}")
+async def update_batch_item(job_id: str, line_number: int, updates: dict):
+    """Update a specific line item."""
+    success = batch_processor.update_item(job_id, line_number, updates)
+    if not success:
+        raise HTTPException(status_code=404, detail="Item not found")
+    return {"success": True}
+
+
+@app.get("/batch/export/{job_id}")
+async def export_batch_csv(job_id: str):
+    """Export batch results as CSV."""
+    job = batch_processor.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+        
+    csv_content = generate_csv(job.items)
+    
+    return Response(
+        content=csv_content,
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=export_{job_id}.csv"}
+    )
 
 
 # ============================================================================

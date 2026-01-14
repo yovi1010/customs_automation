@@ -18,18 +18,28 @@ from typing import Optional
 import dash
 from dash import html, dcc, callback, Input, Output, State, no_update, ctx
 import dash_bootstrap_components as dbc
+import dash_ag_grid as dag  # Ensure dag is available
 
 from customs_assistant.core.session import CustomsAssistant
 from customs_assistant.core.models import SessionStage
 from customs_assistant.core.logging_config import setup_logging
+from customs_assistant.batch.processor import BatchProcessor
+from customs_assistant.batch.models import UploadedInvoice
+from customs_assistant.batch.export import generate_csv
+
+# Import new components
+from customs_assistant.app.components.upload_zone import create_upload_zone
+from customs_assistant.app.components.review_table import create_review_table
+from customs_assistant.app.components.detail_panel import create_detail_panel
 
 # Initialize logging first
 log_file = setup_logging()
 logger = logging.getLogger(__name__)
 logger.info(f"Dash UI starting - logs: {log_file}")
 
-# Initialize assistant
+# Initialize assistant and batch processor
 assistant = CustomsAssistant()
+batch_processor = BatchProcessor()
 
 # Initialize Dash app
 app = dash.Dash(
@@ -123,6 +133,34 @@ def create_results_panel():
         ]),
     ])
 
+def create_batch_tab():
+    """Create the content for the Batch Review tab."""
+    return html.Div([
+        dbc.Row([
+            dbc.Col([
+                html.H4("Batch Invoice Review", className="mb-3"),
+                create_upload_zone(),
+                
+                # Review Table Section (Initially hidden until processed)
+                html.Div(id="review-section", children=[
+                    dbc.Row([
+                        dbc.Col(html.H5("Review Items"), width=True),
+                        dbc.Col(
+                            dbc.Button("📥 Export CSV", id="btn-export-csv", color="success", size="sm"),
+                            width="auto"
+                        ),
+                    ], className="align-items-center mb-2"),
+                    
+                    create_review_table(),
+                    dcc.Download(id="download-csv"),
+                ], style={"display": "none"}),
+                
+            ], width=12) # Full width, side panel is Offcanvas
+        ]),
+        
+        create_detail_panel(),
+    ], className="p-3")
+
 
 # Main layout
 app.layout = dbc.Container([
@@ -132,14 +170,24 @@ app.layout = dbc.Container([
     dcc.Store(id="chat-messages", data=[]),
     dcc.Store(id="pending-message", data=""),  # For immediate display
     
-
-    
     create_header(),
     
-    dbc.Row([
-        dbc.Col([create_chat_area()], md=7),
-        dbc.Col([create_results_panel()], md=5),
+    dbc.Tabs([
+        dbc.Tab(
+            dbc.Row([
+                dbc.Col([create_chat_area()], md=7),
+                dbc.Col([create_results_panel()], md=5),
+            ], className="mt-3"),
+            label="💬 Chat Assistant",
+            tab_id="tab-chat"
+        ),
+        dbc.Tab(
+            create_batch_tab(),
+            label="📑 Batch Review",
+            tab_id="tab-batch"
+        ),
     ]),
+    
 ], fluid=True)
 
 
@@ -438,6 +486,204 @@ def process_message(pending_message, session_id, image_data, messages):
 # ============================================================================
 # Run server
 # ============================================================================
+
+
+# ============================================================================
+# Batch Processing Callbacks
+# ============================================================================
+
+@callback(
+    Output("batch-job-id", "data"),
+    Output("batch-poll-interval", "disabled"),
+    Output("upload-progress-container", "style"),
+    Output("batch-status-text", "children"),
+    Output("batch-progress", "value"),
+    Output("batch-progress", "label"),
+    Input("batch-upload", "contents"),
+    State("batch-upload", "filename"),
+    prevent_initial_call=True,
+)
+def handle_batch_upload(contents, filename):
+    """Handle batch file upload."""
+    if not contents:
+        return no_update
+        
+    logger.info(f"Batch upload started: {filename}")
+    
+    # helper to decode
+    content_type, content_string = contents.split(',')
+    decoded = base64.b64decode(content_string)
+    
+    # Determine type
+    ext = filename.split('.')[-1].lower() if '.' in filename else "txt"
+    file_type = "xlsx" if ext in ["xls", "xlsx"] else ext
+    
+    invoice = UploadedInvoice(
+        filename=filename,
+        file_type=file_type,
+        raw_content=decoded
+    )
+    
+    job_id = batch_processor.submit_job(invoice)
+    
+    return (
+        job_id,
+        False,  # Enable interval
+        {"display": "block"}, # Show progress
+        "Processing...",
+        0, "0%"
+    )
+
+
+@callback(
+    Output("batch-progress", "value", allow_duplicate=True),
+    Output("batch-progress", "label", allow_duplicate=True),
+    Output("batch-status-text", "children", allow_duplicate=True),
+    Output("batch-poll-interval", "disabled", allow_duplicate=True),
+    Output("review-section", "style"),
+    Output("batch-review-table", "rowData"),
+    Input("batch-poll-interval", "n_intervals"),
+    State("batch-job-id", "data"),
+    prevent_initial_call=True,
+)
+def poll_batch_status(n, job_id):
+    """Poll for batch job status."""
+    if not job_id:
+        return no_update
+        
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return no_update
+        
+    # Calculate progress
+    if job.total_items > 0:
+        progress = (job.processed_items / job.total_items) * 100
+    else:
+        progress = 5 if job.status == "processing" else 0
+        
+    label = f"{int(progress)}%"
+    status_text = f"Processing item {job.processed_items}/{job.total_items}..."
+    
+    if job.status == "complete":
+        # Prepare table data
+        items_data = []
+        for item in job.items:
+             d = item.model_dump() if hasattr(item, "model_dump") else item.dict()
+             if d.get("classification_confidence"):
+                 d["classification_confidence"] = d["classification_confidence"].value if hasattr(d["classification_confidence"], "value") else d["classification_confidence"]
+             items_data.append(d)
+             
+        return (
+            100, "100%", 
+            "Processing Complete!", 
+            True, # Disable interval
+            {"display": "block"}, # Show review section
+            items_data
+        )
+        
+    if job.status == "error":
+        return (
+            100, "Error", 
+            f"Error: {job.error}", 
+            True, 
+            no_update, 
+            no_update
+        )
+        
+    return progress, label, status_text, False, no_update, no_update
+
+
+@callback(
+    Output("detail-panel", "is_open"),
+    Output("detail-title", "children"),
+    Output("detail-subtitle", "children"),
+    Output("detail-classification-reasoning", "children"),
+    Output("detail-legal-notes", "children"),
+    Output("detail-origin-rule", "children"),
+    Output("detail-origin-docs", "children"),
+    Output("detail-origin-reasoning", "children"),
+    Output("detail-val-invoice", "children"),
+    Output("detail-val-rate", "children"),
+    Output("detail-val-duty", "children"),
+    Output("detail-val-total", "children"),
+    Output("detail-errors", "children"),
+    Input("batch-review-table", "selectedRows"),
+    prevent_initial_call=True,
+)
+def show_row_details(selected_rows):
+    """Show details in side panel when row selected."""
+    if not selected_rows:
+        return False, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+        
+    row = selected_rows[0]
+    
+    # Format details
+    legal_notes = row.get("legal_notes", [])
+    legal_notes_display = html.Ul([html.Li(n) for n in legal_notes]) if legal_notes else "None cited."
+    
+    docs = row.get("required_documents", [])
+    docs_display = html.Ul([html.Li(d) for d in docs]) if docs else "None specified."
+    
+    inv_val = float(row.get("invoice_value") or 0)
+    curr = row.get("currency", "EUR")
+    rate = float(row.get("duty_rate") or 0)
+    duty = float(row.get("duty_amount") or 0)
+    total = float(row.get("customs_value") or inv_val) + duty
+    
+    return (
+        True, 
+        f"Item #{row.get('line_number')}: {row.get('description')}",
+        f"TARIC: {row.get('taric_code')}",
+        row.get("classification_reasoning", "No reasoning available."),
+        legal_notes_display,
+        row.get("origin_rule", "N/A"),
+        docs_display,
+        row.get("origin_reasoning", "N/A"),
+        f"{inv_val:,.2f} {curr}",
+        f"{rate:.2f}%",
+        f"{duty:,.2f} {curr}",
+        f"{total:,.2f} {curr}",
+        row.get("error_message") or "None"
+    )
+
+@callback(
+    Output("download-csv", "data"),
+    Input("btn-export-csv", "n_clicks"),
+    State("batch-job-id", "data"),
+    prevent_initial_call=True,
+)
+def export_results(n_clicks, job_id):
+    """Export results to CSV."""
+    if not job_id:
+        return no_update
+        
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return no_update
+        
+    csv_string = generate_csv(job.items)
+    return dcc.send_string(csv_string, f"batch_export_{job_id}.csv")
+
+
+@callback(
+    Input("batch-review-table", "cellValueChanged"),
+    State("batch-job-id", "data"),
+    prevent_initial_call=True,
+)
+def update_backend_on_edit(cell_change, job_id):
+    """Sync table edits back to the batch processor."""
+    if not cell_change or not job_id:
+        return
+        
+    for change in cell_change:
+        data = change.get("data")
+        if data:
+            line_number = data.get("line_number")
+            field = change.get("colId")
+            value = change.get("newValue")
+            batch_processor.update_item(job_id, line_number, {field: value})
+            logger.info(f"Updated Item {line_number}: {field} = {value}")
+
 
 def main():
     """Run the Dash server."""

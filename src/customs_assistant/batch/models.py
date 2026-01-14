@@ -1,0 +1,69 @@
+"""
+Pydantic models for batch processing.
+"""
+
+from typing import Optional, List, Dict, Any
+from datetime import datetime
+from enum import Enum
+from pydantic import BaseModel, Field
+
+from customs_assistant.core.models import ConfidenceLevel, ClassificationResult, OriginResult, InvoiceData
+
+class JobStatus(str, Enum):
+    PROCESSING = "processing"
+    COMPLETE = "complete"
+    ERROR = "error"
+
+class UploadedInvoice(BaseModel):
+    """Represents an uploaded invoice file."""
+    filename: str
+    file_type: str  # pdf, csv, xlsx, image
+    raw_content: bytes
+    upload_timestamp: datetime = Field(default_factory=datetime.now)
+
+class ProcessedLineItem(BaseModel):
+    """A single line item from an invoice with processing results."""
+    line_number: int
+    description: str
+    
+    # Classification
+    taric_code: Optional[str] = None
+    taric_description: Optional[str] = None
+    classification_reasoning: Optional[str] = None
+    classification_confidence: Optional[ConfidenceLevel] = None
+    legal_notes: List[str] = Field(default_factory=list)
+    
+    # Origin
+    origin_country: Optional[str] = None
+    preference_eligible: Optional[bool] = None
+    preference_agreement: Optional[str] = None
+    origin_rule: Optional[str] = None
+    origin_reasoning: Optional[str] = None
+    required_documents: List[str] = Field(default_factory=list)
+    origin_confidence: Optional[ConfidenceLevel] = None
+    
+    # Valuation
+    invoice_value: Optional[float] = None
+    currency: str = "EUR"
+    incoterm: Optional[str] = None
+    customs_value: Optional[float] = None
+    duty_rate: Optional[float] = None
+    duty_amount: Optional[float] = None
+    valuation_confidence: Optional[ConfidenceLevel] = None
+    
+    # Overall status
+    status: str = "success"  # success, error
+    error_message: Optional[str] = None
+    
+    # Edit tracking
+    user_edited: bool = False
+    
+class BatchJob(BaseModel):
+    """A batch processing job."""
+    job_id: str
+    status: JobStatus = JobStatus.PROCESSING
+    upload_timestamp: datetime = Field(default_factory=datetime.now)
+    total_items: int = 0
+    processed_items: int = 0
+    items: List[ProcessedLineItem] = Field(default_factory=list)
+    error: Optional[str] = None
