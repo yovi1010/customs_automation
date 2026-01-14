@@ -5,9 +5,11 @@ End-to-end AI-powered customs classification, origin determination, and valuatio
 ## Features
 
 - **TARIC Classification**: One-shot classification with clarification flow (4-8 seconds vs 60s)
-- **ECJ Rulings**: Automatic search for relevant European Court of Justice decisions
-- **Origin Determination**: RAG-based preferential origin assessment
-- **Customs Valuation**: Document extraction and value calculation (coming soon)
+- **Live TARIC Integration**: Real-time duty rate fetching via the official EU SOAP API.
+- **Declarability Check**: Automatic validation to ensure TARIC codes are valid leaf nodes (headings are rejected).
+- **ECJ Rulings**: Automatic search for relevant European Court of Justice decisions.
+- **Origin Determination**: RAG-based preferential origin assessment.
+- **Customs Valuation**: Automated customs value calculation based on Incoterms (CIF, FOB, EXW, etc.) and invoice extractions.
 
 ## Architecture
 
@@ -16,9 +18,11 @@ src/customs_assistant/
 ├── core/           # LLM providers, models, session management
 ├── classification/ # TARIC code classification + ECJ search
 ├── origin/         # Origin determination (RAG)
-├── valuation/      # Customs value calculation
+├── valuation/      # Customs value calculation & live duty rates
+│   ├── calculator.py   # UCC valuation methods
+│   └── duty_service.py # Live EU TARIC SOAP API client
 ├── data/           # HS/CN notes, origin rules
-└── app/            # FastAPI + Dash UI
+└── app/            # FastAPI + Dash UI (WIP)
 ```
 
 ## Quick Start
@@ -41,6 +45,8 @@ python -m customs_assistant.app.chat_ui
 
 ## Usage
 
+### Classification & Origin
+
 ```python
 from customs_assistant import CustomsAssistant
 
@@ -59,6 +65,25 @@ origin = await assistant.determine_origin(
 )
 ```
 
+### Live Duty Rate & Valuation
+
+```python
+from customs_assistant.valuation.duty_service import TaricDutyService
+
+# Fetch live duty rate (validates if code is declarable)
+service = TaricDutyService()
+rate = service.get_duty_rate("8471300000", "US")  # Laptops from US
+print(f"Duty Rate: {rate}%")  # 0.0%
+```
+
+## Local Testing & Verification
+
+Several scripts are provided to test core integrations locally without the full UI:
+
+- `tests/test_taric_api.py`: Tests live connection to EU TARIC database with multiple scenarios.
+- `manual_verify_integration.py`: Simulates a full session (Classification -> Valuation -> Duty calculation).
+- `debug_taric_declarable.py`: Utility to check if a TARIC code is a valid leaf node for customs.
+
 ## Configuration
 
 ### Centralized Model Configuration
@@ -75,10 +100,8 @@ CUSTOMS_CLASSIFICATION_PROVIDER=openai
 CUSTOMS_CLASSIFICATION_MODEL=gpt-4o-mini
 
 # ECJ Search
-# Google: Native search (best results, requires billing)
-# OpenAI: Manual URL fetching (fallback)
-CUSTOMS_ECJ_PROVIDER=openai
-CUSTOMS_ECJ_MODEL=gpt-4o
+CUSTOMS_ECJ_PROVIDER=google
+CUSTOMS_ECJ_MODEL=gemini-2.0-flash
 
 # Origin determination
 CUSTOMS_ORIGIN_PROVIDER=openai
