@@ -7,9 +7,16 @@ import logging
 import uuid
 import json
 import base64
+import io
 import pandas as pd
 from datetime import datetime
 from typing import Dict, List, Optional
+
+try:
+    import pypdf
+    HAS_PYPDF = True
+except ImportError:
+    HAS_PYPDF = False
 
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem, UploadedInvoice, JobStatus, ConfidenceLevel
 from customs_assistant.core.session import CustomsAssistant
@@ -65,6 +72,71 @@ class BatchProcessor:
                         setattr(item, k, v)
                 return True
         return False
+
+    def _extract_pdf_text(self, content: bytes) -> str:
+        """Extract text from PDF bytes."""
+        if not HAS_PYPDF:
+            logger.warning("pypdf not installed, cannot extract PDF text")
+            return ""
+        try:
+            reader = pypdf.PdfReader(io.BytesIO(content))
+            text_parts = []
+            for page in reader.pages:
+                text_parts.append(page.extract_text() or "")
+            return "\n".join(text_parts)
+        except Exception as e:
+            logger.error(f"PDF extraction failed: {e}")
+            return ""
+
+    def _extract_excel_text(self, content: bytes) -> str:
+        """Extract text from Excel bytes as CSV-like format."""
+        try:
+            df = pd.read_excel(io.BytesIO(content), sheet_name=0)
+            return df.to_csv(index=False)
+        except Exception as e:
+            logger.error(f"Excel extraction failed: {e}")
+            return ""
+
+    def _get_required_documents(self, preference_eligible: bool, agreement: str) -> List[str]:
+        """
+        Return list of required documents based on origin/preference.
+        This is critical for customs compliance - agents need to know what paperwork is required.
+        """
+        docs = []
+        
+        if not preference_eligible:
+            # No preference - standard documentation
+            docs.append("Commercial Invoice")
+            docs.append("Packing List")
+            return docs
+        
+        # Preference claimed - need proof of origin
+        docs.append("Commercial Invoice")
+        docs.append("Packing List")
+        
+        # Map agreement to specific document requirements
+        agreement_lower = (agreement or "").lower()
+        
+        if "pem" in agreement_lower or "pan-euro-med" in agreement_lower:
+            docs.append("EUR-MED Movement Certificate or Origin Declaration")
+            docs.append("Supplier's Declaration (if not manufacturer)")
+        elif "gsp" in agreement_lower:
+            docs.append("Form A (GSP Certificate of Origin)")
+            docs.append("Registered Exporter Statement (REX) if applicable")
+        elif any(x in agreement_lower for x in ["ceta", "canada"]):
+            docs.append("Origin Declaration on Invoice")
+        elif any(x in agreement_lower for x in ["epa", "acp"]):
+            docs.append("EUR.1 Movement Certificate")
+        elif any(x in agreement_lower for x in ["uk", "tca"]):
+            docs.append("Statement on Origin")
+        else:
+            # Generic EU FTA requirements
+            docs.append("EUR.1 Movement Certificate or Origin Declaration")
+            docs.append("Long-Term Supplier's Declaration (LTSD) if applicable")
+        
+        docs.append("Transport Documents (Bill of Lading / AWB / CMR)")
+        
+        return docs
 
     async def _process_job(self, job_id: str, invoice: UploadedInvoice):
         """Main processing pipeline."""
@@ -140,28 +212,31 @@ class BatchProcessor:
         try:
             if invoice.file_type in ["png", "jpg", "jpeg"]:
                 # Image processing
-                # Encode bytes to base64 if not already (UploadedInvoice raw_content is bytes)
                 b64_img = base64.b64encode(invoice.raw_content).decode('utf-8')
                 response = await provider.generate_with_image(prompt, b64_img, json_mode=True)
+            elif invoice.file_type == "pdf":
+                # PDF processing - extract text first
+                text_content = self._extract_pdf_text(invoice.raw_content)
+                if not text_content.strip():
+                    # If no text extracted, try as image (scanned PDF)
+                    b64_img = base64.b64encode(invoice.raw_content).decode('utf-8')
+                    response = await provider.generate_with_image(prompt, b64_img, json_mode=True)
+                else:
+                    full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}"
+                    response = await provider.generate(full_prompt, json_mode=True)
+            elif invoice.file_type in ["xlsx", "xls"]:
+                # Excel processing
+                text_content = self._extract_excel_text(invoice.raw_content)
+                full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}"
+                response = await provider.generate(full_prompt, json_mode=True)
             else:
-                # Text/PDF processing (simplified: assuming text content is passed or extracted)
-                # For this demo, we'll assume PDF content is extracted to text or we pass base64pdf if provider supports it.
-                # Mistral/GPT-4o can handle text. 
-                # If raw_content is PDF bytes, we ideally need a PDF reader here.
-                # For robustness in this MVP, let's try to interpret raw_content as text if csv/txt.
-                text_content = ""
+                # CSV/Text processing
                 try:
                     text_content = invoice.raw_content.decode('utf-8')
-                except:
-                    text_content = f"Binary file (PDF/Excel) of size {len(invoice.raw_content)} bytes."
+                except UnicodeDecodeError:
+                    text_content = invoice.raw_content.decode('latin-1')
                 
-                # If it's a "real" PDF integration, we'd use pypdf or similar.
-                # For now, if decoding fails, we rely on the prompt to handle limited info or mock it?
-                # Actually, the user said "Upload Invoice -> OCR/Extract".
-                # To really support PDF, we need to extract text.
-                # I'll implement a basic text usage.
-                
-                full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}" # Truncate for safety
+                full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}"
                 response = await provider.generate(full_prompt, json_mode=True)
 
             # Clean response (remove markdown if present)
@@ -195,33 +270,32 @@ class BatchProcessor:
         item.preference_eligible = origin_result.qualifies_preferential
         item.preference_agreement = origin_result.agreement
         item.origin_reasoning = origin_result.explanation
-        item.required_documents = list(set([r.agreement for r in origin_result.applicable_rules])) # Simplified
         item.origin_confidence = origin_result.confidence
         
+        # Determine required documents based on origin rule
+        item.required_documents = self._get_required_documents(
+            origin_result.qualifies_preferential,
+            origin_result.agreement
+        )
+        
         # 3. Valuation & Duty
-        # Get Duty Rate
-        duty_rate = 0.0
+        # Get MFN Duty Rate (always store the actual rate for transparency)
+        mfn_duty_rate = 0.0
         try:
-             # Assuming we have a get_duty_rate method or similar in duty_service
-             # The existing TaricDutyService.get_duty_rate takes (taric_code, origin_country)
-             # Note: current duty_service implementations might vary, I need to be careful.
-             # In session.py, I saw `duty_service.get_duty_rate(taric_code, origin_country)`
-             # But I didn't check duty_service.py content. I'll trust session.py's usage pattern.
              dr = self.duty_service.get_duty_rate(item.taric_code, item.origin_country)
              if dr is not None:
-                 duty_rate = float(dr)
+                 mfn_duty_rate = float(dr)
         except Exception as e:
             logger.warning(f"Duty lookup failed: {e}")
             
-        item.duty_rate = duty_rate
+        item.duty_rate = mfn_duty_rate  # Always show MFN rate for transparency
         
-        # Calculate Duty Amount
+        # Calculate Duty Amount (0 if preference applies)
         val = item.invoice_value or 0.0
-        # If preference is yes, duty is 0
         if item.preference_eligible:
-             item.duty_rate = 0.0
-             
-        item.duty_amount = val * (item.duty_rate / 100.0)
+            item.duty_amount = 0.0  # Preferential rate
+        else:
+            item.duty_amount = val * (mfn_duty_rate / 100.0)
         item.customs_value = val # Simplified (no adjustments yet)
         item.valuation_confidence = ConfidenceLevel.MEDIUM # Placeholder
         

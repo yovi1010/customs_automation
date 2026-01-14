@@ -113,4 +113,4 @@ def create_review_table():
             },
             style={"height": "600px", "width": "100%"},
         )
-    ], id="table-container", style={"display": "none"})
+    ], id="table-container")
