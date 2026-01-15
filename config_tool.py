@@ -4,7 +4,7 @@ Config Tool - View and update Customs Assistant configuration.
 
 Usage:
     python config_tool.py                    # Show current config
-    python config_tool.py --set-classification gpt-4o  # Change classification model
+    python config_tool.py --set-classification gpt-5-mini  # Change classification model
     python config_tool.py --show-models      # Show all available models
 """
 
@@ -52,7 +52,7 @@ def show_config():
     print("\n" + "=" * 70)
     print("To change settings, edit your .env file or set environment variables:")
     print("  CUSTOMS_CLASSIFICATION_PROVIDER=openai")
-    print("  CUSTOMS_CLASSIFICATION_MODEL=gpt-4o-mini")
+    print("  CUSTOMS_CLASSIFICATION_MODEL=gpt-5-mini")
     print("=" * 70)
 
 
@@ -64,10 +64,8 @@ def show_models():
     
     print("\n🤖 OpenAI")
     print("   Fast & Cost-effective:")
-    print("     - gpt-4o-mini       (Recommended for most tasks)")
-    print("     - gpt-5-mini        (Newer, very fast)")
+    print("     - gpt-5-mini        (Recommended for most tasks)")
     print("   High Performance:")
-    print("     - gpt-4o            (Best accuracy)")
     print("     - o1-mini           (Advanced reasoning)")
     
     print("\n🧠 Anthropic")
@@ -85,9 +83,9 @@ def show_models():
     print("     - gemini-2.0-pro")
     
     print("\n💡 Recommendations:")
-    print("   Classification: gpt-4o-mini or claude-sonnet-4")
+    print("   Classification: gpt-5-mini or claude-sonnet-4")
     print("   ECJ Search: gemini-2.0-flash (only provider with web search)")
-    print("   Origin: gpt-4o-mini")
+    print("   Origin: gpt-5-mini")
     print("=" * 70)
 
 

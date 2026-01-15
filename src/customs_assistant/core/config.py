@@ -56,7 +56,7 @@ class CustomsConfig(BaseModel):
     ecj_search: ModelConfig = Field(
         default_factory=lambda: ModelConfig(
             provider=LLMProvider(os.getenv("CUSTOMS_ECJ_PROVIDER", "openai")),
-            model=os.getenv("CUSTOMS_ECJ_MODEL", "gpt-4o"),
+            model=os.getenv("CUSTOMS_ECJ_MODEL", "gpt-5-mini"),
             temperature=0.2,
             max_tokens=2048,
         )

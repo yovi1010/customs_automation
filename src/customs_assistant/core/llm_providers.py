@@ -48,7 +48,7 @@ class BaseLLMProvider(ABC):
 class OpenAIProvider(BaseLLMProvider):
     """OpenAI API provider (GPT-4o, GPT-5-mini, etc.)."""
     
-    def __init__(self, model: str = "gpt-4o-mini"):
+    def __init__(self, model: str = "gpt-5-mini"):
         from openai import AsyncOpenAI
         self.client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
         self.model = model
@@ -315,7 +315,7 @@ def get_llm_provider(
         model = config.model
     else:
         provider = provider or LLMProvider(os.getenv("CUSTOMS_LLM_PROVIDER", "openai"))
-        model = model or os.getenv("CUSTOMS_LLM_MODEL", "gpt-4o-mini")
+        model = model or os.getenv("CUSTOMS_LLM_MODEL", "gpt-5-mini")
     
     match provider:
         case LLMProvider.OPENAI:

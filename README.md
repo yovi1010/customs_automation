@@ -97,7 +97,7 @@ cp .env.example .env
 # Edit .env with your API keys and model preferences
 # Classification (TARIC code)
 CUSTOMS_CLASSIFICATION_PROVIDER=openai
-CUSTOMS_CLASSIFICATION_MODEL=gpt-4o-mini
+CUSTOMS_CLASSIFICATION_MODEL=gpt-5-mini
 
 # ECJ Search
 CUSTOMS_ECJ_PROVIDER=google
@@ -105,11 +105,11 @@ CUSTOMS_ECJ_MODEL=gemini-2.0-flash
 
 # Origin determination
 CUSTOMS_ORIGIN_PROVIDER=openai
-CUSTOMS_ORIGIN_MODEL=gpt-4o-mini
+CUSTOMS_ORIGIN_MODEL=gpt-5-mini
 
 # Valuation
 CUSTOMS_VALUATION_PROVIDER=openai
-CUSTOMS_VALUATION_MODEL=gpt-4o-mini
+CUSTOMS_VALUATION_MODEL=gpt-5-mini
 ```
 
 ### View Current Config
@@ -123,10 +123,10 @@ python config_tool.py --show-models # List all available models
 
 | Task | Provider | Model | Why |
 |------|----------|-------|-----|
-| Classification | OpenAI | gpt-4o-mini | Fast, accurate, cost-effective |
+| Classification | OpenAI | gpt-5-mini | Fast, accurate, cost-effective |
 | ECJ Search | Google | gemini-2.0-flash | Only provider with web search |
-| Origin | OpenAI | gpt-4o-mini | Good balance of speed/accuracy |
-| Valuation | OpenAI | gpt-4o-mini | Structured output for invoices |
+| Origin | OpenAI | gpt-5-mini | Good balance of speed/accuracy |
+| Valuation | OpenAI | gpt-5-mini | Structured output for invoices |
 
 ### Where Models Are Used
 
