@@ -99,9 +99,27 @@ class BTIDatabase:
         """
         logger.info(f"Appending new BTI decisions from: {new_csv_path}")
         
+        # Match the schema from load_csvs (including source_file column)
         self.conn.execute(f"""
             INSERT INTO bti
-            SELECT * FROM read_csv_auto('{new_csv_path}', header=true)
+            SELECT 
+                BTI_REFERENCE,
+                ISSUING_COUNTRY,
+                START_DATE_OF_VALIDITY,
+                END_DATE_OF_VALIDITY,
+                CAST(NOMENCLATURE_CODE AS VARCHAR) as NOMENCLATURE_CODE,
+                CLASSIFICATION_JUSTIFICATION,
+                STATUS,
+                INVALIDATION_REASON,
+                INVALIDATION_JUSTIFICATION,
+                LANGUAGE,
+                PLACE_OF_ISSUE,
+                DATE_OF_ISSUE,
+                NAME_AND_ADDRESS,
+                DESCRIPTION_OF_GOODS,
+                KEYWORDS,
+                filename AS source_file
+            FROM read_csv_auto('{new_csv_path}', header=true, ignore_errors=true, filename=true, types={{'NOMENCLATURE_CODE': 'VARCHAR'}})
         """)
         
         new_count = self.conn.execute(

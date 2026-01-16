@@ -282,3 +282,16 @@ Respond with JSON:
             legal_notes_used=data.get("legal_notes_used", []),
             needs_clarification=False,
         )
+    
+    def close(self):
+        """Close resources (BTI database connection)."""
+        if hasattr(self, 'bti_search') and self.bti_search:
+            self.bti_search.close()
+            logger.info("Closed BTI search engine")
+    
+    def __del__(self):
+        """Cleanup on deletion."""
+        try:
+            self.close()
+        except Exception:
+            pass  # Ignore errors during cleanup

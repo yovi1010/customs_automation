@@ -121,11 +121,17 @@ class BTISearchEngine:
         if not keywords:
             return []
 
-        # Build keyword search conditions (case-insensitive)
+        # Build parameterized keyword search (prevents SQL injection)
         keyword_conditions = " AND ".join([
-            f"(LOWER(DESCRIPTION_OF_GOODS) LIKE '%{kw.lower()}%' OR LOWER(KEYWORDS) LIKE '%{kw.lower()}%')"
-            for kw in keywords
+            "(LOWER(DESCRIPTION_OF_GOODS) LIKE ? OR LOWER(KEYWORDS) LIKE ?)"
+            for _ in keywords
         ])
+        
+        # Build params: each keyword needs 2 params (description + keywords field)
+        params = []
+        for kw in keywords:
+            safe_kw = f"%{kw.lower()}%"
+            params.extend([safe_kw, safe_kw])
         
         query = f"""
             SELECT 
@@ -147,15 +153,17 @@ class BTISearchEngine:
         
         if hs_prefix:
             clean_prefix = hs_prefix.replace(" ", "").replace(".", "")
-            query += f" AND NOMENCLATURE_CODE LIKE '{clean_prefix}%'"
+            query += " AND NOMENCLATURE_CODE LIKE ?"
+            params.append(f"{clean_prefix}%")
         
         if only_valid:
             query += " AND STATUS = 'VALID'"
         
         query += " ORDER BY DATE_OF_ISSUE DESC LIMIT ?"
+        params.append(limit)
         
         try:
-            results = self.db.conn.execute(query, [limit]).fetchall()
+            results = self.db.conn.execute(query, params).fetchall()
         except Exception as e:
             logger.warning(f"Error querying BTI table (might not exist): {e}")
             return []
