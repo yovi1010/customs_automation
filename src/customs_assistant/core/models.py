@@ -61,8 +61,19 @@ class ClassificationResult(BaseModel):
     reasoning: str = Field(..., description="Step-by-step reasoning citing legal notes")
     alternatives: list[Alternative] = Field(default_factory=list)
     legal_notes_used: list[str] = Field(default_factory=list)
+    bti_references: list["BTIDecision"] = Field(default_factory=list)
     needs_clarification: bool = False
     clarification_question: Optional[str] = None
+
+
+
+class LegalContext(BaseModel):
+    """Complete legal backing for a classification decision."""
+    bti_decisions: list["BTIDecision"] = Field(default_factory=list)
+    ecj_rulings: list["ECJRuling"] = Field(default_factory=list)
+    gir_rules_applied: list[str] = Field(default_factory=list)
+    cn_explanatory_notes: list[str] = Field(default_factory=list)
+    audit_summary: str = ""  # LLM-generated summary for human review
 
 
 class ClarificationRequest(BaseModel):
@@ -70,6 +81,30 @@ class ClarificationRequest(BaseModel):
     question: str
     options: list[str] = Field(default_factory=list)  # Suggested answers
     reason: str  # Why this info is needed
+
+
+# ============================================================================
+# ECJ Ruling Models
+# ============================================================================
+
+# ============================================================================
+# BTI Models
+# ============================================================================
+
+class BTIDecision(BaseModel):
+    """EU Binding Tariff Information decision."""
+    bti_reference: str              # BTI_REFERENCE
+    issuing_country: str            # ISSUING_COUNTRY
+    nomenclature_code: str          # NOMENCLATURE_CODE
+    description_of_goods: str       # DESCRIPTION_OF_GOODS
+    classification_justification: str  # CLASSIFICATION_JUSTIFICATION
+    keywords: Optional[str] = None  # KEYWORDS
+    start_date: Optional[str] = None   # START_DATE_OF_VALIDITY
+    end_date: Optional[str] = None     # END_DATE_OF_VALIDITY
+    status: Optional[str] = None       # STATUS
+    language: Optional[str] = None     # LANGUAGE
+    place_of_issue: Optional[str] = None  # PLACE_OF_ISSUE
+    date_of_issue: Optional[str] = None   # DATE_OF_ISSUE
 
 
 # ============================================================================

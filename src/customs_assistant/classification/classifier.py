@@ -13,6 +13,7 @@ from customs_assistant.core.models import (
 from customs_assistant.core.llm_providers import get_llm_provider, BaseLLMProvider
 from customs_assistant.core.config import get_classification_config
 from customs_assistant.classification.context import ContextEngine
+from customs_assistant.classification.bti_search import BTISearchEngine
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +101,7 @@ class TARICClassifier:
         self.context_engine = ContextEngine(data_path=data_path)
         config = get_classification_config()
         self.llm = llm_provider or get_llm_provider(config=config)
+        self.bti_search = BTISearchEngine()
         logger.info(f"Initialized classifier with {config.provider.value}/{config.model}")
     
     async def classify(self, item: Item) -> ClassificationResult:
@@ -140,7 +142,18 @@ class TARICClassifier:
             )
         
         # Parse response
-        return self._parse_response(response)
+        result = self._parse_response(response)
+
+        # Search for relevant BTI decisions if we have a code
+        if result.taric_code and not result.needs_clarification:
+            bti_decisions = self.bti_search.search_by_code(
+                result.taric_code,
+                limit=5
+            )
+            result.bti_references = bti_decisions
+            logger.info(f"Attached {len(bti_decisions)} BTI references for code {result.taric_code}")
+
+        return result
     
     async def classify_with_cn_refinement(self, item: Item) -> ClassificationResult:
         """

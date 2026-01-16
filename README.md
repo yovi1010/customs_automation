@@ -8,22 +8,25 @@ End-to-end AI-powered customs classification, origin determination, and valuatio
 - **Live TARIC Integration**: Real-time duty rate fetching via the official EU SOAP API.
 - **Declarability Check**: Automatic validation to ensure TARIC codes are valid leaf nodes (headings are rejected).
 - **ECJ Rulings**: Automatic search for relevant European Court of Justice decisions.
+- **BTI Search**: Integration with Binding Tariff Information database for precedent lookup.
+- **Audit Trail Export**: Generate exhaustive JSON/Markdown reports of classification decisions including legal context.
 - **Origin Determination**: RAG-based preferential origin assessment.
 - **Customs Valuation**: Automated customs value calculation based on Incoterms (CIF, FOB, EXW, etc.) and invoice extractions.
 
 ## Architecture
 
-```
 src/customs_assistant/
 ├── core/           # LLM providers, models, session management
 ├── classification/ # TARIC code classification + ECJ search
+│   ├── bti_search.py   # BTI database search
+│   └── ecj_search.py   # ECJ ruling search
 ├── origin/         # Origin determination (RAG)
 ├── valuation/      # Customs value calculation & live duty rates
 │   ├── calculator.py   # UCC valuation methods
 │   └── duty_service.py # Live EU TARIC SOAP API client
+├── export/         # Audit trail export (JSON/Markdown)
 ├── data/           # HS/CN notes, origin rules
 └── app/            # FastAPI + Dash UI (WIP)
-```
 
 ## Quick Start
 
@@ -38,6 +41,9 @@ export GOOGLE_API_KEY=...
 
 # Run API
 python -m customs_assistant.app.api
+
+# Setup BTI Database (One-time)
+python setup_bti_database.py --csv-dir data/bti_csvs
 
 # Run Chat UI
 python -m customs_assistant.app.chat_ui

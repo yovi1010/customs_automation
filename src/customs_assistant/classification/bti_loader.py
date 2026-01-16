@@ -1,0 +1,141 @@
+"""
+BTI Database Loader
+Loads BTI CSV files into DuckDB for fast querying.
+"""
+
+import duckdb
+import logging
+from pathlib import Path
+from typing import Optional
+
+logger = logging.getLogger(__name__)
+
+
+class BTIDatabase:
+    """Manages BTI decision database using DuckDB."""
+    
+    def __init__(self, db_path: str = "data/bti.duckdb"):
+        """
+        Initialize BTI database connection.
+        
+        Args:
+            db_path: Path to DuckDB database file
+        """
+        self.db_path = db_path
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        self.conn = duckdb.connect(db_path)
+        logger.info(f"Connected to BTI database: {db_path}")
+    
+    def load_csvs(self, csv_dir: str, force_reload: bool = False):
+        """
+        Load all BTI CSV files into database.
+        
+        Args:
+            csv_dir: Directory containing BTI CSV files
+            force_reload: If True, drop existing table and reload
+        """
+        csv_path = Path(csv_dir)
+        if not csv_path.exists():
+            raise FileNotFoundError(f"CSV directory not found: {csv_dir}")
+        
+        csv_pattern = str(csv_path / "*.csv")
+        
+        # Check if table exists
+        try:
+            table_exists = self.conn.execute(
+                "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'bti'"
+            ).fetchone()[0] > 0
+        except Exception:
+            table_exists = False
+        
+        if force_reload and table_exists:
+            logger.info("Dropping existing BTI table...")
+            self.conn.execute("DROP TABLE IF EXISTS bti")
+            table_exists = False
+        
+        if not table_exists:
+            logger.info(f"Loading BTI CSVs from: {csv_pattern}")
+            
+            # Load all CSVs into single table
+            self.conn.execute(f"""
+                CREATE TABLE bti AS 
+                SELECT 
+                    BTI_REFERENCE,
+                    ISSUING_COUNTRY,
+                    START_DATE_OF_VALIDITY,
+                    END_DATE_OF_VALIDITY,
+                    CAST(NOMENCLATURE_CODE AS VARCHAR) as NOMENCLATURE_CODE,
+                    CLASSIFICATION_JUSTIFICATION,
+                    STATUS,
+                    INVALIDATION_REASON,
+                    INVALIDATION_JUSTIFICATION,
+                    LANGUAGE,
+                    PLACE_OF_ISSUE,
+                    DATE_OF_ISSUE,
+                    NAME_AND_ADDRESS,
+                    DESCRIPTION_OF_GOODS,
+                    KEYWORDS,
+                    filename AS source_file
+                FROM read_csv_auto('{csv_pattern}', header=true, ignore_errors=true, filename=true, types={{'NOMENCLATURE_CODE': 'VARCHAR'}})
+            """)
+            
+            # Create indexes for fast lookup
+            logger.info("Creating indexes...")
+            self.conn.execute("CREATE INDEX IF NOT EXISTS idx_code ON bti(NOMENCLATURE_CODE)")
+            self.conn.execute("CREATE INDEX IF NOT EXISTS idx_status ON bti(STATUS)")
+            self.conn.execute("CREATE INDEX IF NOT EXISTS idx_country ON bti(ISSUING_COUNTRY)")
+            
+            row_count = self.conn.execute("SELECT COUNT(*) FROM bti").fetchone()[0]
+            logger.info(f"✅ Loaded {row_count:,} BTI decisions")
+        else:
+            logger.info("BTI table already exists, skipping load (use force_reload=True to reload)")
+    
+    def update_daily(self, new_csv_path: str):
+        """
+        Append new BTI decisions from daily update file.
+        
+        Args:
+            new_csv_path: Path to new CSV file with daily updates
+        """
+        logger.info(f"Appending new BTI decisions from: {new_csv_path}")
+        
+        self.conn.execute(f"""
+            INSERT INTO bti
+            SELECT * FROM read_csv_auto('{new_csv_path}', header=true)
+        """)
+        
+        new_count = self.conn.execute(
+            f"SELECT COUNT(*) FROM read_csv_auto('{new_csv_path}', header=true)"
+        ).fetchone()[0]
+        
+        logger.info(f"✅ Added {new_count:,} new BTI decisions")
+    
+    def get_stats(self) -> dict:
+        """Get database statistics."""
+        try:
+            stats = self.conn.execute("""
+                SELECT 
+                    COUNT(*) as total,
+                    COUNT(DISTINCT ISSUING_COUNTRY) as countries,
+                    COUNT(DISTINCT NOMENCLATURE_CODE) as unique_codes,
+                    COUNT(*) FILTER (WHERE STATUS = 'VALID') as valid_count
+                FROM bti
+            """).fetchone()
+            
+            return {
+                'total_decisions': stats[0],
+                'countries': stats[1],
+                'unique_codes': stats[2],
+                'valid_decisions': stats[3]
+            }
+        except duckdb.CatalogException:
+             return {
+                'total_decisions': 0,
+                'countries': 0,
+                'unique_codes': 0,
+                'valid_decisions': 0
+            }
+    
+    def close(self):
+        """Close database connection."""
+        self.conn.close()

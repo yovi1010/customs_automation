@@ -26,6 +26,8 @@ from customs_assistant.core.logging_config import setup_logging
 from customs_assistant.batch.processor import BatchProcessor
 from customs_assistant.batch.models import UploadedInvoice
 from customs_assistant.batch.export import generate_csv
+from customs_assistant.export.audit_trail import AuditTrailExporter
+from customs_assistant.core.models import LegalContext
 
 # Import new components
 from customs_assistant.app.components.upload_zone import create_upload_zone
@@ -130,6 +132,12 @@ def create_results_panel():
         dbc.Card([
             dbc.CardHeader("🌍 Origin"),
             dbc.CardBody(id="origin-result", children="No origin check yet"),
+        ]),
+        
+        # Export Control
+        html.Div([
+            dbc.Button("📄 Export Audit Trail", id="export-audit-btn", color="secondary", className="mt-3 w-100"),
+            dcc.Download(id="download-audit"),
         ]),
     ])
 
@@ -683,6 +691,39 @@ def update_backend_on_edit(cell_change, job_id):
             value = change.get("newValue")
             batch_processor.update_item(job_id, line_number, {field: value})
             logger.info(f"Updated Item {line_number}: {field} = {value}")
+
+
+@callback(
+    Output("download-audit", "data"),
+    Input("export-audit-btn", "n_clicks"),
+    State("session-id", "data"),
+    prevent_initial_call=True
+)
+def export_audit_trail_callback(n_clicks, session_id):
+    """Export audit trail for current session."""
+    if not session_id:
+        return no_update
+        
+    session = assistant.get_session(session_id)
+    if not session or not session.classification:
+        return no_update
+        
+    # Construct LegalContext from session data
+    legal_context = LegalContext(
+        bti_decisions=session.classification.bti_references,
+        ecj_rulings=session.ecj_rulings,
+        gir_rules_applied=session.classification.legal_notes_used,
+        # cn_explanatory_notes not currently in session, leave empty or add later
+        audit_summary=f"Audit trail generated for session {session_id}"
+    )
+    
+    # Export as JSON by default (could add option for Markdown)
+    json_output = AuditTrailExporter.to_json(session.classification, legal_context)
+    
+    return dict(
+        content=json_output,
+        filename=f"audit_trail_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+    )
 
 
 def main():
