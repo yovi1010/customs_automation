@@ -4,6 +4,7 @@ Searches for relevant customs classification rulings from EUR-Lex and CURIA.
 Supports both Google (with native search) and OpenAI (with manual URL fetching).
 """
 
+import json
 import logging
 import re
 import httpx
@@ -170,7 +171,7 @@ class ECJSearchEngine:
             logger.error("google-genai SDK not installed")
             return []
         
-        model_name = "gemini-3-flash-preview" # Or your config model
+        model_name = self.config.model
         
         # Configuration WITH Search
         tools_search = [types.Tool(google_search=types.GoogleSearch())]
@@ -250,7 +251,6 @@ class ECJSearchEngine:
 
     async def _parse_structured_response(self, json_str: str) -> list[ECJRuling]:
         """Parse the guaranteed JSON from the API and validate URLs."""
-        import json
         try:
             data = json.loads(json_str)
         except json.JSONDecodeError as e:
@@ -270,7 +270,7 @@ class ECJSearchEngine:
                 if url:
                     is_live = await self._check_url_liveness(url)
                     if not is_live:
-                         r["relevance"] += " [Wait: URL validity check failed]"
+                         r["relevance"] += " [Warning: URL validity check failed]"
                 
                 ruling = ECJRuling(
                     case_number=r.get("case_number", "Unknown"),
@@ -333,8 +333,6 @@ Return your findings in JSON format as specified."""
     
     def _parse_response(self, response: str, sources: list[dict]) -> list[ECJRuling]:
         """Legacy parser for non-structured responses (OpenAI/Anthropic)."""
-        import json
-        
         # Extract JSON from response
         json_match = re.search(r'```json\s*(.*?)\s*```', response, re.DOTALL)
         if json_match:
@@ -391,21 +389,31 @@ Return your findings in JSON format as specified."""
         """
         keyword_str = " ".join(keywords)
         
-        prompt = f"""Search for ECJ/CJEU customs classification rulings related to: {keyword_str}
-
-Focus on:
-- Combined Nomenclature interpretation
-- Tariff heading disputes
-- Classification methodology
-
-Return as JSON with "rulings" array as specified."""
-        
+        # Use the existing search flow with a synthetic query
         try:
-            response_text, sources = await self.provider.generate_with_search(
-                prompt=prompt,
-                system="You are a legal research assistant specializing in EU customs law.",
-            )
-            return self._parse_response(response_text, sources)[:max_results]
+            if self.config.provider == LLMProvider.GOOGLE:
+                rulings = await self._search_with_google_grounding(
+                    description=keyword_str,
+                    taric_code="",
+                    max_results=max_results
+                )
+            else:
+                rulings = await self._search_with_llm(
+                    description=keyword_str,
+                    taric_code="",
+                    max_results=max_results
+                )
+            return rulings[:max_results]
         except Exception as e:
             logger.error(f"ECJ keyword search failed: {e}")
             return []
+    
+    def close(self):
+        """Close resources (httpx client)."""
+        if hasattr(self, '_http_client') and self._http_client:
+            self._http_client.close()
+            logger.info("ECJSearchEngine: httpx client closed")
+    
+    def __del__(self):
+        """Destructor to ensure cleanup."""
+        self.close()
