@@ -118,8 +118,10 @@ class ECJRuling(BaseModel):
     date: Optional[str] = None
     taric_codes_discussed: list[str] = Field(default_factory=list)
     summary: str
-    relevance: str  # Why this ruling is relevant to the query
+    relevance: str = Field(description="Why this ruling is relevant (supports/contradicts)")
+    legal_principle: Optional[str] = Field(default=None, description="Legal principle or OPI rule applied")
     url: Optional[str] = None
+    confidence_score: float = Field(default=0.0, description="Relevance score (0.0-1.0)")
 
 
 # ============================================================================

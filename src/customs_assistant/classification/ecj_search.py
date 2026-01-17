@@ -7,53 +7,67 @@ Supports both Google (with native search) and OpenAI (with manual URL fetching).
 import logging
 import re
 import httpx
-from typing import Optional, List
+from typing import Optional, List, Dict, Any
+import asyncio
 
 from customs_assistant.core.models import ECJRuling, ConfidenceLevel, LLMProvider
-from customs_assistant.core.llm_providers import get_llm_provider, BaseLLMProvider
+from customs_assistant.core.llm_providers import get_llm_provider, BaseLLMProvider, GoogleProvider
 from customs_assistant.core.config import get_ecj_config
+
+# Schema for structured output
+RULING_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "rulings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "case_number": {"type": "string"},
+                    "title": {"type": "string"},
+                    "date": {"type": "string"},
+                    "taric_codes_discussed": {"type": "array", "items": {"type": "string"}},
+                    "legal_principle": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "relevance": {"type": "string"},
+                    "confidence_score": {"type": "number"},
+                    "gri_applied": {"type": "string"},
+                    "url": {"type": "string"}
+                },
+                "required": ["case_number", "title", "summary", "relevance", "confidence_score"]
+            }
+        },
+        "no_results_explanation": {"type": "string"}
+    }
+}
 
 logger = logging.getLogger(__name__)
 
 
-ECJ_SEARCH_PROMPT = """Search for relevant European Court of Justice (ECJ/CJEU) rulings about customs classification for:
+ECJ_SEARCH_PROMPT = """You are a Legal Customs Expert. Search for European Court of Justice (CJEU/ECJ) case law and Binding Tariff Information (BTI/OTI) relevant to:
 
 TARIC Code: {taric_code}
 Product: {product_description}
 HS Heading: {hs_heading}
 
-Look for:
-1. ECJ/CJEU cases about classification of similar products
-2. Rulings interpreting this specific tariff heading ({hs_heading})
-3. Cases discussing classification criteria for this type of goods
-4. Binding Tariff Information (BTI) decisions if relevant
+Search Criteria:
+1. Direct hits for HS Heading {hs_heading} and related Chapter Notes.
+2. Competing classifications (e.g., if the product is a mix, look for rulings on 'essential character' under GRI 3b).
+3. Cases where the 'objective characteristics and properties' were defined for similar goods.
+4. Include BTI (Binding Tariff Information) from the EBTI database if high-profile cases are absent.
 
-For each relevant ruling found, provide:
-- Case number (e.g., C-123/20)
-- Title/parties
-- Date
-- TARIC/HS codes discussed
-- Brief summary (2-3 sentences)
-- Why it's relevant to this classification
+Constraint: Ensure the "relevance" field explicitly mentions if the ruling supports or contradicts the user's proposed classification.
 
-Respond in JSON format:
-```json
-{{
-    "rulings": [
-        {{
-            "case_number": "C-XXX/YY",
-            "title": "Case title",
-            "date": "YYYY-MM-DD",
-            "taric_codes_discussed": ["XXXX.XX.XX.XX"],
-            "summary": "Brief summary of the ruling...",
-            "relevance": "Why this is relevant to the query...",
-            "url": "https://..."
-        }}
-    ]
-}}
-```
+Identify the **General Rule of Interpretation (GRI)** applied (e.g., GRI 1, GRI 3b, GRI 2a).
+Assign a **Confidence Score** (0.0 to 1.0):
+- 0.9-1.0: Exact product match + Exact Heading match.
+- 0.7-0.8: Similar product + Heading match.
+- 0.4-0.6: Analogous product or different heading but relevant principle.
+- <0.4: Weak relevance.
 
-If no relevant rulings are found, return an empty rulings array with an explanation."""
+Output JSON Format is enforced by schema. Ensure all fields are filled meaningfully."""
+
+
 
 
 class ECJSearchEngine:
@@ -136,26 +150,145 @@ class ECJSearchEngine:
         hs_heading: str, 
         max_results: int
     ) -> List[ECJRuling]:
-        """Search using Google Gemini with native search grounding."""
-        from customs_assistant.core.llm_providers import GoogleProviderWithSearch
-        
-        if not isinstance(self.provider, GoogleProviderWithSearch):
+        """
+        Search using Google Gemini.
+        Strategy: Try Search Grounding first. If Rate Limited (429), fall back to standard text generation.
+        """
+        # Check if provider is Google
+        if self.config.provider != LLMProvider.GOOGLE:
             logger.error("Google provider required for native search")
             return []
+            
+        try:
+            from google.genai import types
+            # Ensure client exists
+            if not hasattr(self.provider, "client"):
+                 logger.error("Provider missing client attribute")
+                 return []
+            client = self.provider.client
+        except ImportError:
+            logger.error("google-genai SDK not installed")
+            return []
         
-        urls = [
-            f"https://eur-lex.europa.eu/search.html?qid=&text={hs_heading}+tariff+classification",
-            "https://curia.europa.eu/juris/recherche.jsf",
-        ]
+        model_name = "gemini-3-flash-preview" # Or your config model
         
-        response_text, sources = await self.provider.generate_with_search(
-            prompt=prompt,
-            urls=urls,
-            system="You are a legal research assistant specializing in EU customs law and ECJ rulings.",
-            temperature=0.2,
+        # Configuration WITH Search
+        tools_search = [types.Tool(google_search=types.GoogleSearch())]
+        config_search = types.GenerateContentConfig(
+            temperature=0.1,
+            max_output_tokens=4096,
+            tools=tools_search,
+            response_mime_type="application/json",
+            response_schema=RULING_SCHEMA,
+            system_instruction="You are a legal research assistant specializing in EU customs law."
         )
-        
-        return self._parse_response(response_text, sources)[:max_results]
+
+        # Configuration WITHOUT Search (Standard LLM)
+        config_standard = types.GenerateContentConfig(
+            temperature=0.2, # Slightly higher for internal knowledge reasoning
+            max_output_tokens=4096,
+            # NO TOOLS HERE
+            response_mime_type="application/json",
+            response_schema=RULING_SCHEMA,
+            system_instruction="You are a legal research assistant. Use your internal knowledge of ECJ case law."
+        )
+
+        # --- Attempt 1: Try with Search Grounding ---
+        try:
+            logger.info("Attempting Gemini Search Grounding...")
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=config_search
+            )
+            # If successful, parse and return
+            if response and hasattr(response, 'text'):
+                return await self._parse_structured_response(response.text)
+
+        except Exception as e:
+            # Check specifically for Quota/Rate Limit errors
+            error_str = str(e)
+            if "429" in error_str or "RESOURCE_EXHAUSTED" in error_str:
+                logger.warning("⚠️ Search Grounding Quota Exceeded (429). Switching to Standard Generation mode.")
+            else:
+                # If it's a different error (like Auth), we might still want to try standard, 
+                # but let's log specifically.
+                logger.error(f"Search Grounding failed with error: {e}")
+
+        # --- Attempt 2: Fallback to Standard Generation (Internal Knowledge) ---
+        # We reach here if the try block failed or raised an exception
+        try:
+            logger.info("Falling back to internal knowledge (Standard LLM generation)...")
+            
+            # Slightly modify prompt to acknowledge no search
+            fallback_prompt = prompt + "\n\n(Note: access to live search is unavailable. Please rely on your training data regarding ECJ case law.)"
+            
+            response = client.models.generate_content(
+                model=model_name,
+                contents=fallback_prompt,
+                config=config_standard
+            )
+            
+            if response and hasattr(response, 'text'):
+                return await self._parse_structured_response(response.text)
+                
+        except Exception as e:
+            logger.error(f"Standard generation also failed: {e}")
+            
+        return []
+
+    async def _check_url_liveness(self, url: str) -> bool:
+        """Verify if a URL is accessible using a HEAD request."""
+        if not url or not url.startswith("http"):
+            return False
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                response = await client.head(url, follow_redirects=True)
+                return response.status_code < 400
+        except Exception:
+            return False
+
+    async def _parse_structured_response(self, json_str: str) -> list[ECJRuling]:
+        """Parse the guaranteed JSON from the API and validate URLs."""
+        import json
+        try:
+            data = json.loads(json_str)
+        except json.JSONDecodeError as e:
+            logger.error(f"Failed to parse JSON response: {e}")
+            logger.error(f"Raw response start: {json_str[:500]}") 
+            return []
+
+        try:
+            rulings_data = data.get("rulings", [])
+            
+            rulings = []
+            for r in rulings_data:
+                url = r.get("url", "")
+                
+                # Validation check
+                is_live = True
+                if url:
+                    is_live = await self._check_url_liveness(url)
+                    if not is_live:
+                         r["relevance"] += " [Wait: URL validity check failed]"
+                
+                ruling = ECJRuling(
+                    case_number=r.get("case_number", "Unknown"),
+                    title=r.get("title", ""),
+                    date=r.get("date"),
+                    taric_codes_discussed=r.get("taric_codes_discussed", []),
+                    summary=r.get("summary", ""),
+                    relevance=r.get("relevance", ""),
+                    legal_principle=f"{r.get('legal_principle', '')} (GRI: {r.get('gri_applied', 'N/A')})",
+                    url=url if is_live else None, 
+                    confidence_score=float(r.get("confidence_score", 0.0))
+                )
+                rulings.append(ruling)
+            return rulings
+            
+        except Exception as e:
+            logger.error(f"Schema validation/parsing failed: {e}")
+            return []
     
     async def _search_with_llm(
         self, 
@@ -187,8 +320,10 @@ Return your findings in JSON format as specified."""
             prompt=search_prompt,
             system="You are an expert EU customs classification legal researcher with deep knowledge of ECJ case law, tariff classification principles, and the Combined Nomenclature.",
             temperature=0.2,
+            json_mode=True, # Force JSON even in fallback
         )
         
+        # Legacy parser handles unstructured but JSON-containing strings better
         return self._parse_response(response_text, [])[:max_results]
     
     def _format_taric(self, code: str) -> str:
@@ -197,7 +332,7 @@ Return your findings in JSON format as specified."""
         return f"{code[:4]}.{code[4:6]}.{code[6:8]}.{code[8:10]}"
     
     def _parse_response(self, response: str, sources: list[dict]) -> list[ECJRuling]:
-        """Parse the search response into ECJRuling objects."""
+        """Legacy parser for non-structured responses (OpenAI/Anthropic)."""
         import json
         
         # Extract JSON from response
@@ -210,14 +345,12 @@ Return your findings in JSON format as specified."""
             if json_match:
                 json_str = json_match.group(0)
             else:
-                logger.warning(f"No JSON found in ECJ search response")
                 return []
         
         try:
             data = json.loads(json_str)
             rulings_data = data.get("rulings", [])
         except json.JSONDecodeError:
-            logger.warning(f"Failed to parse ECJ search JSON: {json_str[:200]}")
             return []
         
         rulings = []
@@ -232,24 +365,12 @@ Return your findings in JSON format as specified."""
                 taric_codes_discussed=r.get("taric_codes_discussed", []),
                 summary=r.get("summary", ""),
                 relevance=r.get("relevance", ""),
+                legal_principle=r.get("legal_principle"),
                 url=r.get("url"),
+                # Default low confidence for regex scraped results
+                confidence_score=0.5 
             )
             rulings.append(ruling)
-        
-        # Enrich with sources from Google Search grounding
-        for source in sources:
-            if "eur-lex" in source.get("url", "") or "curia" in source.get("url", ""):
-                # Check if we already have this source
-                url = source.get("url", "")
-                if not any(r.url == url for r in rulings):
-                    # Add as a potential relevant source
-                    rulings.append(ECJRuling(
-                        case_number="See source",
-                        title=source.get("title", "Related document"),
-                        summary="Potentially relevant source found via search.",
-                        relevance="Related to the tariff classification query.",
-                        url=url,
-                    ))
         
         return rulings
     

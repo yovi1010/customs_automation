@@ -178,7 +178,8 @@ class GoogleProvider(BaseLLMProvider):
     
     def __init__(self, model: str = "gemini-2.0-flash"):
         from google import genai
-        self.client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY"))
+        api_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
+        self.client = genai.Client(api_key=api_key)
         self.model = model
     
     async def generate(
