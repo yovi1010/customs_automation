@@ -14,17 +14,19 @@ logger = logging.getLogger(__name__)
 class BTIDatabase:
     """Manages BTI decision database using DuckDB."""
     
-    def __init__(self, db_path: str = "data/bti.duckdb"):
+    def __init__(self, db_path: str = "data/bti.duckdb", read_only: bool = False):
         """
         Initialize BTI database connection.
         
         Args:
             db_path: Path to DuckDB database file
+            read_only: Open database in read-only mode
         """
         self.db_path = db_path
-        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        self.conn = duckdb.connect(db_path)
-        logger.info(f"Connected to BTI database: {db_path}")
+        if not read_only:
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        self.conn = duckdb.connect(db_path, read_only=read_only)
+        logger.info(f"Connected to BTI database: {db_path} (read_only={read_only})")
     
     def load_csvs(self, csv_dir: str, force_reload: bool = False):
         """
@@ -71,7 +73,7 @@ class BTIDatabase:
                     INVALIDATION_JUSTIFICATION,
                     LANGUAGE,
                     PLACE_OF_ISSUE,
-                    DATE_OF_ISSUE,
+                    "DATE_OF _ISSUE" AS DATE_OF_ISSUE,
                     NAME_AND_ADDRESS,
                     DESCRIPTION_OF_GOODS,
                     KEYWORDS,
@@ -114,7 +116,7 @@ class BTIDatabase:
                 INVALIDATION_JUSTIFICATION,
                 LANGUAGE,
                 PLACE_OF_ISSUE,
-                DATE_OF_ISSUE,
+                "DATE_OF _ISSUE" AS DATE_OF_ISSUE,
                 NAME_AND_ADDRESS,
                 DESCRIPTION_OF_GOODS,
                 KEYWORDS,

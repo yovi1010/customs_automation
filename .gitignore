@@ -77,8 +77,9 @@ dmypy.json
 *.db
 *.sqlite
 *.sqlite3
+*.duckdb
 
 # Temporary files
 tmp/
 temp/
-*.tmp
+*.csv

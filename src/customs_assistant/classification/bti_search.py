@@ -16,14 +16,15 @@ logger = logging.getLogger(__name__)
 class BTISearchEngine:
     """Search engine for BTI decisions."""
     
-    def __init__(self, db_path: str = "data/bti.duckdb"):
+    def __init__(self, db_path: str = "data/bti.duckdb", read_only: bool = True):
         """
         Initialize BTI search engine.
         
         Args:
             db_path: Path to BTI DuckDB database
+            read_only: Open database in read-only mode
         """
-        self.db = BTIDatabase(db_path)
+        self.db = BTIDatabase(db_path, read_only=read_only)
     
     def search_by_code(
         self, 

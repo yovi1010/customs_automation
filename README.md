@@ -149,3 +149,5 @@ src/customs_assistant/
 └── valuation/
     └── extractor.py        ← Uses config.valuation
 ```
+
+Note: <https://ec.europa.eu/taxation_customs/dds2/ebti/daily_publications.jsp?Lang=en> --> to extract new BTI data
