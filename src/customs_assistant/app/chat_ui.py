@@ -510,12 +510,13 @@ def process_message(pending_message, session_id, image_data, messages):
     Output("batch-submit-btn", "disabled"),
     Input("batch-upload", "contents"),
     Input({"type": "remove-file-btn", "index": ALL}, "n_clicks"),
+    Input({"type": "set-primary-btn", "index": ALL}, "n_clicks"),
     State("batch-upload", "filename"),
     State("queued-files-store", "data"),
     prevent_initial_call=True,
 )
-def handle_file_queue(contents, remove_clicks, filenames, current_queue):
-    """Handle multi-file upload queue with add/remove functionality."""
+def handle_file_queue(contents, remove_clicks, primary_clicks, filenames, current_queue):
+    """Handle multi-file upload queue with add/remove and primary selection."""
     from dash import ctx
     from customs_assistant.app.components.upload_zone import create_file_queue_item
     
@@ -525,7 +526,17 @@ def handle_file_queue(contents, remove_clicks, filenames, current_queue):
     # Handle remove button clicks
     if isinstance(triggered_id, dict) and triggered_id.get("type") == "remove-file-btn":
         idx = triggered_id["index"]
+        removed_was_primary = any(f["index"] == idx and f.get("is_primary") for f in current_queue)
         current_queue = [f for f in current_queue if f["index"] != idx]
+        # If removed file was primary, make first remaining file primary
+        if removed_was_primary and current_queue:
+            current_queue[0]["is_primary"] = True
+    
+    # Handle set-primary button clicks
+    elif isinstance(triggered_id, dict) and triggered_id.get("type") == "set-primary-btn":
+        idx = triggered_id["index"]
+        for f in current_queue:
+            f["is_primary"] = (f["index"] == idx)
     
     # Handle new file uploads
     elif contents:
@@ -536,22 +547,40 @@ def handle_file_queue(contents, remove_clicks, filenames, current_queue):
         
         # Add new files to queue
         max_idx = max([f["index"] for f in current_queue], default=-1)
+        has_primary = any(f.get("is_primary") for f in current_queue)
+        
         for i, (content, fname) in enumerate(zip(contents, filenames)):
             ext = fname.split('.')[-1].lower()
             is_image = ext in ['png', 'jpg', 'jpeg', 'gif', 'webp']
+            # First file becomes primary if no primary exists
+            is_primary = (not has_primary and i == 0 and len(current_queue) == 0)
             current_queue.append({
                 "index": max_idx + 1 + i,
                 "filename": fname,
                 "content": content,
-                "preview": content if is_image else None
+                "preview": content if is_image else None,
+                "is_primary": is_primary
             })
+            if is_primary:
+                has_primary = True
+    
+    # Ensure at least one file is primary
+    if current_queue and not any(f.get("is_primary") for f in current_queue):
+        current_queue[0]["is_primary"] = True
     
     # Build queue UI
     queue_items = [
-        create_file_queue_item(f["filename"], f["index"], f.get("preview"))
+        create_file_queue_item(f["filename"], f["index"], f.get("is_primary", False), f.get("preview"))
         for f in current_queue
     ]
-    count_text = f"{len(current_queue)} file(s) ready"
+    
+    # Count text with document breakdown
+    primary_count = sum(1 for f in current_queue if f.get("is_primary"))
+    supporting_count = len(current_queue) - primary_count
+    if supporting_count > 0:
+        count_text = f"1 invoice + {supporting_count} supporting doc(s)"
+    else:
+        count_text = f"{len(current_queue)} file(s) ready"
     
     has_files = len(current_queue) > 0
     visible = {"display": "block"} if has_files else {"display": "none"}
@@ -578,6 +607,56 @@ def update_char_count(value):
     return f"{count} / 2000 characters"
 
 
+def _extract_text_from_supporting_doc(content: str, filename: str) -> str:
+    """Extract text content from supporting document for context."""
+    try:
+        # Decode base64 content
+        if ',' in content:
+            content_type, content_string = content.split(',')
+            decoded = base64.b64decode(content_string)
+        else:
+            decoded = base64.b64decode(content)
+        
+        ext = filename.split('.')[-1].lower()
+        
+        # For text-based files, decode directly
+        if ext in ['csv', 'txt']:
+            return f"\n--- {filename} ---\n{decoded.decode('utf-8', errors='ignore')[:3000]}"
+        
+        # For PDFs, extract text if pypdf available
+        if ext == 'pdf':
+            try:
+                import pypdf
+                import io
+                reader = pypdf.PdfReader(io.BytesIO(decoded))
+                text = ""
+                for page in reader.pages[:5]:  # First 5 pages max
+                    text += page.extract_text() or ""
+                if text.strip():
+                    return f"\n--- {filename} ---\n{text[:3000]}"
+            except:
+                pass
+        
+        # For images, note they'll need OCR (handled by processor)
+        if ext in ['png', 'jpg', 'jpeg', 'gif', 'webp']:
+            return f"\n--- {filename} ---\n[Image document - will be processed via OCR]"
+        
+        # For Excel, try to read first sheet
+        if ext in ['xlsx', 'xls']:
+            try:
+                import pandas as pd
+                import io
+                df = pd.read_excel(io.BytesIO(decoded), nrows=50)
+                return f"\n--- {filename} ---\n{df.to_string()[:3000]}"
+            except:
+                pass
+        
+        return f"\n--- {filename} ---\n[Unable to extract text]"
+    except Exception as e:
+        logger.warning(f"Failed to extract text from {filename}: {e}")
+        return f"\n--- {filename} ---\n[Extraction failed]"
+
+
 @callback(
     Output("batch-job-id", "data"),
     Output("batch-poll-interval", "disabled"),
@@ -595,19 +674,20 @@ def update_char_count(value):
     prevent_initial_call=True,
 )
 def handle_batch_submit(n_clicks, queued_files, context_text):
-    """Handle batch processing submit after preview."""
+    """Handle batch processing with primary invoice and supporting documents."""
     if not n_clicks or not queued_files:
         return no_update
     
-    # Process first file for now (multi-file batch coming soon)
-    # TODO: Extend to process all files in sequence
-    file_data = queued_files[0]
-    filename = file_data["filename"]
-    contents = file_data["content"]
+    # Find primary file (invoice to process)
+    primary_file = next((f for f in queued_files if f.get("is_primary")), queued_files[0])
+    supporting_files = [f for f in queued_files if f["index"] != primary_file["index"]]
     
-    logger.info(f"Batch submit started: {filename} with {len(queued_files)} file(s)")
+    filename = primary_file["filename"]
+    contents = primary_file["content"]
     
-    # Decode content
+    logger.info(f"Batch submit: primary={filename}, supporting={len(supporting_files)} doc(s)")
+    
+    # Decode primary content
     content_type, content_string = contents.split(',')
     decoded = base64.b64decode(content_string)
     
@@ -615,14 +695,33 @@ def handle_batch_submit(n_clicks, queued_files, context_text):
     ext = filename.split('.')[-1].lower() if '.' in filename else "txt"
     file_type = "xlsx" if ext in ["xls", "xlsx"] else ext
     
+    # Build combined context from user input + supporting docs
+    combined_context_parts = []
+    
+    if context_text:
+        combined_context_parts.append(f"=== User Notes ===\n{context_text}")
+    
+    if supporting_files:
+        combined_context_parts.append("\n=== Supporting Documents ===")
+        for sf in supporting_files:
+            extracted = _extract_text_from_supporting_doc(sf["content"], sf["filename"])
+            combined_context_parts.append(extracted)
+    
+    combined_context = "\n".join(combined_context_parts) if combined_context_parts else None
+    
     invoice = UploadedInvoice(
         filename=filename,
         file_type=file_type,
         raw_content=decoded,
-        additional_context=context_text  # Pass user's additional context
+        additional_context=combined_context
     )
     
     job_id = batch_processor.submit_job(invoice)
+    
+    # Status message
+    status_msg = f"Processing: {filename}"
+    if supporting_files:
+        status_msg += f" (with {len(supporting_files)} supporting doc(s))"
     
     return (
         job_id,
@@ -630,7 +729,7 @@ def handle_batch_submit(n_clicks, queued_files, context_text):
         {"display": "block"},  # Show progress
         "Starting...",
         0, "0%",
-        f"Processing: {filename}",
+        status_msg,
         {"display": "none"},  # Hide queue
         {"display": "none"},  # Hide context
         {"display": "none"},  # Hide submit

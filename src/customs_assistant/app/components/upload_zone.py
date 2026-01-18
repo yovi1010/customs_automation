@@ -108,8 +108,8 @@ def create_upload_zone():
     ], className="mb-4")
 
 
-def create_file_queue_item(filename: str, file_index: int, preview_src: str = None) -> html.Div:
-    """Create a single file queue item with preview and remove button."""
+def create_file_queue_item(filename: str, file_index: int, is_primary: bool = False, preview_src: str = None) -> html.Div:
+    """Create a single file queue item with primary toggle, preview, and remove button."""
     icon = _get_file_icon(filename)
     
     # Preview thumbnail for images
@@ -118,23 +118,48 @@ def create_file_queue_item(filename: str, file_index: int, preview_src: str = No
         preview_content = [
             html.Img(
                 src=preview_src,
-                style={"width": "50px", "height": "50px", "objectFit": "cover", "borderRadius": "4px"},
+                style={"width": "40px", "height": "40px", "objectFit": "cover", "borderRadius": "4px"},
                 className="me-2"
             )
         ]
     
+    # Document type badge
+    doc_type_badge = dbc.Badge(
+        "📋 Primary Invoice" if is_primary else "📎 Supporting Doc",
+        color="primary" if is_primary else "secondary",
+        className="me-2",
+        style={"fontSize": "10px"}
+    )
+    
     return html.Div([
+        # Left: Preview + filename
         html.Div([
             *preview_content,
-            html.Span(icon, style={"fontSize": "20px"}, className="me-2") if not preview_src else None,
-            html.Span(filename, className="text-truncate", style={"maxWidth": "200px"}),
+            html.Span(icon, style={"fontSize": "18px"}, className="me-2") if not preview_src else None,
+            html.Div([
+                html.Span(filename, className="text-truncate d-block", style={"maxWidth": "180px", "fontSize": "13px"}),
+                doc_type_badge,
+            ]),
+        ], className="d-flex align-items-center", style={"flex": "1"}),
+        
+        # Right: Primary toggle + remove
+        html.Div([
+            dbc.Button(
+                "Set as Primary",
+                id={"type": "set-primary-btn", "index": file_index},
+                color="outline-primary" if not is_primary else "primary",
+                size="sm",
+                className="me-2",
+                style={"fontSize": "11px"},
+                disabled=is_primary
+            ),
+            dbc.Button(
+                "✕",
+                id={"type": "remove-file-btn", "index": file_index},
+                color="link",
+                size="sm",
+                className="text-danger p-0",
+                style={"fontSize": "16px"}
+            ),
         ], className="d-flex align-items-center"),
-        dbc.Button(
-            "✕",
-            id={"type": "remove-file-btn", "index": file_index},
-            color="link",
-            size="sm",
-            className="text-danger p-0",
-            style={"fontSize": "16px"}
-        ),
     ], className="d-flex justify-content-between align-items-center p-2 border rounded mb-2 bg-white")
