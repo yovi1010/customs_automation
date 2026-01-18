@@ -25,6 +25,11 @@ class TaricDutyService:
         if not taric_code or len(taric_code) < 10:
             logger.warning(f"Invalid TARIC code: {taric_code}")
             return None
+        
+        # Guard against placeholder/fallback codes from failed classification
+        if taric_code == "0000000000":
+            logger.warning("Skipping duty lookup for placeholder code 0000000000")
+            return None
 
         # 1. Validate if code is declarable (leaf node)
         if not self.check_declarable(taric_code):

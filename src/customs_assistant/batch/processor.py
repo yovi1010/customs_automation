@@ -19,7 +19,7 @@ try:
 except ImportError:
     HAS_PYPDF = False
 
-from customs_assistant.batch.models import BatchJob, ProcessedLineItem, UploadedInvoice, JobStatus, ConfidenceLevel
+from customs_assistant.batch.models import BatchJob, ProcessedLineItem, UploadedInvoice, JobStatus, ConfidenceLevel, ItemStatus
 from customs_assistant.core.session import CustomsAssistant
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_valuation_config
@@ -184,19 +184,32 @@ class BatchProcessor:
             results = await asyncio.gather(*tasks, return_exceptions=True)
             
             # Update job with results
-            processed_count = 0
+            success_count = 0
+            warning_count = 0
+            error_count = 0
+            
             for i, result in enumerate(results):
+                item = job.items[i]
                 if isinstance(result, Exception):
                     logger.error(f"Item {i+1} failed: {result}")
-                    job.items[i].status = "error"
-                    job.items[i].error_message = str(result)
+                    item.status = ItemStatus.ERROR
+                    item.error_message = str(result)
+                    error_count += 1
+                elif item.status == ItemStatus.ERROR:
+                    # Item was processed but marked as error internally
+                    error_count += 1
+                elif item.taric_code == "0000000000":
+                    # Classification failed - mark as warning
+                    item.status = ItemStatus.WARNING
+                    item.error_message = "Classification failed - placeholder TARIC code"
+                    warning_count += 1
                 else:
-                    processed_count += 1
-                    # Result is updated item (in-place modification mostly, but good to be explicit)
+                    item.status = ItemStatus.SUCCESS
+                    success_count += 1
             
-            job.processed_items = processed_count
+            job.processed_items = success_count
             job.status = JobStatus.COMPLETE
-            logger.info(f"Job {job_id} complete. {processed_count}/{job.total_items} successful.")
+            logger.info(f"Job {job_id} complete. {success_count} successful, {warning_count} warnings, {error_count} errors (total: {job.total_items}).")
             
         except Exception as e:
             logger.error(f"Job {job_id} failed completely: {e}", exc_info=True)

@@ -14,6 +14,13 @@ class JobStatus(str, Enum):
     COMPLETE = "complete"
     ERROR = "error"
 
+class ItemStatus(str, Enum):
+    """Processing status for individual line items."""
+    PENDING = "pending"
+    SUCCESS = "success"
+    WARNING = "warning"  # Processed with issues (e.g. placeholder TARIC code)
+    ERROR = "error"      # Failed to process
+
 class UploadedInvoice(BaseModel):
     """Represents an uploaded invoice file."""
     filename: str
@@ -52,7 +59,7 @@ class ProcessedLineItem(BaseModel):
     valuation_confidence: Optional[ConfidenceLevel] = None
     
     # Overall status
-    status: str = "success"  # success, error
+    status: ItemStatus = ItemStatus.PENDING
     error_message: Optional[str] = None
     
     # Edit tracking

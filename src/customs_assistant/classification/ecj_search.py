@@ -194,27 +194,38 @@ class ECJSearchEngine:
             system_instruction="You are a legal research assistant. Use your internal knowledge of ECJ case law."
         )
 
-        # --- Attempt 1: Try with Search Grounding ---
-        try:
-            logger.info("Attempting Gemini Search Grounding...")
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=config_search
-            )
-            # If successful, parse and return
-            if response and hasattr(response, 'text'):
-                return await self._parse_structured_response(response.text)
+        # --- Attempt 1: Try with Search Grounding (with exponential backoff for 429) ---
+        max_retries = 3
+        base_delay = 1.0  # seconds
+        
+        for attempt in range(max_retries):
+            try:
+                logger.info(f"Attempting Gemini Search Grounding (attempt {attempt + 1}/{max_retries})...")
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=config_search
+                )
+                # If successful, parse and return
+                if response and hasattr(response, 'text'):
+                    return await self._parse_structured_response(response.text)
+                break  # Exit retry loop if we got a response (even if empty)
 
-        except Exception as e:
-            # Check specifically for Quota/Rate Limit errors
-            error_str = str(e)
-            if "429" in error_str or "RESOURCE_EXHAUSTED" in error_str:
-                logger.warning("⚠️ Search Grounding Quota Exceeded (429). Switching to Standard Generation mode.")
-            else:
-                # If it's a different error (like Auth), we might still want to try standard, 
-                # but let's log specifically.
-                logger.error(f"Search Grounding failed with error: {e}")
+            except Exception as e:
+                error_str = str(e)
+                if "429" in error_str or "RESOURCE_EXHAUSTED" in error_str:
+                    if attempt < max_retries - 1:
+                        delay = base_delay * (2 ** attempt)  # 1s, 2s, 4s
+                        logger.warning(f"⚠️ Search Grounding rate limited (429). Retrying in {delay}s... (attempt {attempt + 1}/{max_retries})")
+                        await asyncio.sleep(delay)
+                        continue
+                    else:
+                        logger.warning("⚠️ Search Grounding Quota Exceeded after all retries. Switching to Standard Generation mode.")
+                else:
+                    # If it's a different error (like Auth), we might still want to try standard, 
+                    # but let's log specifically.
+                    logger.error(f"Search Grounding failed with error: {e}")
+                break  # Don't retry for non-429 errors
 
         # --- Attempt 2: Fallback to Standard Generation (Internal Knowledge) ---
         # We reach here if the try block failed or raised an exception
@@ -389,20 +400,18 @@ Return your findings in JSON format as specified."""
         """
         keyword_str = " ".join(keywords)
         
-        # Use the existing search flow with a synthetic query
+        # Build a synthetic search using the main search method
+        prompt = ECJ_SEARCH_PROMPT.format(
+            taric_code="",
+            product_description=keyword_str,
+            hs_heading="",
+        )
+        
         try:
             if self.config.provider == LLMProvider.GOOGLE:
-                rulings = await self._search_with_google_grounding(
-                    description=keyword_str,
-                    taric_code="",
-                    max_results=max_results
-                )
+                rulings = await self._search_with_google(prompt, "", max_results)
             else:
-                rulings = await self._search_with_llm(
-                    description=keyword_str,
-                    taric_code="",
-                    max_results=max_results
-                )
+                rulings = await self._search_with_llm(prompt, "", max_results)
             return rulings[:max_results]
         except Exception as e:
             logger.error(f"ECJ keyword search failed: {e}")

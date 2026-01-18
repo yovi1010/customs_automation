@@ -58,7 +58,7 @@ class CustomsConfig(BaseModel):
             provider=LLMProvider(os.getenv("CUSTOMS_ECJ_PROVIDER", "openai")),
             model=os.getenv("CUSTOMS_ECJ_MODEL", "gpt-5-mini"),
             temperature=0.2,
-            max_tokens=2048,
+            max_tokens=4096,
         )
     )
     

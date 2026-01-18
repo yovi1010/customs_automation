@@ -6,6 +6,7 @@ Supports OpenAI, Anthropic, and Google Gemini.
 import os
 import json
 import logging
+import asyncio
 from abc import ABC, abstractmethod
 from typing import Optional
 from dotenv import load_dotenv
@@ -201,8 +202,9 @@ class GoogleProvider(BaseLLMProvider):
         if json_mode:
             config.response_mime_type = "application/json"
         
-        # Note: google-genai uses sync API; wrap if needed
-        response = self.client.models.generate_content(
+        # google-genai uses sync API; run in thread for proper async
+        response = await asyncio.to_thread(
+            self.client.models.generate_content,
             model=self.model,
             contents=prompt,
             config=config,
@@ -237,7 +239,9 @@ class GoogleProvider(BaseLLMProvider):
             types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
         ]
         
-        response = self.client.models.generate_content(
+        # google-genai uses sync API; run in thread for proper async
+        response = await asyncio.to_thread(
+            self.client.models.generate_content,
             model=self.model,
             contents=contents,
             config=config,
@@ -276,7 +280,8 @@ class GoogleProviderWithSearch(GoogleProvider):
         if system:
             config.system_instruction = system
         
-        response = self.client.models.generate_content(
+        response = await asyncio.to_thread(
+            self.client.models.generate_content,
             model=self.model,
             contents=prompt,
             config=config,

@@ -79,7 +79,7 @@ def create_review_table():
             "headerName": "Duty Rate", 
             "field": "duty_rate", 
             "width": 100,
-            "valueFormatter": {"function": "d3.format('.1f')(params.value) + '%'"}
+            "valueFormatter": {"function": "params.value == null ? 'N/A' : d3.format('.1f')(params.value) + '%'"}
         },
         {
             "headerName": "Duty €", 
@@ -93,7 +93,10 @@ def create_review_table():
             "width": 100,
             "cellStyle": {
                 "styleConditions": [
-                    {"condition": "params.value == 'error'", "style": {"color": "red"}}
+                    {"condition": "params.value == 'error' || params.value == 'ItemStatus.ERROR'", "style": {"backgroundColor": "#f8d7da", "color": "#721c24"}},
+                    {"condition": "params.value == 'warning' || params.value == 'ItemStatus.WARNING'", "style": {"backgroundColor": "#fff3cd", "color": "#856404"}},
+                    {"condition": "params.value == 'success' || params.value == 'ItemStatus.SUCCESS'", "style": {"backgroundColor": "#d4edda", "color": "#155724"}},
+                    {"condition": "params.value == 'pending' || params.value == 'ItemStatus.PENDING'", "style": {"backgroundColor": "#e2e3e5", "color": "#383d41"}}
                 ]
             }
         },
