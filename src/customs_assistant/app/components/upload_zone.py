@@ -1,45 +1,101 @@
 """
 Upload zone component for batch processing.
+Multi-file upload with preview, removal, and optional text context.
 """
 
 from dash import html, dcc
 import dash_bootstrap_components as dbc
 
+
+def _get_file_icon(filename: str) -> str:
+    """Return emoji icon based on file type."""
+    ext = filename.split('.')[-1].lower() if '.' in filename else ''
+    icons = {
+        'pdf': '📄', 'xlsx': '📊', 'xls': '📊', 'csv': '📋',
+        'png': '🖼️', 'jpg': '🖼️', 'jpeg': '🖼️', 'gif': '🖼️', 'webp': '🖼️'
+    }
+    return icons.get(ext, '📎')
+
+
 def create_upload_zone():
-    """Create the file upload area."""
+    """Create the file upload area with multi-file support and preview."""
     return html.Div([
-        dcc.Upload(
-            id="batch-upload",
-            children=html.Div([
-                html.Div("📂", style={"fontSize": "40px", "marginBottom": "10px"}),
-                html.H5("Drag and Drop Invoice"),
-                html.P("Supports PDF, Excel, CSV, or Image (relying on OCR)", className="text-muted"),
-                dbc.Button("Select File", color="primary", outline=True, className="mt-2"),
-            ]),
-            style={
-                "width": "100%",
-                "height": "250px",
-                "lineHeight": "normal",
-                "borderWidth": "2px",
-                "borderStyle": "dashed",
-                "borderRadius": "10px",
-                "textAlign": "center",
-                "display": "flex",
-                "flexDirection": "column",
-                "justifyContent": "center",
-                "alignItems": "center",
-                "borderColor": "#dee2e6",
-                "backgroundColor": "#f8f9fa",
-                "cursor": "pointer",
-            },
-            # Allow multiple files? No, single invoice for now
-            multiple=False
-        ),
+        # Step 1: Upload Area
+        html.Div([
+            html.H6("Step 1: Upload Files", className="mb-3"),
+            dcc.Upload(
+                id="batch-upload",
+                children=html.Div([
+                    html.Div("📂", style={"fontSize": "40px", "marginBottom": "10px"}),
+                    html.H5("Drag and Drop Invoices"),
+                    html.P("Supports PDF, Excel, CSV, or Images (OCR)", className="text-muted small"),
+                    dbc.Button("Select Files", color="primary", outline=True, className="mt-2"),
+                ]),
+                style={
+                    "width": "100%",
+                    "minHeight": "180px",
+                    "lineHeight": "normal",
+                    "borderWidth": "2px",
+                    "borderStyle": "dashed",
+                    "borderRadius": "10px",
+                    "textAlign": "center",
+                    "display": "flex",
+                    "flexDirection": "column",
+                    "justifyContent": "center",
+                    "alignItems": "center",
+                    "borderColor": "#dee2e6",
+                    "backgroundColor": "#f8f9fa",
+                    "cursor": "pointer",
+                },
+                multiple=True  # Enable multi-file upload
+            ),
+        ]),
+        
+        # Step 2: File Queue/Preview (hidden initially)
+        html.Div(id="file-queue-container", children=[
+            html.H6("Step 2: Review Files", className="mb-2 mt-3"),
+            html.Div(id="file-queue-list", children=[], className="mb-2"),
+            html.Small(id="file-queue-count", className="text-muted"),
+        ], style={"display": "none"}),
+        
+        # Store for queued files (list of {filename, content, preview})
+        dcc.Store(id="queued-files-store", data=[]),
+        
+        # Step 3: Additional Context (collapsible)
+        html.Div([
+            html.H6("Step 3: Additional Context (Optional)", className="mb-2 mt-3"),
+            dbc.Collapse([
+                dbc.Textarea(
+                    id="batch-context-input",
+                    placeholder="Paste any additional context here: emails, special instructions, material specs, origin certificates, etc.",
+                    style={"height": "100px", "resize": "vertical"},
+                    maxLength=2000,
+                    className="mb-1"
+                ),
+                html.Small("0 / 2000 characters", id="context-char-count", className="text-muted"),
+            ], id="context-collapse", is_open=True),
+        ], id="context-section", style={"display": "none"}),
+        
+        # Step 4: Submit Button (hidden until files queued)
+        html.Div([
+            html.Hr(className="my-3"),
+            dbc.Button(
+                [html.I(className="bi bi-play-fill me-2"), "Start Processing"],
+                id="batch-submit-btn",
+                color="success",
+                size="lg",
+                className="w-100",
+                disabled=True
+            ),
+        ], id="submit-section", style={"display": "none"}),
         
         # Progress section (hidden initially)
         html.Div(id="upload-progress-container", children=[
             html.Div([
-                html.Strong(id="upload-filename"),
+                html.Div([
+                    html.Strong(id="upload-filename"),
+                    dbc.Spinner(size="sm", color="primary", spinner_class_name="ms-2"),
+                ], className="d-flex align-items-center"),
                 dbc.Progress(id="batch-progress", value=0, label="0%", striped=True, animated=True, className="mt-2"),
                 html.P(id="batch-status-text", className="text-muted small mt-1"),
             ], className="mt-3 p-3 border rounded bg-light")
@@ -47,6 +103,38 @@ def create_upload_zone():
         
         # Store for job ID
         dcc.Store(id="batch-job-id"),
-        dcc.Interval(id="batch-poll-interval", interval=2000, disabled=True),
+        dcc.Interval(id="batch-poll-interval", interval=1000, disabled=True),  # Faster polling for streaming
         
     ], className="mb-4")
+
+
+def create_file_queue_item(filename: str, file_index: int, preview_src: str = None) -> html.Div:
+    """Create a single file queue item with preview and remove button."""
+    icon = _get_file_icon(filename)
+    
+    # Preview thumbnail for images
+    preview_content = []
+    if preview_src:
+        preview_content = [
+            html.Img(
+                src=preview_src,
+                style={"width": "50px", "height": "50px", "objectFit": "cover", "borderRadius": "4px"},
+                className="me-2"
+            )
+        ]
+    
+    return html.Div([
+        html.Div([
+            *preview_content,
+            html.Span(icon, style={"fontSize": "20px"}, className="me-2") if not preview_src else None,
+            html.Span(filename, className="text-truncate", style={"maxWidth": "200px"}),
+        ], className="d-flex align-items-center"),
+        dbc.Button(
+            "✕",
+            id={"type": "remove-file-btn", "index": file_index},
+            color="link",
+            size="sm",
+            className="text-danger p-0",
+            style={"fontSize": "16px"}
+        ),
+    ], className="d-flex justify-content-between align-items-center p-2 border rounded mb-2 bg-white")

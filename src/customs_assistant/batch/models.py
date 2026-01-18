@@ -26,6 +26,7 @@ class UploadedInvoice(BaseModel):
     filename: str
     file_type: str  # pdf, csv, xlsx, image
     raw_content: bytes
+    additional_context: Optional[str] = None  # User-provided context (emails, instructions)
     upload_timestamp: datetime = Field(default_factory=datetime.now)
 
 class ProcessedLineItem(BaseModel):

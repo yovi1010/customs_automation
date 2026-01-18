@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Optional
 
 import dash
-from dash import html, dcc, callback, Input, Output, State, no_update, ctx
+from dash import html, dcc, callback, Input, Output, State, no_update, ctx, ALL
 import dash_bootstrap_components as dbc
 import dash_ag_grid as dag  # Ensure dag is available
 
@@ -501,24 +501,113 @@ def process_message(pending_message, session_id, image_data, messages):
 # ============================================================================
 
 @callback(
+    Output("queued-files-store", "data"),
+    Output("file-queue-container", "style"),
+    Output("file-queue-list", "children"),
+    Output("file-queue-count", "children"),
+    Output("context-section", "style"),
+    Output("submit-section", "style"),
+    Output("batch-submit-btn", "disabled"),
+    Input("batch-upload", "contents"),
+    Input({"type": "remove-file-btn", "index": ALL}, "n_clicks"),
+    State("batch-upload", "filename"),
+    State("queued-files-store", "data"),
+    prevent_initial_call=True,
+)
+def handle_file_queue(contents, remove_clicks, filenames, current_queue):
+    """Handle multi-file upload queue with add/remove functionality."""
+    from dash import ctx
+    from customs_assistant.app.components.upload_zone import create_file_queue_item
+    
+    triggered_id = ctx.triggered_id
+    current_queue = current_queue or []
+    
+    # Handle remove button clicks
+    if isinstance(triggered_id, dict) and triggered_id.get("type") == "remove-file-btn":
+        idx = triggered_id["index"]
+        current_queue = [f for f in current_queue if f["index"] != idx]
+    
+    # Handle new file uploads
+    elif contents:
+        # Normalize to lists
+        if not isinstance(contents, list):
+            contents = [contents]
+            filenames = [filenames]
+        
+        # Add new files to queue
+        max_idx = max([f["index"] for f in current_queue], default=-1)
+        for i, (content, fname) in enumerate(zip(contents, filenames)):
+            ext = fname.split('.')[-1].lower()
+            is_image = ext in ['png', 'jpg', 'jpeg', 'gif', 'webp']
+            current_queue.append({
+                "index": max_idx + 1 + i,
+                "filename": fname,
+                "content": content,
+                "preview": content if is_image else None
+            })
+    
+    # Build queue UI
+    queue_items = [
+        create_file_queue_item(f["filename"], f["index"], f.get("preview"))
+        for f in current_queue
+    ]
+    count_text = f"{len(current_queue)} file(s) ready"
+    
+    has_files = len(current_queue) > 0
+    visible = {"display": "block"} if has_files else {"display": "none"}
+    
+    return (
+        current_queue,
+        visible,  # file-queue-container
+        queue_items,
+        count_text,
+        visible,  # context-section
+        visible,  # submit-section
+        not has_files  # submit disabled if no files
+    )
+
+
+@callback(
+    Output("context-char-count", "children"),
+    Input("batch-context-input", "value"),
+    prevent_initial_call=True,
+)
+def update_char_count(value):
+    """Update character count for context input."""
+    count = len(value or "")
+    return f"{count} / 2000 characters"
+
+
+@callback(
     Output("batch-job-id", "data"),
     Output("batch-poll-interval", "disabled"),
     Output("upload-progress-container", "style"),
     Output("batch-status-text", "children"),
     Output("batch-progress", "value"),
     Output("batch-progress", "label"),
-    Input("batch-upload", "contents"),
-    State("batch-upload", "filename"),
+    Output("upload-filename", "children"),
+    Output("file-queue-container", "style", allow_duplicate=True),
+    Output("context-section", "style", allow_duplicate=True),
+    Output("submit-section", "style", allow_duplicate=True),
+    Input("batch-submit-btn", "n_clicks"),
+    State("queued-files-store", "data"),
+    State("batch-context-input", "value"),
     prevent_initial_call=True,
 )
-def handle_batch_upload(contents, filename):
-    """Handle batch file upload."""
-    if not contents:
+def handle_batch_submit(n_clicks, queued_files, context_text):
+    """Handle batch processing submit after preview."""
+    if not n_clicks or not queued_files:
         return no_update
-        
-    logger.info(f"Batch upload started: {filename}")
     
-    # helper to decode
+    # Process first file for now (multi-file batch coming soon)
+    # TODO: Extend to process all files in sequence
+    file_data = queued_files[0]
+    filename = file_data["filename"]
+    contents = file_data["content"]
+    
+    logger.info(f"Batch submit started: {filename} with {len(queued_files)} file(s)")
+    
+    # Decode content
     content_type, content_string = contents.split(',')
     decoded = base64.b64decode(content_string)
     
@@ -529,7 +618,8 @@ def handle_batch_upload(contents, filename):
     invoice = UploadedInvoice(
         filename=filename,
         file_type=file_type,
-        raw_content=decoded
+        raw_content=decoded,
+        additional_context=context_text  # Pass user's additional context
     )
     
     job_id = batch_processor.submit_job(invoice)
@@ -537,9 +627,13 @@ def handle_batch_upload(contents, filename):
     return (
         job_id,
         False,  # Enable interval
-        {"display": "block"}, # Show progress
-        "Processing...",
-        0, "0%"
+        {"display": "block"},  # Show progress
+        "Starting...",
+        0, "0%",
+        f"Processing: {filename}",
+        {"display": "none"},  # Hide queue
+        {"display": "none"},  # Hide context
+        {"display": "none"},  # Hide submit
     )
 
 
@@ -552,17 +646,20 @@ def handle_batch_upload(contents, filename):
     Output("batch-review-table", "rowData"),
     Input("batch-poll-interval", "n_intervals"),
     State("batch-job-id", "data"),
+    State("batch-review-table", "rowData"),
     prevent_initial_call=True,
 )
-def poll_batch_status(n, job_id):
-    """Poll for batch job status."""
+def poll_batch_status(n, job_id, current_rows):
+    """Poll for batch job status with progressive row loading."""
     if not job_id:
         return no_update
         
     job = batch_processor.get_job(job_id)
     if not job:
         return no_update
-        
+    
+    current_rows = current_rows or []
+    
     # Calculate progress
     if job.total_items > 0:
         progress = (job.processed_items / job.total_items) * 100
@@ -570,35 +667,50 @@ def poll_batch_status(n, job_id):
         progress = 5 if job.status == "processing" else 0
         
     label = f"{int(progress)}%"
-    status_text = f"Processing item {job.processed_items}/{job.total_items}..."
+    
+    # Build items data - show completed items progressively
+    items_data = []
+    for item in job.items:
+        d = item.model_dump() if hasattr(item, "model_dump") else item.dict()
+        if d.get("classification_confidence"):
+            d["classification_confidence"] = d["classification_confidence"].value if hasattr(d["classification_confidence"], "value") else d["classification_confidence"]
+        if d.get("origin_confidence"):
+            d["origin_confidence"] = d["origin_confidence"].value if hasattr(d["origin_confidence"], "value") else d["origin_confidence"]
+        items_data.append(d)
+    
+    # Show table as soon as we have any items
+    show_table = len(items_data) > 0
+    table_style = {"display": "block"} if show_table else no_update
+    
+    # Update status text
+    if job.status == "processing":
+        completed = len([i for i in job.items if i.status.value != "pending"])
+        status_text = f"Processing line {completed + 1} of {job.total_items}..."
+    elif job.status == "complete":
+        status_text = "✅ Processing Complete!"
+    else:
+        status_text = f"Processing..."
     
     if job.status == "complete":
-        # Prepare table data
-        items_data = []
-        for item in job.items:
-             d = item.model_dump() if hasattr(item, "model_dump") else item.dict()
-             if d.get("classification_confidence"):
-                 d["classification_confidence"] = d["classification_confidence"].value if hasattr(d["classification_confidence"], "value") else d["classification_confidence"]
-             items_data.append(d)
-             
         return (
             100, "100%", 
-            "Processing Complete!", 
-            True, # Disable interval
-            {"display": "block"}, # Show review section
+            status_text, 
+            True,  # Disable interval
+            table_style,
             items_data
         )
         
     if job.status == "error":
         return (
             100, "Error", 
-            f"Error: {job.error}", 
+            f"❌ Error: {job.error}", 
             True, 
-            no_update, 
-            no_update
+            table_style,
+            items_data  # Show any completed items even on error
         )
-        
-    return progress, label, status_text, False, no_update, no_update
+    
+    # Still processing - return progressive data
+    return progress, label, status_text, False, table_style, items_data
 
 
 def _get_confidence_badge(confidence_str: str) -> html.Span:
