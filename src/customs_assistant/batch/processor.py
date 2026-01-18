@@ -30,6 +30,46 @@ from customs_assistant.core.models import InvoiceData
 logger = logging.getLogger(__name__)
 
 
+def generate_clarification_prompt(item) -> str:
+    """
+    Generate a human-readable clarification prompt for low-confidence items.
+    Suggests what additional info would help improve classification.
+    """
+    prompts = []
+    
+    # Check classification confidence
+    if item.classification_confidence == ConfidenceLevel.LOW:
+        desc_lower = (item.description or "").lower()
+        
+        # Material-based clarification
+        if any(w in desc_lower for w in ["part", "component", "accessory"]):
+            prompts.append("Specify the machine/device this is intended for")
+        if any(w in desc_lower for w in ["plastic", "metal", "rubber", "wood", "textile"]):
+            prompts.append("Confirm primary material composition (%)")
+        elif not any(w in desc_lower for w in ["steel", "iron", "aluminium", "copper", "leather", "cotton", "polyester"]):
+            prompts.append("Specify material composition")
+        
+        # Function-based clarification
+        if any(w in desc_lower for w in ["device", "machine", "equipment", "tool"]):
+            prompts.append("Clarify primary function/purpose")
+        
+        # Use-based clarification
+        if any(w in desc_lower for w in ["industrial", "commercial", "consumer", "household"]):
+            pass  # Already specified
+        else:
+            prompts.append("Industrial or consumer use?")
+    
+    # Check origin confidence
+    if item.origin_confidence == ConfidenceLevel.LOW:
+        prompts.append("Confirm country of origin with documentation")
+    
+    # Default if no specific prompts
+    if not prompts:
+        prompts.append("Provide more detailed product specifications")
+    
+    return "; ".join(prompts[:3])  # Limit to 3 clarifications
+
+
 class RateLimiter:
     """
     Token bucket rate limiter for API calls.
@@ -372,5 +412,9 @@ class BatchProcessor:
             item.duty_amount = val * (mfn_duty_rate / 100.0)
         item.customs_value = val # Simplified (no adjustments yet)
         item.valuation_confidence = ConfidenceLevel.MEDIUM # Placeholder
+        
+        # Generate clarification prompt for low-confidence items
+        if item.classification_confidence == ConfidenceLevel.LOW or item.origin_confidence == ConfidenceLevel.LOW:
+            item.clarification_needed = generate_clarification_prompt(item)
         
         return item

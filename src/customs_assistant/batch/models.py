@@ -62,6 +62,9 @@ class ProcessedLineItem(BaseModel):
     status: ItemStatus = ItemStatus.PENDING
     error_message: Optional[str] = None
     
+    # Clarification for low-confidence items
+    clarification_needed: Optional[str] = None
+    
     # Edit tracking
     user_edited: bool = False
     

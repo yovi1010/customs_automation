@@ -100,6 +100,22 @@ def create_review_table():
                 ]
             }
         },
+        {
+            "headerName": "⚠️ Clarification Needed",
+            "field": "clarification_needed",
+            "editable": True,
+            "flex": 1.5,
+            "cellEditor": "agLargeTextCellEditor",
+            "cellEditorParams": {"maxLength": 500, "rows": 3},
+            "cellStyle": {
+                "styleConditions": [
+                    {"condition": "params.value && params.value.length > 0", "style": {"backgroundColor": "#fff3cd", "color": "#856404"}},
+                ]
+            },
+            "tooltipField": "clarification_needed",
+            "wrapText": True,
+            "autoHeight": True,
+        },
     ]
 
     return html.Div([

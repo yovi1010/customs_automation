@@ -19,20 +19,28 @@ def create_detail_panel():
             dbc.Accordion([
                 dbc.AccordionItem(
                     [
-                        html.P(id="detail-classification-reasoning"),
-                        html.Div(id="detail-legal-notes"),
+                        html.Div([
+                            html.Div([
+                                html.Strong("Confidence: "),
+                                html.Span(id="detail-confidence-badge"),
+                            ], className="mb-2"),
+                            html.H6("Reasoning", className="mt-3"),
+                            html.P(id="detail-classification-reasoning", className="text-muted"),
+                            html.H6("Legal Notes Applied", className="mt-3"),
+                            html.Div(id="detail-legal-notes"),
+                        ])
                     ],
                     title="🔍 Classification Logic",
                     item_id="item-classification"
                 ),
                 dbc.AccordionItem(
                     [
-                        html.H6("Origin Rule Applied:"),
-                        html.P(id="detail-origin-rule"),
-                        html.H6("Required Documents:"),
-                        html.Ul(id="detail-origin-docs"),
-                        html.H6("Reasoning:"),
-                         html.P(id="detail-origin-reasoning", className="small text-muted"),
+                        html.H6("Origin & Preference Status"),
+                        html.Div(id="detail-origin-rule", className="mb-3"),
+                        html.H6("Required Documents"),
+                        html.Div(id="detail-origin-docs", className="mb-3"),
+                        html.H6("Analysis"),
+                        html.P(id="detail-origin-reasoning", className="small text-muted"),
                     ],
                     title="🌍 Origin Analysis",
                     item_id="item-origin"
@@ -62,9 +70,9 @@ def create_detail_panel():
                 ),
                  dbc.AccordionItem(
                     [
-                        html.Div(id="detail-errors", className="text-danger")
+                        html.Div(id="detail-errors")
                     ],
-                    title="⚠️ Errors / Warnings",
+                    title="⚠️ Errors / Clarifications",
                     item_id="item-errors"
                 ),
             ], start_collapsed=False),
