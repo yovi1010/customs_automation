@@ -93,6 +93,13 @@ class CustomsConfig(BaseModel):
     # Logging
     log_level: str = Field(default=os.getenv("CUSTOMS_LOG_LEVEL", "INFO"))
     log_dir: str = Field(default=os.getenv("CUSTOMS_LOG_DIR", "logs"))
+    
+    # Rate limiting for batch processing
+    # Default 4 RPM to stay safely under free tier's 5 RPM limit
+    # Increase for paid API tiers (e.g., 60 for standard paid, 300+ for high-volume)
+    batch_requests_per_minute: int = Field(
+        default=int(os.getenv("CUSTOMS_BATCH_RPM", "4"))
+    )
 
 
 # Global config instance
@@ -138,3 +145,8 @@ def get_origin_config() -> ModelConfig:
 def get_valuation_config() -> ModelConfig:
     """Get valuation model config."""
     return get_config().valuation
+
+
+def get_settings() -> CustomsConfig:
+    """Get the full settings object (alias for get_config)."""
+    return get_config()

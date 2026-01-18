@@ -118,6 +118,20 @@ CUSTOMS_VALUATION_PROVIDER=openai
 CUSTOMS_VALUATION_MODEL=gpt-5-mini
 ```
 
+### Rate Limiting (Batch Processing)
+
+To avoid hitting API rate limits during batch processing, configure the requests per minute:
+
+```bash
+# Free tier (default, safe for 5 RPM limits)
+export CUSTOMS_BATCH_RPM=4
+
+# Paid tier (adjust based on your quota)
+export CUSTOMS_BATCH_RPM=60
+```
+
+The batch processor will automatically space requests to stay under your limit. Default is 4 RPM (~15 seconds between items) to safely work with free tier API quotas.
+
 ### View Current Config
 
 ```bash

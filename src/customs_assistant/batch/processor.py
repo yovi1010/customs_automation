@@ -22,23 +22,63 @@ except ImportError:
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem, UploadedInvoice, JobStatus, ConfidenceLevel, ItemStatus
 from customs_assistant.core.session import CustomsAssistant
 from customs_assistant.core.llm_providers import get_llm_provider
-from customs_assistant.core.config import get_valuation_config
+from customs_assistant.core.config import get_valuation_config, get_settings
 from customs_assistant.valuation.duty_service import TaricDutyService
 from customs_assistant.valuation.calculator import ValuationCalculator
 from customs_assistant.core.models import InvoiceData
 
 logger = logging.getLogger(__name__)
 
+
+class RateLimiter:
+    """
+    Token bucket rate limiter for API calls.
+    Ensures requests are spaced to stay under RPM limits.
+    """
+    
+    def __init__(self, requests_per_minute: int = 5):
+        self.rpm = requests_per_minute
+        self.min_interval = 60.0 / requests_per_minute  # seconds between requests
+        self._lock = asyncio.Lock()
+        self._last_request_time = 0.0
+    
+    async def acquire(self):
+        """Wait until it's safe to make the next request."""
+        async with self._lock:
+            now = asyncio.get_event_loop().time()
+            elapsed = now - self._last_request_time
+            
+            if elapsed < self.min_interval:
+                wait_time = self.min_interval - elapsed
+                logger.debug(f"Rate limiter: waiting {wait_time:.1f}s before next request")
+                await asyncio.sleep(wait_time)
+            
+            self._last_request_time = asyncio.get_event_loop().time()
+
+
 class BatchProcessor:
     """
     Orchestrates batch processing of invoices.
     """
     
-    def __init__(self):
+    def __init__(self, requests_per_minute: Optional[int] = None):
+        """
+        Initialize batch processor.
+        
+        Args:
+            requests_per_minute: API rate limit. If None, reads from config 
+                                 (CUSTOMS_BATCH_RPM env var, default 4 for free tier).
+                                 Increase for paid API tiers.
+        """
         self.jobs: Dict[str, BatchJob] = {}
         self.assistant = CustomsAssistant()
         self.duty_service = TaricDutyService()
         self.calculator = ValuationCalculator()
+        
+        # Use provided RPM or fall back to config
+        rpm = requests_per_minute or get_settings().batch_requests_per_minute
+        self.rate_limiter = RateLimiter(rpm)
+        logger.info(f"BatchProcessor initialized with {rpm} RPM limit")
         
     def submit_job(self, invoice: UploadedInvoice) -> str:
         """
@@ -177,11 +217,17 @@ class BatchProcessor:
                 )
                 job.items.append(item)
             
-            # 2. Process each item in parallel
-            tasks = [self._process_single_item(item) for item in job.items]
-            
-            # Run with gather, return_exceptions=True for partial failure handling
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+            # 2. Process each item with rate limiting
+            results = []
+            for idx, item in enumerate(job.items):
+                logger.info(f"Processing item {idx + 1}/{len(job.items)}: {item.description[:50]}...")
+                await self.rate_limiter.acquire()
+                try:
+                    result = await self._process_single_item(item)
+                    results.append(result)
+                except Exception as e:
+                    logger.error(f"Item {idx + 1} raised exception: {e}")
+                    results.append(e)
             
             # Update job with results
             success_count = 0
