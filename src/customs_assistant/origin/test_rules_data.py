@@ -62,11 +62,11 @@ def test_cumulation_types():
         cumulation_types_found.add(ctype)
         
         if ctype == CumulationType.DIAGONAL:
-            assert len(rules.cumulation.partners) > 2, \
+            assert len(rules.cumulation.partner_countries) > 2, \
                 f"{slug} diagonal should have >2 partners"
-            print(f"  ✓ {slug}: DIAGONAL with {len(rules.cumulation.partners)} partners")
-            if rules.cumulation.zone:
-                print(f"    Zone: {rules.cumulation.zone}")
+            print(f"  ✓ {slug}: DIAGONAL with {len(rules.cumulation.partner_countries)} partners")
+            if rules.cumulation.diagonal_zone:
+                print(f"    Zone: {rules.cumulation.diagonal_zone}")
         else:
             print(f"  ✓ {slug}: {ctype.value}")
     
@@ -100,13 +100,13 @@ def test_proof_of_origin_types():
     all_proof_types = set()
     
     for slug, rules in AGREEMENT_RULES.items():
-        proofs = [p.type.value for p in rules.proof_types]
+        proofs = [p.value for p in rules.proof_requirements.accepted_proofs]
         all_proof_types.update(proofs)
-        thresholds = [f"{p.type.value}(<{p.value_threshold}€)" 
-                      for p in rules.proof_types if p.value_threshold]
         print(f"  ✓ {slug}: {proofs}")
-        if thresholds:
-            print(f"    Thresholds: {thresholds}")
+        if rules.proof_requirements.approved_exporter_threshold_eur:
+            print(f"    Approved exporter threshold: {rules.proof_requirements.approved_exporter_threshold_eur}€")
+        if rules.proof_requirements.rex_applicable:
+            print(f"    REX system applicable")
     
     print(f"\n✓ Proof types covered: {all_proof_types}")
 
@@ -200,7 +200,7 @@ def test_model_instantiation():
         is_preliminary=True,
     )
     print(f"  ✓ OriginResult: {result.hs_code}, {result.agreement}")
-    print(f"    - cumulation: {result.cumulation.cumulation_type if result.cumulation else 'N/A'}")
+    print(f"    - cumulation: {result.cumulation.type if result.cumulation else 'N/A'}")
     print(f"    - tolerance: {result.tolerance.general_percent}%")
     print(f"    - proof_of_origin: {len(result.proof_of_origin.accepted_proofs)} types")
     print(f"    - insufficient_operations: {len(result.insufficient_operations)} items")
