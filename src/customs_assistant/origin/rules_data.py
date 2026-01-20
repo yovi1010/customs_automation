@@ -147,8 +147,8 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ]
     ),
     
-    "uk_tca": AgreementRules(
-        agreement_slug="uk_tca",
+    "uk_eu": AgreementRules(
+        agreement_slug="uk_eu",
         agreement_name="EU-UK Trade and Cooperation Agreement",
         cumulation=CumulationRule(
             cumulation_type=CumulationType.BILATERAL,

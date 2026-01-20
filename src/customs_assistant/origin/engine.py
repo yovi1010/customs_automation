@@ -28,7 +28,7 @@ AGREEMENT_NAMES = {
     'pem_2023': 'PEM Convention (2023 Transitional Rules)',
     'pem_original': 'PEM Convention (Original)',
     'eu_switzerland': 'EU-Switzerland Free Trade Agreement',
-    'uk_tca': 'EU-UK Trade and Cooperation Agreement',
+    'uk_eu': 'EU-UK Trade and Cooperation Agreement',
     'eu_japan': 'EU-Japan Economic Partnership Agreement',
     'ceta': 'CETA (EU-Canada)',
 }
@@ -37,8 +37,8 @@ AGREEMENT_NAMES = {
 AGREEMENT_ALIASES = [
     ('pan-euro-med', 'pem_2023'), ('pem convention', 'pem_2023'), ('pem', 'pem_2023'),
     ('euro-mediterranean', 'pem_2023'),
-    ('eu-uk', 'uk_tca'), ('uk tca', 'uk_tca'), ('uk-eu', 'uk_tca'),
-    ('united kingdom', 'uk_tca'), ('britain', 'uk_tca'), ('brexit', 'uk_tca'),
+    ('eu-uk', 'uk_eu'), ('uk tca', 'uk_eu'), ('uk-eu', 'uk_eu'),
+    ('united kingdom', 'uk_eu'), ('britain', 'uk_eu'), ('brexit', 'uk_eu'),
     ('eu-canada', 'ceta'), ('canada', 'ceta'), ('ceta', 'ceta'),
     ('eu-japan', 'eu_japan'), ('japan', 'eu_japan'), ('jefta', 'eu_japan'), ('epa japan', 'eu_japan'),
     ('switzerland', 'eu_switzerland'), ('swiss', 'eu_switzerland'), ('efta', 'eu_switzerland'),
