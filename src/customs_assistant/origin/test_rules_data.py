@@ -40,7 +40,7 @@ def test_agreement_rules_data():
         assert rules is not None, f"Missing rules for {slug}"
         assert rules.cumulation is not None, f"Missing cumulation for {slug}"
         assert rules.tolerance is not None, f"Missing tolerance for {slug}"
-        assert len(rules.proof_types) > 0, f"Missing proof types for {slug}"
+        assert len(rules.proof_requirements.accepted_proofs) > 0, f"Missing proof types for {slug}"
         assert len(rules.insufficient_operations) > 0, f"Missing insufficient ops for {slug}"
         print(f"  ✓ {slug}: cumulation={rules.cumulation.type.value}, "
               f"tolerance={rules.tolerance.general_percent}%, "
