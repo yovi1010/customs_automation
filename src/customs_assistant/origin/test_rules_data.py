@@ -179,11 +179,11 @@ def test_model_instantiation():
     # Test ProofOfOriginInfo
     proof = ProofOfOriginInfo(
         accepted_proofs=["EUR.1", "EUR-MED", "Origin statement on invoice"],
-        value_threshold_for_statement=6000.0,
-        requires_registered_exporter=False,
+        threshold_eur=6000,
+        requires_approved_exporter=False,
         notes="EUR.1 for shipments over 6000 EUR"
     )
-    print(f"  ✓ ProofOfOriginInfo: {len(proof.accepted_proofs)} proofs, threshold={proof.value_threshold_for_statement}")
+    print(f"  ✓ ProofOfOriginInfo: {len(proof.accepted_proofs)} proofs, threshold={proof.threshold_eur}")
     
     # Test full OriginResult with new fields
     result = OriginResult(
