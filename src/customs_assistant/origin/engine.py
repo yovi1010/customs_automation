@@ -10,19 +10,25 @@ import logging
 from typing import Optional
 
 from customs_assistant.core.models import (
-    OriginResult, HSRuleSource, ArticleSource, ConfidenceLevel
+    OriginResult, HSRuleSource, ArticleSource, ConfidenceLevel,
+    CumulationInfo, ToleranceInfo, ProofOfOriginInfo
 )
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_origin_config
+from customs_assistant.origin.rules_data import (
+    get_agreement_rules, get_all_agreement_slugs,
+    get_cumulation_summary, get_tolerance_summary, get_proof_summary,
+    AGREEMENT_RULES, CumulationType
+)
 
 logger = logging.getLogger(__name__)
 
-# Default agreement name mapping
+# Default agreement name mapping (sync with rules_data.py)
 AGREEMENT_NAMES = {
-    'pem_2023': 'PEM Convention (2023 Amendment)',
+    'pem_2023': 'PEM Convention (2023 Transitional Rules)',
     'pem_original': 'PEM Convention (Original)',
-    'ch_eu': 'EU-Switzerland Agreement',
-    'uk_eu': 'EU-UK Trade and Cooperation Agreement',
+    'eu_switzerland': 'EU-Switzerland Free Trade Agreement',
+    'uk_tca': 'EU-UK Trade and Cooperation Agreement',
     'eu_japan': 'EU-Japan Economic Partnership Agreement',
     'ceta': 'CETA (EU-Canada)',
 }
@@ -30,10 +36,12 @@ AGREEMENT_NAMES = {
 # Agreement aliases for extraction from text
 AGREEMENT_ALIASES = [
     ('pan-euro-med', 'pem_2023'), ('pem convention', 'pem_2023'), ('pem', 'pem_2023'),
-    ('eu-uk', 'uk_eu'), ('uk tca', 'uk_eu'), ('united kingdom', 'uk_eu'), ('britain', 'uk_eu'),
+    ('euro-mediterranean', 'pem_2023'),
+    ('eu-uk', 'uk_tca'), ('uk tca', 'uk_tca'), ('uk-eu', 'uk_tca'),
+    ('united kingdom', 'uk_tca'), ('britain', 'uk_tca'), ('brexit', 'uk_tca'),
     ('eu-canada', 'ceta'), ('canada', 'ceta'), ('ceta', 'ceta'),
-    ('eu-japan', 'eu_japan'), ('japan', 'eu_japan'), ('jefta', 'eu_japan'),
-    ('switzerland', 'ch_eu'), ('swiss', 'ch_eu'),
+    ('eu-japan', 'eu_japan'), ('japan', 'eu_japan'), ('jefta', 'eu_japan'), ('epa japan', 'eu_japan'),
+    ('switzerland', 'eu_switzerland'), ('swiss', 'eu_switzerland'), ('efta', 'eu_switzerland'),
 ]
 
 
@@ -117,8 +125,11 @@ class OriginEngine:
         # Query relevant articles (if ChromaDB available)
         articles = await self._query_articles(question, agreement)
         
-        # Build context for LLM
-        context = self._build_context(hs_rules, articles)
+        # Get agreement-specific rules data
+        agreement_rules = get_agreement_rules(agreement) if agreement else None
+        
+        # Build context for LLM (now includes cumulation, tolerance, etc.)
+        context = self._build_context(hs_rules, articles, agreement_rules, hs_code)
         
         # Generate answer with LLM
         response = await self._generate_answer(
@@ -126,6 +137,65 @@ class OriginEngine:
             question=question,
             agreement=agreement,
             context=context,
+        )
+        
+        # Build enriched result with cumulation, tolerance, proof info
+        cumulation_info = None
+        tolerance_info = None
+        proof_info = None
+        insufficient_ops = []
+        warnings = []
+        
+        if agreement_rules:
+            # Cumulation info
+            cum = agreement_rules.cumulation
+            cumulation_info = CumulationInfo(
+                type=cum.cumulation_type.value,
+                partner_countries=cum.partner_countries,
+                zone=cum.diagonal_zone,
+                notes=cum.notes
+            )
+            
+            # Tolerance info
+            tol = agreement_rules.tolerance
+            is_textile = self._is_textile_product(hs_code)
+            tolerance_info = ToleranceInfo(
+                general_percent=tol.general_percent,
+                textile_percent=tol.textile_percent,
+                applies_to_product=True,
+                notes=f"{'Textile rules apply (weight-based)' if is_textile and tol.weight_based else 'Value-based tolerance'}. {tol.notes}"
+            )
+            
+            # Proof of origin info
+            proof = agreement_rules.proof_requirements
+            proof_info = ProofOfOriginInfo(
+                accepted_proofs=[p.value for p in proof.accepted_proofs],
+                recommended_proof=self._recommend_proof(proof, is_textile, agreement),
+                requires_approved_exporter=proof.approved_exporter_threshold_eur is not None,
+                threshold_eur=proof.approved_exporter_threshold_eur,
+                notes=proof.notes
+            )
+            
+            # Insufficient operations
+            insufficient_ops = agreement_rules.insufficient_operations
+            
+            # Add warnings
+            if cum.cumulation_type == CumulationType.DIAGONAL:
+                warnings.append(
+                    f"Diagonal cumulation in {cum.diagonal_zone}: Verify that all parties "
+                    "in the production chain apply the same origin rules."
+                )
+            if cum.requires_supplier_declaration:
+                warnings.append(
+                    "Supplier declarations required to prove origin of input materials."
+                )
+        
+        # Always add the preliminary assessment warning
+        warnings.append(
+            "This is a preliminary assessment. Final origin determination requires: "
+            "(1) complete bill of materials with origin/value breakdown, "
+            "(2) production process description, and "
+            "(3) supplier declarations for cumulation claims."
         )
         
         return OriginResult(
@@ -137,6 +207,12 @@ class OriginEngine:
             applicable_rules=hs_rules,
             relevant_articles=articles,
             conditions=response.get('conditions', []),
+            cumulation=cumulation_info,
+            tolerance=tolerance_info,
+            proof_of_origin=proof_info,
+            insufficient_operations=insufficient_ops[:5],  # Limit to top 5 relevant
+            warnings=warnings,
+            is_preliminary=True,
         )
     
     def _extract_agreement(self, text: str) -> Optional[str]:
@@ -208,16 +284,50 @@ class OriginEngine:
         # Placeholder - implement with actual ChromaDB if available
         return []
     
+    def _is_textile_product(self, hs_code: str) -> bool:
+        """Check if HS code is in textile chapters (50-63)."""
+        if not hs_code:
+            return False
+        heading = hs_code.replace('.', '')[:2]
+        try:
+            chapter = int(heading)
+            return 50 <= chapter <= 63
+        except ValueError:
+            return False
+    
+    def _recommend_proof(self, proof_req, is_textile: bool, agreement: str) -> str:
+        """Recommend the most appropriate proof of origin."""
+        proofs = proof_req.accepted_proofs
+        
+        # For PEM with diagonal cumulation potential, recommend EUR-MED
+        if agreement in ('pem_2023', 'eu_switzerland'):
+            from customs_assistant.origin.rules_data import ProofOfOriginType
+            if ProofOfOriginType.EUR_MED in proofs:
+                return "EUR-MED (recommended for potential diagonal cumulation)"
+        
+        # For self-certification agreements, recommend statement
+        from customs_assistant.origin.rules_data import ProofOfOriginType
+        if ProofOfOriginType.STATEMENT_ON_INVOICE in proofs:
+            return "Statement on Invoice (self-certification)"
+        if ProofOfOriginType.ORIGIN_DECLARATION in proofs:
+            return "Origin Declaration (self-certification)"
+        if ProofOfOriginType.EUR1 in proofs:
+            return "EUR.1 Movement Certificate"
+        
+        return proofs[0].value if proofs else "Consult customs authority"
+    
     def _build_context(
         self,
         hs_rules: list[HSRuleSource],
         articles: list[ArticleSource],
+        agreement_rules=None,
+        hs_code: str = None,
     ) -> str:
-        """Build context string for LLM."""
+        """Build context string for LLM, including cumulation, tolerance, and insufficient operations."""
         parts = []
         
         if hs_rules:
-            parts.append("## Applicable Rules of Origin\n")
+            parts.append("## Applicable Product-Specific Rules (PSR)\n")
             for rule in hs_rules:
                 parts.append(f"**{rule.agreement}** ({rule.hs_range}):\n{rule.rule_text}\n")
         
@@ -225,6 +335,39 @@ class OriginEngine:
             parts.append("\n## Relevant Agreement Articles\n")
             for art in articles:
                 parts.append(f"**{art.agreement} - Article {art.article_number}** ({art.title}):\n{art.excerpt}\n")
+        
+        # Add agreement-specific rules context
+        if agreement_rules:
+            parts.append("\n## Cumulation Rules\n")
+            cum = agreement_rules.cumulation
+            parts.append(f"**Type:** {cum.cumulation_type.value.title()}\n")
+            if cum.diagonal_zone:
+                parts.append(f"**Zone:** {cum.diagonal_zone}\n")
+            parts.append(f"**Partner countries:** {', '.join(cum.partner_countries[:10])}")
+            if len(cum.partner_countries) > 10:
+                parts.append(f" (and {len(cum.partner_countries) - 10} more)")
+            parts.append(f"\n**Note:** {cum.notes}\n")
+            
+            parts.append("\n## Tolerance (De Minimis) Rules\n")
+            tol = agreement_rules.tolerance
+            is_textile = self._is_textile_product(hs_code)
+            if is_textile and tol.textile_percent:
+                parts.append(f"**Applicable tolerance:** {tol.textile_percent}% (textile product, {'weight-based' if tol.weight_based else 'value-based'})\n")
+            else:
+                parts.append(f"**Applicable tolerance:** {tol.general_percent}% of ex-works price\n")
+            parts.append(f"**Note:** {tol.notes}\n")
+            
+            parts.append("\n## Insufficient Operations (NEVER confer origin)\n")
+            for i, op in enumerate(agreement_rules.insufficient_operations[:6], 1):
+                parts.append(f"{i}. {op}\n")
+            
+            parts.append("\n## Proof of Origin Requirements\n")
+            proof = agreement_rules.proof_requirements
+            proofs_str = ", ".join([p.value for p in proof.accepted_proofs])
+            parts.append(f"**Accepted proofs:** {proofs_str}\n")
+            if proof.approved_exporter_threshold_eur:
+                parts.append(f"**Threshold for approved exporter:** EUR {proof.approved_exporter_threshold_eur}\n")
+            parts.append(f"**Note:** {proof.notes}\n")
         
         return "\n".join(parts) if parts else "No specific rules found in database."
     
@@ -248,26 +391,36 @@ class OriginEngine:
 ## Agreement
 {AGREEMENT_NAMES.get(agreement, agreement) if agreement else "Not specified - consider all relevant agreements"}
 
-## Rules and Articles
+## Rules and Context
 {context}
 
 ## Instructions
-Based on the rules above, determine:
-1. Does the product qualify for preferential origin treatment?
-2. What specific conditions must be met?
-3. What is your confidence level (high/medium/low)?
+Based on the rules above, provide a thorough origin determination analysis:
+
+1. **Qualification assessment**: Does the product qualify for preferential origin? Consider:
+   - Product-specific rules (PSR) - tariff shift, value-added, specific process
+   - Whether the manufacturing operations are sufficient (not on the "insufficient operations" list)
+   - Whether tolerance/de minimis rules could apply to any non-originating materials
+
+2. **Cumulation considerations**: If materials from partner countries are used, can cumulation apply?
+
+3. **Conditions to meet**: List specific documentary and procedural requirements.
+
+4. **Confidence level**: high (clear case), medium (some assumptions), low (insufficient info)
 
 Respond in JSON:
 ```json
 {{
     "qualifies": true/false/null,
     "confidence": "high|medium|low",
-    "explanation": "Detailed explanation of origin determination...",
-    "conditions": ["List of conditions to meet"]
+    "explanation": "Detailed explanation covering PSR analysis, sufficient working assessment, and cumulation applicability...",
+    "conditions": ["Specific conditions and documentation required"]
 }}
 ```
 
-If you cannot determine eligibility from the available information, set qualifies to null and explain what additional information is needed."""
+IMPORTANT: 
+- If operations are on the insufficient operations list, the product CANNOT qualify regardless of other rules.
+- If you cannot determine eligibility, set qualifies to null and explain what information is needed (e.g., bill of materials, supplier declarations, production process details)."""
 
         response = await self.llm.generate(
             prompt=prompt,

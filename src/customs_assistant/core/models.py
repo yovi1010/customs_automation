@@ -145,6 +145,31 @@ class ArticleSource(BaseModel):
     similarity_score: float
 
 
+class CumulationInfo(BaseModel):
+    """Cumulation information for origin determination."""
+    type: str = Field(description="bilateral, diagonal, full, or none")
+    partner_countries: list[str] = Field(default_factory=list)
+    zone: Optional[str] = Field(default=None, description="E.g., 'PEM zone'")
+    notes: str = ""
+
+
+class ToleranceInfo(BaseModel):
+    """De minimis / tolerance information."""
+    general_percent: float
+    textile_percent: Optional[float] = None
+    applies_to_product: bool = Field(default=True, description="Whether tolerance is applicable to this product")
+    notes: str = ""
+
+
+class ProofOfOriginInfo(BaseModel):
+    """Proof of origin requirements."""
+    accepted_proofs: list[str] = Field(default_factory=list)
+    recommended_proof: Optional[str] = None
+    requires_approved_exporter: bool = False
+    threshold_eur: Optional[int] = None
+    notes: str = ""
+
+
 class OriginResult(BaseModel):
     """Result of origin determination."""
     hs_code: str
@@ -155,6 +180,19 @@ class OriginResult(BaseModel):
     applicable_rules: list[HSRuleSource] = Field(default_factory=list)
     relevant_articles: list[ArticleSource] = Field(default_factory=list)
     conditions: list[str] = Field(default_factory=list)  # Conditions to meet
+    
+    # New fields for customs correctness
+    cumulation: Optional[CumulationInfo] = None
+    tolerance: Optional[ToleranceInfo] = None
+    proof_of_origin: Optional[ProofOfOriginInfo] = None
+    insufficient_operations: list[str] = Field(default_factory=list)
+    
+    # Warnings and disclaimers
+    warnings: list[str] = Field(default_factory=list)
+    is_preliminary: bool = Field(
+        default=True, 
+        description="Origin determination requires full BOM and supplier declarations for final assessment"
+    )
 
 
 # ============================================================================
