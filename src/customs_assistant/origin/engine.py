@@ -430,13 +430,25 @@ IMPORTANT:
         
         # Parse JSON response
         import json
+        
+        # Try 1: Look for ```json fenced block
         json_match = re.search(r'```json\s*(.*?)\s*```', response, re.DOTALL)
         if json_match:
             try:
                 return json.loads(json_match.group(1))
             except json.JSONDecodeError:
-                pass
+                logger.warning("Failed to parse fenced JSON block")
         
+        # Try 2: Look for plain JSON object (starts with { and ends with })
+        json_match = re.search(r'\{.*\}', response, re.DOTALL)
+        if json_match:
+            try:
+                return json.loads(json_match.group(0))
+            except json.JSONDecodeError:
+                logger.warning("Failed to parse plain JSON object")
+        
+        # Fallback: return raw response
+        logger.warning("No valid JSON found in LLM response, returning raw text")
         return {
             'qualifies': None,
             'confidence': 'low',
