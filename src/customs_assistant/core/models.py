@@ -209,16 +209,38 @@ class InvoiceData(BaseModel):
     items: list[dict] = Field(default_factory=list)
     total_value: Optional[float] = None
     incoterm: Optional[str] = None  # e.g., CIF, FOB, EXW
+    
+    # Related party (Article 70(3)(d) UCC)
+    is_related_party: Optional[bool] = None
+    
+    # Article 71 additions
+    royalties_and_license_fees: Optional[float] = None
+    assists_value: Optional[float] = None  # Tooling, molds, materials provided
+    buying_commissions: Optional[float] = None
+    
+    # Article 72 deductions (typically for DAP/DDP)
+    post_import_transport: Optional[float] = None
+    construction_costs: Optional[float] = None
+
+
+class Adjustment(BaseModel):
+    """A single customs value adjustment."""
+    type: str  # "addition" or "deduction"
+    description: str
+    amount: float
+    is_estimated: bool = False
+    article_reference: Optional[str] = None  # e.g., "Article 71(1)(c) UCC"
 
 
 class ValuationResult(BaseModel):
     """Result of customs valuation."""
     transaction_value: float
     currency: str
-    adjustments: list[dict] = Field(default_factory=list)  # Additions/deductions
+    adjustments: list[Adjustment] = Field(default_factory=list)
     customs_value: float  # Final value for duty calculation
     valuation_method: str = "Transaction Value (Article 70)"
     notes: list[str] = Field(default_factory=list)
+    is_related_party: bool = False
 
 
 # ============================================================================
