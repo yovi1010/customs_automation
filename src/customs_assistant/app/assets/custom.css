@@ -12,6 +12,26 @@
 }
 
 /* ============================================
+   Mode Selection Cards (Landing Page)
+   ============================================ */
+.mode-card {
+    border: 2px solid var(--ca-border);
+    border-radius: 12px;
+    transition: all 0.2s ease;
+    cursor: pointer;
+}
+
+.mode-card:hover {
+    border-color: var(--ca-primary);
+    box-shadow: 0 4px 12px rgba(44, 82, 130, 0.15);
+    transform: translateY(-2px);
+}
+
+.mode-card .card-body {
+    padding: 2rem;
+}
+
+/* ============================================
    Cards - Subtle depth and cleaner look
    ============================================ */
 .card {

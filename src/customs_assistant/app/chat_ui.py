@@ -154,33 +154,88 @@ def create_results_panel():
         ], id="results-tabs", active_tab="tab-classification"),
     ])
 
-def create_batch_tab():
-    """Create the content for the Batch Review tab."""
+def create_landing_page():
+    """Create the mode selection landing page."""
     return html.Div([
-        dbc.Row([
-            dbc.Col([
-                html.H4("Batch Invoice Review", className="mb-3"),
-                create_upload_zone(),
-                
-                # Review Table Section (Initially hidden until processed)
-                html.Div(id="review-section", children=[
-                    dbc.Row([
-                        dbc.Col(html.H5("Review Items"), width=True),
-                        dbc.Col(
-                            dbc.Button("📥 Export CSV", id="btn-export-csv", color="success", size="sm"),
-                            width="auto"
-                        ),
-                    ], className="align-items-center mb-2"),
-                    
-                    create_review_table(),
-                    dcc.Download(id="download-csv"),
-                ], style={"display": "none"}),
-                
-            ], width=12) # Full width, side panel is Offcanvas
-        ]),
+        html.Div([
+            html.H2("What do you need?", className="text-center mb-4 mt-4"),
+            dbc.Row([
+                dbc.Col([
+                    dbc.Card([
+                        dbc.CardBody([
+                            html.Div("💬", style={"fontSize": "3rem"}, className="text-center mb-3"),
+                            html.H4("Investigate", className="text-center"),
+                            html.P([
+                                "Complex or new items",
+                                html.Br(),
+                                "Interactive reasoning",
+                                html.Br(),
+                                "Attach images, ask follow-ups"
+                            ], className="text-muted text-center"),
+                            dbc.Button("Start Investigation", id="btn-mode-chat", color="primary", className="w-100 mt-3"),
+                        ])
+                    ], className="h-100 mode-card")
+                ], md=5),
+                dbc.Col([
+                    dbc.Card([
+                        dbc.CardBody([
+                            html.Div("📦", style={"fontSize": "3rem"}, className="text-center mb-3"),
+                            html.H4("Process & Export", className="text-center"),
+                            html.P([
+                                "Upload invoices/docs (OCR)",
+                                html.Br(),
+                                "Classify all line items",
+                                html.Br(),
+                                "Review → Export CSV/XML"
+                            ], className="text-muted text-center"),
+                            dbc.Button("Process Files", id="btn-mode-batch", color="primary", className="w-100 mt-3"),
+                        ])
+                    ], className="h-100 mode-card")
+                ], md=5),
+            ], justify="center", className="g-4"),
+        ], style={"maxWidth": "800px", "margin": "0 auto"}),
+    ], id="landing-page", className="py-5")
+
+
+def create_batch_view():
+    """Create the batch processing view."""
+    return html.Div([
+        # Back button
+        dbc.Button([html.I(className="bi bi-arrow-left me-2"), "Back"], id="btn-back-from-batch", color="link", className="mb-3"),
+        
+        html.H4("Process & Export", className="mb-3"),
+        create_upload_zone(),
+        
+        # Review Table Section (Initially hidden until processed)
+        html.Div(id="review-section", children=[
+            dbc.Row([
+                dbc.Col(html.H5("Review Items"), width=True),
+                dbc.Col([
+                    dbc.Button("📥 CSV", id="btn-export-csv", color="success", size="sm", className="me-2"),
+                    dbc.Button("📥 XML", id="btn-export-xml", color="success", size="sm"),
+                ], width="auto"),
+            ], className="align-items-center mb-2"),
+            
+            create_review_table(),
+            dcc.Download(id="download-csv"),
+            dcc.Download(id="download-xml"),
+        ], style={"display": "none"}),
         
         create_detail_panel(),
-    ], className="p-3")
+    ], id="batch-view", style={"display": "none"}, className="p-3")
+
+
+def create_chat_view():
+    """Create the chat/investigate view."""
+    return html.Div([
+        # Back button
+        dbc.Button([html.I(className="bi bi-arrow-left me-2"), "Back"], id="btn-back-from-chat", color="link", className="mb-3"),
+        
+        dbc.Row([
+            dbc.Col([create_chat_area()], md=7),
+            dbc.Col([create_results_panel()], md=5),
+        ]),
+    ], id="chat-view", style={"display": "none"})
 
 
 # Main layout
@@ -190,24 +245,14 @@ app.layout = dbc.Container([
     dcc.Store(id="uploaded-image", data=""),
     dcc.Store(id="chat-messages", data=[]),
     dcc.Store(id="pending-message", data=""),  # For immediate display
+    dcc.Store(id="current-view", data="landing"),  # Track current view
     
     create_header(),
     
-    dbc.Tabs([
-        dbc.Tab(
-            dbc.Row([
-                dbc.Col([create_chat_area()], md=7),
-                dbc.Col([create_results_panel()], md=5),
-            ], className="mt-3"),
-            label="💬 Chat Assistant",
-            tab_id="tab-chat"
-        ),
-        dbc.Tab(
-            create_batch_tab(),
-            label="📑 Batch Review",
-            tab_id="tab-batch"
-        ),
-    ]),
+    # Views (show/hide based on selection)
+    create_landing_page(),
+    create_chat_view(),
+    create_batch_view(),
     
 ], fluid=True)
 
@@ -263,6 +308,36 @@ def render_chat_history(messages, pending_message=None, is_loading=False):
 # ============================================================================
 # Callbacks
 # ============================================================================
+
+# View navigation callbacks
+@callback(
+    Output("landing-page", "style"),
+    Output("chat-view", "style"),
+    Output("batch-view", "style"),
+    Output("current-view", "data"),
+    Input("btn-mode-chat", "n_clicks"),
+    Input("btn-mode-batch", "n_clicks"),
+    Input("btn-back-from-chat", "n_clicks"),
+    Input("btn-back-from-batch", "n_clicks"),
+    State("current-view", "data"),
+    prevent_initial_call=True,
+)
+def switch_view(chat_clicks, batch_clicks, back_chat, back_batch, current):
+    """Switch between landing, chat, and batch views."""
+    triggered = ctx.triggered_id
+    
+    hide = {"display": "none"}
+    show = {"display": "block"}
+    
+    if triggered == "btn-mode-chat":
+        return hide, show, hide, "chat"
+    elif triggered == "btn-mode-batch":
+        return hide, hide, show, "batch"
+    elif triggered in ["btn-back-from-chat", "btn-back-from-batch"]:
+        return show, hide, hide, "landing"
+    
+    return no_update, no_update, no_update, no_update
+
 
 @callback(
     Output("session-id", "data", allow_duplicate=True),
@@ -956,6 +1031,39 @@ def export_results(n_clicks, job_id):
         
     csv_string = generate_csv(job.items)
     return dcc.send_string(csv_string, f"batch_export_{job_id}.csv")
+
+
+@callback(
+    Output("download-xml", "data"),
+    Input("btn-export-xml", "n_clicks"),
+    State("batch-job-id", "data"),
+    prevent_initial_call=True,
+)
+def export_results_xml(n_clicks, job_id):
+    """Export results to XML."""
+    if not job_id:
+        return no_update
+        
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return no_update
+    
+    # Build simple XML
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<CustomsDeclaration>']
+    for item in job.items:
+        lines.append('  <Item>')
+        lines.append(f'    <LineNumber>{item.line_number}</LineNumber>')
+        lines.append(f'    <Description>{item.description or ""}</Description>')
+        lines.append(f'    <TaricCode>{item.taric_code or ""}</TaricCode>')
+        lines.append(f'    <Confidence>{item.confidence.value if item.confidence else ""}</Confidence>')
+        lines.append(f'    <Origin>{item.origin or ""}</Origin>')
+        lines.append(f'    <CustomsValue>{item.customs_value or ""}</CustomsValue>')
+        lines.append(f'    <DutyRate>{item.duty_rate or ""}</DutyRate>')
+        lines.append('  </Item>')
+    lines.append('</CustomsDeclaration>')
+    
+    xml_string = '\n'.join(lines)
+    return dcc.send_string(xml_string, f"batch_export_{job_id}.xml")
 
 
 @callback(
