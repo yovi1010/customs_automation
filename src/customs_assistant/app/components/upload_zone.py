@@ -20,9 +20,8 @@ def _get_file_icon(filename: str) -> str:
 def create_upload_zone():
     """Create the file upload area with multi-file support and preview."""
     return html.Div([
-        # Step 1: Upload Area
+        # Upload Area
         html.Div([
-            html.H6("Step 1: Upload Files", className="mb-3"),
             dcc.Upload(
                 id="batch-upload",
                 children=html.Div([
@@ -51,20 +50,19 @@ def create_upload_zone():
             ),
         ]),
         
-        # Step 2: File Queue/Preview (hidden initially)
+        # File Queue/Preview (hidden initially)
         html.Div(id="file-queue-container", children=[
-            html.H6("Step 2: Review Files", className="mb-2 mt-3"),
-            html.Div(id="file-queue-list", children=[], className="mb-2"),
+            html.Div(id="file-queue-list", children=[], className="mb-2 mt-3"),
             html.Small(id="file-queue-count", className="text-muted"),
         ], style={"display": "none"}),
         
         # Store for queued files (list of {filename, content, preview})
         dcc.Store(id="queued-files-store", data=[]),
         
-        # Step 3: Additional Context (collapsible)
+        # Additional Context (collapsible)
         html.Div([
-            html.H6("Step 3: Additional Context (Optional)", className="mb-2 mt-3"),
             dbc.Collapse([
+                html.Label("Additional Context (optional)", className="text-muted small mb-1"),
                 dbc.Textarea(
                     id="batch-context-input",
                     placeholder="Paste any additional context here: emails, special instructions, material specs, origin certificates, etc.",
@@ -76,9 +74,8 @@ def create_upload_zone():
             ], id="context-collapse", is_open=True),
         ], id="context-section", style={"display": "none"}),
         
-        # Step 4: Submit Button (hidden until files queued)
+        # Submit Button (hidden until files queued)
         html.Div([
-            html.Hr(className="my-3"),
             dbc.Button(
                 [html.I(className="bi bi-play-fill me-2"), "Start Processing"],
                 id="batch-submit-btn",

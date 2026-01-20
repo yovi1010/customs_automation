@@ -46,7 +46,10 @@ batch_processor = BatchProcessor()
 # Initialize Dash app
 app = dash.Dash(
     __name__,
-    external_stylesheets=[dbc.themes.BOOTSTRAP],
+    external_stylesheets=[
+        dbc.themes.BOOTSTRAP,
+        "https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css"
+    ],
     title="Customs Assistant",
     suppress_callback_exceptions=True,
 )
@@ -78,7 +81,7 @@ def create_chat_area():
             # Chat history
             html.Div(
                 id="chat-history",
-                style={"height": "400px", "overflowY": "auto", "padding": "10px"},
+                style={"height": "calc(100vh - 320px)", "minHeight": "300px", "overflowY": "auto", "padding": "10px"},
             ),
             html.Hr(),
             # Loading indicator
@@ -99,8 +102,9 @@ def create_chat_area():
             dbc.InputGroup([
                 dcc.Upload(
                     id="upload-image",
-                    children=dbc.Button("📷", color="secondary", outline=True),
+                    children=dbc.Button([html.I(className="bi bi-image me-1"), "Image"], color="secondary", outline=True, size="sm"),
                     accept="image/*",
+                    style={"marginRight": "4px"}
                 ),
                 dbc.Input(
                     id="user-input",
@@ -116,29 +120,38 @@ def create_chat_area():
 
 def create_results_panel():
     return html.Div([
-        # Classification Result
-        dbc.Card([
-            dbc.CardHeader("📦 Classification"),
-            dbc.CardBody(id="classification-result", children="No classification yet"),
-        ], className="mb-3"),
-        
-        # ECJ Rulings
-        dbc.Card([
-            dbc.CardHeader("⚖️ ECJ Rulings"),
-            dbc.CardBody(id="ecj-result", children="No rulings searched yet"),
-        ], className="mb-3"),
-        
-        # Origin
-        dbc.Card([
-            dbc.CardHeader("🌍 Origin"),
-            dbc.CardBody(id="origin-result", children="No origin check yet"),
-        ]),
-        
-        # Export Control
+        # Export button at top
         html.Div([
-            dbc.Button("📄 Export Audit Trail", id="export-audit-btn", color="secondary", className="mt-3 w-100"),
+            dbc.Button("📄 Export Audit Trail", id="export-audit-btn", color="secondary", size="sm", className="w-100 mb-3"),
             dcc.Download(id="download-audit"),
         ]),
+        
+        # Tabbed Results
+        dbc.Tabs([
+            dbc.Tab(
+                html.Div(id="classification-result", children=html.Div([
+                    html.P("Describe a product to classify it.", className="text-muted mb-2"),
+                    html.Small("Examples:", className="text-muted d-block mb-1"),
+                    html.Div([
+                        dbc.Badge("Stainless steel kitchen knife", color="light", text_color="primary", className="me-1 mb-1", style={"cursor": "pointer"}),
+                        dbc.Badge("Cotton t-shirt from Vietnam", color="light", text_color="primary", className="me-1 mb-1", style={"cursor": "pointer"}),
+                        dbc.Badge("Lithium-ion battery pack", color="light", text_color="primary", className="mb-1", style={"cursor": "pointer"}),
+                    ])
+                ]), className="p-3"),
+                label="📦 Classification",
+                tab_id="tab-classification"
+            ),
+            dbc.Tab(
+                html.Div(id="ecj-result", children=html.P("Relevant rulings will appear after classification.", className="text-muted mb-0"), className="p-3"),
+                label="⚖️ ECJ",
+                tab_id="tab-ecj"
+            ),
+            dbc.Tab(
+                html.Div(id="origin-result", children=html.P("Origin analysis will appear when you specify a country.", className="text-muted mb-0"), className="p-3"),
+                label="🌍 Origin",
+                tab_id="tab-origin"
+            ),
+        ], id="results-tabs", active_tab="tab-classification"),
     ])
 
 def create_batch_tab():

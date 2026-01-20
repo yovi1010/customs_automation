@@ -77,8 +77,8 @@ def create_detail_panel():
                 ),
             ], start_collapsed=False),
             
-            html.Hr(),
-            dbc.Button("Apply Changes", id="btn-save-detail", color="primary", className="w-100", disabled=True),
+            # Note: Edits are auto-saved in the table. This panel is read-only context.
+            html.Small("💡 Tip: Edit values directly in the table—changes save automatically.", className="text-muted d-block mt-3"),
             
         ]),
         id="detail-panel",

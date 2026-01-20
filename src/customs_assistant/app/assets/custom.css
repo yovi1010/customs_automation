@@ -1,0 +1,180 @@
+/* Customs Assistant - Custom Styling */
+
+/* ============================================
+   Color Palette (Professional/Government-adjacent)
+   ============================================ */
+:root {
+    --ca-primary: #2c5282;
+    --ca-primary-light: #4a7ab3;
+    --ca-bg-subtle: #f7fafc;
+    --ca-border: #e2e8f0;
+    --ca-text-muted: #718096;
+}
+
+/* ============================================
+   Cards - Subtle depth and cleaner look
+   ============================================ */
+.card {
+    border: 1px solid var(--ca-border);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+    transition: box-shadow 0.15s ease;
+}
+
+.card:hover {
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+
+.card-header {
+    background-color: var(--ca-bg-subtle);
+    border-bottom: 1px solid var(--ca-border);
+    font-weight: 500;
+    padding: 0.6rem 1rem;
+}
+
+.card-body {
+    padding: 0.875rem 1rem;
+}
+
+/* ============================================
+   Navbar - Cleaner header
+   ============================================ */
+.navbar {
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+.navbar-brand {
+    font-weight: 600;
+    letter-spacing: -0.01em;
+}
+
+/* ============================================
+   Tabs - Tighter, cleaner
+   ============================================ */
+.nav-tabs .nav-link {
+    padding: 0.5rem 0.875rem;
+    font-size: 0.9rem;
+    color: var(--ca-text-muted);
+    border: none;
+    border-bottom: 2px solid transparent;
+    transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.nav-tabs .nav-link:hover {
+    color: var(--ca-primary);
+    border-bottom-color: var(--ca-border);
+}
+
+.nav-tabs .nav-link.active {
+    color: var(--ca-primary);
+    border-bottom-color: var(--ca-primary);
+    background: transparent;
+}
+
+/* ============================================
+   Buttons - Subtle transitions
+   ============================================ */
+.btn {
+    transition: all 0.15s ease;
+}
+
+.btn-primary {
+    background-color: var(--ca-primary);
+    border-color: var(--ca-primary);
+}
+
+.btn-primary:hover {
+    background-color: var(--ca-primary-light);
+    border-color: var(--ca-primary-light);
+}
+
+/* ============================================
+   Upload Zone - More inviting
+   ============================================ */
+#batch-upload {
+    transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+#batch-upload:hover {
+    border-color: var(--ca-primary) !important;
+    background-color: #f0f5fa !important;
+}
+
+/* ============================================
+   Chat Area - Better message bubbles
+   ============================================ */
+#chat-history > div {
+    transition: background-color 0.1s ease;
+}
+
+#chat-history .bg-light {
+    background-color: #f1f5f9 !important;
+}
+
+#chat-history .bg-primary.bg-opacity-10 {
+    background-color: #e8f0fe !important;
+}
+
+/* ============================================
+   AG Grid - Tighter rows, better readability
+   ============================================ */
+.ag-theme-alpine {
+    --ag-row-height: 42px;
+    --ag-header-height: 40px;
+    --ag-font-size: 13px;
+}
+
+.ag-theme-alpine .ag-header-cell {
+    font-weight: 600;
+}
+
+.ag-theme-alpine .ag-row:hover {
+    background-color: #f0f5fa;
+}
+
+/* ============================================
+   Badges - Slightly softer
+   ============================================ */
+.badge {
+    font-weight: 500;
+}
+
+/* ============================================
+   Offcanvas Detail Panel
+   ============================================ */
+.offcanvas {
+    box-shadow: -2px 0 8px rgba(0, 0, 0, 0.1);
+}
+
+.offcanvas-header {
+    border-bottom: 1px solid var(--ca-border);
+}
+
+/* ============================================
+   Accordion - Cleaner
+   ============================================ */
+.accordion-button {
+    padding: 0.75rem 1rem;
+    font-size: 0.9rem;
+    font-weight: 500;
+}
+
+.accordion-button:not(.collapsed) {
+    background-color: var(--ca-bg-subtle);
+    color: var(--ca-primary);
+}
+
+/* ============================================
+   Utilities
+   ============================================ */
+.text-truncate-2 {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+/* Reduce spacing on batch review page */
+#review-section h5 {
+    font-size: 1rem;
+    margin-bottom: 0.5rem;
+}

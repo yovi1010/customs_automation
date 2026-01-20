@@ -32,41 +32,47 @@ def create_review_table():
         {
             "headerName": "#", 
             "field": "line_number", 
-            "width": 60, 
+            "width": 55, 
             "sortable": True,
-            "filter": True
+            "filter": True,
+            "pinned": "left",
+            "lockPinned": True
         },
         {
             "headerName": "Description", 
             "field": "description", 
             "editable": True, 
+            "minWidth": 180,
             "flex": 2,
-            "filter": True
+            "filter": True,
+            "pinned": "left",
+            "lockPinned": True
         },
         {
             "headerName": "TARIC", 
             "field": "taric_code", 
             "editable": True, 
-            "width": 120,
-            "cellEditor": "agTextCellEditor"
+            "width": 115,
+            "cellEditor": "agTextCellEditor",
+            "pinned": "left"
+        },
+        {
+            "headerName": "Conf.", 
+            "field": "classification_confidence", 
+            "width": 90,
+            "cellStyle": create_color_map()
         },
         {
             "headerName": "Origin", 
             "field": "origin_country", 
             "editable": True, 
-            "width": 90,
+            "width": 80,
         },
         {
             "headerName": "Pref?", 
             "field": "preference_eligible", 
-            "width": 90,
-            "cellRenderer": "markdown" # Simplified or custom renderer
-        },
-        {
-            "headerName": "Conf.", 
-            "field": "classification_confidence", 
-            "width": 100,
-            "cellStyle": create_color_map()
+            "width": 75,
+            "valueFormatter": {"function": "params.value ? '✓ Yes' : '✗ No'"}
         },
         {
             "headerName": "Value", 
@@ -90,13 +96,20 @@ def create_review_table():
         {
             "headerName": "Status", 
             "field": "status", 
-            "width": 100,
+            "width": 110,
+            "valueFormatter": {"function": """
+                const v = params.value || '';
+                const status = v.replace('ItemStatus.', '').toLowerCase();
+                const icons = {success: '✓', error: '✗', warning: '⚠', pending: '○'};
+                const labels = {success: 'Success', error: 'Error', warning: 'Warning', pending: 'Pending'};
+                return (icons[status] || '') + ' ' + (labels[status] || status);
+            """},
             "cellStyle": {
                 "styleConditions": [
-                    {"condition": "params.value == 'error' || params.value == 'ItemStatus.ERROR'", "style": {"backgroundColor": "#f8d7da", "color": "#721c24"}},
-                    {"condition": "params.value == 'warning' || params.value == 'ItemStatus.WARNING'", "style": {"backgroundColor": "#fff3cd", "color": "#856404"}},
-                    {"condition": "params.value == 'success' || params.value == 'ItemStatus.SUCCESS'", "style": {"backgroundColor": "#d4edda", "color": "#155724"}},
-                    {"condition": "params.value == 'pending' || params.value == 'ItemStatus.PENDING'", "style": {"backgroundColor": "#e2e3e5", "color": "#383d41"}}
+                    {"condition": "params.value && (params.value == 'error' || params.value.includes('ERROR'))", "style": {"backgroundColor": "#f8d7da", "color": "#721c24", "fontWeight": "500"}},
+                    {"condition": "params.value && (params.value == 'warning' || params.value.includes('WARNING'))", "style": {"backgroundColor": "#fff3cd", "color": "#856404", "fontWeight": "500"}},
+                    {"condition": "params.value && (params.value == 'success' || params.value.includes('SUCCESS'))", "style": {"backgroundColor": "#d4edda", "color": "#155724", "fontWeight": "500"}},
+                    {"condition": "params.value && (params.value == 'pending' || params.value.includes('PENDING'))", "style": {"backgroundColor": "#e2e3e5", "color": "#383d41"}}
                 ]
             }
         },
