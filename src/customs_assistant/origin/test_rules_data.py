@@ -58,7 +58,7 @@ def test_cumulation_types():
     cumulation_types_found = set()
     
     for slug, rules in AGREEMENT_RULES.items():
-        ctype = rules.cumulation.type
+        ctype = rules.cumulation.cumulation_type
         cumulation_types_found.add(ctype)
         
         if ctype == CumulationType.DIAGONAL:
@@ -200,7 +200,7 @@ def test_model_instantiation():
         is_preliminary=True,
     )
     print(f"  ✓ OriginResult: {result.hs_code}, {result.agreement}")
-    print(f"    - cumulation: {result.cumulation.type}")
+    print(f"    - cumulation: {result.cumulation.cumulation_type if result.cumulation else 'N/A'}")
     print(f"    - tolerance: {result.tolerance.general_percent}%")
     print(f"    - proof_of_origin: {len(result.proof_of_origin.accepted_proofs)} types")
     print(f"    - insufficient_operations: {len(result.insufficient_operations)} items")
