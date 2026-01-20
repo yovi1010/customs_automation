@@ -432,20 +432,23 @@ IMPORTANT:
         import json
         
         # Try 1: Look for ```json fenced block
-        json_match = re.search(r'```json\s*(.*?)\s*```', response, re.DOTALL)
+        json_match = re.search(r'```(?:json)?\s*(.*?)\s*```', response, re.DOTALL)
         if json_match:
             try:
                 return json.loads(json_match.group(1))
             except json.JSONDecodeError:
                 logger.warning("Failed to parse fenced JSON block")
         
-        # Try 2: Look for plain JSON object (starts with { and ends with })
-        json_match = re.search(r'\{.*\}', response, re.DOTALL)
-        if json_match:
-            try:
-                return json.loads(json_match.group(0))
-            except json.JSONDecodeError:
-                logger.warning("Failed to parse plain JSON object")
+        # Try 2: Look for plain JSON object (outmost braces)
+        try:
+            start_idx = response.find('{')
+            end_idx = response.rfind('}')
+            
+            if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
+                json_str = response[start_idx : end_idx + 1]
+                return json.loads(json_str)
+        except (ValueError, json.JSONDecodeError):
+            logger.warning("Failed to parse plain JSON object")
         
         # Fallback: return raw response
         logger.warning("No valid JSON found in LLM response, returning raw text")
