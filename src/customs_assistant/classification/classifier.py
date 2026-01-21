@@ -31,7 +31,8 @@ Your task is to classify items into the correct 10-digit TARIC code following th
 3. Consider the item's essential character for composite goods
 4. Be precise - the difference between codes can mean different duty rates
 
-When uncertain, ask clarifying questions rather than guessing."""
+When uncertain, ask clarifying questions rather than guessing.
+HOWEVER, if the user explicitly states they cannot provide more information (e.g., "I don't know", "No more info"), you MUST provide your best estimation based on available data, set confidence to 'low', and explain the ambiguity."""
 
 
 CLASSIFICATION_PROMPT_TEMPLATE = """Classify the following item into a 10-digit TARIC code.
@@ -53,6 +54,8 @@ CLASSIFICATION_PROMPT_TEMPLATE = """Classify the following item into a 10-digit 
 5. Add the final 2 TARIC digits (usually 00 unless specific measures apply)
 
 If you need more information to classify accurately, respond with a clarification question.
+IMPORTANT: If the user indicates they have NO MORE INFORMATION, do NOT ask again. Classify what you have.
+
 Otherwise, respond with a JSON object in this exact format:
 
 ```json
@@ -69,7 +72,7 @@ Otherwise, respond with a JSON object in this exact format:
 }}
 ```
 
-If clarification is needed:
+If clarification is needed (AND user has not refused to provide info):
 ```json
 {{
     "needs_clarification": true,

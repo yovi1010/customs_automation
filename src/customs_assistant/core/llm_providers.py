@@ -82,13 +82,9 @@ class OpenAIProvider(BaseLLMProvider):
                 kwargs["tools"] = tools
                 
             if json_mode:
-                # Responses API uses response_format="json_object" or similar
-                # Assuming "json_object" based on Chat API consistency, or just rely on prompt instructions 
-                # + json_mode hint if available. The inspection didn't show exact param, 
-                # but standard OpenAI pattern is response_format. 
-                # However, for GPT-5 Responses API, it might be different. 
-                # Let's try response_format={"type": "json_object"}
-                kwargs["response_format"] = {"type": "json_object"}
+                # Responses API might not support response_format in this SDK version
+                # Rely on system prompt for JSON structure
+                pass
 
             try:
                 response = await self.client.responses.create(**kwargs)
