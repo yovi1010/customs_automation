@@ -9,6 +9,7 @@ from typing import Optional
 from customs_assistant.core.models import (
     Item, SessionState, SessionStage, AssistantResponse,
     ClassificationResult, OriginResult, ECJRuling,
+    OriginSubStage, ValuationSubStage, ConversationContext,
 )
 from customs_assistant.core.llm_providers import get_llm_provider, get_search_provider
 from customs_assistant.classification.classifier import TARICClassifier
@@ -71,7 +72,12 @@ class CustomsAssistant:
         # Add message to history
         session.messages.append({"role": "user", "content": message})
         
+        # Extract context from message (countries, agreements, etc.)
+        self._extract_context(session, message)
+        
         match session.stage:
+            case SessionStage.GREETING:
+                return await self._handle_greeting(session, message, image_base64)
             case SessionStage.CLASSIFICATION:
                 return await self._handle_classification(session, message, image_base64)
             case SessionStage.ORIGIN:
@@ -83,6 +89,64 @@ class CustomsAssistant:
                     stage=session.stage,
                     message="Session complete. Start a new session for another query.",
                 )
+    
+    def _extract_context(self, session: SessionState, message: str):
+        """Extract useful context from user message for smart suggestions."""
+        import re
+        msg_lower = message.lower()
+        ctx = session.conversation_context
+        
+        # Common country patterns
+        country_patterns = {
+            'eu': ['eu', 'europe', 'european union'],
+            'uk': ['uk', 'united kingdom', 'britain', 'england'],
+            'us': ['us', 'usa', 'united states', 'america'],
+            'cn': ['china', 'chinese', 'prc'],
+            'vn': ['vietnam', 'vietnamese'],
+            'jp': ['japan', 'japanese'],
+            'kr': ['korea', 'korean', 'south korea'],
+            'th': ['thailand', 'thai'],
+            'my': ['malaysia', 'malaysian'],
+            'in': ['india', 'indian'],
+            'tw': ['taiwan', 'taiwanese'],
+            'ca': ['canada', 'canadian'],
+            'mx': ['mexico', 'mexican'],
+            'tr': ['turkey', 'turkish', 'türkiye'],
+        }
+        
+        for code, patterns in country_patterns.items():
+            for pattern in patterns:
+                if pattern in msg_lower:
+                    if code not in ctx.detected_countries:
+                        ctx.detected_countries.append(code)
+        
+        # Trade agreement patterns
+        agreement_patterns = {
+            'EVFTA': ['evfta', 'eu-vietnam', 'vietnam fta'],
+            'EU-UK TCA': ['tca', 'eu-uk', 'brexit'],
+            'CETA': ['ceta', 'eu-canada', 'canada fta'],
+            'USMCA': ['usmca', 'nafta', 'us-mexico-canada'],
+            'PEM': ['pem', 'pan-euro-med', 'pan-european'],
+            'GSP': ['gsp', 'generalised system', 'generalized system'],
+            'RCEP': ['rcep', 'regional comprehensive'],
+        }
+        
+        for agreement, patterns in agreement_patterns.items():
+            for pattern in patterns:
+                if pattern in msg_lower:
+                    ctx.detected_agreement = agreement
+                    break
+    
+    async def _handle_greeting(
+        self,
+        session: SessionState,
+        message: str,
+        image_base64: Optional[str] = None,
+    ) -> AssistantResponse:
+        """Handle initial greeting - transition to classification."""
+        # User's first message is their product description
+        session.stage = SessionStage.CLASSIFICATION
+        return await self._handle_classification(session, message, image_base64)
     
     async def _handle_classification(
         self,
@@ -121,9 +185,27 @@ class CustomsAssistant:
         
         # Advance to origin stage
         session.stage = SessionStage.ORIGIN
+        session.origin_substage = OriginSubStage.ASK_TARGET_MARKET
         
         # Build response message
         msg = self._format_classification_result(result, ecj_rulings)
+        
+        # Proactive conversational prompt
+        ctx = session.conversation_context
+        if ctx.detected_countries:
+            # Smart suggestion based on detected countries
+            countries_str = ", ".join(ctx.detected_countries).upper()
+            prompt = (
+                f"I noticed you mentioned {countries_str}. "
+                f"Would you like to check if this product qualifies for preferential origin treatment?\n\n"
+                f"**Where are you importing this to?** (e.g., EU, UK, USA)"
+            )
+        else:
+            prompt = (
+                "Now that we have the classification, would you like to check preferential origin eligibility?\n\n"
+                "**Where are you importing this to?** (e.g., EU, UK, USA)\n\n"
+                "_Type 'skip' to go straight to valuation._"
+            )
         
         return AssistantResponse(
             stage=SessionStage.ORIGIN,
@@ -131,16 +213,7 @@ class CustomsAssistant:
             classification=result,
             ecj_rulings=ecj_rulings,
             needs_input=True,
-            input_prompt="Would you like to determine preferential origin eligibility? "
-                        "If yes, I'll need the following information:\n\n"
-                        "1. **Target market** - Where are you importing to? (e.g., EU, UK, Canada)\n"
-                        "2. **Trade agreement** - Which FTA? (e.g., EU-Vietnam EVFTA, EU-UK TCA, CETA, PEM Convention)\n"
-                        "3. **Manufacturing location** - Where is final assembly performed?\n"
-                        "4. **Bill of materials** - Main components, their HS codes, country of origin, and approximate % of ex-works value\n"
-                        "5. **Manufacturing operations** - What processing steps occur at the assembly location?\n"
-                        "6. **Supplier declarations** - Do you have origin certificates for key components?\n\n"
-                        "You can answer these one at a time, or provide what you know and I'll work with that. "
-                        "Type 'skip' to proceed to valuation instead.",
+            input_prompt=prompt,
         )
     
     async def _handle_origin(
@@ -148,42 +221,192 @@ class CustomsAssistant:
         session: SessionState,
         message: str,
     ) -> AssistantResponse:
-        """Handle origin determination stage."""
+        """Handle origin determination stage with conversational sub-stages."""
         
         if message.lower() in ["skip", "no", "n"]:
-            session.stage = SessionStage.VALUATION
-            return AssistantResponse(
-                stage=SessionStage.VALUATION,
-                message="Skipping origin determination. "
-                        "Would you like to calculate customs value? Upload an invoice or provide value details.",
-                classification=session.classification,
-                ecj_rulings=session.ecj_rulings,
-                needs_input=True,
-                input_prompt="Provide invoice details or type 'skip' to finish.",
-            )
+            return self._transition_to_valuation(session)
+        
+        ctx = session.conversation_context
+        substage = session.origin_substage or OriginSubStage.ASK_TARGET_MARKET
+        
+        match substage:
+            case OriginSubStage.ASK_TARGET_MARKET:
+                ctx.target_market = message.strip()
+                session.origin_substage = OriginSubStage.ASK_AGREEMENT
+                
+                # Smart agreement suggestion
+                suggestion = self._suggest_agreement(ctx)
+                if suggestion:
+                    prompt = (
+                        f"Got it, importing to **{ctx.target_market}**.\n\n"
+                        f"{suggestion}\n\n"
+                        f"_Or type the agreement name, or 'skip' to proceed._"
+                    )
+                else:
+                    prompt = (
+                        f"Got it, importing to **{ctx.target_market}**.\n\n"
+                        f"**Where is the product coming from?** (country of manufacture/export)\n\n"
+                        f"_This helps me identify the relevant trade agreement._"
+                    )
+                
+                return AssistantResponse(
+                    stage=SessionStage.ORIGIN,
+                    message="",
+                    classification=session.classification,
+                    ecj_rulings=session.ecj_rulings,
+                    needs_input=True,
+                    input_prompt=prompt,
+                )
+            
+            case OriginSubStage.ASK_AGREEMENT:
+                # User might provide source country or agreement name
+                if ctx.detected_agreement:
+                    ctx.trade_agreement = ctx.detected_agreement
+                else:
+                    # Treat as source country, try to detect agreement
+                    ctx.source_country = message.strip()
+                    ctx.trade_agreement = self._detect_agreement(ctx.target_market, ctx.source_country)
+                
+                session.origin_substage = OriginSubStage.ASK_MANUFACTURING
+                
+                agreement_str = ctx.trade_agreement or "standard MFN rules"
+                prompt = (
+                    f"I'll check against **{agreement_str}**.\n\n"
+                    f"**Where is the final manufacturing/assembly performed?**\n\n"
+                    f"_This is needed to verify substantial transformation._"
+                )
+                
+                return AssistantResponse(
+                    stage=SessionStage.ORIGIN,
+                    message="",
+                    classification=session.classification,
+                    ecj_rulings=session.ecj_rulings,
+                    needs_input=True,
+                    input_prompt=prompt,
+                )
+            
+            case OriginSubStage.ASK_MANUFACTURING:
+                ctx.manufacturing_location = message.strip()
+                session.origin_substage = OriginSubStage.ASK_BOM
+                
+                prompt = (
+                    f"Manufacturing in **{ctx.manufacturing_location}**.\n\n"
+                    f"**Can you briefly describe the main components and where they come from?**\n\n"
+                    f"_For example: 'Steel frame from China (40%), electronics from Korea (30%), assembly in Vietnam'_\n\n"
+                    f"_Or type 'determine' to get a preliminary assessment with the info we have._"
+                )
+                
+                return AssistantResponse(
+                    stage=SessionStage.ORIGIN,
+                    message="",
+                    classification=session.classification,
+                    ecj_rulings=session.ecj_rulings,
+                    needs_input=True,
+                    input_prompt=prompt,
+                )
+            
+            case OriginSubStage.ASK_BOM | OriginSubStage.DETERMINE:
+                if message.lower() not in ["determine", "done", "that's all"]:
+                    ctx.bill_of_materials = message.strip()
+                
+                # Now run the origin determination
+                return await self._run_origin_determination(session)
+            
+            case _:
+                return await self._run_origin_determination(session)
+    
+    def _suggest_agreement(self, ctx: ConversationContext) -> Optional[str]:
+        """Suggest a trade agreement based on detected context."""
+        if ctx.detected_agreement:
+            return f"Based on what you mentioned, it looks like **{ctx.detected_agreement}** might apply. Is that correct?"
+        
+        # Suggest based on detected countries
+        if 'vn' in ctx.detected_countries and 'eu' in ctx.detected_countries:
+            return "Since you mentioned Vietnam and the EU, the **EVFTA** (EU-Vietnam Free Trade Agreement) likely applies. Shall I use that?"
+        if 'uk' in ctx.detected_countries and 'eu' in ctx.detected_countries:
+            return "Since you mentioned the UK and EU, the **EU-UK Trade and Cooperation Agreement (TCA)** applies. Shall I use that?"
+        if 'ca' in ctx.detected_countries and 'eu' in ctx.detected_countries:
+            return "Since you mentioned Canada and the EU, **CETA** applies. Shall I use that?"
+        
+        return None
+    
+    def _detect_agreement(self, target: Optional[str], source: Optional[str]) -> Optional[str]:
+        """Detect likely trade agreement from target and source."""
+        if not target or not source:
+            return None
+        
+        target_l, source_l = target.lower(), source.lower()
+        
+        agreements = {
+            ('eu', 'vietnam'): 'EVFTA',
+            ('eu', 'uk'): 'EU-UK TCA',
+            ('eu', 'canada'): 'CETA',
+            ('eu', 'japan'): 'EU-Japan EPA',
+            ('eu', 'korea'): 'EU-Korea FTA',
+            ('eu', 'singapore'): 'EUSFTA',
+            ('eu', 'turkey'): 'EU-Turkey Customs Union',
+            ('uk', 'eu'): 'EU-UK TCA',
+        }
+        
+        for (t, s), agreement in agreements.items():
+            if t in target_l and s in source_l:
+                return agreement
+        
+        return None
+    
+    async def _run_origin_determination(self, session: SessionState) -> AssistantResponse:
+        """Run the actual origin determination with collected context."""
+        ctx = session.conversation_context
+        
+        # Build a comprehensive question from collected context
+        question_parts = []
+        if ctx.target_market:
+            question_parts.append(f"Importing to {ctx.target_market}")
+        if ctx.source_country:
+            question_parts.append(f"from {ctx.source_country}")
+        if ctx.trade_agreement:
+            question_parts.append(f"under {ctx.trade_agreement}")
+        if ctx.manufacturing_location:
+            question_parts.append(f"manufactured in {ctx.manufacturing_location}")
+        if ctx.bill_of_materials:
+            question_parts.append(f"BOM: {ctx.bill_of_materials}")
+        
+        question = ". ".join(question_parts) if question_parts else "General origin inquiry"
         
         # Query origin engine
         hs_code_6 = session.classification.taric_code[:6] if session.classification else None
         
         origin_result = await self.origin_engine.query(
             hs_code=hs_code_6,
-            question=message,
+            question=question,
         )
         session.origin = origin_result
         
-        # Advance to valuation
-        session.stage = SessionStage.VALUATION
-        
         msg = self._format_origin_result(origin_result)
+        
+        # Transition to valuation
+        return self._transition_to_valuation(session, msg)
+    
+    def _transition_to_valuation(self, session: SessionState, prefix_msg: str = "") -> AssistantResponse:
+        """Transition to valuation stage with conversational prompt."""
+        session.stage = SessionStage.VALUATION
+        session.valuation_substage = ValuationSubStage.ASK_VALUE
+        
+        prompt = (
+            "Now let's calculate the customs value and duties.\n\n"
+            "**What is the invoice value and currency?**\n\n"
+            "_For example: '5000 EUR' or '$12,500'_\n\n"
+            "_Type 'skip' to finish without valuation._"
+        )
         
         return AssistantResponse(
             stage=SessionStage.VALUATION,
-            message=msg,
+            message=prefix_msg,
             classification=session.classification,
             ecj_rulings=session.ecj_rulings,
-            origin=origin_result,
+            origin=session.origin,
             needs_input=True,
-            input_prompt="Would you like to calculate customs value? Provide invoice details or type 'skip' to finish.",
+            input_prompt=prompt,
         )
     
     async def _handle_valuation(
@@ -191,112 +414,176 @@ class CustomsAssistant:
         session: SessionState,
         message: str,
     ) -> AssistantResponse:
-        """Handle valuation stage (placeholder for now)."""
+        """Handle valuation stage with conversational sub-stages."""
+        import re
         
         if message.lower() in ["skip", "no", "n"]:
             session.stage = SessionStage.COMPLETE
-            return AssistantResponse(
-                stage=SessionStage.COMPLETE,
-                message="Session complete. Here's your full customs analysis.",
-                classification=session.classification,
-                ecj_rulings=session.ecj_rulings,
-                origin=session.origin,
-            )
-            
-        # 1. Parse Invoice Data (Simplified for MVP - expecting "Value: 1000, Incoterm: CIF")
-        # In a real app, we would use InvoiceExtractor here.
-        # For now, we'll try to extract simple value and incoterm from the message.
+            return self._build_final_response(session)
         
+        ctx = session.conversation_context
+        substage = session.valuation_substage or ValuationSubStage.ASK_VALUE
+        
+        match substage:
+            case ValuationSubStage.ASK_VALUE:
+                # Extract value and currency from message
+                numbers = re.findall(r"[\d,]+(?:\.\d+)?", message.replace(",", ""))
+                if numbers:
+                    ctx.invoice_value = float(numbers[0])
+                
+                # Detect currency
+                if "eur" in message.lower() or "€" in message:
+                    ctx.currency = "EUR"
+                elif "usd" in message.lower() or "$" in message:
+                    ctx.currency = "USD"
+                elif "gbp" in message.lower() or "£" in message:
+                    ctx.currency = "GBP"
+                
+                session.valuation_substage = ValuationSubStage.ASK_INCOTERM
+                
+                prompt = (
+                    f"Got it: **{ctx.invoice_value:,.2f} {ctx.currency}**\n\n"
+                    f"**What Incoterm is on your invoice?**\n\n"
+                    f"_Common options: CIF, FOB, EXW, DDP, DAP_\n\n"
+                    f"_Type 'calculate' if you're not sure (I'll assume CIF)._"
+                )
+                
+                return AssistantResponse(
+                    stage=SessionStage.VALUATION,
+                    message="",
+                    classification=session.classification,
+                    ecj_rulings=session.ecj_rulings,
+                    origin=session.origin,
+                    needs_input=True,
+                    input_prompt=prompt,
+                )
+            
+            case ValuationSubStage.ASK_INCOTERM:
+                # Extract incoterm
+                found_incoterms = re.findall(r"\b(CIF|FOB|EXW|DDP|DAP|CFR|CPT)\b", message.upper())
+                if found_incoterms:
+                    ctx.incoterm = found_incoterms[0]
+                else:
+                    ctx.incoterm = "CIF"  # Default
+                
+                # Now calculate
+                return await self._run_valuation_calculation(session)
+            
+            case _:
+                return await self._run_valuation_calculation(session)
+    
+    async def _run_valuation_calculation(self, session: SessionState) -> AssistantResponse:
+        """Run the actual valuation calculation."""
         from customs_assistant.core.models import InvoiceData
         from customs_assistant.valuation.calculator import ValuationCalculator
         from customs_assistant.valuation.duty_service import TaricDutyService
         
-        # Simple parsing logic for demonstration
-        value = 0.0
-        currency = "EUR"
-        incoterm = "CIF"
+        ctx = session.conversation_context
         
-        # Try to find number in message
-        import re
-        numbers = re.findall(r"(\d+(?:\.\d+)?)", message)
-        if numbers:
-            value = float(numbers[0])
-            
-        # Try to find incoterm
-        found_incoterms = re.findall(r"\b(CIF|FOB|EXW|DDP|DAP|CFR|CPT)\b", message.upper())
-        if found_incoterms:
-            incoterm = found_incoterms[0]
-            
         invoice_data = InvoiceData(
-            total_value=value,
-            currency=currency,
-            incoterm=incoterm
+            total_value=ctx.invoice_value or 0.0,
+            currency=ctx.currency,
+            incoterm=ctx.incoterm or "CIF"
         )
         
-        # 2. Get Duty Rate
+        # Get Duty Rate
         duty_service = TaricDutyService()
         taric_code = session.classification.taric_code if session.classification else "0000000000"
         
-        # Determine origin country code (e.g. from OriginResult or default to 'CN')
-        # This is a bit tricky as OriginResult returns text/agreement, not ISO code directly usually.
-        # We'll default to 'CN' (China) for demo if not specified, 
-        # or we could parse it from the Classification stage if we had it.
-        origin_country = "CN" 
+        # Use source country from context if available
+        origin_country = "CN"
+        if ctx.source_country:
+            # Simple mapping
+            country_codes = {
+                'vietnam': 'VN', 'china': 'CN', 'japan': 'JP', 'korea': 'KR',
+                'thailand': 'TH', 'india': 'IN', 'uk': 'GB', 'usa': 'US',
+            }
+            for name, code in country_codes.items():
+                if name in ctx.source_country.lower():
+                    origin_country = code
+                    break
         
-        # Check if we have preferential origin
-        is_preferential = False
-        if session.origin and session.origin.qualifies_preferential:
-            is_preferential = True
-            
-        duty_rate = 0.0
+        # Check preferential origin
+        is_preferential = session.origin and session.origin.qualifies_preferential
+        
         if is_preferential:
             duty_rate = 0.0
         else:
             fetched_rate = duty_service.get_duty_rate(taric_code, origin_country)
-            if fetched_rate is not None:
-                duty_rate = fetched_rate
-            else:
-                duty_rate = 0.0 # Default/Fallback
+            duty_rate = fetched_rate if fetched_rate is not None else 0.0
         
-        # 3. Calculate Customs Value
+        # Calculate
         calculator = ValuationCalculator()
         val_result = calculator.calculate(invoice_data)
-        
-        # 4. Calculate Duty
         duty_details = calculator.calculate_duty(val_result.customs_value, duty_rate)
         
-        # Add duty details to valuation notes/result
-        # The ValuationResult model doesn't have a direct 'duty' field in my memory 
-        # (checking models.py would confirm, but I'll add it to adjustments or notes)
-        val_result.notes.append(f"Applied Duty Rate: {duty_rate}% based on JARIC/Origin")
+        val_result.notes.append(f"Applied Duty Rate: {duty_rate}% based on TARIC/Origin")
         val_result.notes.append(f"Estimated Duty: {duty_details['duty_amount']} {duty_details['currency']}")
         
         session.valuation = val_result
         session.stage = SessionStage.COMPLETE
         
-        msg = f"""## Valuation & Final Calculation
+        return self._build_final_response(session, duty_rate, duty_details, origin_country, is_preferential)
+    
+    def _build_final_response(
+        self,
+        session: SessionState,
+        duty_rate: float = 0.0,
+        duty_details: dict = None,
+        origin_country: str = "",
+        is_preferential: bool = False,
+    ) -> AssistantResponse:
+        """Build the final summary response."""
+        ctx = session.conversation_context
+        
+        if session.valuation and duty_details:
+            val = session.valuation
+            msg = f"""## ✅ Complete Customs Analysis
 
-**Customs Value:** {val_result.customs_value:.2f} {val_result.currency}
-**Method:** {val_result.valuation_method}
-**Incoterm:** {incoterm}
+### Classification
+- **TARIC Code:** {session.classification.taric_code_formatted if session.classification else 'N/A'}
+- **Description:** {session.classification.description if session.classification else 'N/A'}
 
-### Duty Calculation
-- **TARIC Code:** {taric_code}
-- **Origin:** {origin_country} (Preferential: {is_preferential})
+### Origin
+- **Source:** {ctx.source_country or origin_country}
+- **Agreement:** {ctx.trade_agreement or 'MFN (standard rates)'}
+- **Preferential:** {'Yes ✓' if is_preferential else 'No'}
+
+### Valuation & Duties
+- **Invoice Value:** {ctx.invoice_value:,.2f} {ctx.currency}
+- **Incoterm:** {ctx.incoterm or 'CIF'}
+- **Customs Value:** {val.customs_value:,.2f} {val.currency}
 - **Duty Rate:** {duty_rate}%
-- **Duty Amount:** {duty_details['duty_amount']:.2f} {duty_details['currency']}
+- **Duty Amount:** {duty_details['duty_amount']:,.2f} {duty_details['currency']}
 
-### Total Landed Cost
-**{val_result.customs_value + duty_details['duty_amount']:.2f} {val_result.currency}**
+### 💰 Total Landed Cost
+**{val.customs_value + duty_details['duty_amount']:,.2f} {val.currency}**
+
+---
+_Start a new session to analyze another product._
 """
+        else:
+            msg = f"""## ✅ Customs Analysis Summary
 
+### Classification
+- **TARIC Code:** {session.classification.taric_code_formatted if session.classification else 'N/A'}
+- **Description:** {session.classification.description if session.classification else 'N/A'}
+
+### Origin
+{f"- **Source:** {ctx.source_country}" if ctx.source_country else "- Not determined"}
+{f"- **Agreement:** {ctx.trade_agreement}" if ctx.trade_agreement else ""}
+
+---
+_Start a new session to analyze another product._
+"""
+        
         return AssistantResponse(
             stage=SessionStage.COMPLETE,
             message=msg,
             classification=session.classification,
             ecj_rulings=session.ecj_rulings,
             origin=session.origin,
-            valuation=val_result
+            valuation=session.valuation,
         )
     
     def _format_classification_result(

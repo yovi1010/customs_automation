@@ -310,11 +310,26 @@ def render_chat_history(messages, pending_message=None, is_loading=False):
 # ============================================================================
 
 # View navigation callbacks
+WELCOME_MESSAGE = """👋 **Welcome to Customs Assistant!**
+
+I'll help you with:
+- **Classification** - Find the correct TARIC code for your product
+- **Origin** - Check if it qualifies for preferential treatment  
+- **Valuation** - Calculate customs value and duties
+
+**What product would you like to classify?**
+
+_Describe it in detail (material, function, intended use) or upload an image._"""
+
+
 @callback(
     Output("landing-page", "style"),
     Output("chat-view", "style"),
     Output("batch-view", "style"),
     Output("current-view", "data"),
+    Output("chat-messages", "data", allow_duplicate=True),
+    Output("chat-history", "children", allow_duplicate=True),
+    Output("session-id", "data", allow_duplicate=True),
     Input("btn-mode-chat", "n_clicks"),
     Input("btn-mode-batch", "n_clicks"),
     Input("btn-back-from-chat", "n_clicks"),
@@ -330,25 +345,41 @@ def switch_view(chat_clicks, batch_clicks, back_chat, back_batch, current):
     show = {"display": "block"}
     
     if triggered == "btn-mode-chat":
-        return hide, show, hide, "chat"
+        # Create new session and show welcome message
+        session_id = assistant.create_session()
+        welcome_messages = [{
+            "role": "assistant",
+            "content": WELCOME_MESSAGE,
+            "timestamp": datetime.now().isoformat(),
+        }]
+        chat_display = render_chat_history(welcome_messages)
+        return hide, show, hide, "chat", welcome_messages, chat_display, session_id
     elif triggered == "btn-mode-batch":
-        return hide, hide, show, "batch"
+        return hide, hide, show, "batch", no_update, no_update, no_update
     elif triggered in ["btn-back-from-chat", "btn-back-from-batch"]:
-        return show, hide, hide, "landing"
+        return show, hide, hide, "landing", no_update, no_update, no_update
     
-    return no_update, no_update, no_update, no_update
+    return no_update, no_update, no_update, no_update, no_update, no_update, no_update
 
 
 @callback(
     Output("session-id", "data", allow_duplicate=True),
+    Output("chat-messages", "data", allow_duplicate=True),
+    Output("chat-history", "children", allow_duplicate=True),
     Input("btn-new-session", "n_clicks"),
     prevent_initial_call=True,
 )
 def new_session(n_clicks):
-    """Create a new session."""
+    """Create a new session with welcome message."""
     session_id = assistant.create_session()
     logger.info(f"New session created: {session_id}")
-    return session_id
+    welcome_messages = [{
+        "role": "assistant",
+        "content": WELCOME_MESSAGE,
+        "timestamp": datetime.now().isoformat(),
+    }]
+    chat_display = render_chat_history(welcome_messages)
+    return session_id, welcome_messages, chat_display
 
 
 @callback(

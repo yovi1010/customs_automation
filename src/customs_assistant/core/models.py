@@ -19,11 +19,29 @@ class ConfidenceLevel(str, Enum):
 
 
 class SessionStage(str, Enum):
+    GREETING = "greeting"
     CLASSIFICATION = "classification"
     ECJ_SEARCH = "ecj_search"
     ORIGIN = "origin"
     VALUATION = "valuation"
     COMPLETE = "complete"
+
+
+class OriginSubStage(str, Enum):
+    """Sub-stages for conversational origin determination."""
+    ASK_TARGET_MARKET = "ask_target_market"
+    ASK_AGREEMENT = "ask_agreement"
+    ASK_MANUFACTURING = "ask_manufacturing"
+    ASK_BOM = "ask_bom"
+    DETERMINE = "determine"
+
+
+class ValuationSubStage(str, Enum):
+    """Sub-stages for conversational valuation."""
+    ASK_VALUE = "ask_value"
+    ASK_INCOTERM = "ask_incoterm"
+    ASK_ADDITIONS = "ask_additions"
+    CALCULATE = "calculate"
 
 
 class LLMProvider(str, Enum):
@@ -248,10 +266,33 @@ class ValuationResult(BaseModel):
 # Session Models
 # ============================================================================
 
+class ConversationContext(BaseModel):
+    """Tracks collected information during conversational flow."""
+    # Origin context
+    target_market: Optional[str] = None
+    source_country: Optional[str] = None
+    trade_agreement: Optional[str] = None
+    manufacturing_location: Optional[str] = None
+    bill_of_materials: Optional[str] = None
+    manufacturing_operations: Optional[str] = None
+    
+    # Valuation context
+    invoice_value: Optional[float] = None
+    currency: str = "EUR"
+    incoterm: Optional[str] = None
+    
+    # Extracted from user messages (for smart suggestions)
+    detected_countries: list[str] = Field(default_factory=list)
+    detected_agreement: Optional[str] = None
+
+
 class SessionState(BaseModel):
     """Current state of a customs assistant session."""
     session_id: str
-    stage: SessionStage = SessionStage.CLASSIFICATION
+    stage: SessionStage = SessionStage.GREETING
+    origin_substage: Optional[OriginSubStage] = None
+    valuation_substage: Optional[ValuationSubStage] = None
+    conversation_context: ConversationContext = Field(default_factory=ConversationContext)
     item: Optional[Item] = None
     classification: Optional[ClassificationResult] = None
     ecj_rulings: list[ECJRuling] = Field(default_factory=list)
