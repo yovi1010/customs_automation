@@ -327,11 +327,19 @@ If you don't have specific case information, provide general guidance on:
 
 Return your findings in JSON format as specified."""
         
+        # Prepare tools if supported by provider
+        tools = None
+        if self.config.provider == LLMProvider.OPENAI:
+            # Enable native web search for OpenAI models if available 
+            # (e.g. gpt-5-mini, gpt-4o-search)
+            tools = [{"type": "web_search"}]
+
         response_text = await self.provider.generate(
             prompt=search_prompt,
             system="You are an expert EU customs classification legal researcher with deep knowledge of ECJ case law, tariff classification principles, and the Combined Nomenclature.",
             temperature=0.2,
             json_mode=True, # Force JSON even in fallback
+            tools=tools,
         )
         
         # Legacy parser handles unstructured but JSON-containing strings better

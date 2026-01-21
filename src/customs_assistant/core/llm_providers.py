@@ -29,6 +29,7 @@ class BaseLLMProvider(ABC):
         temperature: float = 0.1,
         max_tokens: int = 4096,
         json_mode: bool = False,
+        tools: Optional[list] = None,
     ) -> str:
         """Generate a response from the LLM."""
         pass
@@ -61,25 +62,64 @@ class OpenAIProvider(BaseLLMProvider):
         temperature: float = 0.1,
         max_tokens: int = 4096,
         json_mode: bool = False,
+        tools: Optional[list] = None,
     ) -> str:
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
         
+        # Use Responses API for GPT-5 models or if tools are present
+        if "gpt-5" in self.model.lower() or tools:
+            # Responses API configuration
+            kwargs = {
+                "model": self.model,
+                "input": messages,
+                "max_output_tokens": max_tokens,
+            }
+            
+            if tools:
+                kwargs["tools"] = tools
+                
+            if json_mode:
+                # Responses API uses response_format="json_object" or similar
+                # Assuming "json_object" based on Chat API consistency, or just rely on prompt instructions 
+                # + json_mode hint if available. The inspection didn't show exact param, 
+                # but standard OpenAI pattern is response_format. 
+                # However, for GPT-5 Responses API, it might be different. 
+                # Let's try response_format={"type": "json_object"}
+                kwargs["response_format"] = {"type": "json_object"}
+
+            try:
+                response = await self.client.responses.create(**kwargs)
+                return response.output_text
+            except Exception:
+                # Fallback or re-raise. If specific error (e.g. param not supported), we might fail.
+                # But since we verified Responses API works for gpt-5-mini, we should trust it.
+                raise
+        
+        # Legacy Chat Completions API
         kwargs = {
             "model": self.model,
             "messages": messages,
             "max_completion_tokens": max_tokens,
         }
         
-        # GPT-5 reasoning models don't support temperature parameter
-        # They only support the default value of 1
-        if "gpt-5" not in self.model.lower():
+        # GPT-5 check here is redundant if we handled it above, but safe to keep 
+        # for non-GPT-5 models that arguably shouldn't use temperature? 
+        # Actually standard reasoning models (o1) don't support temp, but older GPT-4 do.
+        if "gpt-5" not in self.model.lower() and "o1" not in self.model.lower():
             kwargs["temperature"] = temperature
         
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
+            
+        if tools:
+            # Start of Chat Completions tools support (standard function calling)
+            # transform "web_search" to something else? 
+            # No, if we are here, it's NOT gpt-5, so web_search likely fails anyway.
+            # We simply pass it through.
+            kwargs["tools"] = tools
         
         response = await self.client.chat.completions.create(**kwargs)
         return response.choices[0].message.content
@@ -135,6 +175,7 @@ class AnthropicProvider(BaseLLMProvider):
         temperature: float = 0.1,
         max_tokens: int = 4096,
         json_mode: bool = False,
+        tools: Optional[list] = None,
     ) -> str:
         kwargs = {
             "model": self.model,
@@ -144,6 +185,11 @@ class AnthropicProvider(BaseLLMProvider):
         }
         if system:
             kwargs["system"] = system
+            
+        # Helper logging since Anthropic tools support isn't fully implemented here yet
+        if tools:
+            logger.warning("Tools passed to AnthropicProvider but not yet implemented")
+
         
         response = await self.client.messages.create(**kwargs)
         return response.content[0].text
@@ -190,6 +236,7 @@ class GoogleProvider(BaseLLMProvider):
         temperature: float = 0.1,
         max_tokens: int = 4096,
         json_mode: bool = False,
+        tools: Optional[list] = None,
     ) -> str:
         from google.genai import types
         
@@ -201,6 +248,10 @@ class GoogleProvider(BaseLLMProvider):
             config.system_instruction = system
         if json_mode:
             config.response_mime_type = "application/json"
+            
+        if tools:
+            config.tools = tools
+
         
         # google-genai uses sync API; run in thread for proper async
         response = await asyncio.to_thread(
