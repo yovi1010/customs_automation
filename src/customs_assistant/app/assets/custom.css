@@ -194,6 +194,35 @@
     overflow: hidden;
 }
 
+/* ============================================
+   Results Panel Markdown Styling
+   ============================================ */
+#classification-result p,
+#ecj-result p,
+#origin-result p {
+    margin-bottom: 0.5rem;
+    line-height: 1.5;
+}
+
+#classification-result ul,
+#ecj-result ul,
+#origin-result ul {
+    padding-left: 1.2rem;
+    margin-bottom: 0.5rem;
+}
+
+#classification-result li,
+#ecj-result li,
+#origin-result li {
+    margin-bottom: 0.3rem;
+}
+
+/* Confidence badges */
+.badge {
+    font-size: 0.8em;
+    padding: 0.35em 0.65em;
+}
+
 /* Reduce spacing on batch review page */
 #review-section h5 {
     font-size: 1rem;

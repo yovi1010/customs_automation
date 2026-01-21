@@ -506,19 +506,24 @@ def process_message(pending_message, session_id, image_data, messages):
     
     if response.classification:
         c = response.classification
+        confidence_colors = {"high": "success", "medium": "warning", "low": "danger"}
         classification_result = html.Div([
-            html.H5(f"TARIC: {c.taric_code_formatted}"),
-            html.P(c.description),
-            html.P([
+            html.H5(f"TARIC: {c.taric_code_formatted}", className="mb-2"),
+            html.P(c.description, className="text-muted"),
+            html.Div([
                 html.Strong("Confidence: "),
                 dbc.Badge(
-                    c.confidence.value,
-                    color="success" if c.confidence.value == "high" else "warning" if c.confidence.value == "medium" else "danger",
+                    c.confidence.value.upper(),
+                    color=confidence_colors.get(c.confidence.value, "secondary"),
+                    className="ms-1"
                 ),
-            ]),
+            ], className="mb-3"),
             html.Hr(),
-            html.Strong("Reasoning:"),
-            html.P(c.reasoning[:500] + "..." if len(c.reasoning) > 500 else c.reasoning, style={"fontSize": "0.9em"}),
+            html.H6("Reasoning:", className="mb-2"),
+            html.Div(
+                dcc.Markdown(c.reasoning, style={"fontSize": "0.9em"}),
+                style={"maxHeight": "400px", "overflowY": "auto"}
+            ),
         ])
     
     if response.ecj_rulings:
@@ -530,36 +535,56 @@ def process_message(pending_message, session_id, image_data, messages):
             if ruling.title:
                 ruling_content.append(html.Span(f" - {ruling.title}", className="text-muted"))
             if ruling.summary:
-                summary = ruling.summary[:200] + "..." if len(ruling.summary) > 200 else ruling.summary
-                ruling_content.append(html.P(summary, style={"fontSize": "0.85em", "marginTop": "5px"}))
+                ruling_content.append(html.Div(
+                    dcc.Markdown(ruling.summary, style={"fontSize": "0.85em"}),
+                    className="mt-2"
+                ))
             if ruling.relevance:
-                ruling_content.append(html.P([
-                    html.Strong("Relevance: "),
-                    html.Span(ruling.relevance[:150] + "..." if len(ruling.relevance) > 150 else ruling.relevance),
-                ], style={"fontSize": "0.8em", "color": "#666"}))
+                ruling_content.append(html.Div([
+                    html.Strong("Relevance: ", style={"fontSize": "0.8em"}),
+                    html.Span(ruling.relevance, style={"fontSize": "0.8em", "color": "#666"}),
+                ], className="mt-1"))
             if ruling.url:
-                ruling_content.append(html.A("View ruling →", href=ruling.url, target="_blank", className="small"))
+                ruling_content.append(html.A("View ruling →", href=ruling.url, target="_blank", className="small d-block mt-1"))
             ruling_content.append(html.Hr())
             ecj_items.append(html.Div(ruling_content, className="mb-2"))
         
-        ecj_result = html.Div(ecj_items) if ecj_items else html.P("No relevant rulings found.", className="text-muted")
+        ecj_result = html.Div(ecj_items, style={"maxHeight": "500px", "overflowY": "auto"}) if ecj_items else html.P("No relevant rulings found.", className="text-muted")
     elif response.ecj_rulings == []:
         ecj_result = html.P("No relevant ECJ rulings found for this classification.", className="text-muted")
     
     if response.origin:
         o = response.origin
         origin_result = html.Div([
-            html.H5(f"Agreement: {o.agreement}"),
-            html.P([
+            html.H5(f"Agreement: {o.agreement}", className="mb-2"),
+            html.Div([
                 html.Strong("Qualifies: "),
                 dbc.Badge(
                     "Yes" if o.qualifies_preferential else "No" if o.qualifies_preferential is False else "Unknown",
                     color="success" if o.qualifies_preferential else "danger" if o.qualifies_preferential is False else "secondary",
+                    className="ms-1"
                 ),
-            ]),
+            ], className="mb-3"),
             html.Hr(),
-            html.Strong("Explanation:"),
-            html.P(o.explanation[:500] + "..." if len(o.explanation) > 500 else o.explanation, style={"fontSize": "0.9em"}),
+            html.H6("Explanation:", className="mb-2"),
+            html.Div(
+                dcc.Markdown(o.explanation, style={"fontSize": "0.9em"}),
+                style={"maxHeight": "300px", "overflowY": "auto"}
+            ),
+            # Show applicable rules if available
+            html.Div([
+                html.H6("Applicable Rules:", className="mt-3 mb-2"),
+                html.Ul([
+                    html.Li(dcc.Markdown(rule.rule_text)) for rule in o.applicable_rules
+                ], style={"maxHeight": "200px", "overflowY": "auto", "fontSize": "0.85em"})
+            ]) if o.applicable_rules else None,
+            # Show conditions to meet
+            html.Div([
+                html.H6("Conditions to Meet:", className="mt-3 mb-2"),
+                html.Ul([
+                    html.Li(cond) for cond in o.conditions
+                ], style={"fontSize": "0.85em"})
+            ]) if o.conditions else None,
         ])
     
     # Stage badge

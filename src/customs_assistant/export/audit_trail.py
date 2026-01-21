@@ -50,7 +50,8 @@ class AuditTrailExporter:
                 "alternatives": [
                     {
                         "code": alt.code,
-                        "reasoning": alt.reasoning
+                        "description": alt.description,
+                        "reason_rejected": alt.reason_rejected
                     }
                     for alt in classification.alternatives
                 ]
@@ -138,7 +139,7 @@ class AuditTrailExporter:
                 ""
             ])
             for alt in classification.alternatives:
-                md_lines.append(f"- **{alt.code}**: {alt.reasoning}")
+                md_lines.append(f"- **{alt.code}** ({alt.description}): {alt.reason_rejected}")
             md_lines.append("")
         
         # GIR rules
