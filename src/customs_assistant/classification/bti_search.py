@@ -46,59 +46,73 @@ class BTISearchEngine:
         # Normalize code (remove spaces, dots)
         clean_code = hs_code.replace(" ", "").replace(".", "")
         
-        # Build query
-        query = """
-            SELECT 
-                BTI_REFERENCE,
-                ISSUING_COUNTRY,
-                NOMENCLATURE_CODE,
-                DESCRIPTION_OF_GOODS,
-                CLASSIFICATION_JUSTIFICATION,
-                KEYWORDS,
-                START_DATE_OF_VALIDITY,
-                END_DATE_OF_VALIDITY,
-                STATUS,
-                LANGUAGE,
-                PLACE_OF_ISSUE,
-                DATE_OF_ISSUE
-            FROM bti
-            WHERE NOMENCLATURE_CODE LIKE ?
-        """
+        # Define search candidates (exact, 8-digit CN, 6-digit HS)
+        candidates = [clean_code]
+        if len(clean_code) > 8:
+            candidates.append(clean_code[:8])
+        if len(clean_code) > 6:
+            candidates.append(clean_code[:6])
+            
+        # Ensure uniqueness while preserving order
+        candidates = list(dict.fromkeys(candidates))
         
-        if only_valid:
-            query += " AND STATUS = 'VALID'"
-        
-        query += " ORDER BY DATE_OF_ISSUE DESC LIMIT ?"
-        
-        try:
-            results = self.db.conn.execute(query, [f"{clean_code}%", limit]).fetchall()
-        except Exception as e:
-            logger.warning(f"Error querying BTI table (might not exist): {e}")
-            return []
-        
-        logger.info(f"Found {len(results)} BTI decisions for code: {hs_code}")
-        
-        bti_list = []
-        for row in results:
+        for code in candidates:
+            # Build query
+            query = """
+                SELECT 
+                    BTI_REFERENCE,
+                    ISSUING_COUNTRY,
+                    NOMENCLATURE_CODE,
+                    DESCRIPTION_OF_GOODS,
+                    CLASSIFICATION_JUSTIFICATION,
+                    KEYWORDS,
+                    START_DATE_OF_VALIDITY,
+                    END_DATE_OF_VALIDITY,
+                    STATUS,
+                    LANGUAGE,
+                    PLACE_OF_ISSUE,
+                    DATE_OF_ISSUE
+                FROM bti
+                WHERE NOMENCLATURE_CODE LIKE ?
+            """
+            
+            if only_valid:
+                query += " AND STATUS = 'VALID'"
+            
+            query += " ORDER BY DATE_OF_ISSUE DESC LIMIT ?"
+            
             try:
-                bti_list.append(BTIDecision(
-                    bti_reference=str(row[0]) if row[0] else "",
-                    issuing_country=str(row[1]) if row[1] else "",
-                    nomenclature_code=str(row[2]) if row[2] else "",
-                    description_of_goods=str(row[3]) if row[3] else "",
-                    classification_justification=str(row[4]) if row[4] else "",
-                    keywords=str(row[5]) if row[5] else None,
-                    start_date=str(row[6]) if row[6] else None,
-                    end_date=str(row[7]) if row[7] else None,
-                    status=str(row[8]) if row[8] else None,
-                    language=str(row[9]) if row[9] else None,
-                    place_of_issue=str(row[10]) if row[10] else None,
-                    date_of_issue=str(row[11]) if row[11] else None
-                ))
+                results = self.db.conn.execute(query, [f"{code}%", limit]).fetchall()
+                
+                if results:
+                    logger.info(f"Found {len(results)} BTI decisions for code search: {code} (Original: {hs_code})")
+                    bti_list = []
+                    for row in results:
+                        try:
+                            bti_list.append(BTIDecision(
+                                bti_reference=str(row[0]) if row[0] else "",
+                                issuing_country=str(row[1]) if row[1] else "",
+                                nomenclature_code=str(row[2]) if row[2] else "",
+                                description_of_goods=str(row[3]) if row[3] else "",
+                                classification_justification=str(row[4]) if row[4] else "",
+                                keywords=str(row[5]) if row[5] else None,
+                                start_date=str(row[6]) if row[6] else None,
+                                end_date=str(row[7]) if row[7] else None,
+                                status=str(row[8]) if row[8] else None,
+                                language=str(row[9]) if row[9] else None,
+                                place_of_issue=str(row[10]) if row[10] else None,
+                                date_of_issue=str(row[11]) if row[11] else None
+                            ))
+                        except Exception as e:
+                            logger.error(f"Error mapping BTI row {row}: {e}")
+                    return bti_list
+                    
             except Exception as e:
-                logger.error(f"Error mapping BTI row {row}: {e}")
+                logger.warning(f"Error querying BTI table: {e}")
+                return []
         
-        return bti_list
+        logger.info(f"No BTI decisions found for code: {hs_code} (tried {candidates})")
+        return []
     
     def search_by_keywords(
         self, 

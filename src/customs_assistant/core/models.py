@@ -62,6 +62,7 @@ class ClassificationResult(BaseModel):
     alternatives: list[Alternative] = Field(default_factory=list)
     legal_notes_used: list[str] = Field(default_factory=list)
     bti_references: list["BTIDecision"] = Field(default_factory=list)
+    ecj_rulings: list["ECJRuling"] = Field(default_factory=list)
     needs_clarification: bool = False
     clarification_question: Optional[str] = None
 

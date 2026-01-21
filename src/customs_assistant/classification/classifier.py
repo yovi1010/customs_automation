@@ -7,13 +7,14 @@ import logging
 import re
 from typing import Optional
 
+from customs_assistant.classification.context import ContextEngine
+from customs_assistant.classification.bti_search import BTISearchEngine
+from customs_assistant.classification.ecj_search import ECJSearchEngine
 from customs_assistant.core.models import (
-    Item, ClassificationResult, Alternative, ConfidenceLevel, ClarificationRequest
+    Item, ClassificationResult, Alternative, ConfidenceLevel, ClarificationRequest, ECJRuling
 )
 from customs_assistant.core.llm_providers import get_llm_provider, BaseLLMProvider
 from customs_assistant.core.config import get_classification_config
-from customs_assistant.classification.context import ContextEngine
-from customs_assistant.classification.bti_search import BTISearchEngine
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,7 @@ class TARICClassifier:
         config = get_classification_config()
         self.llm = llm_provider or get_llm_provider(config=config)
         self.bti_search = BTISearchEngine()
+        self.ecj_search = ECJSearchEngine()
         logger.info(f"Initialized classifier with {config.provider.value}/{config.model}")
     
     async def classify(self, item: Item) -> ClassificationResult:
@@ -152,6 +154,15 @@ class TARICClassifier:
             )
             result.bti_references = bti_decisions
             logger.info(f"Attached {len(bti_decisions)} BTI references for code {result.taric_code}")
+
+            # Search for relevant ECJ rulings
+            ecj_rulings = await self.ecj_search.search(
+                taric_code=result.taric_code,
+                product_description=item.description,
+                max_results=3
+            )
+            result.ecj_rulings = ecj_rulings
+            logger.info(f"Attached {len(ecj_rulings)} ECJ rulings for code {result.taric_code}")
 
         return result
     
@@ -288,6 +299,10 @@ Respond with JSON:
         if hasattr(self, 'bti_search') and self.bti_search:
             self.bti_search.close()
             logger.info("Closed BTI search engine")
+        
+        if hasattr(self, 'ecj_search') and self.ecj_search:
+            self.ecj_search.close()
+            logger.info("Closed ECJ search engine")
     
     def __del__(self):
         """Cleanup on deletion."""
