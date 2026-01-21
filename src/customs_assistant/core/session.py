@@ -131,8 +131,16 @@ class CustomsAssistant:
             classification=result,
             ecj_rulings=ecj_rulings,
             needs_input=True,
-            input_prompt="Would you like to check preferential origin for a specific trade agreement? "
-                        "Please specify the country of origin and agreement (e.g., 'EU-UK TCA', 'PEM Convention').",
+            input_prompt="Would you like to determine preferential origin eligibility? "
+                        "If yes, I'll need the following information:\n\n"
+                        "1. **Target market** - Where are you importing to? (e.g., EU, UK, Canada)\n"
+                        "2. **Trade agreement** - Which FTA? (e.g., EU-Vietnam EVFTA, EU-UK TCA, CETA, PEM Convention)\n"
+                        "3. **Manufacturing location** - Where is final assembly performed?\n"
+                        "4. **Bill of materials** - Main components, their HS codes, country of origin, and approximate % of ex-works value\n"
+                        "5. **Manufacturing operations** - What processing steps occur at the assembly location?\n"
+                        "6. **Supplier declarations** - Do you have origin certificates for key components?\n\n"
+                        "You can answer these one at a time, or provide what you know and I'll work with that. "
+                        "Type 'skip' to proceed to valuation instead.",
         )
     
     async def _handle_origin(
