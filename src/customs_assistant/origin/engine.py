@@ -266,6 +266,11 @@ class OriginEngine:
         hs_norm = hs_code.replace('.', '')
         db_norm = re.sub(r'[^0-9\-]', '', db_code.split('(')[0])
         
+        # Fix for "Chapter X" entries: zero-pad single-digit chapter codes to 2 digits
+        # HS chapters are always 2 digits (e.g., Chapter 8 = "08", not "8")
+        if 'chapter' in db_code.lower() and db_norm and len(db_norm) == 1:
+            db_norm = db_norm.zfill(2)
+        
         if '-' in db_norm:
             parts = db_norm.split('-')
             if len(parts) == 2 and parts[0] and parts[1]:
