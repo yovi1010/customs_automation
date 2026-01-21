@@ -831,6 +831,10 @@ def handle_batch_submit(n_clicks, queued_files, context_text):
     Output("batch-poll-interval", "disabled", allow_duplicate=True),
     Output("review-section", "style"),
     Output("batch-review-table", "rowData"),
+    Output("progress-spinner", "style", allow_duplicate=True),
+    Output("batch-progress", "striped", allow_duplicate=True),
+    Output("batch-progress", "animated", allow_duplicate=True),
+    Output("batch-progress", "color", allow_duplicate=True),
     Input("batch-poll-interval", "n_intervals"),
     State("batch-job-id", "data"),
     State("batch-review-table", "rowData"),
@@ -839,11 +843,11 @@ def handle_batch_submit(n_clicks, queued_files, context_text):
 def poll_batch_status(n, job_id, current_rows):
     """Poll for batch job status with progressive row loading."""
     if not job_id:
-        return no_update
+        return (no_update,) * 10
         
     job = batch_processor.get_job(job_id)
     if not job:
-        return no_update
+        return (no_update,) * 10
     
     current_rows = current_rows or []
     
@@ -880,11 +884,15 @@ def poll_batch_status(n, job_id, current_rows):
     
     if job.status == "complete":
         return (
-            100, "100%", 
+            100, "✓ Complete", 
             status_text, 
             True,  # Disable interval
             table_style,
-            items_data
+            items_data,
+            {"display": "none"},  # Hide spinner
+            False,  # Disable striped
+            False,  # Disable animated
+            "success",  # Green progress bar
         )
         
     if job.status == "error":
@@ -893,11 +901,15 @@ def poll_batch_status(n, job_id, current_rows):
             f"❌ Error: {job.error}", 
             True, 
             table_style,
-            items_data  # Show any completed items even on error
+            items_data,  # Show any completed items even on error
+            {"display": "none"},  # Hide spinner
+            False,  # Disable striped
+            False,  # Disable animated
+            "danger",  # Red progress bar
         )
     
-    # Still processing - return progressive data
-    return progress, label, status_text, False, table_style, items_data
+    # Still processing - return progressive data with visible spinner and animation
+    return progress, label, status_text, False, table_style, items_data, no_update, no_update, no_update, no_update
 
 
 def _get_confidence_badge(confidence_str: str) -> html.Span:

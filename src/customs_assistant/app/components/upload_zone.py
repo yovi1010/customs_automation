@@ -90,9 +90,16 @@ def create_upload_zone():
         html.Div(id="upload-progress-container", children=[
             html.Div([
                 html.Div([
-                    html.Strong(id="upload-filename"),
-                    dbc.Spinner(size="sm", color="primary", spinner_class_name="ms-2"),
-                ], className="d-flex align-items-center"),
+                    html.Strong(
+                        id="upload-filename",
+                        style={"flex": "1", "minWidth": "0", "overflow": "hidden", "textOverflow": "ellipsis", "whiteSpace": "nowrap"}
+                    ),
+                    html.Span(
+                        dbc.Spinner(size="sm", color="primary"),
+                        id="progress-spinner",
+                        style={"flexShrink": "0", "marginLeft": "12px"}
+                    ),
+                ], className="d-flex align-items-center", style={"gap": "8px"}),
                 dbc.Progress(id="batch-progress", value=0, label="0%", striped=True, animated=True, className="mt-2"),
                 html.P(id="batch-status-text", className="text-muted small mt-1"),
             ], className="mt-3 p-3 border rounded bg-light")

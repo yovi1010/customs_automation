@@ -118,16 +118,16 @@ def create_review_table():
             "field": "clarification_needed",
             "editable": True,
             "flex": 1.5,
+            "minWidth": 180,
             "cellEditor": "agLargeTextCellEditor",
             "cellEditorParams": {"maxLength": 500, "rows": 3},
             "cellStyle": {
                 "styleConditions": [
-                    {"condition": "params.value && params.value.length > 0", "style": {"backgroundColor": "#fff3cd", "color": "#856404"}},
-                ]
+                    {"condition": "params.value && params.value.length > 0", "style": {"backgroundColor": "#fff3cd", "color": "#856404", "whiteSpace": "nowrap", "overflow": "hidden", "textOverflow": "ellipsis"}},
+                ],
+                "defaultStyle": {"whiteSpace": "nowrap", "overflow": "hidden", "textOverflow": "ellipsis"}
             },
             "tooltipField": "clarification_needed",
-            "wrapText": True,
-            "autoHeight": True,
         },
     ]
 
@@ -140,8 +140,9 @@ def create_review_table():
             columnSize="sizeToFit",
             dashGridOptions={
                 "rowSelection": "single", 
-                "animateRows": True,
+                "animateRows": False,  # Disable to prevent layout shifts
                 "tooltipShowDelay": 500,
+                "suppressRowHoverHighlight": False,
             },
             style={"height": "600px", "width": "100%"},
         )
