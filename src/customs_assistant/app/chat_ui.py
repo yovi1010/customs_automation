@@ -76,12 +76,16 @@ def create_header():
 
 def create_chat_area():
     return dbc.Card([
-        dbc.CardHeader("Chat"),
+        dbc.CardHeader([
+            html.Span("Chat", className="me-auto"),
+            dbc.Button([html.I(className="bi bi-arrow-clockwise me-1"), "New"], 
+                      id="btn-new-conversation", color="link", size="sm", className="text-muted p-0"),
+        ], className="d-flex align-items-center"),
         dbc.CardBody([
-            # Chat history
+            # Chat history with auto-scroll container
             html.Div(
                 id="chat-history",
-                style={"height": "calc(100vh - 320px)", "minHeight": "300px", "overflowY": "auto", "padding": "10px"},
+                style={"height": "calc(100vh - 350px)", "minHeight": "300px", "overflowY": "auto", "padding": "10px"},
             ),
             html.Hr(),
             # Loading indicator
@@ -114,6 +118,8 @@ def create_chat_area():
                 ),
                 dbc.Button("Send", id="btn-send", color="primary"),
             ]),
+            # Keyboard hint
+            html.Small("Press Enter to send", className="text-muted mt-1 d-block", style={"fontSize": "0.75rem"}),
         ]),
     ])
 
@@ -131,12 +137,18 @@ def create_results_panel():
             dbc.Tab(
                 html.Div(id="classification-result", children=html.Div([
                     html.P("Describe a product to classify it.", className="text-muted mb-2"),
-                    html.Small("Examples:", className="text-muted d-block mb-1"),
+                    html.Small("Click an example to try:", className="text-muted d-block mb-1"),
                     html.Div([
-                        dbc.Badge("Stainless steel kitchen knife", color="light", text_color="primary", className="me-1 mb-1", style={"cursor": "pointer"}),
-                        dbc.Badge("Cotton t-shirt from Vietnam", color="light", text_color="primary", className="me-1 mb-1", style={"cursor": "pointer"}),
-                        dbc.Badge("Lithium-ion battery pack", color="light", text_color="primary", className="mb-1", style={"cursor": "pointer"}),
-                    ])
+                        dbc.Badge("Stainless steel kitchen knife", id={"type": "example-badge", "index": 0}, 
+                                 color="light", text_color="primary", className="me-1 mb-1 example-badge", 
+                                 style={"cursor": "pointer", "transition": "all 0.2s"}),
+                        dbc.Badge("Cotton t-shirt from Vietnam", id={"type": "example-badge", "index": 1}, 
+                                 color="light", text_color="primary", className="me-1 mb-1 example-badge", 
+                                 style={"cursor": "pointer", "transition": "all 0.2s"}),
+                        dbc.Badge("Lithium-ion battery pack", id={"type": "example-badge", "index": 2}, 
+                                 color="light", text_color="primary", className="mb-1 example-badge", 
+                                 style={"cursor": "pointer", "transition": "all 0.2s"}),
+                    ], id="example-badges-container")
                 ]), className="p-3"),
                 label="📦 Classification",
                 tab_id="tab-classification"
@@ -243,12 +255,50 @@ def create_chat_view():
 
 # Main layout
 app.layout = dbc.Container([
+    # Custom CSS for UX enhancements
+    html.Style("""
+        /* Example badge hover effect */
+        .example-badge:hover {
+            background-color: #0d6efd !important;
+            color: white !important;
+            transform: scale(1.05);
+        }
+        
+        /* Typing indicator animation */
+        @keyframes typing-dot {
+            0%, 20% { opacity: 0.2; }
+            50% { opacity: 1; }
+            80%, 100% { opacity: 0.2; }
+        }
+        .typing-dot {
+            animation: typing-dot 1.4s infinite;
+        }
+        .typing-dot:nth-child(2) { animation-delay: 0.2s; }
+        .typing-dot:nth-child(3) { animation-delay: 0.4s; }
+        
+        /* Smooth scroll for chat */
+        #chat-history {
+            scroll-behavior: smooth;
+        }
+        
+        /* Skeleton loading pulse */
+        @keyframes pulse {
+            0% { opacity: 1; }
+            50% { opacity: 0.5; }
+            100% { opacity: 1; }
+        }
+        .skeleton-line {
+            animation: pulse 1.5s infinite;
+        }
+    """),
+    
     # Stores
     dcc.Store(id="session-id", data=""),
     dcc.Store(id="uploaded-image", data=""),
     dcc.Store(id="chat-messages", data=[]),
     dcc.Store(id="pending-message", data=""),  # For immediate display
     dcc.Store(id="current-view", data="landing"),  # Track current view
+    dcc.Store(id="chat-scroll-anchor", data=""),  # Trigger for auto-scroll
     
     create_header(),
     
@@ -295,23 +345,30 @@ def render_chat_history(messages, pending_message=None, is_loading=False):
             ], className="mb-2 p-2 bg-light rounded")
         )
     
-    # Show loading indicator with progressive status
+    # Show loading indicator with typing animation and progressive status
     if is_loading:
         chat_display.append(
             html.Div([
                 html.Strong("Assistant: "),
                 html.Div([
+                    # Typing indicator dots
                     html.Div([
-                        dbc.Spinner(size="sm", color="primary", className="me-2"),
-                        html.Span(id="thinking-status", children="Analyzing your request...", className="text-muted"),
+                        html.Span("●", className="typing-dot", style={"color": "#0d6efd", "fontSize": "1.2rem"}),
+                        html.Span("●", className="typing-dot", style={"color": "#0d6efd", "fontSize": "1.2rem", "marginLeft": "4px"}),
+                        html.Span("●", className="typing-dot", style={"color": "#0d6efd", "fontSize": "1.2rem", "marginLeft": "4px"}),
+                        html.Span(" Thinking...", className="text-muted ms-2"),
                     ], className="d-flex align-items-center mb-2"),
-                    html.Div(id="thinking-steps", children=[
+                    # Progress steps
+                    html.Div([
                         html.Div([
-                            html.I(className="bi bi-check-circle text-success me-2"),
-                            html.Span("Received product description", className="small text-muted"),
-                        ], className="ms-3 mb-1"),
-                    ]),
-                    html.Small(id="thinking-elapsed", children="", className="text-muted ms-3"),
+                            html.I(className="bi bi-check-circle-fill text-success me-2"),
+                            html.Span("Received your message", className="small text-muted"),
+                        ], className="mb-1"),
+                        html.Div([
+                            dbc.Spinner(size="sm", color="primary", spinner_class_name="me-2", spinnerClassName="me-2"),
+                            html.Span("Analyzing product details...", className="small text-muted"),
+                        ], className="mb-1"),
+                    ], className="ms-2"),
                 ]),
             ], className="mb-2 p-2 bg-primary bg-opacity-10 rounded")
         )
@@ -458,6 +515,110 @@ def handle_image_upload(contents, filename):
 def clear_image(n_clicks):
     """Clear uploaded image."""
     return "", None, {"display": "none"}
+
+
+# ============================================================================
+# Chat UX Enhancement Callbacks
+# ============================================================================
+
+# Clickable example badges - populate input when clicked
+@callback(
+    Output("user-input", "value", allow_duplicate=True),
+    Input({"type": "example-badge", "index": ALL}, "n_clicks"),
+    prevent_initial_call=True,
+)
+def handle_example_badge_click(n_clicks_list):
+    """Populate input with example text when badge is clicked."""
+    if not any(n_clicks_list):
+        return no_update
+    
+    # Example texts matching the badges
+    examples = [
+        "Stainless steel kitchen knife with wooden handle, blade length 20cm",
+        "100% cotton t-shirt manufactured in Vietnam, men's size L",
+        "Lithium-ion battery pack 48V 10Ah for electric bicycle",
+    ]
+    
+    # Find which badge was clicked
+    triggered = ctx.triggered_id
+    if triggered and isinstance(triggered, dict):
+        index = triggered.get("index", 0)
+        return examples[index]
+    
+    return no_update
+
+
+# New conversation button - clear chat history
+@callback(
+    Output("chat-messages", "data", allow_duplicate=True),
+    Output("chat-history", "children", allow_duplicate=True),
+    Output("classification-result", "children", allow_duplicate=True),
+    Output("ecj-result", "children", allow_duplicate=True),
+    Output("origin-result", "children", allow_duplicate=True),
+    Output("uploaded-image", "data", allow_duplicate=True),
+    Output("image-preview", "children", allow_duplicate=True),
+    Input("btn-new-conversation", "n_clicks"),
+    prevent_initial_call=True,
+)
+def start_new_conversation(n_clicks):
+    """Clear chat and start fresh conversation."""
+    if not n_clicks:
+        return no_update, no_update, no_update, no_update, no_update, no_update, no_update
+    
+    # Welcome message for new conversation
+    welcome_html = render_chat_history([{
+        "role": "assistant", 
+        "content": WELCOME_MESSAGE
+    }])
+    
+    # Reset results to initial state with clickable examples
+    initial_classification = html.Div([
+        html.P("Describe a product to classify it.", className="text-muted mb-2"),
+        html.Small("Click an example to try:", className="text-muted d-block mb-1"),
+        html.Div([
+            dbc.Badge("Stainless steel kitchen knife", id={"type": "example-badge", "index": 0}, 
+                     color="light", text_color="primary", className="me-1 mb-1 example-badge", 
+                     style={"cursor": "pointer", "transition": "all 0.2s"}),
+            dbc.Badge("Cotton t-shirt from Vietnam", id={"type": "example-badge", "index": 1}, 
+                     color="light", text_color="primary", className="me-1 mb-1 example-badge", 
+                     style={"cursor": "pointer", "transition": "all 0.2s"}),
+            dbc.Badge("Lithium-ion battery pack", id={"type": "example-badge", "index": 2}, 
+                     color="light", text_color="primary", className="mb-1 example-badge", 
+                     style={"cursor": "pointer", "transition": "all 0.2s"}),
+        ], id="example-badges-container")
+    ])
+    
+    initial_ecj = html.P("Relevant rulings will appear after classification.", className="text-muted mb-0")
+    initial_origin = html.P("Origin analysis will appear when you specify a country.", className="text-muted mb-0")
+    
+    return (
+        [{"role": "assistant", "content": WELCOME_MESSAGE}],  # Reset messages
+        welcome_html,
+        initial_classification,
+        initial_ecj,
+        initial_origin,
+        None,  # Clear image data
+        "",    # Clear image preview
+    )
+
+
+# Auto-scroll chat to bottom when new messages arrive
+app.clientside_callback(
+    """
+    function(children) {
+        // Find chat history container and scroll to bottom
+        var chatHistory = document.getElementById('chat-history');
+        if (chatHistory) {
+            setTimeout(function() {
+                chatHistory.scrollTop = chatHistory.scrollHeight;
+            }, 100);
+        }
+        return window.dash_clientside.no_update;
+    }
+    """,
+    Output("chat-scroll-anchor", "data-scroll"),
+    Input("chat-history", "children"),
+)
 
 
 # Step 1: Show user message immediately when send is clicked
