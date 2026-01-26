@@ -524,9 +524,13 @@ def process_message(pending_message, session_id, image_data, messages):
         )
     
     # Add assistant response to history
+    full_message = response.message
+    if response.input_prompt:
+        full_message += f"\n\n{response.input_prompt}"
+
     messages.append({
         "role": "assistant",
-        "content": response.message,
+        "content": full_message,
         "timestamp": datetime.now().isoformat(),
     })
     
