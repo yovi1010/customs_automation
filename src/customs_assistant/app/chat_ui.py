@@ -257,22 +257,218 @@ def create_chat_view():
 app.layout = dbc.Container([
     # Custom CSS for UX enhancements
     html.Style("""
-        /* Example badge hover effect */
+        /* ============================================
+           Chat Bubble Styles
+           ============================================ */
+        .chat-avatar {
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 18px;
+            flex-shrink: 0;
+            margin-right: 10px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        
+        .chat-bubble {
+            max-width: 85%;
+            padding: 12px 16px;
+            border-radius: 18px;
+            position: relative;
+            line-height: 1.5;
+        }
+        
+        .chat-bubble-user {
+            background: linear-gradient(135deg, #0d6efd 0%, #0b5ed7 100%);
+            color: white;
+            border-bottom-right-radius: 4px;
+            margin-left: auto;
+        }
+        
+        .chat-bubble-assistant {
+            background: #f8f9fa;
+            color: #212529;
+            border: 1px solid #e9ecef;
+            border-bottom-left-radius: 4px;
+        }
+        
+        .chat-bubble-content {
+            font-size: 0.95rem;
+        }
+        
+        .chat-bubble-content p:last-child {
+            margin-bottom: 0;
+        }
+        
+        .chat-bubble-user .chat-bubble-content {
+            color: white;
+        }
+        
+        .chat-timestamp {
+            display: block;
+            font-size: 0.7rem;
+            opacity: 0.6;
+            margin-top: 4px;
+            text-align: right;
+        }
+        
+        .chat-bubble-typing {
+            min-width: 100px;
+        }
+        
+        /* Typing indicator */
+        .typing-indicator {
+            display: flex;
+            gap: 4px;
+            padding: 4px 0;
+        }
+        
+        .typing-dot {
+            width: 8px;
+            height: 8px;
+            background-color: #0d6efd;
+            border-radius: 50%;
+            display: inline-block;
+            animation: typing-bounce 1.4s infinite ease-in-out both;
+        }
+        
+        .typing-dot:nth-child(1) { animation-delay: -0.32s; }
+        .typing-dot:nth-child(2) { animation-delay: -0.16s; }
+        .typing-dot:nth-child(3) { animation-delay: 0s; }
+        
+        @keyframes typing-bounce {
+            0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
+            40% { transform: scale(1); opacity: 1; }
+        }
+        
+        /* ============================================
+           Results Panel Styles  
+           ============================================ */
+        .result-hero-code {
+            font-family: 'SF Mono', 'Monaco', 'Consolas', monospace;
+            font-size: 1.75rem;
+            font-weight: 600;
+            color: #0d6efd;
+            background: linear-gradient(135deg, #e8f4fd 0%, #f0f7ff 100%);
+            border: 2px solid #0d6efd;
+            border-radius: 12px;
+            padding: 16px 20px;
+            text-align: center;
+            letter-spacing: 1px;
+        }
+        
+        .confidence-hero {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 16px;
+            border-radius: 20px;
+            font-weight: 600;
+            font-size: 0.9rem;
+        }
+        
+        .confidence-hero.high {
+            background: #d1e7dd;
+            color: #0f5132;
+            border: 1px solid #badbcc;
+        }
+        
+        .confidence-hero.medium {
+            background: #fff3cd;
+            color: #664d03;
+            border: 1px solid #ffecb5;
+        }
+        
+        .confidence-hero.low {
+            background: #f8d7da;
+            color: #842029;
+            border: 1px solid #f5c2c7;
+        }
+        
+        .reasoning-card {
+            background: #fafbfc;
+            border: 1px solid #e1e4e8;
+            border-radius: 8px;
+            padding: 16px;
+            font-size: 0.95rem;
+            line-height: 1.6;
+        }
+        
+        .reasoning-card h6 {
+            color: #586069;
+            font-size: 0.8rem;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-bottom: 12px;
+            border-bottom: 1px solid #e1e4e8;
+            padding-bottom: 8px;
+        }
+        
+        .ecj-ruling-card {
+            background: white;
+            border: 1px solid #e1e4e8;
+            border-left: 4px solid #0d6efd;
+            border-radius: 0 8px 8px 0;
+            padding: 14px 16px;
+            margin-bottom: 12px;
+            transition: box-shadow 0.2s;
+        }
+        
+        .ecj-ruling-card:hover {
+            box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+        }
+        
+        .ecj-case-number {
+            font-family: 'SF Mono', 'Monaco', 'Consolas', monospace;
+            font-weight: 600;
+            color: #0d6efd;
+        }
+        
+        /* ============================================
+           Example Badge Styles
+           ============================================ */
+        .example-badge {
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+        
         .example-badge:hover {
             background-color: #0d6efd !important;
             color: white !important;
             transform: scale(1.05);
         }
         
-        /* Typing indicator animation */
-        @keyframes typing-dot {
-            0%, 20% { opacity: 0.2; }
+        /* ============================================
+           Skeleton Loading
+           ============================================ */
+        @keyframes pulse {
+            0%, 100% { opacity: 0.4; }
             50% { opacity: 1; }
-            80%, 100% { opacity: 0.2; }
         }
-        .typing-dot {
-            animation: typing-dot 1.4s infinite;
+        
+        .skeleton-line {
+            background: linear-gradient(90deg, #e9ecef 25%, #f8f9fa 50%, #e9ecef 75%);
+            background-size: 200% 100%;
+            animation: shimmer 1.5s infinite;
         }
+        
+        @keyframes shimmer {
+            0% { background-position: 200% 0; }
+            100% { background-position: -200% 0; }
+        }
+        
+        /* Smooth scrolling for chat */
+        #chat-history {
+            scroll-behavior: smooth;
+        }
+        
+        /* ============================================
+           Legacy typing-dot (keeping for compatibility)
+           ============================================ */
         .typing-dot:nth-child(2) { animation-delay: 0.2s; }
         .typing-dot:nth-child(3) { animation-delay: 0.4s; }
         
@@ -315,62 +511,84 @@ app.layout = dbc.Container([
 # ============================================================================
 
 def render_chat_history(messages, pending_message=None, is_loading=False):
-    """Render chat messages with optional pending message and loading state."""
+    """Render chat messages with bubble-style layout."""
     chat_display = []
     
     for msg in (messages or []):
+        # Format timestamp if available
+        timestamp = ""
+        if msg.get("timestamp"):
+            try:
+                from datetime import datetime
+                ts = datetime.fromisoformat(msg["timestamp"])
+                timestamp = ts.strftime("%H:%M")
+            except:
+                pass
+        
         if msg["role"] == "user":
-            content_parts = [html.Strong("You: "), html.Span(msg["content"])]
-            # Show image if present
+            # User message - right aligned bubble
+            content_parts = [html.Span(msg["content"])]
             if msg.get("has_image"):
                 content_parts.append(html.Br())
-                content_parts.append(html.Span("📷 [Image attached]", className="text-muted"))
-            chat_display.append(
-                html.Div(content_parts, className="mb-2 p-2 bg-light rounded")
-            )
-        else:
+                content_parts.append(html.Span("📷 Image attached", className="small", style={"opacity": "0.8"}))
+            
             chat_display.append(
                 html.Div([
-                    html.Strong("Assistant: "),
-                    dcc.Markdown(msg["content"]),
-                ], className="mb-2 p-2 bg-primary bg-opacity-10 rounded")
+                    html.Div([
+                        html.Div(content_parts, className="chat-bubble-content"),
+                        html.Span(timestamp, className="chat-timestamp") if timestamp else None,
+                    ], className="chat-bubble chat-bubble-user")
+                ], className="d-flex justify-content-end mb-3")
+            )
+        else:
+            # Assistant message - left aligned bubble with avatar
+            chat_display.append(
+                html.Div([
+                    # Avatar
+                    html.Div("🛃", className="chat-avatar"),
+                    # Message bubble
+                    html.Div([
+                        dcc.Markdown(msg["content"], className="chat-bubble-content mb-0"),
+                        html.Span(timestamp, className="chat-timestamp") if timestamp else None,
+                    ], className="chat-bubble chat-bubble-assistant")
+                ], className="d-flex align-items-start mb-3")
             )
     
     # Show pending user message immediately
     if pending_message:
         chat_display.append(
             html.Div([
-                html.Strong("You: "),
-                html.Span(pending_message),
-            ], className="mb-2 p-2 bg-light rounded")
+                html.Div([
+                    html.Div([html.Span(pending_message)], className="chat-bubble-content"),
+                ], className="chat-bubble chat-bubble-user")
+            ], className="d-flex justify-content-end mb-3")
         )
     
-    # Show loading indicator with typing animation and progressive status
+    # Show loading indicator with typing animation
     if is_loading:
         chat_display.append(
             html.Div([
-                html.Strong("Assistant: "),
+                # Avatar
+                html.Div("🛃", className="chat-avatar"),
+                # Typing bubble
                 html.Div([
-                    # Typing indicator dots
                     html.Div([
-                        html.Span("●", className="typing-dot", style={"color": "#0d6efd", "fontSize": "1.2rem"}),
-                        html.Span("●", className="typing-dot", style={"color": "#0d6efd", "fontSize": "1.2rem", "marginLeft": "4px"}),
-                        html.Span("●", className="typing-dot", style={"color": "#0d6efd", "fontSize": "1.2rem", "marginLeft": "4px"}),
-                        html.Span(" Thinking...", className="text-muted ms-2"),
-                    ], className="d-flex align-items-center mb-2"),
-                    # Progress steps
+                        html.Span("●", className="typing-dot"),
+                        html.Span("●", className="typing-dot"),
+                        html.Span("●", className="typing-dot"),
+                    ], className="typing-indicator"),
                     html.Div([
                         html.Div([
-                            html.I(className="bi bi-check-circle-fill text-success me-2"),
-                            html.Span("Received your message", className="small text-muted"),
-                        ], className="mb-1"),
+                            html.I(className="bi bi-check-circle-fill text-success me-1"),
+                            html.Span("Received", className="small"),
+                        ], style={"opacity": "0.7"}),
                         html.Div([
-                            dbc.Spinner(size="sm", color="primary", spinner_class_name="me-2", spinnerClassName="me-2"),
-                            html.Span("Analyzing product details...", className="small text-muted"),
-                        ], className="mb-1"),
-                    ], className="ms-2"),
-                ]),
-            ], className="mb-2 p-2 bg-primary bg-opacity-10 rounded")
+                            dbc.Spinner(size="sm", color="primary"),
+                            html.Span("Analyzing...", className="small ms-1"),
+                        ]),
+                    ], className="mt-2 small text-muted"),
+                ], className="chat-bubble chat-bubble-assistant chat-bubble-typing")
+            ], className="d-flex align-items-start mb-3")
         )
     
     return chat_display
@@ -762,84 +980,125 @@ def process_message(pending_message, session_id, image_data, messages):
     
     if response.classification:
         c = response.classification
-        confidence_colors = {"high": "success", "medium": "warning", "low": "danger"}
+        confidence_level = c.confidence.value.lower()
+        confidence_icons = {"high": "✓", "medium": "!", "low": "✗"}
+        
         classification_result = html.Div([
-            html.H5(f"TARIC: {c.taric_code_formatted}", className="mb-2"),
-            html.P(c.description, className="text-muted"),
+            # Hero TARIC code
+            html.Div(c.taric_code_formatted, className="result-hero-code mb-3"),
+            
+            # Description
+            html.P(c.description, className="text-muted mb-3", style={"fontSize": "1rem"}),
+            
+            # Confidence hero badge
             html.Div([
-                html.Strong("Confidence: "),
-                dbc.Badge(
-                    c.confidence.value.upper(),
-                    color=confidence_colors.get(c.confidence.value, "secondary"),
-                    className="ms-1"
-                ),
-            ], className="mb-3"),
-            html.Hr(),
-            html.H6("Reasoning:", className="mb-2"),
-            html.Div(
-                dcc.Markdown(c.reasoning, style={"fontSize": "0.9em"}),
-                style={"maxHeight": "400px", "overflowY": "auto"}
-            ),
+                html.Span([
+                    html.Span(confidence_icons.get(confidence_level, "•"), className="me-1"),
+                    f"{confidence_level.upper()} CONFIDENCE"
+                ], className=f"confidence-hero {confidence_level}")
+            ], className="mb-4"),
+            
+            # Reasoning card
+            html.Div([
+                html.H6([html.I(className="bi bi-lightbulb me-2"), "Classification Reasoning"]),
+                dcc.Markdown(c.reasoning, className="mb-0"),
+            ], className="reasoning-card", style={"maxHeight": "350px", "overflowY": "auto"}),
         ])
     
     if response.ecj_rulings:
         ecj_items = []
         for ruling in response.ecj_rulings[:5]:
-            ruling_content = [
-                html.Strong(ruling.case_number or "Unknown Case"),
+            # Build ruling card content
+            card_content = [
+                # Case number with link
+                html.Div([
+                    html.Span(ruling.case_number or "Unknown Case", className="ecj-case-number"),
+                    html.A(" ↗", href=ruling.url, target="_blank", className="text-decoration-none") if ruling.url else None,
+                ], className="mb-2"),
             ]
+            
             if ruling.title:
-                ruling_content.append(html.Span(f" - {ruling.title}", className="text-muted"))
+                card_content.append(html.Div(ruling.title, className="fw-medium mb-2", style={"fontSize": "0.95rem"}))
+            
             if ruling.summary:
-                ruling_content.append(html.Div(
-                    dcc.Markdown(ruling.summary, style={"fontSize": "0.85em"}),
-                    className="mt-2"
+                card_content.append(html.Div(
+                    dcc.Markdown(ruling.summary, className="mb-2 text-muted", style={"fontSize": "0.9rem"}),
                 ))
+            
             if ruling.relevance:
-                ruling_content.append(html.Div([
-                    html.Strong("Relevance: ", style={"fontSize": "0.8em"}),
-                    html.Span(ruling.relevance, style={"fontSize": "0.8em", "color": "#666"}),
-                ], className="mt-1"))
-            if ruling.url:
-                ruling_content.append(html.A("View ruling →", href=ruling.url, target="_blank", className="small d-block mt-1"))
-            ruling_content.append(html.Hr())
-            ecj_items.append(html.Div(ruling_content, className="mb-2"))
+                card_content.append(html.Div([
+                    html.Span("Relevance: ", className="text-uppercase small fw-bold", style={"color": "#586069", "fontSize": "0.75rem"}),
+                    html.Span(ruling.relevance, className="small", style={"color": "#24292e"}),
+                ], className="mt-2 pt-2", style={"borderTop": "1px solid #e1e4e8"}))
+            
+            ecj_items.append(html.Div(card_content, className="ecj-ruling-card"))
         
-        ecj_result = html.Div(ecj_items, style={"maxHeight": "500px", "overflowY": "auto"}) if ecj_items else html.P("No relevant rulings found.", className="text-muted")
+        ecj_result = html.Div([
+            html.Div([
+                html.I(className="bi bi-journal-bookmark me-2"),
+                f"{len(response.ecj_rulings)} Relevant Ruling{'s' if len(response.ecj_rulings) != 1 else ''}"
+            ], className="text-muted small mb-3"),
+            html.Div(ecj_items, style={"maxHeight": "450px", "overflowY": "auto"})
+        ]) if ecj_items else html.P("No relevant rulings found.", className="text-muted")
     elif response.ecj_rulings == []:
-        ecj_result = html.P("No relevant ECJ rulings found for this classification.", className="text-muted")
+        ecj_result = html.Div([
+            html.I(className="bi bi-info-circle me-2 text-muted"),
+            html.Span("No relevant ECJ rulings found for this classification.", className="text-muted")
+        ])
     
     if response.origin:
         o = response.origin
+        qualifies = o.qualifies_preferential
+        status_config = {
+            True: {"icon": "✓", "text": "QUALIFIES", "class": "high", "color": "#0f5132"},
+            False: {"icon": "✗", "text": "DOES NOT QUALIFY", "class": "low", "color": "#842029"},
+            None: {"icon": "?", "text": "UNKNOWN", "class": "medium", "color": "#664d03"},
+        }
+        status = status_config.get(qualifies, status_config[None])
+        
         origin_result = html.Div([
-            html.H5(f"Agreement: {o.agreement}", className="mb-2"),
+            # Hero agreement header
             html.Div([
-                html.Strong("Qualifies: "),
-                dbc.Badge(
-                    "Yes" if o.qualifies_preferential else "No" if o.qualifies_preferential is False else "Unknown",
-                    color="success" if o.qualifies_preferential else "danger" if o.qualifies_preferential is False else "secondary",
-                    className="ms-1"
-                ),
-            ], className="mb-3"),
-            html.Hr(),
-            html.H6("Explanation:", className="mb-2"),
-            html.Div(
-                dcc.Markdown(o.explanation, style={"fontSize": "0.9em"}),
-                style={"maxHeight": "300px", "overflowY": "auto"}
-            ),
-            # Show applicable rules if available
+                html.Div([
+                    html.I(className="bi bi-globe2 me-2", style={"fontSize": "1.5rem"}),
+                    html.Span(o.agreement, style={"fontSize": "1.25rem", "fontWeight": "600"})
+                ], className="d-flex align-items-center mb-2"),
+                
+                # Qualification status
+                html.Span([
+                    html.Span(status["icon"], className="me-1"),
+                    status["text"]
+                ], className=f"confidence-hero {status['class']}")
+            ], className="mb-4"),
+            
+            # Explanation card
             html.Div([
-                html.H6("Applicable Rules:", className="mt-3 mb-2"),
-                html.Ul([
-                    html.Li(dcc.Markdown(rule.rule_text)) for rule in o.applicable_rules
-                ], style={"maxHeight": "200px", "overflowY": "auto", "fontSize": "0.85em"})
-            ]) if o.applicable_rules else None,
-            # Show conditions to meet
+                html.H6([html.I(className="bi bi-file-text me-2"), "Explanation"]),
+                dcc.Markdown(o.explanation, className="mb-0"),
+            ], className="reasoning-card mb-3", style={"maxHeight": "250px", "overflowY": "auto"}),
+            
+            # Applicable rules (if any)
             html.Div([
-                html.H6("Conditions to Meet:", className="mt-3 mb-2"),
-                html.Ul([
-                    html.Li(cond) for cond in o.conditions
-                ], style={"fontSize": "0.85em"})
+                html.H6([html.I(className="bi bi-list-check me-2"), "Applicable Rules"], className="mb-3"),
+                html.Div([
+                    html.Div([
+                        html.I(className="bi bi-chevron-right text-primary me-2"),
+                        dcc.Markdown(rule.rule_text, className="mb-0 d-inline"),
+                    ], className="mb-2 ps-2", style={"borderLeft": "3px solid #0d6efd"})
+                    for rule in o.applicable_rules
+                ], style={"maxHeight": "150px", "overflowY": "auto"})
+            ], className="mb-3") if o.applicable_rules else None,
+            
+            # Conditions to meet (if any)
+            html.Div([
+                html.H6([html.I(className="bi bi-clipboard-check me-2"), "Conditions to Meet"], className="mb-3"),
+                html.Div([
+                    html.Div([
+                        html.I(className="bi bi-square text-muted me-2", style={"fontSize": "0.6rem"}),
+                        html.Span(cond, style={"fontSize": "0.9rem"}),
+                    ], className="mb-2")
+                    for cond in o.conditions
+                ])
             ]) if o.conditions else None,
         ])
     
