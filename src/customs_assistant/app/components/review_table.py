@@ -1,8 +1,12 @@
 """
 Review table component using Dash AG Grid.
+Enhanced with:
+- Confidence summary header with counts
+- Filter buttons for confidence levels
+- Low confidence visual indicators
 """
 
-from dash import html
+from dash import html, dcc
 import dash_ag_grid as dag
 import dash_bootstrap_components as dbc
 
@@ -24,6 +28,84 @@ def create_color_map():
             },
         ]
     }
+
+
+def create_confidence_summary():
+    """Create the confidence summary header with filter buttons."""
+    return html.Div([
+        # Summary stats row
+        html.Div(id="confidence-summary-stats", children=[
+            dbc.Card([
+                dbc.CardBody([
+                    html.Div([
+                        html.Span("📊 ", style={"fontSize": "1.2rem"}),
+                        html.Strong("Processing Summary", className="me-3"),
+                    ], className="mb-2"),
+                    html.Div([
+                        html.Span([
+                            dbc.Badge("✅ HIGH", color="success", className="me-1"),
+                            html.Span(id="count-high", children="0", className="me-3"),
+                        ]),
+                        html.Span([
+                            dbc.Badge("⚠️ MEDIUM", color="warning", className="me-1"),
+                            html.Span(id="count-medium", children="0", className="me-3"),
+                        ]),
+                        html.Span([
+                            dbc.Badge("❌ LOW", color="danger", className="me-1"),
+                            html.Span(id="count-low", children="0", className="me-3"),
+                        ]),
+                        html.Span([
+                            dbc.Badge("🔧 NEEDS EDIT", color="info", className="me-1"),
+                            html.Span(id="count-needs-edit", children="0"),
+                        ]),
+                    ], className="d-flex flex-wrap align-items-center"),
+                ], className="py-2")
+            ], className="mb-3 bg-light"),
+        ], style={"display": "none"}),
+        
+        # Filter buttons row
+        html.Div([
+            dbc.ButtonGroup([
+                dbc.Button([
+                    "All ", 
+                    dbc.Badge(id="filter-count-all", children="0", color="light", text_color="dark", className="ms-1")
+                ], id="filter-all", color="secondary", outline=True, size="sm", active=True),
+                dbc.Button([
+                    "✅ High ", 
+                    dbc.Badge(id="filter-count-high", children="0", color="light", text_color="success", className="ms-1")
+                ], id="filter-high", color="success", outline=True, size="sm"),
+                dbc.Button([
+                    "⚠️ Medium ", 
+                    dbc.Badge(id="filter-count-medium", children="0", color="light", text_color="warning", className="ms-1")
+                ], id="filter-medium", color="warning", outline=True, size="sm"),
+                dbc.Button([
+                    "❌ Low ", 
+                    dbc.Badge(id="filter-count-low", children="0", color="light", text_color="danger", className="ms-1")
+                ], id="filter-low", color="danger", outline=True, size="sm"),
+                dbc.Button([
+                    "🔧 Needs Edit ", 
+                    dbc.Badge(id="filter-count-edit", children="0", color="light", text_color="info", className="ms-1")
+                ], id="filter-needs-edit", color="info", outline=True, size="sm"),
+            ], className="mb-3"),
+            
+            # Review low confidence items button
+            dbc.Button(
+                [html.I(className="bi bi-eye me-2"), "Review Low Confidence Items"],
+                id="btn-review-low",
+                color="danger",
+                outline=True,
+                size="sm",
+                className="ms-3",
+                style={"display": "none"}
+            ),
+        ], id="filter-buttons-row", style={"display": "none"}),
+        
+        # Store for current filter
+        dcc.Store(id="current-filter", data="all"),
+        # Store for full unfiltered data
+        dcc.Store(id="full-row-data", data=[]),
+    ], className="mb-2")
+
 
 def create_review_table():
     """Create the AG Grid review table."""
@@ -132,6 +214,10 @@ def create_review_table():
     ]
 
     return html.Div([
+        # Confidence summary and filter buttons
+        create_confidence_summary(),
+        
+        # AG Grid table
         dag.AgGrid(
             id="batch-review-table",
             columnDefs=columnDefs,
@@ -143,7 +229,75 @@ def create_review_table():
                 "animateRows": False,  # Disable to prevent layout shifts
                 "tooltipShowDelay": 500,
                 "suppressRowHoverHighlight": False,
+                "getRowStyle": {
+                    "function": """
+                        function(params) {
+                            if (params.data && params.data.classification_confidence === 'low') {
+                                return {
+                                    'backgroundColor': '#fff5f5',
+                                    'borderLeft': '4px solid #dc3545'
+                                };
+                            }
+                            if (params.data && params.data.clarification_needed && params.data.clarification_needed.length > 0) {
+                                return {
+                                    'backgroundColor': '#fffbf0',
+                                    'borderLeft': '4px solid #ffc107'
+                                };
+                            }
+                            return null;
+                        }
+                    """
+                }
             },
             style={"height": "600px", "width": "100%"},
-        )
+        ),
+        
+        # Re-classify modal for inline clarification workflow
+        dbc.Modal([
+            dbc.ModalHeader(dbc.ModalTitle("Provide Clarification")),
+            dbc.ModalBody([
+                html.Div(id="reclassify-item-info", className="mb-3"),
+                html.Div([
+                    html.Strong("What's needed: "),
+                    html.Span(id="reclassify-clarification-text", className="text-warning"),
+                ], className="mb-3 p-2 bg-warning bg-opacity-10 rounded"),
+                dbc.Label("Add more details:"),
+                dbc.Textarea(
+                    id="reclassify-additional-context",
+                    placeholder="Provide additional context to improve classification...",
+                    style={"height": "100px"},
+                    className="mb-3"
+                ),
+            ]),
+            dbc.ModalFooter([
+                dbc.Button("Skip for now", id="btn-reclassify-skip", color="secondary", outline=True),
+                dbc.Button("Accept as-is", id="btn-reclassify-accept", color="warning", outline=True),
+                dbc.Button([
+                    dbc.Spinner(size="sm", id="reclassify-spinner", style={"display": "none"}),
+                    " Re-classify"
+                ], id="btn-reclassify-submit", color="primary"),
+            ]),
+        ], id="reclassify-modal", is_open=False, centered=True),
+        
+        # Store for item being reclassified
+        dcc.Store(id="reclassify-item-store", data=None),
+        
+        # Pre-export validation modal
+        dbc.Modal([
+            dbc.ModalHeader(dbc.ModalTitle("Export Checklist")),
+            dbc.ModalBody([
+                html.Div(id="export-checklist-content"),
+                dbc.Checkbox(
+                    id="export-confirm-reviewed",
+                    label="I've reviewed low-confidence items",
+                    className="mt-3"
+                ),
+            ]),
+            dbc.ModalFooter([
+                dbc.Button("Cancel", id="btn-export-cancel", color="secondary", outline=True),
+                dbc.Button("Export Only High/Medium", id="btn-export-filtered", color="warning", outline=True),
+                dbc.Button("Export All (with Flags)", id="btn-export-all-flagged", color="primary"),
+            ]),
+        ], id="export-validation-modal", is_open=False, centered=True),
+        
     ], id="table-container")

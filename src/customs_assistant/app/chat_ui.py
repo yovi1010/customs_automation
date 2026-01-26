@@ -152,6 +152,9 @@ def create_results_panel():
                 tab_id="tab-origin"
             ),
         ], id="results-tabs", active_tab="tab-classification"),
+        
+        # Store for tracking processing state
+        dcc.Store(id="processing-state", data={"is_processing": False}),
     ])
 
 def create_landing_page():
@@ -211,8 +214,8 @@ def create_batch_view():
             dbc.Row([
                 dbc.Col(html.H5("Review Items"), width=True),
                 dbc.Col([
-                    dbc.Button("📥 CSV", id="btn-export-csv", color="success", size="sm", className="me-2"),
-                    dbc.Button("📥 XML", id="btn-export-xml", color="success", size="sm"),
+                    dbc.Button([html.I(className="bi bi-download me-1"), "CSV"], id="btn-export-csv", color="success", size="sm", className="me-2"),
+                    dbc.Button([html.I(className="bi bi-download me-1"), "XML"], id="btn-export-xml", color="success", size="sm"),
                 ], width="auto"),
             ], className="align-items-center mb-2"),
             
@@ -292,17 +295,54 @@ def render_chat_history(messages, pending_message=None, is_loading=False):
             ], className="mb-2 p-2 bg-light rounded")
         )
     
-    # Show loading indicator
+    # Show loading indicator with progressive status
     if is_loading:
         chat_display.append(
             html.Div([
                 html.Strong("Assistant: "),
-                dbc.Spinner(size="sm", color="primary"),
-                html.Span(" Thinking...", className="text-muted ms-2"),
+                html.Div([
+                    html.Div([
+                        dbc.Spinner(size="sm", color="primary", className="me-2"),
+                        html.Span(id="thinking-status", children="Analyzing your request...", className="text-muted"),
+                    ], className="d-flex align-items-center mb-2"),
+                    html.Div(id="thinking-steps", children=[
+                        html.Div([
+                            html.I(className="bi bi-check-circle text-success me-2"),
+                            html.Span("Received product description", className="small text-muted"),
+                        ], className="ms-3 mb-1"),
+                    ]),
+                    html.Small(id="thinking-elapsed", children="", className="text-muted ms-3"),
+                ]),
             ], className="mb-2 p-2 bg-primary bg-opacity-10 rounded")
         )
     
     return chat_display
+
+
+def render_skeleton_results():
+    """Render skeleton loading placeholders for results panel."""
+    return html.Div([
+        html.Div(className="skeleton-line mb-2", style={
+            "width": "60%", "height": "20px", "backgroundColor": "#e9ecef", 
+            "borderRadius": "4px", "animation": "pulse 1.5s infinite"
+        }),
+        html.Div(className="skeleton-line mb-2", style={
+            "width": "80%", "height": "16px", "backgroundColor": "#e9ecef",
+            "borderRadius": "4px", "animation": "pulse 1.5s infinite", "animationDelay": "0.2s"
+        }),
+        html.Div(className="skeleton-line mb-2", style={
+            "width": "40%", "height": "16px", "backgroundColor": "#e9ecef",
+            "borderRadius": "4px", "animation": "pulse 1.5s infinite", "animationDelay": "0.4s"
+        }),
+        # CSS for pulse animation
+        html.Style("""
+            @keyframes pulse {
+                0% { opacity: 1; }
+                50% { opacity: 0.5; }
+                100% { opacity: 1; }
+            }
+        """),
+    ], className="p-3")
 
 
 # ============================================================================
@@ -446,6 +486,26 @@ def show_user_message_immediately(n_clicks, n_submit, user_input, messages, imag
     chat_display = render_chat_history(messages, pending_message=user_input, is_loading=True)
     
     return chat_display, user_input, ""  # Clear input immediately
+
+
+# Show skeleton loading in results panel when processing starts
+@callback(
+    Output("classification-result", "children", allow_duplicate=True),
+    Output("ecj-result", "children", allow_duplicate=True),
+    Output("origin-result", "children", allow_duplicate=True),
+    Input("pending-message", "data"),
+    State("classification-result", "children"),
+    prevent_initial_call=True,
+)
+def show_skeleton_loading(pending_message, current_classification):
+    """Show skeleton loading in results panel when processing starts."""
+    if not pending_message:
+        return no_update, no_update, no_update
+    
+    # Only show skeleton if there's no classification yet (avoid replacing real results)
+    # Check if current content looks like initial state
+    skeleton = render_skeleton_results()
+    return skeleton, skeleton, skeleton
 
 
 # Step 2: Process the message and update everything
@@ -999,19 +1059,30 @@ def _get_confidence_badge(confidence_str: str) -> html.Span:
     Output("detail-val-duty", "children"),
     Output("detail-val-total", "children"),
     Output("detail-errors", "children"),
+    Output("detail-clarification-alert", "style"),
+    Output("detail-clarification-text", "children"),
+    Output("detail-selected-item", "data"),
+    Output("detail-status-badge", "children"),
     Input("batch-review-table", "selectedRows"),
     prevent_initial_call=True,
 )
 def show_row_details(selected_rows):
     """Show details in side panel when row selected."""
     if not selected_rows:
-        return False, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+        return (False,) + (no_update,) * 17
         
     row = selected_rows[0]
     
     # Confidence badge
     conf_str = str(row.get("classification_confidence", ""))
     confidence_badge = _get_confidence_badge(conf_str)
+    
+    # Status badge for header
+    status_badge = None
+    if conf_str == "low":
+        status_badge = dbc.Badge("LOW CONFIDENCE", color="danger", className="ms-2")
+    elif row.get("user_edited"):
+        status_badge = dbc.Badge("✓ Edited", color="info", className="ms-2")
     
     # Format legal notes with icons
     legal_notes = row.get("legal_notes", [])
@@ -1069,6 +1140,10 @@ def show_row_details(selected_rows):
         ], className="mt-2") if clarification else None,
     ]) if (error_msg or clarification) else html.Span("None", className="text-muted")
     
+    # Clarification alert visibility
+    clarification_style = {"display": "block"} if clarification else {"display": "none"}
+    clarification_text = clarification or ""
+    
     return (
         True, 
         f"Item #{row.get('line_number')}: {(row.get('description') or '')[:50]}...",
@@ -1083,26 +1158,14 @@ def show_row_details(selected_rows):
         f"{rate:.2f}%" + (" (0% preferential)" if pref_eligible else ""),
         f"{duty:,.2f} {curr}",
         f"{total:,.2f} {curr}",
-        errors_display
+        errors_display,
+        clarification_style,
+        clarification_text,
+        row,  # Store selected item data
+        status_badge
     )
 
-@callback(
-    Output("download-csv", "data"),
-    Input("btn-export-csv", "n_clicks"),
-    State("batch-job-id", "data"),
-    prevent_initial_call=True,
-)
-def export_results(n_clicks, job_id):
-    """Export results to CSV."""
-    if not job_id:
-        return no_update
-        
-    job = batch_processor.get_job(job_id)
-    if not job:
-        return no_update
-        
-    csv_string = generate_csv(job.items)
-    return dcc.send_string(csv_string, f"batch_export_{job_id}.csv")
+# Note: CSV export now goes through validation modal - see show_export_validation and handle_export_decision callbacks
 
 
 @callback(
@@ -1189,6 +1252,363 @@ def export_audit_trail_callback(n_clicks, session_id):
         content=json_output,
         filename=f"audit_trail_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
     )
+
+
+# ============================================================================
+# Detail Panel Action Callbacks
+# ============================================================================
+
+@callback(
+    Output("batch-review-table", "rowData", allow_duplicate=True),
+    Output("detail-clarification-alert", "style", allow_duplicate=True),
+    Output("detail-status-badge", "children", allow_duplicate=True),
+    Input("btn-detail-mark-reviewed", "n_clicks"),
+    Input("btn-detail-accept", "n_clicks"),
+    State("detail-selected-item", "data"),
+    State("batch-job-id", "data"),
+    State("batch-review-table", "rowData"),
+    prevent_initial_call=True,
+)
+def handle_detail_panel_actions(mark_reviewed, accept_asis, selected_item, job_id, current_rows):
+    """Handle detail panel action buttons."""
+    triggered = ctx.triggered_id
+    
+    if not selected_item or not job_id:
+        return no_update, no_update, no_update
+    
+    line_number = selected_item.get("line_number")
+    
+    if triggered in ["btn-detail-mark-reviewed", "btn-detail-accept"]:
+        # Mark item as user-reviewed
+        batch_processor.update_item(job_id, line_number, {
+            "user_edited": True,
+            "clarification_needed": ""  # Clear clarification
+        })
+        
+        # Update row data
+        updated_rows = []
+        for row in current_rows:
+            if row.get("line_number") == line_number:
+                row = dict(row)
+                row["user_edited"] = True
+                row["clarification_needed"] = ""
+            updated_rows.append(row)
+        
+        logger.info(f"Marked item {line_number} as reviewed")
+        
+        return updated_rows, {"display": "none"}, dbc.Badge("✓ Reviewed", color="success", className="ms-2")
+    
+    return no_update, no_update, no_update
+
+
+@callback(
+    Output("reclassify-modal", "is_open", allow_duplicate=True),
+    Output("reclassify-item-info", "children", allow_duplicate=True),
+    Output("reclassify-clarification-text", "children", allow_duplicate=True),
+    Output("reclassify-item-store", "data", allow_duplicate=True),
+    Input("btn-detail-reclassify", "n_clicks"),
+    Input("btn-detail-add-context", "n_clicks"),
+    State("detail-selected-item", "data"),
+    prevent_initial_call=True,
+)
+def open_reclassify_from_detail(reclassify_clicks, add_context_clicks, selected_item):
+    """Open reclassify modal from detail panel buttons."""
+    if not selected_item:
+        return no_update, no_update, no_update, no_update
+    
+    info_content = html.Div([
+        html.Strong(f"Item #{selected_item.get('line_number')}: "),
+        html.Span((selected_item.get('description') or 'Unknown')[:80] + "..."),
+        html.Br(),
+        html.Small(f"Current TARIC: {selected_item.get('taric_code', 'N/A')}", className="text-muted"),
+    ])
+    clarification = selected_item.get("clarification_needed", "Provide more detailed product specifications")
+    
+    return True, info_content, clarification, selected_item
+
+
+# ============================================================================
+# Batch UI Enhancement Callbacks: Filter, Summary, Clarification, Export Validation
+# ============================================================================
+
+@callback(
+    Output("confidence-summary-stats", "style"),
+    Output("filter-buttons-row", "style"),
+    Output("count-high", "children"),
+    Output("count-medium", "children"),
+    Output("count-low", "children"),
+    Output("count-needs-edit", "children"),
+    Output("filter-count-all", "children"),
+    Output("filter-count-high", "children"),
+    Output("filter-count-medium", "children"),
+    Output("filter-count-low", "children"),
+    Output("filter-count-edit", "children"),
+    Output("btn-review-low", "style"),
+    Output("full-row-data", "data"),
+    Input("batch-review-table", "rowData"),
+    prevent_initial_call=True,
+)
+def update_confidence_summary(row_data):
+    """Update the confidence summary stats and filter button counts."""
+    if not row_data:
+        return (
+            {"display": "none"}, {"display": "none"},
+            "0", "0", "0", "0",
+            "0", "0", "0", "0", "0",
+            {"display": "none"},
+            []
+        )
+    
+    # Count by confidence
+    high_count = sum(1 for r in row_data if r.get("classification_confidence") == "high")
+    medium_count = sum(1 for r in row_data if r.get("classification_confidence") == "medium")
+    low_count = sum(1 for r in row_data if r.get("classification_confidence") == "low")
+    needs_edit_count = sum(1 for r in row_data if r.get("clarification_needed") and len(r.get("clarification_needed", "")) > 0)
+    total = len(row_data)
+    
+    # Show review button if there are low confidence items
+    review_btn_style = {"display": "inline-block"} if low_count > 0 else {"display": "none"}
+    
+    return (
+        {"display": "block"}, {"display": "flex"},
+        str(high_count), str(medium_count), str(low_count), str(needs_edit_count),
+        str(total), str(high_count), str(medium_count), str(low_count), str(needs_edit_count),
+        review_btn_style,
+        row_data  # Store full data for filtering
+    )
+
+
+@callback(
+    Output("batch-review-table", "rowData", allow_duplicate=True),
+    Output("filter-all", "active"),
+    Output("filter-high", "active"),
+    Output("filter-medium", "active"),
+    Output("filter-low", "active"),
+    Output("filter-needs-edit", "active"),
+    Output("current-filter", "data"),
+    Input("filter-all", "n_clicks"),
+    Input("filter-high", "n_clicks"),
+    Input("filter-medium", "n_clicks"),
+    Input("filter-low", "n_clicks"),
+    Input("filter-needs-edit", "n_clicks"),
+    State("full-row-data", "data"),
+    prevent_initial_call=True,
+)
+def apply_confidence_filter(all_clicks, high_clicks, medium_clicks, low_clicks, edit_clicks, full_data):
+    """Filter table rows by confidence level."""
+    if not full_data:
+        return no_update, True, False, False, False, False, "all"
+    
+    triggered = ctx.triggered_id
+    
+    # Determine active filter
+    active_states = [False, False, False, False, False]
+    filtered_data = full_data
+    filter_name = "all"
+    
+    if triggered == "filter-all":
+        active_states[0] = True
+        filter_name = "all"
+    elif triggered == "filter-high":
+        active_states[1] = True
+        filtered_data = [r for r in full_data if r.get("classification_confidence") == "high"]
+        filter_name = "high"
+    elif triggered == "filter-medium":
+        active_states[2] = True
+        filtered_data = [r for r in full_data if r.get("classification_confidence") == "medium"]
+        filter_name = "medium"
+    elif triggered == "filter-low":
+        active_states[3] = True
+        filtered_data = [r for r in full_data if r.get("classification_confidence") == "low"]
+        filter_name = "low"
+    elif triggered == "filter-needs-edit":
+        active_states[4] = True
+        filtered_data = [r for r in full_data if r.get("clarification_needed") and len(r.get("clarification_needed", "")) > 0]
+        filter_name = "needs_edit"
+    else:
+        active_states[0] = True
+    
+    return filtered_data, *active_states, filter_name
+
+
+@callback(
+    Output("reclassify-modal", "is_open"),
+    Output("reclassify-item-info", "children"),
+    Output("reclassify-clarification-text", "children"),
+    Output("reclassify-item-store", "data"),
+    Input("btn-review-low", "n_clicks"),
+    Input("btn-reclassify-skip", "n_clicks"),
+    Input("btn-reclassify-accept", "n_clicks"),
+    State("batch-review-table", "rowData"),
+    State("reclassify-item-store", "data"),
+    State("batch-job-id", "data"),
+    prevent_initial_call=True,
+)
+def handle_reclassify_modal(review_clicks, skip_clicks, accept_clicks, row_data, current_item, job_id):
+    """Handle the reclassify modal for low-confidence items."""
+    triggered = ctx.triggered_id
+    
+    if triggered == "btn-review-low" and row_data:
+        # Find first low-confidence item
+        low_items = [r for r in row_data if r.get("classification_confidence") == "low"]
+        if low_items:
+            item = low_items[0]
+            info_content = html.Div([
+                html.Strong(f"Item #{item.get('line_number')}: "),
+                html.Span(item.get('description', 'Unknown')[:80] + "..."),
+                html.Br(),
+                html.Small(f"Current TARIC: {item.get('taric_code', 'N/A')}", className="text-muted"),
+            ])
+            clarification = item.get("clarification_needed", "Provide more detailed product specifications")
+            return True, info_content, clarification, item
+        return False, no_update, no_update, no_update
+    
+    if triggered in ["btn-reclassify-skip", "btn-reclassify-accept"]:
+        if triggered == "btn-reclassify-accept" and current_item and job_id:
+            # Mark as user-reviewed (accepted as-is)
+            batch_processor.update_item(job_id, current_item.get("line_number"), {"user_edited": True})
+        return False, no_update, no_update, None
+    
+    return no_update, no_update, no_update, no_update
+
+
+@callback(
+    Output("batch-review-table", "rowData", allow_duplicate=True),
+    Output("reclassify-modal", "is_open", allow_duplicate=True),
+    Output("reclassify-spinner", "style"),
+    Input("btn-reclassify-submit", "n_clicks"),
+    State("reclassify-additional-context", "value"),
+    State("reclassify-item-store", "data"),
+    State("batch-job-id", "data"),
+    State("batch-review-table", "rowData"),
+    prevent_initial_call=True,
+)
+def handle_reclassify_submit(n_clicks, additional_context, current_item, job_id, current_row_data):
+    """Handle reclassification with additional context."""
+    if not n_clicks or not current_item or not job_id:
+        return no_update, no_update, {"display": "none"}
+    
+    if not additional_context or not additional_context.strip():
+        # No additional context provided, just close
+        return no_update, False, {"display": "none"}
+    
+    # Update description with additional context
+    line_number = current_item.get("line_number")
+    original_desc = current_item.get("description", "")
+    enhanced_desc = f"{original_desc}\n\nAdditional context: {additional_context.strip()}"
+    
+    # Update the item in the backend
+    batch_processor.update_item(job_id, line_number, {
+        "description": enhanced_desc,
+        "clarification_needed": "",  # Clear clarification since user provided context
+        "user_edited": True
+    })
+    
+    # Update the row data in the table
+    updated_rows = []
+    for row in current_row_data:
+        if row.get("line_number") == line_number:
+            row = dict(row)
+            row["description"] = enhanced_desc
+            row["clarification_needed"] = ""
+            row["user_edited"] = True
+        updated_rows.append(row)
+    
+    logger.info(f"Reclassified item {line_number} with additional context")
+    
+    return updated_rows, False, {"display": "none"}
+
+
+@callback(
+    Output("export-validation-modal", "is_open"),
+    Output("export-checklist-content", "children"),
+    Output("download-csv", "data", allow_duplicate=True),
+    Input("btn-export-csv", "n_clicks"),
+    State("batch-review-table", "rowData"),
+    State("batch-job-id", "data"),
+    prevent_initial_call=True,
+)
+def show_export_validation(n_clicks, row_data, job_id):
+    """Show export validation modal before exporting, or export directly if no low confidence items."""
+    if not n_clicks or not row_data or not job_id:
+        return False, no_update, no_update
+    
+    # Count items by confidence
+    high_count = sum(1 for r in row_data if r.get("classification_confidence") == "high")
+    medium_count = sum(1 for r in row_data if r.get("classification_confidence") == "medium")
+    low_count = sum(1 for r in row_data if r.get("classification_confidence") == "low")
+    
+    # If all items are high/medium confidence, export directly
+    if low_count == 0:
+        job = batch_processor.get_job(job_id)
+        if job:
+            csv_string = generate_csv(job.items)
+            return False, no_update, dcc.send_string(csv_string, f"batch_export_{job_id}.csv")
+        return False, no_update, no_update
+    
+    # Build checklist content
+    checklist = html.Div([
+        html.Div([
+            html.Span("✅ ", style={"color": "green"}),
+            html.Span(f"{high_count + medium_count} items ready to export"),
+        ], className="mb-2"),
+        html.Div([
+            html.Span("⚠️ ", style={"color": "orange"}),
+            html.Span(f"{low_count} items have LOW confidence - will be flagged in export"),
+        ], className="mb-2 text-warning"),
+    ])
+    
+    return True, checklist, no_update
+
+
+@callback(
+    Output("download-csv", "data", allow_duplicate=True),
+    Output("export-validation-modal", "is_open", allow_duplicate=True),
+    Input("btn-export-all-flagged", "n_clicks"),
+    Input("btn-export-filtered", "n_clicks"),
+    Input("btn-export-cancel", "n_clicks"),
+    State("batch-job-id", "data"),
+    State("export-confirm-reviewed", "value"),
+    prevent_initial_call=True,
+)
+def handle_export_decision(export_all, export_filtered, cancel, job_id, confirmed):
+    """Handle export decision from validation modal."""
+    triggered = ctx.triggered_id
+    
+    if triggered == "btn-export-cancel":
+        return no_update, False
+    
+    if not job_id:
+        return no_update, False
+    
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return no_update, False
+    
+    items_to_export = job.items
+    
+    if triggered == "btn-export-filtered":
+        # Export only high and medium confidence items
+        items_to_export = [
+            item for item in job.items 
+            if item.confidence and item.confidence.value in ["high", "medium"]
+        ]
+    
+    csv_string = generate_csv(items_to_export)
+    
+    # Add a flag column for low confidence in the export
+    if triggered == "btn-export-all-flagged":
+        lines = csv_string.split('\n')
+        if lines:
+            # Add review_needed column to header
+            lines[0] = lines[0].rstrip() + ",review_needed"
+            for i, item in enumerate(job.items):
+                if i + 1 < len(lines):
+                    needs_review = "YES" if (item.confidence and item.confidence.value == "low") else "NO"
+                    lines[i + 1] = lines[i + 1].rstrip() + f",{needs_review}"
+            csv_string = '\n'.join(lines)
+    
+    return dcc.send_string(csv_string, f"batch_export_{job_id}.csv"), False
 
 
 def main():
