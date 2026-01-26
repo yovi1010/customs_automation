@@ -13,7 +13,7 @@ import asyncio
 
 from customs_assistant.core.models import ECJRuling, ConfidenceLevel, LLMProvider
 from customs_assistant.core.llm_providers import get_llm_provider, BaseLLMProvider, GoogleProvider
-from customs_assistant.core.config import get_ecj_config
+from customs_assistant.core.config import get_ecj_config, get_config, ECJSearchMode
 
 # Schema for structured output
 RULING_SCHEMA = {
@@ -75,20 +75,25 @@ class ECJSearchEngine:
     """
     Searches for relevant ECJ rulings.
     Supports:
-    - Google Gemini with native search grounding
-    - OpenAI with manual URL fetching
-    - Anthropic with manual URL fetching
+    - LOCAL mode: Uses local embeddings (cheap, fast, recommended)
+    - LLM mode: Google Gemini with native search grounding
+    - LLM mode: OpenAI/Anthropic with web search
     """
     
-    def __init__(self, llm_provider: BaseLLMProvider = None):
+    def __init__(self, llm_provider: BaseLLMProvider = None, mode: ECJSearchMode = None):
         """
         Initialize the ECJ search engine.
         
         Args:
             llm_provider: LLM provider (auto-configured from config.py if not provided)
+            mode: Search mode (LOCAL or LLM). If None, uses config setting.
         """
         self._provider = llm_provider
         self._config = None
+        self._mode = mode or get_config().ecj_search_mode
+        self._local_searcher = None
+        
+        logger.info(f"ECJ Search Engine initialized in {self._mode.value} mode")
     
     @property
     def provider(self) -> BaseLLMProvider:
@@ -123,6 +128,10 @@ class ECJSearchEngine:
         Returns:
             List of relevant ECJ rulings
         """
+        # Route to local search if configured
+        if self._mode == ECJSearchMode.LOCAL:
+            return await self._search_local(taric_code, product_description, max_results)
+        
         # Extract HS heading (first 4 digits)
         hs_heading = taric_code[:4] if taric_code else ""
         
@@ -144,6 +153,59 @@ class ECJSearchEngine:
         except Exception as e:
             logger.error(f"ECJ search failed: {e}")
             return []
+    
+    async def _search_local(
+        self,
+        taric_code: str,
+        product_description: str,
+        max_results: int = 5,
+    ) -> list[ECJRuling]:
+        """
+        Search using local embeddings (cost-effective).
+        """
+        # Lazy import to avoid loading embeddings unless needed
+        if self._local_searcher is None:
+            from customs_assistant.classification.ecj_local_search import ECJLocalSearch
+            self._local_searcher = ECJLocalSearch()
+            
+        # Build search query from product description and TARIC code
+        search_query = f"{product_description} customs classification {taric_code[:4] if taric_code else ''}"
+        
+        try:
+            results = await self._local_searcher.search(search_query, top_k=max_results)
+            
+            # Convert local results to ECJRuling format
+            rulings = []
+            for r in results:
+                ruling = ECJRuling(
+                    case_number=r.get('celex', ''),
+                    title=r.get('celex', ''),  # Use CELEX as title if no title
+                    date=r.get('date', ''),
+                    taric_codes_discussed=[taric_code[:4]] if taric_code else [],
+                    legal_principle="",
+                    summary=r.get('summary', '')[:500],
+                    relevance=f"Similarity score: {r.get('similarity', 0):.2f}",
+                    url=r.get('url', ''),
+                    confidence=self._similarity_to_confidence(r.get('similarity', 0)),
+                    gri_applied=None,
+                )
+                rulings.append(ruling)
+            
+            logger.info(f"Local ECJ search returned {len(rulings)} results")
+            return rulings
+            
+        except Exception as e:
+            logger.error(f"Local ECJ search failed: {e}")
+            return []
+    
+    def _similarity_to_confidence(self, similarity: float) -> ConfidenceLevel:
+        """Convert similarity score to confidence level."""
+        if similarity >= 0.5:
+            return ConfidenceLevel.HIGH
+        elif similarity >= 0.35:
+            return ConfidenceLevel.MEDIUM
+        else:
+            return ConfidenceLevel.LOW
     
     async def _search_with_google(
         self, 

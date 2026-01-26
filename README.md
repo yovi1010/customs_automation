@@ -110,7 +110,10 @@ cp .env.example .env
 CUSTOMS_CLASSIFICATION_PROVIDER=openai
 CUSTOMS_CLASSIFICATION_MODEL=gpt-5-mini
 
-# ECJ Search
+# ECJ Search Mode: "local" (recommended, cheap) or "llm" (expensive, real-time)
+CUSTOMS_ECJ_MODE=local
+
+# Only used when ECJ_MODE=llm:
 CUSTOMS_ECJ_PROVIDER=google
 CUSTOMS_ECJ_MODEL=gemini-2.0-flash
 

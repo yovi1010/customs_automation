@@ -19,6 +19,12 @@ class LLMProvider(str, Enum):
     GOOGLE = "google"
 
 
+class ECJSearchMode(str, Enum):
+    """ECJ search mode: local (embeddings) vs llm (web search)."""
+    LOCAL = "local"  # Uses local embeddings - cheap, fast, offline
+    LLM = "llm"      # Uses LLM web search - expensive, real-time
+
+
 class ModelConfig(BaseModel):
     """Configuration for a specific task's LLM."""
     provider: LLMProvider
@@ -50,8 +56,15 @@ class CustomsConfig(BaseModel):
         )
     )
     
-    # ECJ ruling search
-    # Google: uses native search grounding (recommended)
+    # ECJ ruling search mode
+    # LOCAL: uses local embeddings (cheap, fast, recommended)
+    # LLM: uses LLM web search (expensive, real-time)
+    ecj_search_mode: ECJSearchMode = Field(
+        default=ECJSearchMode(os.getenv("CUSTOMS_ECJ_MODE", "local"))
+    )
+    
+    # ECJ LLM search config (only used when ecj_search_mode=LLM)
+    # Google: uses native search grounding
     # OpenAI/Anthropic: uses manual URL fetching (fallback)
     ecj_search: ModelConfig = Field(
         default_factory=lambda: ModelConfig(
