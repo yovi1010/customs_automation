@@ -1,0 +1,509 @@
+"""
+ECJ Local Search - SPARQL-based ECJ ruling search with OpenAI embeddings.
+
+This module provides a cost-effective alternative to LLM-based web search
+by building a local vector index of ECJ customs rulings.
+
+Usage:
+    # Build/update the index (one-time or periodic)
+    python -m customs_assistant.classification.ecj_local_search --build
+
+    # Search for relevant rulings
+    from customs_assistant.classification.ecj_local_search import ECJLocalSearch
+    searcher = ECJLocalSearch()
+    results = await searcher.search("frozen beef cuts for retail sale", top_k=5)
+"""
+
+import json
+import logging
+import os
+import asyncio
+from pathlib import Path
+from typing import Optional, List, Dict, Any
+from datetime import datetime
+from dataclasses import dataclass, asdict
+import httpx
+from bs4 import BeautifulSoup
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+# SPARQL endpoint for EUR-Lex/Cellar
+SPARQL_ENDPOINT = "https://publications.europa.eu/webapi/rdf/sparql"
+
+# Subject matter codes for customs-related cases
+CUSTOMS_SUBJECTS = [
+    "http://publications.europa.eu/resource/authority/subject-matter/TDC",   # Common Customs Tariff
+    "http://publications.europa.eu/resource/authority/subject-matter/UD",    # Customs Union
+]
+
+# Default data directory
+DEFAULT_DATA_DIR = Path(__file__).parent.parent / "data" / "ecj_index"
+
+
+@dataclass
+class ECJCase:
+    """Represents an ECJ case with metadata and content."""
+    celex: str
+    title: str
+    date: str
+    subject_matter: List[str]
+    summary: str  # Extracted from ruling
+    full_text_url: str
+    embedding: Optional[List[float]] = None
+    
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        # Convert embedding to list for JSON serialization
+        if d['embedding'] is not None:
+            d['embedding'] = list(d['embedding'])
+        return d
+    
+    @classmethod
+    def from_dict(cls, d: dict) -> 'ECJCase':
+        return cls(**d)
+
+
+class ECJLocalSearch:
+    """
+    Local ECJ search engine using SPARQL + OpenAI embeddings.
+    
+    This provides a cost-effective alternative to LLM web search:
+    - One-time cost to build index: ~$0.04 (1,700 cases × 1K tokens)
+    - Per-query cost: ~$0.00002 (one embedding)
+    - vs LLM search: ~$0.01-0.10 per query
+    """
+    
+    def __init__(
+        self,
+        data_dir: Optional[Path] = None,
+        openai_api_key: Optional[str] = None,
+        embedding_model: str = "text-embedding-3-small",
+    ):
+        """
+        Initialize the ECJ local search engine.
+        
+        Args:
+            data_dir: Directory to store the index. Defaults to data/ecj_index/
+            openai_api_key: OpenAI API key. Defaults to OPENAI_API_KEY env var.
+            embedding_model: OpenAI embedding model to use.
+        """
+        self.data_dir = Path(data_dir or DEFAULT_DATA_DIR)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        
+        self.openai_api_key = openai_api_key or os.getenv("OPENAI_API_KEY")
+        self.embedding_model = embedding_model
+        
+        self._cases: List[ECJCase] = []
+        self._embeddings: Optional[np.ndarray] = None
+        self._loaded = False
+    
+    @property
+    def index_path(self) -> Path:
+        return self.data_dir / "ecj_cases.json"
+    
+    @property
+    def embeddings_path(self) -> Path:
+        return self.data_dir / "ecj_embeddings.npy"
+    
+    @property
+    def metadata_path(self) -> Path:
+        return self.data_dir / "ecj_metadata.json"
+    
+    def _load_index(self):
+        """Load the index from disk."""
+        if self._loaded:
+            return
+            
+        if not self.index_path.exists():
+            logger.warning(f"No index found at {self.index_path}. Run --build first.")
+            self._loaded = True
+            return
+        
+        logger.info(f"Loading ECJ index from {self.data_dir}")
+        
+        # Load cases
+        with open(self.index_path, 'r') as f:
+            cases_data = json.load(f)
+            self._cases = [ECJCase.from_dict(c) for c in cases_data]
+        
+        # Load embeddings
+        if self.embeddings_path.exists():
+            self._embeddings = np.load(self.embeddings_path)
+        
+        self._loaded = True
+        logger.info(f"Loaded {len(self._cases)} cases with embeddings")
+    
+    async def search(
+        self,
+        query: str,
+        top_k: int = 5,
+        min_similarity: float = 0.3,
+    ) -> List[Dict[str, Any]]:
+        """
+        Search for relevant ECJ rulings.
+        
+        Args:
+            query: Product description or search terms
+            top_k: Number of results to return
+            min_similarity: Minimum cosine similarity threshold
+            
+        Returns:
+            List of relevant cases with similarity scores
+        """
+        self._load_index()
+        
+        if not self._cases or self._embeddings is None:
+            logger.warning("No index available. Run --build first.")
+            return []
+        
+        # Get query embedding
+        query_embedding = await self._get_embedding(query)
+        if query_embedding is None:
+            return []
+        
+        # Compute cosine similarities
+        query_vec = np.array(query_embedding)
+        similarities = np.dot(self._embeddings, query_vec) / (
+            np.linalg.norm(self._embeddings, axis=1) * np.linalg.norm(query_vec)
+        )
+        
+        # Get top-k results above threshold
+        top_indices = np.argsort(similarities)[::-1][:top_k * 2]  # Get extra for filtering
+        
+        results = []
+        for idx in top_indices:
+            if similarities[idx] < min_similarity:
+                continue
+            if len(results) >= top_k:
+                break
+                
+            case = self._cases[idx]
+            results.append({
+                "celex": case.celex,
+                "title": case.title,
+                "date": case.date,
+                "summary": case.summary,
+                "url": case.full_text_url,
+                "similarity": float(similarities[idx]),
+            })
+        
+        return results
+    
+    async def _get_embedding(self, text: str) -> Optional[List[float]]:
+        """Get embedding from OpenAI."""
+        if not self.openai_api_key:
+            logger.error("No OpenAI API key configured")
+            return None
+        
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                "https://api.openai.com/v1/embeddings",
+                headers={"Authorization": f"Bearer {self.openai_api_key}"},
+                json={
+                    "input": text[:8000],  # Truncate to avoid token limits
+                    "model": self.embedding_model,
+                },
+                timeout=30,
+            )
+            response.raise_for_status()
+            data = response.json()
+            return data["data"][0]["embedding"]
+    
+    # =========================================================================
+    # Index Building
+    # =========================================================================
+    
+    async def build_index(
+        self,
+        subjects: Optional[List[str]] = None,
+        limit: Optional[int] = None,
+        skip_existing: bool = True,
+    ) -> int:
+        """
+        Build or update the ECJ case index.
+        
+        Args:
+            subjects: Subject matter URIs to filter by. Defaults to customs subjects.
+            limit: Maximum number of cases to fetch (for testing)
+            skip_existing: Skip cases already in index (for incremental updates)
+            
+        Returns:
+            Number of new cases added
+        """
+        subjects = subjects or CUSTOMS_SUBJECTS
+        
+        logger.info("Fetching ECJ cases from SPARQL endpoint...")
+        cases_metadata = await self._fetch_cases_sparql(subjects, limit)
+        logger.info(f"Found {len(cases_metadata)} cases")
+        
+        # Load existing cases if doing incremental update
+        existing_celex = set()
+        if skip_existing and self.index_path.exists():
+            self._load_index()
+            existing_celex = {c.celex for c in self._cases}
+            logger.info(f"Skipping {len(existing_celex)} existing cases")
+        
+        # Filter to new cases
+        new_cases_meta = [c for c in cases_metadata if c['celex'] not in existing_celex]
+        logger.info(f"Processing {len(new_cases_meta)} new cases")
+        
+        if not new_cases_meta:
+            logger.info("No new cases to process")
+            return 0
+        
+        # Fetch content and create embeddings
+        new_cases = []
+        for i, meta in enumerate(new_cases_meta):
+            logger.info(f"Processing {i+1}/{len(new_cases_meta)}: {meta['celex']}")
+            
+            # Fetch ruling text
+            text = await self._fetch_ruling_text(meta['celex'])
+            if not text:
+                logger.warning(f"Could not fetch text for {meta['celex']}")
+                continue
+            
+            # Extract summary (first ~500 chars of substantive text)
+            summary = self._extract_summary(text)
+            
+            # Create case object
+            case = ECJCase(
+                celex=meta['celex'],
+                title=meta.get('title', ''),
+                date=meta.get('date', ''),
+                subject_matter=meta.get('subjects', []),
+                summary=summary,
+                full_text_url=f"https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:{meta['celex']}",
+            )
+            
+            # Get embedding
+            embed_text = f"{case.title}\n\n{case.summary}"
+            embedding = await self._get_embedding(embed_text)
+            if embedding:
+                case.embedding = embedding
+                new_cases.append(case)
+            
+            # Rate limiting - be nice to the APIs
+            await asyncio.sleep(0.5)
+        
+        # Merge with existing and save
+        all_cases = self._cases + new_cases
+        self._save_index(all_cases)
+        
+        logger.info(f"Added {len(new_cases)} new cases. Total: {len(all_cases)}")
+        return len(new_cases)
+    
+    async def _fetch_cases_sparql(
+        self,
+        subjects: List[str],
+        limit: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """Fetch case metadata from SPARQL endpoint."""
+        
+        # Build subject filter
+        subject_values = " ".join(f"<{s}>" for s in subjects)
+        limit_clause = f"LIMIT {limit}" if limit else ""
+        
+        query = f"""
+PREFIX cdm: <http://publications.europa.eu/ontology/cdm#>
+
+SELECT DISTINCT ?celex ?title ?date
+WHERE {{
+  ?work a cdm:case-law.
+  ?work cdm:resource_legal_is_about_subject-matter ?subject.
+  VALUES ?subject {{ {subject_values} }}
+  ?work cdm:resource_legal_id_celex ?celex.
+  FILTER(STRSTARTS(?celex, "6"))
+  OPTIONAL {{ ?work cdm:work_title ?title. }}
+  OPTIONAL {{ ?work cdm:work_date_document ?date. }}
+}}
+ORDER BY DESC(?date)
+{limit_clause}
+"""
+        
+        async with httpx.AsyncClient() as client:
+            response = await client.get(
+                SPARQL_ENDPOINT,
+                params={"query": query, "format": "application/json"},
+                timeout=60,
+            )
+            response.raise_for_status()
+            data = response.json()
+        
+        cases = []
+        for binding in data["results"]["bindings"]:
+            cases.append({
+                "celex": binding.get("celex", {}).get("value", ""),
+                "title": binding.get("title", {}).get("value", ""),
+                "date": binding.get("date", {}).get("value", "")[:10] if binding.get("date") else "",
+                "subjects": subjects,
+            })
+        
+        return cases
+    
+    async def _fetch_ruling_text(self, celex: str) -> Optional[str]:
+        """Fetch the full text of a ruling from EUR-Lex."""
+        url = f"https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:{celex}"
+        
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(url, timeout=30, follow_redirects=True)
+                if response.status_code != 200:
+                    return None
+                
+                soup = BeautifulSoup(response.text, 'html.parser')
+                
+                # Remove script and style elements
+                for element in soup(['script', 'style', 'nav', 'header', 'footer']):
+                    element.decompose()
+                
+                # Get text content
+                text = soup.get_text(separator='\n', strip=True)
+                return text
+                
+        except Exception as e:
+            logger.error(f"Error fetching {celex}: {e}")
+            return None
+    
+    def _extract_summary(self, text: str, max_length: int = 1000) -> str:
+        """Extract a summary from the ruling text."""
+        # Try to find the "Grounds" or "Legal context" section
+        lines = text.split('\n')
+        summary_lines = []
+        in_content = False
+        
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            
+            # Skip header/navigation content
+            if any(skip in line.lower() for skip in ['cookie', 'menu', 'navigation', 'skip to']):
+                continue
+            
+            # Start capturing after we see substantive content
+            if any(start in line for start in ['Grounds', 'Legal context', 'Judgment', 'Opinion']):
+                in_content = True
+            
+            if in_content or len(summary_lines) > 5:  # Start capturing after initial headers
+                summary_lines.append(line)
+                
+            if sum(len(l) for l in summary_lines) > max_length:
+                break
+        
+        summary = ' '.join(summary_lines)
+        return summary[:max_length] + "..." if len(summary) > max_length else summary
+    
+    def _save_index(self, cases: List[ECJCase]):
+        """Save the index to disk."""
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Save cases (without embeddings in JSON for readability)
+        cases_data = []
+        embeddings = []
+        
+        for case in cases:
+            case_dict = case.to_dict()
+            if case.embedding:
+                embeddings.append(case.embedding)
+                case_dict['embedding'] = None  # Don't store in JSON
+            cases_data.append(case_dict)
+        
+        with open(self.index_path, 'w') as f:
+            json.dump(cases_data, f, indent=2)
+        
+        # Save embeddings as numpy array
+        if embeddings:
+            np.save(self.embeddings_path, np.array(embeddings))
+        
+        # Save metadata
+        metadata = {
+            "created_at": datetime.now().isoformat(),
+            "num_cases": len(cases),
+            "embedding_model": self.embedding_model,
+            "subjects": CUSTOMS_SUBJECTS,
+        }
+        with open(self.metadata_path, 'w') as f:
+            json.dump(metadata, f, indent=2)
+        
+        self._cases = cases
+        self._embeddings = np.array(embeddings) if embeddings else None
+        self._loaded = True
+        
+        logger.info(f"Saved index with {len(cases)} cases to {self.data_dir}")
+    
+    def get_stats(self) -> Dict[str, Any]:
+        """Get statistics about the index."""
+        self._load_index()
+        
+        if not self.metadata_path.exists():
+            return {"status": "no_index"}
+        
+        with open(self.metadata_path, 'r') as f:
+            metadata = json.load(f)
+        
+        return {
+            "status": "ready",
+            "num_cases": len(self._cases),
+            "created_at": metadata.get("created_at"),
+            "embedding_model": metadata.get("embedding_model"),
+            "data_dir": str(self.data_dir),
+        }
+
+
+# =============================================================================
+# CLI Interface
+# =============================================================================
+
+async def main():
+    import argparse
+    
+    parser = argparse.ArgumentParser(description="ECJ Local Search Index Builder")
+    parser.add_argument("--build", action="store_true", help="Build/update the index")
+    parser.add_argument("--stats", action="store_true", help="Show index statistics")
+    parser.add_argument("--search", type=str, help="Search query")
+    parser.add_argument("--limit", type=int, help="Limit number of cases (for testing)")
+    parser.add_argument("--data-dir", type=str, help="Data directory path")
+    
+    args = parser.parse_args()
+    
+    # Configure logging
+    logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
+    
+    data_dir = Path(args.data_dir) if args.data_dir else None
+    searcher = ECJLocalSearch(data_dir=data_dir)
+    
+    if args.stats:
+        stats = searcher.get_stats()
+        print(json.dumps(stats, indent=2))
+    
+    elif args.build:
+        print("Building ECJ index...")
+        print("This will:")
+        print("  1. Fetch customs tariff cases from EUR-Lex SPARQL API")
+        print("  2. Download ruling text for each case")
+        print("  3. Generate OpenAI embeddings")
+        print()
+        
+        count = await searcher.build_index(limit=args.limit)
+        print(f"\nDone! Added {count} cases to index.")
+        
+        stats = searcher.get_stats()
+        print(f"Total cases: {stats['num_cases']}")
+        print(f"Index location: {stats['data_dir']}")
+    
+    elif args.search:
+        results = await searcher.search(args.search)
+        print(f"\nFound {len(results)} relevant cases:\n")
+        for r in results:
+            print(f"  [{r['similarity']:.3f}] {r['celex']} ({r['date']})")
+            print(f"           {r['title'][:80]}...")
+            print(f"           {r['url']}")
+            print()
+    
+    else:
+        parser.print_help()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

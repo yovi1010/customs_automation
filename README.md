@@ -18,14 +18,16 @@ End-to-end AI-powered customs classification, origin determination, and valuatio
 src/customs_assistant/
 ├── core/           # LLM providers, models, session management
 ├── classification/ # TARIC code classification + ECJ search
-│   ├── bti_search.py   # BTI database search
-│   └── ecj_search.py   # ECJ ruling search
+│   ├── bti_search.py       # BTI database search
+│   ├── ecj_search.py       # ECJ ruling search (LLM-based, expensive)
+│   └── ecj_local_search.py # ECJ ruling search (local embeddings, cheap) ⭐
 ├── origin/         # Origin determination (RAG)
 ├── valuation/      # Customs value calculation & live duty rates
 │   ├── calculator.py   # UCC valuation methods
 │   └── duty_service.py # Live EU TARIC SOAP API client
 ├── export/         # Audit trail export (JSON/Markdown)
-├── data/           # HS/CN notes, origin rules
+├── data/           # HS/CN notes, origin rules, ECJ index
+│   └── ecj_index/  # Local ECJ embeddings index
 └── app/            # FastAPI + Dash UI (WIP)
 
 ## Quick Start
@@ -44,6 +46,9 @@ python -m customs_assistant.app.api
 
 # Setup BTI Database (One-time)
 python setup_bti_database.py --csv-dir data/bti_csvs
+
+# Setup ECJ Local Search Index (One-time, see below)
+python setup_ecj_index.py
 
 # Run Chat UI
 python -m customs_assistant.app.chat_ui
@@ -165,3 +170,102 @@ src/customs_assistant/
 ```
 
 Note: <https://ec.europa.eu/taxation_customs/dds2/ebti/daily_publications.jsp?Lang=en> --> to extract new BTI data
+
+---
+
+## ECJ Local Search (Cost-Effective Alternative)
+
+The default ECJ search uses LLM-powered web search, which can be expensive ($0.01-0.10 per query). 
+The **ECJ Local Search** module provides a free alternative using:
+
+1. **EUR-Lex SPARQL API** - Free access to EU legal data
+2. **OpenAI Embeddings** - Low-cost semantic search (~$0.00002 per query)
+
+### How It Works
+
+1. **One-time build**: Downloads all ECJ customs tariff cases (~1,700 cases) via SPARQL, extracts text, and generates embeddings
+2. **Periodic updates**: Re-run to add new cases (ECJ publishes ~10-30 customs cases/year)
+3. **At query time**: Embed the product description, find similar cases via cosine similarity
+
+### Cost Comparison
+
+| Method | Per-Query Cost | Notes |
+|--------|---------------|-------|
+| LLM Web Search (GPT) | $0.01-0.10 | Uses `web_search` tool |
+| LLM Web Search (Gemini) | $0.005-0.02 | Google Search Grounding |
+| **Local Search** | **~$0.00002** | Just one embedding call |
+
+### Setup ECJ Local Search
+
+```bash
+# Ensure OPENAI_API_KEY is set
+export OPENAI_API_KEY=your-key-here
+
+# Test with 10 cases first (quick, ~30 seconds)
+python setup_ecj_index.py --test
+
+# Full build (~1,700 cases, takes 10-30 minutes, costs ~$0.04)
+python setup_ecj_index.py
+
+# Check index status
+python setup_ecj_index.py --status
+
+# Incremental update (add only new cases)
+python setup_ecj_index.py --update
+```
+
+### Using ECJ Local Search in Code
+
+```python
+from customs_assistant.classification.ecj_local_search import ECJLocalSearch
+
+# Initialize (loads index from disk)
+searcher = ECJLocalSearch()
+
+# Search for relevant cases
+results = await searcher.search(
+    query="frozen beef cuts for retail sale",
+    top_k=5,
+    min_similarity=0.3
+)
+
+for r in results:
+    print(f"[{r['similarity']:.2f}] {r['celex']}: {r['title']}")
+    print(f"  URL: {r['url']}")
+```
+
+### CLI Search
+
+```bash
+# Search from command line
+python -m customs_assistant.classification.ecj_local_search --search "electronic components"
+```
+
+### Deploying to a New Server
+
+When you deploy to a new server, you have two options:
+
+1. **Rebuild the index** (recommended for fresh data):
+   ```bash
+   python setup_ecj_index.py
+   ```
+
+2. **Copy the index** (faster, same data):
+   ```bash
+   # Copy these files from your local machine:
+   scp -r src/customs_assistant/data/ecj_index/ server:/path/to/app/src/customs_assistant/data/
+   ```
+
+The index consists of:
+- `ecj_cases.json` - Case metadata (~2-5 MB)
+- `ecj_embeddings.npy` - Vector embeddings (~10-20 MB)
+- `ecj_metadata.json` - Index metadata
+
+### Periodic Updates
+
+ECJ publishes relatively few customs tariff cases (10-30/year), so monthly or quarterly updates are sufficient:
+
+```bash
+# Add to crontab for monthly updates
+0 0 1 * * cd /path/to/app && python setup_ecj_index.py --update
+```

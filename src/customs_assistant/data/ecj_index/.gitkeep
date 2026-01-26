@@ -1,0 +1,7 @@
+# ECJ Local Search Index
+# Generated files (not tracked in git):
+# - ecj_cases.json      - Case metadata
+# - ecj_embeddings.npy  - Vector embeddings
+# - ecj_metadata.json   - Index metadata
+#
+# Build with: python setup_ecj_index.py
