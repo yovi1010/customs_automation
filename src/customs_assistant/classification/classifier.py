@@ -10,6 +10,7 @@ from typing import Optional
 from customs_assistant.classification.context import ContextEngine
 from customs_assistant.classification.bti_search import BTISearchEngine
 from customs_assistant.classification.ecj_search import ECJSearchEngine
+from customs_assistant.valuation.duty_service import TaricDutyService
 from customs_assistant.core.models import (
     Item, ClassificationResult, Alternative, ConfidenceLevel, ClarificationRequest, ECJRuling
 )
@@ -51,7 +52,9 @@ CLASSIFICATION_PROMPT_TEMPLATE = """Classify the following item into a 10-digit 
 2. Then identify the 4-digit heading
 3. Refine to 6-digit subheading using HS explanatory notes
 4. Refine to 8-digit CN code using CN explanatory notes
-5. Add the final 2 TARIC digits (usually 00 unless specific measures apply)
+5. Add the final 2 TARIC digits (usually 00, but CHECK if specific measures apply). 
+   - Note: 4-digit and 6-digit codes should be fully expanded to 8 or 10 digits based on the specific product nature.
+   - Do NOT default to .00.00 if a more specific subheading exists (e.g. .90.00).
 
 If you need more information to classify accurately, respond with a clarification question.
 IMPORTANT: If the user indicates they have NO MORE INFORMATION, do NOT ask again. Classify what you have.
@@ -107,6 +110,8 @@ class TARICClassifier:
         self.llm = llm_provider or get_llm_provider(config=config)
         self.bti_search = BTISearchEngine()
         self.ecj_search = ECJSearchEngine()
+        self.duty_service = TaricDutyService()
+        logger.info(f"Initialized classifier with {config.provider.value}/{config.model}")
         logger.info(f"Initialized classifier with {config.provider.value}/{config.model}")
     
     async def classify(self, item: Item) -> ClassificationResult:
@@ -148,6 +153,15 @@ class TARICClassifier:
         
         # Parse response
         result = self._parse_response(response)
+
+        # Validate and Refine if necessary
+        if result.taric_code and not result.needs_clarification:
+            # Check if declarable
+            is_valid = self.duty_service.check_declarable(result.taric_code)
+            
+            if not is_valid:
+                logger.warning(f"Initial code {result.taric_code} is NOT declarable. Attempting refinement...")
+                result = await self._validate_and_refine(item, result, context)
 
         # Search for relevant BTI decisions if we have a code
         if result.taric_code and not result.needs_clarification:
@@ -222,6 +236,101 @@ Respond with JSON:
         )
         
         return self._parse_response(response)
+
+    async def _validate_and_refine(self, item: Item, initial_result: ClassificationResult, context: str) -> ClassificationResult:
+        """
+        Recursively validate code and refine if invalid using generative candidates.
+        """
+        code = initial_result.taric_code
+        valid_prefix = ""
+
+        # 1. Identify valid prefix
+        # Try stripping digits (10 -> 8 -> 6 -> 4)
+        for length in [10, 8, 6, 4]:
+            if length > len(code):
+                continue
+            sub_code = code[:length]
+            # Use improved check_exists (measures check)
+            if self.duty_service.check_exists(sub_code):
+                valid_prefix = sub_code
+                logger.info(f"Found valid prefix: {valid_prefix} (len {length})")
+                break
+        
+        if not valid_prefix:
+            logger.warning("No valid prefix found even at 4 digits.")
+            initial_result.confidence = ConfidenceLevel.LOW
+            initial_result.reasoning += "\n\n[WARNING] The generated TARIC code could not be validated against the official database."
+            return initial_result
+
+        # 2. Generative Refinement Loop
+        logger.info(f"Attempting generative refinement for prefix {valid_prefix}...")
+        
+        # Ask LLM for candidates
+        candidates = await self._generate_candidates(item.description, valid_prefix, context)
+        
+        final_code = None
+        for candidate in candidates:
+            # Validate each candidate directly
+            if self.duty_service.check_exists(candidate) and self.duty_service.check_declarable(candidate):
+                final_code = candidate
+                break
+        
+        # 3. Handle Result
+        if final_code:
+            logger.info(f"Refinement successful: Found valid code {final_code}")
+            # Clone result and update
+            # Note: We need to update the instance, not just return a dict
+            initial_result.taric_code = final_code
+            formatted = f"{final_code[:4]}.{final_code[4:6]}.{final_code[6:8]}.{final_code[8:10]}"
+            initial_result.taric_code_formatted = formatted
+            initial_result.confidence = ConfidenceLevel.MEDIUM # Refined is usually trustworthy but not perfect
+            initial_result.reasoning += f"\n\n[Refined] Initial code {code} was invalid. Refined to {final_code} based on valid prefix {valid_prefix}."
+            return initial_result
+        else:
+            logger.warning("Generative refinement failed. No valid candidates found.")
+            initial_result.confidence = ConfidenceLevel.LOW
+            initial_result.reasoning += f"\n\n[WARNING] Code {code} is invalid. Valid prefix found: {valid_prefix}, but specific subheading could not be determined."
+            return initial_result
+
+    async def _generate_candidates(self, description: str, prefix: str, context: str) -> list[str]:
+        """
+        Ask LLM to generate a list of likely valid 10-digit codes under a specific prefix.
+        """
+        prompt = f"""
+The TARIC code classification for the following item failed validation:
+Item Description: "{description}"
+
+The initially suggested code was invalid.
+However, we have confirmed that the prefix "{prefix}" is valid in the TARIC database.
+
+Please provide a list of 5 most likely valid 10-digit TARIC codes for this item, starting with "{prefix}".
+Order them by likelihood (most probable first).
+Ensure they are full 10-digit codes (no dots).
+
+Additional Context:
+{context[:2000]}
+
+Output ONLY a JSON list of strings, e.g.:
+["3302109000", "3302101000", ...]
+"""
+        try:
+            response = await self.llm.generate(
+                prompt=prompt,
+                system="You are a TARIC code generator. Output only JSON lists.",
+                temperature=0.2
+            )
+            
+            # Extract list from response
+            json_match = re.search(r'\[.*\]', response, re.DOTALL)
+            if json_match:
+                import json
+                candidates = json.loads(json_match.group(0))
+                return [str(c) for c in candidates if isinstance(c, (str, int))]
+            return []
+            
+        except Exception as e:
+            logger.error(f"Error generating candidates: {e}")
+            return []
     
     def _parse_response(self, response: str) -> ClassificationResult:
         """Parse LLM response into ClassificationResult."""
@@ -264,7 +373,10 @@ Respond with JSON:
         # Parse successful classification
         taric_code = data.get("taric_code", "").replace(".", "").replace(" ", "")
         
-        # Ensure 10 digits
+        # Validate length. If < 8 digits, it might be incomplete. 
+        # But we must return 10 chars for formatting.
+        # If the model returned e.g. 330210, it effectively chose the root. 
+        # We'll pad it, but ideally the model should have been more specific.
         taric_code = taric_code.ljust(10, "0")[:10]
         
         # Format as XXXX.XX.XX.XX
@@ -306,6 +418,20 @@ Respond with JSON:
         if hasattr(self, 'ecj_search') and self.ecj_search:
             self.ecj_search.close()
             logger.info("Closed ECJ search engine")
+            
+        if hasattr(self, 'llm') and self.llm:
+            import asyncio
+            # We can't await in sync close, but if this is called from async context (likely) or __del__ (sync)
+            # logic gets tricky. Best effort:
+            try:
+                loop = asyncio.get_event_loop()
+                if loop.is_running():
+                    loop.create_task(self.llm.close())
+                else:
+                    # Loop closed, can't clean up async resources gracefully
+                    pass 
+            except Exception as e:
+                logger.warning(f"Could not close LLM provider: {e}")
     
     def __del__(self):
         """Cleanup on deletion."""

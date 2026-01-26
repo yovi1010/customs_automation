@@ -101,6 +101,44 @@ class TaricDutyService:
             logger.error(f"Error checking declarable status: {e}")
             return True # Assume usable if check fails to avoid total blockage?
 
+    def check_exists(self, taric_code: str) -> bool:
+        """
+        Check if the TARIC code exists in the database by checking for measures.
+        Using goodsMeasForWs is more reliable than goodsDescrForWs for validation.
+        """
+        # Ensure 10 digits for API call
+        check_code = taric_code.ljust(10, "0")
+        
+        # We need a valid country context for measures, usually generic 'US' or 'CN' works to see if code is valid
+        origin_country = "US" 
+        soap_body = self._build_soap_request_measures(check_code, origin_country)
+        
+        headers = {"Content-Type": "text/xml;charset=UTF-8", "User-Agent": "CustomsAssistant/1.0"}
+        
+        try:
+            response = requests.post(TARIC_API_URL, data=soap_body, headers=headers, timeout=10)
+            if response.status_code != 200:
+                # 500 often means code doesn't exist or is invalid hierarchy
+                logger.warning(f"TARIC existence check failed for {check_code}: {response.status_code}")
+                return False
+            
+            # If response contains 'measure', it definitively exists
+            if "measure" in response.text or "validity_start_date" in response.text:
+                return True
+                
+            # If explicit fault
+            if "faultstring" in response.text:
+                return False
+
+            # If empty but 200 OK, it might exist but have no measures for US? 
+            # But usually leaf nodes have *some* measures (VAT, Third Country Duty).
+            # If no measures found, it might be an intermediate node (heading) which IS NOT queryable via this EP.
+            return False
+            
+        except Exception as e:
+            logger.error(f"Error checking existence: {e}")
+            return False
+
     def _build_soap_request_measures(self, taric_code: str, origin_country: str) -> str:
         """Construct the SOAP XML request body for Measures."""
         today = datetime.now().strftime("%Y-%m-%d")

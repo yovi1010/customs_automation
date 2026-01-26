@@ -46,6 +46,10 @@ class BaseLLMProvider(ABC):
         """Generate a response with an image input."""
         pass
 
+    async def close(self):
+        """Clean up resources."""
+        pass
+
 
 class OpenAIProvider(BaseLLMProvider):
     """OpenAI API provider (GPT-4o, GPT-5-mini, etc.)."""
@@ -155,6 +159,9 @@ class OpenAIProvider(BaseLLMProvider):
         response = await self.client.chat.completions.create(**kwargs)
         return response.choices[0].message.content
 
+    async def close(self):
+        await self.client.close()
+
 
 class AnthropicProvider(BaseLLMProvider):
     """Anthropic API provider (Claude)."""
@@ -214,6 +221,9 @@ class AnthropicProvider(BaseLLMProvider):
         
         response = await self.client.messages.create(**kwargs)
         return response.content[0].text
+
+    async def close(self):
+        await self.client.close()
 
 
 class GoogleProvider(BaseLLMProvider):
