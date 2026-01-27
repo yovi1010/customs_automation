@@ -270,7 +270,7 @@ Respond with JSON:
         
         final_code = None
         for candidate in candidates:
-            # Validate each candidate directly
+            # Validate each candidate directly. MUST be declarable.
             if self.duty_service.check_exists(candidate) and self.duty_service.check_declarable(candidate):
                 final_code = candidate
                 break

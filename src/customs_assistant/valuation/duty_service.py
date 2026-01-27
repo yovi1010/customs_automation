@@ -114,7 +114,7 @@ class TaricDutyService:
             response = requests.post(TARIC_API_URL, data=xml, headers=headers, timeout=10)
             if response.status_code != 200:
                 logger.warning(f"Failed to check declarable status for {taric_code}")
-                return True # Fail open to avoid blocking if just this check fails? Or False? False is safer.
+                return False # Safer to assume not declarable if check fails
             
             # Simple check for <declarable>true</declarable> (namespace agnostic)
             if "<declarable>true</declarable>" in response.text or "declarable>true<" in response.text:
@@ -123,7 +123,7 @@ class TaricDutyService:
             
         except Exception as e:
             logger.error(f"Error checking declarable status: {e}")
-            return True # Assume usable if check fails to avoid total blockage?
+            return False # Fail closed to prevent invalid codes
 
     def check_exists(self, taric_code: str) -> bool:
         """

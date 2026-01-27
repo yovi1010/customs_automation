@@ -198,7 +198,7 @@ def create_results_panel():
             
             # Store for tracking processing state
             dcc.Store(id="processing-state", data={"is_processing": False}),
-        ], style={"display": "flex", "flexDirection": "column", "flex": "1", "padding": "0.75rem", "minHeight": "0"})
+        ], style={"display": "flex", "flexDirection": "column", "flex": "1", "padding": "0.75rem", "minHeight": "0", "justifyContent": "flex-start"})
     ], className="h-100")
 
 def create_landing_page():
@@ -765,7 +765,8 @@ def process_message(pending_message, session_id, image_data, messages):
     
     # Add assistant response to history
     full_message = response.message
-    if response.input_prompt:
+    # Only append prompt if it's not already in the message (to avoid duplicates)
+    if response.input_prompt and response.input_prompt.strip() not in response.message:
         full_message += f"\n\n{response.input_prompt}"
 
     messages.append({
