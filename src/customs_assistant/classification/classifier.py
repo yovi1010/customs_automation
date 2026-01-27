@@ -311,19 +311,19 @@ Respond with JSON:
         logger.info(f"Found {len(valid_codes)} valid codes under prefix {prefix}: {valid_codes[:5]}...")
         
         if len(valid_codes) == 1:
-            return valid_codes  # Only one option, no need to rank
+            return [valid_codes[0][0]]  # Only one option, return just the code
         
-        # Step 2: Ask LLM to rank the valid codes
-        codes_list = "\n".join([f"- {code}" for code in valid_codes])
+        # Step 2: Ask LLM to rank the valid codes using descriptions
+        codes_list = "\n".join([f"- {code}: {desc}" for code, desc in valid_codes])
         prompt = f"""Given this product description:
 "{description}"
 
 Which of these valid TARIC codes is most appropriate? Rank them by likelihood.
 
-Valid codes:
+Valid codes with descriptions:
 {codes_list}
 
-Output ONLY a JSON list of the codes in order of relevance (most relevant first):
+Output ONLY a JSON list of the codes (10-digit numbers only) in order of relevance (most relevant first):
 """
         try:
             response = await self.llm.generate(
@@ -336,13 +336,14 @@ Output ONLY a JSON list of the codes in order of relevance (most relevant first)
             if json_match:
                 ranked = json.loads(json_match.group(0))
                 # Filter to only include codes that are in our valid list
-                return [c for c in ranked if c in valid_codes]
+                valid_code_set = {code for code, desc in valid_codes}
+                return [c for c in ranked if c in valid_code_set]
             
-            return valid_codes  # Return unranked if parsing fails
+            return [code for code, desc in valid_codes]  # Return unranked if parsing fails
             
         except Exception as e:
             logger.error(f"Error ranking candidates: {e}")
-            return valid_codes
+            return [code for code, desc in valid_codes]
     
     async def _generate_candidates_llm(self, description: str, prefix: str, context: str) -> list[str]:
         """Fallback: Ask LLM to generate candidates (less reliable)."""

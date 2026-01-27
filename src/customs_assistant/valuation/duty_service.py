@@ -15,8 +15,26 @@ logger = logging.getLogger(__name__)
 # TARIC SOAP API Endpoint
 TARIC_API_URL = "https://ec.europa.eu/taxation_customs/dds2/taric/services/goods"
 
-# Path to cached TARIC data
-TARIC_CACHE_DIR = Path(__file__).parent.parent.parent.parent.parent / "harmonized-customs" / "taric_cache"
+# Path to cached TARIC data - try multiple locations
+def _find_taric_cache():
+    """Find the TARIC cache directory, checking multiple possible locations."""
+    candidates = [
+        # Relative to this file (e2e structure)
+        Path(__file__).parent.parent.parent.parent.parent / "harmonized-customs" / "taric_cache",
+        # Relative to cwd
+        Path.cwd() / "harmonized-customs" / "taric_cache",
+        Path.cwd().parent / "harmonized-customs" / "taric_cache",
+        # Absolute fallback for common dev setup
+        Path.home() / "customs_automation" / "harmonized-customs" / "taric_cache",
+    ]
+    for path in candidates:
+        if path.exists():
+            logger.info(f"Found TARIC cache at: {path}")
+            return path
+    logger.warning(f"TARIC cache not found in any of: {[str(p) for p in candidates]}")
+    return candidates[0]  # Return first candidate even if not found
+
+TARIC_CACHE_DIR = _find_taric_cache()
 
 
 class TaricDutyService:
@@ -205,7 +223,7 @@ class TaricDutyService:
             logger.error(f"Error parsing TARIC XML: {e}")
             return None
     
-    def get_valid_children(self, prefix: str, max_results: int = 10) -> List[str]:
+    def get_valid_children(self, prefix: str, max_results: int = 10) -> List[tuple[str, str]]:
         """
         Get valid 10-digit TARIC codes under a given prefix from the local cache.
         
@@ -250,12 +268,25 @@ class TaricDutyService:
         """Recursively extract codes from TARIC JSON tree."""
         if isinstance(node, dict):
             name = node.get("name", "")
-            # Only consider 10-digit codes (no underscores which indicate intermediate nodes)
-            if len(name) == 10 and name.isdigit() and name.startswith(prefix):
-                results.append(name)
+            children = node.get("children", [])
+            
+            # Only consider 10-digit codes that are leaf nodes (no children or children are only metadata)
+            # A code is a leaf if it has empty children OR only has metadata nodes (with _6, _7 suffixes)
+            is_leaf = not children or all(
+                isinstance(c, dict) and "_" in c.get("name", "") 
+                for c in children
+            )
+            
+            if len(name) == 10 and name.isdigit() and is_leaf:
+                # Check if code matches prefix (allow for different prefix lengths)
+                prefix_clean = prefix.rstrip("0")  # "3302100000" -> "330210"
+                existing_codes = [r[0] for r in results] if results else []
+                if name.startswith(prefix_clean) and name not in existing_codes:
+                    desc = node.get("description", "").strip().rstrip(":").strip()
+                    results.append((name, desc))
             
             # Recurse into children
-            for child in node.get("children", []):
+            for child in children:
                 self._extract_codes_recursive(child, prefix, results)
         elif isinstance(node, list):
             for item in node:
