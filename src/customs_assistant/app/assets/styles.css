@@ -222,14 +222,20 @@
     flex-direction: column;
 }
 
-/* Set consistent height for both panels */
-#chat-view .row > div[class*="col"] > .card,
-#chat-view .row > div[class*="col"] > div:first-child {
+/* Both panels use cards, make them fill height equally */
+#chat-view .row > div[class*="col"] > .card {
     flex: 1;
-    min-height: calc(100vh - 200px);
-    max-height: calc(100vh - 200px);
     display: flex;
     flex-direction: column;
+    min-height: 0; /* Important for flex children */
+}
+
+#chat-view .row > div[class*="col"] > .card > .card-body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
 }
 
 /* Make tab content scrollable with matching height */
@@ -237,18 +243,36 @@
     flex: 1;
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    min-height: 0;
+}
+
+#results-tabs .nav-tabs {
+    flex-shrink: 0;
 }
 
 #results-tabs .tab-content {
     flex: 1;
     overflow-y: auto;
+    min-height: 0;
 }
 
-/* Ensure chat history matches results panel */
+/* Ensure chat history scrolls within available space */
 #chat-history {
     flex: 1;
     overflow-y: auto;
+    min-height: 0;
+}
+
+/* Input area styling */
+#chat-view .input-group {
+    flex-shrink: 0;
+}
+
+/* Fix upload button alignment in input group */
+#chat-view .input-group .input-group-text {
+    display: flex;
+    align-items: center;
+    padding: 0 4px;
 }
 
 /* BTI decision card styling */

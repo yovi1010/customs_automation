@@ -102,12 +102,12 @@ def create_chat_area():
             html.Span("Chat", className="me-auto"),
             dbc.Button([html.I(className="bi bi-arrow-clockwise me-1"), "New"], 
                       id="btn-new-conversation", color="link", size="sm", className="text-muted p-0"),
-        ], className="d-flex align-items-center"),
+        ], className="d-flex align-items-center", style={"flexShrink": "0"}),
         dbc.CardBody([
             # Chat history with auto-scroll container
             html.Div(
                 id="chat-history",
-                style={"height": "calc(100vh - 350px)", "minHeight": "300px", "overflowY": "auto", "padding": "10px"},
+                style={"minHeight": "300px", "overflowY": "auto", "padding": "10px"},
             ),
             html.Hr(),
             # Loading indicator
@@ -126,75 +126,80 @@ def create_chat_area():
             ], className="mb-2"),
             # Input area
             dbc.InputGroup([
-                dcc.Upload(
-                    id="upload-image",
-                    children=dbc.Button([html.I(className="bi bi-image me-1"), "Image"], color="secondary", outline=True, size="sm"),
-                    accept="image/*",
-                    style={"marginRight": "4px"}
+                dbc.InputGroupText(
+                    dcc.Upload(
+                        id="upload-image",
+                        children=dbc.Button([html.I(className="bi bi-image")], color="secondary", outline=True, size="sm", style={"border": "none", "padding": "4px 8px"}),
+                        accept="image/*",
+                    ),
+                    style={"padding": "0", "border": "none", "backgroundColor": "transparent"}
                 ),
                 dbc.Input(
                     id="user-input",
                     placeholder="Describe the product to classify...",
                     type="text",
                     n_submit=0,
+                    style={"borderRadius": "0"}
                 ),
                 dbc.Button("Send", id="btn-send", color="primary"),
-            ]),
+            ], className="align-items-center"),
             # Keyboard hint
             html.Small("Press Enter to send", className="text-muted mt-1 d-block", style={"fontSize": "0.75rem"}),
-        ]),
-    ])
+        ], style={"display": "flex", "flexDirection": "column", "flex": "1", "minHeight": "0"}),
+    ], className="h-100")
 
 
 def create_results_panel():
-    return html.Div([
-        # Export button at top
-        html.Div([
-            dbc.Button("📄 Export Audit Trail", id="export-audit-btn", color="secondary", size="sm", className="w-100 mb-3"),
-            dcc.Download(id="download-audit"),
-        ]),
-        
-        # Tabbed Results
-        dbc.Tabs([
-            dbc.Tab(
-                html.Div(id="classification-result", children=html.Div([
-                    html.P("Describe a product to classify it.", className="text-muted mb-2"),
-                    html.Small("Click an example to try:", className="text-muted d-block mb-1"),
-                    html.Div([
-                        dbc.Badge("Stainless steel kitchen knife", id={"type": "example-badge", "index": 0}, 
-                                 color="light", text_color="primary", className="me-1 mb-1 example-badge", 
-                                 style={"cursor": "pointer", "transition": "all 0.2s"}),
-                        dbc.Badge("Cotton t-shirt from Vietnam", id={"type": "example-badge", "index": 1}, 
-                                 color="light", text_color="primary", className="me-1 mb-1 example-badge", 
-                                 style={"cursor": "pointer", "transition": "all 0.2s"}),
-                        dbc.Badge("Lithium-ion battery pack", id={"type": "example-badge", "index": 2}, 
-                                 color="light", text_color="primary", className="mb-1 example-badge", 
-                                 style={"cursor": "pointer", "transition": "all 0.2s"}),
-                    ], id="example-badges-container")
-                ]), className="p-3"),
-                label="📦 Classification",
-                tab_id="tab-classification"
-            ),
-            dbc.Tab(
-                html.Div(id="ecj-result", children=html.P("Relevant rulings will appear after classification.", className="text-muted mb-0"), className="p-3"),
-                label="⚖️ ECJ",
-                tab_id="tab-ecj"
-            ),
-            dbc.Tab(
-                html.Div(id="bti-result", children=html.P("BTI decisions will appear after classification.", className="text-muted mb-0"), className="p-3"),
-                label="📋 BTI",
-                tab_id="tab-bti"
-            ),
-            dbc.Tab(
-                html.Div(id="origin-result", children=html.P("Origin analysis will appear when you specify a country.", className="text-muted mb-0"), className="p-3"),
-                label="🌍 Origin",
-                tab_id="tab-origin"
-            ),
-        ], id="results-tabs", active_tab="tab-classification"),
-        
-        # Store for tracking processing state
-        dcc.Store(id="processing-state", data={"is_processing": False}),
-    ])
+    return dbc.Card([
+        dbc.CardBody([
+            # Export button at top
+            html.Div([
+                dbc.Button("📄 Export Audit Trail", id="export-audit-btn", color="secondary", size="sm", className="w-100 mb-3"),
+                dcc.Download(id="download-audit"),
+            ]),
+            
+            # Tabbed Results
+            dbc.Tabs([
+                dbc.Tab(
+                    html.Div(id="classification-result", children=html.Div([
+                        html.P("Describe a product to classify it.", className="text-muted mb-2"),
+                        html.Small("Click an example to try:", className="text-muted d-block mb-1"),
+                        html.Div([
+                            dbc.Badge("Stainless steel kitchen knife", id={"type": "example-badge", "index": 0}, 
+                                     color="light", text_color="primary", className="me-1 mb-1 example-badge", 
+                                     style={"cursor": "pointer", "transition": "all 0.2s"}),
+                            dbc.Badge("Cotton t-shirt from Vietnam", id={"type": "example-badge", "index": 1}, 
+                                     color="light", text_color="primary", className="me-1 mb-1 example-badge", 
+                                     style={"cursor": "pointer", "transition": "all 0.2s"}),
+                            dbc.Badge("Lithium-ion battery pack", id={"type": "example-badge", "index": 2}, 
+                                     color="light", text_color="primary", className="mb-1 example-badge", 
+                                     style={"cursor": "pointer", "transition": "all 0.2s"}),
+                        ], id="example-badges-container")
+                    ]), className="p-3"),
+                    label="📦 Classification",
+                    tab_id="tab-classification"
+                ),
+                dbc.Tab(
+                    html.Div(id="ecj-result", children=html.P("Relevant rulings will appear after classification.", className="text-muted mb-0"), className="p-3"),
+                    label="⚖️ ECJ",
+                    tab_id="tab-ecj"
+                ),
+                dbc.Tab(
+                    html.Div(id="bti-result", children=html.P("BTI decisions will appear after classification.", className="text-muted mb-0"), className="p-3"),
+                    label="📋 BTI",
+                    tab_id="tab-bti"
+                ),
+                dbc.Tab(
+                    html.Div(id="origin-result", children=html.P("Origin analysis will appear when you specify a country.", className="text-muted mb-0"), className="p-3"),
+                    label="🌍 Origin",
+                    tab_id="tab-origin"
+                ),
+            ], id="results-tabs", active_tab="tab-classification"),
+            
+            # Store for tracking processing state
+            dcc.Store(id="processing-state", data={"is_processing": False}),
+        ])
+    ], className="h-100")
 
 def create_landing_page():
     """Create the mode selection landing page."""
@@ -274,9 +279,9 @@ def create_chat_view():
         dbc.Button([html.I(className="bi bi-arrow-left me-2"), "Back"], id="btn-back-from-chat", color="link", className="mb-3"),
         
         dbc.Row([
-            dbc.Col([create_chat_area()], md=7),
-            dbc.Col([create_results_panel()], md=5),
-        ]),
+            dbc.Col([create_chat_area()], md=7, className="d-flex"),
+            dbc.Col([create_results_panel()], md=5, className="d-flex"),
+        ], className="g-3 flex-nowrap", style={"minHeight": "calc(100vh - 150px)"}),
     ], id="chat-view", style={"display": "none"})
 
 
