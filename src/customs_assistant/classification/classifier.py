@@ -294,8 +294,58 @@ Respond with JSON:
 
     async def _generate_candidates(self, description: str, prefix: str, context: str) -> list[str]:
         """
-        Ask LLM to generate a list of likely valid 10-digit codes under a specific prefix.
+        Get valid TARIC codes under a prefix using local cache + LLM ranking.
+        
+        Uses a hybrid approach:
+        1. First, get all valid declarable codes from local TARIC cache
+        2. Then, ask LLM to rank them by relevance to the product description
         """
+        # Step 1: Get valid codes from local cache
+        valid_codes = self.duty_service.get_valid_children(prefix, max_results=20)
+        
+        if not valid_codes:
+            logger.warning(f"No valid children found in cache for prefix {prefix}")
+            # Fall back to LLM generation (less reliable)
+            return await self._generate_candidates_llm(description, prefix, context)
+        
+        logger.info(f"Found {len(valid_codes)} valid codes under prefix {prefix}: {valid_codes[:5]}...")
+        
+        if len(valid_codes) == 1:
+            return valid_codes  # Only one option, no need to rank
+        
+        # Step 2: Ask LLM to rank the valid codes
+        codes_list = "\n".join([f"- {code}" for code in valid_codes])
+        prompt = f"""Given this product description:
+"{description}"
+
+Which of these valid TARIC codes is most appropriate? Rank them by likelihood.
+
+Valid codes:
+{codes_list}
+
+Output ONLY a JSON list of the codes in order of relevance (most relevant first):
+"""
+        try:
+            response = await self.llm.generate(
+                prompt=prompt,
+                system="You are a TARIC code selector. Output only JSON lists of codes.",
+                temperature=0.1
+            )
+            
+            json_match = re.search(r'\[.*\]', response, re.DOTALL)
+            if json_match:
+                ranked = json.loads(json_match.group(0))
+                # Filter to only include codes that are in our valid list
+                return [c for c in ranked if c in valid_codes]
+            
+            return valid_codes  # Return unranked if parsing fails
+            
+        except Exception as e:
+            logger.error(f"Error ranking candidates: {e}")
+            return valid_codes
+    
+    async def _generate_candidates_llm(self, description: str, prefix: str, context: str) -> list[str]:
+        """Fallback: Ask LLM to generate candidates (less reliable)."""
         prompt = f"""
 The TARIC code classification for the following item failed validation:
 Item Description: "{description}"
@@ -320,10 +370,8 @@ Output ONLY a JSON list of strings, e.g.:
                 temperature=0.2
             )
             
-            # Extract list from response
             json_match = re.search(r'\[.*\]', response, re.DOTALL)
             if json_match:
-                import json
                 candidates = json.loads(json_match.group(0))
                 return [str(c) for c in candidates if isinstance(c, (str, int))]
             return []

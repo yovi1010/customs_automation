@@ -2,16 +2,22 @@
 Service to fetch duty rates from the EU TARIC database.
 """
 
+import json
 import logging
 import requests
 import xml.etree.ElementTree as ET
 from datetime import datetime
-from typing import Optional
+from pathlib import Path
+from typing import Optional, List
 
 logger = logging.getLogger(__name__)
 
 # TARIC SOAP API Endpoint
 TARIC_API_URL = "https://ec.europa.eu/taxation_customs/dds2/taric/services/goods"
+
+# Path to cached TARIC data
+TARIC_CACHE_DIR = Path(__file__).parent.parent.parent.parent.parent / "harmonized-customs" / "taric_cache"
+
 
 class TaricDutyService:
     """
@@ -198,3 +204,59 @@ class TaricDutyService:
         except Exception as e:
             logger.error(f"Error parsing TARIC XML: {e}")
             return None
+    
+    def get_valid_children(self, prefix: str, max_results: int = 10) -> List[str]:
+        """
+        Get valid 10-digit TARIC codes under a given prefix from the local cache.
+        
+        Args:
+            prefix: TARIC code prefix (e.g., "330210" for heading 3302.10)
+            max_results: Maximum number of codes to return
+            
+        Returns:
+            List of valid 10-digit TARIC codes that are declarable
+        """
+        chapter = prefix[:2]
+        cache_file = TARIC_CACHE_DIR / f"{chapter}_en.json"
+        
+        if not cache_file.exists():
+            logger.warning(f"No cache file found for chapter {chapter}")
+            return []
+        
+        try:
+            with open(cache_file, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            
+            # Find all 10-digit codes starting with prefix
+            valid_codes = []
+            self._extract_codes_recursive(data, prefix, valid_codes)
+            
+            # Filter to only declarable codes (those ending in 0 at position 10 are usually leaf nodes)
+            # But better: validate each against API
+            validated = []
+            for code in valid_codes[:max_results * 2]:  # Check more to account for invalid ones
+                if len(code) == 10 and self.check_declarable(code):
+                    validated.append(code)
+                    if len(validated) >= max_results:
+                        break
+            
+            return validated
+            
+        except Exception as e:
+            logger.error(f"Error reading TARIC cache: {e}")
+            return []
+    
+    def _extract_codes_recursive(self, node: dict, prefix: str, results: List[str]):
+        """Recursively extract codes from TARIC JSON tree."""
+        if isinstance(node, dict):
+            name = node.get("name", "")
+            # Only consider 10-digit codes (no underscores which indicate intermediate nodes)
+            if len(name) == 10 and name.isdigit() and name.startswith(prefix):
+                results.append(name)
+            
+            # Recurse into children
+            for child in node.get("children", []):
+                self._extract_codes_recursive(child, prefix, results)
+        elif isinstance(node, list):
+            for item in node:
+                self._extract_codes_recursive(item, prefix, results)

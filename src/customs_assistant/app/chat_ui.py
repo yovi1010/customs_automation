@@ -39,6 +39,28 @@ log_file = setup_logging()
 logger = logging.getLogger(__name__)
 logger.info(f"Dash UI starting - logs: {log_file}")
 
+
+def _smart_truncate(text: str, max_len: int) -> str:
+    """Truncate text at sentence/word boundary, not mid-word."""
+    if not text or len(text) <= max_len:
+        return text or ""
+    
+    # Try to find a sentence ending before max_len
+    truncated = text[:max_len]
+    
+    # Look for last sentence boundary (. ! ?)
+    for sep in ['. ', '! ', '? ']:
+        last_sep = truncated.rfind(sep)
+        if last_sep > max_len * 0.5:  # At least 50% of max_len
+            return truncated[:last_sep + 1]
+    
+    # Fall back to last space (word boundary)
+    last_space = truncated.rfind(' ')
+    if last_space > max_len * 0.6:
+        return truncated[:last_space] + "..."
+    
+    return truncated + "..."
+
 # Initialize assistant and batch processor
 assistant = CustomsAssistant()
 batch_processor = BatchProcessor()
@@ -849,14 +871,14 @@ def process_message(pending_message, session_id, image_data, messages):
                 # Description of goods
                 html.Div([
                     html.Span("Goods: ", className="text-uppercase small fw-bold", style={"color": "#586069", "fontSize": "0.75rem"}),
-                    html.Span(bti.description_of_goods[:200] + "..." if len(bti.description_of_goods) > 200 else bti.description_of_goods, 
+                    html.Span(_smart_truncate(bti.description_of_goods, 200), 
                              className="small", style={"color": "#24292e"}),
                 ], className="mb-2"),
                 
                 # Classification justification (if available)
                 html.Div([
                     html.Span("Justification: ", className="text-uppercase small fw-bold", style={"color": "#586069", "fontSize": "0.75rem"}),
-                    html.Span(bti.classification_justification[:300] + "..." if len(bti.classification_justification) > 300 else bti.classification_justification,
+                    html.Span(_smart_truncate(bti.classification_justification, 300),
                              className="small text-muted"),
                 ], className="mt-2 pt-2", style={"borderTop": "1px solid #e1e4e8"}) if bti.classification_justification else None,
             ]

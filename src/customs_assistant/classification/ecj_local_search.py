@@ -419,7 +419,20 @@ ORDER BY DESC(?date)
                 break
         
         summary = ' '.join(summary_lines)
-        return summary[:max_length] + "..." if len(summary) > max_length else summary
+        if len(summary) <= max_length:
+            return summary
+        
+        # Smart truncation: find sentence or word boundary
+        truncated = summary[:max_length]
+        for sep in ['. ', '! ', '? ']:
+            last_sep = truncated.rfind(sep)
+            if last_sep > max_length * 0.5:
+                return truncated[:last_sep + 1]
+        
+        last_space = truncated.rfind(' ')
+        if last_space > max_length * 0.6:
+            return truncated[:last_space] + "..."
+        return truncated + "..."
     
     def _save_index(self, cases: List[ECJCase]):
         """Save the index to disk."""
