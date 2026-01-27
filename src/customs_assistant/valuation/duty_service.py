@@ -251,10 +251,13 @@ class TaricDutyService:
             
             # Filter to only declarable codes (those ending in 0 at position 10 are usually leaf nodes)
             # But better: validate each against API
+            # Filter to only declarable codes (those ending in 0 at position 10 are usually leaf nodes)
+            # But better: validate each against API
             validated = []
-            for code in valid_codes[:max_results * 2]:  # Check more to account for invalid ones
+            for item in valid_codes[:max_results * 2]:  # Check more to account for invalid ones
+                code = item[0]
                 if len(code) == 10 and self.check_declarable(code):
-                    validated.append(code)
+                    validated.append(item)
                     if len(validated) >= max_results:
                         break
             
