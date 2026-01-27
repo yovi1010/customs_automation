@@ -407,13 +407,7 @@ def render_skeleton_results():
             "borderRadius": "4px", "animation": "pulse 1.5s infinite", "animationDelay": "0.4s"
         }),
         # CSS for pulse animation
-        html.Style("""
-            @keyframes pulse {
-                0% { opacity: 1; }
-                50% { opacity: 0.5; }
-                100% { opacity: 1; }
-            }
-        """),
+
     ], className="p-3")
 
 
@@ -634,7 +628,7 @@ app.clientside_callback(
         return window.dash_clientside.no_update;
     }
     """,
-    Output("chat-scroll-anchor", "data-scroll"),
+    Output("chat-scroll-anchor", "data"),
     Input("chat-history", "children"),
 )
 
@@ -803,7 +797,7 @@ def process_message(pending_message, session_id, image_data, messages):
             # Reasoning card
             html.Div([
                 html.H6([html.I(className="bi bi-lightbulb me-2"), "Classification Reasoning"]),
-                dcc.Markdown(c.reasoning, className="mb-0"),
+                dcc.Markdown(c.reasoning or "", className="mb-0"),
             ], className="reasoning-card", style={"maxHeight": "350px", "overflowY": "auto"}),
         ])
     
@@ -811,11 +805,14 @@ def process_message(pending_message, session_id, image_data, messages):
         ecj_items = []
         for ruling in response.ecj_rulings[:5]:
             # Build ruling card content
+            # Build ruling card content
             card_content = [
                 # Case number with link
                 html.Div([
-                    html.Span(ruling.case_number or "Unknown Case", className="ecj-case-number"),
-                    html.A(" ↗", href=ruling.url, target="_blank", className="text-decoration-none") if ruling.url else None,
+                    c for c in [
+                        html.Span(ruling.case_number or "Unknown Case", className="ecj-case-number"),
+                        html.A(" ↗", href=ruling.url, target="_blank", className="text-decoration-none") if ruling.url else None,
+                    ] if c is not None
                 ], className="mb-2"),
             ]
             
@@ -824,7 +821,7 @@ def process_message(pending_message, session_id, image_data, messages):
             
             if ruling.summary:
                 card_content.append(html.Div(
-                    dcc.Markdown(ruling.summary, className="mb-2 text-muted", style={"fontSize": "0.9rem"}),
+                    dcc.Markdown(ruling.summary or "", className="mb-2 text-muted", style={"fontSize": "0.9rem"}),
                 ))
             
             if ruling.relevance:
@@ -926,7 +923,7 @@ def process_message(pending_message, session_id, image_data, messages):
             # Explanation card
             html.Div([
                 html.H6([html.I(className="bi bi-file-text me-2"), "Explanation"]),
-                dcc.Markdown(o.explanation, className="mb-0"),
+                dcc.Markdown(o.explanation or "", className="mb-0"),
             ], className="reasoning-card mb-3", style={"maxHeight": "250px", "overflowY": "auto"}),
             
             # Applicable rules (if any)
@@ -935,7 +932,7 @@ def process_message(pending_message, session_id, image_data, messages):
                 html.Div([
                     html.Div([
                         html.I(className="bi bi-chevron-right text-primary me-2"),
-                        dcc.Markdown(rule.rule_text, className="mb-0 d-inline"),
+                        dcc.Markdown(rule.rule_text or "", className="mb-0 d-inline"),
                     ], className="mb-2 ps-2", style={"borderLeft": "3px solid #0d6efd"})
                     for rule in o.applicable_rules
                 ], style={"maxHeight": "150px", "overflowY": "auto"})
