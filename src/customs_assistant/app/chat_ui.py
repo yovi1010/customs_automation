@@ -159,7 +159,7 @@ def create_results_panel():
             ], style={"flexShrink": "0"}),
             
             # Tabbed Results - Order: Classification, Origin, ECJ, BTI
-            dbc.Tabs([
+            html.Div(dbc.Tabs([
                 dbc.Tab(
                     html.Div(id="classification-result", children=html.Div([
                         html.P("Describe a product to classify it.", className="text-muted mb-2"),
@@ -194,11 +194,11 @@ def create_results_panel():
                     label="📋 BTI",
                     tab_id="tab-bti"
                 ),
-            ], id="results-tabs", active_tab="tab-classification", className="nav-justified"),
+            ], id="results-tabs", active_tab="tab-classification"), className="tabs-horizontal-wrapper"),
             
             # Store for tracking processing state
             dcc.Store(id="processing-state", data={"is_processing": False}),
-        ], style={"display": "flex", "flexDirection": "column", "flex": "1", "padding": "0.75rem", "minHeight": "0", "justifyContent": "flex-start"})
+        ], style={"display": "flex", "flexDirection": "column", "flex": "1", "padding": "0.75rem", "minHeight": "0", "justifyContent": "flex-start", "alignItems": "stretch", "overflow": "auto"})
     ], className="h-100")
 
 def create_landing_page():
