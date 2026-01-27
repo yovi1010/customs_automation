@@ -154,11 +154,11 @@ def create_results_panel():
         dbc.CardBody([
             # Export button at top
             html.Div([
-                dbc.Button("📄 Export Audit Trail", id="export-audit-btn", color="secondary", size="sm", className="w-100 mb-3"),
+                dbc.Button("📄 Export Audit Trail", id="export-audit-btn", color="secondary", size="sm", className="w-100 mb-2"),
                 dcc.Download(id="download-audit"),
-            ]),
+            ], style={"flexShrink": "0"}),
             
-            # Tabbed Results
+            # Tabbed Results - Order: Classification, Origin, ECJ, BTI
             dbc.Tabs([
                 dbc.Tab(
                     html.Div(id="classification-result", children=html.Div([
@@ -180,6 +180,11 @@ def create_results_panel():
                     tab_id="tab-classification"
                 ),
                 dbc.Tab(
+                    html.Div(id="origin-result", children=html.P("Origin analysis will appear when you specify a country.", className="text-muted mb-0"), className="p-3"),
+                    label="🌍 Origin",
+                    tab_id="tab-origin"
+                ),
+                dbc.Tab(
                     html.Div(id="ecj-result", children=html.P("Relevant rulings will appear after classification.", className="text-muted mb-0"), className="p-3"),
                     label="⚖️ ECJ",
                     tab_id="tab-ecj"
@@ -189,16 +194,11 @@ def create_results_panel():
                     label="📋 BTI",
                     tab_id="tab-bti"
                 ),
-                dbc.Tab(
-                    html.Div(id="origin-result", children=html.P("Origin analysis will appear when you specify a country.", className="text-muted mb-0"), className="p-3"),
-                    label="🌍 Origin",
-                    tab_id="tab-origin"
-                ),
-            ], id="results-tabs", active_tab="tab-classification"),
+            ], id="results-tabs", active_tab="tab-classification", className="nav-justified"),
             
             # Store for tracking processing state
             dcc.Store(id="processing-state", data={"is_processing": False}),
-        ])
+        ], style={"display": "flex", "flexDirection": "column", "flex": "1", "padding": "0.75rem", "minHeight": "0"})
     ], className="h-100")
 
 def create_landing_page():

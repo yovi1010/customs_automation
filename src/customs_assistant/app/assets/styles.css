@@ -246,8 +246,22 @@
     min-height: 0;
 }
 
-#results-tabs .nav-tabs {
+#results-tabs .nav-tabs,
+#results-tabs > .nav {
     flex-shrink: 0;
+    flex-direction: row !important;
+    flex-wrap: nowrap;
+}
+
+#results-tabs .nav-item {
+    flex: 1;
+    text-align: center;
+}
+
+#results-tabs .nav-link {
+    white-space: nowrap;
+    padding: 0.5rem 0.75rem;
+    font-size: 0.85rem;
 }
 
 #results-tabs .tab-content {
