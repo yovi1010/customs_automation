@@ -273,7 +273,7 @@ def create_review_table():
                 dbc.Button("Skip for now", id="btn-reclassify-skip", color="secondary", outline=True),
                 dbc.Button("Accept as-is", id="btn-reclassify-accept", color="warning", outline=True),
                 dbc.Button([
-                    dbc.Spinner(size="sm", id="reclassify-spinner", style={"display": "none"}),
+                    html.Span(dbc.Spinner(size="sm"), id="reclassify-spinner", style={"display": "none"}),
                     " Re-classify"
                 ], id="btn-reclassify-submit", color="primary"),
             ]),
