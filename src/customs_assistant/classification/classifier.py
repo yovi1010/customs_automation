@@ -300,11 +300,22 @@ Respond with JSON:
         1. First, get all valid declarable codes from local TARIC cache
         2. Then, ask LLM to rank them by relevance to the product description
         """
-        # Step 1: Get valid codes from local cache
-        valid_codes = self.duty_service.get_valid_children(prefix, max_results=20)
+        # Step 1: Get valid codes from local cache, trying progressively shorter prefixes
+        valid_codes = None
+        used_prefix = prefix
+        
+        for prefix_len in [len(prefix), 8, 6, 4]:
+            if prefix_len > len(prefix):
+                continue
+            check_prefix = prefix[:prefix_len]
+            valid_codes = self.duty_service.get_valid_children(check_prefix, max_results=30)
+            if valid_codes:
+                used_prefix = check_prefix
+                logger.info(f"Found valid codes using prefix {check_prefix} (original: {prefix})")
+                break
         
         if not valid_codes:
-            logger.warning(f"No valid children found in cache for prefix {prefix}")
+            logger.warning(f"No valid children found in cache for prefix {prefix} or shorter prefixes")
             # Fall back to LLM generation (less reliable)
             return await self._generate_candidates_llm(description, prefix, context)
         

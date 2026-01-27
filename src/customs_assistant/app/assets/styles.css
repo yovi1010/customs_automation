@@ -213,6 +213,7 @@
 /* Ensure both columns in chat view have equal heights */
 #chat-view .row {
     display: flex;
+    flex-wrap: nowrap;
     align-items: stretch;
 }
 
@@ -221,14 +222,17 @@
     flex-direction: column;
 }
 
-/* Fix results panel to match chat panel height */
-#chat-view .row > div[class*="col"]:last-child > div {
-    height: calc(100vh - 200px);
+/* Set consistent height for both panels */
+#chat-view .row > div[class*="col"] > .card,
+#chat-view .row > div[class*="col"] > div:first-child {
+    flex: 1;
+    min-height: calc(100vh - 200px);
+    max-height: calc(100vh - 200px);
     display: flex;
     flex-direction: column;
 }
 
-/* Make tab content scrollable with fixed height */
+/* Make tab content scrollable with matching height */
 #results-tabs {
     flex: 1;
     display: flex;
@@ -239,7 +243,12 @@
 #results-tabs .tab-content {
     flex: 1;
     overflow-y: auto;
-    max-height: calc(100vh - 350px);
+}
+
+/* Ensure chat history matches results panel */
+#chat-history {
+    flex: 1;
+    overflow-y: auto;
 }
 
 /* BTI decision card styling */

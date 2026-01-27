@@ -771,8 +771,9 @@ def process_message(pending_message, session_id, image_data, messages):
     
     # Build results displays
     classification_result = no_update
-    ecj_result = no_update
-    origin_result = no_update
+    ecj_result = html.P("Searching for relevant ECJ rulings...", className="text-muted")
+    origin_result = html.P("Origin analysis pending...", className="text-muted")
+    bti_result = html.P("Searching for BTI decisions...", className="text-muted")
     
     if response.classification:
         c = response.classification
@@ -845,8 +846,7 @@ def process_message(pending_message, session_id, image_data, messages):
             html.Span("No relevant ECJ rulings found for this classification.", className="text-muted")
         ])
     
-    # Build BTI results display
-    bti_result = no_update
+    # Build BTI results display (bti_result already initialized above)
     bti_decisions = response.classification.bti_references if response.classification else []
     
     if bti_decisions:
