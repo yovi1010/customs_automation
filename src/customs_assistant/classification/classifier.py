@@ -287,6 +287,21 @@ Respond with JSON:
             initial_result.reasoning += f"\n\n[Refined] Initial code {code} was invalid. Refined to {final_code} based on valid prefix {valid_prefix}."
             return initial_result
         else:
+            # Last resort: try to get ANY valid child from cache, bypassing LLM ranking
+            logger.warning("LLM candidate validation failed. Trying direct cache fallback...")
+            for prefix_len in [8, 6, 4]:
+                short_prefix = code[:prefix_len]
+                fallback_codes = self.duty_service.get_valid_children(short_prefix, max_results=3)
+                if fallback_codes:
+                    fallback_code = fallback_codes[0][0]  # Take first valid code
+                    logger.info(f"Cache fallback successful: {fallback_code}")
+                    initial_result.taric_code = fallback_code
+                    formatted = f"{fallback_code[:4]}.{fallback_code[4:6]}.{fallback_code[6:8]}.{fallback_code[8:10]}"
+                    initial_result.taric_code_formatted = formatted
+                    initial_result.confidence = ConfidenceLevel.LOW
+                    initial_result.reasoning += f"\n\n[Fallback] Initial code {code} was invalid. Fallback to {fallback_code} (first valid code under prefix {short_prefix})."
+                    return initial_result
+            
             logger.warning("Generative refinement failed. No valid candidates found.")
             initial_result.confidence = ConfidenceLevel.LOW
             initial_result.reasoning += f"\n\n[WARNING] Code {code} is invalid. Valid prefix found: {valid_prefix}, but specific subheading could not be determined."
@@ -348,8 +363,17 @@ Output ONLY a JSON list of the codes (10-digit numbers only) in order of relevan
                 ranked = json.loads(json_match.group(0))
                 # Filter to only include codes that are in our valid list
                 valid_code_set = {code for code, desc in valid_codes}
-                return [c for c in ranked if c in valid_code_set]
+                ranked_valid = [c for c in ranked if c in valid_code_set]
+                
+                if ranked_valid:
+                    logger.info(f"LLM ranked {len(ranked_valid)} valid codes, top: {ranked_valid[0]}")
+                    return ranked_valid
+                else:
+                    # LLM returned codes not in our valid set - fall back to unranked
+                    logger.warning(f"LLM ranking returned no valid codes (got {ranked[:3]}...), using unranked fallback")
+                    return [code for code, desc in valid_codes]
             
+            logger.warning("Could not parse LLM ranking response, using unranked fallback")
             return [code for code, desc in valid_codes]  # Return unranked if parsing fails
             
         except Exception as e:
