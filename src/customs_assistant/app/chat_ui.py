@@ -159,6 +159,11 @@ def create_results_panel():
                 tab_id="tab-ecj"
             ),
             dbc.Tab(
+                html.Div(id="bti-result", children=html.P("BTI decisions will appear after classification.", className="text-muted mb-0"), className="p-3"),
+                label="📋 BTI",
+                tab_id="tab-bti"
+            ),
+            dbc.Tab(
                 html.Div(id="origin-result", children=html.P("Origin analysis will appear when you specify a country.", className="text-muted mb-0"), className="p-3"),
                 label="🌍 Origin",
                 tab_id="tab-origin"
@@ -542,6 +547,7 @@ def handle_example_badge_click(n_clicks_list):
     Output("chat-history", "children", allow_duplicate=True),
     Output("classification-result", "children", allow_duplicate=True),
     Output("ecj-result", "children", allow_duplicate=True),
+    Output("bti-result", "children", allow_duplicate=True),
     Output("origin-result", "children", allow_duplicate=True),
     Output("uploaded-image", "data", allow_duplicate=True),
     Output("image-preview", "children", allow_duplicate=True),
@@ -551,7 +557,7 @@ def handle_example_badge_click(n_clicks_list):
 def start_new_conversation(n_clicks):
     """Clear chat and start fresh conversation."""
     if not n_clicks:
-        return no_update, no_update, no_update, no_update, no_update, no_update, no_update
+        return no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update
     
     # Welcome message for new conversation
     welcome_html = render_chat_history([{
@@ -577,6 +583,7 @@ def start_new_conversation(n_clicks):
     ])
     
     initial_ecj = html.P("Relevant rulings will appear after classification.", className="text-muted mb-0")
+    initial_bti = html.P("BTI decisions will appear after classification.", className="text-muted mb-0")
     initial_origin = html.P("Origin analysis will appear when you specify a country.", className="text-muted mb-0")
     
     return (
@@ -584,6 +591,7 @@ def start_new_conversation(n_clicks):
         welcome_html,
         initial_classification,
         initial_ecj,
+        initial_bti,
         initial_origin,
         None,  # Clear image data
         "",    # Clear image preview
@@ -641,6 +649,7 @@ def show_user_message_immediately(n_clicks, n_submit, user_input, messages, imag
 @callback(
     Output("classification-result", "children", allow_duplicate=True),
     Output("ecj-result", "children", allow_duplicate=True),
+    Output("bti-result", "children", allow_duplicate=True),
     Output("origin-result", "children", allow_duplicate=True),
     Input("pending-message", "data"),
     State("classification-result", "children"),
@@ -649,12 +658,12 @@ def show_user_message_immediately(n_clicks, n_submit, user_input, messages, imag
 def show_skeleton_loading(pending_message, current_classification):
     """Show skeleton loading in results panel when processing starts."""
     if not pending_message:
-        return no_update, no_update, no_update
+        return no_update, no_update, no_update, no_update
     
     # Only show skeleton if there's no classification yet (avoid replacing real results)
     # Check if current content looks like initial state
     skeleton = render_skeleton_results()
-    return skeleton, skeleton, skeleton
+    return skeleton, skeleton, skeleton, skeleton
 
 
 # Step 2: Process the message and update everything
@@ -664,6 +673,7 @@ def show_skeleton_loading(pending_message, current_classification):
     Output("session-stage", "children"),
     Output("classification-result", "children"),
     Output("ecj-result", "children"),
+    Output("bti-result", "children"),
     Output("origin-result", "children"),
     Output("session-id", "data"),
     Output("uploaded-image", "data", allow_duplicate=True),
@@ -678,7 +688,7 @@ def show_skeleton_loading(pending_message, current_classification):
 def process_message(pending_message, session_id, image_data, messages):
     """Process user message and get assistant response."""
     if not pending_message:
-        return (no_update,) * 10
+        return (no_update,) * 11
     
     # Create session if needed
     if not session_id:
@@ -727,7 +737,7 @@ def process_message(pending_message, session_id, image_data, messages):
             render_chat_history(messages),
             messages,
             "Error",
-            no_update, no_update, no_update,
+            no_update, no_update, no_update, no_update,
             session_id,
             "", None, "",
         )
@@ -816,6 +826,56 @@ def process_message(pending_message, session_id, image_data, messages):
             html.Span("No relevant ECJ rulings found for this classification.", className="text-muted")
         ])
     
+    # Build BTI results display
+    bti_result = no_update
+    bti_decisions = response.classification.bti_references if response.classification else []
+    
+    if bti_decisions:
+        bti_items = []
+        for bti in bti_decisions[:10]:  # Show up to 10 BTI decisions
+            card_content = [
+                # BTI reference and country
+                html.Div([
+                    html.Span(bti.bti_reference, className="fw-bold text-primary"),
+                    html.Span(f" ({bti.issuing_country})", className="text-muted small ms-1"),
+                ], className="mb-2"),
+                
+                # Nomenclature code
+                html.Div([
+                    html.Span("Code: ", className="text-uppercase small fw-bold", style={"color": "#586069", "fontSize": "0.75rem"}),
+                    html.Code(bti.nomenclature_code, className="small"),
+                ], className="mb-2"),
+                
+                # Description of goods
+                html.Div([
+                    html.Span("Goods: ", className="text-uppercase small fw-bold", style={"color": "#586069", "fontSize": "0.75rem"}),
+                    html.Span(bti.description_of_goods[:200] + "..." if len(bti.description_of_goods) > 200 else bti.description_of_goods, 
+                             className="small", style={"color": "#24292e"}),
+                ], className="mb-2"),
+                
+                # Classification justification (if available)
+                html.Div([
+                    html.Span("Justification: ", className="text-uppercase small fw-bold", style={"color": "#586069", "fontSize": "0.75rem"}),
+                    html.Span(bti.classification_justification[:300] + "..." if len(bti.classification_justification) > 300 else bti.classification_justification,
+                             className="small text-muted"),
+                ], className="mt-2 pt-2", style={"borderTop": "1px solid #e1e4e8"}) if bti.classification_justification else None,
+            ]
+            bti_items.append(html.Div([c for c in card_content if c is not None], className="bti-decision-card mb-3 p-3", 
+                                      style={"backgroundColor": "#f8f9fa", "borderRadius": "8px", "border": "1px solid #e9ecef"}))
+        
+        bti_result = html.Div([
+            html.Div([
+                html.I(className="bi bi-file-earmark-text me-2"),
+                f"{len(bti_decisions)} BTI Decision{'s' if len(bti_decisions) != 1 else ''}"
+            ], className="text-muted small mb-3"),
+            html.Div(bti_items, style={"maxHeight": "450px", "overflowY": "auto"})
+        ])
+    elif response.classification:
+        bti_result = html.Div([
+            html.I(className="bi bi-info-circle me-2 text-muted"),
+            html.Span("No BTI decisions found for this classification code.", className="text-muted")
+        ])
+    
     if response.origin:
         o = response.origin
         qualifies = o.qualifies_preferential
@@ -881,6 +941,7 @@ def process_message(pending_message, session_id, image_data, messages):
         stage_badge,
         classification_result,
         ecj_result,
+        bti_result,
         origin_result,
         session_id,
         "",  # Clear image data

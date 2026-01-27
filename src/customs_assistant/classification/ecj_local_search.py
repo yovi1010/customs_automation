@@ -139,14 +139,18 @@ class ECJLocalSearch:
         query: str,
         top_k: int = 5,
         min_similarity: float = 0.3,
+        hs_code: Optional[str] = None,
+        hs_code_boost: float = 0.15,
     ) -> List[Dict[str, Any]]:
         """
-        Search for relevant ECJ rulings.
+        Search for relevant ECJ rulings using hybrid semantic + HS code matching.
         
         Args:
             query: Product description or search terms
             top_k: Number of results to return
             min_similarity: Minimum cosine similarity threshold
+            hs_code: Optional HS/TARIC code to boost matching cases (e.g., "8471300000")
+            hs_code_boost: Similarity boost for cases mentioning matching HS code prefixes
             
         Returns:
             List of relevant cases with similarity scores
@@ -167,6 +171,29 @@ class ECJLocalSearch:
         similarities = np.dot(self._embeddings, query_vec) / (
             np.linalg.norm(self._embeddings, axis=1) * np.linalg.norm(query_vec)
         )
+        
+        # Apply HS code boosting if provided
+        if hs_code:
+            hs_code_clean = hs_code.replace(".", "").replace(" ", "")
+            # Generate prefixes for matching: 2-digit (chapter), 4-digit (heading), 6-digit (subheading)
+            hs_prefixes = [
+                hs_code_clean[:2],  # Chapter (e.g., "84")
+                hs_code_clean[:4],  # Heading (e.g., "8471")
+                hs_code_clean[:6],  # Subheading (e.g., "847130")
+            ]
+            
+            for idx, case in enumerate(self._cases):
+                # Check if any HS prefix appears in the case title or summary
+                text_to_search = (case.title + " " + case.summary).lower()
+                
+                # Apply graduated boost based on specificity
+                for i, prefix in enumerate(hs_prefixes):
+                    if prefix in text_to_search:
+                        # More specific matches get higher boost
+                        boost = hs_code_boost * (1 + i * 0.5)  # 0.15, 0.225, 0.30
+                        similarities[idx] = min(1.0, similarities[idx] + boost)
+                        logger.debug(f"Boosted case {case.celex} by {boost:.3f} for HS match {prefix}")
+                        break  # Apply only the most specific match
         
         # Get top-k results above threshold
         top_indices = np.argsort(similarities)[::-1][:top_k * 2]  # Get extra for filtering

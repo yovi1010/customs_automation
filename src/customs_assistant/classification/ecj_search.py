@@ -172,7 +172,12 @@ class ECJSearchEngine:
         search_query = f"{product_description} customs classification {taric_code[:4] if taric_code else ''}"
         
         try:
-            results = await self._local_searcher.search(search_query, top_k=max_results)
+            # Pass HS code for hybrid search boosting
+            results = await self._local_searcher.search(
+                search_query, 
+                top_k=max_results,
+                hs_code=taric_code,  # Enable HS code boosting
+            )
             
             # Convert local results to ECJRuling format
             rulings = []
