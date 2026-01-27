@@ -236,7 +236,17 @@
     flex-direction: column;
     min-height: 0;
     overflow: hidden;
-    justify-content: flex-start; /* Ensure content starts at top */
+    justify-content: flex-start !important; /* Ensure content starts at top */
+    align-items: stretch;
+}
+
+/* Ensure the results tabs container doesn't push content down */
+#chat-view .row > div[class*="col"]:last-child > .card > .card-body > * {
+    flex-shrink: 0;
+}
+
+#chat-view .row > div[class*="col"]:last-child > .card > .card-body {
+    overflow-y: auto;
 }
 
 /* Make tab content scrollable with matching height */
@@ -247,22 +257,28 @@
     min-height: 0;
 }
 
-#results-tabs .nav-tabs,
+#results-tabs > .nav-tabs,
 #results-tabs > .nav {
     flex-shrink: 0;
     flex-direction: row !important;
     flex-wrap: nowrap;
+    display: flex !important;
+    width: 100%;
 }
 
+#results-tabs > .nav > .nav-item,
 #results-tabs .nav-item {
     flex: 1;
     text-align: center;
+    display: inline-flex !important;
 }
 
 #results-tabs .nav-link {
     white-space: nowrap;
     padding: 0.5rem 0.75rem;
     font-size: 0.85rem;
+    width: 100%;
+    justify-content: center;
 }
 
 #results-tabs .tab-content {
