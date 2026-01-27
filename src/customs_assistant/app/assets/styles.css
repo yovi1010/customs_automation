@@ -12,7 +12,7 @@
     font-size: 18px;
     flex-shrink: 0;
     margin-right: 10px;
-    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
 }
 
 .chat-bubble {
@@ -77,13 +77,31 @@
     animation: typing-bounce 1.4s infinite ease-in-out both;
 }
 
-.typing-dot:nth-child(1) { animation-delay: -0.32s; }
-.typing-dot:nth-child(2) { animation-delay: -0.16s; }
-.typing-dot:nth-child(3) { animation-delay: 0s; }
+.typing-dot:nth-child(1) {
+    animation-delay: -0.32s;
+}
+
+.typing-dot:nth-child(2) {
+    animation-delay: -0.16s;
+}
+
+.typing-dot:nth-child(3) {
+    animation-delay: 0s;
+}
 
 @keyframes typing-bounce {
-    0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
-    40% { transform: scale(1); opacity: 1; }
+
+    0%,
+    80%,
+    100% {
+        transform: scale(0.6);
+        opacity: 0.4;
+    }
+
+    40% {
+        transform: scale(1);
+        opacity: 1;
+    }
 }
 
 /* ============================================
@@ -160,7 +178,7 @@
 }
 
 .ecj-ruling-card:hover {
-    box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
 }
 
 .ecj-case-number {
@@ -187,8 +205,15 @@
    Skeleton Loading
    ============================================ */
 @keyframes pulse {
-    0%, 100% { opacity: 0.4; }
-    50% { opacity: 1; }
+
+    0%,
+    100% {
+        opacity: 0.4;
+    }
+
+    50% {
+        opacity: 1;
+    }
 }
 
 .skeleton-line {
@@ -198,8 +223,13 @@
 }
 
 @keyframes shimmer {
-    0% { background-position: 200% 0; }
-    100% { background-position: -200% 0; }
+    0% {
+        background-position: 200% 0;
+    }
+
+    100% {
+        background-position: -200% 0;
+    }
 }
 
 /* Smooth scrolling for chat */
@@ -217,80 +247,92 @@
     align-items: stretch;
 }
 
-#chat-view .row > div[class*="col"] {
+#chat-view .row>div[class*="col"] {
     display: flex;
     flex-direction: column;
 }
 
 /* Both panels use cards, make them fill height equally */
-#chat-view .row > div[class*="col"] > .card {
+#chat-view .row>div[class*="col"]>.card {
     flex: 1;
     display: flex;
     flex-direction: column;
-    min-height: 0; /* Important for flex children */
+    min-height: 0;
+    /* Important for flex children */
 }
 
-#chat-view .row > div[class*="col"] > .card > .card-body {
+#chat-view .row>div[class*="col"]>.card>.card-body {
     flex: 1;
     display: flex;
     flex-direction: column;
     min-height: 0;
     overflow: hidden;
-    justify-content: flex-start !important; /* Ensure content starts at top */
+    justify-content: flex-start !important;
+    /* Ensure content starts at top */
     align-items: stretch;
 }
 
 /* Ensure the results tabs container doesn't push content down */
-#chat-view .row > div[class*="col"]:last-child > .card > .card-body > * {
-    flex-shrink: 0;
-}
-
-#chat-view .row > div[class*="col"]:last-child > .card > .card-body {
-    overflow-y: auto;
+#chat-view .row>div[class*="col"]:last-child>.card>.card-body {
+    overflow: hidden !important;
 }
 
 /* Horizontal tabs wrapper */
 .tabs-horizontal-wrapper {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
+    flex: 1 1 auto;
+    display: flex !important;
+    flex-direction: column !important;
     min-height: 0;
+    overflow: hidden;
 }
 
-.tabs-horizontal-wrapper #results-tabs > ul,
-.tabs-horizontal-wrapper #results-tabs > .nav {
+/* Force tabs to be horizontal */
+.tabs-horizontal-wrapper .nav-tabs {
     flex-direction: row !important;
+    flex-wrap: nowrap !important;
     display: flex !important;
 }
 
 /* Make tab content scrollable with matching height */
 #results-tabs {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
+    flex: 1 1 auto;
+    display: flex !important;
+    flex-direction: column !important;
     min-height: 0;
+    height: 100%;
 }
 
-#results-tabs > .nav-tabs,
-#results-tabs > .nav,
-#results-tabs > ul,
-#results-tabs ul.nav {
+/* Force all nav elements to be horizontal */
+#results-tabs .nav-tabs,
+#results-tabs .nav,
+#results-tabs>ul,
+#results-tabs ul.nav,
+.nav.nav-tabs,
+.horizontal-tabs .nav-tabs,
+.horizontal-tabs .nav,
+.horizontal-tabs>ul,
+.horizontal-tabs ul.nav {
     flex-shrink: 0;
     flex-direction: row !important;
     flex-wrap: nowrap !important;
     display: flex !important;
     width: 100%;
+    margin-bottom: 0 !important;
 }
 
-#results-tabs > .nav > .nav-item,
 #results-tabs .nav-item,
-#results-tabs ul > li {
-    flex: 1;
+#results-tabs ul>li,
+.horizontal-tabs .nav-item,
+.horizontal-tabs ul>li,
+.horizontal-tabs li {
+    flex: 0 1 auto;
     text-align: center;
     display: inline-flex !important;
+    float: none !important;
 }
 
-#results-tabs .nav-link {
+#results-tabs .nav-link,
+.horizontal-tabs .nav-link {
     white-space: nowrap;
     padding: 0.5rem 0.75rem;
     font-size: 0.85rem;
@@ -300,10 +342,21 @@
     align-items: center;
 }
 
-#results-tabs .tab-content {
-    flex: 1;
+#results-tabs .tab-content,
+.horizontal-tabs .tab-content {
+    flex: 1 1 auto;
     overflow-y: auto;
     min-height: 0;
+    height: 100%;
+}
+
+/* Additional rule to ensure horizontal-tabs itself is flex column */
+.horizontal-tabs {
+    flex: 1 1 auto;
+    display: flex !important;
+    flex-direction: column !important;
+    min-height: 0;
+    height: 100%;
 }
 
 /* Ensure chat history scrolls within available space */
@@ -334,5 +387,52 @@
 }
 
 .bti-decision-card:hover {
-    box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+/* ============================================
+   Nav Pills Tab Styles
+   ============================================ */
+#results-nav {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap;
+    width: 100%;
+    border-bottom: 1px solid #dee2e6;
+    padding-bottom: 0.5rem;
+}
+
+#results-nav .nav-item {
+    flex: 1;
+    text-align: center;
+}
+
+#results-nav .nav-link {
+    padding: 0.4rem 0.6rem;
+    font-size: 0.85rem;
+    border-radius: 0.375rem;
+    color: #495057;
+    background-color: transparent;
+    border: 1px solid transparent;
+    transition: all 0.15s ease-in-out;
+}
+
+#results-nav .nav-link:hover {
+    background-color: #e9ecef;
+}
+
+#results-nav .nav-link.active {
+    background-color: #0d6efd;
+    color: white;
+}
+
+/* Tab content pane styling */
+.tab-pane {
+    padding: 0.5rem 0;
+}
+
+.tab-content {
+    flex: 1;
+    overflow-y: auto;
+    min-height: 0;
 }

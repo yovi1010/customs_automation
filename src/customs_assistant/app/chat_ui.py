@@ -158,9 +158,27 @@ def create_results_panel():
                 dcc.Download(id="download-audit"),
             ], style={"flexShrink": "0"}),
             
-            # Tabbed Results - Order: Classification, Origin, ECJ, BTI
-            html.Div(dbc.Tabs([
-                dbc.Tab(
+            # Horizontal Nav Tabs - using dbc.Nav with pills=True and horizontal layout
+            dbc.Nav(
+                [
+                    dbc.NavItem(dbc.NavLink("📦 Classification", id="nav-classification", active=True, className="nav-tab-link")),
+                    dbc.NavItem(dbc.NavLink("🌍 Origin", id="nav-origin", className="nav-tab-link")),
+                    dbc.NavItem(dbc.NavLink("⚖️ ECJ", id="nav-ecj", className="nav-tab-link")),
+                    dbc.NavItem(dbc.NavLink("📋 BTI", id="nav-bti", className="nav-tab-link")),
+                ],
+                pills=True,
+                fill=True,
+                className="mb-3",
+                id="results-nav",
+            ),
+            
+            # Store for active tab
+            dcc.Store(id="active-results-tab", data="classification"),
+            
+            # Tab content panels - show/hide based on active tab
+            html.Div([
+                # Classification tab content
+                html.Div([
                     html.Div(id="classification-result", children=html.Div([
                         html.P("Describe a product to classify it.", className="text-muted mb-2"),
                         html.Small("Click an example to try:", className="text-muted d-block mb-1"),
@@ -175,30 +193,31 @@ def create_results_panel():
                                      color="light", text_color="primary", className="mb-1 example-badge", 
                                      style={"cursor": "pointer", "transition": "all 0.2s"}),
                         ], id="example-badges-container")
-                    ]), className="p-3"),
-                    label="📦 Classification",
-                    tab_id="tab-classification"
-                ),
-                dbc.Tab(
-                    html.Div(id="origin-result", children=html.P("Origin analysis will appear when you specify a country.", className="text-muted mb-0"), className="p-3"),
-                    label="🌍 Origin",
-                    tab_id="tab-origin"
-                ),
-                dbc.Tab(
-                    html.Div(id="ecj-result", children=html.P("Relevant rulings will appear after classification.", className="text-muted mb-0"), className="p-3"),
-                    label="⚖️ ECJ",
-                    tab_id="tab-ecj"
-                ),
-                dbc.Tab(
-                    html.Div(id="bti-result", children=html.P("BTI decisions will appear after classification.", className="text-muted mb-0"), className="p-3"),
-                    label="📋 BTI",
-                    tab_id="tab-bti"
-                ),
-            ], id="results-tabs", active_tab="tab-classification"), className="tabs-horizontal-wrapper"),
+                    ])),
+                ], className="tab-pane", id="tab-pane-classification"),
+                
+                # Origin tab content
+                html.Div([
+                    html.Div(id="origin-result", children=html.P("Origin analysis will appear when you specify a country.", className="text-muted mb-0")),
+                ], className="tab-pane", id="tab-pane-origin", style={"display": "none"}),
+                
+                # ECJ tab content
+                html.Div([
+                    html.Div(id="ecj-result", children=html.P("Relevant rulings will appear after classification.", className="text-muted mb-0")),
+                ], className="tab-pane", id="tab-pane-ecj", style={"display": "none"}),
+                
+                # BTI tab content
+                html.Div([
+                    html.Div(id="bti-result", children=html.P("BTI decisions will appear after classification.", className="text-muted mb-0")),
+                ], className="tab-pane", id="tab-pane-bti", style={"display": "none"}),
+            ], className="tab-content p-2", style={"flex": "1", "overflowY": "auto"}),
             
             # Store for tracking processing state
             dcc.Store(id="processing-state", data={"is_processing": False}),
-        ], style={"display": "flex", "flexDirection": "column", "flex": "1", "padding": "0.75rem", "minHeight": "0", "justifyContent": "flex-start", "alignItems": "stretch", "overflow": "auto"})
+            
+            # Hidden store for dbc.Tabs compatibility (for callbacks that reference results-tabs)
+            dcc.Store(id="results-tabs", data="tab-classification"),
+        ], style={"display": "flex", "flexDirection": "column", "flex": "1", "padding": "0.75rem", "minHeight": "0"})
     ], className="h-100")
 
 def create_landing_page():
@@ -636,6 +655,44 @@ app.clientside_callback(
     Output("chat-scroll-anchor", "data"),
     Input("chat-history", "children"),
 )
+
+
+# Nav tabs switching callback - handles clicking on nav links
+@callback(
+    Output("nav-classification", "active"),
+    Output("nav-origin", "active"),
+    Output("nav-ecj", "active"),
+    Output("nav-bti", "active"),
+    Output("tab-pane-classification", "style"),
+    Output("tab-pane-origin", "style"),
+    Output("tab-pane-ecj", "style"),
+    Output("tab-pane-bti", "style"),
+    Output("active-results-tab", "data"),
+    Input("nav-classification", "n_clicks"),
+    Input("nav-origin", "n_clicks"),
+    Input("nav-ecj", "n_clicks"),
+    Input("nav-bti", "n_clicks"),
+    State("active-results-tab", "data"),
+    prevent_initial_call=True,
+)
+def switch_results_tab(class_clicks, origin_clicks, ecj_clicks, bti_clicks, current_tab):
+    """Switch between results tabs based on which nav link was clicked."""
+    triggered = ctx.triggered_id
+    
+    show = {"display": "block"}
+    hide = {"display": "none"}
+    
+    if triggered == "nav-classification":
+        return True, False, False, False, show, hide, hide, hide, "classification"
+    elif triggered == "nav-origin":
+        return False, True, False, False, hide, show, hide, hide, "origin"
+    elif triggered == "nav-ecj":
+        return False, False, True, False, hide, hide, show, hide, "ecj"
+    elif triggered == "nav-bti":
+        return False, False, False, True, hide, hide, hide, show, "bti"
+    
+    # Default to classification
+    return True, False, False, False, show, hide, hide, hide, "classification"
 
 
 # Step 1: Show user message immediately when send is clicked
