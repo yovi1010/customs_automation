@@ -177,7 +177,19 @@ class BatchProcessor:
         try:
             loop.run_until_complete(self._process_job(job_id, invoice))
         finally:
-            loop.close()
+            # Properly clean up async resources before closing loop
+            try:
+                # Shutdown async generators
+                loop.run_until_complete(loop.shutdown_asyncgens())
+                
+                # Give pending tasks a chance to complete
+                pending = asyncio.all_tasks(loop)
+                if pending:
+                    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            except Exception as e:
+                logger.debug(f"Error during event loop cleanup: {e}")
+            finally:
+                loop.close()
         
     def get_job(self, job_id: str) -> Optional[BatchJob]:
         """Get job status and results."""
