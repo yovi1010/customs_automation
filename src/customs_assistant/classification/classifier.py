@@ -284,7 +284,8 @@ Respond with JSON:
             formatted = f"{final_code[:4]}.{final_code[4:6]}.{final_code[6:8]}.{final_code[8:10]}"
             initial_result.taric_code_formatted = formatted
             initial_result.confidence = ConfidenceLevel.MEDIUM # Refined is usually trustworthy but not perfect
-            initial_result.reasoning += f"\n\n[Refined] Initial code {code} was invalid. Refined to {final_code} based on valid prefix {valid_prefix}."
+            # Log refinement details (not shown to user)
+            logger.info(f"[Refinement] Initial code {code} -> {final_code} (prefix: {valid_prefix})")
             return initial_result
         else:
             # Last resort: try to get ANY valid child from cache, bypassing LLM ranking
@@ -299,12 +300,13 @@ Respond with JSON:
                     formatted = f"{fallback_code[:4]}.{fallback_code[4:6]}.{fallback_code[6:8]}.{fallback_code[8:10]}"
                     initial_result.taric_code_formatted = formatted
                     initial_result.confidence = ConfidenceLevel.LOW
-                    initial_result.reasoning += f"\n\n[Fallback] Initial code {code} was invalid. Fallback to {fallback_code} (first valid code under prefix {short_prefix})."
+                    # Log fallback details (not shown to user)
+                    logger.info(f"[Fallback] Initial code {code} -> {fallback_code} (prefix: {short_prefix})")
                     return initial_result
             
-            logger.warning("Generative refinement failed. No valid candidates found.")
+            logger.warning(f"Generative refinement failed. No valid candidates found for code {code} (prefix: {valid_prefix}).")
             initial_result.confidence = ConfidenceLevel.LOW
-            initial_result.reasoning += f"\n\n[WARNING] Code {code} is invalid. Valid prefix found: {valid_prefix}, but specific subheading could not be determined."
+            # Don't append technical message to user-visible reasoning
             return initial_result
 
     async def _generate_candidates(self, description: str, prefix: str, context: str) -> list[str]:

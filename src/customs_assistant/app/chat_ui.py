@@ -316,6 +316,7 @@ app.layout = dbc.Container([
     dcc.Store(id="pending-message", data=""),  # For immediate display
     dcc.Store(id="current-view", data="landing"),  # Track current view
     dcc.Store(id="chat-scroll-anchor", data=""),  # Trigger for auto-scroll
+    dcc.Store(id="results-tab-trigger", data=0),  # Trigger to reset results tab
     
     create_header(),
     
@@ -591,13 +592,14 @@ def handle_example_badge_click(n_clicks_list):
     Output("origin-result", "children", allow_duplicate=True),
     Output("uploaded-image", "data", allow_duplicate=True),
     Output("image-preview", "children", allow_duplicate=True),
+    Output("results-tab-trigger", "data", allow_duplicate=True),
     Input("btn-new-conversation", "n_clicks"),
     prevent_initial_call=True,
 )
 def start_new_conversation(n_clicks):
     """Clear chat and start fresh conversation."""
     if not n_clicks:
-        return no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+        return (no_update,) * 9
     
     # Welcome message for new conversation
     welcome_html = render_chat_history([{
@@ -635,6 +637,7 @@ def start_new_conversation(n_clicks):
         initial_origin,
         None,  # Clear image data
         "",    # Clear image preview
+        datetime.now().timestamp(),  # Trigger tab reset
     )
 
 
@@ -672,15 +675,20 @@ app.clientside_callback(
     Input("nav-origin", "n_clicks"),
     Input("nav-ecj", "n_clicks"),
     Input("nav-bti", "n_clicks"),
+    Input("results-tab-trigger", "data"),
     State("active-results-tab", "data"),
     prevent_initial_call=True,
 )
-def switch_results_tab(class_clicks, origin_clicks, ecj_clicks, bti_clicks, current_tab):
-    """Switch between results tabs based on which nav link was clicked."""
+def switch_results_tab(class_clicks, origin_clicks, ecj_clicks, bti_clicks, trigger_data, current_tab):
+    """Switch between results tabs based on which nav link was clicked or triggered."""
     triggered = ctx.triggered_id
     
     show = {"display": "block"}
     hide = {"display": "none"}
+    
+    # Reset to classification on trigger (new search or new session)
+    if triggered == "results-tab-trigger":
+        return True, False, False, False, show, hide, hide, hide, "classification"
     
     if triggered == "nav-classification":
         return True, False, False, False, show, hide, hide, hide, "classification"
@@ -757,6 +765,7 @@ def show_skeleton_loading(pending_message, current_classification):
     Output("uploaded-image", "data", allow_duplicate=True),
     Output("image-preview", "children", allow_duplicate=True),
     Output("pending-message", "data", allow_duplicate=True),
+    Output("results-tab-trigger", "data", allow_duplicate=True),
     Input("pending-message", "data"),
     State("session-id", "data"),
     State("uploaded-image", "data"),
@@ -766,7 +775,7 @@ def show_skeleton_loading(pending_message, current_classification):
 def process_message(pending_message, session_id, image_data, messages):
     """Process user message and get assistant response."""
     if not pending_message:
-        return (no_update,) * 11
+        return (no_update,) * 12
     
     # Create session if needed
     if not session_id:
@@ -818,6 +827,7 @@ def process_message(pending_message, session_id, image_data, messages):
             no_update, no_update, no_update, no_update,
             session_id,
             "", None, "",
+            no_update, # Don't switch tabs on error
         )
     
     # Add assistant response to history
@@ -862,7 +872,7 @@ def process_message(pending_message, session_id, image_data, messages):
             html.Div([
                 html.H6([html.I(className="bi bi-lightbulb me-2"), "Classification Reasoning"]),
                 dcc.Markdown(c.reasoning or "", className="mb-0"),
-            ], className="reasoning-card", style={"maxHeight": "350px", "overflowY": "auto"}),
+            ], className="reasoning-card"),
         ])
     
     if response.ecj_rulings:
@@ -901,7 +911,7 @@ def process_message(pending_message, session_id, image_data, messages):
                 html.I(className="bi bi-journal-bookmark me-2"),
                 f"{len(response.ecj_rulings)} Relevant Ruling{'s' if len(response.ecj_rulings) != 1 else ''}"
             ], className="text-muted small mb-3"),
-            html.Div(ecj_items, style={"maxHeight": "450px", "overflowY": "auto"})
+            html.Div(ecj_items)
         ]) if ecj_items else html.P("No relevant rulings found.", className="text-muted")
     elif response.ecj_rulings == []:
         ecj_result = html.Div([
@@ -950,7 +960,7 @@ def process_message(pending_message, session_id, image_data, messages):
                 html.I(className="bi bi-file-earmark-text me-2"),
                 f"{len(bti_decisions)} BTI Decision{'s' if len(bti_decisions) != 1 else ''}"
             ], className="text-muted small mb-3"),
-            html.Div(bti_items, style={"maxHeight": "450px", "overflowY": "auto"})
+            html.Div(bti_items)
         ])
     elif response.classification:
         bti_result = html.Div([
@@ -987,7 +997,7 @@ def process_message(pending_message, session_id, image_data, messages):
             html.Div([
                 html.H6([html.I(className="bi bi-file-text me-2"), "Explanation"]),
                 dcc.Markdown(o.explanation or "", className="mb-0"),
-            ], className="reasoning-card mb-3", style={"maxHeight": "250px", "overflowY": "auto"}),
+            ], className="reasoning-card mb-3"),
             
             # Applicable rules (if any)
             html.Div([
@@ -998,7 +1008,7 @@ def process_message(pending_message, session_id, image_data, messages):
                         dcc.Markdown(rule.rule_text or "", className="mb-0 d-inline"),
                     ], className="mb-2 ps-2", style={"borderLeft": "3px solid #0d6efd"})
                     for rule in o.applicable_rules
-                ], style={"maxHeight": "150px", "overflowY": "auto"})
+                ])
             ], className="mb-3") if o.applicable_rules else None,
             
             # Conditions to meet (if any)
@@ -1029,6 +1039,7 @@ def process_message(pending_message, session_id, image_data, messages):
         "",  # Clear image data
         None,  # Clear image preview
         "",  # Clear pending message
+        datetime.now().timestamp(), # Trigger tab switch to classification
     )
 
 
@@ -1397,14 +1408,25 @@ def _get_confidence_badge(confidence_str: str) -> html.Span:
     Output("detail-selected-item", "data"),
     Output("detail-status-badge", "children"),
     Input("batch-review-table", "selectedRows"),
+    Input("batch-review-table", "rowData"),  # Also trigger on data updates
     prevent_initial_call=True,
 )
-def show_row_details(selected_rows):
-    """Show details in side panel when row selected."""
+def show_row_details(selected_rows, row_data):
+    """Show details in side panel when row selected or data updates."""
     if not selected_rows:
         return (False,) + (no_update,) * 17
-        
+    
+    # When rowData updates, find the matching row by line_number
     row = selected_rows[0]
+    line_number = row.get("line_number")
+    
+    # Try to get fresh data from rowData if available
+    if row_data and line_number is not None:
+        for r in row_data:
+            if r.get("line_number") == line_number:
+                row = r  # Use the updated row data
+                break
+
     
     # Confidence badge
     conf_str = str(row.get("classification_confidence", ""))
