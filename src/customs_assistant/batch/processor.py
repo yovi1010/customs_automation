@@ -36,6 +36,31 @@ from customs_assistant.core.models import InvoiceData
 logger = logging.getLogger(__name__)
 
 
+async def retry_async(coro_func, *args, max_retries: int = 3, base_delay: float = 1.0, **kwargs):
+    """
+    Retry an async function with exponential backoff.
+    Handles transient LLM errors like rate limits, timeouts, etc.
+    """
+    last_exception = None
+    for attempt in range(max_retries):
+        try:
+            return await coro_func(*args, **kwargs)
+        except Exception as e:
+            last_exception = e
+            error_str = str(e).lower()
+            # Only retry on transient errors
+            is_transient = any(x in error_str for x in [
+                'rate limit', 'timeout', 'connection', '429', '503', '502', 
+                'temporarily', 'overloaded', 'capacity'
+            ])
+            if not is_transient or attempt == max_retries - 1:
+                raise
+            delay = base_delay * (2 ** attempt)
+            logger.warning(f"Transient error (attempt {attempt + 1}/{max_retries}): {e}. Retrying in {delay}s...")
+            await asyncio.sleep(delay)
+    raise last_exception
+
+
 def generate_clarification_prompt(item) -> str:
     """
     Generate a human-readable clarification prompt for low-confidence items.
@@ -190,10 +215,19 @@ class BatchProcessor:
             return ""
 
     def _extract_excel_text(self, content: bytes) -> str:
-        """Extract text from Excel bytes as CSV-like format."""
+        """Extract text from Excel bytes as CSV-like format. Reads all sheets."""
         try:
-            df = pd.read_excel(io.BytesIO(content), sheet_name=0)
-            return df.to_csv(index=False)
+            excel_file = io.BytesIO(content)
+            # Read all sheets
+            all_sheets = pd.read_excel(excel_file, sheet_name=None)
+            
+            combined_text = []
+            for sheet_name, df in all_sheets.items():
+                if not df.empty:
+                    combined_text.append(f"=== Sheet: {sheet_name} ===")
+                    combined_text.append(df.to_csv(index=False))
+            
+            return "\n\n".join(combined_text) if combined_text else ""
         except Exception as e:
             logger.error(f"Excel extraction failed: {e}")
             return ""
@@ -365,7 +399,7 @@ class BatchProcessor:
             if invoice.file_type in ["png", "jpg", "jpeg"]:
                 # Image processing
                 b64_img = base64.b64encode(invoice.raw_content).decode('utf-8')
-                response = await provider.generate_with_image(prompt, b64_img, json_mode=True)
+                response = await retry_async(provider.generate_with_image, prompt, b64_img, json_mode=True)
             elif invoice.file_type == "pdf":
                 # PDF processing - Try Mistral OCR first if configured
                 mistral_key = get_settings().mistral_api_key
@@ -377,7 +411,7 @@ class BatchProcessor:
                 
                 if mistral_text:
                     full_prompt = f"{prompt}\n\nInvoice Content (OCR):\n{mistral_text}"
-                    response = await provider.generate(full_prompt, json_mode=True)
+                    response = await retry_async(provider.generate, full_prompt, json_mode=True)
                 else:
                     # Fallback to local pypdf
                     logger.info("Falling back to local pypdf extraction")
@@ -387,12 +421,12 @@ class BatchProcessor:
                         raise ValueError("Could not extract text from PDF. Please use a text-based PDF or configure Mistral OCR for scanned documents.")
                     
                     full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}"
-                    response = await provider.generate(full_prompt, json_mode=True)
+                    response = await retry_async(provider.generate, full_prompt, json_mode=True)
             elif invoice.file_type in ["xlsx", "xls"]:
                 # Excel processing
                 text_content = self._extract_excel_text(invoice.raw_content)
                 full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}"
-                response = await provider.generate(full_prompt, json_mode=True)
+                response = await retry_async(provider.generate, full_prompt, json_mode=True)
             else:
                 # CSV/Text processing
                 try:
@@ -401,11 +435,25 @@ class BatchProcessor:
                     text_content = invoice.raw_content.decode('latin-1')
                 
                 full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}"
-                response = await provider.generate(full_prompt, json_mode=True)
+                response = await retry_async(provider.generate, full_prompt, json_mode=True)
 
             # Clean response (remove markdown if present)
             cleaned = response.replace("```json", "").replace("```", "").strip()
-            data = json.loads(cleaned)
+            try:
+                data = json.loads(cleaned)
+            except json.JSONDecodeError as je:
+                logger.error(f"JSON parsing failed: {je}. Raw response: {cleaned[:500]}")
+                # Try to extract JSON from the response if it's embedded in text
+                import re
+                json_match = re.search(r'\{.*\}', cleaned, re.DOTALL)
+                if json_match:
+                    try:
+                        data = json.loads(json_match.group())
+                        logger.info("Successfully extracted JSON from malformed response")
+                    except json.JSONDecodeError:
+                        raise ValueError(f"Could not parse LLM response as JSON. Response started with: {cleaned[:200]}")
+                else:
+                    raise ValueError(f"Could not parse LLM response as JSON. Response started with: {cleaned[:200]}")
             return data.get("items", [])
             
         except Exception as e:
@@ -416,8 +464,8 @@ class BatchProcessor:
     async def _process_single_item(self, item: ProcessedLineItem):
         """Process a single line item: Classify -> ECJ -> Origin -> Valuation."""
         
-        # 1. Classification
-        cl_result = await self.assistant.classify(item.description)
+        # 1. Classification (with retry for transient errors)
+        cl_result = await retry_async(self.assistant.classify, item.description)
         item.taric_code = cl_result.taric_code
         item.taric_description = cl_result.description
         item.classification_reasoning = cl_result.reasoning
@@ -427,10 +475,17 @@ class BatchProcessor:
         # 2. Origin (Parallel with ECJ usually, but sequential here is fine for simplicity or nested)
         # We need HS code for origin
         hs_code = item.taric_code[:6]
-        origin_q = f"Importing from {item.origin_country or 'CN'} to EU. Check preferential origin."
         
-        origin_result = await self.assistant.determine_origin(hs_code, origin_q)
-        item.origin_country = item.origin_country or "CN" # Default if not extracted
+        # Handle missing origin - flag for review instead of defaulting to CN
+        if not item.origin_country:
+            item.origin_country = "UNKNOWN"
+            item.origin_confidence = ConfidenceLevel.LOW
+            item.clarification_needed = (item.clarification_needed or "") + "; Origin country not found in invoice - must be provided for accurate duty calculation"
+            logger.warning(f"Item {item.line_number}: Origin country not extracted, flagged for review")
+        
+        origin_q = f"Importing from {item.origin_country} to EU. Check preferential origin."
+        
+        origin_result = await retry_async(self.assistant.determine_origin, hs_code, origin_q)
         item.preference_eligible = origin_result.qualifies_preferential
         item.preference_agreement = origin_result.agreement
         item.origin_reasoning = origin_result.explanation

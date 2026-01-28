@@ -1839,7 +1839,7 @@ def handle_reclassify_modal(review_clicks, skip_clicks, accept_clicks, row_data,
     prevent_initial_call=True,
 )
 def handle_reclassify_submit(n_clicks, additional_context, current_item, job_id, current_row_data):
-    """Handle reclassification with additional context."""
+    """Handle reclassification with additional context - actually re-runs classification."""
     if not n_clicks or not current_item or not job_id:
         return no_update, no_update, {"display": "none"}
     
@@ -1852,20 +1852,55 @@ def handle_reclassify_submit(n_clicks, additional_context, current_item, job_id,
     original_desc = current_item.get("description", "")
     enhanced_desc = f"{original_desc}\n\nAdditional context: {additional_context.strip()}"
     
-    # Update the item in the backend
-    batch_processor.update_item(job_id, line_number, {
-        "description": enhanced_desc,
-        "clarification_needed": "",  # Clear clarification since user provided context
-        "user_edited": True
-    })
+    # Get the job and find the item to re-classify
+    job = batch_processor.get_job(job_id)
+    if not job:
+        logger.error(f"Job {job_id} not found for reclassification")
+        return no_update, False, {"display": "none"}
     
-    # Update the row data in the table
+    # Find and update the item
+    item_to_reclassify = None
+    for item in job.items:
+        if item.line_number == line_number:
+            item.description = enhanced_desc
+            item.clarification_needed = ""
+            item.user_edited = True
+            item_to_reclassify = item
+            break
+    
+    if not item_to_reclassify:
+        logger.error(f"Item {line_number} not found in job {job_id}")
+        return no_update, False, {"display": "none"}
+    
+    # Actually re-run classification with the enhanced description
+    import asyncio
+    try:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(batch_processor._process_single_item(item_to_reclassify))
+            logger.info(f"Successfully reclassified item {line_number} - new code: {item_to_reclassify.taric_code}")
+        finally:
+            loop.close()
+    except Exception as e:
+        logger.error(f"Reclassification failed for item {line_number}: {e}")
+        # Keep the enhanced description even if reclassification fails
+        item_to_reclassify.clarification_needed = f"Reclassification failed: {str(e)}"
+    
+    # Update the row data in the table with the new classification results
     updated_rows = []
     for row in current_row_data:
         if row.get("line_number") == line_number:
             row = dict(row)
-            row["description"] = enhanced_desc
-            row["clarification_needed"] = ""
+            row["description"] = item_to_reclassify.description
+            row["taric_code"] = item_to_reclassify.taric_code
+            row["hs_code"] = item_to_reclassify.taric_code[:6] if item_to_reclassify.taric_code else ""
+            row["classification_confidence"] = item_to_reclassify.confidence.value if item_to_reclassify.confidence else "low"
+            row["classification_reasoning"] = item_to_reclassify.reasoning or ""
+            row["clarification_needed"] = item_to_reclassify.clarification_needed or ""
+            row["origin_country"] = item_to_reclassify.origin_country or ""
+            row["origin_confidence"] = item_to_reclassify.origin_confidence.value if item_to_reclassify.origin_confidence else ""
+            row["preference_eligible"] = item_to_reclassify.preference_eligible
             row["user_edited"] = True
         updated_rows.append(row)
     
@@ -1884,7 +1919,7 @@ def handle_reclassify_submit(n_clicks, additional_context, current_item, job_id,
     prevent_initial_call=True,
 )
 def show_export_validation(n_clicks, row_data, job_id):
-    """Show export validation modal before exporting, or export directly if no low confidence items."""
+    """Show export validation modal before exporting, or export directly if no issues."""
     if not n_clicks or not row_data or not job_id:
         return False, no_update, no_update
     
@@ -1893,8 +1928,11 @@ def show_export_validation(n_clicks, row_data, job_id):
     medium_count = sum(1 for r in row_data if r.get("classification_confidence") == "medium")
     low_count = sum(1 for r in row_data if r.get("classification_confidence") == "low")
     
-    # If all items are high/medium confidence, export directly
-    if low_count == 0:
+    # Count items with unknown/missing origin
+    unknown_origin_count = sum(1 for r in row_data if r.get("origin_country") in [None, "", "UNKNOWN"])
+    
+    # If all items are high/medium confidence AND no unknown origins, export directly
+    if low_count == 0 and unknown_origin_count == 0:
         job = batch_processor.get_job(job_id)
         if job:
             csv_string = generate_csv(job.items)
@@ -1902,16 +1940,26 @@ def show_export_validation(n_clicks, row_data, job_id):
         return False, no_update, no_update
     
     # Build checklist content
-    checklist = html.Div([
+    checklist_items = [
         html.Div([
             html.Span("✅ ", style={"color": "green"}),
             html.Span(f"{high_count + medium_count} items ready to export"),
         ], className="mb-2"),
-        html.Div([
+    ]
+    
+    if low_count > 0:
+        checklist_items.append(html.Div([
             html.Span("⚠️ ", style={"color": "orange"}),
             html.Span(f"{low_count} items have LOW confidence - will be flagged in export"),
-        ], className="mb-2 text-warning"),
-    ])
+        ], className="mb-2 text-warning"))
+    
+    if unknown_origin_count > 0:
+        checklist_items.append(html.Div([
+            html.Span("🚫 ", style={"color": "red"}),
+            html.Span(f"{unknown_origin_count} items have UNKNOWN origin country - duty rates may be incorrect"),
+        ], className="mb-2 text-danger"))
+    
+    checklist = html.Div(checklist_items)
     
     return True, checklist, no_update
 
