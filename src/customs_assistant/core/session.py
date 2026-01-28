@@ -202,9 +202,9 @@ class CustomsAssistant:
             )
         else:
             prompt = (
-                "Now that we have the classification, would you like to check preferential origin eligibility?\n\n"
-                "**Where are you importing this to?** (e.g., EU, UK, USA)\n\n"
-                "_Type 'skip' to go straight to valuation._"
+                "Now that we have the classification, would you like to check preferential origin eligibility? "
+                "Where are you importing this to? for instance Europe, UK, USA\n\n"
+                "Type skip to go straight to valuation"
             )
         
         return AssistantResponse(

@@ -831,16 +831,21 @@ def process_message(pending_message, session_id, image_data, messages):
         )
     
     # Add assistant response to history
-    full_message = response.message
-    # Only append prompt if it's not already in the message (to avoid duplicates)
+    # Add assistant response to history
+    if response.message:
+        messages.append({
+            "role": "assistant",
+            "content": response.message,
+            "timestamp": datetime.now().isoformat(),
+        })
+    
+    # Add input prompt as a separate bubble if present
     if response.input_prompt and response.input_prompt.strip() not in response.message:
-        full_message += f"\n\n{response.input_prompt}"
-
-    messages.append({
-        "role": "assistant",
-        "content": full_message,
-        "timestamp": datetime.now().isoformat(),
-    })
+        messages.append({
+            "role": "assistant",
+            "content": response.input_prompt,
+            "timestamp": datetime.now().isoformat(),
+        })
     
     # Build results displays
     classification_result = no_update
