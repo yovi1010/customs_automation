@@ -1861,11 +1861,14 @@ def handle_reclassify_modal(review_clicks, skip_clicks, accept_clicks, row_data,
 )
 def handle_reclassify_submit(n_clicks, additional_context, current_item, job_id, current_row_data):
     """Handle reclassification with additional context - actually re-runs classification."""
+    logger.info(f"handle_reclassify_submit called: n_clicks={n_clicks}, additional_context={additional_context[:50] if additional_context else 'NONE'}, current_item={current_item}, job_id={job_id}")
     if not n_clicks or not current_item or not job_id:
+        logger.warning(f"Early return from reclassify_submit: n_clicks={n_clicks}, current_item={current_item is not None}, job_id={job_id}")
         return no_update, no_update, {"display": "none"}
     
     if not additional_context or not additional_context.strip():
         # No additional context provided, just close
+        logger.warning("Early return from reclassify_submit: No additional context provided")
         return no_update, False, {"display": "none"}
     
     # Update description with additional context
