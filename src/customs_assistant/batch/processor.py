@@ -110,21 +110,28 @@ class RateLimiter:
     def __init__(self, requests_per_minute: int = 5):
         self.rpm = requests_per_minute
         self.min_interval = 60.0 / requests_per_minute  # seconds between requests
-        self._lock = asyncio.Lock()
+        self._lock = threading.Lock()
         self._last_request_time = 0.0
     
     async def acquire(self):
         """Wait until it's safe to make the next request."""
-        async with self._lock:
-            now = asyncio.get_event_loop().time()
+        import time
+        wait_time = 0.0
+        
+        with self._lock:
+            now = time.time()
             elapsed = now - self._last_request_time
             
             if elapsed < self.min_interval:
                 wait_time = self.min_interval - elapsed
-                logger.debug(f"Rate limiter: waiting {wait_time:.1f}s before next request")
-                await asyncio.sleep(wait_time)
-            
-            self._last_request_time = asyncio.get_event_loop().time()
+                # Reserve the time slot immediately
+                self._last_request_time = now + wait_time
+            else:
+                self._last_request_time = now
+                
+        if wait_time > 0:
+            logger.debug(f"Rate limiter: waiting {wait_time:.1f}s before next request")
+            await asyncio.sleep(wait_time)
 
 
 class BatchProcessor:
@@ -326,6 +333,9 @@ class BatchProcessor:
             logger.info(f"Extracting items from invoice {invoice.filename}")
             raw_items = await self._extract_items(invoice)
             
+            # Create a loop-local assistant instance
+            assistant = CustomsAssistant()
+            
             job.total_items = len(raw_items)
             logger.info(f"Extracted {job.total_items} items")
             
@@ -347,7 +357,7 @@ class BatchProcessor:
                 logger.info(f"Processing item {idx + 1}/{len(job.items)}: {item.description[:50]}...")
                 await self.rate_limiter.acquire()
                 try:
-                    result = await self._process_single_item(item)
+                    result = await self._process_single_item(item, assistant=assistant)
                     results.append(result)
                 except Exception as e:
                     logger.error(f"Item {idx + 1} raised exception: {e}")
@@ -473,11 +483,12 @@ class BatchProcessor:
             # Fallback/Mock for demo if extraction fails heavily
             raise e
 
-    async def _process_single_item(self, item: ProcessedLineItem):
+    async def _process_single_item(self, item: ProcessedLineItem, assistant: Optional[CustomsAssistant] = None):
         """Process a single line item: Classify -> ECJ -> Origin -> Valuation."""
+        assistant = assistant or self.assistant
         
         # 1. Classification (with retry for transient errors)
-        cl_result = await retry_async(self.assistant.classify, item.description)
+        cl_result = await retry_async(assistant.classify, item.description)
         item.taric_code = cl_result.taric_code
         item.taric_description = cl_result.description
         item.classification_reasoning = cl_result.reasoning
@@ -497,7 +508,7 @@ class BatchProcessor:
         
         origin_q = f"Importing from {item.origin_country} to EU. Check preferential origin."
         
-        origin_result = await retry_async(self.assistant.determine_origin, hs_code, origin_q)
+        origin_result = await retry_async(assistant.determine_origin, hs_code, origin_q)
         item.preference_eligible = origin_result.qualifies_preferential
         item.preference_agreement = origin_result.agreement
         item.origin_reasoning = origin_result.explanation

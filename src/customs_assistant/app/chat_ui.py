@@ -660,6 +660,22 @@ app.clientside_callback(
 )
 
 
+# Show spinner immediately when reclassify button is clicked
+app.clientside_callback(
+    """
+    function(n_clicks) {
+        if (n_clicks) {
+            return {'display': 'inline-block', 'marginRight': '8px'};
+        }
+        return window.dash_clientside.no_update;
+    }
+    """,
+    Output("reclassify-spinner", "style"),
+    Input("btn-reclassify-submit", "n_clicks"),
+    prevent_initial_call=True,
+)
+
+
 # Nav tabs switching callback - handles clicking on nav links
 @callback(
     Output("nav-classification", "active"),
@@ -1550,8 +1566,8 @@ def export_results_xml(n_clicks, job_id):
         lines.append(f'    <LineNumber>{item.line_number}</LineNumber>')
         lines.append(f'    <Description>{item.description or ""}</Description>')
         lines.append(f'    <TaricCode>{item.taric_code or ""}</TaricCode>')
-        lines.append(f'    <Confidence>{item.confidence.value if item.confidence else ""}</Confidence>')
-        lines.append(f'    <Origin>{item.origin or ""}</Origin>')
+        lines.append(f'    <Confidence>{item.classification_confidence.value if item.classification_confidence else ""}</Confidence>')
+        lines.append(f'    <Origin>{item.origin_country or ""}</Origin>')
         lines.append(f'    <CustomsValue>{item.customs_value or ""}</CustomsValue>')
         lines.append(f'    <DutyRate>{item.duty_rate or ""}</DutyRate>')
         lines.append('  </Item>')
@@ -1835,7 +1851,7 @@ def handle_reclassify_modal(review_clicks, skip_clicks, accept_clicks, row_data,
 @callback(
     Output("batch-review-table", "rowData", allow_duplicate=True),
     Output("reclassify-modal", "is_open", allow_duplicate=True),
-    Output("reclassify-spinner", "style"),
+    Output("reclassify-spinner", "style", allow_duplicate=True),
     Input("btn-reclassify-submit", "n_clicks"),
     State("reclassify-additional-context", "value"),
     State("reclassify-item-store", "data"),
@@ -1883,7 +1899,10 @@ def handle_reclassify_submit(n_clicks, additional_context, current_item, job_id,
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         try:
-            loop.run_until_complete(batch_processor._process_single_item(item_to_reclassify))
+            # Create a new assistant instance for this loop/thread
+            # to avoid sharing asyncio resources (like httpx client) from the global instance
+            local_assistant = CustomsAssistant()
+            loop.run_until_complete(batch_processor._process_single_item(item_to_reclassify, assistant=local_assistant))
             logger.info(f"Successfully reclassified item {line_number} - new code: {item_to_reclassify.taric_code}")
         finally:
             loop.close()
@@ -1999,7 +2018,7 @@ def handle_export_decision(export_all, export_filtered, cancel, job_id, confirme
         # Export only high and medium confidence items
         items_to_export = [
             item for item in job.items 
-            if item.confidence and item.confidence.value in ["high", "medium"]
+            if item.classification_confidence and item.classification_confidence.value in ["high", "medium"]
         ]
     
     csv_string = generate_csv(items_to_export)
@@ -2012,7 +2031,7 @@ def handle_export_decision(export_all, export_filtered, cancel, job_id, confirme
             lines[0] = lines[0].rstrip() + ",review_needed"
             for i, item in enumerate(job.items):
                 if i + 1 < len(lines):
-                    needs_review = "YES" if (item.confidence and item.confidence.value == "low") else "NO"
+                    needs_review = "YES" if (item.classification_confidence and item.classification_confidence.value == "low") else "NO"
                     lines[i + 1] = lines[i + 1].rstrip() + f",{needs_review}"
             csv_string = '\n'.join(lines)
     
