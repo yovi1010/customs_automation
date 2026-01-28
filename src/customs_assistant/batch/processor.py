@@ -19,6 +19,12 @@ try:
 except ImportError:
     HAS_PYPDF = False
 
+try:
+    from mistralai import Mistral
+    HAS_MISTRAL = True
+except ImportError:
+    HAS_MISTRAL = False
+
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem, UploadedInvoice, JobStatus, ConfidenceLevel, ItemStatus
 from customs_assistant.core.session import CustomsAssistant
 from customs_assistant.core.llm_providers import get_llm_provider
@@ -192,6 +198,38 @@ class BatchProcessor:
             logger.error(f"Excel extraction failed: {e}")
             return ""
 
+    def _extract_with_mistral_ocr(self, content: bytes) -> str:
+        """Extract text from PDF using Mistral OCR."""
+        api_key = get_settings().mistral_api_key
+        if not api_key or not HAS_MISTRAL:
+            logger.warning("Mistral OCR requested but not available (key missing or lib missing)")
+            return ""
+            
+        try:
+            client = Mistral(api_key=api_key)
+            b64_content = base64.b64encode(content).decode('utf-8')
+            
+            # Use data URI for file content
+            response = client.ocr.process(
+                document={
+                    "type": "document_url",
+                    "document_url": f"data:application/pdf;base64,{b64_content}"
+                },
+                model="mistral-ocr-latest"
+            )
+            
+            # Combine pages
+            full_text = []
+            for page in response.pages:
+                full_text.append(page.markdown)
+                
+            return "\n\n".join(full_text)
+            
+        except Exception as e:
+            logger.error(f"Mistral OCR failed: {e}")
+            return ""
+
+
     def _get_required_documents(self, preference_eligible: bool, agreement: str) -> List[str]:
         """
         Return list of required documents based on origin/preference.
@@ -329,13 +367,25 @@ class BatchProcessor:
                 b64_img = base64.b64encode(invoice.raw_content).decode('utf-8')
                 response = await provider.generate_with_image(prompt, b64_img, json_mode=True)
             elif invoice.file_type == "pdf":
-                # PDF processing - extract text first
-                text_content = self._extract_pdf_text(invoice.raw_content)
-                if not text_content.strip():
-                    # If no text extracted, try as image (scanned PDF)
-                    b64_img = base64.b64encode(invoice.raw_content).decode('utf-8')
-                    response = await provider.generate_with_image(prompt, b64_img, json_mode=True)
+                # PDF processing - Try Mistral OCR first if configured
+                mistral_key = get_settings().mistral_api_key
+                mistral_text = ""
+                
+                if mistral_key:
+                    logger.info("Attempting extraction with Mistral OCR")
+                    mistral_text = self._extract_with_mistral_ocr(invoice.raw_content)
+                
+                if mistral_text:
+                    full_prompt = f"{prompt}\n\nInvoice Content (OCR):\n{mistral_text}"
+                    response = await provider.generate(full_prompt, json_mode=True)
                 else:
+                    # Fallback to local pypdf
+                    logger.info("Falling back to local pypdf extraction")
+                    text_content = self._extract_pdf_text(invoice.raw_content)
+                    if not text_content.strip():
+                        # Fail loudly instead of sending bad image to generic LLM
+                        raise ValueError("Could not extract text from PDF. Please use a text-based PDF or configure Mistral OCR for scanned documents.")
+                    
                     full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}"
                     response = await provider.generate(full_prompt, json_mode=True)
             elif invoice.file_type in ["xlsx", "xls"]:

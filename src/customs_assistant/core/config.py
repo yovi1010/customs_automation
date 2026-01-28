@@ -113,6 +113,11 @@ class CustomsConfig(BaseModel):
     batch_requests_per_minute: int = Field(
         default=int(os.getenv("CUSTOMS_BATCH_RPM", "4"))
     )
+    
+    # Mistral API Key (for OCR)
+    mistral_api_key: Optional[str] = Field(
+        default=os.getenv("MISTRAL_API_KEY")
+    )
 
 
 # Global config instance
