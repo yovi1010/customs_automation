@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 from customs_assistant.core.models import LLMProvider
 from customs_assistant.core.config import ModelConfig
 
-load_dotenv()
+load_dotenv(override=True)  # Force .env values to override existing env vars
 logger = logging.getLogger(__name__)
 
 
