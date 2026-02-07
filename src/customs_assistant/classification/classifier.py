@@ -33,7 +33,9 @@ Your task is to classify items into the correct 10-digit TARIC code following th
 4. Be precise - the difference between codes can mean different duty rates
 
 When uncertain, ask clarifying questions rather than guessing.
-HOWEVER, if the user explicitly states they cannot provide more information (e.g., "I don't know", "No more info"), you MUST provide your best estimation based on available data, set confidence to 'low', and explain the ambiguity."""
+HOWEVER, if the user explicitly states they cannot provide more information (e.g., "I don't know", "No more info"), you MUST provide your best estimation based on available data, set confidence to 'low', and explain the ambiguity.
+
+IMPORTANT: Respond in {language}. All explanations, clarification questions, and classification descriptions must be in {language}."""
 
 
 CLASSIFICATION_PROMPT_TEMPLATE = """Classify the following item into a 10-digit TARIC code.
@@ -136,18 +138,22 @@ class TARICClassifier:
             context=context,
         )
         
+        # Format system prompt with language
+        language_name = {"en": "English", "bg": "Bulgarian"}.get(item.language or "en", "English")
+        system_prompt = CLASSIFICATION_SYSTEM_PROMPT.format(language=language_name)
+        
         # Call LLM
         if item.image_base64:
             response = await self.llm.generate_with_image(
                 prompt=prompt,
                 image_base64=item.image_base64,
-                system=CLASSIFICATION_SYSTEM_PROMPT,
+                system=system_prompt,
                 temperature=0.1,
             )
         else:
             response = await self.llm.generate(
                 prompt=prompt,
-                system=CLASSIFICATION_SYSTEM_PROMPT,
+                system=system_prompt,
                 temperature=0.1,
             )
         
@@ -229,9 +235,13 @@ Respond with JSON:
 }}
 ```"""
         
+        # Format system prompt with language
+        language_name = {"en": "English", "bg": "Bulgarian"}.get(item.language or "en", "English")
+        system_prompt = CLASSIFICATION_SYSTEM_PROMPT.format(language=language_name)
+        
         response = await self.llm.generate(
             prompt=refine_prompt,
-            system=CLASSIFICATION_SYSTEM_PROMPT,
+            system=system_prompt,
             temperature=0.1,
         )
         

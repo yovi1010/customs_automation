@@ -163,9 +163,10 @@ class CustomsAssistant:
         
         # Create or update item
         if session.item is None:
-            session.item = Item(description=message, image_base64=image_base64)
+            session.item = Item(description=message, image_base64=image_base64, language=session.language)
         else:
             session.item.description += f" {message}"
+            session.item.language = session.language  # Update in case language changed
         
         # Add language context to classifier if possible, or just rely on description
         # but for LLM-based classification, we might want to hint the language
