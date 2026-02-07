@@ -33,6 +33,7 @@ from customs_assistant.core.models import LegalContext
 from customs_assistant.app.components.upload_zone import create_upload_zone
 from customs_assistant.app.components.review_table import create_review_table
 from customs_assistant.app.components.detail_panel import create_detail_panel
+from customs_assistant.app.i18n import t
 
 # Initialize logging first
 log_file = setup_logging()
@@ -84,10 +85,21 @@ app = dash.Dash(
 def create_header():
     return dbc.Navbar(
         dbc.Container([
-            dbc.NavbarBrand("🛃 Customs Assistant", className="ms-2"),
+            dbc.NavbarBrand(f"🛃 {t('header.title')}", className="ms-2"),
             dbc.Nav([
+                # Language Switcher
+                dbc.DropdownMenu(
+                    label="Language / Език",
+                    children=[
+                        dbc.DropdownMenuItem("English", id="lang-en"),
+                        dbc.DropdownMenuItem("Български", id="lang-bg"),
+                    ],
+                    nav=True,
+                    in_navbar=True,
+                    className="me-2",
+                ),
                 dbc.Badge(id="session-stage", color="info", className="me-2"),
-                dbc.Button("New Session", id="btn-new-session", color="secondary", size="sm"),
+                dbc.Button(t("header.new_session"), id="btn-new-session", color="secondary", size="sm"),
             ], className="ms-auto"),
         ], fluid=True),
         color="dark",
@@ -100,7 +112,7 @@ def create_chat_area():
     return dbc.Card([
         dbc.CardHeader([
             html.Span("Chat", className="me-auto"),
-            dbc.Button([html.I(className="bi bi-arrow-clockwise me-1"), "New"], 
+            dbc.Button([html.I(className="bi bi-arrow-clockwise me-1"), t("chat.new_conversation")], 
                       id="btn-new-conversation", color="link", size="sm", className="text-muted p-0"),
         ], className="d-flex align-items-center", style={"flexShrink": "0"}),
         dbc.CardBody([
@@ -136,15 +148,15 @@ def create_chat_area():
                 ),
                 dbc.Input(
                     id="user-input",
-                    placeholder="Describe the product to classify...",
+                    placeholder=t("chat.placeholder"),
                     type="text",
                     n_submit=0,
                     style={"borderRadius": "0"}
                 ),
-                dbc.Button("Send", id="btn-send", color="primary"),
+                dbc.Button(t("chat.send"), id="btn-send", color="primary"),
             ], className="align-items-center"),
             # Keyboard hint
-            html.Small("Press Enter to send", className="text-muted mt-1 d-block", style={"fontSize": "0.75rem"}),
+            html.Small(t("chat.press_enter"), className="text-muted mt-1 d-block", style={"fontSize": "0.75rem"}),
         ], style={"display": "flex", "flexDirection": "column", "flex": "1", "minHeight": "0"}),
     ], className="h-100")
 
@@ -154,17 +166,17 @@ def create_results_panel():
         dbc.CardBody([
             # Export button at top
             html.Div([
-                dbc.Button("📄 Export Audit Trail", id="export-audit-btn", color="secondary", size="sm", className="w-100 mb-2"),
+                dbc.Button(t("results.export_audit"), id="export-audit-btn", color="secondary", size="sm", className="w-100 mb-2"),
                 dcc.Download(id="download-audit"),
             ], style={"flexShrink": "0"}),
             
             # Horizontal Nav Tabs - using dbc.Nav with pills=True and horizontal layout
             dbc.Nav(
                 [
-                    dbc.NavItem(dbc.NavLink("📦 Classification", id="nav-classification", active=True, className="nav-tab-link")),
-                    dbc.NavItem(dbc.NavLink("🌍 Origin", id="nav-origin", className="nav-tab-link")),
-                    dbc.NavItem(dbc.NavLink("⚖️ ECJ", id="nav-ecj", className="nav-tab-link")),
-                    dbc.NavItem(dbc.NavLink("📋 BTI", id="nav-bti", className="nav-tab-link")),
+                    dbc.NavItem(dbc.NavLink(f"📦 {t('tabs.classification')}", id="nav-classification", active=True, className="nav-tab-link")),
+                    dbc.NavItem(dbc.NavLink(f"🌍 {t('tabs.origin')}", id="nav-origin", className="nav-tab-link")),
+                    dbc.NavItem(dbc.NavLink(f"⚖️ {t('tabs.ecj')}", id="nav-ecj", className="nav-tab-link")),
+                    dbc.NavItem(dbc.NavLink(f"📋 {t('tabs.bti')}", id="nav-bti", className="nav-tab-link")),
                 ],
                 pills=True,
                 fill=True,
@@ -180,8 +192,8 @@ def create_results_panel():
                 # Classification tab content
                 html.Div([
                     html.Div(id="classification-result", children=html.Div([
-                        html.P("Describe a product to classify it.", className="text-muted mb-2"),
-                        html.Small("Click an example to try:", className="text-muted d-block mb-1"),
+                        html.P(t("chat.describe_product"), className="text-muted mb-2"),
+                        html.Small(t("chat.click_example"), className="text-muted d-block mb-1"),
                         html.Div([
                             dbc.Badge("Stainless steel kitchen knife", id={"type": "example-badge", "index": 0}, 
                                      color="light", text_color="primary", className="me-1 mb-1 example-badge", 
@@ -198,17 +210,17 @@ def create_results_panel():
                 
                 # Origin tab content
                 html.Div([
-                    html.Div(id="origin-result", children=html.P("Origin analysis will appear when you specify a country.", className="text-muted mb-0")),
+                    html.Div(id="origin-result", children=html.P(t("results.origin_appear"), className="text-muted mb-0")),
                 ], className="tab-pane", id="tab-pane-origin", style={"display": "none"}),
                 
                 # ECJ tab content
                 html.Div([
-                    html.Div(id="ecj-result", children=html.P("Relevant rulings will appear after classification.", className="text-muted mb-0")),
+                    html.Div(id="ecj-result", children=html.P(t("results.ecj_appear"), className="text-muted mb-0")),
                 ], className="tab-pane", id="tab-pane-ecj", style={"display": "none"}),
                 
                 # BTI tab content
                 html.Div([
-                    html.Div(id="bti-result", children=html.P("BTI decisions will appear after classification.", className="text-muted mb-0")),
+                    html.Div(id="bti-result", children=html.P(t("results.bti_appear"), className="text-muted mb-0")),
                 ], className="tab-pane", id="tab-pane-bti", style={"display": "none"}),
             ], className="tab-content p-2", style={"flex": "1", "overflowY": "auto"}),
             
@@ -224,21 +236,21 @@ def create_landing_page():
     """Create the mode selection landing page."""
     return html.Div([
         html.Div([
-            html.H2("What do you need?", className="text-center mb-4 mt-4"),
+            html.H2(t("landing.what_needed"), className="text-center mb-4 mt-4"),
             dbc.Row([
                 dbc.Col([
                     dbc.Card([
                         dbc.CardBody([
                             html.Div("💬", style={"fontSize": "3rem"}, className="text-center mb-3"),
-                            html.H4("Investigate", className="text-center"),
+                            html.H4(t("landing.investigate"), className="text-center"),
                             html.P([
-                                "Complex or new items",
+                                t("landing.complex_items"),
                                 html.Br(),
-                                "Interactive reasoning",
+                                t("landing.interactive"),
                                 html.Br(),
-                                "Attach images, ask follow-ups"
+                                t("landing.attach_images")
                             ], className="text-muted text-center"),
-                            dbc.Button("Start Investigation", id="btn-mode-chat", color="primary", className="w-100 mt-3"),
+                            dbc.Button(t("landing.start_investigation"), id="btn-mode-chat", color="primary", className="w-100 mt-3"),
                         ])
                     ], className="h-100 mode-card")
                 ], md=5),
@@ -246,15 +258,15 @@ def create_landing_page():
                     dbc.Card([
                         dbc.CardBody([
                             html.Div("📦", style={"fontSize": "3rem"}, className="text-center mb-3"),
-                            html.H4("Process & Export", className="text-center"),
+                            html.H4(t("landing.process_export"), className="text-center"),
                             html.P([
-                                "Upload invoices/docs (OCR)",
+                                t("landing.upload_ocr"),
                                 html.Br(),
-                                "Classify all line items",
+                                t("landing.classify_all"),
                                 html.Br(),
-                                "Review → Export CSV/XML"
+                                t("landing.review_export")
                             ], className="text-muted text-center"),
-                            dbc.Button("Process Files", id="btn-mode-batch", color="primary", className="w-100 mt-3"),
+                            dbc.Button(t("landing.process_files"), id="btn-mode-batch", color="primary", className="w-100 mt-3"),
                         ])
                     ], className="h-100 mode-card")
                 ], md=5),
@@ -267,18 +279,18 @@ def create_batch_view():
     """Create the batch processing view."""
     return html.Div([
         # Back button
-        dbc.Button([html.I(className="bi bi-arrow-left me-2"), "Back"], id="btn-back-from-batch", color="link", className="mb-3"),
+        dbc.Button([html.I(className="bi bi-arrow-left me-2"), t("chat.back")], id="btn-back-from-batch", color="link", className="mb-3"),
         
-        html.H4("Process & Export", className="mb-3"),
+        html.H4(t("landing.process_export"), className="mb-3"),
         create_upload_zone(),
         
         # Review Table Section (Initially hidden until processed)
         html.Div(id="review-section", children=[
             dbc.Row([
-                dbc.Col(html.H5("Review Items"), width=True),
+                dbc.Col(html.H5(t("results.review_items")), width=True),
                 dbc.Col([
-                    dbc.Button([html.I(className="bi bi-download me-1"), "CSV"], id="btn-export-csv", color="success", size="sm", className="me-2"),
-                    dbc.Button([html.I(className="bi bi-download me-1"), "XML"], id="btn-export-xml", color="success", size="sm"),
+                    dbc.Button([html.I(className="bi bi-download me-1"), t("results.csv")], id="btn-export-csv", color="success", size="sm", className="me-2"),
+                    dbc.Button([html.I(className="bi bi-download me-1"), t("results.xml")], id="btn-export-xml", color="success", size="sm"),
                 ], width="auto"),
             ], className="align-items-center mb-2"),
             
@@ -295,7 +307,7 @@ def create_chat_view():
     """Create the chat/investigate view."""
     return html.Div([
         # Back button
-        dbc.Button([html.I(className="bi bi-arrow-left me-2"), "Back"], id="btn-back-from-chat", color="link", className="mb-3"),
+        dbc.Button([html.I(className="bi bi-arrow-left me-2"), t("chat.back")], id="btn-back-from-chat", color="link", className="mb-3"),
         
         dbc.Row([
             dbc.Col([create_chat_area()], md=7, className="d-flex"),
@@ -317,8 +329,9 @@ app.layout = dbc.Container([
     dcc.Store(id="current-view", data="landing"),  # Track current view
     dcc.Store(id="chat-scroll-anchor", data=""),  # Trigger for auto-scroll
     dcc.Store(id="results-tab-trigger", data=0),  # Trigger to reset results tab
+    dcc.Store(id="lang-store", data="bg", storage_type="local"), # Language store
     
-    create_header(),
+    html.Div(create_header(), id="header-container"),
     
     # Views (show/hide based on selection)
     create_landing_page(),
@@ -441,16 +454,17 @@ def render_skeleton_results():
 # ============================================================================
 
 # View navigation callbacks
-WELCOME_MESSAGE = """👋 **Welcome to Customs Assistant!**
+def get_welcome_message():
+    return f"""{t('chat.welcome')}
 
-I'll help you with:
-- **Classification** - Find the correct TARIC code for your product
-- **Origin** - Check if it qualifies for preferential treatment  
-- **Valuation** - Calculate customs value and duties
+{t('chat.help_with')}
+{t('chat.help_classification')}
+{t('chat.help_origin')}
+{t('chat.help_valuation')}
 
-**What product would you like to classify?**
+{t('chat.ask_product')}
 
-_Describe it in detail (material, function, intended use) or upload an image._"""
+{t('chat.ask_describe')}"""
 
 
 @callback(
@@ -475,20 +489,23 @@ def switch_view(chat_clicks, batch_clicks, back_chat, back_batch, current):
     hide = {"display": "none"}
     show = {"display": "block"}
     
-    if triggered == "btn-mode-chat":
+    if triggered == "btn-mode-chat" and chat_clicks:
         # Create new session and show welcome message
         session_id = assistant.create_session()
         welcome_messages = [{
             "role": "assistant",
-            "content": WELCOME_MESSAGE,
+            "content": get_welcome_message(),
             "timestamp": datetime.now().isoformat(),
         }]
         chat_display = render_chat_history(welcome_messages)
         return hide, show, hide, "chat", welcome_messages, chat_display, session_id
-    elif triggered == "btn-mode-batch":
+    elif triggered == "btn-mode-batch" and batch_clicks:
         return hide, hide, show, "batch", no_update, no_update, no_update
     elif triggered in ["btn-back-from-chat", "btn-back-from-batch"]:
-        return show, hide, hide, "landing", no_update, no_update, no_update
+        # Back buttons also need validation
+        if (triggered == "btn-back-from-chat" and back_chat) or \
+           (triggered == "btn-back-from-batch" and back_batch):
+            return show, hide, hide, "landing", no_update, no_update, no_update
     
     return no_update, no_update, no_update, no_update, no_update, no_update, no_update
 
@@ -506,7 +523,7 @@ def new_session(n_clicks):
     logger.info(f"New session created: {session_id}")
     welcome_messages = [{
         "role": "assistant",
-        "content": WELCOME_MESSAGE,
+        "content": get_welcome_message(),
         "timestamp": datetime.now().isoformat(),
     }]
     chat_display = render_chat_history(welcome_messages)
@@ -604,7 +621,7 @@ def start_new_conversation(n_clicks):
     # Welcome message for new conversation
     welcome_html = render_chat_history([{
         "role": "assistant", 
-        "content": WELCOME_MESSAGE
+        "content": get_welcome_message()
     }])
     
     # Reset results to initial state with clickable examples
@@ -629,7 +646,7 @@ def start_new_conversation(n_clicks):
     initial_origin = html.P("Origin analysis will appear when you specify a country.", className="text-muted mb-0")
     
     return (
-        [{"role": "assistant", "content": WELCOME_MESSAGE}],  # Reset messages
+        [{"role": "assistant", "content": get_welcome_message()}],  # Reset messages
         welcome_html,
         initial_classification,
         initial_ecj,
@@ -833,7 +850,7 @@ def process_message(pending_message, session_id, image_data, messages):
         # Return error message
         messages.append({
             "role": "assistant",
-            "content": f"Sorry, an error occurred: {str(e)}",
+            "content": f"{t('chat.error_occured')} {str(e)}",
             "timestamp": datetime.now().isoformat(),
         })
         return (
@@ -865,9 +882,9 @@ def process_message(pending_message, session_id, image_data, messages):
     
     # Build results displays
     classification_result = no_update
-    ecj_result = html.P("Searching for relevant ECJ rulings...", className="text-muted")
-    origin_result = html.P("Origin analysis pending...", className="text-muted")
-    bti_result = html.P("Searching for BTI decisions...", className="text-muted")
+    ecj_result = html.P(t("chat.searching_ecj"), className="text-muted")
+    origin_result = html.P(t("chat.origin_pending"), className="text-muted")
+    bti_result = html.P(t("chat.searching_bti"), className="text-muted")
     
     if response.classification:
         c = response.classification
@@ -891,7 +908,7 @@ def process_message(pending_message, session_id, image_data, messages):
             
             # Reasoning card
             html.Div([
-                html.H6([html.I(className="bi bi-lightbulb me-2"), "Classification Reasoning"]),
+                html.H6([html.I(className="bi bi-lightbulb me-2"), t("results.classification_reasoning")]),
                 dcc.Markdown(c.reasoning or "", className="mb-0"),
             ], className="reasoning-card"),
         ])
@@ -930,14 +947,14 @@ def process_message(pending_message, session_id, image_data, messages):
         ecj_result = html.Div([
             html.Div([
                 html.I(className="bi bi-journal-bookmark me-2"),
-                f"{len(response.ecj_rulings)} Relevant Ruling{'s' if len(response.ecj_rulings) != 1 else ''}"
+                f"{len(response.ecj_rulings)} {t('results.relevant_rulings')}"
             ], className="text-muted small mb-3"),
             html.Div(ecj_items)
-        ]) if ecj_items else html.P("No relevant rulings found.", className="text-muted")
+        ]) if ecj_items else html.P(t("results.no_rulings"), className="text-muted")
     elif response.ecj_rulings == []:
         ecj_result = html.Div([
             html.I(className="bi bi-info-circle me-2 text-muted"),
-            html.Span("No relevant ECJ rulings found for this classification.", className="text-muted")
+            html.Span(t("results.no_ecj_found"), className="text-muted")
         ])
     
     # Build BTI results display (bti_result already initialized above)
@@ -979,14 +996,14 @@ def process_message(pending_message, session_id, image_data, messages):
         bti_result = html.Div([
             html.Div([
                 html.I(className="bi bi-file-earmark-text me-2"),
-                f"{len(bti_decisions)} BTI Decision{'s' if len(bti_decisions) != 1 else ''}"
+                f"{len(bti_decisions)} {t('results.bti_decisions')}"
             ], className="text-muted small mb-3"),
             html.Div(bti_items)
         ])
     elif response.classification:
         bti_result = html.Div([
             html.I(className="bi bi-info-circle me-2 text-muted"),
-            html.Span("No BTI decisions found for this classification code.", className="text-muted")
+            html.Span(t("results.no_bti_found"), className="text-muted")
         ])
     
     if response.origin:
@@ -1016,13 +1033,13 @@ def process_message(pending_message, session_id, image_data, messages):
             
             # Explanation card
             html.Div([
-                html.H6([html.I(className="bi bi-file-text me-2"), "Explanation"]),
+                html.H6([html.I(className="bi bi-file-text me-2"), t("results.explanation")]),
                 dcc.Markdown(o.explanation or "", className="mb-0"),
             ], className="reasoning-card mb-3"),
             
             # Applicable rules (if any)
             html.Div([
-                html.H6([html.I(className="bi bi-list-check me-2"), "Applicable Rules"], className="mb-3"),
+                html.H6([html.I(className="bi bi-list-check me-2"), t("results.applicable_rules")], className="mb-3"),
                 html.Div([
                     html.Div([
                         html.I(className="bi bi-chevron-right text-primary me-2"),
@@ -1034,7 +1051,7 @@ def process_message(pending_message, session_id, image_data, messages):
             
             # Conditions to meet (if any)
             html.Div([
-                html.H6([html.I(className="bi bi-clipboard-check me-2"), "Conditions to Meet"], className="mb-3"),
+                html.H6([html.I(className="bi bi-clipboard-check me-2"), t("results.conditions_meet")], className="mb-3"),
                 html.Div([
                     html.Div([
                         html.I(className="bi bi-square text-muted me-2", style={"fontSize": "0.6rem"}),
@@ -1300,7 +1317,7 @@ def handle_batch_submit(n_clicks, queued_files, context_text):
         job_id,
         False,  # Enable interval
         {"display": "block"},  # Show progress
-        "Starting...",
+        t("results.starting"),
         0, "0%",
         status_msg,
         {"display": "none"},  # Hide queue
@@ -1361,11 +1378,11 @@ def poll_batch_status(n, job_id, current_rows):
     # Update status text
     if job.status == "processing":
         completed = len([i for i in job.items if i.status.value != "pending"])
-        status_text = f"Processing line {completed + 1} of {job.total_items}..."
+        status_text = f"{t('results.processing_line')} {completed + 1} of {job.total_items}..."
     elif job.status == "complete":
-        status_text = "✅ Processing Complete!"
+        status_text = t("results.processing_complete")
     else:
-        status_text = f"Processing..."
+        status_text = t("results.processing")
     
     if job.status == "complete":
         return (
@@ -1383,7 +1400,7 @@ def poll_batch_status(n, job_id, current_rows):
     if job.status == "error":
         return (
             100, "Error", 
-            f"❌ Error: {job.error}", 
+            f"❌ {t('results.error')} {job.error}", 
             True, 
             table_style,
             items_data,  # Show any completed items even on error
@@ -2041,6 +2058,48 @@ def handle_export_decision(export_all, export_filtered, cancel, job_id, confirme
     return dcc.send_string(csv_string, f"batch_export_{job_id}.csv"), False
 
 
+@callback(
+    Output("lang-store", "data"),
+    Input("lang-en", "n_clicks"),
+    Input("lang-bg", "n_clicks"),
+    prevent_initial_call=True,
+)
+def update_language(n_en, n_bg):
+    """Update language store based on selection."""
+    triggered = ctx.triggered_id
+    if triggered == "lang-en":
+        return "en"
+    elif triggered == "lang-bg":
+        return "bg"
+    return no_update
+
+@callback(
+    Output("header-container", "children"),
+    Output("landing-page", "children"),
+    Output("chat-view", "children"),
+    Output("batch-view", "children"),
+    Input("lang-store", "data"),
+    prevent_initial_call=True,
+)
+def update_ui_language(lang):
+    """
+    Update the entire UI when language changes.
+    Note: In a larger app, this would be optimized to only update text components,
+    but here we regenerate the views to ensure everything is translated.
+    """
+    # Force reload of components with new language
+    # This relies on the fact that the create_* functions use t() which pulls from current scope/state
+    # However, since t() uses a global or default, we might need to pass lang to t() or set a global.
+    
+    # Update global language (simulated context) or passed state
+    from customs_assistant.app import i18n
+    i18n.DEFAULT_LANG = lang or "bg"
+    
+    # Return children only to avoid nested IDs and display:none issues
+    # The outer containers (landing-page, chat-view, batch-view) already exist in layout
+    return create_header(), create_landing_page().children, create_chat_view().children, create_batch_view().children
+
+
 def main():
     """Run the Dash server."""
     app.run(debug=True, host="0.0.0.0", port=8050)
@@ -2048,3 +2107,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

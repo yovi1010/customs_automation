@@ -8,6 +8,7 @@ Enhanced with:
 
 from dash import html, dcc
 import dash_bootstrap_components as dbc
+from ..i18n import t
 
 def create_detail_panel():
     """Create the collapsible side panel for item details."""
@@ -16,7 +17,7 @@ def create_detail_panel():
             # Header content with status indicator
             html.Div([
                 html.Div([
-                    html.H4(id="detail-title", children="Item Details", className="mb-0"),
+                    html.H4(id="detail-title", children=t("panel.item_details"), className="mb-0"),
                     html.Span(id="detail-status-badge", className="ms-2"),
                 ], className="d-flex align-items-center"),
                 html.P(id="detail-subtitle", className="text-muted mb-0"),
@@ -27,12 +28,12 @@ def create_detail_panel():
                 dbc.Alert([
                     html.Div([
                         html.I(className="bi bi-exclamation-triangle me-2"),
-                        html.Strong("Clarification Needed"),
+                        html.Strong(t("panel.clarification_needed")),
                     ], className="mb-2"),
                     html.P(id="detail-clarification-text", className="small mb-2"),
                     html.Div([
                         dbc.Button(
-                            [html.I(className="bi bi-pencil me-1"), "Add Details"],
+                            [html.I(className="bi bi-pencil me-1"), t("panel.add_details")],
                             id="btn-detail-add-context",
                             color="warning",
                             size="sm",
@@ -40,7 +41,7 @@ def create_detail_panel():
                             className="me-2"
                         ),
                         dbc.Button(
-                            [html.I(className="bi bi-check me-1"), "Accept as-is"],
+                            [html.I(className="bi bi-check me-1"), t("panel.accept_as_is")],
                             id="btn-detail-accept",
                             color="secondary",
                             size="sm",
@@ -56,17 +57,17 @@ def create_detail_panel():
                     [
                         html.Div([
                             html.Div([
-                                html.Strong("Confidence: "),
+                                html.Strong(t("panel.confidence")),
                                 html.Span(id="detail-confidence-badge"),
                             ], className="mb-2"),
-                            html.H6("Reasoning", className="mt-3"),
+                            html.H6(t("panel.reasoning"), className="mt-3"),
                             html.P(id="detail-classification-reasoning", className="text-muted small"),
-                            html.H6("Legal Notes Applied", className="mt-3"),
+                            html.H6(t("panel.legal_notes"), className="mt-3"),
                             html.Div(id="detail-legal-notes"),
                             # Re-classify button
                             html.Div([
                                 dbc.Button(
-                                    [html.I(className="bi bi-arrow-repeat me-1"), "Re-classify with new info"],
+                                    [html.I(className="bi bi-arrow-repeat me-1"), t("panel.reclassify_new_info")],
                                     id="btn-detail-reclassify",
                                     color="primary",
                                     size="sm",
@@ -76,42 +77,42 @@ def create_detail_panel():
                             ], id="detail-reclassify-section"),
                         ])
                     ],
-                    title="🔍 Classification Logic",
+                    title=f"🔍 {t('panel.classification_logic')}",
                     item_id="item-classification"
                 ),
                 dbc.AccordionItem(
                     [
-                        html.H6("Origin & Preference Status"),
+                        html.H6(t("panel.origin_pref_status")),
                         html.Div(id="detail-origin-rule", className="mb-3"),
-                        html.H6("Required Documents"),
+                        html.H6(t("panel.req_docs")),
                         html.Div(id="detail-origin-docs", className="mb-3"),
-                        html.H6("Analysis"),
+                        html.H6(t("panel.analysis")),
                         html.P(id="detail-origin-reasoning", className="small text-muted"),
                     ],
-                    title="🌍 Origin Analysis",
+                    title=f"🌍 {t('panel.origin_analysis')}",
                     item_id="item-origin"
                 ),
                 dbc.AccordionItem(
                     [
                         dbc.Row([
-                            dbc.Col(html.Strong("Invoice Value:"), width=6),
+                            dbc.Col(html.Strong(t("panel.invoice_value")), width=6),
                             dbc.Col(id="detail-val-invoice", width=6)
                         ], className="mb-1"),
                         dbc.Row([
-                            dbc.Col(html.Strong("Duty Rate:"), width=6),
+                            dbc.Col(html.Strong(t("panel.duty_rate")), width=6),
                             dbc.Col(id="detail-val-rate", width=6)
                         ], className="mb-1"),
                         dbc.Row([
-                            dbc.Col(html.Strong("Calculated Duty:"), width=6),
+                            dbc.Col(html.Strong(t("panel.calc_duty")), width=6),
                             dbc.Col(id="detail-val-duty", width=6)
                         ], className="mb-1"),
                         html.Hr(),
                         dbc.Row([
-                            dbc.Col(html.Strong("Total Landed Cost:"), width=6),
+                            dbc.Col(html.Strong(t("panel.total_landed_cost")), width=6),
                             dbc.Col(id="detail-val-total", className="text-success fw-bold", width=6)
                         ]),
                     ],
-                    title="💰 Valuation & Duty",
+                    title=f"💰 {t('panel.valuation_duty')}",
                     item_id="item-valuation"
                 ),
                 dbc.AccordionItem(
@@ -120,7 +121,7 @@ def create_detail_panel():
                         # Quick action buttons for errors
                         html.Div(id="detail-error-actions", className="mt-3"),
                     ],
-                    title="⚠️ Errors / Clarifications",
+                    title=f"⚠️ {t('panel.errors_clarifications')}",
                     item_id="item-errors"
                 ),
             ], start_collapsed=False, always_open=True),
@@ -130,7 +131,7 @@ def create_detail_panel():
                 html.Hr(),
                 html.Div([
                     dbc.Button(
-                        [html.I(className="bi bi-check-circle me-1"), "Mark as Reviewed"],
+                        [html.I(className="bi bi-check-circle me-1"), t("panel.mark_reviewed")],
                         id="btn-detail-mark-reviewed",
                         color="success",
                         size="sm",
@@ -139,14 +140,14 @@ def create_detail_panel():
                 ], className="d-grid gap-2"),
             ], className="mt-3"),
             
-            html.Small("💡 Tip: Edit values directly in the table—changes save automatically.", className="text-muted d-block mt-3"),
+            html.Small(f"💡 {t('panel.tip_edit')}", className="text-muted d-block mt-3"),
             
             # Store for selected item data
             dcc.Store(id="detail-selected-item", data=None),
             
         ]),
         id="detail-panel",
-        title="Item Analysis",
+        title=t("panel.item_analysis"),
         is_open=False,
         placement="end",
         scrollable=True,
