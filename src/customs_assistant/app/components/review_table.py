@@ -9,6 +9,7 @@ Enhanced with:
 from dash import html, dcc
 import dash_ag_grid as dag
 import dash_bootstrap_components as dbc
+from ..i18n import t
 
 def create_color_map():
     """Create styling rules for confidence scores."""
@@ -39,23 +40,23 @@ def create_confidence_summary():
                 dbc.CardBody([
                     html.Div([
                         html.Span("📊 ", style={"fontSize": "1.2rem"}),
-                        html.Strong("Processing Summary", className="me-3"),
+                        html.Strong(t("table.processing_summary"), className="me-3"),
                     ], className="mb-2"),
                     html.Div([
                         html.Span([
-                            dbc.Badge("✅ HIGH", color="success", className="me-1"),
+                            dbc.Badge(f"✅ {t('table.high')}", color="success", className="me-1"),
                             html.Span(id="count-high", children="0", className="me-3"),
                         ]),
                         html.Span([
-                            dbc.Badge("⚠️ MEDIUM", color="warning", className="me-1"),
+                            dbc.Badge(f"⚠️ {t('table.medium')}", color="warning", className="me-1"),
                             html.Span(id="count-medium", children="0", className="me-3"),
                         ]),
                         html.Span([
-                            dbc.Badge("❌ LOW", color="danger", className="me-1"),
+                            dbc.Badge(f"❌ {t('table.low')}", color="danger", className="me-1"),
                             html.Span(id="count-low", children="0", className="me-3"),
                         ]),
                         html.Span([
-                            dbc.Badge("🔧 NEEDS EDIT", color="info", className="me-1"),
+                            dbc.Badge(f"🔧 {t('table.needs_edit')}", color="info", className="me-1"),
                             html.Span(id="count-needs-edit", children="0"),
                         ]),
                     ], className="d-flex flex-wrap align-items-center"),
@@ -67,30 +68,30 @@ def create_confidence_summary():
         html.Div([
             dbc.ButtonGroup([
                 dbc.Button([
-                    "All ", 
+                    f"{t('table.all')} ", 
                     dbc.Badge(id="filter-count-all", children="0", color="light", text_color="dark", className="ms-1")
                 ], id="filter-all", color="secondary", outline=True, size="sm", active=True),
                 dbc.Button([
-                    "✅ High ", 
+                    f"✅ {t('table.high')} ", 
                     dbc.Badge(id="filter-count-high", children="0", color="light", text_color="success", className="ms-1")
                 ], id="filter-high", color="success", outline=True, size="sm"),
                 dbc.Button([
-                    "⚠️ Medium ", 
+                    f"⚠️ {t('table.medium')} ", 
                     dbc.Badge(id="filter-count-medium", children="0", color="light", text_color="warning", className="ms-1")
                 ], id="filter-medium", color="warning", outline=True, size="sm"),
                 dbc.Button([
-                    "❌ Low ", 
+                    f"❌ {t('table.low')} ", 
                     dbc.Badge(id="filter-count-low", children="0", color="light", text_color="danger", className="ms-1")
                 ], id="filter-low", color="danger", outline=True, size="sm"),
                 dbc.Button([
-                    "🔧 Needs Edit ", 
+                    f"🔧 {t('table.needs_edit')} ", 
                     dbc.Badge(id="filter-count-edit", children="0", color="light", text_color="info", className="ms-1")
                 ], id="filter-needs-edit", color="info", outline=True, size="sm"),
             ], className="mb-3"),
             
             # Review low confidence items button
             dbc.Button(
-                [html.I(className="bi bi-eye me-2"), "Review Low Confidence Items"],
+                [html.I(className="bi bi-eye me-2"), t("table.review_low_conf")],
                 id="btn-review-low",
                 color="danger",
                 outline=True,
@@ -112,7 +113,7 @@ def create_review_table():
     
     columnDefs = [
         {
-            "headerName": "#", 
+            "headerName": t("table.line_number"), 
             "field": "line_number", 
             "width": 55, 
             "sortable": True,
@@ -121,7 +122,7 @@ def create_review_table():
             "lockPinned": True
         },
         {
-            "headerName": "Description", 
+            "headerName": t("table.description"), 
             "field": "description", 
             "editable": True, 
             "minWidth": 180,
@@ -131,7 +132,7 @@ def create_review_table():
             "lockPinned": True
         },
         {
-            "headerName": "TARIC", 
+            "headerName": t("table.taric"), 
             "field": "taric_code", 
             "editable": True, 
             "width": 115,
@@ -139,51 +140,51 @@ def create_review_table():
             "pinned": "left"
         },
         {
-            "headerName": "Conf.", 
+            "headerName": t("table.conf"), 
             "field": "classification_confidence", 
             "width": 90,
             "cellStyle": create_color_map()
         },
         {
-            "headerName": "Origin", 
+            "headerName": t("table.origin"), 
             "field": "origin_country", 
             "editable": True, 
             "width": 80,
         },
         {
-            "headerName": "Pref?", 
+            "headerName": t("table.pref"), 
             "field": "preference_eligible", 
             "width": 75,
-            "valueFormatter": {"function": "params.value ? '✓ Yes' : '✗ No'"}
+            "valueFormatter": {"function": f"params.value ? '✓ {t('table.yes')}' : '✗ {t('table.no')}'"}
         },
         {
-            "headerName": "Value", 
+            "headerName": t("table.value"), 
             "field": "invoice_value", 
             "editable": True, 
             "width": 100,
             "valueFormatter": {"function": "d3.format(',.2f')(params.value)"}
         },
         {
-            "headerName": "Duty Rate", 
+            "headerName": t("table.duty_rate"), 
             "field": "duty_rate", 
             "width": 100,
             "valueFormatter": {"function": "params.value == null ? 'N/A' : d3.format('.1f')(params.value) + '%'"}
         },
         {
-            "headerName": "Duty €", 
+            "headerName": t("table.duty_amount"), 
             "field": "duty_amount", 
             "width": 100,
             "valueFormatter": {"function": "d3.format(',.2f')(params.value)"}
         },
         {
-            "headerName": "Status", 
+            "headerName": t("table.status"), 
             "field": "status", 
             "width": 110,
-            "valueFormatter": {"function": """
+            "valueFormatter": {"function": f"""
                 const v = params.value || '';
                 const status = v.replace('ItemStatus.', '').toLowerCase();
-                const icons = {success: '✓', error: '✗', warning: '⚠', pending: '○'};
-                const labels = {success: 'Success', error: 'Error', warning: 'Warning', pending: 'Pending'};
+                const icons = {{success: '✓', error: '✗', warning: '⚠', pending: '○'}};
+                const labels = {{success: '{t('table.status_success')}', error: '{t('table.status_error')}', warning: '{t('table.status_warning')}', pending: '{t('table.status_pending')}'}};
                 return (icons[status] || '') + ' ' + (labels[status] || status);
             """},
             "cellStyle": {
@@ -196,7 +197,7 @@ def create_review_table():
             }
         },
         {
-            "headerName": "⚠️ Clarification Needed",
+            "headerName": f"⚠️ {t('table.clarification_needed')}",
             "field": "clarification_needed",
             "editable": True,
             "flex": 1.5,
@@ -255,27 +256,27 @@ def create_review_table():
         
         # Re-classify modal for inline clarification workflow
         dbc.Modal([
-            dbc.ModalHeader(dbc.ModalTitle("Provide Clarification")),
+            dbc.ModalHeader(dbc.ModalTitle(t("modal.provide_clarification"))),
             dbc.ModalBody([
                 html.Div(id="reclassify-item-info", className="mb-3"),
                 html.Div([
-                    html.Strong("What's needed: "),
+                    html.Strong(t("modal.whats_needed") + " "),
                     html.Span(id="reclassify-clarification-text", className="text-warning"),
                 ], className="mb-3 p-2 bg-warning bg-opacity-10 rounded"),
-                dbc.Label("Add more details:"),
+                dbc.Label(t("modal.add_more_details")),
                 dbc.Textarea(
                     id="reclassify-additional-context",
-                    placeholder="Provide additional context to improve classification...",
+                    placeholder=t("modal.placeholder_context"),
                     style={"height": "100px"},
                     className="mb-3"
                 ),
             ]),
             dbc.ModalFooter([
-                dbc.Button("Skip for now", id="btn-reclassify-skip", color="secondary", outline=True),
-                dbc.Button("Accept as-is", id="btn-reclassify-accept", color="warning", outline=True),
+                dbc.Button(t("modal.skip"), id="btn-reclassify-skip", color="secondary", outline=True),
+                dbc.Button(t("modal.accept"), id="btn-reclassify-accept", color="warning", outline=True),
                 dbc.Button([
                     html.Span(dbc.Spinner(size="sm"), id="reclassify-spinner", style={"display": "none"}),
-                    " Re-classify"
+                    f" {t('modal.reclassify')}"
                 ], id="btn-reclassify-submit", color="primary"),
             ]),
         ], id="reclassify-modal", is_open=False, centered=True),
@@ -285,19 +286,19 @@ def create_review_table():
         
         # Pre-export validation modal
         dbc.Modal([
-            dbc.ModalHeader(dbc.ModalTitle("Export Checklist")),
+            dbc.ModalHeader(dbc.ModalTitle(t("modal.export_checklist"))),
             dbc.ModalBody([
                 html.Div(id="export-checklist-content"),
                 dbc.Checkbox(
                     id="export-confirm-reviewed",
-                    label="I've reviewed low-confidence items",
+                    label=t("modal.reviewed_low_conf"),
                     className="mt-3"
                 ),
             ]),
             dbc.ModalFooter([
-                dbc.Button("Cancel", id="btn-export-cancel", color="secondary", outline=True),
-                dbc.Button("Export Only High/Medium", id="btn-export-filtered", color="warning", outline=True),
-                dbc.Button("Export All (with Flags)", id="btn-export-all-flagged", color="primary"),
+                dbc.Button(t("modal.cancel"), id="btn-export-cancel", color="secondary", outline=True),
+                dbc.Button(t("modal.export_filtered"), id="btn-export-filtered", color="warning", outline=True),
+                dbc.Button(t("modal.export_all"), id="btn-export-all-flagged", color="primary"),
             ]),
         ], id="export-validation-modal", is_open=False, centered=True),
         

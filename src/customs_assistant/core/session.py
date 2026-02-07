@@ -52,6 +52,7 @@ class CustomsAssistant:
         session_id: str,
         message: str,
         image_base64: Optional[str] = None,
+        language: str = "en",
     ) -> AssistantResponse:
         """
         Process a user message and advance the workflow.
@@ -60,6 +61,7 @@ class CustomsAssistant:
             session_id: Session identifier
             message: User's text message
             image_base64: Optional product image
+            language: Language code ('en' or 'bg')
             
         Returns:
             AssistantResponse with results and next steps
@@ -71,6 +73,9 @@ class CustomsAssistant:
         
         # Add message to history
         session.messages.append({"role": "user", "content": message})
+        
+        # Update session language
+        session.language = language
         
         # Extract context from message (countries, agreements, etc.)
         self._extract_context(session, message)
@@ -160,8 +165,10 @@ class CustomsAssistant:
         if session.item is None:
             session.item = Item(description=message, image_base64=image_base64)
         else:
-            # User is answering a clarification question
             session.item.description += f" {message}"
+        
+        # Add language context to classifier if possible, or just rely on description
+        # but for LLM-based classification, we might want to hint the language
         
         # Run classification
         result = await self.classifier.classify(session.item)
@@ -192,20 +199,35 @@ class CustomsAssistant:
         
         # Proactive conversational prompt
         ctx = session.conversation_context
-        if ctx.detected_countries:
-            # Smart suggestion based on detected countries
-            countries_str = ", ".join(ctx.detected_countries).upper()
-            prompt = (
-                f"I noticed you mentioned {countries_str}. "
-                f"Would you like to check if this product qualifies for preferential origin treatment?\n\n"
-                f"**Where are you importing this to?** (e.g., EU, UK, USA)"
-            )
+        if session.language == "bg":
+            if ctx.detected_countries:
+                countries_str = ", ".join(ctx.detected_countries).upper()
+                prompt = (
+                    f"Забелязах, че споменахте {countries_str}. "
+                    f"Искате ли да проверим дали този продукт отговаря на условията за преференциален произход?\n\n"
+                    f"**За къде внасяте стоката?** (напр. ЕС, Великобритания, САЩ)"
+                )
+            else:
+                prompt = (
+                    "Сега, след като имаме класификацията, искате ли да проверим за преференциален произход? "
+                    "За къде внасяте стоката? (напр. Европа, Великобритания, САЩ)\n\n"
+                    "Напишете 'skip', за да преминете направо към стойността."
+                )
         else:
-            prompt = (
-                "Now that we have the classification, would you like to check preferential origin eligibility? "
-                "Where are you importing this to? for instance Europe, UK, USA\n\n"
-                "Type skip to go straight to valuation"
-            )
+            if ctx.detected_countries:
+                # Smart suggestion based on detected countries
+                countries_str = ", ".join(ctx.detected_countries).upper()
+                prompt = (
+                    f"I noticed you mentioned {countries_str}. "
+                    f"Would you like to check if this product qualifies for preferential origin treatment?\n\n"
+                    f"**Where are you importing this to?** (e.g., EU, UK, USA)"
+                )
+            else:
+                prompt = (
+                    "Now that we have the classification, would you like to check preferential origin eligibility? "
+                    "Where are you importing this to? for instance Europe, UK, USA\n\n"
+                    "Type skip to go straight to valuation"
+                )
         
         return AssistantResponse(
             stage=SessionStage.ORIGIN,
@@ -236,18 +258,33 @@ class CustomsAssistant:
                 
                 # Smart agreement suggestion
                 suggestion = self._suggest_agreement(ctx)
-                if suggestion:
-                    prompt = (
-                        f"Got it, importing to **{ctx.target_market}**.\n\n"
-                        f"{suggestion}\n\n"
-                        f"_Or type the agreement name, or 'skip' to proceed._"
-                    )
+                if session.language == "bg":
+                    if suggestion:
+                        # Translate suggestion part roughly or keep english name if unknown
+                        prompt = (
+                            f"Разбрах, внос в **{ctx.target_market}**.\n\n"
+                            f"{suggestion}\n\n"
+                            f"_Или напишете името на споразумението, или 'skip', за да продължите._"
+                        )
+                    else:
+                        prompt = (
+                            f"Разбрах, внос в **{ctx.target_market}**.\n\n"
+                            f"**Откъде идва продуктът?** (държава на производство/износ)\n\n"
+                            f"_Това помага за идентифициране на търговското споразумение._"
+                        )
                 else:
-                    prompt = (
-                        f"Got it, importing to **{ctx.target_market}**.\n\n"
-                        f"**Where is the product coming from?** (country of manufacture/export)\n\n"
-                        f"_This helps me identify the relevant trade agreement._"
-                    )
+                    if suggestion:
+                        prompt = (
+                            f"Got it, importing to **{ctx.target_market}**.\n\n"
+                            f"{suggestion}\n\n"
+                            f"_Or type the agreement name, or 'skip' to proceed._"
+                        )
+                    else:
+                        prompt = (
+                            f"Got it, importing to **{ctx.target_market}**.\n\n"
+                            f"**Where is the product coming from?** (country of manufacture/export)\n\n"
+                            f"_This helps me identify the relevant trade agreement._"
+                        )
                 
                 return AssistantResponse(
                     stage=SessionStage.ORIGIN,
@@ -269,12 +306,20 @@ class CustomsAssistant:
                 
                 session.origin_substage = OriginSubStage.ASK_MANUFACTURING
                 
-                agreement_str = ctx.trade_agreement or "standard MFN rules"
-                prompt = (
-                    f"I'll check against **{agreement_str}**.\n\n"
-                    f"**Where is the final manufacturing/assembly performed?**\n\n"
-                    f"_This is needed to verify substantial transformation._"
-                )
+                agreement_str = ctx.trade_agreement or ("стандартни м.н.о. правила" if session.language == "bg" else "standard MFN rules")
+                
+                if session.language == "bg":
+                    prompt = (
+                        f"Ще проверя спрямо **{agreement_str}**.\n\n"
+                        f"**Къде се извършва окончателното производство/сглобяване?**\n\n"
+                        f"_Това е необходимо за проверка на съществена трансформация._"
+                    )
+                else:
+                    prompt = (
+                        f"I'll check against **{agreement_str}**.\n\n"
+                        f"**Where is the final manufacturing/assembly performed?**\n\n"
+                        f"_This is needed to verify substantial transformation._"
+                    )
                 
                 return AssistantResponse(
                     stage=SessionStage.ORIGIN,
@@ -289,12 +334,20 @@ class CustomsAssistant:
                 ctx.manufacturing_location = message.strip()
                 session.origin_substage = OriginSubStage.ASK_BOM
                 
-                prompt = (
-                    f"Manufacturing in **{ctx.manufacturing_location}**.\n\n"
-                    f"**Can you briefly describe the main components and where they come from?**\n\n"
-                    f"_For example: 'Steel frame from China (40%), electronics from Korea (30%), assembly in Vietnam'_\n\n"
-                    f"_Or type 'determine' to get a preliminary assessment with the info we have._"
-                )
+                if session.language == "bg":
+                    prompt = (
+                        f"Производство в **{ctx.manufacturing_location}**.\n\n"
+                        f"**Можете ли накратко да опишете основните компоненти и техния произход?**\n\n"
+                        f"_Например: 'Стоманена рамка от Китай (40%), електроника от Корея (30%), сглобяване във Виетнам'_\n\n"
+                        f"_Или напишете 'determine' за предварителна оценка._"
+                    )
+                else:
+                    prompt = (
+                        f"Manufacturing in **{ctx.manufacturing_location}**.\n\n"
+                        f"**Can you briefly describe the main components and where they come from?**\n\n"
+                        f"_For example: 'Steel frame from China (40%), electronics from Korea (30%), assembly in Vietnam'_\n\n"
+                        f"_Or type 'determine' to get a preliminary assessment with the info we have._"
+                    )
                 
                 return AssistantResponse(
                     stage=SessionStage.ORIGIN,
@@ -392,12 +445,20 @@ class CustomsAssistant:
         session.stage = SessionStage.VALUATION
         session.valuation_substage = ValuationSubStage.ASK_VALUE
         
-        prompt = (
-            "Now let's calculate the customs value and duties.\n\n"
-            "**What is the invoice value and currency?**\n\n"
-            "_For example: '5000 EUR' or '$12,500'_\n\n"
-            "_Type 'skip' to finish without valuation._"
-        )
+        if session.language == "bg":
+            prompt = (
+                "Нека изчислим митническата стойност и митата.\n\n"
+                "**Каква е стойността на фактурата и валутата?**\n\n"
+                "_Например: '5000 EUR' или '$12,500'_\n\n"
+                "_Напишете 'skip', за да приключите без оценка._"
+            )
+        else:
+            prompt = (
+                "Now let's calculate the customs value and duties.\n\n"
+                "**What is the invoice value and currency?**\n\n"
+                "_For example: '5000 EUR' or '$12,500'_\n\n"
+                "_Type 'skip' to finish without valuation._"
+            )
         
         return AssistantResponse(
             stage=SessionStage.VALUATION,
@@ -441,12 +502,20 @@ class CustomsAssistant:
                 
                 session.valuation_substage = ValuationSubStage.ASK_INCOTERM
                 
-                prompt = (
-                    f"Got it: **{ctx.invoice_value:,.2f} {ctx.currency}**\n\n"
-                    f"**What Incoterm is on your invoice?**\n\n"
-                    f"_Common options: CIF, FOB, EXW, DDP, DAP_\n\n"
-                    f"_Type 'calculate' if you're not sure (I'll assume CIF)._"
-                )
+                if session.language == "bg":
+                    prompt = (
+                        f"Разбрах: **{ctx.invoice_value:,.2f} {ctx.currency}**\n\n"
+                        f"**Какъв Инкотерм има във фактурата?**\n\n"
+                        f"_Чести опции: CIF, FOB, EXW, DDP, DAP_\n\n"
+                        f"_Напишете 'calculate', ако не сте сигурни (ще приема CIF)._"
+                    )
+                else:
+                    prompt = (
+                        f"Got it: **{ctx.invoice_value:,.2f} {ctx.currency}**\n\n"
+                        f"**What Incoterm is on your invoice?**\n\n"
+                        f"_Common options: CIF, FOB, EXW, DDP, DAP_\n\n"
+                        f"_Type 'calculate' if you're not sure (I'll assume CIF)._"
+                    )
                 
                 return AssistantResponse(
                     stage=SessionStage.VALUATION,
@@ -536,9 +605,51 @@ class CustomsAssistant:
         """Build the final summary response."""
         ctx = session.conversation_context
         
-        if session.valuation and duty_details:
-            val = session.valuation
-            msg = f"""## ✅ Complete Customs Analysis
+        if session.language == "bg":
+            if session.valuation and duty_details:
+                val = session.valuation
+                msg = f"""## ✅ Пълен Митнически Анализ
+
+### Класификация
+- **ТАРИК Код:** {session.classification.taric_code_formatted if session.classification else 'N/A'}
+- **Описание:** {session.classification.description if session.classification else 'N/A'}
+
+### Произход
+- **Източник:** {ctx.source_country or origin_country}
+- **Споразумение:** {ctx.trade_agreement or 'МНО (стандартни ставки)'}
+- **Преференциален:** {'Да ✓' if is_preferential else 'Не'}
+
+### Стойност и Мита
+- **Стойност на фактура:** {ctx.invoice_value:,.2f} {ctx.currency}
+- **Инкотерм:** {ctx.incoterm or 'CIF'}
+- **Митническа стойност:** {val.customs_value:,.2f} {val.currency}
+- **Мито ставка:** {duty_rate}%
+- **Сума на митото:** {duty_details['duty_amount']:,.2f} {duty_details['currency']}
+
+### 💰 Обща цена на придобиване
+**{val.customs_value + duty_details['duty_amount']:,.2f} {val.currency}**
+
+---
+_Започнете нова сесия за анализ на друг продукт._
+"""
+            else:
+                msg = f"""## ✅ Резюме на Митнически Анализ
+
+### Класификация
+- **ТАРИК Код:** {session.classification.taric_code_formatted if session.classification else 'N/A'}
+- **Описание:** {session.classification.description if session.classification else 'N/A'}
+
+### Произход
+{f"- **Източник:** {ctx.source_country}" if ctx.source_country else "- Не е определен"}
+{f"- **Споразумение:** {ctx.trade_agreement}" if ctx.trade_agreement else ""}
+
+---
+_Започнете нова сесия за анализ на друг продукт._
+"""
+        else:
+            if session.valuation and duty_details:
+                val = session.valuation
+                msg = f"""## ✅ Complete Customs Analysis
 
 ### Classification
 - **TARIC Code:** {session.classification.taric_code_formatted if session.classification else 'N/A'}
@@ -562,8 +673,8 @@ class CustomsAssistant:
 ---
 _Start a new session to analyze another product._
 """
-        else:
-            msg = f"""## ✅ Customs Analysis Summary
+            else:
+                msg = f"""## ✅ Customs Analysis Summary
 
 ### Classification
 - **TARIC Code:** {session.classification.taric_code_formatted if session.classification else 'N/A'}

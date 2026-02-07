@@ -289,6 +289,7 @@ class ConversationContext(BaseModel):
 class SessionState(BaseModel):
     """Current state of a customs assistant session."""
     session_id: str
+    language: str = "en"
     stage: SessionStage = SessionStage.GREETING
     origin_substage: Optional[OriginSubStage] = None
     valuation_substage: Optional[ValuationSubStage] = None

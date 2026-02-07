@@ -5,6 +5,7 @@ Multi-file upload with preview, removal, and optional text context.
 
 from dash import html, dcc
 import dash_bootstrap_components as dbc
+from ..i18n import t
 
 
 def _get_file_icon(filename: str) -> str:
@@ -26,9 +27,9 @@ def create_upload_zone():
                 id="batch-upload",
                 children=html.Div([
                     html.Div("📂", style={"fontSize": "40px", "marginBottom": "10px"}),
-                    html.H5("Drag and Drop Invoices"),
-                    html.P("Supports PDF, Excel, CSV, or Images (OCR)", className="text-muted small"),
-                    dbc.Button("Select Files", color="primary", outline=True, className="mt-2"),
+                    html.H5(t("upload.drag_drop")),
+                    html.P(t("upload.supports_formats"), className="text-muted small"),
+                    dbc.Button(t("upload.select_files"), color="primary", outline=True, className="mt-2"),
                 ]),
                 style={
                     "width": "100%",
@@ -62,22 +63,22 @@ def create_upload_zone():
         # Additional Context (collapsible)
         html.Div([
             dbc.Collapse([
-                html.Label("Additional Context (optional)", className="text-muted small mb-1"),
+                html.Label(t("upload.add_context"), className="text-muted small mb-1"),
                 dbc.Textarea(
                     id="batch-context-input",
-                    placeholder="Paste any additional context here: emails, special instructions, material specs, origin certificates, etc.",
+                    placeholder=t("upload.placeholder_context"),
                     style={"height": "100px", "resize": "vertical"},
                     maxLength=2000,
                     className="mb-1"
                 ),
-                html.Small("0 / 2000 characters", id="context-char-count", className="text-muted"),
+                html.Small(t("upload.chars_count"), id="context-char-count", className="text-muted"),
             ], id="context-collapse", is_open=True),
         ], id="context-section", style={"display": "none"}),
         
         # Submit Button (hidden until files queued)
         html.Div([
             dbc.Button(
-                [html.I(className="bi bi-play-fill me-2"), "Start Processing"],
+                [html.I(className="bi bi-play-fill me-2"), t("upload.start_processing")],
                 id="batch-submit-btn",
                 color="success",
                 size="lg",
@@ -129,7 +130,7 @@ def create_file_queue_item(filename: str, file_index: int, is_primary: bool = Fa
     
     # Document type badge
     doc_type_badge = dbc.Badge(
-        "📋 Primary Invoice" if is_primary else "📎 Supporting Doc",
+        f"📋 {t('upload.primary_invoice')}" if is_primary else f"📎 {t('upload.supporting_doc')}",
         color="primary" if is_primary else "secondary",
         className="me-2",
         style={"fontSize": "10px"}
@@ -149,7 +150,7 @@ def create_file_queue_item(filename: str, file_index: int, is_primary: bool = Fa
         # Right: Primary toggle + remove
         html.Div([
             dbc.Button(
-                "Set as Primary",
+                t("upload.set_primary"),
                 id={"type": "set-primary-btn", "index": file_index},
                 color="outline-primary" if not is_primary else "primary",
                 size="sm",
