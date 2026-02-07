@@ -28,6 +28,7 @@ class UploadedInvoice(BaseModel):
     raw_content: bytes
     additional_context: Optional[str] = None  # User-provided context (emails, instructions)
     upload_timestamp: datetime = Field(default_factory=datetime.now)
+    ocr_verified: bool = False  # Whether OCR text was verified by user
 
 class ProcessedLineItem(BaseModel):
     """A single line item from an invoice with processing results."""
