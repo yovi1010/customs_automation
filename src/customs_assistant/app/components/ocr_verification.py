@@ -1,6 +1,7 @@
 """
 OCR Verification Component for Batch Processing.
 Side-by-side view: Original document + Editable OCR text.
+Supports multiple files with tabbed interface.
 Allows users to verify and correct OCR results before processing.
 """
 
@@ -12,6 +13,7 @@ from customs_assistant.app.i18n import t
 def create_ocr_verification_panel():
     """
     Create the OCR verification panel with side-by-side view.
+    Supports multiple files with tabbed navigation.
     
     Left: Original document (PDF viewer / image)
     Right: Editable OCR result (markdown/text)
@@ -20,9 +22,9 @@ def create_ocr_verification_panel():
         # Header with file info and actions
         html.Div([
             html.Div([
-                html.I(className="bi bi-file-earmark-text me-2"),
-                html.Span("", id="ocr-verify-filename", className="fw-bold"),
-                dbc.Badge(t("ocr.complete"), color="success", className="ms-2", id="ocr-status-badge"),
+                html.I(className="bi bi-files me-2"),
+                html.Span(t("ocr.verify_docs"), id="ocr-header-title", className="fw-bold"),
+                dbc.Badge("0/0", color="primary", className="ms-2", id="ocr-file-counter"),
             ], className="d-flex align-items-center"),
             html.Div([
                 dbc.Button(
@@ -32,7 +34,7 @@ def create_ocr_verification_panel():
                     size="sm",
                 ),
                 dbc.Button(
-                    [html.I(className="bi bi-check-lg me-1"), t("ocr.confirm_process")],
+                    [html.I(className="bi bi-check-lg me-1"), t("ocr.confirm_all")],
                     id="btn-ocr-confirm",
                     color="success",
                     size="sm",
@@ -40,6 +42,16 @@ def create_ocr_verification_panel():
                 ),
             ]),
         ], className="d-flex justify-content-between align-items-center mb-3 pb-2 border-bottom"),
+        
+        # File tabs (for multiple documents)
+        html.Div([
+            dbc.Tabs(
+                id="ocr-file-tabs",
+                active_tab="tab-0",
+                children=[],  # Will be populated dynamically
+                className="mb-3",
+            ),
+        ], id="ocr-tabs-container"),
         
         # View mode toggle
         html.Div([
@@ -56,6 +68,13 @@ def create_ocr_verification_panel():
             ),
         ]),
         
+        # Current file name display
+        html.Div([
+            html.I(className="bi bi-file-earmark-text me-2"),
+            html.Span("", id="ocr-verify-filename", className="fw-semibold"),
+            dbc.Badge(t("ocr.complete"), color="success", className="ms-2", id="ocr-status-badge"),
+        ], className="d-flex align-items-center mb-2"),
+        
         # Main content: Side-by-side panels
         dbc.Row([
             # Left Panel: Original Document
@@ -68,7 +87,6 @@ def create_ocr_verification_panel():
                     
                     # Document viewer container
                     html.Div([
-                        # PDF embed or image display
                         html.Div(
                             id="ocr-document-viewer",
                             children=[
@@ -134,14 +152,45 @@ def create_ocr_verification_panel():
         # Validation warnings (if any)
         html.Div(id="ocr-validation-warnings", className="mt-3"),
         
-        # Stores
-        dcc.Store(id="ocr-raw-text", data=""),  # Original OCR text (for reset)
+        # Stores for multi-file support
+        dcc.Store(id="ocr-all-results", data=[]),  # List of all OCR results: [{filename, text, doc_data, file_type, issues}, ...]
+        dcc.Store(id="ocr-current-file-idx", data=0),  # Currently selected file index
+        dcc.Store(id="ocr-raw-text", data=""),  # Original OCR text for current file (for reset)
         dcc.Store(id="ocr-current-page", data=1),
         dcc.Store(id="ocr-total-pages", data=1),
-        dcc.Store(id="ocr-document-data", data=None),  # Base64 document data
+        dcc.Store(id="ocr-document-data", data=None),  # Base64 document data for current file
         dcc.Store(id="ocr-file-type", data=""),  # pdf, image, etc.
         
     ], id="ocr-verification-panel", style={"display": "none"}, className="p-3")
+
+
+def create_file_tab(index: int, filename: str, status: str = "success") -> dbc.Tab:
+    """
+    Create a tab for a single file in the multi-file verification view.
+    
+    Args:
+        index: File index
+        filename: Name of the file
+        status: 'success', 'warning', or 'error'
+    
+    Returns:
+        dbc.Tab component
+    """
+    icon_class = {
+        "success": "bi-check-circle-fill text-success",
+        "warning": "bi-exclamation-triangle-fill text-warning", 
+        "error": "bi-x-circle-fill text-danger",
+    }.get(status, "bi-circle text-muted")
+    
+    # Truncate long filenames
+    display_name = filename if len(filename) <= 20 else filename[:17] + "..."
+    
+    return dbc.Tab(
+        label=display_name,
+        tab_id=f"tab-{index}",
+        label_style={"fontSize": "13px"},
+        children=[],  # Content is managed separately
+    )
 
 
 def create_ocr_loading_state():

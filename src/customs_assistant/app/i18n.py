@@ -147,6 +147,8 @@ STRINGS = {
             'complete': 'OCR Complete',
             'back': 'Back',
             'confirm_process': 'Confirm & Process',
+            'confirm_all': 'Confirm All & Process',
+            'verify_docs': 'Verify Documents',
             'side_by_side': 'Side by Side',
             'doc_only': 'Document Only',
             'text_only': 'Text Only',
@@ -156,7 +158,7 @@ STRINGS = {
             'editable': 'Editable',
             'placeholder': 'OCR text will appear here...',
             'edit_tip': 'Edit directly to correct OCR errors',
-            'processing': 'Processing document...',
+            'processing': 'Processing documents...',
             'running': 'Running OCR to extract text',
             'issues': 'Potential Issues Detected',
             'review_tip': 'Please review and correct the extracted text if needed.'

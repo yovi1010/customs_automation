@@ -2140,10 +2140,80 @@ def update_ui_language(lang):
 # OCR Verification Callbacks
 # ============================================================================
 
+def _run_ocr_for_file(file_data: dict) -> dict:
+    """
+    Run OCR for a single file and return result dict.
+    
+    Args:
+        file_data: Dict with filename, content keys
+    
+    Returns:
+        Dict with filename, text, doc_data, file_type, issues, pages
+    """
+    import tempfile
+    import os
+    
+    filename = file_data["filename"]
+    contents = file_data["content"]
+    
+    # Decode content
+    content_type, content_string = contents.split(',')
+    decoded_bytes = base64.b64decode(content_string)
+    
+    # Determine file type
+    ext = filename.split('.')[-1].lower() if '.' in filename else "unknown"
+    
+    result = {
+        "filename": filename,
+        "text": "",
+        "doc_data": content_string,
+        "file_type": ext,
+        "issues": [],
+        "pages": 0,
+        "status": "success",
+    }
+    
+    try:
+        # Save to temp file for OCR processing
+        with tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}") as tmp:
+            tmp.write(decoded_bytes)
+            tmp_path = tmp.name
+        
+        try:
+            # Initialize ingestion and run OCR
+            ingestion = DocumentIngestion()
+            markdown_text, pages_processed = ingestion.ocr_document(tmp_path)
+            
+            # Validate the extracted text
+            extracted_data = ingestion.extract_invoice_data(markdown_text)
+            issues, _ = ingestion.validate_extraction(extracted_data, markdown_text)
+            
+            result["text"] = markdown_text
+            result["pages"] = pages_processed
+            result["issues"] = issues or []
+            result["status"] = "warning" if issues else "success"
+            
+        finally:
+            os.unlink(tmp_path)
+            
+    except Exception as e:
+        logger.error(f"OCR failed for {filename}: {e}")
+        result["text"] = f"[OCR FAILED]\n\nError: {str(e)}\n\nYou can manually enter the document text here."
+        result["issues"] = [f"OCR_FAILED: {str(e)}"]
+        result["status"] = "error"
+    
+    return result
+
+
 @callback(
     Output("upload-section", "style"),
     Output("ocr-loading-container", "style"),
     Output("ocr-verification-panel", "style"),
+    Output("ocr-all-results", "data"),
+    Output("ocr-current-file-idx", "data"),
+    Output("ocr-file-tabs", "children"),
+    Output("ocr-file-tabs", "active_tab"),
+    Output("ocr-file-counter", "children"),
     Output("ocr-verify-filename", "children"),
     Output("ocr-document-viewer", "children"),
     Output("ocr-text-editor", "value"),
@@ -2154,136 +2224,206 @@ def update_ui_language(lang):
     Output("ocr-validation-warnings", "children"),
     Input("batch-submit-btn", "n_clicks"),
     Input("btn-ocr-back", "n_clicks"),
-    Input("btn-ocr-confirm", "n_clicks"),
     State("queued-files-store", "data"),
-    State("ocr-text-editor", "value"),
-    State("ocr-document-data", "data"),
-    State("ocr-file-type", "data"),
     State("batch-context-input", "value"),
     prevent_initial_call=True,
 )
 def handle_ocr_verification_flow(
-    submit_clicks, back_clicks, confirm_clicks,
-    queued_files, edited_text, doc_data, file_type, context_text
+    submit_clicks, back_clicks,
+    queued_files, context_text
 ):
     """
-    Handle the OCR verification workflow:
-    1. Submit -> Run OCR -> Show verification panel
+    Handle the OCR verification workflow for multiple files:
+    1. Submit -> Run OCR on ALL files in parallel -> Show tabbed verification panel
     2. Back -> Return to upload
-    3. Confirm -> Proceed to batch processing
     """
     triggered = ctx.triggered_id
     hide = {"display": "none"}
     show = {"display": "block"}
     
+    # 16 outputs for no_update
+    no_updates = (no_update,) * 16
+    
     if triggered == "btn-ocr-back":
         # Go back to upload section
-        return show, hide, hide, "", no_update, "", "", None, "", "", html.Div()
-    
-    if triggered == "btn-ocr-confirm":
-        # User confirmed OCR - will be handled by separate callback that triggers batch processing
-        # For now, just return current state (the confirm callback handles the rest)
-        return no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+        return (
+            show,  # upload-section
+            hide,  # ocr-loading
+            hide,  # ocr-verification-panel
+            [],    # ocr-all-results
+            0,     # ocr-current-file-idx
+            [],    # ocr-file-tabs children
+            "tab-0",  # active_tab
+            "0/0",  # file counter
+            "",    # filename
+            no_update,  # document viewer
+            "",    # text editor
+            "",    # raw text
+            None,  # doc data
+            "",    # file type
+            "",    # char count
+            html.Div(),  # warnings
+        )
     
     if triggered == "batch-submit-btn" and submit_clicks:
         if not queued_files:
-            return no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+            return no_updates
         
-        # Get primary file
-        primary_file = next((f for f in queued_files if f.get("is_primary")), queued_files[0])
-        filename = primary_file["filename"]
-        contents = primary_file["content"]
+        # Filter files that need OCR (PDFs and images)
+        ocr_extensions = ('pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp')
+        files_needing_ocr = []
         
-        # Decode content
-        content_type, content_string = contents.split(',')
-        decoded_bytes = base64.b64decode(content_string)
+        for f in queued_files:
+            ext = f["filename"].split('.')[-1].lower() if '.' in f["filename"] else ""
+            if ext in ocr_extensions:
+                files_needing_ocr.append(f)
         
-        # Determine file type
-        ext = filename.split('.')[-1].lower() if '.' in filename else "unknown"
+        if not files_needing_ocr:
+            # No files need OCR - skip to batch processing
+            return no_updates
         
-        # Check if this is an image or PDF that needs OCR
-        needs_ocr = ext in ('pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp')
+        # Run OCR on all files (in sequence for now - parallel would need async)
+        # TODO: Could use concurrent.futures for true parallelism
+        all_results = []
+        for f in files_needing_ocr:
+            result = _run_ocr_for_file(f)
+            all_results.append(result)
         
-        if not needs_ocr:
-            # Excel/CSV files - skip OCR verification, go directly to processing
-            return no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+        if not all_results:
+            return no_updates
         
-        try:
-            # Run OCR using Mistral
-            import tempfile
-            import os
-            
-            # Save to temp file for OCR processing
-            with tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}") as tmp:
-                tmp.write(decoded_bytes)
-                tmp_path = tmp.name
-            
-            try:
-                # Initialize ingestion and run OCR
-                ingestion = DocumentIngestion()
-                markdown_text, pages_processed = ingestion.ocr_document(tmp_path)
-                
-                # Validate the extracted text
-                extracted_data = ingestion.extract_invoice_data(markdown_text)
-                issues, _ = ingestion.validate_extraction(extracted_data, markdown_text)
-                
-            finally:
-                # Clean up temp file
-                os.unlink(tmp_path)
-            
-            # Create document preview
-            if ext == 'pdf':
-                doc_preview = html.Iframe(
-                    src=f"data:application/pdf;base64,{content_string}",
-                    style={"width": "100%", "height": "100%", "border": "none"}
-                )
-            else:
-                mime = "image/png" if ext == "png" else f"image/{ext}"
-                doc_preview = html.Img(
-                    src=f"data:{mime};base64,{content_string}",
-                    style={"maxWidth": "100%", "maxHeight": "100%", "objectFit": "contain"}
-                )
-            
-            # Create validation warnings
-            warnings = create_validation_warning(issues) if issues else html.Div()
-            
-            char_count = f"{len(markdown_text):,} characters • {pages_processed} page(s)"
-            
-            return (
-                hide,  # Hide upload section
-                hide,  # Hide loading
-                show,  # Show verification panel
-                filename,  # Filename
-                doc_preview,  # Document viewer
-                markdown_text,  # Text editor value
-                markdown_text,  # Raw text store
-                content_string,  # Document data
-                ext,  # File type
-                char_count,  # Character count
-                warnings,  # Validation warnings
+        # Create tabs for each file
+        from customs_assistant.app.components.ocr_verification import create_file_tab
+        tabs = []
+        for i, result in enumerate(all_results):
+            # Determine status icon based on issues
+            status = result.get("status", "success")
+            tab = dbc.Tab(
+                label=result["filename"][:20] + ("..." if len(result["filename"]) > 20 else ""),
+                tab_id=f"tab-{i}",
+                label_style={"fontSize": "13px"},
             )
-            
-        except Exception as e:
-            logger.error(f"OCR failed: {e}")
-            # On error, show a warning but still allow proceeding
-            return (
-                hide,
-                hide,
-                show,
-                filename,
-                html.Div([
-                    html.I(className="bi bi-exclamation-triangle text-warning", style={"fontSize": "48px"}),
-                    html.P(f"OCR processing failed: {str(e)}", className="text-muted mt-2"),
-                ], className="text-center py-5"),
-                f"[OCR FAILED]\n\nError: {str(e)}\n\nYou can manually enter the document text here.",
-                "",
-                content_string,
-                ext,
-                "OCR failed",
-                create_validation_warning(["OCR_FAILED: Could not extract text from document. Manual entry may be required."]),
+            tabs.append(tab)
+        
+        # Show first file
+        first_result = all_results[0]
+        
+        # Create document preview for first file
+        ext = first_result["file_type"]
+        content_string = first_result["doc_data"]
+        
+        if ext == 'pdf':
+            doc_preview = html.Iframe(
+                src=f"data:application/pdf;base64,{content_string}",
+                style={"width": "100%", "height": "100%", "border": "none"}
             )
+        else:
+            mime = "image/png" if ext == "png" else f"image/{ext}"
+            doc_preview = html.Img(
+                src=f"data:{mime};base64,{content_string}",
+                style={"maxWidth": "100%", "maxHeight": "100%", "objectFit": "contain"}
+            )
+        
+        # Create validation warnings
+        warnings = create_validation_warning(first_result["issues"]) if first_result["issues"] else html.Div()
+        
+        char_count = f"{len(first_result['text']):,} characters • {first_result['pages']} page(s)"
+        file_counter = f"1/{len(all_results)}"
+        
+        return (
+            hide,  # Hide upload section
+            hide,  # Hide loading
+            show,  # Show verification panel
+            all_results,  # Store all OCR results
+            0,     # Current file index
+            tabs,  # Tab components
+            "tab-0",  # Active tab
+            file_counter,  # File counter badge
+            first_result["filename"],  # Filename
+            doc_preview,  # Document viewer
+            first_result["text"],  # Text editor value
+            first_result["text"],  # Raw text store
+            content_string,  # Document data
+            ext,  # File type
+            char_count,  # Character count
+            warnings,  # Validation warnings
+        )
     
-    return no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+    return no_updates
+
+
+@callback(
+    Output("ocr-current-file-idx", "data", allow_duplicate=True),
+    Output("ocr-file-counter", "children", allow_duplicate=True),
+    Output("ocr-verify-filename", "children", allow_duplicate=True),
+    Output("ocr-document-viewer", "children", allow_duplicate=True),
+    Output("ocr-text-editor", "value", allow_duplicate=True),
+    Output("ocr-raw-text", "data", allow_duplicate=True),
+    Output("ocr-document-data", "data", allow_duplicate=True),
+    Output("ocr-file-type", "data", allow_duplicate=True),
+    Output("ocr-char-count", "children", allow_duplicate=True),
+    Output("ocr-validation-warnings", "children", allow_duplicate=True),
+    Output("ocr-all-results", "data", allow_duplicate=True),
+    Input("ocr-file-tabs", "active_tab"),
+    State("ocr-all-results", "data"),
+    State("ocr-text-editor", "value"),
+    State("ocr-current-file-idx", "data"),
+    prevent_initial_call=True,
+)
+def handle_tab_switch(active_tab, all_results, current_text, current_idx):
+    """
+    Handle switching between file tabs.
+    Saves edits to current file before switching.
+    """
+    if not active_tab or not all_results:
+        return (no_update,) * 11
+    
+    # Extract new index from tab id
+    new_idx = int(active_tab.replace("tab-", ""))
+    
+    if new_idx >= len(all_results):
+        return (no_update,) * 11
+    
+    # Save current edits before switching
+    if current_idx is not None and current_idx < len(all_results) and current_text:
+        all_results[current_idx]["text"] = current_text
+    
+    # Load new file
+    result = all_results[new_idx]
+    
+    # Create document preview
+    ext = result["file_type"]
+    content_string = result["doc_data"]
+    
+    if ext == 'pdf':
+        doc_preview = html.Iframe(
+            src=f"data:application/pdf;base64,{content_string}",
+            style={"width": "100%", "height": "100%", "border": "none"}
+        )
+    else:
+        mime = "image/png" if ext == "png" else f"image/{ext}"
+        doc_preview = html.Img(
+            src=f"data:{mime};base64,{content_string}",
+            style={"maxWidth": "100%", "maxHeight": "100%", "objectFit": "contain"}
+        )
+    
+    warnings = create_validation_warning(result["issues"]) if result["issues"] else html.Div()
+    char_count = f"{len(result['text']):,} characters • {result['pages']} page(s)"
+    file_counter = f"{new_idx + 1}/{len(all_results)}"
+    
+    return (
+        new_idx,  # current file idx
+        file_counter,  # file counter
+        result["filename"],  # filename
+        doc_preview,  # document viewer
+        result["text"],  # text editor
+        result["text"],  # raw text
+        content_string,  # doc data
+        ext,  # file type
+        char_count,  # char count
+        warnings,  # warnings
+        all_results,  # updated results with saved edits
+    )
 
 
 @callback(
@@ -2298,63 +2438,72 @@ def handle_ocr_verification_flow(
     Output("review-section", "style", allow_duplicate=True),
     Input("btn-ocr-confirm", "n_clicks"),
     State("ocr-text-editor", "value"),
-    State("ocr-verify-filename", "children"),
-    State("ocr-document-data", "data"),
-    State("ocr-file-type", "data"),
+    State("ocr-all-results", "data"),
+    State("ocr-current-file-idx", "data"),
     State("queued-files-store", "data"),
     State("batch-context-input", "value"),
     prevent_initial_call=True,
 )
 def handle_ocr_confirm_and_process(
-    confirm_clicks, edited_text, filename, doc_data, file_type,
+    confirm_clicks, current_text, all_results, current_idx,
     queued_files, context_text
 ):
     """
-    Handle OCR confirmation - proceed with batch processing using the (potentially edited) text.
+    Handle OCR confirmation - proceed with batch processing using ALL verified texts.
     """
-    if not confirm_clicks or not edited_text:
+    if not confirm_clicks or not all_results:
         return (no_update,) * 9
     
     hide = {"display": "none"}
     show = {"display": "block"}
     
-    # Get primary file and supporting files
-    primary_file = next((f for f in queued_files if f.get("is_primary")), queued_files[0]) if queued_files else None
-    supporting_files = [f for f in queued_files if f.get("index") != primary_file.get("index")] if queued_files and primary_file else []
+    # Save current edits to all_results
+    if current_idx is not None and current_idx < len(all_results) and current_text:
+        all_results[current_idx]["text"] = current_text
     
-    # Decode document content
-    decoded = base64.b64decode(doc_data) if doc_data else b""
-    
-    # Build combined context
+    # Build combined context from ALL verified OCR results
     combined_context_parts = []
     
-    # Add the verified/edited OCR text as primary context
-    combined_context_parts.append(f"=== Verified Document Text ===\n{edited_text}")
+    combined_context_parts.append("=== Verified Document Texts ===")
+    for i, result in enumerate(all_results):
+        combined_context_parts.append(f"\n--- Document {i+1}: {result['filename']} ---")
+        combined_context_parts.append(result["text"])
     
     if context_text:
         combined_context_parts.append(f"\n=== User Notes ===\n{context_text}")
     
-    if supporting_files:
-        combined_context_parts.append("\n=== Supporting Documents ===")
-        for sf in supporting_files:
-            extracted = _extract_text_from_supporting_doc(sf["content"], sf["filename"])
-            combined_context_parts.append(extracted)
+    # Check for any non-OCR files (Excel/CSV) that weren't processed
+    if queued_files:
+        ocr_extensions = ('pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp')
+        non_ocr_files = [
+            f for f in queued_files
+            if f["filename"].split('.')[-1].lower() not in ocr_extensions
+        ]
+        
+        if non_ocr_files:
+            combined_context_parts.append("\n=== Additional Data Files ===")
+            for sf in non_ocr_files:
+                extracted = _extract_text_from_supporting_doc(sf["content"], sf["filename"])
+                combined_context_parts.append(extracted)
     
     combined_context = "\n".join(combined_context_parts)
     
+    # Use first file as the primary document
+    primary_result = all_results[0]
+    decoded = base64.b64decode(primary_result["doc_data"]) if primary_result["doc_data"] else b""
+    
     invoice = UploadedInvoice(
-        filename=filename or "document",
-        file_type=file_type or "pdf",
+        filename=primary_result["filename"],
+        file_type=primary_result["file_type"],
         raw_content=decoded,
         additional_context=combined_context,
-        ocr_verified=True,  # Mark as verified
+        ocr_verified=True,
     )
     
     job_id = batch_processor.submit_job(invoice)
     
-    status_msg = f"Processing: {filename}"
-    if supporting_files:
-        status_msg += f" (with {len(supporting_files)} supporting doc(s))"
+    file_count = len(all_results)
+    status_msg = f"Processing {file_count} verified document(s)"
     
     return (
         job_id,
@@ -2363,7 +2512,7 @@ def handle_ocr_confirm_and_process(
         status_msg,
         0,
         "0%",
-        filename,
+        f"{file_count} documents",
         hide,   # Hide verification panel
         hide,   # Hide review section (will show when done)
     )
