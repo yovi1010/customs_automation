@@ -28,12 +28,19 @@ from customs_assistant.batch.models import UploadedInvoice
 from customs_assistant.batch.export import generate_csv
 from customs_assistant.export.audit_trail import AuditTrailExporter
 from customs_assistant.core.models import LegalContext
+from customs_assistant.valuation.ingestion import DocumentIngestion
 
 # Import new components
 from customs_assistant.app.components.upload_zone import create_upload_zone
 from customs_assistant.app.components.review_table import create_review_table
 from customs_assistant.app.components.detail_panel import create_detail_panel
 from customs_assistant.app.i18n import t
+from customs_assistant.app.components.ocr_verification import (
+    create_ocr_verification_panel,
+    create_ocr_loading_state,
+    create_document_preview,
+    create_validation_warning,
+)
 
 # Initialize logging first
 log_file = setup_logging()
@@ -282,7 +289,17 @@ def create_batch_view():
         dbc.Button([html.I(className="bi bi-arrow-left me-2"), t("chat.back")], id="btn-back-from-batch", color="link", className="mb-3"),
         
         html.H4(t("landing.process_export"), className="mb-3"),
-        create_upload_zone(),
+        
+        # Upload section (shown initially)
+        html.Div(id="upload-section", children=[
+            create_upload_zone(),
+        ]),
+        
+        # OCR Loading state
+        create_ocr_loading_state(),
+        
+        # OCR Verification Panel (shown after OCR, before processing)
+        create_ocr_verification_panel(),
         
         # Review Table Section (Initially hidden until processed)
         html.Div(id="review-section", children=[
@@ -300,6 +317,9 @@ def create_batch_view():
         ], style={"display": "none"}),
         
         create_detail_panel(),
+        
+        # Store for OCR verification state
+        dcc.Store(id="ocr-verification-pending", data=False),
     ], id="batch-view", style={"display": "none"}, className="p-3")
 
 
@@ -1264,9 +1284,15 @@ def _extract_text_from_supporting_doc(content: str, filename: str) -> str:
     prevent_initial_call=True,
 )
 def handle_batch_submit(n_clicks, queued_files, context_text):
-    """Handle batch processing with primary invoice and supporting documents."""
+    """
+    Handle batch processing with primary invoice and supporting documents.
+    
+    For PDF/images: This callback is skipped (returns no_update).
+                    The OCR verification flow handles them instead.
+    For Excel/CSV: Process directly without OCR verification.
+    """
     if not n_clicks or not queued_files:
-        return no_update
+        return (no_update,) * 10
     
     # Find primary file (invoice to process)
     primary_file = next((f for f in queued_files if f.get("is_primary")), queued_files[0])
@@ -1275,14 +1301,24 @@ def handle_batch_submit(n_clicks, queued_files, context_text):
     filename = primary_file["filename"]
     contents = primary_file["content"]
     
-    logger.info(f"Batch submit: primary={filename}, supporting={len(supporting_files)} doc(s)")
+    # Determine type
+    ext = filename.split('.')[-1].lower() if '.' in filename else "txt"
+    
+    # Check if this is a file that needs OCR verification
+    # PDF and images go through OCR verification flow (handled by handle_ocr_verification_flow)
+    needs_ocr = ext in ('pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp')
+    
+    if needs_ocr:
+        # Let the OCR verification callback handle this
+        return (no_update,) * 10
+    
+    # Excel/CSV files - process directly without OCR
+    logger.info(f"Batch submit (direct): primary={filename}, supporting={len(supporting_files)} doc(s)")
     
     # Decode primary content
     content_type, content_string = contents.split(',')
     decoded = base64.b64decode(content_string)
     
-    # Determine type
-    ext = filename.split('.')[-1].lower() if '.' in filename else "txt"
     file_type = "xlsx" if ext in ["xls", "xlsx"] else ext
     
     # Build combined context from user input + supporting docs
@@ -2058,6 +2094,7 @@ def handle_export_decision(export_all, export_filtered, cancel, job_id, confirme
     return dcc.send_string(csv_string, f"batch_export_{job_id}.csv"), False
 
 
+# Language switching callbacks
 @callback(
     Output("lang-store", "data"),
     Input("lang-en", "n_clicks"),
@@ -2098,6 +2135,274 @@ def update_ui_language(lang):
     # Return children only to avoid nested IDs and display:none issues
     # The outer containers (landing-page, chat-view, batch-view) already exist in layout
     return create_header(), create_landing_page().children, create_chat_view().children, create_batch_view().children
+
+# ============================================================================
+# OCR Verification Callbacks
+# ============================================================================
+
+@callback(
+    Output("upload-section", "style"),
+    Output("ocr-loading-container", "style"),
+    Output("ocr-verification-panel", "style"),
+    Output("ocr-verify-filename", "children"),
+    Output("ocr-document-viewer", "children"),
+    Output("ocr-text-editor", "value"),
+    Output("ocr-raw-text", "data"),
+    Output("ocr-document-data", "data"),
+    Output("ocr-file-type", "data"),
+    Output("ocr-char-count", "children"),
+    Output("ocr-validation-warnings", "children"),
+    Input("batch-submit-btn", "n_clicks"),
+    Input("btn-ocr-back", "n_clicks"),
+    Input("btn-ocr-confirm", "n_clicks"),
+    State("queued-files-store", "data"),
+    State("ocr-text-editor", "value"),
+    State("ocr-document-data", "data"),
+    State("ocr-file-type", "data"),
+    State("batch-context-input", "value"),
+    prevent_initial_call=True,
+)
+def handle_ocr_verification_flow(
+    submit_clicks, back_clicks, confirm_clicks,
+    queued_files, edited_text, doc_data, file_type, context_text
+):
+    """
+    Handle the OCR verification workflow:
+    1. Submit -> Run OCR -> Show verification panel
+    2. Back -> Return to upload
+    3. Confirm -> Proceed to batch processing
+    """
+    triggered = ctx.triggered_id
+    hide = {"display": "none"}
+    show = {"display": "block"}
+    
+    if triggered == "btn-ocr-back":
+        # Go back to upload section
+        return show, hide, hide, "", no_update, "", "", None, "", "", html.Div()
+    
+    if triggered == "btn-ocr-confirm":
+        # User confirmed OCR - will be handled by separate callback that triggers batch processing
+        # For now, just return current state (the confirm callback handles the rest)
+        return no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+    
+    if triggered == "batch-submit-btn" and submit_clicks:
+        if not queued_files:
+            return no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+        
+        # Get primary file
+        primary_file = next((f for f in queued_files if f.get("is_primary")), queued_files[0])
+        filename = primary_file["filename"]
+        contents = primary_file["content"]
+        
+        # Decode content
+        content_type, content_string = contents.split(',')
+        decoded_bytes = base64.b64decode(content_string)
+        
+        # Determine file type
+        ext = filename.split('.')[-1].lower() if '.' in filename else "unknown"
+        
+        # Check if this is an image or PDF that needs OCR
+        needs_ocr = ext in ('pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp')
+        
+        if not needs_ocr:
+            # Excel/CSV files - skip OCR verification, go directly to processing
+            return no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+        
+        try:
+            # Run OCR using Mistral
+            import tempfile
+            import os
+            
+            # Save to temp file for OCR processing
+            with tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}") as tmp:
+                tmp.write(decoded_bytes)
+                tmp_path = tmp.name
+            
+            try:
+                # Initialize ingestion and run OCR
+                ingestion = DocumentIngestion()
+                markdown_text, pages_processed = ingestion.ocr_document(tmp_path)
+                
+                # Validate the extracted text
+                extracted_data = ingestion.extract_invoice_data(markdown_text)
+                issues, _ = ingestion.validate_extraction(extracted_data, markdown_text)
+                
+            finally:
+                # Clean up temp file
+                os.unlink(tmp_path)
+            
+            # Create document preview
+            if ext == 'pdf':
+                doc_preview = html.Iframe(
+                    src=f"data:application/pdf;base64,{content_string}",
+                    style={"width": "100%", "height": "100%", "border": "none"}
+                )
+            else:
+                mime = "image/png" if ext == "png" else f"image/{ext}"
+                doc_preview = html.Img(
+                    src=f"data:{mime};base64,{content_string}",
+                    style={"maxWidth": "100%", "maxHeight": "100%", "objectFit": "contain"}
+                )
+            
+            # Create validation warnings
+            warnings = create_validation_warning(issues) if issues else html.Div()
+            
+            char_count = f"{len(markdown_text):,} characters • {pages_processed} page(s)"
+            
+            return (
+                hide,  # Hide upload section
+                hide,  # Hide loading
+                show,  # Show verification panel
+                filename,  # Filename
+                doc_preview,  # Document viewer
+                markdown_text,  # Text editor value
+                markdown_text,  # Raw text store
+                content_string,  # Document data
+                ext,  # File type
+                char_count,  # Character count
+                warnings,  # Validation warnings
+            )
+            
+        except Exception as e:
+            logger.error(f"OCR failed: {e}")
+            # On error, show a warning but still allow proceeding
+            return (
+                hide,
+                hide,
+                show,
+                filename,
+                html.Div([
+                    html.I(className="bi bi-exclamation-triangle text-warning", style={"fontSize": "48px"}),
+                    html.P(f"OCR processing failed: {str(e)}", className="text-muted mt-2"),
+                ], className="text-center py-5"),
+                f"[OCR FAILED]\n\nError: {str(e)}\n\nYou can manually enter the document text here.",
+                "",
+                content_string,
+                ext,
+                "OCR failed",
+                create_validation_warning(["OCR_FAILED: Could not extract text from document. Manual entry may be required."]),
+            )
+    
+    return no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+
+
+@callback(
+    Output("batch-job-id", "data", allow_duplicate=True),
+    Output("batch-poll-interval", "disabled", allow_duplicate=True),
+    Output("upload-progress-container", "style", allow_duplicate=True),
+    Output("batch-status-text", "children", allow_duplicate=True),
+    Output("batch-progress", "value", allow_duplicate=True),
+    Output("batch-progress", "label", allow_duplicate=True),
+    Output("upload-filename", "children", allow_duplicate=True),
+    Output("ocr-verification-panel", "style", allow_duplicate=True),
+    Output("review-section", "style", allow_duplicate=True),
+    Input("btn-ocr-confirm", "n_clicks"),
+    State("ocr-text-editor", "value"),
+    State("ocr-verify-filename", "children"),
+    State("ocr-document-data", "data"),
+    State("ocr-file-type", "data"),
+    State("queued-files-store", "data"),
+    State("batch-context-input", "value"),
+    prevent_initial_call=True,
+)
+def handle_ocr_confirm_and_process(
+    confirm_clicks, edited_text, filename, doc_data, file_type,
+    queued_files, context_text
+):
+    """
+    Handle OCR confirmation - proceed with batch processing using the (potentially edited) text.
+    """
+    if not confirm_clicks or not edited_text:
+        return (no_update,) * 9
+    
+    hide = {"display": "none"}
+    show = {"display": "block"}
+    
+    # Get primary file and supporting files
+    primary_file = next((f for f in queued_files if f.get("is_primary")), queued_files[0]) if queued_files else None
+    supporting_files = [f for f in queued_files if f.get("index") != primary_file.get("index")] if queued_files and primary_file else []
+    
+    # Decode document content
+    decoded = base64.b64decode(doc_data) if doc_data else b""
+    
+    # Build combined context
+    combined_context_parts = []
+    
+    # Add the verified/edited OCR text as primary context
+    combined_context_parts.append(f"=== Verified Document Text ===\n{edited_text}")
+    
+    if context_text:
+        combined_context_parts.append(f"\n=== User Notes ===\n{context_text}")
+    
+    if supporting_files:
+        combined_context_parts.append("\n=== Supporting Documents ===")
+        for sf in supporting_files:
+            extracted = _extract_text_from_supporting_doc(sf["content"], sf["filename"])
+            combined_context_parts.append(extracted)
+    
+    combined_context = "\n".join(combined_context_parts)
+    
+    invoice = UploadedInvoice(
+        filename=filename or "document",
+        file_type=file_type or "pdf",
+        raw_content=decoded,
+        additional_context=combined_context,
+        ocr_verified=True,  # Mark as verified
+    )
+    
+    job_id = batch_processor.submit_job(invoice)
+    
+    status_msg = f"Processing: {filename}"
+    if supporting_files:
+        status_msg += f" (with {len(supporting_files)} supporting doc(s))"
+    
+    return (
+        job_id,
+        False,  # Enable polling
+        show,   # Show progress container
+        status_msg,
+        0,
+        "0%",
+        filename,
+        hide,   # Hide verification panel
+        hide,   # Hide review section (will show when done)
+    )
+
+
+@callback(
+    Output("ocr-char-count", "children", allow_duplicate=True),
+    Input("ocr-text-editor", "value"),
+    prevent_initial_call=True,
+)
+def update_ocr_char_count(text):
+    """Update character count as user edits."""
+    if not text:
+        return "0 characters"
+    return f"{len(text):,} characters"
+
+
+@callback(
+    Output("ocr-document-col", "style"),
+    Output("ocr-text-col", "style"),
+    Output("ocr-document-col", "md"),
+    Output("ocr-text-col", "md"),
+    Input("ocr-view-mode", "value"),
+    prevent_initial_call=True,
+)
+def toggle_ocr_view_mode(mode):
+    """Toggle between split view, document only, and text only."""
+    show = {}
+    hide = {"display": "none"}
+    
+    if mode == "split":
+        return show, show, 6, 6
+    elif mode == "document":
+        return show, hide, 12, 0
+    elif mode == "text":
+        return hide, show, 0, 12
+    
+    return show, show, 6, 6
+
 
 
 def main():

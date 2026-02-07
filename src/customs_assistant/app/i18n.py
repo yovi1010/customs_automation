@@ -143,6 +143,24 @@ STRINGS = {
             'clear_image': 'Clear',
             'back': 'Back'
         },
+        'ocr': {
+            'complete': 'OCR Complete',
+            'back': 'Back',
+            'confirm_process': 'Confirm & Process',
+            'side_by_side': 'Side by Side',
+            'doc_only': 'Document Only',
+            'text_only': 'Text Only',
+            'orig_doc': 'Original Document',
+            'upload_preview': 'Upload a document to preview',
+            'extracted_text': 'Extracted Text',
+            'editable': 'Editable',
+            'placeholder': 'OCR text will appear here...',
+            'edit_tip': 'Edit directly to correct OCR errors',
+            'processing': 'Processing document...',
+            'running': 'Running OCR to extract text',
+            'issues': 'Potential Issues Detected',
+            'review_tip': 'Please review and correct the extracted text if needed.'
+        },
         'results': {
             'classification_reasoning': 'Classification Reasoning',
             'relevant_rulings': 'Relevant Ruling(s)',
@@ -324,6 +342,24 @@ STRINGS = {
             'new_conversation': 'Нов',
             'clear_image': 'Изчисти',
             'back': 'Назад'
+        },
+        'ocr': {
+            'complete': 'OCR Завършен',
+            'back': 'Назад',
+            'confirm_process': 'Потвърди и Обработи',
+            'side_by_side': 'Екран до екран',
+            'doc_only': 'Само Документ',
+            'text_only': 'Само Текст',
+            'orig_doc': 'Оригинален документ',
+            'upload_preview': 'Качете документ за преглед',
+            'extracted_text': 'Извлечен текст',
+            'editable': 'Редактируем',
+            'placeholder': 'OCR текстът ще се появи тук...',
+            'edit_tip': 'Редактирайте директно за забелязани грешки',
+            'processing': 'Обработка на документ...',
+            'running': 'Извличане на текст чрез OCR',
+            'issues': 'Открити потенциални проблеми',
+            'review_tip': 'Моля прегледайте и коригирайте извлечения текст.'
         },
         'results': {
             'classification_reasoning': 'Обосновка на класификацията',
