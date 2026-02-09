@@ -61,6 +61,7 @@ class Item(BaseModel):
     intended_use: Optional[str] = None
     country_of_origin: Optional[str] = None
     image_base64: Optional[str] = None  # Optional product image
+    language: Optional[str] = None  # Language for response (e.g., "en", "bg")
 
 
 class Alternative(BaseModel):
