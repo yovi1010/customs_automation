@@ -5,19 +5,14 @@ Shared callbacks for navigation and language.
 import logging
 from datetime import datetime
 from dash import Output, Input, State, no_update, ctx
-import dash_bootstrap_components as dbc
 
 from customs_assistant.app.app_factory import app
 from customs_assistant.app.pages.shared.helpers import get_welcome_message, render_chat_history
 from customs_assistant.app.pages.shared.layout import create_header, create_landing_page
 from customs_assistant.app.pages.chat.layout import create_chat_view
 from customs_assistant.app.pages.batch.layout import create_batch_view
-from customs_assistant.core.session import CustomsAssistant
+from customs_assistant.app._state import assistant, logger
 from customs_assistant.app import i18n
-
-# Global assistant for navigation-triggered sessions
-assistant = CustomsAssistant()
-logger = logging.getLogger(__name__)
 
 
 @app.callback(

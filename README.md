@@ -41,17 +41,14 @@ export OPENAI_API_KEY=...
 export ANTHROPIC_API_KEY=...
 export GOOGLE_API_KEY=...
 
-# Run API
-python -m customs_assistant.app.api
+# Run App
+python -m customs_assistant.app.main
 
 # Setup BTI Database (One-time)
 python setup_bti_database.py --csv-dir data/bti_csvs
 
 # Setup ECJ Local Search Index (One-time, see below)
 python setup_ecj_index.py
-
-# Run Chat UI
-python -m customs_assistant.app.chat_ui
 ```
 
 ## Usage
@@ -178,7 +175,7 @@ Note: <https://ec.europa.eu/taxation_customs/dds2/ebti/daily_publications.jsp?La
 
 ## ECJ Local Search (Cost-Effective Alternative)
 
-The default ECJ search uses LLM-powered web search, which can be expensive ($0.01-0.10 per query). 
+The default ECJ search uses LLM-powered web search, which can be expensive ($0.01-0.10 per query).
 The **ECJ Local Search** module provides a free alternative using:
 
 1. **EUR-Lex SPARQL API** - Free access to EU legal data
@@ -249,17 +246,20 @@ python -m customs_assistant.classification.ecj_local_search --search "electronic
 When you deploy to a new server, you have two options:
 
 1. **Rebuild the index** (recommended for fresh data):
+
    ```bash
    python setup_ecj_index.py
    ```
 
 2. **Copy the index** (faster, same data):
+
    ```bash
    # Copy these files from your local machine:
    scp -r src/customs_assistant/data/ecj_index/ server:/path/to/app/src/customs_assistant/data/
    ```
 
 The index consists of:
+
 - `ecj_cases.json` - Case metadata (~2-5 MB)
 - `ecj_embeddings.npy` - Vector embeddings (~10-20 MB)
 - `ecj_metadata.json` - Index metadata
