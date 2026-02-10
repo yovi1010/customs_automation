@@ -35,8 +35,8 @@ def get_taric_url(taric_code: str, lang: str = "en") -> str:
     code_clean = taric_code.replace(".", "").replace(" ", "")
     
     # Map language codes to TARIC lang parameter
-    lang_map = {"en": "EN", "bg": "BG"}
-    taric_lang = lang_map.get(lang, "EN")
+    lang_map = {"en": "en", "bg": "bg"}
+    taric_lang = lang_map.get(lang, "en")
     
     return f"https://ec.europa.eu/taxation_customs/dds2/taric/measures.jsp?Taric={code_clean}&Lang={taric_lang}"
 

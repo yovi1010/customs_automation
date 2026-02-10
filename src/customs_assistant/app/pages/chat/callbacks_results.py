@@ -122,7 +122,7 @@ def show_skeleton_loading(pending_message, current_classification):
     Output("image-preview", "children", allow_duplicate=True),
     Output("pending-message", "data", allow_duplicate=True),
     Output("results-tab-trigger", "data", allow_duplicate=True),
-    Output("processing-status", "data", allow_duplicate=True),
+    Output("processing-status", "data"),
     Input("pending-message", "data"),
     State("session-id", "data"),
     State("uploaded-image", "data"),
