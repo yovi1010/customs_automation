@@ -13,6 +13,7 @@ from customs_assistant.app.components.ocr_verification import (
     create_ocr_verification_panel,
     create_ocr_loading_state
 )
+from customs_assistant.app.components.origin_modal import create_origin_modals
 
 
 def create_batch_view():
@@ -34,6 +35,9 @@ def create_batch_view():
         # OCR Verification Panel (shown after OCR, before processing)
         create_ocr_verification_panel(),
         
+        # Origin determination modals + config store
+        create_origin_modals(),
+        
         # Review Table Section (Initially hidden until processed)
         html.Div(id="review-section", children=[
             dbc.Row([
@@ -53,4 +57,5 @@ def create_batch_view():
         
         # Store for OCR verification state
         dcc.Store(id="ocr-verification-pending", data=False),
+        dcc.Store(id="ocr-pending-invoice-store", data=None),
     ], id="batch-view", style={"display": "none"}, className="p-3")
