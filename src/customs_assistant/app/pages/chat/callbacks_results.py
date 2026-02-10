@@ -166,6 +166,7 @@ def process_message(pending_message, session_id, image_data, messages, lang):
                     session_id=session_id,
                     message=pending_message,
                     image_base64=image_data if image_data else None,
+                    language=lang or "bg",
                 )
             )
         finally:
