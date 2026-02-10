@@ -63,28 +63,70 @@ def handle_reclassify_modal(review_clicks, skip_clicks, accept_clicks, row_data,
     Output("batch-review-table", "rowData", allow_duplicate=True),
     Output("reclassify-modal", "is_open", allow_duplicate=True),
     Output("reclassify-spinner", "style", allow_duplicate=True),
+    Output("reclassify-feedback-toast", "is_open", allow_duplicate=True),
+    Output("reclassify-feedback-toast", "children", allow_duplicate=True),
+    Output("reclassify-feedback-toast", "header", allow_duplicate=True),
+    Output("reclassify-feedback-toast", "icon", allow_duplicate=True),
     Input("btn-reclassify-submit", "n_clicks"),
     State("reclassify-additional-context", "value"),
+    State("reclassify-material", "value"),
+    State("reclassify-intended-use", "value"),
+    State("reclassify-origin-country", "value"),
     State("reclassify-item-store", "data"),
     State("batch-job-id", "data"),
     State("batch-review-table", "rowData"),
     prevent_initial_call=True,
 )
-def handle_reclassify_submit(n_clicks, additional_context, current_item, job_id, current_row_data):
-    """Actually reclassify."""
-    if not n_clicks or not current_item or not job_id or not additional_context or not additional_context.strip():
-        return no_update, no_update, {"display": "none"}
+def handle_reclassify_submit(
+    n_clicks, additional_context, material, intended_use, origin_country,
+    current_item, job_id, current_row_data
+):
+    """Actually reclassify with structured context."""
+    no_feedback = (no_update, no_update, no_update, no_update)
+    
+    if not n_clicks or not current_item or not job_id:
+        return no_update, no_update, {"display": "none"}, *no_feedback
+    
+    # At least one field must be provided
+    has_context = (
+        (additional_context and additional_context.strip()) or
+        (material and material.strip()) or
+        (intended_use and intended_use.strip()) or
+        (origin_country and origin_country.strip())
+    )
+    if not has_context:
+        return no_update, no_update, {"display": "none"}, *no_feedback
     
     line_number = current_item.get("line_number")
-    enhanced_desc = f"{current_item.get('description', '')}\n\nAdditional context: {additional_context.strip()}"
+    old_confidence = current_item.get("classification_confidence", "low")
+
+    # Build enhanced description with additional context
+    desc_parts = [current_item.get("description", "")]
+    if additional_context and additional_context.strip():
+        desc_parts.append(f"\nAdditional context: {additional_context.strip()}")
+    enhanced_desc = "\n".join(desc_parts)
+    
     job = batch_processor.get_job(job_id)
-    if not job: return no_update, False, {"display": "none"}
+    if not job:
+        return no_update, False, {"display": "none"}, *no_feedback
     
     item = next((i for i in job.items if i.line_number == line_number), None)
-    if not item: return no_update, False, {"display": "none"}
+    if not item:
+        return no_update, False, {"display": "none"}, *no_feedback
     
+    # Update item with structured context
     item.description = enhanced_desc
-    item.clarification_needed = ""; item.user_edited = True
+    item.clarification_needed = ""
+    item.user_edited = True
+    item.is_reclassification = True  # Prevent clarification overwrite
+    
+    # Set structured fields for the classifier
+    if material and material.strip():
+        item.material_info = material.strip()
+    if intended_use and intended_use.strip():
+        item.intended_use_info = intended_use.strip()
+    if origin_country and origin_country.strip():
+        item.origin_country = origin_country.strip()
     
     try:
         loop = asyncio.new_event_loop()
@@ -92,10 +134,40 @@ def handle_reclassify_submit(n_clicks, additional_context, current_item, job_id,
         try:
             local_assistant = CustomsAssistant()
             loop.run_until_complete(batch_processor._process_single_item(item, assistant=local_assistant))
-        finally: loop.close()
+        finally:
+            loop.close()
     except Exception as e:
         logger.error(f"Reclassification failed: {e}")
         item.clarification_needed = f"Reclassification failed: {str(e)}"
     
-    updated_rows = [dict(row, description=item.description, taric_code=item.taric_code, hs_code=item.taric_code[:6] if item.taric_code else "", classification_confidence=item.confidence.value if item.confidence else "low", classification_reasoning=item.reasoning or "", clarification_needed=item.clarification_needed or "", origin_country=item.origin_country or "", origin_confidence=item.origin_confidence.value if item.origin_confidence else "", preference_eligible=item.preference_eligible, user_edited=True) if row.get("line_number") == line_number else row for row in current_row_data]
-    return updated_rows, False, {"display": "none"}
+    new_confidence = item.classification_confidence.value if item.classification_confidence else "low"
+    
+    # Build feedback message
+    if new_confidence != old_confidence:
+        conf_display = {"low": "LOW ❌", "medium": "MEDIUM ⚠️", "high": "HIGH ✅"}
+        feedback_msg = f"Confidence changed: {conf_display.get(old_confidence, old_confidence)} → {conf_display.get(new_confidence, new_confidence)}"
+        feedback_header = "Reclassification Complete"
+        feedback_icon = "success" if new_confidence in ("high", "medium") else "warning"
+    else:
+        feedback_msg = f"Confidence unchanged ({new_confidence}). Try providing more specific details."
+        feedback_header = "Reclassification Complete"
+        feedback_icon = "warning"
+    
+    updated_rows = [
+        dict(
+            row,
+            description=item.description,
+            taric_code=item.taric_code,
+            hs_code=item.taric_code[:6] if item.taric_code else "",
+            classification_confidence=item.classification_confidence.value if item.classification_confidence else "low",
+            classification_reasoning=item.classification_reasoning or "",
+            clarification_needed=item.clarification_needed or "",
+            origin_country=item.origin_country or "",
+            origin_confidence=item.origin_confidence.value if item.origin_confidence else "",
+            preference_eligible=item.preference_eligible,
+            user_edited=True,
+        ) if row.get("line_number") == line_number else row
+        for row in current_row_data
+    ]
+    return updated_rows, False, {"display": "none"}, True, feedback_msg, feedback_header, feedback_icon
+

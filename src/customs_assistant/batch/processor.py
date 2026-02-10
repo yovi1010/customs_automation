@@ -488,7 +488,12 @@ class BatchProcessor:
         assistant = assistant or self.assistant
         
         # 1. Classification (with retry for transient errors)
-        cl_result = await retry_async(assistant.classify, item.description)
+        cl_result = await retry_async(
+            assistant.classify,
+            item.description,
+            material=item.material_info,
+            intended_use=item.intended_use_info,
+        )
         item.taric_code = cl_result.taric_code
         item.taric_description = cl_result.description
         item.classification_reasoning = cl_result.reasoning
@@ -542,7 +547,14 @@ class BatchProcessor:
         item.valuation_confidence = ConfidenceLevel.MEDIUM # Placeholder
         
         # Generate clarification prompt for low-confidence items
-        if item.classification_confidence == ConfidenceLevel.LOW or item.origin_confidence == ConfidenceLevel.LOW:
-            item.clarification_needed = generate_clarification_prompt(item)
+        if item.is_reclassification:
+            # On reclassification: clear clarification if confidence improved
+            if item.classification_confidence != ConfidenceLevel.LOW and item.origin_confidence != ConfidenceLevel.LOW:
+                item.clarification_needed = ""
+            # else: keep existing clarification (don't overwrite with generic prompt)
+        else:
+            # Initial classification: auto-generate clarification for low-confidence
+            if item.classification_confidence == ConfidenceLevel.LOW or item.origin_confidence == ConfidenceLevel.LOW:
+                item.clarification_needed = generate_clarification_prompt(item)
         
         return item

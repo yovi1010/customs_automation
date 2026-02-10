@@ -267,9 +267,40 @@ def create_review_table():
                 dbc.Textarea(
                     id="reclassify-additional-context",
                     placeholder=t("modal.placeholder_context"),
-                    style={"height": "100px"},
+                    style={"height": "80px"},
                     className="mb-3"
                 ),
+                # Structured fields for better classification
+                html.Hr(),
+                html.Small("Structured details (optional — improves accuracy):", className="text-muted d-block mb-2"),
+                dbc.Row([
+                    dbc.Col([
+                        dbc.Label("Material / Composition", className="small fw-bold"),
+                        dbc.Input(
+                            id="reclassify-material",
+                            placeholder="e.g. stainless steel, 70% cotton 30% polyester",
+                            size="sm",
+                        ),
+                    ], md=6),
+                    dbc.Col([
+                        dbc.Label("Intended Use / Function", className="small fw-bold"),
+                        dbc.Input(
+                            id="reclassify-intended-use",
+                            placeholder="e.g. industrial machinery part, retail consumer use",
+                            size="sm",
+                        ),
+                    ], md=6),
+                ], className="mb-2"),
+                dbc.Row([
+                    dbc.Col([
+                        dbc.Label("Country of Origin", className="small fw-bold"),
+                        dbc.Input(
+                            id="reclassify-origin-country",
+                            placeholder="e.g. CN, VN, DE",
+                            size="sm",
+                        ),
+                    ], md=6),
+                ], className="mb-3"),
             ]),
             dbc.ModalFooter([
                 dbc.Button(t("modal.skip"), id="btn-reclassify-skip", color="secondary", outline=True),
@@ -301,5 +332,16 @@ def create_review_table():
                 dbc.Button(t("modal.export_all"), id="btn-export-all-flagged", color="primary"),
             ]),
         ], id="export-validation-modal", is_open=False, centered=True),
+        
+        # Toast for reclassification feedback
+        dbc.Toast(
+            id="reclassify-feedback-toast",
+            header="Reclassification Complete",
+            is_open=False,
+            dismissable=True,
+            duration=6000,
+            icon="success",
+            style={"position": "fixed", "top": 20, "right": 20, "width": 380, "zIndex": 9999},
+        ),
         
     ], id="table-container")
