@@ -267,3 +267,65 @@
 .ag-theme-alpine .ag-cell[col-id="status"] {
     transition: background-color 0.2s ease;
 }
+
+
+/* ============================================
+   TARIC Hierarchy Accordion
+   ============================================ */
+.hierarchy-section {
+    border-top: 1px solid var(--ca-border);
+    padding-top: 1rem;
+}
+
+.hierarchy-accordion .accordion-item {
+    border: none;
+    border-bottom: 1px solid var(--ca-border);
+}
+
+.hierarchy-accordion .accordion-button {
+    padding: 0.75rem 1rem;
+    font-size: 0.9rem;
+    background-color: transparent;
+}
+
+.hierarchy-accordion .accordion-button:not(.collapsed) {
+    background-color: var(--ca-bg-subtle);
+    box-shadow: none;
+}
+
+.hierarchy-accordion .accordion-body {
+    padding: 0.75rem 1rem;
+    font-size: 0.85rem;
+    background-color: #f8f9fa;
+}
+
+/* ============================================
+   Processing Status Indicators
+   ============================================ */
+.processing-status {
+    background: linear-gradient(135deg, #f8f9fa 0%, #ffffff 100%);
+    border-radius: 8px;
+    border: 1px solid var(--ca-border);
+}
+
+.processing-status .bi-check-circle-fill {
+    font-size: 0.8rem;
+}
+
+.processing-status .bi-circle {
+    font-size: 0.4rem;
+    vertical-align: middle;
+}
+
+/* ============================================
+   TARIC Code Link Styling
+   ============================================ */
+a.result-hero-code {
+    color: var(--ca-primary);
+    transition: color 0.15s ease;
+}
+
+a.result-hero-code:hover {
+    color: var(--ca-primary-light);
+    text-decoration: underline !important;
+}
