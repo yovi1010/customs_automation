@@ -67,8 +67,13 @@ class ProcessedLineItem(BaseModel):
     # Clarification for low-confidence items
     clarification_needed: Optional[str] = None
     
+    # Structured additional context (for reclassification)
+    material_info: Optional[str] = None
+    intended_use_info: Optional[str] = None
+    
     # Edit tracking
     user_edited: bool = False
+    is_reclassification: bool = False  # Flag to distinguish initial vs reclassification
     
 class BatchJob(BaseModel):
     """A batch processing job."""
