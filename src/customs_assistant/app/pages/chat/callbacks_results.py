@@ -16,6 +16,10 @@ from customs_assistant.app.pages.shared.helpers import (
     render_skeleton_results,
     _smart_truncate,
 )
+from customs_assistant.app.pages.shared.taric_helpers import (
+    render_taric_code_link,
+    render_taric_hierarchy_accordion,
+)
 from customs_assistant.app.i18n import t
 
 
@@ -64,6 +68,7 @@ def switch_results_tab(class_clicks, origin_clicks, ecj_clicks, bti_clicks, trig
     Output("ecj-result", "children", allow_duplicate=True),
     Output("bti-result", "children", allow_duplicate=True),
     Output("origin-result", "children", allow_duplicate=True),
+    Output("processing-status", "data", allow_duplicate=True),
     Input("pending-message", "data"),
     State("classification-result", "children"),
     prevent_initial_call=True,
@@ -71,10 +76,37 @@ def switch_results_tab(class_clicks, origin_clicks, ecj_clicks, bti_clicks, trig
 def show_skeleton_loading(pending_message, current_classification):
     """Show skeleton loading in results panel when processing starts."""
     if not pending_message:
-        return no_update, no_update, no_update, no_update
+        return no_update, no_update, no_update, no_update, no_update
+    
+    # Progressive loading status with stages
+    status_display = html.Div([
+        html.Div([
+            html.I(className="bi bi-check-circle-fill text-success me-2"),
+            html.Span(t("chat.status_received"), className="small"),
+        ], className="mb-2"),
+        html.Div([
+            dbc.Spinner(size="sm", color="primary"),
+            html.Span(t("chat.status_analyzing"), className="small ms-2"),
+        ], className="mb-2"),
+        html.Div([
+            html.I(className="bi bi-circle text-muted me-2", style={"fontSize": "0.5rem"}),
+            html.Span(t("chat.status_classifying"), className="small text-muted"),
+        ], className="mb-2"),
+        html.Div([
+            html.I(className="bi bi-circle text-muted me-2", style={"fontSize": "0.5rem"}),
+            html.Span(t("chat.status_searching"), className="small text-muted"),
+        ]),
+    ], className="p-3 processing-status")
     
     skeleton = render_skeleton_results()
-    return skeleton, skeleton, skeleton, skeleton
+    
+    initial_status = {
+        "stage": "analyzing",
+        "message": t("chat.status_analyzing"),
+        "partial_result": None,
+    }
+    
+    return status_display, skeleton, skeleton, skeleton, initial_status
 
 
 @app.callback(
@@ -90,16 +122,21 @@ def show_skeleton_loading(pending_message, current_classification):
     Output("image-preview", "children", allow_duplicate=True),
     Output("pending-message", "data", allow_duplicate=True),
     Output("results-tab-trigger", "data", allow_duplicate=True),
+    Output("processing-status", "data", allow_duplicate=True),
     Input("pending-message", "data"),
     State("session-id", "data"),
     State("uploaded-image", "data"),
     State("chat-messages", "data"),
+    State("lang-store", "data"),
     prevent_initial_call=True,
 )
-def process_message(pending_message, session_id, image_data, messages):
+def process_message(pending_message, session_id, image_data, messages, lang):
     """Process user message and get assistant response."""
     if not pending_message:
-        return (no_update,) * 12
+        return (no_update,) * 13
+    
+    # Default language fallback
+    lang = lang or "bg"
     
     # Create session if needed
     if not session_id:
@@ -129,6 +166,7 @@ def process_message(pending_message, session_id, image_data, messages):
                     session_id=session_id,
                     message=pending_message,
                     image_base64=image_data if image_data else None,
+                    language=lang or "bg",
                 )
             )
         finally:
@@ -151,6 +189,7 @@ def process_message(pending_message, session_id, image_data, messages):
             session_id,
             "", None, "",
             no_update,
+            {"stage": "error", "message": str(e), "partial_result": None},
         )
     
     # Add assistant response to history
@@ -180,8 +219,12 @@ def process_message(pending_message, session_id, image_data, messages):
         confidence_level = c.confidence.value.lower()
         confidence_icons = {"high": "✓", "medium": "!", "low": "✗"}
         
+        # Get the raw TARIC code (remove formatting)
+        taric_code_raw = c.taric_code if hasattr(c, 'taric_code') else c.taric_code_formatted.replace(".", "")
+        
         classification_result = html.Div([
-            html.Div(c.taric_code_formatted, className="result-hero-code mb-3"),
+            # TARIC code with hyperlink to EU database
+            render_taric_code_link(taric_code_raw, c.taric_code_formatted, lang),
             html.P(c.description, className="text-muted mb-3", style={"fontSize": "1rem"}),
             html.Div([
                 html.Span([
@@ -189,10 +232,12 @@ def process_message(pending_message, session_id, image_data, messages):
                     f"{confidence_level.upper()} CONFIDENCE"
                 ], className=f"confidence-hero {confidence_level}")
             ], className="mb-4"),
+            # Collapsible classification hierarchy tree
+            render_taric_hierarchy_accordion(taric_code_raw),
             html.Div([
                 html.H6([html.I(className="bi bi-lightbulb me-2"), t("results.classification_reasoning")]),
                 dcc.Markdown(c.reasoning or "", className="mb-0"),
-            ], className="reasoning-card"),
+            ], className="reasoning-card mt-4"),
         ])
     
     if response.ecj_rulings:
@@ -327,6 +372,17 @@ def process_message(pending_message, session_id, image_data, messages):
     
     stage_badge = response.stage.value.replace("_", " ").title()
     
+    # Final processing status - complete
+    final_status = {
+        "stage": "complete",
+        "message": t("chat.status_complete") if hasattr(t, '__call__') else "Complete",
+        "partial_result": {
+            "taric_code": response.classification.taric_code_formatted if response.classification else None,
+            "ecj_count": len(response.ecj_rulings) if response.ecj_rulings else 0,
+            "bti_count": len(response.classification.bti_references) if response.classification and response.classification.bti_references else 0,
+        },
+    }
+    
     return (
         render_chat_history(messages),
         messages,
@@ -340,6 +396,7 @@ def process_message(pending_message, session_id, image_data, messages):
         None,  # Clear image preview
         "",  # Clear pending message
         datetime.now().timestamp(),  # Trigger tab switch to classification
+        final_status,
     )
 
 
