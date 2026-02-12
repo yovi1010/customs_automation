@@ -28,73 +28,77 @@ class HistoricalGoodsRepository:
         self._init_db()
 
     def _init_db(self):
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS historical_goods (
-                id TEXT PRIMARY KEY,
-                taric_code TEXT NOT NULL,
-                description TEXT NOT NULL,
-                country_of_origin TEXT NOT NULL,
-                physical_characteristics TEXT,
-                quality_grade TEXT,
-                brand_reputation TEXT,
-                export_date TEXT NOT NULL,
-                commercial_level TEXT,
-                quantity TEXT NOT NULL,
-                unit TEXT NOT NULL,
-                customs_value_eur TEXT NOT NULL,
-                valuation_method_used TEXT,
-                source TEXT,
-                commercially_interchangeable INTEGER,
-                created_at TEXT
-            )
-        """)
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS historical_goods (
+                    id TEXT PRIMARY KEY,
+                    taric_code TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    country_of_origin TEXT NOT NULL,
+                    physical_characteristics TEXT,
+                    quality_grade TEXT,
+                    brand_reputation TEXT,
+                    export_date TEXT NOT NULL,
+                    commercial_level TEXT,
+                    quantity TEXT NOT NULL,
+                    unit TEXT NOT NULL,
+                    customs_value_eur TEXT NOT NULL,
+                    valuation_method_used TEXT,
+                    source TEXT,
+                    commercially_interchangeable INTEGER,
+                    created_at TEXT
+                )
+            """)
 
-        # Create indices for faster searches
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_historical_goods_taric ON historical_goods(taric_code)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_historical_goods_country ON historical_goods(country_of_origin)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_historical_goods_date ON historical_goods(export_date)")
+            # Create indices for faster searches
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_historical_goods_taric ON historical_goods(taric_code)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_historical_goods_country ON historical_goods(country_of_origin)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_historical_goods_date ON historical_goods(export_date)")
+            conn.commit()
 
-        conn.commit()
-        conn.close()
+    def _validate_record(self, record: HistoricalGoodRecord):
+        """Basic validation for the record."""
+        if not record.taric_code or not record.taric_code.isdigit():
+            raise ValueError(f"Invalid TARIC code: {record.taric_code}. Must be numeric.")
+        if len(record.taric_code) not in [8, 10]:
+            # TARIC codes are typically 8 or 10 digits
+            pass # Keep it flexible but could log a warning
 
     def add_record(self, record: HistoricalGoodRecord) -> str:
+        self._validate_record(record)
         if not record.id:
             record.id = str(uuid4())
 
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            INSERT INTO historical_goods (
-                id, taric_code, description, country_of_origin,
-                physical_characteristics, quality_grade, brand_reputation,
-                export_date, commercial_level, quantity, unit,
-                customs_value_eur, valuation_method_used, source,
-                commercially_interchangeable, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            record.id,
-            record.taric_code,
-            record.description,
-            record.country_of_origin,
-            record.physical_characteristics,
-            record.quality_grade,
-            record.brand_reputation,
-            record.export_date.isoformat(),
-            record.commercial_level,
-            str(record.quantity),
-            record.unit,
-            str(record.customs_value_eur),
-            record.valuation_method_used,
-            record.source,
-            1 if record.commercially_interchangeable else 0,
-            record.created_at.isoformat()
-        ))
-
-        conn.commit()
-        conn.close()
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO historical_goods (
+                    id, taric_code, description, country_of_origin,
+                    physical_characteristics, quality_grade, brand_reputation,
+                    export_date, commercial_level, quantity, unit,
+                    customs_value_eur, valuation_method_used, source,
+                    commercially_interchangeable, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                record.id,
+                record.taric_code,
+                record.description,
+                record.country_of_origin,
+                record.physical_characteristics,
+                record.quality_grade,
+                record.brand_reputation,
+                record.export_date.isoformat(),
+                record.commercial_level,
+                str(record.quantity),
+                record.unit,
+                str(record.customs_value_eur),
+                record.valuation_method_used,
+                record.source,
+                1 if record.commercially_interchangeable else 0,
+                record.created_at.isoformat()
+            ))
+            conn.commit()
         return record.id
 
     def _row_to_record(self, row) -> HistoricalGoodRecord:
@@ -118,25 +122,23 @@ class HistoricalGoodsRepository:
         )
 
     def find_identical(self, criteria: IdenticalGoodsCriteria) -> Optional[MethodBResult]:
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.cursor()
+            query = """
+                SELECT * FROM historical_goods
+                WHERE taric_code = ?
+                AND country_of_origin = ?
+                AND export_date BETWEEN ? AND ?
+            """
+            params = [
+                criteria.taric_code,
+                criteria.country_of_origin,
+                criteria.export_date_start.isoformat(),
+                criteria.export_date_end.isoformat()
+            ]
 
-        query = """
-            SELECT * FROM historical_goods
-            WHERE taric_code = ?
-            AND country_of_origin = ?
-            AND export_date BETWEEN ? AND ?
-        """
-        params = [
-            criteria.taric_code,
-            criteria.country_of_origin,
-            criteria.export_date_start.isoformat(),
-            criteria.export_date_end.isoformat()
-        ]
-
-        cursor.execute(query, params)
-        rows = cursor.fetchall()
-        conn.close()
+            cursor.execute(query, params)
+            rows = cursor.fetchall()
 
         if not rows:
             return None
@@ -163,31 +165,29 @@ class HistoricalGoodsRepository:
         return best_result
 
     def find_similar(self, criteria: SimilarGoodsCriteria) -> Optional[MethodCResult]:
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-
         # Relaxed matching: same HS chapter (first 4 digits)
         hs_chapter = criteria.taric_code[:4]
 
-        query = """
-            SELECT * FROM historical_goods
-            WHERE substr(taric_code, 1, 4) = ?
-            AND country_of_origin = ?
-            AND export_date BETWEEN ? AND ?
-        """
-        params = [
-            hs_chapter,
-            criteria.country_of_origin,
-            criteria.export_date_start.isoformat(),
-            criteria.export_date_end.isoformat()
-        ]
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.cursor()
+            query = """
+                SELECT * FROM historical_goods
+                WHERE substr(taric_code, 1, 4) = ?
+                AND country_of_origin = ?
+                AND export_date BETWEEN ? AND ?
+            """
+            params = [
+                hs_chapter,
+                criteria.country_of_origin,
+                criteria.export_date_start.isoformat(),
+                criteria.export_date_end.isoformat()
+            ]
 
-        if criteria.commercially_interchangeable:
-            query += " AND commercially_interchangeable = 1"
+            if criteria.commercially_interchangeable:
+                query += " AND commercially_interchangeable = 1"
 
-        cursor.execute(query, params)
-        rows = cursor.fetchall()
-        conn.close()
+            cursor.execute(query, params)
+            rows = cursor.fetchall()
 
         if not rows:
             return None
