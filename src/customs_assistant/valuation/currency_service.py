@@ -8,6 +8,8 @@ from typing import Optional, Tuple
 import requests
 from pydantic import BaseModel, Field
 
+from customs_assistant.core.config import ECBConfig, get_ecb_config
+
 logger = logging.getLogger(__name__)
 
 class ExchangeRate(BaseModel):
@@ -20,12 +22,14 @@ class UnsupportedCurrencyError(Exception):
     pass
 
 class CurrencyService:
-    def __init__(self, db_path: str = "rates.db"):
-        self.db_path = db_path
+    def __init__(self, config: Optional[ECBConfig] = None, db_path: Optional[str] = None):
+        self.config = config or get_ecb_config()
+        self.db_path = db_path or self.config.db_path
         self._init_db()
 
     def _init_db(self):
-        with sqlite3.connect(self.db_path) as conn:
+        conn = sqlite3.connect(self.db_path)
+        try:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS rates (
                     currency TEXT,
@@ -35,6 +39,8 @@ class CurrencyService:
                     PRIMARY KEY (currency, reference_date)
                 )
             """)
+        finally:
+            conn.close()
 
     def _get_penultimate_wednesday(self, date: datetime.date) -> datetime.date:
         """
@@ -102,7 +108,8 @@ class CurrencyService:
             ) from e
 
     def _get_cached_rate(self, currency: str, date: datetime.date) -> Optional[Decimal]:
-        with sqlite3.connect(self.db_path) as conn:
+        conn = sqlite3.connect(self.db_path)
+        try:
             cursor = conn.execute(
                 "SELECT rate FROM rates WHERE currency = ? AND reference_date = ?",
                 (currency, date.isoformat())
@@ -110,10 +117,13 @@ class CurrencyService:
             row = cursor.fetchone()
             if row:
                 return Decimal(row[0])
+        finally:
+            conn.close()
         return None
 
     def _get_latest_cached_before(self, currency: str, date: datetime.date) -> Optional[Tuple[Decimal, datetime.date]]:
-        with sqlite3.connect(self.db_path) as conn:
+        conn = sqlite3.connect(self.db_path)
+        try:
             cursor = conn.execute(
                 "SELECT rate, reference_date FROM rates WHERE currency = ? AND reference_date < ? ORDER BY reference_date DESC LIMIT 1",
                 (currency, date.isoformat())
@@ -121,20 +131,26 @@ class CurrencyService:
             row = cursor.fetchone()
             if row:
                 return Decimal(row[0]), datetime.date.fromisoformat(row[1])
+        finally:
+            conn.close()
         return None
 
     def _cache_rate(self, currency: str, rate: Decimal, date: datetime.date):
-        with sqlite3.connect(self.db_path) as conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO rates (currency, rate, reference_date, fetched_at) VALUES (?, ?, ?, ?)",
-                (currency, str(rate), date.isoformat(), datetime.datetime.now().isoformat())
-            )
+        conn = sqlite3.connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO rates (currency, rate, reference_date, fetched_at) VALUES (?, ?, ?, ?)",
+                    (currency, str(rate), date.isoformat(), datetime.datetime.now().isoformat())
+                )
+        finally:
+            conn.close()
 
     def _fetch_from_ecb(self, currency: str, date: datetime.date) -> Decimal:
         # SDMX URL
         # Fetch a small range ending on date to find the most recent published rate
         start_date = date - datetime.timedelta(days=5)
-        url = f"https://data-api.ecb.europa.eu/service/data/EXR/D.{currency}.EUR.SP00.A"
+        url = self.config.api_url.format(currency=currency)
         params = {
             "startPeriod": start_date.isoformat(),
             "endPeriod": date.isoformat(),
