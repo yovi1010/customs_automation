@@ -145,7 +145,7 @@ def update_confidence_summary(row_data):
     low = sum(1 for r in row_data if r.get("classification_confidence") == "low")
     edit = sum(1 for r in row_data if r.get("clarification_needed"))
     total = len(row_data)
-    return ({"display": "block"}, {"display": "flex"}, str(high), str(med), str(low), str(edit), str(total), str(high), str(med), str(low), str(edit), ({"display": "inline-block"} if low > 0 else {"display": "none"}), row_data)
+    return ({"display": "block"}, {"display": "flex"}, str(high), str(med), str(low), str(edit), str(total), str(high), str(med), str(low), str(edit), {"display": "inline-block"}, row_data)
 
 
 @app.callback(
