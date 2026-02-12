@@ -12,13 +12,14 @@ from customs_assistant.core.session import CustomsAssistant
 @app.callback(
     Output("bulk-actions-toolbar", "style"),
     Output("bulk-selected-count", "children"),
+    Output("selection-hint", "style"),
     Input("batch-review-table", "selectedRows"),
 )
 def toggle_bulk_toolbar(selected_rows):
     """Show toolbar when >1 item selected."""
     if not selected_rows or len(selected_rows) < 2:
-        return {"display": "none"}, ""
-    return {"display": "flex"}, f"{len(selected_rows)} items"
+        return {"display": "none"}, "", {"display": "block"}
+    return {"display": "flex"}, f"{len(selected_rows)} items", {"display": "none"}
 
 @app.callback(
     Output("batch-review-table", "rowData", allow_duplicate=True),

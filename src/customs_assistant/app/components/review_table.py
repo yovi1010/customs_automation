@@ -113,6 +113,17 @@ def create_review_table():
     
     columnDefs = [
         {
+            "headerName": "",
+            "field": "checkbox",
+            "checkboxSelection": True,
+            "headerCheckboxSelection": True,
+            "width": 50,
+            "pinned": "left",
+            "lockPinned": True,
+            "sortable": False,
+            "filter": False,
+        },
+        {
             "headerName": t("table.line_number"), 
             "field": "line_number", 
             "width": 55, 
@@ -218,6 +229,15 @@ def create_review_table():
     return html.Div([
         # Confidence summary and filter buttons
         create_confidence_summary(),
+
+        html.Div(
+            html.Small([
+                html.I(className="bi bi-info-circle me-1"),
+                "Tip: Select rows using checkboxes for bulk actions"
+            ], className="text-muted"),
+            id="selection-hint",
+            className="mb-2",
+        ),
         
         # Bulk actions toolbar (initially hidden)
         html.Div([
