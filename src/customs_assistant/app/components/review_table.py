@@ -68,25 +68,25 @@ def create_confidence_summary():
         html.Div([
             dbc.ButtonGroup([
                 dbc.Button([
-                    f"{t('table.all')} ", 
+                    f"{t('table.all')} (Alt+1) ",
                     dbc.Badge(id="filter-count-all", children="0", color="light", text_color="dark", className="ms-1")
-                ], id="filter-all", color="secondary", outline=True, size="sm", active=True),
+                ], id="filter-all", color="secondary", outline=True, size="sm", active=True, accessKey="1", className="px-2"),
                 dbc.Button([
-                    f"✅ {t('table.high')} ", 
+                    f"✅ {t('table.high')} (Alt+2) ",
                     dbc.Badge(id="filter-count-high", children="0", color="light", text_color="success", className="ms-1")
-                ], id="filter-high", color="success", outline=True, size="sm"),
+                ], id="filter-high", color="success", outline=True, size="sm", accessKey="2", className="px-2"),
                 dbc.Button([
-                    f"⚠️ {t('table.medium')} ", 
+                    f"⚠️ {t('table.medium')} (Alt+3) ",
                     dbc.Badge(id="filter-count-medium", children="0", color="light", text_color="warning", className="ms-1")
-                ], id="filter-medium", color="warning", outline=True, size="sm"),
+                ], id="filter-medium", color="warning", outline=True, size="sm", accessKey="3", className="px-2"),
                 dbc.Button([
-                    f"❌ {t('table.low')} ", 
+                    f"❌ {t('table.low')} (Alt+4) ",
                     dbc.Badge(id="filter-count-low", children="0", color="light", text_color="danger", className="ms-1")
-                ], id="filter-low", color="danger", outline=True, size="sm"),
+                ], id="filter-low", color="danger", outline=True, size="sm", accessKey="4", className="px-2"),
                 dbc.Button([
-                    f"🔧 {t('table.needs_edit')} ", 
+                    f"🔧 {t('table.needs_edit')} (Alt+5) ",
                     dbc.Badge(id="filter-count-edit", children="0", color="light", text_color="info", className="ms-1")
-                ], id="filter-needs-edit", color="info", outline=True, size="sm"),
+                ], id="filter-needs-edit", color="info", outline=True, size="sm", accessKey="5", className="px-2"),
             ], className="mb-3"),
             
             # Review low confidence items button
@@ -97,7 +97,7 @@ def create_confidence_summary():
                 outline=True,
                 size="sm",
                 className="ms-3",
-                style={"display": "none"}
+                # style={"display": "none"} # Removed as per ticket #3
             ),
         ], id="filter-buttons-row", style={"display": "none"}),
         
@@ -138,6 +138,22 @@ def create_review_table():
             "width": 115,
             "cellEditor": "agTextCellEditor",
             "pinned": "left"
+        },
+        {
+            "headerName": f"⚠️ {t('table.clarification_needed')}",
+            "field": "clarification_needed",
+            "editable": True,
+            "flex": 1,
+            "minWidth": 150,
+            "cellEditor": "agLargeTextCellEditor",
+            "cellEditorParams": {"maxLength": 500, "rows": 3},
+            "cellStyle": {
+                "styleConditions": [
+                    {"condition": "params.value && params.value.length > 0", "style": {"backgroundColor": "#fff3cd", "color": "#856404", "whiteSpace": "nowrap", "overflow": "hidden", "textOverflow": "ellipsis"}},
+                ],
+                "defaultStyle": {"whiteSpace": "nowrap", "overflow": "hidden", "textOverflow": "ellipsis"}
+            },
+            "tooltipField": "clarification_needed",
         },
         {
             "headerName": t("table.conf"), 
@@ -196,28 +212,23 @@ def create_review_table():
                 ]
             }
         },
-        {
-            "headerName": f"⚠️ {t('table.clarification_needed')}",
-            "field": "clarification_needed",
-            "editable": True,
-            "flex": 1.5,
-            "minWidth": 180,
-            "cellEditor": "agLargeTextCellEditor",
-            "cellEditorParams": {"maxLength": 500, "rows": 3},
-            "cellStyle": {
-                "styleConditions": [
-                    {"condition": "params.value && params.value.length > 0", "style": {"backgroundColor": "#fff3cd", "color": "#856404", "whiteSpace": "nowrap", "overflow": "hidden", "textOverflow": "ellipsis"}},
-                ],
-                "defaultStyle": {"whiteSpace": "nowrap", "overflow": "hidden", "textOverflow": "ellipsis"}
-            },
-            "tooltipField": "clarification_needed",
-        },
     ]
 
     return html.Div([
         # Confidence summary and filter buttons
         create_confidence_summary(),
         
+        # Bulk actions toolbar (initially hidden)
+        html.Div([
+            html.Span("Selected items: ", className="me-2 fw-bold"),
+            html.Span(id="bulk-selected-count", className="me-3"),
+            dbc.ButtonGroup([
+                dbc.Button([html.I(className="bi bi-check2-all me-2"), "Mark all reviewed"], id="btn-bulk-review", color="success", size="sm", outline=True),
+                dbc.Button([html.I(className="bi bi-globe me-2"), "Set origin for all"], id="btn-bulk-origin", color="primary", size="sm", outline=True),
+                dbc.Button([html.I(className="bi bi-arrow-repeat me-2"), "Re-classify selected"], id="btn-bulk-reclassify", color="warning", size="sm", outline=True),
+            ]),
+        ], id="bulk-actions-toolbar", className="mb-2 p-2 bg-light border rounded align-items-center", style={"display": "none"}),
+
         # AG Grid table
         dag.AgGrid(
             id="batch-review-table",
@@ -227,7 +238,7 @@ def create_review_table():
             className="ag-theme-alpine",
             columnSize="sizeToFit",
             dashGridOptions={
-                "rowSelection": "single", 
+                "rowSelection": "multiple",
                 "animateRows": False,  # Disable to prevent layout shifts
                 "tooltipShowDelay": 500,
                 "suppressRowHoverHighlight": False,
@@ -343,5 +354,18 @@ def create_review_table():
             icon="success",
             style={"position": "fixed", "top": 20, "right": 20, "width": 380, "zIndex": 9999},
         ),
+
+        # Bulk origin modal
+        dbc.Modal([
+            dbc.ModalHeader(dbc.ModalTitle("Set Origin for Selected Items")),
+            dbc.ModalBody([
+                dbc.Label("Country of Origin"),
+                dbc.Input(id="bulk-origin-input", placeholder="e.g. CN, US, DE", type="text"),
+            ]),
+            dbc.ModalFooter([
+                dbc.Button("Cancel", id="btn-bulk-origin-cancel", color="secondary", outline=True),
+                dbc.Button("Apply", id="btn-bulk-origin-submit", color="primary"),
+            ]),
+        ], id="bulk-origin-modal", is_open=False, centered=True),
         
     ], id="table-container")
