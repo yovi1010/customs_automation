@@ -41,9 +41,12 @@ app.layout = dbc.Container([
 ], fluid=True, className="p-0", style={"minHeight": "100vh", "backgroundColor": "#f8f9fa"})
 
 
+import os
+
 def main():
     """Run the Dash server."""
-    app.run(debug=True, host="0.0.0.0", port=8050)
+    port = int(os.environ.get("PORT", 8050))
+    app.run(debug=True, host="0.0.0.0", port=port)
 
 
 if __name__ == "__main__":

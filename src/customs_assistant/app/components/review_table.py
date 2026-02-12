@@ -272,31 +272,31 @@ def create_review_table():
                 ),
                 # Structured fields for better classification
                 html.Hr(),
-                html.Small("Structured details (optional — improves accuracy):", className="text-muted d-block mb-2"),
+                html.Small(t("modal.structured_details"), className="text-muted d-block mb-2"),
                 dbc.Row([
                     dbc.Col([
-                        dbc.Label("Material / Composition", className="small fw-bold"),
+                        dbc.Label(t("modal.material"), className="small fw-bold"),
                         dbc.Input(
                             id="reclassify-material",
-                            placeholder="e.g. stainless steel, 70% cotton 30% polyester",
+                            placeholder=t("modal.placeholder_material"),
                             size="sm",
                         ),
                     ], md=6),
                     dbc.Col([
-                        dbc.Label("Intended Use / Function", className="small fw-bold"),
+                        dbc.Label(t("modal.intended_use"), className="small fw-bold"),
                         dbc.Input(
                             id="reclassify-intended-use",
-                            placeholder="e.g. industrial machinery part, retail consumer use",
+                            placeholder=t("modal.placeholder_intended_use"),
                             size="sm",
                         ),
                     ], md=6),
                 ], className="mb-2"),
                 dbc.Row([
                     dbc.Col([
-                        dbc.Label("Country of Origin", className="small fw-bold"),
+                        dbc.Label(t("modal.origin_country"), className="small fw-bold"),
                         dbc.Input(
                             id="reclassify-origin-country",
-                            placeholder="e.g. CN, VN, DE",
+                            placeholder=t("modal.placeholder_origin_country"),
                             size="sm",
                         ),
                     ], md=6),
@@ -336,7 +336,7 @@ def create_review_table():
         # Toast for reclassification feedback
         dbc.Toast(
             id="reclassify-feedback-toast",
-            header="Reclassification Complete",
+            header=t("modal.reclassification_complete"),
             is_open=False,
             dismissable=True,
             duration=6000,

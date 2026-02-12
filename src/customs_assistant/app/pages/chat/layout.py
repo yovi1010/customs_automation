@@ -12,7 +12,7 @@ def create_chat_area():
     """Create the chat input and history area."""
     return dbc.Card([
         dbc.CardHeader([
-            html.Span("Chat", className="me-auto"),
+            html.Span(t("chat.title"), className="me-auto"),
             dbc.Button([html.I(className="bi bi-arrow-clockwise me-1"), t("chat.new_conversation")], 
                       id="btn-new-conversation", color="link", size="sm", className="text-muted p-0"),
         ], className="d-flex align-items-center", style={"flexShrink": "0"}),
@@ -97,18 +97,18 @@ def create_results_panel():
                         html.P(t("chat.describe_product"), className="text-muted mb-2"),
                         html.Small(t("chat.click_example"), className="text-muted d-block mb-1"),
                         html.Div([
-                            dbc.Badge("Stainless steel kitchen knife", id={"type": "example-badge", "index": 0}, 
+                            dbc.Badge(t("examples.knife"), id={"type": "example-badge", "index": 0},
                                      color="light", text_color="primary", className="me-1 mb-1 example-badge", 
                                      style={"cursor": "pointer", "transition": "all 0.2s"}),
-                            dbc.Badge("Cotton t-shirt from Vietnam", id={"type": "example-badge", "index": 1}, 
+                            dbc.Badge(t("examples.tshirt"), id={"type": "example-badge", "index": 1},
                                      color="light", text_color="primary", className="me-1 mb-1 example-badge", 
                                      style={"cursor": "pointer", "transition": "all 0.2s"}),
-                            dbc.Badge("Lithium-ion battery pack", id={"type": "example-badge", "index": 2}, 
+                            dbc.Badge(t("examples.battery"), id={"type": "example-badge", "index": 2},
                                      color="light", text_color="primary", className="mb-1 example-badge", 
                                      style={"cursor": "pointer", "transition": "all 0.2s"}),
                         ], id="example-badges-container")
                     ])),
-                ], className="tab-pane", id="tab-pane-classification"),
+                ], className="tab-pane", id="tab-pane-classification", style={"display": "block"}),
                 
                 # Origin tab content
                 html.Div([
