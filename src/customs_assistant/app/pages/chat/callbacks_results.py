@@ -112,7 +112,7 @@ def show_skeleton_loading(pending_message, current_classification):
 @app.callback(
     Output("chat-history", "children"),
     Output("chat-messages", "data"),
-    Output("session-stage", "children"),
+    Output("session-stage", "title"),
     Output("classification-result", "children"),
     Output("ecj-result", "children"),
     Output("bti-result", "children"),
