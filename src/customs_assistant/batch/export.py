@@ -1,19 +1,17 @@
 """
-Export batch results to CSV.
+Export batch results to CSV and Excel.
 """
 
 import io
 import pandas as pd
+from openpyxl.utils import get_column_letter
+from openpyxl.styles import Font
 from customs_assistant.batch.models import ProcessedLineItem
 
-def generate_csv(items: list[ProcessedLineItem]) -> str:
-    """
-    Generate CSV string from processed line items.
-    """
+def _items_to_dataframe(items: list[ProcessedLineItem]) -> pd.DataFrame:
     if not items:
-        return ""
+        return pd.DataFrame()
         
-    # Convert Pydantic models to dicts
     data = []
     for item in items:
         row = {
@@ -37,9 +35,52 @@ def generate_csv(items: list[ProcessedLineItem]) -> str:
         }
         data.append(row)
         
-    df = pd.DataFrame(data)
+    return pd.DataFrame(data)
+
+def generate_csv(items: list[ProcessedLineItem]) -> str:
+    """
+    Generate CSV string from processed line items.
+    """
+    df = _items_to_dataframe(items)
+    if df.empty:
+        return ""
     
-    # Export to CSV string
     output = io.StringIO()
     df.to_csv(output, index=False)
+    return output.getvalue()
+
+def generate_excel(items: list[ProcessedLineItem]) -> bytes:
+    """
+    Generate Excel bytes from processed line items.
+    """
+    df = _items_to_dataframe(items)
+    if df.empty:
+        return b""
+
+    output = io.BytesIO()
+    # Use 'openpyxl' as the engine
+    with pd.ExcelWriter(output, engine='openpyxl') as writer:
+        df.to_excel(writer, index=False, sheet_name='Sheet1')
+        worksheet = writer.sheets['Sheet1']
+
+        # Apply formatting
+        for i, column in enumerate(worksheet.columns, 1):
+            column_letter = get_column_letter(i)
+            max_length = 0
+
+            # Header styling
+            worksheet.cell(row=1, column=i).font = Font(bold=True)
+
+            # Auto-width calculation
+            for cell in column:
+                try:
+                    if len(str(cell.value)) > max_length:
+                        max_length = len(str(cell.value))
+                except:
+                    pass
+
+            # Set width with some padding, max out at 50
+            adjusted_width = (max_length + 2)
+            worksheet.column_dimensions[column_letter].width = min(adjusted_width, 50)
+
     return output.getvalue()

@@ -10,3 +10,4 @@ continues to register every Dash callback.
 import customs_assistant.app.pages.chat.callbacks_session   # noqa: F401
 import customs_assistant.app.pages.chat.callbacks_input     # noqa: F401
 import customs_assistant.app.pages.chat.callbacks_results   # noqa: F401
+import customs_assistant.app.pages.chat.callbacks_layout    # noqa: F401
