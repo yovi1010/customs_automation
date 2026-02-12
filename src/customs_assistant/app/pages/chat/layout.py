@@ -66,10 +66,14 @@ def create_results_panel():
     """Create the results panel with Classification/Origin/ECJ/BTI tabs."""
     return dbc.Card([
         dbc.CardBody([
-            # Export button at top
+            # Export and Expand buttons at top
             html.Div([
-                dbc.Button(t("results.export_audit"), id="export-audit-btn", color="secondary", size="sm", className="w-100 mb-2"),
+                dbc.Row([
+                    dbc.Col(dbc.Button([html.I(className="bi bi-arrows-fullscreen"), " Expand"], id="btn-expand-results", color="outline-primary", size="sm", className="w-100"), width=4),
+                    dbc.Col(dbc.Button(t("results.export_audit"), id="export-audit-btn", color="secondary", size="sm", className="w-100"), width=8),
+                ], className="g-2 mb-2"),
                 dcc.Download(id="download-audit"),
+                dcc.Store(id="results-expanded-store", data=False),
             ], style={"flexShrink": "0"}),
             
             # Horizontal Nav Tabs - using dbc.Nav with pills=True and horizontal layout
@@ -142,7 +146,7 @@ def create_chat_view():
         dbc.Button([html.I(className="bi bi-arrow-left me-2"), t("chat.back")], id="btn-back-from-chat", color="link", className="mb-3"),
         
         dbc.Row([
-            dbc.Col([create_chat_area()], md=7, className="d-flex"),
-            dbc.Col([create_results_panel()], md=5, className="d-flex"),
+            dbc.Col([create_chat_area()], md=6, style={"display": "flex"}, id="chat-column"),
+            dbc.Col([create_results_panel()], md=6, style={"display": "flex"}, id="results-column"),
         ], className="g-3 flex-nowrap", style={"minHeight": "calc(100vh - 150px)"}),
     ], id="chat-view", style={"display": "none"})

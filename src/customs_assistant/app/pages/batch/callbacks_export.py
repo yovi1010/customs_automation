@@ -8,8 +8,23 @@ from dash import html, dcc, Input, Output, State, no_update, ctx
 import dash_bootstrap_components as dbc
 
 from customs_assistant.app.app_factory import app
-from customs_assistant.batch.export import generate_csv
+from customs_assistant.batch.export import generate_csv, generate_excel
 from customs_assistant.app.pages.batch._state import batch_processor, logger
+
+
+@app.callback(
+    Output("download-excel", "data"),
+    Input("btn-export-excel", "n_clicks"),
+    State("batch-job-id", "data"),
+    prevent_initial_call=True,
+)
+def export_results_excel(n_clicks, job_id):
+    """Export results to Excel."""
+    if not job_id: return no_update
+    job = batch_processor.get_job(job_id)
+    if not job: return no_update
+    excel_bytes = generate_excel(job.items)
+    return dcc.send_bytes(excel_bytes, f"batch_export_{job_id}.xlsx")
 
 
 @app.callback(
