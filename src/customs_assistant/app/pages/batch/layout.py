@@ -58,4 +58,7 @@ def create_batch_view():
         # Store for OCR verification state
         dcc.Store(id="ocr-verification-pending", data=False),
         dcc.Store(id="ocr-pending-invoice-store", data=None),
+
+        # Store for keyboard navigation events
+        dcc.Store(id="batch-keyboard-listener", data=None),
     ], id="batch-view", style={"display": "none"}, className="p-3")
