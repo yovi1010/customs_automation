@@ -33,6 +33,17 @@ class ModelConfig(BaseModel):
     max_tokens: int = 4096
 
 
+class ECBConfig(BaseModel):
+    """Configuration for ECB exchange rates."""
+    api_url: str = Field(
+        default=os.getenv(
+            "CUSTOMS_ECB_API_URL",
+            "https://data-api.ecb.europa.eu/service/data/EXR/D.{currency}.EUR.SP00.A"
+        )
+    )
+    db_path: str = Field(default="rates.db")
+
+
 class CustomsConfig(BaseModel):
     """
     Main configuration for Customs Assistant.
@@ -119,6 +130,9 @@ class CustomsConfig(BaseModel):
         default=os.getenv("MISTRAL_API_KEY")
     )
 
+    # ECB Exchange Rates
+    ecb: ECBConfig = Field(default_factory=ECBConfig)
+
 
 # Global config instance
 _config: Optional[CustomsConfig] = None
@@ -163,6 +177,11 @@ def get_origin_config() -> ModelConfig:
 def get_valuation_config() -> ModelConfig:
     """Get valuation model config."""
     return get_config().valuation
+
+
+def get_ecb_config() -> ECBConfig:
+    """Get ECB configuration."""
+    return get_config().ecb
 
 
 def get_settings() -> CustomsConfig:

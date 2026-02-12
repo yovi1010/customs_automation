@@ -1,0 +1,45 @@
+from decimal import Decimal
+from datetime import date
+from typing import Optional, Union
+from pydantic import BaseModel, Field
+
+class Additions(BaseModel):
+    transport_to_border: Decimal = Field(default=Decimal(0), ge=0)
+    insurance: Decimal = Field(default=Decimal(0), ge=0)
+    loading_charges: Decimal = Field(default=Decimal(0), ge=0)
+    commissions: Decimal = Field(default=Decimal(0), ge=0)
+    packaging: Decimal = Field(default=Decimal(0), ge=0)
+    assists: Decimal = Field(default=Decimal(0), ge=0)
+    royalties: Decimal = Field(default=Decimal(0), ge=0)
+    resale_proceeds: Decimal = Field(default=Decimal(0), ge=0)
+
+class Deductions(BaseModel):
+    transport_internal_eu: Decimal = Field(default=Decimal(0), ge=0)
+    installation_costs: Decimal = Field(default=Decimal(0), ge=0)
+    interest_charges: Decimal = Field(default=Decimal(0), ge=0)
+    buying_commissions: Decimal = Field(default=Decimal(0), ge=0)
+    eu_duties_taxes: Decimal = Field(default=Decimal(0), ge=0)
+
+class ValuationInput(BaseModel):
+    base_price: Decimal = Field(ge=0)
+    currency: str
+    invoice_date: date
+    additions: Additions = Field(default_factory=Additions)
+    deductions: Deductions = Field(default_factory=Deductions)
+    buyer_seller_related: bool = False
+    relationship_justified: bool = False
+
+class ValuationBreakdown(BaseModel):
+    base_eur: Decimal
+    additions_eur: Decimal
+    deductions_eur: Decimal
+    total_eur: Decimal
+
+class ValuationResult(BaseModel):
+    customs_value_eur: Decimal
+    method_applied: str
+    exchange_rate_used: Decimal
+    breakdown: ValuationBreakdown
+
+class MethodNotApplicable(BaseModel):
+    reason: str
