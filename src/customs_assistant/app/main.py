@@ -17,6 +17,7 @@ from customs_assistant.app.pages.batch.layout import create_batch_view
 # Import callbacks to register them
 import customs_assistant.app.pages.chat.callbacks
 import customs_assistant.app.pages.batch.callbacks
+import customs_assistant.app.pages.batch.callbacks_keyboard
 import customs_assistant.app.pages.shared.callbacks
 from customs_assistant.app.pages.shared.stores import create_shared_stores
 

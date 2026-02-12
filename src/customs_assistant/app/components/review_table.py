@@ -16,15 +16,15 @@ def create_color_map():
     return {
         "styleConditions": [
             {
-                "condition": "params.value == 'high'",
+                "condition": "params.value == 'high' && !(params.data.status && (params.data.status === 'success' || params.data.status.includes('SUCCESS')))",
                 "style": {"backgroundColor": "#d4edda", "color": "#155724", "fontWeight": "bold"},
             },
             {
-                "condition": "params.value == 'medium'",
+                "condition": "params.value == 'medium' && !(params.data.status && (params.data.status === 'success' || params.data.status.includes('SUCCESS')))",
                 "style": {"backgroundColor": "#fff3cd", "color": "#856404", "fontWeight": "bold"},
             },
             {
-                "condition": "params.value == 'low'",
+                "condition": "params.value == 'low' && !(params.data.status && (params.data.status === 'success' || params.data.status.includes('SUCCESS')))",
                 "style": {"backgroundColor": "#f8d7da", "color": "#721c24", "fontWeight": "bold"},
             },
         ]
@@ -137,7 +137,8 @@ def create_review_table():
             "editable": True, 
             "width": 115,
             "cellEditor": "agTextCellEditor",
-            "pinned": "left"
+            "pinned": "left",
+            "cellStyle": {"fontFamily": "monospace", "letterSpacing": "0.5px"}
         },
         {
             "headerName": t("table.conf"), 
@@ -235,10 +236,14 @@ def create_review_table():
                     "function": """
                         function(params) {
                             if (params.data && params.data.classification_confidence === 'low') {
-                                return {
-                                    'backgroundColor': '#fff5f5',
+                                const isSuccess = params.data.status && (params.data.status === 'success' || params.data.status.includes('SUCCESS'));
+                                const style = {
                                     'borderLeft': '4px solid #dc3545'
                                 };
+                                if (!isSuccess) {
+                                    style['backgroundColor'] = '#fff5f5';
+                                }
+                                return style;
                             }
                             if (params.data && params.data.clarification_needed && params.data.clarification_needed.length > 0) {
                                 return {
