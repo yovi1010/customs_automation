@@ -1,0 +1,99 @@
+import datetime
+import pytest
+import os
+import tempfile
+from decimal import Decimal
+from unittest.mock import MagicMock, patch
+from customs_assistant.valuation.currency_service import CurrencyService, UnsupportedCurrencyError
+
+@pytest.fixture
+def service():
+    # Use a temporary file for DB
+    fd, path = tempfile.mkstemp()
+    os.close(fd)
+    try:
+        svc = CurrencyService(db_path=path)
+        yield svc
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+
+def test_get_penultimate_wednesday_normal_month(service):
+    # September 2023. Wednesdays: 6, 13, 20, 27. Penultimate: 20.
+    # Invoice date in Oct 2023 -> Prev month Sept 2023.
+    invoice_date = datetime.date(2023, 10, 15)
+    expected = datetime.date(2023, 9, 20)
+    assert service._get_penultimate_wednesday(invoice_date) == expected
+
+def test_get_penultimate_wednesday_five_wednesdays(service):
+    # August 2023. Wednesdays: 2, 9, 16, 23, 30. Penultimate: 23.
+    # Invoice date in Sept 2023 -> Prev month Aug 2023.
+    invoice_date = datetime.date(2023, 9, 15)
+    expected = datetime.date(2023, 8, 23)
+    assert service._get_penultimate_wednesday(invoice_date) == expected
+
+def test_get_penultimate_wednesday_january(service):
+    # Invoice in Jan 2024 -> Prev month Dec 2023.
+    # Dec 2023 Wednesdays: 6, 13, 20, 27. Penultimate: 20.
+    invoice_date = datetime.date(2024, 1, 10)
+    expected = datetime.date(2023, 12, 20)
+    assert service._get_penultimate_wednesday(invoice_date) == expected
+
+def test_to_eur_mocked(service):
+    # Mock get_rate
+    service.get_rate = MagicMock(return_value=Decimal("1.10")) # 1 EUR = 1.10 USD
+
+    amount_usd = Decimal("110.00")
+    # 110 USD / 1.10 = 100 EUR
+    result = service.to_eur(amount_usd, "USD", datetime.date(2023, 10, 15))
+    assert result == Decimal("100.00")
+
+    service.get_rate.assert_called_once()
+
+def test_to_eur_eur(service):
+    result = service.to_eur(Decimal("50.00"), "EUR", datetime.date(2023, 10, 15))
+    assert result == Decimal("50.00")
+
+@pytest.mark.skip(reason="Integration test with live API")
+def test_get_rate_live_integration(service):
+    # This hits the real ECB API.
+    # Invoice date: Oct 2023 -> Rate date: Sept 20, 2023.
+    # Rate on 2023-09-20 for USD/EUR was 1.0713
+    rate = service.get_rate("USD", datetime.date(2023, 10, 15))
+    print(f"Fetched rate: {rate}")
+    assert isinstance(rate, Decimal)
+    assert rate > 0
+    # Allow some fluctuation if history changes (unlikely) or if logic uses nearby date
+    # But for 2023-09-20 it is fixed.
+    assert abs(rate - Decimal("1.0713")) < Decimal("0.0001")
+
+def test_fetch_from_ecb_mocked(service):
+    with patch("requests.get") as mock_get:
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        # Minimal SDMX XML mock
+        xml_content = """
+        <message:GenericData xmlns:message="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/message">
+            <DataSet>
+                <Series>
+                    <Obs TIME_PERIOD="2023-09-20" OBS_VALUE="1.0713"/>
+                </Series>
+            </DataSet>
+        </message:GenericData>
+        """
+        mock_response.content = xml_content.encode('utf-8')
+        mock_get.return_value = mock_response
+
+        rate = service._fetch_from_ecb("USD", datetime.date(2023, 9, 20))
+        assert rate == Decimal("1.0713")
+
+def test_cache_logic(service):
+    date = datetime.date(2023, 9, 20)
+    service._cache_rate("USD", Decimal("1.0713"), date)
+
+    # Check if retrieval hits cache (mock fetch to fail if called)
+    with patch.object(service, '_fetch_from_ecb', side_effect=Exception("Should not be called")) as mock_fetch:
+        # We need to manually calculate the invoice date that maps to 2023-09-20
+        # Sept 20 is penultimate wed of Sept 2023. So invoice date is Oct 2023.
+        rate = service.get_rate("USD", datetime.date(2023, 10, 15))
+        assert rate == Decimal("1.0713")

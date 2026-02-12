@@ -1,0 +1,131 @@
+import datetime
+import pytest
+from decimal import Decimal
+from unittest.mock import MagicMock
+from customs_assistant.valuation.calculator import ValuationCalculator
+from customs_assistant.valuation.models import (
+    ValuationInput,
+    ValuationResult,
+    MethodNotApplicable,
+    Additions,
+    Deductions
+)
+from customs_assistant.valuation.currency_service import CurrencyService
+
+@pytest.fixture
+def mock_currency_service():
+    service = MagicMock(spec=CurrencyService)
+    # Mock to_eur to return amount * 1.0 for EUR, and amount / 1.1 for USD
+    def to_eur_side_effect(amount, currency, date):
+        if currency == "EUR":
+            return amount
+        if currency == "USD":
+            return amount / Decimal("1.1")
+        return amount # Default fallback for simplicity
+
+    service.to_eur.side_effect = to_eur_side_effect
+
+    # Mock get_rate
+    def get_rate_side_effect(currency, date):
+        if currency == "USD":
+            return Decimal("1.1")
+        return Decimal("1.0")
+    service.get_rate.side_effect = get_rate_side_effect
+
+    return service
+
+def test_calculate_simple_eur(mock_currency_service):
+    calculator = ValuationCalculator(currency_service=mock_currency_service)
+
+    input_data = ValuationInput(
+        base_price=Decimal("1000.00"),
+        currency="EUR",
+        invoice_date=datetime.date(2023, 1, 1),
+    )
+
+    result = calculator.calculate(input_data)
+
+    assert isinstance(result, ValuationResult)
+    assert result.customs_value_eur == Decimal("1000.00")
+    assert result.method_applied == "Method A - Transaction Value"
+
+def test_calculate_usd_with_adjustments(mock_currency_service):
+    calculator = ValuationCalculator(currency_service=mock_currency_service)
+
+    # 1.1 USD = 1 EUR.
+    # Base: 1100 USD -> 1000 EUR
+    # Addition: 110 USD -> 100 EUR
+    # Deduction: 55 USD -> 50 EUR
+
+    # Additions
+    additions = Additions(transport_to_border=Decimal("110.00"))
+    # Deductions
+    deductions = Deductions(transport_internal_eu=Decimal("55.00"))
+
+    input_data = ValuationInput(
+        base_price=Decimal("1100.00"),
+        currency="USD",
+        invoice_date=datetime.date(2023, 1, 1),
+        additions=additions,
+        deductions=deductions
+    )
+
+    result = calculator.calculate(input_data)
+
+    assert isinstance(result, ValuationResult)
+    # Base 1000 + Add 100 - Ded 50 = 1050
+    assert result.breakdown.base_eur == Decimal("1000.00")
+    assert result.breakdown.additions_eur == Decimal("100.00")
+    assert result.breakdown.deductions_eur == Decimal("50.00")
+    assert result.customs_value_eur == Decimal("1050.00")
+    assert result.exchange_rate_used == Decimal("1.1")
+
+def test_related_party_rejection(mock_currency_service):
+    calculator = ValuationCalculator(currency_service=mock_currency_service)
+
+    input_data = ValuationInput(
+        base_price=Decimal("1000.00"),
+        currency="EUR",
+        invoice_date=datetime.date(2023, 1, 1),
+        buyer_seller_related=True,
+        relationship_justified=False
+    )
+
+    result = calculator.calculate(input_data)
+    assert isinstance(result, MethodNotApplicable)
+    assert "related" in result.reason
+
+def test_validation_deductions_exceed_total(mock_currency_service):
+    calculator = ValuationCalculator(currency_service=mock_currency_service)
+
+    # 100 base + 0 add < 200 ded
+    deductions = Deductions(transport_internal_eu=Decimal("200.00"))
+
+    input_data = ValuationInput(
+        base_price=Decimal("100.00"),
+        currency="EUR",
+        invoice_date=datetime.date(2023, 1, 1),
+        deductions=deductions
+    )
+
+    # Should raise ValueError because deductions > base
+    with pytest.raises(ValueError, match="Total deductions exceed"):
+        calculator.calculate(input_data)
+
+def test_validation_negative_base():
+    with pytest.raises(Exception): # Pydantic ValidationError
+        ValuationInput(
+            base_price=Decimal("-100.00"),
+            currency="EUR",
+            invoice_date=datetime.date(2023, 1, 1),
+        )
+
+def test_missing_service():
+    calculator = ValuationCalculator() # No service
+    input_data = ValuationInput(
+        base_price=Decimal("100.00"),
+        currency="EUR",
+        invoice_date=datetime.date(2023, 1, 1),
+    )
+    with pytest.raises(ValueError, match="CurrencyService is required"):
+        calculator.calculate(input_data)

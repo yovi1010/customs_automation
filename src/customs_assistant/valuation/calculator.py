@@ -4,9 +4,21 @@ Calculates customs value according to EU Customs Code (UCC) valuation methods.
 """
 
 import logging
-from typing import Optional
+from typing import Optional, Union, Any
+from decimal import Decimal
 
-from customs_assistant.core.models import Adjustment, InvoiceData, ValuationResult
+from customs_assistant.core.models import (
+    Adjustment,
+    InvoiceData,
+    ValuationResult as LegacyValuationResult
+)
+from customs_assistant.valuation.models import (
+    ValuationInput,
+    ValuationResult,
+    MethodNotApplicable,
+    ValuationBreakdown
+)
+from customs_assistant.valuation.currency_service import CurrencyService
 
 logger = logging.getLogger(__name__)
 
@@ -24,34 +36,109 @@ class ValuationCalculator:
     6. Fall-back method
     """
     
-    def __init__(self, default_insurance_rate: float = 0.003):
+    def __init__(
+        self,
+        currency_service: Optional[CurrencyService] = None,
+        default_insurance_rate: float = 0.003
+    ):
         """
         Initialize the calculator.
         
         Args:
+            currency_service: Service for currency conversion (required for Method A)
             default_insurance_rate: Rate for insurance estimation when not provided
                                     (default: 0.003 = 0.3% per WCO guidance)
         """
+        self.currency_service = currency_service
         self.default_insurance_rate = default_insurance_rate
     
     def calculate(
+        self,
+        input_data: Union[InvoiceData, ValuationInput],
+        incoterm: str = None,
+        freight_cost: float = None,
+        insurance_cost: float = None,
+    ) -> Union[LegacyValuationResult, ValuationResult, MethodNotApplicable]:
+        """
+        Calculate customs value.
+        Dispatches to appropriate method based on input type.
+        """
+        if isinstance(input_data, ValuationInput):
+            return self._calculate_method_a(input_data)
+        elif isinstance(input_data, InvoiceData):
+            return self._calculate_legacy(input_data, incoterm, freight_cost, insurance_cost)
+        else:
+            raise TypeError(f"Unsupported input type: {type(input_data)}")
+
+    def _calculate_method_a(self, input: ValuationInput) -> Union[ValuationResult, MethodNotApplicable]:
+        """
+        Calculate Transaction Value (Method A).
+        """
+        if not self.currency_service:
+            raise ValueError("CurrencyService is required for Method A calculation")
+            
+        # 1. Related party check
+        if input.buyer_seller_related and not input.relationship_justified:
+            return MethodNotApplicable(
+                reason="Buyer and seller are related and relationship is not justified."
+            )
+
+        # 2. Convert base price to EUR
+        try:
+            rate = self.currency_service.get_rate(input.currency, input.invoice_date)
+            base_eur = self.currency_service.to_eur(input.base_price, input.currency, input.invoice_date)
+        except Exception as e:
+            logger.error(f"Currency conversion failed: {e}")
+            raise e
+
+        # 3. Additions
+        additions_total_eur = Decimal(0)
+        # Sum all fields in additions
+        # We assume all addition fields are monetary and in the same currency
+        for val in input.additions.model_dump().values():
+            if val:
+                val_eur = self.currency_service.to_eur(val, input.currency, input.invoice_date)
+                additions_total_eur += val_eur
+
+        # 4. Deductions
+        deductions_total_eur = Decimal(0)
+        for val in input.deductions.model_dump().values():
+            if val:
+                val_eur = self.currency_service.to_eur(val, input.currency, input.invoice_date)
+                deductions_total_eur += val_eur
+
+        # 5. Validation
+        potential_value = base_eur + additions_total_eur
+        if deductions_total_eur > potential_value:
+             logger.error("Total deductions exceed base price plus additions.")
+             raise ValueError("Total deductions exceed base price plus additions.")
+
+        customs_value = potential_value - deductions_total_eur
+
+        if customs_value < 0:
+             raise ValueError("Calculated customs value is negative.")
+
+        return ValuationResult(
+            customs_value_eur=customs_value,
+            method_applied="Method A - Transaction Value",
+            exchange_rate_used=rate,
+            breakdown=ValuationBreakdown(
+                base_eur=base_eur,
+                additions_eur=additions_total_eur,
+                deductions_eur=deductions_total_eur,
+                total_eur=customs_value
+            )
+        )
+
+    def _calculate_legacy(
         self,
         invoice_data: InvoiceData,
         incoterm: str = None,
         freight_cost: float = None,
         insurance_cost: float = None,
-    ) -> ValuationResult:
+    ) -> LegacyValuationResult:
         """
-        Calculate customs value from invoice data.
-        
-        Args:
-            invoice_data: Extracted invoice data
-            incoterm: Delivery terms (CIF, FOB, EXW, etc.)
-            freight_cost: Freight cost if not in invoice
-            insurance_cost: Insurance cost if not in invoice
-            
-        Returns:
-            ValuationResult with customs value and adjustments
+        Calculate customs value from invoice data (Legacy implementation).
         """
         incoterm = incoterm or invoice_data.incoterm or "CIF"
         transaction_value = invoice_data.total_value or 0.0
@@ -76,10 +163,6 @@ class ValuationCalculator:
             )
         
         # Adjust based on Incoterm
-        # CIF = Cost, Insurance, Freight - no adjustment needed (includes all)
-        # FOB = Free on Board - need to add freight and insurance
-        # EXW = Ex Works - need to add all transport costs
-        
         if incoterm.upper() in ["FOB", "FCA", "FAS"]:
             # Need to add freight and insurance to EU border
             if freight_cost:
@@ -127,7 +210,7 @@ class ValuationCalculator:
             customs_value, adjustments, invoice_data
         )
         
-        return ValuationResult(
+        return LegacyValuationResult(
             transaction_value=transaction_value,
             currency=invoice_data.currency,
             adjustments=adjustments,
