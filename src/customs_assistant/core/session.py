@@ -15,6 +15,8 @@ from customs_assistant.core.llm_providers import get_llm_provider, get_search_pr
 from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.classification.ecj_search import ECJSearchEngine
 from customs_assistant.origin.engine import OriginEngine
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+from customs_assistant.valuation.models import ValuationInput
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +36,9 @@ class CustomsAssistant:
         """Initialize the assistant with all engines."""
         self.classifier = TARICClassifier(data_path=data_path)
         self.ecj_search = ECJSearchEngine()
+        self.ecj_search = ECJSearchEngine()
         self.origin_engine = OriginEngine()
+        self.valuation_orchestrator = ValuationOrchestrator()
         self.sessions: dict[str, SessionState] = {}
     
     def create_session(self) -> str:
@@ -476,104 +480,89 @@ class CustomsAssistant:
         session: SessionState,
         message: str,
     ) -> AssistantResponse:
-        """Handle valuation stage with conversational sub-stages."""
-        import re
+        """Handle valuation stage with orchestrator."""
         
         if message.lower() in ["skip", "no", "n"]:
             session.stage = SessionStage.COMPLETE
             return self._build_final_response(session)
-        
-        ctx = session.conversation_context
-        substage = session.valuation_substage or ValuationSubStage.ASK_VALUE
-        
-        match substage:
-            case ValuationSubStage.ASK_VALUE:
-                # Extract value and currency from message
-                numbers = re.findall(r"[\d,]+(?:\.\d+)?", message.replace(",", ""))
-                if numbers:
-                    ctx.invoice_value = float(numbers[0])
-                
-                # Detect currency
-                if "eur" in message.lower() or "€" in message:
-                    ctx.currency = "EUR"
-                elif "usd" in message.lower() or "$" in message:
-                    ctx.currency = "USD"
-                elif "gbp" in message.lower() or "£" in message:
-                    ctx.currency = "GBP"
-                
-                session.valuation_substage = ValuationSubStage.ASK_INCOTERM
-                
-                if session.language == "bg":
-                    prompt = (
-                        f"Разбрах: **{ctx.invoice_value:,.2f} {ctx.currency}**\n\n"
-                        f"**Какъв Инкотерм има във фактурата?**\n\n"
-                        f"_Чести опции: CIF, FOB, EXW, DDP, DAP_\n\n"
-                        f"_Напишете 'calculate', ако не сте сигурни (ще приема CIF)._"
-                    )
-                else:
-                    prompt = (
-                        f"Got it: **{ctx.invoice_value:,.2f} {ctx.currency}**\n\n"
-                        f"**What Incoterm is on your invoice?**\n\n"
-                        f"_Common options: CIF, FOB, EXW, DDP, DAP_\n\n"
-                        f"_Type 'calculate' if you're not sure (I'll assume CIF)._"
-                    )
-                
-                return AssistantResponse(
-                    stage=SessionStage.VALUATION,
-                    message="",
-                    classification=session.classification,
-                    ecj_rulings=session.ecj_rulings,
-                    origin=session.origin,
-                    needs_input=True,
-                    input_prompt=prompt,
-                )
+
+        # 1. Analyze Invoice (if not already done)
+        if not session.invoice_analysis:
+            # First message in valuation stage is treated as invoice text or initial input
+            analysis = await self.valuation_orchestrator.analyze_invoice(message)
+            session.invoice_analysis = analysis
             
-            case ValuationSubStage.ASK_INCOTERM:
-                # Extract incoterm
-                found_incoterms = re.findall(r"\b(CIF|FOB|EXW|DDP|DAP|CFR|CPT)\b", message.upper())
-                if found_incoterms:
-                    ctx.incoterm = found_incoterms[0]
-                else:
-                    ctx.incoterm = "CIF"  # Default
-                
-                # Now calculate
+            # If high confidence/complete, proceed to calculation
+            if not analysis.missing_fields:
                 return await self._run_valuation_calculation(session)
             
-            case _:
-                return await self._run_valuation_calculation(session)
-    
-    async def _run_valuation_calculation(self, session: SessionState) -> AssistantResponse:
-        """Run the actual valuation calculation."""
-        from customs_assistant.core.models import InvoiceData
-        from customs_assistant.valuation.calculator import ValuationCalculator
+            # Otherwise, ask for missing info
+            question = await self.valuation_orchestrator.generate_clarification_question(analysis)
+            return AssistantResponse(
+                stage=SessionStage.VALUATION,
+                message=question,
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=question, # Reuse question as prompt
+            )
+
+        # 2. Collect Missing Data (secondary messages)
+        # Update analysis/input with user response
+        # Note: In a real app, we'd iteratively update InvoiceAnalysis. 
+        # For this MVP, we'll try to create ValuationInput from the combination.
+        
+        # We need to merge the new info into the analysis or context
+        # Simplified: Just re-analyze the concatenation or use specific extracting logic
+        # For now, let's assume the orchestrator can take the previous analysis + new message
+        
+        # Try to build ValuationInput (this will use defaults for anything still missing)
+        val_input = await self.valuation_orchestrator.collect_missing_data(session.invoice_analysis, message)
+        
+        # We might still want to verify if critical fields are present before calculating
+        # But collect_missing_data returns a valid input object (with 0s/defaults if needed)
+        
+        # Run calculation
+        return await self._run_valuation_calculation(session, val_input)
+
+    async def _run_valuation_calculation(
+        self, 
+        session: SessionState, 
+        val_input: Optional[ValuationInput] = None
+    ) -> AssistantResponse:
+        """Run the actual valuation calculation via orchestrator."""
+        
+        # If no input provided, try to build from current context/analysis
+        if not val_input:
+             # Fallback to creating input from analysis if it exists
+             if session.invoice_analysis:
+                 val_input = ValuationInput(
+                     base_price=session.invoice_analysis.base_price or 0,
+                     currency=session.invoice_analysis.currency or "EUR",
+                     invoice_date=date.today(), # Placeholder
+                     # Additions/Deductions could be mapped here if detailed in analysis
+                 )
+             else:
+                 # Should not happen given flow, but fail safe
+                 val_input = ValuationInput(base_price=0, currency="EUR", invoice_date=date.today())
+
+        # Calculate using orchestrator
+        # We need the item description for Method B/C
+        val_result = self.valuation_orchestrator.calculate(val_input, session.item)
+        
+        # Get Duty Rate (still needed for final calculation/display if not handled by orchestrator completely)
+        # The orchestrator calculates Customs Value. Duty calculation is separate usually.
+        # But let's keep the existing duty lookup logic here or move it?
+        # The existing logic did: calculate CV -> lookup duty -> calculate duty amount.
+        # The orchestrator returns ValuationResult (CV). We still need to calculate duty.
+        
         from customs_assistant.valuation.duty_service import TaricDutyService
-        
-        ctx = session.conversation_context
-        
-        invoice_data = InvoiceData(
-            total_value=ctx.invoice_value or 0.0,
-            currency=ctx.currency,
-            incoterm=ctx.incoterm or "CIF"
-        )
-        
-        # Get Duty Rate
         duty_service = TaricDutyService()
+        
         taric_code = session.classification.taric_code if session.classification else "0000000000"
+        origin_country = session.item.country_of_origin or "CN" # Default
         
-        # Use source country from context if available
-        origin_country = "CN"
-        if ctx.source_country:
-            # Simple mapping
-            country_codes = {
-                'vietnam': 'VN', 'china': 'CN', 'japan': 'JP', 'korea': 'KR',
-                'thailand': 'TH', 'india': 'IN', 'uk': 'GB', 'usa': 'US',
-            }
-            for name, code in country_codes.items():
-                if name in ctx.source_country.lower():
-                    origin_country = code
-                    break
-        
-        # Check preferential origin
         is_preferential = session.origin and session.origin.qualifies_preferential
         
         if is_preferential:
@@ -581,14 +570,17 @@ class CustomsAssistant:
         else:
             fetched_rate = duty_service.get_duty_rate(taric_code, origin_country)
             duty_rate = fetched_rate if fetched_rate is not None else 0.0
+            
+        # Calculate duty amount
+        # We can use the Calculator's helper or do it manually
+        duty_amount = val_result.customs_value * (Decimal(duty_rate) / 100)
         
-        # Calculate
-        calculator = ValuationCalculator()
-        val_result = calculator.calculate(invoice_data)
-        duty_details = calculator.calculate_duty(val_result.customs_value, duty_rate)
-        
-        val_result.notes.append(f"Applied Duty Rate: {duty_rate}% based on TARIC/Origin")
-        val_result.notes.append(f"Estimated Duty: {duty_details['duty_amount']} {duty_details['currency']}")
+        duty_details = {
+            "customs_value": val_result.customs_value,
+            "duty_rate_percent": duty_rate,
+            "duty_amount": duty_amount,
+            "currency": val_result.currency,
+        }
         
         session.valuation = val_result
         session.stage = SessionStage.COMPLETE

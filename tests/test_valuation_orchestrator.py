@@ -1,0 +1,134 @@
+import pytest
+from unittest.mock import AsyncMock, MagicMock, patch
+from decimal import Decimal
+from datetime import date, timedelta
+
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+from customs_assistant.core.models import (
+    InvoiceAnalysis, ValuationResult as CoreValuationResult, ConfidenceLevel, Item
+)
+from customs_assistant.valuation.models import (
+    ValuationInput, MethodNotApplicable, ValuationResult as CalcValuationResult, ValuationBreakdown
+)
+from customs_assistant.valuation.historical_goods_models import (
+    MethodBResult, MethodCResult, HistoricalGoodRecord
+)
+
+@pytest.fixture
+def mock_calculator():
+    return MagicMock()
+
+@pytest.fixture
+def mock_historical_repo():
+    return MagicMock()
+
+@pytest.fixture
+def mock_llm_provider():
+    provider = AsyncMock()
+    provider.generate_json = AsyncMock()
+    provider.generate = AsyncMock()
+    return provider
+
+@pytest.fixture
+def orchestrator(mock_calculator, mock_historical_repo, mock_llm_provider):
+    return ValuationOrchestrator(
+        calculator=mock_calculator,
+        historical_repo=mock_historical_repo,
+        llm_provider=mock_llm_provider
+    )
+
+@pytest.mark.asyncio
+async def test_analyze_invoice_success(orchestrator, mock_llm_provider):
+    mock_llm_provider.generate_json.return_value = {
+        "base_price": 1000.0,
+        "currency": "USD",
+        "invoice_date": "2023-10-27",
+        "missing_fields": []
+    }
+    
+    analysis = await orchestrator.analyze_invoice("Invoice text")
+    
+    assert analysis.base_price == 1000.0
+    assert analysis.currency == "USD"
+    assert not analysis.missing_fields
+    assert analysis.confidence == ConfidenceLevel.HIGH
+
+@pytest.mark.asyncio
+async def test_analyze_invoice_missing_fields(orchestrator, mock_llm_provider):
+    mock_llm_provider.generate_json.return_value = {
+        "base_price": 1000.0,
+        "currency": "USD",
+        "missing_fields": ["incoterm"]
+    }
+    
+    analysis = await orchestrator.analyze_invoice("Invoice text")
+    
+    assert "incoterm" in analysis.missing_fields
+    assert analysis.confidence == ConfidenceLevel.MEDIUM
+
+def test_calculate_method_a_success(orchestrator, mock_calculator):
+    input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
+    item_info = MagicMock()
+    
+    expected_result = CoreValuationResult(
+        transaction_value=100.0,
+        currency="EUR",
+        customs_value=120.0,
+        valuation_method="Transaction Value"
+    )
+    
+    # Mock calculator returning CalcValuationResult
+    mock_calculator.calculate.return_value = CalcValuationResult(
+        customs_value_eur=Decimal("120.0"),
+        method_applied="Transaction Value",
+        exchange_rate_used=Decimal("1.0"),
+        breakdown=ValuationBreakdown(
+            base_eur=Decimal("100.0"),
+            additions_eur=Decimal("20.0"),
+            deductions_eur=Decimal("0.0"),
+            total_eur=Decimal("120.0")
+        )
+    )
+    
+    result = orchestrator.calculate(input_data, item_info)
+    
+    assert result.customs_value == 120.0
+    assert result.valuation_method == "Transaction Value"
+    mock_calculator.calculate.assert_called_once()
+
+def test_calculate_method_a_failure_fallback_b(orchestrator, mock_calculator, mock_historical_repo):
+    input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
+    item_info = MagicMock()
+    item_info.taric_code = "12345678"
+    item_info.country_of_origin = "CN"
+    
+    # Method A fails
+    mock_calculator.calculate.return_value = MethodNotApplicable(reason="Rel. party")
+    
+    # Method B succeeds
+    mock_historical_repo.find_identical.return_value = MethodBResult(
+        matched_record=MagicMock(),
+        adjusted_value_eur=Decimal("110.0"),
+        adjustment_factor=Decimal("1.1")
+    )
+    
+    result = orchestrator.calculate(input_data, item_info)
+    
+    assert result.valuation_method == "Method B - Identical Goods"
+    assert result.customs_value == 110.0
+    mock_calculator.calculate.assert_called_once()
+    mock_historical_repo.find_identical.assert_called_once()
+
+def test_calculate_all_methods_fail(orchestrator, mock_calculator, mock_historical_repo):
+    input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
+    item_info = MagicMock()
+    item_info.taric_code = "12345678"
+    
+    mock_calculator.calculate.return_value = MethodNotApplicable(reason="Reason")
+    mock_historical_repo.find_identical.return_value = None
+    mock_historical_repo.find_similar.return_value = None
+    
+    result = orchestrator.calculate(input_data, item_info)
+    
+    assert result.valuation_method == "Failed"
+    assert "All valuation methods (A, B, C) failed" in result.fallback_reason

@@ -10,7 +10,8 @@ import base64
 import io
 import threading
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, date
+from decimal import Decimal
 from typing import Dict, List, Optional
 
 try:
@@ -32,6 +33,8 @@ from customs_assistant.core.config import get_valuation_config, get_settings
 from customs_assistant.valuation.duty_service import TaricDutyService
 from customs_assistant.valuation.calculator import ValuationCalculator
 from customs_assistant.core.models import InvoiceData
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+from customs_assistant.valuation.models import ValuationInput
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +155,7 @@ class BatchProcessor:
         self.assistant = CustomsAssistant()
         self.duty_service = TaricDutyService()
         self.calculator = ValuationCalculator()
+        self.valuation_orchestrator = ValuationOrchestrator()
         
         # Use provided RPM or fall back to config
         rpm = requests_per_minute or get_settings().batch_requests_per_minute
@@ -539,7 +543,33 @@ class BatchProcessor:
             origin_result.agreement
         )
         
-        # 3. Valuation & Duty
+        # 3. Valuation & Duty using Orchestrator
+        # Map batch item to ValuationInput
+        val_input = ValuationInput(
+            base_price=Decimal(str(item.invoice_value or 0)),
+            currency=item.currency or "EUR",
+            invoice_date=date.today(), # Batch items don't have per-item date usually, maybe job metadata?
+            # Incoterm might be on item
+            # For now assume mostly standard
+        )
+        
+        # Helper wrapper for orchestrator expectation (Item-like object)
+        class BatchItemWrapper:
+            def __init__(self, i):
+                self.taric_code = i.taric_code
+                self.country_of_origin = i.origin_country
+                self.description = i.description
+
+        # Calculate Customs Value
+        val_result = self.valuation_orchestrator.calculate(
+            val_input, 
+            BatchItemWrapper(item)
+        )
+        
+        item.customs_value = float(val_result.customs_value)
+        item.valuation_confidence = ConfidenceLevel.HIGH if val_result.valuation_method != "Failed" else ConfidenceLevel.LOW
+        
+        # Calculate Duty Amount manually (as orchestrator returns CV)
         # Get MFN Duty Rate (always store the actual rate for transparency)
         mfn_duty_rate = 0.0
         try:
@@ -549,16 +579,13 @@ class BatchProcessor:
         except Exception as e:
             logger.warning(f"Duty lookup failed: {e}")
             
-        item.duty_rate = mfn_duty_rate  # Always show MFN rate for transparency
+        item.duty_rate = mfn_duty_rate
         
         # Calculate Duty Amount (0 if preference applies)
-        val = item.invoice_value or 0.0
         if item.preference_eligible:
-            item.duty_amount = 0.0  # Preferential rate
+            item.duty_amount = 0.0
         else:
-            item.duty_amount = val * (mfn_duty_rate / 100.0)
-        item.customs_value = val # Simplified (no adjustments yet)
-        item.valuation_confidence = ConfidenceLevel.MEDIUM # Placeholder
+            item.duty_amount = item.customs_value * (mfn_duty_rate / 100.0)
         
         # Generate clarification prompt for low-confidence items
         if item.is_reclassification:

@@ -41,6 +41,8 @@ class ValuationSubStage(str, Enum):
     ASK_VALUE = "ask_value"
     ASK_INCOTERM = "ask_incoterm"
     ASK_ADDITIONS = "ask_additions"
+    ASK_DEDUCTIONS = "ask_deductions"
+    ASK_RELATIONSHIP = "ask_relationship"
     CALCULATE = "calculate"
 
 
@@ -259,8 +261,21 @@ class ValuationResult(BaseModel):
     adjustments: list[Adjustment] = Field(default_factory=list)
     customs_value: float  # Final value for duty calculation
     valuation_method: str = "Transaction Value (Article 70)"
+    fallback_reason: Optional[str] = None
     notes: list[str] = Field(default_factory=list)
     is_related_party: bool = False
+
+
+class InvoiceAnalysis(BaseModel):
+    """LLM analysis of invoice data."""
+    base_price: Optional[float] = None
+    currency: Optional[str] = None
+    invoice_date: Optional[str] = None
+    detected_additions: dict[str, float] = Field(default_factory=dict)
+    detected_deductions: dict[str, float] = Field(default_factory=dict)
+    incoterm: Optional[str] = None
+    missing_fields: list[str] = Field(default_factory=list)
+    confidence: ConfidenceLevel
 
 
 # ============================================================================
@@ -300,6 +315,7 @@ class SessionState(BaseModel):
     ecj_rulings: list[ECJRuling] = Field(default_factory=list)
     origin: Optional[OriginResult] = None
     valuation: Optional[ValuationResult] = None
+    invoice_analysis: Optional[InvoiceAnalysis] = None
     messages: list[dict] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=datetime.now)
     updated_at: datetime = Field(default_factory=datetime.now)
