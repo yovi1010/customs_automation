@@ -171,12 +171,13 @@ def handle_ocr_confirm(cfm, txt, res, idx, qf, ctx_text):
     State("origin-manufacturing-location", "value"),
     State("ocr-pending-invoice-store", "data"),
     State("ocr-verification-pending", "data"),
+    State("language-store", "data"),
     prevent_initial_call=True,
 )
 def handle_ocr_process_after_origin(skip_clicks, apply_clicks,
                                     target_market, target_market_custom,
                                     trade_agreement, manufacturing_location,
-                                    pending_invoice, ocr_pending):
+                                    pending_invoice, ocr_pending, language):
     """After origin config is saved, process the OCR-verified invoice."""
     if not pending_invoice or not ocr_pending:
         return (no_update,) * 9
@@ -202,7 +203,11 @@ def handle_ocr_process_after_origin(skip_clicks, apply_clicks,
         additional_context=pending_invoice.get("context"),
         ocr_verified=True,
     )
-    jid = batch_processor.submit_job(invoice, origin_config=origin_config)
+    jid = batch_processor.submit_job(
+        invoice,
+        origin_config=origin_config,
+        language=language or "bg"
+    )
     num_docs = pending_invoice.get("num_docs", 1)
     return (
         jid, False, {"display": "block"},

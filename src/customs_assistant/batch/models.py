@@ -81,6 +81,7 @@ class BatchJob(BaseModel):
     """A batch processing job."""
     job_id: str
     status: JobStatus = JobStatus.PROCESSING
+    language: str = "en"
     upload_timestamp: datetime = Field(default_factory=datetime.now)
     total_items: int = 0
     processed_items: int = 0

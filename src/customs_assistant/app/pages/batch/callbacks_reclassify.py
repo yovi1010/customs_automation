@@ -75,11 +75,12 @@ def handle_reclassify_modal(review_clicks, skip_clicks, accept_clicks, row_data,
     State("reclassify-item-store", "data"),
     State("batch-job-id", "data"),
     State("batch-review-table", "rowData"),
+    State("language-store", "data"),
     prevent_initial_call=True,
 )
 def handle_reclassify_submit(
     n_clicks, additional_context, material, intended_use, origin_country,
-    current_item, job_id, current_row_data
+    current_item, job_id, current_row_data, language
 ):
     """Actually reclassify with structured context."""
     no_feedback = (no_update, no_update, no_update, no_update)
@@ -133,7 +134,12 @@ def handle_reclassify_submit(
         asyncio.set_event_loop(loop)
         try:
             local_assistant = CustomsAssistant()
-            loop.run_until_complete(batch_processor._process_single_item(item, assistant=local_assistant))
+            loop.run_until_complete(batch_processor._process_single_item(
+                item,
+                assistant=local_assistant,
+                job=job,
+                language=language or "bg"
+            ))
         finally:
             loop.close()
     except Exception as e:
