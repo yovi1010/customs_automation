@@ -70,23 +70,23 @@ def create_confidence_summary():
                 dbc.Button([
                     f"{t('table.all')} (Alt+1) ",
                     dbc.Badge(id="filter-count-all", children="0", color="light", text_color="dark", className="ms-1")
-                ], id="filter-all", color="secondary", outline=True, size="sm", active=True, accessKey="1", className="px-2"),
+                ], id="filter-all", color="secondary", outline=True, size="sm", active=True, className="px-2"),
                 dbc.Button([
                     f"✅ {t('table.high')} (Alt+2) ",
                     dbc.Badge(id="filter-count-high", children="0", color="light", text_color="success", className="ms-1")
-                ], id="filter-high", color="success", outline=True, size="sm", accessKey="2", className="px-2"),
+                ], id="filter-high", color="success", outline=True, size="sm", className="px-2"),
                 dbc.Button([
                     f"⚠️ {t('table.medium')} (Alt+3) ",
                     dbc.Badge(id="filter-count-medium", children="0", color="light", text_color="warning", className="ms-1")
-                ], id="filter-medium", color="warning", outline=True, size="sm", accessKey="3", className="px-2"),
+                ], id="filter-medium", color="warning", outline=True, size="sm", className="px-2"),
                 dbc.Button([
                     f"❌ {t('table.low')} (Alt+4) ",
                     dbc.Badge(id="filter-count-low", children="0", color="light", text_color="danger", className="ms-1")
-                ], id="filter-low", color="danger", outline=True, size="sm", accessKey="4", className="px-2"),
+                ], id="filter-low", color="danger", outline=True, size="sm", className="px-2"),
                 dbc.Button([
                     f"🔧 {t('table.needs_edit')} (Alt+5) ",
                     dbc.Badge(id="filter-count-edit", children="0", color="light", text_color="info", className="ms-1")
-                ], id="filter-needs-edit", color="info", outline=True, size="sm", accessKey="5", className="px-2"),
+                ], id="filter-needs-edit", color="info", outline=True, size="sm", className="px-2"),
             ], className="mb-3"),
             
             # Review low confidence items button
