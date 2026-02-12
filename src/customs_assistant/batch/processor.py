@@ -158,13 +158,18 @@ class BatchProcessor:
         self.rate_limiter = RateLimiter(rpm)
         logger.info(f"BatchProcessor initialized with {rpm} RPM limit")
         
-    def submit_job(self, invoice: UploadedInvoice) -> str:
+    def submit_job(self, invoice: UploadedInvoice, origin_config: Optional[dict] = None) -> str:
         """
         Submit an invoice for batch processing.
         Returns job_id.
         """
         job_id = str(uuid.uuid4())
         job = BatchJob(job_id=job_id, status=JobStatus.PROCESSING)
+        if origin_config:
+            job.check_origin = origin_config.get("check_origin", False)
+            job.target_market = origin_config.get("target_market")
+            job.trade_agreement = origin_config.get("trade_agreement")
+            job.manufacturing_location = origin_config.get("manufacturing_location")
         self.jobs[job_id] = job
         
         # Start processing in background thread
@@ -357,7 +362,7 @@ class BatchProcessor:
                 logger.info(f"Processing item {idx + 1}/{len(job.items)}: {item.description[:50]}...")
                 await self.rate_limiter.acquire()
                 try:
-                    result = await self._process_single_item(item, assistant=assistant)
+                    result = await self._process_single_item(item, assistant=assistant, job=job)
                     results.append(result)
                 except Exception as e:
                     logger.error(f"Item {idx + 1} raised exception: {e}")
@@ -483,7 +488,7 @@ class BatchProcessor:
             # Fallback/Mock for demo if extraction fails heavily
             raise e
 
-    async def _process_single_item(self, item: ProcessedLineItem, assistant: Optional[CustomsAssistant] = None):
+    async def _process_single_item(self, item: ProcessedLineItem, assistant: Optional[CustomsAssistant] = None, job: Optional[BatchJob] = None):
         """Process a single line item: Classify -> ECJ -> Origin -> Valuation."""
         assistant = assistant or self.assistant
         
@@ -500,24 +505,33 @@ class BatchProcessor:
         item.classification_confidence = cl_result.confidence
         item.legal_notes = cl_result.legal_notes_used
         
-        # 2. Origin (Parallel with ECJ usually, but sequential here is fine for simplicity or nested)
-        # We need HS code for origin
+        # 2. Origin — skip entirely if user declined origin check
         hs_code = item.taric_code[:6]
         
-        # Handle missing origin - flag for review instead of defaulting to CN
-        if not item.origin_country:
-            item.origin_country = "UNKNOWN"
+        if job and not job.check_origin:
+            # User declined origin check — skip API call entirely
+            logger.info(f"Item {item.line_number}: Origin check skipped by user")
             item.origin_confidence = ConfidenceLevel.LOW
-            item.clarification_needed = (item.clarification_needed or "") + "; Origin country not found in invoice - must be provided for accurate duty calculation"
-            logger.warning(f"Item {item.line_number}: Origin country not extracted, flagged for review")
-        
-        origin_q = f"Importing from {item.origin_country} to EU. Check preferential origin."
-        
-        origin_result = await retry_async(assistant.determine_origin, hs_code, origin_q)
-        item.preference_eligible = origin_result.qualifies_preferential
-        item.preference_agreement = origin_result.agreement
-        item.origin_reasoning = origin_result.explanation
-        item.origin_confidence = origin_result.confidence
+            item.origin_reasoning = "Origin check was skipped by user."
+        else:
+            # Handle missing origin - flag for review instead of defaulting to CN
+            if not item.origin_country:
+                item.origin_country = "UNKNOWN"
+                item.origin_confidence = ConfidenceLevel.LOW
+                item.clarification_needed = (item.clarification_needed or "") + "; Origin country not found in invoice - must be provided for accurate duty calculation"
+                logger.warning(f"Item {item.line_number}: Origin country not extracted, flagged for review")
+            
+            # Build enriched origin query using job-level context
+            target = (job.target_market if job else None) or "EU"
+            agreement = (job.trade_agreement if job else None) or "auto-detect"
+            manufacturing = (job.manufacturing_location if job else None) or "unknown"
+            origin_q = f"Importing from {item.origin_country} to {target}. Agreement: {agreement}. Manufacturing: {manufacturing}. Check preferential origin."
+            
+            origin_result = await retry_async(assistant.determine_origin, hs_code, origin_q)
+            item.preference_eligible = origin_result.qualifies_preferential
+            item.preference_agreement = origin_result.agreement
+            item.origin_reasoning = origin_result.explanation
+            item.origin_confidence = origin_result.confidence
         
         # Determine required documents based on origin rule
         item.required_documents = self._get_required_documents(

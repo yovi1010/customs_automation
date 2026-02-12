@@ -84,3 +84,9 @@ class BatchJob(BaseModel):
     processed_items: int = 0
     items: List[ProcessedLineItem] = Field(default_factory=list)
     error: Optional[str] = None
+
+    # Origin context (collected from user before processing)
+    check_origin: bool = False
+    target_market: Optional[str] = None
+    trade_agreement: Optional[str] = None
+    manufacturing_location: Optional[str] = None

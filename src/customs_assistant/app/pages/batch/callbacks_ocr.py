@@ -110,15 +110,10 @@ def handle_tab_switch(active_tab, all_results, current_text, current_idx):
 
 
 @app.callback(
-    Output("batch-job-id", "data", allow_duplicate=True),
-    Output("batch-poll-interval", "disabled", allow_duplicate=True),
-    Output("upload-progress-container", "style", allow_duplicate=True),
-    Output("batch-status-text", "children", allow_duplicate=True),
-    Output("batch-progress", "value", allow_duplicate=True),
-    Output("batch-progress", "label", allow_duplicate=True),
-    Output("upload-filename", "children", allow_duplicate=True),
     Output("ocr-verification-panel", "style", allow_duplicate=True),
-    Output("review-section", "style", allow_duplicate=True),
+    Output("ocr-verification-pending", "data", allow_duplicate=True),
+    Output("ocr-pending-invoice-store", "data"),
+    Output("origin-show-modal-trigger", "data", allow_duplicate=True),
     Input("btn-ocr-confirm", "n_clicks"),
     State("ocr-text-editor", "value"),
     State("ocr-all-results", "data"),
@@ -127,15 +122,95 @@ def handle_tab_switch(active_tab, all_results, current_text, current_idx):
     State("batch-context-input", "value"),
     prevent_initial_call=True,
 )
-def handle_ocr_confirm_and_process(cfm, txt, res, idx, qf, ctx):
-    """Confirm OCR."""
-    if not cfm or not res: return (no_update,) * 9
-    if idx is not None: res[idx]["text"] = txt
-    context = "=== Verified Docs ===\n" + "\n".join([f"--- {r['filename']} ---\n{r['text']}" for r in res]) + (f"\n=== User Notes ===\n{ctx}" if ctx else "")
-    r0 = res[0]; decoded = base64.b64decode(r0["doc_data"])
-    invoice = UploadedInvoice(filename=r0["filename"], file_type=r0["file_type"], raw_content=decoded, additional_context=context, ocr_verified=True)
-    jid = batch_processor.submit_job(invoice)
-    return (jid, False, {"display": "block"}, f"Processing {len(res)} docs", 0, "0%", f"{len(res)} docs", {"display": "none"}, {"display": "none"})
+def handle_ocr_confirm(cfm, txt, res, idx, qf, ctx_text):
+    """Confirm OCR text, stash invoice data, and open origin modal."""
+    if not cfm or not res:
+        return no_update, no_update, no_update, no_update
+    if idx is not None:
+        res[idx]["text"] = txt
+
+    # Build context from verified OCR text
+    context = "=== Verified Docs ===\n" + "\n".join(
+        [f"--- {r['filename']} ---\n{r['text']}" for r in res]
+    ) + (f"\n=== User Notes ===\n{ctx_text}" if ctx_text else "")
+
+    r0 = res[0]
+    # Stash everything needed to create the invoice later (after origin config)
+    pending = {
+        "filename": r0["filename"],
+        "file_type": r0["file_type"],
+        "doc_data": r0["doc_data"],
+        "context": context,
+        "num_docs": len(res),
+    }
+
+    # Hide OCR panel, mark OCR as pending, open origin modal
+    return (
+        {"display": "none"},   # hide OCR panel
+        True,                  # mark OCR pending (so non-OCR processing skips)
+        pending,               # stash invoice data
+        cfm,                   # trigger origin modal (truthy + changes each click)
+    )
+
+
+@app.callback(
+    Output("batch-job-id", "data", allow_duplicate=True),
+    Output("batch-poll-interval", "disabled", allow_duplicate=True),
+    Output("upload-progress-container", "style", allow_duplicate=True),
+    Output("batch-status-text", "children", allow_duplicate=True),
+    Output("batch-progress", "value", allow_duplicate=True),
+    Output("batch-progress", "label", allow_duplicate=True),
+    Output("upload-filename", "children", allow_duplicate=True),
+    Output("review-section", "style", allow_duplicate=True),
+    Output("ocr-verification-pending", "data", allow_duplicate=True),
+    Input("origin-skip-btn", "n_clicks"),
+    Input("origin-apply-btn", "n_clicks"),
+    State("origin-target-market", "value"),
+    State("origin-target-market-custom", "value"),
+    State("origin-trade-agreement", "value"),
+    State("origin-manufacturing-location", "value"),
+    State("ocr-pending-invoice-store", "data"),
+    State("ocr-verification-pending", "data"),
+    prevent_initial_call=True,
+)
+def handle_ocr_process_after_origin(skip_clicks, apply_clicks,
+                                    target_market, target_market_custom,
+                                    trade_agreement, manufacturing_location,
+                                    pending_invoice, ocr_pending):
+    """After origin config is saved, process the OCR-verified invoice."""
+    if not pending_invoice or not ocr_pending:
+        return (no_update,) * 9
+
+    # Build origin config inline (same pattern as non-OCR path)
+    triggered = ctx.triggered_id
+    if triggered == "origin-skip-btn":
+        origin_config = {"check_origin": False}
+    else:
+        resolved_market = target_market_custom if target_market == "Other" else target_market
+        origin_config = {
+            "check_origin": True,
+            "target_market": resolved_market or "EU",
+            "trade_agreement": trade_agreement,
+            "manufacturing_location": manufacturing_location or None,
+        }
+
+    decoded = base64.b64decode(pending_invoice["doc_data"])
+    invoice = UploadedInvoice(
+        filename=pending_invoice["filename"],
+        file_type=pending_invoice["file_type"],
+        raw_content=decoded,
+        additional_context=pending_invoice.get("context"),
+        ocr_verified=True,
+    )
+    jid = batch_processor.submit_job(invoice, origin_config=origin_config)
+    num_docs = pending_invoice.get("num_docs", 1)
+    return (
+        jid, False, {"display": "block"},
+        f"Processing {num_docs} docs", 0, "0%",
+        f"{num_docs} docs",
+        {"display": "none"},
+        False,  # clear OCR pending flag
+    )
 
 
 @app.callback(Output("ocr-char-count", "children", allow_duplicate=True), Input("ocr-text-editor", "value"), prevent_initial_call=True)
