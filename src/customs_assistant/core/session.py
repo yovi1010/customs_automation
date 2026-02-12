@@ -36,7 +36,6 @@ class CustomsAssistant:
         """Initialize the assistant with all engines."""
         self.classifier = TARICClassifier(data_path=data_path)
         self.ecj_search = ECJSearchEngine()
-        self.ecj_search = ECJSearchEngine()
         self.origin_engine = OriginEngine()
         self.valuation_orchestrator = ValuationOrchestrator()
         self.sessions: dict[str, SessionState] = {}

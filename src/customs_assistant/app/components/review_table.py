@@ -367,5 +367,14 @@ def create_review_table():
                 dbc.Button("Apply", id="btn-bulk-origin-submit", color="primary"),
             ]),
         ], id="bulk-origin-modal", is_open=False, centered=True),
+
+        # Toast for general batch actions
+        dbc.Toast(
+            id="batch-toast",
+            is_open=False,
+            dismissable=True,
+            duration=4000,
+            style={"position": "fixed", "top": 20, "right": 20, "width": 380, "zIndex": 9999},
+        ),
         
     ], id="table-container")

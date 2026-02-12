@@ -22,6 +22,9 @@ def toggle_bulk_toolbar(selected_rows):
 
 @app.callback(
     Output("batch-review-table", "rowData", allow_duplicate=True),
+    Output("batch-toast", "is_open", allow_duplicate=True),
+    Output("batch-toast", "children", allow_duplicate=True),
+    Output("batch-toast", "icon", allow_duplicate=True),
     Input("btn-bulk-review", "n_clicks"),
     State("batch-review-table", "selectedRows"),
     State("batch-job-id", "data"),
@@ -31,7 +34,7 @@ def toggle_bulk_toolbar(selected_rows):
 def handle_bulk_review(n_clicks, selected_rows, job_id, current_rows):
     """Mark all selected as reviewed."""
     if not n_clicks or not selected_rows or not job_id:
-        return no_update
+        return no_update, no_update, no_update, no_update
 
     selected_ids = {r.get("line_number") for r in selected_rows}
 
@@ -44,7 +47,7 @@ def handle_bulk_review(n_clicks, selected_rows, job_id, current_rows):
         dict(row, user_edited=True, clarification_needed="") if row.get("line_number") in selected_ids else row
         for row in current_rows
     ]
-    return updated_rows
+    return updated_rows, True, f"Marked {len(selected_ids)} items as reviewed", "success"
 
 @app.callback(
     Output("bulk-origin-modal", "is_open"),
@@ -67,6 +70,9 @@ def handle_bulk_origin_modal(btn_open, btn_cancel, btn_submit, is_open):
 
 @app.callback(
     Output("batch-review-table", "rowData", allow_duplicate=True),
+    Output("batch-toast", "is_open", allow_duplicate=True),
+    Output("batch-toast", "children", allow_duplicate=True),
+    Output("batch-toast", "icon", allow_duplicate=True),
     Input("btn-bulk-origin-submit", "n_clicks"),
     State("bulk-origin-input", "value"),
     State("batch-review-table", "selectedRows"),
@@ -77,7 +83,7 @@ def handle_bulk_origin_modal(btn_open, btn_cancel, btn_submit, is_open):
 def submit_bulk_origin(n_clicks, origin_value, selected_rows, job_id, current_rows):
     """Apply origin to all selected."""
     if not n_clicks or not origin_value or not selected_rows or not job_id:
-        return no_update
+        return no_update, no_update, no_update, no_update
 
     selected_ids = {r.get("line_number") for r in selected_rows}
 
@@ -90,10 +96,13 @@ def submit_bulk_origin(n_clicks, origin_value, selected_rows, job_id, current_ro
         dict(row, origin_country=origin_value, user_edited=True) if row.get("line_number") in selected_ids else row
         for row in current_rows
     ]
-    return updated_rows
+    return updated_rows, True, f"Set origin '{origin_value}' for {len(selected_ids)} items", "success"
 
 @app.callback(
     Output("batch-review-table", "rowData", allow_duplicate=True),
+    Output("batch-toast", "is_open", allow_duplicate=True),
+    Output("batch-toast", "children", allow_duplicate=True),
+    Output("batch-toast", "icon", allow_duplicate=True),
     Input("btn-bulk-reclassify", "n_clicks"),
     State("batch-review-table", "selectedRows"),
     State("batch-job-id", "data"),
@@ -103,25 +112,42 @@ def submit_bulk_origin(n_clicks, origin_value, selected_rows, job_id, current_ro
 def handle_bulk_reclassify(n_clicks, selected_rows, job_id, current_rows):
     """Re-classify selected items."""
     if not n_clicks or not selected_rows or not job_id:
-        return no_update
+        return no_update, no_update, no_update, no_update
 
     job = batch_processor.get_job(job_id)
     if not job:
-        return no_update
+        return no_update, True, "Job not found", "danger"
 
     selected_ids = {r.get("line_number") for r in selected_rows}
+
+    async def run_reclassification():
+        assistant = CustomsAssistant()
+        tasks = []
+        
+        async def process_with_limit(item):
+            await batch_processor.rate_limiter.acquire()
+            item.is_reclassification = True
+            return await batch_processor._process_single_item(item, assistant=assistant)
+
+        for item in job.items:
+            if item.line_number in selected_ids:
+                tasks.append(process_with_limit(item))
+        
+        if tasks:
+            return await asyncio.gather(*tasks, return_exceptions=True)
+        return []
 
     # Process items
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     try:
-        assistant = CustomsAssistant()
-        for item in job.items:
-            if item.line_number in selected_ids:
-                item.is_reclassification = True
-                loop.run_until_complete(batch_processor._process_single_item(item, assistant=assistant))
+        results = loop.run_until_complete(run_reclassification())
+        errors = [r for r in results if isinstance(r, Exception)]
+        if errors:
+            logger.error(f"Bulk reclassify had {len(errors)} errors: {errors[0]}")
     except Exception as e:
         logger.error(f"Bulk reclassify failed: {e}")
+        return no_update, True, f"Bulk reclassification failed: {str(e)}", "danger"
     finally:
         loop.close()
 
@@ -157,4 +183,8 @@ def handle_bulk_reclassify(n_clicks, selected_rows, job_id, current_rows):
         else:
             updated_rows.append(row)
 
-    return updated_rows
+    msg = f"Successfully re-classified {len(selected_ids)} items"
+    if errors:
+        msg = f"Re-classified {len(selected_ids)} items ({len(errors)} failed)"
+    
+    return updated_rows, True, msg, "success" if not errors else "warning"
