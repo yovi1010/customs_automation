@@ -6,7 +6,7 @@ from dash import html, dcc
 import dash_bootstrap_components as dbc
 
 from customs_assistant.app.i18n import t
-from customs_assistant.app.components.upload_zone import create_upload_zone
+from customs_assistant.app.components.upload_zone import create_upload_zone, create_batch_progress_section
 from customs_assistant.app.components.review_table import create_review_table
 from customs_assistant.app.components.detail_panel import create_detail_panel
 from customs_assistant.app.components.ocr_verification import (
@@ -29,6 +29,9 @@ def create_batch_view():
             create_upload_zone(),
         ]),
         
+        # Progress Section
+        create_batch_progress_section(),
+
         # OCR Loading state
         create_ocr_loading_state(),
         
