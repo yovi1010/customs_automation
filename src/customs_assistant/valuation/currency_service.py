@@ -148,8 +148,8 @@ class CurrencyService:
 
     def _fetch_from_ecb(self, currency: str, date: datetime.date) -> Decimal:
         # SDMX URL
-        # Fetch a small range ending on date to find the most recent published rate
-        start_date = date - datetime.timedelta(days=5)
+        # Fetch a reasonable range ending on date to find the most recent published rate
+        start_date = date - datetime.timedelta(days=30)
         url = self.config.api_url.format(currency=currency)
         params = {
             "startPeriod": start_date.isoformat(),
@@ -205,3 +205,23 @@ class CurrencyService:
             raise ValueError(f"Exchange rate for {currency} is zero, cannot divide.")
 
         return amount / rate
+
+    def convert(self, amount: Decimal, from_currency: str, to_currency: str, date: datetime.date) -> Decimal:
+        """
+        Convert an amount from one currency to another using ECB rates.
+        Cross-rates via EUR are used.
+        """
+        if from_currency == to_currency:
+            return amount
+
+        # Convert to EUR first
+        amount_eur = self.to_eur(amount, from_currency, date)
+        
+        # If target is EUR, we are done
+        if to_currency == "EUR":
+            return amount_eur
+            
+        # Convert EUR to target currency
+        # Rate is Target/EUR, so: EUR * Rate = Target
+        target_rate = self.get_rate(to_currency, date)
+        return amount_eur * target_rate

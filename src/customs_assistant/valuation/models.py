@@ -24,6 +24,8 @@ class ValuationInput(BaseModel):
     base_price: Decimal = Field(ge=0)
     currency: str
     invoice_date: date
+    quantity: Optional[Decimal] = None
+    unit: Optional[str] = None
     additions: Additions = Field(default_factory=Additions)
     deductions: Deductions = Field(default_factory=Deductions)
     buyer_seller_related: bool = False

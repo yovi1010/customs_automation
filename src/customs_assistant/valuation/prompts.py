@@ -9,8 +9,10 @@ Extract the following fields:
 1. **Total Invoice Value** (base_price): The total amount to be paid.
 2. **Currency**: The currency code (e.g., EUR, USD, GBP).
 3. **Invoice Date**: The date of the invoice (YYYY-MM-DD).
+3. **Invoice Date**: The date of the invoice (YYYY-MM-DD).
 4. **Incoterm**: The delivery term (e.g., CIF, FOB, EXW, DDP).
-5. **Additions**: Any costs NOT included in the price that must be ADDED to the customs value (Article 71 UCC), such as:
+5. **Quantity & Unit**: Total quantity of goods and the unit of measure (e.g., 1000 pcs, 500 kg).
+6. **Additions**: Any costs NOT included in the price that must be ADDED to the customs value (Article 71 UCC), such as:
     - Transport/Freight to the EU border (if not included)
     - Insurance (if not included)
     - Commissions (excluding buying commissions)
@@ -32,6 +34,8 @@ Return the output in the following JSON format:
     "currency": "string" or null,
     "invoice_date": "YYYY-MM-DD" or null,
     "incoterm": "string" or null,
+    "quantity": number or null,
+    "unit": "string" or null,
     "detected_additions": {{
         "transport_to_border": number,
         "insurance": number,

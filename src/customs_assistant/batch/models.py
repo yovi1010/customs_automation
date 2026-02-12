@@ -54,6 +54,8 @@ class ProcessedLineItem(BaseModel):
     # Valuation
     invoice_value: Optional[float] = None
     currency: str = "EUR"
+    quantity: Optional[float] = None
+    unit: Optional[str] = None
     incoterm: Optional[str] = None
     customs_value: Optional[float] = None
     duty_rate: Optional[float] = None

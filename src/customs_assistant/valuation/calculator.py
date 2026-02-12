@@ -49,7 +49,7 @@ class ValuationCalculator:
             default_insurance_rate: Rate for insurance estimation when not provided
                                     (default: 0.003 = 0.3% per WCO guidance)
         """
-        self.currency_service = currency_service
+        self.currency_service = currency_service or CurrencyService()
         self.default_insurance_rate = default_insurance_rate
     
     def calculate(

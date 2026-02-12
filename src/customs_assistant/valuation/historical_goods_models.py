@@ -31,6 +31,7 @@ class IdenticalGoodsCriteria:
     export_date_start: date
     export_date_end: date
     quantity: Decimal
+    unit: str
     commercial_level: Optional[str] = None
 
 @dataclass
@@ -41,6 +42,7 @@ class SimilarGoodsCriteria:
     export_date_start: date
     export_date_end: date
     quantity: Decimal
+    unit: str
     commercial_level: Optional[str] = None
     commercially_interchangeable: bool = True
 

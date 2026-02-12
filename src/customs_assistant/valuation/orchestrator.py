@@ -88,6 +88,8 @@ class ValuationOrchestrator:
                 detected_additions=response_json.get("detected_additions", {}),
                 detected_deductions=response_json.get("detected_deductions", {}),
                 is_related_party=response_json.get("is_related_party", False),
+                quantity=response_json.get("quantity"),
+                unit=response_json.get("unit"),
                 missing_fields=response_json.get("missing_fields", []),
                 confidence=ConfidenceLevel.HIGH if not response_json.get("missing_fields") else ConfidenceLevel.MEDIUM
             )
@@ -176,56 +178,78 @@ class ValuationOrchestrator:
         # --- Method B: Identical Goods ---
         logger.info("Attempting Method B (Identical Goods)...")
         # Ensure we have TARIC code and country from item
-        # Assuming item has at least a description if not classified yet, but for valuation we usually have classification
-        taric_code = getattr(item_info, 'taric_code', None) # Or handle if Item model has different structure
-        # Wait, Item in models.py doesn't have taric_code, ClassificationResult does. 
-        # The orchestrator should probably receive the taric_code separately or the Item needs to be enriched.
-        # Let's assume input_data or item_info has it. For now, using placeholders if missing.
+        taric_code = getattr(item_info, 'taric_code', None) 
         
         if not taric_code:
-             return self._create_failure_result("Method B requires a valid TARIC code.")
-
-        method_b_result = self.historical_repo.find_identical(IdenticalGoodsCriteria(
-            taric_code=taric_code,
-            country_of_origin=item_info.country_of_origin or "Unknown",
-            export_date_start=input_data.invoice_date - timedelta(days=90),
-            export_date_end=input_data.invoice_date + timedelta(days=90),
-            quantity=Decimal("1"), # Placeholder - needs actual quantity
-            commercial_level="wholesale" # Placeholder
-        ))
-        
-        if method_b_result:
-             return self._convert_historical_result(method_b_result, input_data.currency)
+             logger.warning("Method B skipped: missing TARIC code.")
+        else:
+            # Use valid quantity if available, default to 1 if missing (failed extraction)
+            qty = input_data.quantity or Decimal("1")
+            
+            method_b_result = self.historical_repo.find_identical(IdenticalGoodsCriteria(
+                taric_code=taric_code,
+                country_of_origin=item_info.country_of_origin or "Unknown",
+                export_date_start=input_data.invoice_date - timedelta(days=90),
+                export_date_end=input_data.invoice_date + timedelta(days=90),
+                quantity=qty,
+                unit=input_data.unit,
+                commercial_level="wholesale" # Placeholder
+            ))
+            
+            if method_b_result:
+                 return self._convert_historical_result(method_b_result, input_data.currency, input_data.invoice_date)
 
         # --- Method C: Similar Goods ---
         logger.info("Attempting Method C (Similar Goods)...")
-        method_c_result = self.historical_repo.find_similar(SimilarGoodsCriteria(
-            taric_code=taric_code,
-            country_of_origin=item_info.country_of_origin or "Unknown", 
-            export_date_start=input_data.invoice_date - timedelta(days=90),
-            export_date_end=input_data.invoice_date + timedelta(days=90),
-            quantity=Decimal("1"),
-            commercial_level="wholesale",
-            commercially_interchangeable=True
-        ))
+        
+        if taric_code:
+             qty = input_data.quantity or Decimal("1")
+             method_c_result = self.historical_repo.find_similar(SimilarGoodsCriteria(
+                taric_code=taric_code,
+                country_of_origin=item_info.country_of_origin or "Unknown",
+                export_date_start=input_data.invoice_date - timedelta(days=90),
+                export_date_end=input_data.invoice_date + timedelta(days=90),
+                quantity=qty,
+                unit=input_data.unit,
+                commercial_level="wholesale" # Placeholder
+            ))
 
-        if method_c_result:
-             return self._convert_historical_result(method_c_result, input_data.currency)
-
+             if method_c_result:
+                return self._convert_historical_result(method_c_result, input_data.currency, input_data.invoice_date)
+        
         # --- Fallback ---
         return self._create_failure_result("All valuation methods (A, B, C) failed. Manual valuation required.")
 
-    def _convert_historical_result(self, historical_result: Union[MethodBResult, MethodCResult], target_currency: str) -> CoreValuationResult:
-        """Convert a historical finding into a standard ValuationResult."""
-        # This is a simplification. In reality, you'd convert the EUR value from the record back to the invoice currency 
-        # or just present the EUR value directly as the "Customs Value".
+    def _convert_historical_result(
+        self, 
+        historical_result: Union[MethodBResult, MethodCResult], 
+        target_currency: str = "EUR",
+        invoice_date: date = None
+    ) -> CoreValuationResult:
+        """Convert a historical finding into a valuation result, handling currency conversion."""
+        
+        # Historical value is in EUR
+        value_eur = historical_result.adjusted_value_eur
+        
+        # Convert to target currency if needed
+        final_value = value_eur
+        if target_currency != "EUR" and invoice_date:
+            try:
+                final_value = self.calculator.currency_service.convert(
+                    value_eur, "EUR", target_currency, invoice_date
+                )
+            except Exception as e:
+                logger.warning(f"Failed to convert historical value to {target_currency}: {e}")
+                # Fallback to EUR if conversion fails
+                target_currency = "EUR"
         
         return CoreValuationResult(
             transaction_value=0, # Not applicable
-            currency="EUR", # Historical records are in EUR
-            customs_value=float(historical_result.adjusted_value_eur),
+            currency=target_currency,
+            customs_value=float(final_value),
             valuation_method=historical_result.method,
-            notes=[f"Based on historical record: {historical_result.matched_record.taric_code}"],
+            notes=[f"Based on historical record: {historical_result.matched_record.taric_code}", 
+                   f"Scaled by {historical_result.adjustment_factor:.2f}x"],
             fallback_reason=None
         )
 

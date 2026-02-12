@@ -62,6 +62,7 @@ class Item(BaseModel):
     material: Optional[str] = None
     intended_use: Optional[str] = None
     country_of_origin: Optional[str] = None
+    taric_code: Optional[str] = None  # Expected for valuation
     image_base64: Optional[str] = None  # Optional product image
     language: Optional[str] = None  # Language for response (e.g., "en", "bg")
 
@@ -271,6 +272,8 @@ class InvoiceAnalysis(BaseModel):
     base_price: Optional[float] = None
     currency: Optional[str] = None
     invoice_date: Optional[str] = None
+    quantity: Optional[float] = None
+    unit: Optional[str] = None
     detected_additions: dict[str, float] = Field(default_factory=dict)
     detected_deductions: dict[str, float] = Field(default_factory=dict)
     incoterm: Optional[str] = None
