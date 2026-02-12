@@ -2,11 +2,13 @@
 TARIC code helpers - hierarchy lookup and URL generation.
 """
 
+import logging
 from dash import html
 import dash_bootstrap_components as dbc
 
 from customs_assistant.classification.context import ContextEngine
 
+logger = logging.getLogger(__name__)
 
 # Singleton context engine for hierarchy lookup
 _context_engine = None
@@ -111,27 +113,34 @@ def get_taric_hierarchy(taric_code: str) -> list[dict]:
                                     break
                             break
                     break
-    
+
+    if not chapter_desc:
+        logger.warning(f"Missing description for chapter {chapter_code}")
+    if not heading_desc:
+        logger.warning(f"Missing description for heading {heading_code}")
+    if not subheading_desc:
+        logger.warning(f"Missing description for subheading {subheading_code}")
+
     # Build hierarchy list
     hierarchy.append({
         "level": "Chapter",
         "code": chapter_code,
         "code_formatted": chapter_code,
-        "description": chapter_desc or f"Chapter {chapter_code}",
+        "description": chapter_desc or f"(description unavailable for {chapter_code})",
     })
     
     hierarchy.append({
         "level": "Heading",
         "code": heading_code,
         "code_formatted": f"{heading_code[:2]}.{heading_code[2:]}",
-        "description": heading_desc or f"Heading {heading_code}",
+        "description": heading_desc or f"(description unavailable for {heading_code})",
     })
     
     hierarchy.append({
         "level": "Subheading",
         "code": subheading_code,
         "code_formatted": f"{subheading_code[:4]}.{subheading_code[4:]}",
-        "description": subheading_desc or f"Subheading {subheading_code}",
+        "description": subheading_desc or f"(description unavailable for {subheading_code})",
     })
     
     # Only add CN if different from subheading
@@ -206,6 +215,7 @@ def render_taric_hierarchy_accordion(taric_code: str) -> html.Div:
             items,
             start_collapsed=True,
             flush=True,
+            always_open=True,
             className="hierarchy-accordion",
         ),
     ], className="hierarchy-section mt-4")
