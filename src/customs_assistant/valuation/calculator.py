@@ -22,13 +22,8 @@ class ValuationCalculator:
     """
     Calculates customs value according to EU valuation rules.
     
-    Valuation Methods (in order of preference):
-    1. Transaction value (Article 70 UCC)
-    2. Transaction value of identical goods
-    3. Transaction value of similar goods
-    4. Deductive method
-    5. Computed method
-    6. Fall-back method
+    This calculator primarily implements Method A (Transaction Value).
+    Other methods are orchestrated by the ValuationOrchestrator.
     """
     
     def __init__(
@@ -75,7 +70,7 @@ class ValuationCalculator:
             base_eur = self.currency_service.to_eur(input.base_price, input.currency, input.invoice_date)
         except Exception as e:
             logger.error(f"Currency conversion failed: {e}")
-            raise e
+            raise
 
         # 3. Additions
         additions_total_eur = Decimal(0)
