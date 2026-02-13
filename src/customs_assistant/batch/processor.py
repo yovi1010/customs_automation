@@ -31,7 +31,6 @@ from customs_assistant.core.session import CustomsAssistant
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_valuation_config, get_settings
 from customs_assistant.valuation.duty_service import TaricDutyService
-from customs_assistant.valuation.calculator import ValuationCalculator
 from customs_assistant.core.models import InvoiceData, Item
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
 from customs_assistant.valuation.models import ValuationInput
@@ -154,7 +153,6 @@ class BatchProcessor:
         self.jobs: Dict[str, BatchJob] = {}
         self.assistant = CustomsAssistant()
         self.duty_service = TaricDutyService()
-        self.calculator = ValuationCalculator()
         self.valuation_orchestrator = ValuationOrchestrator()
         
         # Use provided RPM or fall back to config
@@ -556,8 +554,9 @@ class BatchProcessor:
             base_price=Decimal(str(item.invoice_value or 0)),
             currency=item.currency or "EUR",
             invoice_date=date.today(), # Batch items don't have per-item date usually, maybe job metadata?
-            # Incoterm might be on item
-            # For now assume mostly standard
+            incoterm=item.incoterm,
+            quantity=Decimal(str(item.quantity)) if item.quantity is not None else None,
+            unit=item.unit
         )
         
         # Helper wrapper for orchestrator expectation (Item-like object)
