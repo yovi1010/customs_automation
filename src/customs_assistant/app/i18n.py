@@ -26,18 +26,24 @@ def t(key: str, lang: str = None) -> str:
         lang (str, optional): Language code ('en' or 'bg'). Defaults to None.
 
     Returns:
-        str: The translated string or the key if not found.
+        str: The translated string or a formatted fallback if not found.
     """
     if lang is None:
         lang = DEFAULT_LANG
 
     parts = key.split('.')
+    # Try getting the language dict, fallback to default language, then empty dict
     value = STRINGS.get(lang, STRINGS.get(DEFAULT_LANG, {}))
 
     for part in parts:
         if isinstance(value, dict):
             value = value.get(part)
         else:
-            return key
+            value = None
+            break
 
-    return value if isinstance(value, str) else key
+    if isinstance(value, str):
+        return value
+
+    # Fallback: convert "chat.status_received" → "Status Received"
+    return key.split(".")[-1].replace("_", " ").title()
