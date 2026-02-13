@@ -536,7 +536,12 @@ class BatchProcessor:
             manufacturing = (job.manufacturing_location if job else None) or "unknown"
             origin_q = f"Importing from {item.origin_country} to {target}. Agreement: {agreement}. Manufacturing: {manufacturing}. Check preferential origin."
             
-            origin_result = await retry_async(assistant.determine_origin, hs_code, origin_q)
+            origin_result = await retry_async(
+                assistant.determine_origin,
+                hs_code,
+                origin_q,
+                language=language or (job.language if job else "en")
+            )
             item.preference_eligible = origin_result.qualifies_preferential
             item.preference_agreement = origin_result.agreement
             item.origin_reasoning = origin_result.explanation

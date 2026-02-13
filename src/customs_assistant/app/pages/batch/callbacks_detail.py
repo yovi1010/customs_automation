@@ -29,9 +29,10 @@ from customs_assistant.app.pages.shared.taric_helpers import render_classificati
     Output("detail-status-badge", "children"),
     Input("batch-review-table", "selectedRows"),
     Input("batch-review-table", "rowData"),
+    State("lang-store", "data"),
     prevent_initial_call=True,
 )
-def show_row_details(selected_rows, row_data):
+def show_row_details(selected_rows, row_data, lang_store):
     """Show details in side panel."""
     # Note: Removed "detail-confidence-badge" and "detail-classification-reasoning" outputs
     # as they are now part of "detail-classification-tree"
@@ -58,8 +59,8 @@ def show_row_details(selected_rows, row_data):
         "alternatives": row.get("alternatives", []),
     }
 
-    # Get language if possible, otherwise default to en
-    lang = "en"
+    # Get language if possible, otherwise default to bg
+    lang = lang_store or "bg"
 
     classification_tree = render_classification_details(classification_result, lang=lang)
 
