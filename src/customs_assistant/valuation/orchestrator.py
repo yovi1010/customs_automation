@@ -15,7 +15,6 @@ from typing import Optional, List, Dict, Any, Union
 from customs_assistant.core.models import (
     InvoiceAnalysis,
     ValuationResult as CoreValuationResult,
-    Adjustment,
     ConfidenceLevel,
     Item,
 )
@@ -377,9 +376,6 @@ Method: {result.valuation_method}
 Breakdown:
 - Transaction Value: {result.transaction_value:,.2f} {result.currency}
 """
-        for adj in result.adjustments:
-            sign = "+" if adj.type == "addition" else "-"
-            msg += f"- {adj.description}: {sign} {adj.amount:,.2f}\n"
 
         if result.notes:
             msg += "\n**Notes:**\n"

@@ -235,24 +235,10 @@ class OriginResult(BaseModel):
 # Valuation Models
 # ============================================================================
 
-# ============================================================================
-# Valuation Models
-# ============================================================================
-
-class Adjustment(BaseModel):
-    """A single customs value adjustment."""
-    type: str  # "addition" or "deduction"
-    description: str
-    amount: float
-    is_estimated: bool = False
-    article_reference: Optional[str] = None  # e.g., "Article 71(1)(c) UCC"
-
-
 class ValuationResult(BaseModel):
     """Result of customs valuation."""
     transaction_value: float
     currency: str
-    adjustments: list[Adjustment] = Field(default_factory=list)
     customs_value: float  # Final value for duty calculation
     valuation_method: str = "Transaction Value (Article 70)"
     fallback_reason: Optional[str] = None
