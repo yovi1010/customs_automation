@@ -111,16 +111,6 @@ def render_chat_history(messages, pending_message=None, is_loading=False):
                         html.Span("●", className="typing-dot"),
                         html.Span("●", className="typing-dot"),
                     ], className="typing-indicator"),
-                    html.Div([
-                        html.Div([
-                            html.I(className="bi bi-check-circle-fill text-success me-1"),
-                            html.Span("Received", className="small"),
-                        ], style={"opacity": "0.7"}),
-                        html.Div([
-                            dbc.Spinner(size="sm", color="primary"),
-                            html.Span("Analyzing...", className="small ms-1"),
-                        ]),
-                    ], className="mt-2 small text-muted"),
                 ], className="chat-bubble chat-bubble-assistant chat-bubble-typing")
             ], className="d-flex align-items-start mb-3")
         )
