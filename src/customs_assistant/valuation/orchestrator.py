@@ -227,9 +227,18 @@ class ValuationOrchestrator:
                     currency="EUR",
                     customs_value=float(result.customs_value_eur),
                     valuation_method=result.method_applied,
-                    # We could map adjustments/breakdown too but keeping it simple for now
                     notes=[f"Calculated using Method A. Exchange rate: {result.exchange_rate_used}"]
                 )
+                
+                # Add breakdown to notes (since specific adjustments list was removed)
+                if result.breakdown.additions_eur > 0:
+                    core_result.notes.append(f"Additions: +{result.breakdown.additions_eur:,.2f} EUR")
+                if result.breakdown.deductions_eur > 0:
+                    core_result.notes.append(f"Deductions: -{result.breakdown.deductions_eur:,.2f} EUR")
+                
+                # Add preprocessor warnings to notes
+                for warning in val_input.warnings:
+                    core_result.notes.append(f"WARNING: {warning}")
             elif isinstance(result, MethodNotApplicable):
                 logger.info(f"Method A not applicable: {result.reason}")
                 # Fall through to Method B

@@ -162,3 +162,31 @@ def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_servic
     assert result.total_landed_cost == 105.0
 
     mock_duty_service.get_duty_rate.assert_called_with("1234567890", "CN")
+
+def test_calculate_propagates_warnings_and_breakdown(orchestrator, mock_calculator):
+    """Test that preprocessor warnings and breakdown are included in notes."""
+    input_data = ValuationInput(
+        base_price=Decimal("1000"), 
+        currency="EUR", 
+        invoice_date=date.today(),
+        warnings=["Some warning"]
+    )
+    item_info = MagicMock()
+    
+    mock_calculator.calculate.return_value = CalcValuationResult(
+        customs_value_eur=Decimal("1150.0"),
+        method_applied="Transaction Value",
+        exchange_rate_used=Decimal("1.0"),
+        breakdown=ValuationBreakdown(
+            base_eur=Decimal("1000.0"),
+            additions_eur=Decimal("150.0"),
+            deductions_eur=Decimal("0.0"),
+            total_eur=Decimal("1150.0")
+        )
+    )
+    
+    result = orchestrator.calculate(input_data, item_info)
+    
+    assert any("WARNING: Some warning" in note for note in result.notes)
+    assert any("Additions: +150.00 EUR" in note for note in result.notes)
+

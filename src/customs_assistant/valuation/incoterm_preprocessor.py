@@ -41,7 +41,7 @@ class IncotermPreprocessor:
             # Add freight if provided
             if input_data.freight_cost is not None:
                 input_data.additions.transport_to_border += input_data.freight_cost
-            elif incoterm in ["FOB", "FCA", "FAS"]:
+            elif incoterm in ["EXW", "FOB", "FCA", "FAS"]:
                 input_data.warnings.append(f"Freight cost required for {incoterm} but not provided")
 
             # Add insurance

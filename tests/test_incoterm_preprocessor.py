@@ -229,6 +229,16 @@ def test_fas_missing_freight_warning(base_input):
     assert "Freight cost required for FAS but not provided" in result.warnings
     assert len(result.warnings) == 1
 
+def test_exw_missing_freight_warning(base_input):
+    preprocessor = IncotermPreprocessor()
+    base_input.incoterm = "EXW"
+    base_input.freight_cost = None
+
+    result = preprocessor.enrich(base_input)
+
+    assert "Freight cost required for EXW but not provided" in result.warnings
+    assert len(result.warnings) == 1
+
 def test_fob_with_freight_no_warning(base_input):
     preprocessor = IncotermPreprocessor()
     base_input.incoterm = "FOB"
