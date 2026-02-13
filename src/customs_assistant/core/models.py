@@ -266,6 +266,11 @@ class ValuationResult(BaseModel):
     notes: list[str] = Field(default_factory=list)
     is_related_party: bool = False
 
+    # Duty and landed cost
+    duty_rate: Optional[float] = None
+    duty_amount: Optional[float] = None
+    total_landed_cost: Optional[float] = None
+
 
 class InvoiceAnalysis(BaseModel):
     """LLM analysis of invoice data."""

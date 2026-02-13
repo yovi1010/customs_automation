@@ -23,6 +23,10 @@ def mock_historical_repo():
     return MagicMock()
 
 @pytest.fixture
+def mock_duty_service():
+    return MagicMock()
+
+@pytest.fixture
 def mock_llm_provider():
     provider = AsyncMock()
     provider.generate_json = AsyncMock()
@@ -30,10 +34,11 @@ def mock_llm_provider():
     return provider
 
 @pytest.fixture
-def orchestrator(mock_calculator, mock_historical_repo, mock_llm_provider):
+def orchestrator(mock_calculator, mock_historical_repo, mock_duty_service, mock_llm_provider):
     return ValuationOrchestrator(
         calculator=mock_calculator,
         historical_repo=mock_historical_repo,
+        duty_service=mock_duty_service,
         llm_provider=mock_llm_provider
     )
 
@@ -69,13 +74,6 @@ async def test_analyze_invoice_missing_fields(orchestrator, mock_llm_provider):
 def test_calculate_method_a_success(orchestrator, mock_calculator):
     input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
     item_info = MagicMock()
-    
-    expected_result = CoreValuationResult(
-        transaction_value=100.0,
-        currency="EUR",
-        customs_value=120.0,
-        valuation_method="Transaction Value"
-    )
     
     # Mock calculator returning CalcValuationResult
     mock_calculator.calculate.return_value = CalcValuationResult(
@@ -132,3 +130,35 @@ def test_calculate_all_methods_fail(orchestrator, mock_calculator, mock_historic
     
     assert result.valuation_method == "Failed"
     assert "All valuation methods (A, B, C) failed" in result.fallback_reason
+
+def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_service):
+    """Test that calculate enriches result with duty info."""
+    input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
+    item_info = MagicMock()
+    item_info.taric_code = "1234567890"
+    item_info.country_of_origin = "CN"
+
+    # Method A succeeds (Customs Value = 100)
+    mock_calculator.calculate.return_value = CalcValuationResult(
+        customs_value_eur=Decimal("100.0"),
+        method_applied="Transaction Value",
+        exchange_rate_used=Decimal("1.0"),
+        breakdown=ValuationBreakdown(
+            base_eur=Decimal("100.0"),
+            additions_eur=Decimal("0.0"),
+            deductions_eur=Decimal("0.0"),
+            total_eur=Decimal("100.0")
+        )
+    )
+
+    # Duty service returns 5%
+    mock_duty_service.get_duty_rate.return_value = 5.0
+
+    result = orchestrator.calculate(input_data, item_info)
+
+    assert result.customs_value == 100.0
+    assert result.duty_rate == 5.0
+    assert result.duty_amount == 5.0  # 100 * 0.05
+    assert result.total_landed_cost == 105.0
+
+    mock_duty_service.get_duty_rate.assert_called_with("1234567890", "CN")

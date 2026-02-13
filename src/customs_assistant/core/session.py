@@ -551,41 +551,38 @@ class CustomsAssistant:
         # We need the item description for Method B/C
         val_result = self.valuation_orchestrator.calculate(val_input, session.item)
         
-        # Get Duty Rate (still needed for final calculation/display if not handled by orchestrator completely)
-        # The orchestrator calculates Customs Value. Duty calculation is separate usually.
-        # But let's keep the existing duty lookup logic here or move it?
-        # The existing logic did: calculate CV -> lookup duty -> calculate duty amount.
-        # The orchestrator returns ValuationResult (CV). We still need to calculate duty.
-        
-        from customs_assistant.valuation.duty_service import TaricDutyService
-        duty_service = TaricDutyService()
-        
-        taric_code = session.classification.taric_code if session.classification else "0000000000"
-        origin_country = session.item.country_of_origin or "CN" # Default
-        
+        # Duty is now handled by the orchestrator
+        # Check if preferential origin applies, override duty if so
         is_preferential = session.origin and session.origin.qualifies_preferential
         
         if is_preferential:
-            duty_rate = 0.0
-        else:
-            fetched_rate = duty_service.get_duty_rate(taric_code, origin_country)
-            duty_rate = fetched_rate if fetched_rate is not None else 0.0
-            
-        # Calculate duty amount
-        # We can use the Calculator's helper or do it manually
-        duty_amount = val_result.customs_value * (Decimal(duty_rate) / 100)
+            # If preferential, we override the rate/amount to 0
+            # Note: The orchestrator might not know about preference if it wasn't passed in Item
+            # but currently Item doesn't hold preference info easily reachable by orchestrator.
+            # So we enforce it here.
+            val_result.duty_rate = 0.0
+            val_result.duty_amount = 0.0
+            val_result.total_landed_cost = val_result.customs_value
         
         duty_details = {
             "customs_value": val_result.customs_value,
-            "duty_rate_percent": duty_rate,
-            "duty_amount": duty_amount,
+            "duty_rate_percent": val_result.duty_rate or 0.0,
+            "duty_amount": val_result.duty_amount or 0.0,
             "currency": val_result.currency,
         }
         
         session.valuation = val_result
         session.stage = SessionStage.COMPLETE
         
-        return self._build_final_response(session, duty_rate, duty_details, origin_country, is_preferential)
+        origin_country = session.item.country_of_origin or "CN" # Default
+
+        return self._build_final_response(
+            session,
+            val_result.duty_rate or 0.0,
+            duty_details,
+            origin_country,
+            is_preferential
+        )
     
     def _build_final_response(
         self,

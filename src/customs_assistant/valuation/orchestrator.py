@@ -35,6 +35,7 @@ from customs_assistant.valuation.historical_goods_models import (
     MethodBResult,
     MethodCResult
 )
+from customs_assistant.valuation.duty_service import TaricDutyService
 from customs_assistant.valuation.incoterm_preprocessor import IncotermPreprocessor
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_valuation_config
@@ -57,10 +58,12 @@ class ValuationOrchestrator:
         self,
         calculator: Optional[ValuationCalculator] = None,
         historical_repo: Optional[HistoricalGoodsRepository] = None,
+        duty_service: Optional[TaricDutyService] = None,
         llm_provider: Any = None
     ):
         self.calculator = calculator or ValuationCalculator()
         self.historical_repo = historical_repo or HistoricalGoodsRepository()
+        self.duty_service = duty_service or TaricDutyService()
         self.incoterm_preprocessor = IncotermPreprocessor()
         
         # Initialize LLM provider lazily if not provided
@@ -214,12 +217,14 @@ class ValuationOrchestrator:
         
         # --- Method A: Transaction Value ---
         logger.info("Attempting Method A (Transaction Value)...")
+        core_result = None
+
         try:
             result = self.calculator.calculate(val_input)
             
             if isinstance(result, CalcValuationResult):
                 # Convert to CoreValuationResult
-                return CoreValuationResult(
+                core_result = CoreValuationResult(
                     transaction_value=float(result.breakdown.base_eur), # Approx mapping
                     currency="EUR",
                     customs_value=float(result.customs_value_eur),
@@ -235,49 +240,82 @@ class ValuationOrchestrator:
             # Fall through to Method B
 
         # --- Method B: Identical Goods ---
-        logger.info("Attempting Method B (Identical Goods)...")
-        # Ensure we have TARIC code and country from item
-        taric_code = getattr(item_info, 'taric_code', None) 
-        
-        if not taric_code:
-             logger.warning("Method B skipped: missing TARIC code.")
-        else:
-            # Use valid quantity if available, default to 1 if missing (failed extraction)
-            qty = val_input.quantity or Decimal("1")
+        if not core_result:
+            logger.info("Attempting Method B (Identical Goods)...")
+            # Ensure we have TARIC code and country from item
+            taric_code = getattr(item_info, 'taric_code', None)
             
-            method_b_result = self.historical_repo.find_identical(IdenticalGoodsCriteria(
-                taric_code=taric_code,
-                country_of_origin=item_info.country_of_origin or "Unknown",
-                export_date_start=val_input.invoice_date - timedelta(days=90),
-                export_date_end=val_input.invoice_date + timedelta(days=90),
-                quantity=qty,
-                unit=val_input.unit,
-                commercial_level="wholesale" # Placeholder
-            ))
-            
-            if method_b_result:
-                 return self._convert_historical_result(method_b_result, val_input.currency, val_input.invoice_date)
+            if not taric_code:
+                 logger.warning("Method B skipped: missing TARIC code.")
+            else:
+                # Use valid quantity if available, default to 1 if missing (failed extraction)
+                qty = val_input.quantity or Decimal("1")
+
+                method_b_result = self.historical_repo.find_identical(IdenticalGoodsCriteria(
+                    taric_code=taric_code,
+                    country_of_origin=item_info.country_of_origin or "Unknown",
+                    export_date_start=val_input.invoice_date - timedelta(days=90),
+                    export_date_end=val_input.invoice_date + timedelta(days=90),
+                    quantity=qty,
+                    unit=val_input.unit,
+                    commercial_level="wholesale" # Placeholder
+                ))
+
+                if method_b_result:
+                     core_result = self._convert_historical_result(method_b_result, val_input.currency, val_input.invoice_date)
 
         # --- Method C: Similar Goods ---
-        logger.info("Attempting Method C (Similar Goods)...")
-        
-        if taric_code:
-             qty = val_input.quantity or Decimal("1")
-             method_c_result = self.historical_repo.find_similar(SimilarGoodsCriteria(
-                taric_code=taric_code,
-                country_of_origin=item_info.country_of_origin or "Unknown",
-                export_date_start=val_input.invoice_date - timedelta(days=90),
-                export_date_end=val_input.invoice_date + timedelta(days=90),
-                quantity=qty,
-                unit=val_input.unit,
-                commercial_level="wholesale" # Placeholder
-            ))
+        if not core_result:
+            logger.info("Attempting Method C (Similar Goods)...")
+            taric_code = getattr(item_info, 'taric_code', None)
 
-             if method_c_result:
-                return self._convert_historical_result(method_c_result, val_input.currency, val_input.invoice_date)
+            if taric_code:
+                 qty = val_input.quantity or Decimal("1")
+                 method_c_result = self.historical_repo.find_similar(SimilarGoodsCriteria(
+                    taric_code=taric_code,
+                    country_of_origin=item_info.country_of_origin or "Unknown",
+                    export_date_start=val_input.invoice_date - timedelta(days=90),
+                    export_date_end=val_input.invoice_date + timedelta(days=90),
+                    quantity=qty,
+                    unit=val_input.unit,
+                    commercial_level="wholesale" # Placeholder
+                ))
+
+                 if method_c_result:
+                    core_result = self._convert_historical_result(method_c_result, val_input.currency, val_input.invoice_date)
         
         # --- Fallback ---
-        return self._create_failure_result("All valuation methods (A, B, C) failed. Manual valuation required.")
+        if not core_result:
+            core_result = self._create_failure_result("All valuation methods (A, B, C) failed. Manual valuation required.")
+
+        # Enrich with duty calculation
+        return self._enrich_with_duty(core_result, item_info)
+
+    def _enrich_with_duty(self, result: CoreValuationResult, item_info: Item) -> CoreValuationResult:
+        """Enrich the valuation result with duty calculation."""
+        if result.valuation_method == "Failed":
+            return result
+
+        taric_code = getattr(item_info, 'taric_code', None) or "0000000000"
+        origin_country = getattr(item_info, 'country_of_origin', None) or "CN"
+
+        try:
+            duty_rate = self.duty_service.get_duty_rate(taric_code, origin_country)
+            result.duty_rate = duty_rate if duty_rate is not None else 0.0
+
+            result.duty_amount = float(Decimal(str(result.customs_value)) * (Decimal(str(result.duty_rate)) / 100))
+            result.total_landed_cost = result.customs_value + result.duty_amount
+
+            # Add note about duty
+            result.notes.append(f"Duty Rate: {result.duty_rate}% (TARIC {taric_code}, Origin {origin_country})")
+        except Exception as e:
+            logger.warning(f"Failed to calculate duty: {e}")
+            result.duty_rate = 0.0
+            result.duty_amount = 0.0
+            result.total_landed_cost = result.customs_value
+            result.notes.append("Duty calculation failed.")
+
+        return result
 
     def _convert_historical_result(
         self, 

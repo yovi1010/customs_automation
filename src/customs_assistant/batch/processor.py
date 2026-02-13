@@ -576,23 +576,14 @@ class BatchProcessor:
         item.customs_value = float(val_result.customs_value)
         item.valuation_confidence = ConfidenceLevel.HIGH if val_result.valuation_method != "Failed" else ConfidenceLevel.LOW
         
-        # Calculate Duty Amount manually (as orchestrator returns CV)
-        # Get MFN Duty Rate (always store the actual rate for transparency)
-        mfn_duty_rate = 0.0
-        try:
-             dr = self.duty_service.get_duty_rate(item.taric_code, item.origin_country)
-             if dr is not None:
-                 mfn_duty_rate = float(dr)
-        except Exception as e:
-            logger.warning(f"Duty lookup failed: {e}")
-            
-        item.duty_rate = mfn_duty_rate
+        # Duty is now handled by the orchestrator
+        item.duty_rate = val_result.duty_rate or 0.0
         
         # Calculate Duty Amount (0 if preference applies)
         if item.preference_eligible:
             item.duty_amount = 0.0
         else:
-            item.duty_amount = item.customs_value * (mfn_duty_rate / 100.0)
+            item.duty_amount = val_result.duty_amount or 0.0
         
         # Generate clarification prompt for low-confidence items
         if item.is_reclassification:
