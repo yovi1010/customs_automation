@@ -13,18 +13,21 @@ from customs_assistant.app.i18n import t
 
 def test_translation_keys():
     """Test that specific translation keys return the expected English text."""
-    # These assertions assume en.json and bg.json have been created with the content specified in the plan.
 
     # Test English
-    assert t("header.title", lang="en") == "Customs Assistant"
-    assert t("btn.submit", lang="en") == "Submit"
+    assert t("chat.status_received", lang="en") == "Received"
+    assert t("results.bti_decisions", lang="en") == "BTI Decisions"
 
     # Test fallback/default (which is 'bg')
-    assert t("header.title", lang="bg") == "Митнически Асистент"
+    assert t("chat.status_received", lang="bg") == "Получено"
 
-    # Test a missing key returns the key itself
-    assert t("missing.key.123") == "missing.key.123"
+    # Test a missing key returns the formatted fallback
+    # "missing.key.123" -> "123"
+    assert t("missing.key.123") == "123"
+
+    # "some_thing.cool_key" -> "Cool Key"
+    assert t("some_thing.cool_key") == "Cool Key"
 
 def test_nested_keys():
     """Test nested key retrieval."""
-    assert t("nav.home", lang="en") == "Home"
+    assert t("chat.status_analyzing", lang="en") == "Analyzing..."

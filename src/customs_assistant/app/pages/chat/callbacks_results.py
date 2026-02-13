@@ -71,9 +71,10 @@ def switch_results_tab(class_clicks, origin_clicks, ecj_clicks, bti_clicks, trig
     Output("processing-status", "data", allow_duplicate=True),
     Input("pending-message", "data"),
     State("classification-result", "children"),
+    State("lang-store", "data"),
     prevent_initial_call=True,
 )
-def show_skeleton_loading(pending_message, current_classification):
+def show_skeleton_loading(pending_message, current_classification, lang):
     """Show skeleton loading in results panel when processing starts."""
     if not pending_message:
         return no_update, no_update, no_update, no_update, no_update
@@ -82,19 +83,19 @@ def show_skeleton_loading(pending_message, current_classification):
     status_display = html.Div([
         html.Div([
             html.I(className="bi bi-check-circle-fill text-success me-2"),
-            html.Span(t("chat.status_received"), className="small"),
+            html.Span(t("chat.status_received", lang=lang), className="small"),
         ], className="mb-2"),
         html.Div([
             dbc.Spinner(size="sm", color="primary"),
-            html.Span(t("chat.status_analyzing"), className="small ms-2"),
+            html.Span(t("chat.status_analyzing", lang=lang), className="small ms-2"),
         ], className="mb-2"),
         html.Div([
             html.I(className="bi bi-circle text-muted me-2", style={"fontSize": "0.5rem"}),
-            html.Span(t("chat.status_classifying"), className="small text-muted"),
+            html.Span(t("chat.status_classifying", lang=lang), className="small text-muted"),
         ], className="mb-2"),
         html.Div([
             html.I(className="bi bi-circle text-muted me-2", style={"fontSize": "0.5rem"}),
-            html.Span(t("chat.status_searching"), className="small text-muted"),
+            html.Span(t("chat.status_searching", lang=lang), className="small text-muted"),
         ]),
     ], className="p-3 processing-status")
     
@@ -102,7 +103,7 @@ def show_skeleton_loading(pending_message, current_classification):
     
     initial_status = {
         "stage": "analyzing",
-        "message": t("chat.status_analyzing"),
+        "message": t("chat.status_analyzing", lang=lang),
         "partial_result": None,
     }
     
@@ -178,7 +179,7 @@ def process_message(pending_message, session_id, image_data, messages, lang):
         logger.error(f"Error processing message: {e}", exc_info=True)
         messages.append({
             "role": "assistant",
-            "content": f"{t('chat.error_occured')} {str(e)}",
+            "content": f"{t('chat.error_occured', lang=lang)} {str(e)}",
             "timestamp": datetime.now().isoformat(),
         })
         return (
@@ -210,9 +211,9 @@ def process_message(pending_message, session_id, image_data, messages, lang):
     
     # Build results displays
     classification_result = no_update
-    ecj_result = html.P(t("chat.searching_ecj"), className="text-muted")
-    origin_result = html.P(t("chat.origin_pending"), className="text-muted")
-    bti_result = html.P(t("chat.searching_bti"), className="text-muted")
+    ecj_result = html.P(t("chat.searching_ecj", lang=lang), className="text-muted")
+    origin_result = html.P(t("chat.origin_pending", lang=lang), className="text-muted")
+    bti_result = html.P(t("chat.searching_bti", lang=lang), className="text-muted")
     
     if response.classification:
         c = response.classification
@@ -235,7 +236,7 @@ def process_message(pending_message, session_id, image_data, messages, lang):
             # Collapsible classification hierarchy tree
             render_taric_hierarchy_accordion(taric_code_raw),
             html.Div([
-                html.H6([html.I(className="bi bi-lightbulb me-2"), t("results.classification_reasoning")]),
+                html.H6([html.I(className="bi bi-lightbulb me-2"), t("results.classification_reasoning", lang=lang)]),
                 dcc.Markdown(c.reasoning or "", className="mb-0"),
             ], className="reasoning-card mt-4"),
         ])
@@ -271,14 +272,14 @@ def process_message(pending_message, session_id, image_data, messages, lang):
         ecj_result = html.Div([
             html.Div([
                 html.I(className="bi bi-journal-bookmark me-2"),
-                f"{len(response.ecj_rulings)} {t('results.relevant_rulings')}"
+                f"{len(response.ecj_rulings)} {t('results.relevant_rulings', lang=lang)}"
             ], className="text-muted small mb-3"),
             html.Div(ecj_items)
-        ]) if ecj_items else html.P(t("results.no_rulings"), className="text-muted")
+        ]) if ecj_items else html.P(t("results.no_rulings", lang=lang), className="text-muted")
     elif response.ecj_rulings == []:
         ecj_result = html.Div([
             html.I(className="bi bi-info-circle me-2 text-muted"),
-            html.Span(t("results.no_ecj_found"), className="text-muted")
+            html.Span(t("results.no_ecj_found", lang=lang), className="text-muted")
         ])
     
     # Build BTI results display
@@ -313,14 +314,14 @@ def process_message(pending_message, session_id, image_data, messages, lang):
         bti_result = html.Div([
             html.Div([
                 html.I(className="bi bi-file-earmark-text me-2"),
-                f"{len(bti_decisions)} {t('results.bti_decisions')}"
+                f"{len(bti_decisions)} {t('results.bti_decisions', lang=lang)}"
             ], className="text-muted small mb-3"),
             html.Div(bti_items)
         ])
     elif response.classification:
         bti_result = html.Div([
             html.I(className="bi bi-info-circle me-2 text-muted"),
-            html.Span(t("results.no_bti_found"), className="text-muted")
+            html.Span(t("results.no_bti_found", lang=lang), className="text-muted")
         ])
     
     if response.origin:
@@ -345,11 +346,11 @@ def process_message(pending_message, session_id, image_data, messages, lang):
                 ], className=f"confidence-hero {status['class']}")
             ], className="mb-4"),
             html.Div([
-                html.H6([html.I(className="bi bi-file-text me-2"), t("results.explanation")]),
+                html.H6([html.I(className="bi bi-file-text me-2"), t("results.explanation", lang=lang)]),
                 dcc.Markdown(o.explanation or "", className="mb-0"),
             ], className="reasoning-card mb-3"),
             html.Div([
-                html.H6([html.I(className="bi bi-list-check me-2"), t("results.applicable_rules")], className="mb-3"),
+                html.H6([html.I(className="bi bi-list-check me-2"), t("results.applicable_rules", lang=lang)], className="mb-3"),
                 html.Div([
                     html.Div([
                         html.I(className="bi bi-chevron-right text-primary me-2"),
@@ -359,7 +360,7 @@ def process_message(pending_message, session_id, image_data, messages, lang):
                 ])
             ], className="mb-3") if o.applicable_rules else None,
             html.Div([
-                html.H6([html.I(className="bi bi-clipboard-check me-2"), t("results.conditions_meet")], className="mb-3"),
+                html.H6([html.I(className="bi bi-clipboard-check me-2"), t("results.conditions_meet", lang=lang)], className="mb-3"),
                 html.Div([
                     html.Div([
                         html.I(className="bi bi-square text-muted me-2", style={"fontSize": "0.6rem"}),
@@ -375,7 +376,7 @@ def process_message(pending_message, session_id, image_data, messages, lang):
     # Final processing status - complete
     final_status = {
         "stage": "complete",
-        "message": t("chat.status_complete") if hasattr(t, '__call__') else "Complete",
+        "message": t("chat.status_complete", lang=lang),
         "partial_result": {
             "taric_code": response.classification.taric_code_formatted if response.classification else None,
             "ecj_count": len(response.ecj_rulings) if response.ecj_rulings else 0,
