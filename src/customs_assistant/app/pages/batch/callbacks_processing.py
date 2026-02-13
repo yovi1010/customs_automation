@@ -81,13 +81,14 @@ def handle_submit_show_origin_modal(n_clicks, queued_files):
     State("queued-files-store", "data"),
     State("batch-context-input", "value"),
     State("ocr-pending-invoice-store", "data"),
+    State("language-store", "data"),
     prevent_initial_call=True,
 )
 def handle_batch_processing_after_origin(skip_clicks, apply_clicks,
                                          target_market, target_market_custom,
                                          trade_agreement, manufacturing_location,
                                          queued_files, context_text,
-                                         ocr_pending_data):
+                                         ocr_pending_data, language):
     """Start processing after user clicks Skip or Apply on origin modal.
 
     Non-OCR path only. OCR path handled in callbacks_ocr.
@@ -137,7 +138,11 @@ def handle_batch_processing_after_origin(skip_clicks, apply_clicks,
         additional_context=combined_context
     )
 
-    job_id = batch_processor.submit_job(invoice, origin_config=origin_config)
+    job_id = batch_processor.submit_job(
+        invoice,
+        origin_config=origin_config,
+        language=language or "bg"
+    )
     status_msg = f"Processing: {filename}"
     if supporting_files:
         status_msg += f" (with {len(supporting_files)} supporting doc(s))"

@@ -32,7 +32,7 @@ from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_valuation_config, get_settings
 from customs_assistant.valuation.duty_service import TaricDutyService
 from customs_assistant.valuation.calculator import ValuationCalculator
-from customs_assistant.core.models import InvoiceData
+from customs_assistant.core.models import InvoiceData, Item
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
 from customs_assistant.valuation.models import ValuationInput
 
@@ -162,13 +162,13 @@ class BatchProcessor:
         self.rate_limiter = RateLimiter(rpm)
         logger.info(f"BatchProcessor initialized with {rpm} RPM limit")
         
-    def submit_job(self, invoice: UploadedInvoice, origin_config: Optional[dict] = None) -> str:
+    def submit_job(self, invoice: UploadedInvoice, origin_config: Optional[dict] = None, language: str = "en") -> str:
         """
         Submit an invoice for batch processing.
         Returns job_id.
         """
         job_id = str(uuid.uuid4())
-        job = BatchJob(job_id=job_id, status=JobStatus.PROCESSING)
+        job = BatchJob(job_id=job_id, status=JobStatus.PROCESSING, language=language)
         if origin_config:
             job.check_origin = origin_config.get("check_origin", False)
             job.target_market = origin_config.get("target_market")
@@ -492,16 +492,22 @@ class BatchProcessor:
             # Fallback/Mock for demo if extraction fails heavily
             raise e
 
-    async def _process_single_item(self, item: ProcessedLineItem, assistant: Optional[CustomsAssistant] = None, job: Optional[BatchJob] = None):
+    async def _process_single_item(self, item: ProcessedLineItem, assistant: Optional[CustomsAssistant] = None, job: Optional[BatchJob] = None, language: Optional[str] = None):
         """Process a single line item: Classify -> ECJ -> Origin -> Valuation."""
         assistant = assistant or self.assistant
         
         # 1. Classification (with retry for transient errors)
-        cl_result = await retry_async(
-            assistant.classify,
-            item.description,
+        # Create Item manually to pass language
+        classification_item = Item(
+            description=item.description,
             material=item.material_info,
             intended_use=item.intended_use_info,
+            language=language or (job.language if job else "en")
+        )
+
+        cl_result = await retry_async(
+            assistant.classifier.classify,
+            classification_item
         )
         item.taric_code = cl_result.taric_code
         item.taric_description = cl_result.description
@@ -539,8 +545,8 @@ class BatchProcessor:
         
         # Determine required documents based on origin rule
         item.required_documents = self._get_required_documents(
-            origin_result.qualifies_preferential,
-            origin_result.agreement
+            item.preference_eligible or False,
+            item.preference_agreement or ""
         )
         
         # 3. Valuation & Duty using Orchestrator
