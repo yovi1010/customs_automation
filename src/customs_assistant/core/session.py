@@ -436,6 +436,7 @@ class CustomsAssistant:
         origin_result = await self.origin_engine.query(
             hs_code=hs_code_6,
             question=question,
+            language=session.language,
         )
         session.origin = origin_result
         
@@ -783,6 +784,7 @@ _Start a new session to analyze another product._
         self,
         hs_code: str,
         question: str,
+        language: str = "en",
     ) -> OriginResult:
         """Directly determine origin without session."""
-        return await self.origin_engine.query(hs_code, question)
+        return await self.origin_engine.query(hs_code, question, language=language)

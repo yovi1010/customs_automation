@@ -102,6 +102,7 @@ class OriginEngine:
         self,
         hs_code: str,
         question: str,
+        language: str = "en",
     ) -> OriginResult:
         """
         Query origin determination.
@@ -109,6 +110,7 @@ class OriginEngine:
         Args:
             hs_code: HS code (4-6 digits) or full TARIC code
             question: User's question about origin
+            language: Language code ('en' or 'bg')
             
         Returns:
             OriginResult with determination and sources
@@ -137,6 +139,7 @@ class OriginEngine:
             question=question,
             agreement=agreement,
             context=context,
+            language=language,
         )
         
         # Build enriched result with cumulation, tolerance, proof info
@@ -382,9 +385,12 @@ class OriginEngine:
         question: str,
         agreement: str,
         context: str,
+        language: str = "en",
     ) -> dict:
         """Generate answer using LLM."""
         
+        lang_name = "Bulgarian" if language == "bg" else "English"
+
         prompt = f"""Answer this question about preferential origin determination.
 
 ## Question
@@ -412,6 +418,8 @@ Based on the rules above, provide a thorough origin determination analysis:
 3. **Conditions to meet**: List specific documentary and procedural requirements.
 
 4. **Confidence level**: high (clear case), medium (some assumptions), low (insufficient info)
+
+Respond in {lang_name}.
 
 Respond in JSON:
 ```json
