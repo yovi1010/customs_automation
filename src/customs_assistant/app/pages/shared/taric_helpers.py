@@ -2,11 +2,13 @@
 TARIC code helpers - hierarchy lookup and URL generation.
 """
 
+import json
 import logging
 from dash import html
 import dash_bootstrap_components as dbc
 
 from customs_assistant.classification.context import ContextEngine
+from customs_assistant.valuation.duty_service import TARIC_CACHE_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +45,31 @@ def get_taric_url(taric_code: str, lang: str = "en") -> str:
     return f"https://ec.europa.eu/taxation_customs/dds2/taric/measures.jsp?Taric={code_clean}&Lang={taric_lang}"
 
 
-def get_taric_hierarchy(taric_code: str) -> list[dict]:
+def _find_description_recursive(data: dict, target_code: str) -> str:
+    """Recursively find description for a code in the TARIC cache tree."""
+    if not isinstance(data, dict):
+        return ""
+
+    name = data.get("name", "")
+    if name == target_code:
+        return data.get("description", "")
+
+    # Check children
+    children = data.get("children", [])
+    if isinstance(children, list):
+        for child in children:
+            # Only recurse if the target code starts with the child code
+            # (optimization for hierarchical search)
+            child_name = child.get("name", "")
+            if target_code.startswith(child_name) or child_name.startswith(target_code):
+                 result = _find_description_recursive(child, target_code)
+                 if result:
+                     return result
+
+    return ""
+
+
+def get_taric_hierarchy(taric_code: str, lang: str = "en") -> list[dict]:
     """
     Get the classification hierarchy for a TARIC code.
     
@@ -56,6 +82,7 @@ def get_taric_hierarchy(taric_code: str) -> list[dict]:
     
     Args:
         taric_code: 10-digit TARIC code (may contain dots)
+        lang: Language code ('en' or 'bg')
     
     Returns:
         List of hierarchy levels with code and description
@@ -80,7 +107,34 @@ def get_taric_hierarchy(taric_code: str) -> list[dict]:
     heading_desc = ""
     subheading_desc = ""
     
-    if engine.hs_data:
+    # Try localized cache first
+    cache_path = TARIC_CACHE_DIR / f"{chapter_code}_{lang}.json"
+    localized_data = None
+
+    if cache_path.exists():
+        try:
+            with open(cache_path, "r", encoding="utf-8") as f:
+                localized_data = json.load(f)
+
+            # Look up descriptions from localized_data
+            if localized_data:
+                # Assuming root is the chapter
+                if localized_data.get("name") == chapter_code:
+                    chapter_desc = localized_data.get("description", "")
+
+                # If root wasn't chapter (e.g. list), traverse
+                if not chapter_desc:
+                    chapter_desc = _find_description_recursive(localized_data, chapter_code)
+
+                heading_desc = _find_description_recursive(localized_data, heading_code)
+                subheading_desc = _find_description_recursive(localized_data, subheading_code)
+
+        except Exception as e:
+            logger.error(f"Error reading localized TARIC cache: {e}")
+            localized_data = None
+
+    # Fallback to English HS data if descriptions missing
+    if (not chapter_desc or not heading_desc or not subheading_desc) and engine.hs_data:
         for section in engine.hs_data:
             if not isinstance(section, dict):
                 continue
@@ -91,7 +145,8 @@ def get_taric_hierarchy(taric_code: str) -> list[dict]:
                 
                 ch_num = str(chapter.get("number", "")).zfill(2)
                 if ch_num == chapter_code:
-                    chapter_desc = chapter.get("title", "")
+                    if not chapter_desc:
+                        chapter_desc = chapter.get("title", "")
                     
                     # Look for heading
                     for heading in chapter.get("headings", []):
@@ -100,7 +155,8 @@ def get_taric_hierarchy(taric_code: str) -> list[dict]:
                         
                         h_code = str(heading.get("code", "")).replace(".", "")
                         if h_code.startswith(heading_code):
-                            heading_desc = heading.get("description", "")
+                            if not heading_desc:
+                                heading_desc = heading.get("description", "")
                             
                             # Look for subheading
                             for sub in heading.get("subheadings", []):
@@ -109,7 +165,8 @@ def get_taric_hierarchy(taric_code: str) -> list[dict]:
                                 
                                 s_code = str(sub.get("code", "")).replace(".", "")
                                 if s_code.startswith(subheading_code):
-                                    subheading_desc = sub.get("description", "")
+                                    if not subheading_desc:
+                                        subheading_desc = sub.get("description", "")
                                     break
                             break
                     break
@@ -143,10 +200,12 @@ def get_taric_hierarchy(taric_code: str) -> list[dict]:
         "description": subheading_desc or f"(description unavailable for {subheading_code})",
     })
     
+    cn_label = "КН Code" if lang == "bg" else "CN Code"
+
     # Only add CN if different from subheading
     if cn_code[6:8] != "00":
         hierarchy.append({
-            "level": "CN Code",
+            "level": cn_label,
             "code": cn_code,
             "code_formatted": f"{cn_code[:4]}.{cn_code[4:6]}.{cn_code[6:8]}",
             "description": f"CN {cn_code}",
@@ -164,21 +223,24 @@ def get_taric_hierarchy(taric_code: str) -> list[dict]:
     return hierarchy
 
 
-def render_taric_hierarchy_accordion(taric_code: str) -> html.Div:
+def render_taric_hierarchy_accordion(taric_code: str, lang: str = "en") -> html.Div:
     """
     Render a collapsible accordion showing the TARIC code hierarchy.
     
     Args:
         taric_code: 10-digit TARIC code
+        lang: Language code ('en' or 'bg')
     
     Returns:
         Dash Bootstrap accordion component
     """
-    hierarchy = get_taric_hierarchy(taric_code)
+    hierarchy = get_taric_hierarchy(taric_code, lang)
     
     if not hierarchy:
         return html.Div()
     
+    cn_label = "КН Code" if lang == "bg" else "CN Code"
+
     # Build accordion items
     items = []
     for i, level in enumerate(hierarchy):
@@ -188,6 +250,7 @@ def render_taric_hierarchy_accordion(taric_code: str) -> html.Div:
             "Heading": "bi-folder2",
             "Subheading": "bi-file-earmark",
             "CN Code": "bi-file-earmark-code",
+            cn_label: "bi-file-earmark-code",
             "TARIC": "bi-file-earmark-check",
         }
         icon = level_icons.get(level["level"], "bi-dot")

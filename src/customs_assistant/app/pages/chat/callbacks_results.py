@@ -233,7 +233,7 @@ def process_message(pending_message, session_id, image_data, messages, lang):
                 ], className=f"confidence-hero {confidence_level}")
             ], className="mb-4"),
             # Collapsible classification hierarchy tree
-            render_taric_hierarchy_accordion(taric_code_raw),
+            render_taric_hierarchy_accordion(taric_code_raw, lang=lang),
             html.Div([
                 html.H6([html.I(className="bi bi-lightbulb me-2"), t("results.classification_reasoning")]),
                 dcc.Markdown(c.reasoning or "", className="mb-0"),
