@@ -17,7 +17,6 @@ def mock_dependencies():
     """Mock external dependencies for all tests."""
     with patch("customs_assistant.batch.processor.CustomsAssistant"), \
          patch("customs_assistant.batch.processor.TaricDutyService"), \
-         patch("customs_assistant.batch.processor.ValuationCalculator"), \
          patch("customs_assistant.batch.processor.ValuationOrchestrator"):
         yield
 
