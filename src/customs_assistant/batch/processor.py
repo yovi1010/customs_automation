@@ -514,6 +514,7 @@ class BatchProcessor:
         item.classification_reasoning = cl_result.reasoning
         item.classification_confidence = cl_result.confidence
         item.legal_notes = cl_result.legal_notes_used
+        item.alternatives = cl_result.alternatives
         
         # 2. Origin — skip entirely if user declined origin check
         hs_code = item.taric_code[:6]

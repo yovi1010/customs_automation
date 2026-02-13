@@ -19,6 +19,7 @@ from customs_assistant.app.pages.shared.helpers import (
 from customs_assistant.app.pages.shared.taric_helpers import (
     render_taric_code_link,
     render_taric_hierarchy_accordion,
+    render_classification_details,
 )
 from customs_assistant.app.i18n import t
 
@@ -216,30 +217,7 @@ def process_message(pending_message, session_id, image_data, messages, lang):
     bti_result = html.P(t("chat.searching_bti", lang=lang), className="text-muted")
     
     if response.classification:
-        c = response.classification
-        confidence_level = c.confidence.value.lower()
-        confidence_icons = {"high": "✓", "medium": "!", "low": "✗"}
-        
-        # Get the raw TARIC code (remove formatting)
-        taric_code_raw = c.taric_code if hasattr(c, 'taric_code') else c.taric_code_formatted.replace(".", "")
-        
-        classification_result = html.Div([
-            # TARIC code with hyperlink to EU database
-            render_taric_code_link(taric_code_raw, c.taric_code_formatted, lang),
-            html.P(c.description, className="text-muted mb-3", style={"fontSize": "1rem"}),
-            html.Div([
-                html.Span([
-                    html.Span(confidence_icons.get(confidence_level, "•"), className="me-1"),
-                    f"{confidence_level.upper()} CONFIDENCE"
-                ], className=f"confidence-hero {confidence_level}")
-            ], className="mb-4"),
-            # Collapsible classification hierarchy tree
-            render_taric_hierarchy_accordion(taric_code_raw, lang=lang),
-            html.Div([
-                html.H6([html.I(className="bi bi-lightbulb me-2"), t("results.classification_reasoning", lang=lang)]),
-                dcc.Markdown(c.reasoning or "", className="mb-0"),
-            ], className="reasoning-card mt-4"),
-        ])
+        classification_result = render_classification_details(response.classification, lang=lang)
     
     if response.ecj_rulings:
         ecj_items = []

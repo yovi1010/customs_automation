@@ -7,7 +7,7 @@ from datetime import datetime
 from enum import Enum
 from pydantic import BaseModel, Field
 
-from customs_assistant.core.models import ConfidenceLevel, ClassificationResult, OriginResult, InvoiceData
+from customs_assistant.core.models import ConfidenceLevel, ClassificationResult, OriginResult, InvoiceData, Alternative
 
 class JobStatus(str, Enum):
     PROCESSING = "processing"
@@ -41,6 +41,7 @@ class ProcessedLineItem(BaseModel):
     classification_reasoning: Optional[str] = None
     classification_confidence: Optional[ConfidenceLevel] = None
     legal_notes: List[str] = Field(default_factory=list)
+    alternatives: List[Alternative] = Field(default_factory=list)
     
     # Origin
     origin_country: Optional[str] = None

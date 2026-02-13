@@ -56,12 +56,7 @@ def create_detail_panel():
                 dbc.AccordionItem(
                     [
                         html.Div([
-                            html.Div([
-                                html.Strong(t("panel.confidence")),
-                                html.Span(id="detail-confidence-badge"),
-                            ], className="mb-2"),
-                            html.H6(t("panel.reasoning"), className="mt-3"),
-                            html.P(id="detail-classification-reasoning", className="text-muted small"),
+                            html.Div(id="detail-classification-tree", className="mb-3"),
                             html.H6(t("panel.legal_notes"), className="mt-3"),
                             html.Div(id="detail-legal-notes"),
                             # Re-classify button

@@ -24,3 +24,39 @@ def test_missing_descriptions_fallback(caplog):
         # Verify warnings were logged
         assert "Missing description for chapter 84" in caplog.text
         assert "Missing description for heading 8471" in caplog.text
+
+
+from dash import html
+from customs_assistant.core.models import ClassificationResult, ConfidenceLevel, Alternative
+from customs_assistant.app.pages.shared.taric_helpers import render_classification_details, render_alternatives
+
+def test_render_alternatives():
+    alternatives = [
+        Alternative(code="1234567890", description="Alt 1", reason_rejected="Reason 1"),
+        Alternative(code="0987654321", description="Alt 2", reason_rejected="Reason 2")
+    ]
+    component = render_alternatives(alternatives)
+    assert component is not None
+    assert isinstance(component, html.Div)
+    assert len(component.children) == 2
+    items_div = component.children[1]
+    assert len(items_div.children) == 2
+
+
+def test_render_classification_details():
+    alternatives = [
+        Alternative(code="1234567890", description="Alt 1", reason_rejected="Reason 1")
+    ]
+    result = ClassificationResult(
+        taric_code="8471300000",
+        taric_code_formatted="8471.30.00.00",
+        description="Laptops",
+        confidence=ConfidenceLevel.HIGH,
+        reasoning="Because it is a laptop.",
+        alternatives=alternatives,
+        legal_notes_used=["Note 1"]
+    )
+
+    component = render_classification_details(result)
+    assert component is not None
+    assert isinstance(component, html.Div)
