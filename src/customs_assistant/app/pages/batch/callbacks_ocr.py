@@ -41,7 +41,39 @@ def _run_ocr_for_file(file_data: dict) -> dict:
 @app.callback(
     Output("upload-section", "style"),
     Output("ocr-loading-container", "style"),
+    Output("ocr-process-interval", "disabled"),
+    Output("ocr-process-interval", "n_intervals"),
     Output("ocr-verification-panel", "style"),
+    Input("batch-submit-btn", "n_clicks"),
+    Input("btn-ocr-back", "n_clicks"),
+    State("queued-files-store", "data"),
+    prevent_initial_call=True,
+)
+def initiate_ocr_process(submit_clicks, back_clicks, queued_files):
+    """Start OCR flow: show loading, hide upload."""
+    tid = ctx.triggered_id
+
+    if tid == "btn-ocr-back":
+        # Show upload, hide loading, disable interval, hide verification
+        return {"display": "block"}, {"display": "none"}, True, 0, {"display": "none"}
+
+    if tid == "batch-submit-btn" and submit_clicks:
+        if not queued_files:
+            return no_update, no_update, no_update, no_update, no_update
+
+        ocr_ext = ('pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp')
+        needing_ocr = [f for f in queued_files if f["filename"].split('.')[-1].lower() in ocr_ext]
+
+        if not needing_ocr:
+            return no_update, no_update, no_update, no_update, no_update
+
+        # Hide upload, SHOW loading, ENABLE interval (trigger OCR), hide verification
+        return {"display": "none"}, {"display": "block"}, False, 0, {"display": "none"}
+
+    return no_update, no_update, no_update, no_update, no_update
+
+
+@app.callback(
     Output("ocr-all-results", "data"),
     Output("ocr-current-file-idx", "data"),
     Output("ocr-file-tabs", "children"),
@@ -55,29 +87,43 @@ def _run_ocr_for_file(file_data: dict) -> dict:
     Output("ocr-file-type", "data"),
     Output("ocr-char-count", "children"),
     Output("ocr-validation-warnings", "children"),
-    Input("batch-submit-btn", "n_clicks"),
+    Output("ocr-verification-panel", "style", allow_duplicate=True),
+    Output("ocr-loading-container", "style", allow_duplicate=True),
+    Output("ocr-process-interval", "disabled", allow_duplicate=True),
+    Input("ocr-process-interval", "n_intervals"),
     Input("btn-ocr-back", "n_clicks"),
     State("queued-files-store", "data"),
-    State("batch-context-input", "value"),
     prevent_initial_call=True,
 )
-def handle_ocr_verification_flow(submit_clicks, back_clicks, queued_files, context_text):
-    """OCR flow."""
+def execute_ocr_process(n_intervals, back_clicks, queued_files):
+    """Run OCR and show results."""
     tid = ctx.triggered_id
-    h, s = {"display": "none"}, {"display": "block"}
-    if tid == "btn-ocr-back": return (s, h, h, [], 0, [], "tab-0", "0/0", "", no_update, "", "", None, "", "", html.Div())
-    if tid == "batch-submit-btn" and submit_clicks:
-        if not queued_files: return (no_update,) * 16
-        ocr_ext = ('pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp')
-        needing_ocr = [f for f in queued_files if f["filename"].split('.')[-1].lower() in ocr_ext]
-        if not needing_ocr: return (no_update,) * 16
-        results = [_run_ocr_for_file(f) for f in needing_ocr]
-        from customs_assistant.app.components.ocr_verification import create_validation_warning
-        tabs = [dbc.Tab(label=r["filename"][:20], tab_id=f"tab-{i}") for i, r in enumerate(results)]
-        r0 = results[0]; ext0 = r0["file_type"]; cont0 = r0["doc_data"]
-        doc_prev = html.Iframe(src=f"data:application/pdf;base64,{cont0}", style={"width": "100%", "height": "100%"}) if ext0 == 'pdf' else html.Img(src=f"data:image/{ext0};base64,{cont0}", style={"maxWidth": "100%"})
-        return (h, h, s, results, 0, tabs, "tab-0", f"1/{len(results)}", r0["filename"], doc_prev, r0["text"], r0["text"], cont0, ext0, f"{len(r0['text'])} chars", create_validation_warning(r0["issues"]) if r0["issues"] else html.Div())
-    return (no_update,) * 16
+    if tid == "btn-ocr-back":
+         # Clear data
+         return ([], 0, [], "tab-0", "0/0", "", no_update, "", "", None, "", "", html.Div(),
+                 {"display": "none"}, {"display": "none"}, True)
+
+    if not queued_files:
+        return (no_update,) * 16
+
+    ocr_ext = ('pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp')
+    needing_ocr = [f for f in queued_files if f["filename"].split('.')[-1].lower() in ocr_ext]
+
+    if not needing_ocr:
+        return (no_update,) * 16
+
+    results = [_run_ocr_for_file(f) for f in needing_ocr]
+
+    from customs_assistant.app.components.ocr_verification import create_validation_warning
+    tabs = [dbc.Tab(label=r["filename"][:20], tab_id=f"tab-{i}") for i, r in enumerate(results)]
+    r0 = results[0]; ext0 = r0["file_type"]; cont0 = r0["doc_data"]
+    doc_prev = html.Iframe(src=f"data:application/pdf;base64,{cont0}", style={"width": "100%", "height": "100%"}) if ext0 == 'pdf' else html.Img(src=f"data:image/{ext0};base64,{cont0}", style={"maxWidth": "100%"})
+
+    return (
+        results, 0, tabs, "tab-0", f"1/{len(results)}", r0["filename"], doc_prev, r0["text"], r0["text"], cont0, ext0, f"{len(r0['text'])} chars",
+        create_validation_warning(r0["issues"]) if r0["issues"] else html.Div(),
+        {"display": "block"}, {"display": "none"}, True
+    )
 
 
 @app.callback(
@@ -114,6 +160,8 @@ def handle_tab_switch(active_tab, all_results, current_text, current_idx):
     Output("ocr-verification-pending", "data", allow_duplicate=True),
     Output("ocr-pending-invoice-store", "data"),
     Output("origin-show-modal-trigger", "data", allow_duplicate=True),
+    Output("upload-progress-container", "style", allow_duplicate=True),
+    Output("batch-status-text", "children", allow_duplicate=True),
     Input("btn-ocr-confirm", "n_clicks"),
     State("ocr-text-editor", "value"),
     State("ocr-all-results", "data"),
@@ -125,7 +173,7 @@ def handle_tab_switch(active_tab, all_results, current_text, current_idx):
 def handle_ocr_confirm(cfm, txt, res, idx, qf, ctx_text):
     """Confirm OCR text, stash invoice data, and open origin modal."""
     if not cfm or not res:
-        return no_update, no_update, no_update, no_update
+        return no_update, no_update, no_update, no_update, no_update, no_update
     if idx is not None:
         res[idx]["text"] = txt
 
@@ -150,6 +198,8 @@ def handle_ocr_confirm(cfm, txt, res, idx, qf, ctx_text):
         True,                  # mark OCR pending (so non-OCR processing skips)
         pending,               # stash invoice data
         cfm,                   # trigger origin modal (truthy + changes each click)
+        {"display": "block"},  # show progress container
+        "Preparing classification..."
     )
 
 

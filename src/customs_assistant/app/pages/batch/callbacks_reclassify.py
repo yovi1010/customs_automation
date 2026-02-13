@@ -62,11 +62,7 @@ def handle_reclassify_modal(review_clicks, skip_clicks, accept_clicks, row_data,
 @app.callback(
     Output("batch-review-table", "rowData", allow_duplicate=True),
     Output("reclassify-modal", "is_open", allow_duplicate=True),
-    Output("reclassify-spinner", "style", allow_duplicate=True),
-    Output("reclassify-feedback-toast", "is_open", allow_duplicate=True),
-    Output("reclassify-feedback-toast", "children", allow_duplicate=True),
-    Output("reclassify-feedback-toast", "header", allow_duplicate=True),
-    Output("reclassify-feedback-toast", "icon", allow_duplicate=True),
+    Output("reclassify-request-queue", "data"),
     Input("btn-reclassify-submit", "n_clicks"),
     State("reclassify-additional-context", "value"),
     State("reclassify-material", "value"),
@@ -77,15 +73,13 @@ def handle_reclassify_modal(review_clicks, skip_clicks, accept_clicks, row_data,
     State("batch-review-table", "rowData"),
     prevent_initial_call=True,
 )
-def handle_reclassify_submit(
+def queue_reclassification(
     n_clicks, additional_context, material, intended_use, origin_country,
     current_item, job_id, current_row_data
 ):
-    """Actually reclassify with structured context."""
-    no_feedback = (no_update, no_update, no_update, no_update)
-    
+    """Queue reclassification request and close modal immediately."""
     if not n_clicks or not current_item or not job_id:
-        return no_update, no_update, {"display": "none"}, *no_feedback
+        return no_update, no_update, no_update
     
     # At least one field must be provided
     has_context = (
@@ -95,24 +89,71 @@ def handle_reclassify_submit(
         (origin_country and origin_country.strip())
     )
     if not has_context:
-        return no_update, no_update, {"display": "none"}, *no_feedback
+        return no_update, no_update, no_update
     
     line_number = current_item.get("line_number")
-    old_confidence = current_item.get("classification_confidence", "low")
+
+    # Update row data to show "reclassifying" status
+    updated_rows = [
+        dict(row, status="reclassifying") if row.get("line_number") == line_number else row
+        for row in current_row_data
+    ]
+
+    request_data = {
+        "job_id": job_id,
+        "line_number": line_number,
+        "old_confidence": current_item.get("classification_confidence", "low"),
+        "description": current_item.get("description", ""),
+        "context": {
+            "additional_context": additional_context,
+            "material": material,
+            "intended_use": intended_use,
+            "origin_country": origin_country
+        }
+    }
+
+    return updated_rows, False, request_data
+
+
+@app.callback(
+    Output("batch-review-table", "rowData", allow_duplicate=True),
+    Output("reclassify-feedback-toast", "is_open", allow_duplicate=True),
+    Output("reclassify-feedback-toast", "children", allow_duplicate=True),
+    Output("reclassify-feedback-toast", "header", allow_duplicate=True),
+    Output("reclassify-feedback-toast", "icon", allow_duplicate=True),
+    Input("reclassify-request-queue", "data"),
+    State("batch-review-table", "rowData"),
+    prevent_initial_call=True,
+)
+def process_reclassification(request_data, current_row_data):
+    """Process queued reclassification."""
+    if not request_data:
+        return no_update, no_update, no_update, no_update, no_update
+
+    job_id = request_data["job_id"]
+    line_number = request_data["line_number"]
+    old_confidence = request_data["old_confidence"]
+    description = request_data["description"]
+    context_data = request_data["context"]
+
+    additional_context = context_data.get("additional_context")
+    material = context_data.get("material")
+    intended_use = context_data.get("intended_use")
+    origin_country = context_data.get("origin_country")
 
     # Build enhanced description with additional context
-    desc_parts = [current_item.get("description", "")]
+    desc_parts = [description]
     if additional_context and additional_context.strip():
         desc_parts.append(f"\nAdditional context: {additional_context.strip()}")
     enhanced_desc = "\n".join(desc_parts)
     
     job = batch_processor.get_job(job_id)
     if not job:
-        return no_update, False, {"display": "none"}, *no_feedback
+        return no_update, False, no_update, no_update, no_update
     
     item = next((i for i in job.items if i.line_number == line_number), None)
     if not item:
-        return no_update, False, {"display": "none"}, *no_feedback
+        return no_update, False, no_update, no_update, no_update
     
     # Update item with structured context
     item.description = enhanced_desc
@@ -166,8 +207,9 @@ def handle_reclassify_submit(
             origin_confidence=item.origin_confidence.value if item.origin_confidence else "",
             preference_eligible=item.preference_eligible,
             user_edited=True,
+            status=item.status.value if hasattr(item.status, "value") else item.status
         ) if row.get("line_number") == line_number else row
         for row in current_row_data
     ]
-    return updated_rows, False, {"display": "none"}, True, feedback_msg, feedback_header, feedback_icon
 
+    return updated_rows, True, feedback_msg, feedback_header, feedback_icon

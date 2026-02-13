@@ -200,8 +200,8 @@ def create_review_table():
             "valueFormatter": {"function": f"""
                 const v = params.value || '';
                 const status = v.replace('ItemStatus.', '').toLowerCase();
-                const icons = {{success: '✓', error: '✗', warning: '⚠', pending: '○'}};
-                const labels = {{success: '{t('table.status_success')}', error: '{t('table.status_error')}', warning: '{t('table.status_warning')}', pending: '{t('table.status_pending')}'}};
+                const icons = {{success: '✓', error: '✗', warning: '⚠', pending: '○', reclassifying: '⏳'}};
+                const labels = {{success: '{t('table.status_success')}', error: '{t('table.status_error')}', warning: '{t('table.status_warning')}', pending: '{t('table.status_pending')}', reclassifying: 'Processing...'}};
                 return (icons[status] || '') + ' ' + (labels[status] || status);
             """},
             "cellStyle": {
@@ -209,7 +209,8 @@ def create_review_table():
                     {"condition": "params.value && (params.value == 'error' || params.value.includes('ERROR'))", "style": {"backgroundColor": "#f8d7da", "color": "#721c24", "fontWeight": "500"}},
                     {"condition": "params.value && (params.value == 'warning' || params.value.includes('WARNING'))", "style": {"backgroundColor": "#fff3cd", "color": "#856404", "fontWeight": "500"}},
                     {"condition": "params.value && (params.value == 'success' || params.value.includes('SUCCESS'))", "style": {"backgroundColor": "#d4edda", "color": "#155724", "fontWeight": "500"}},
-                    {"condition": "params.value && (params.value == 'pending' || params.value.includes('PENDING'))", "style": {"backgroundColor": "#e2e3e5", "color": "#383d41"}}
+                    {"condition": "params.value && (params.value == 'pending' || params.value.includes('PENDING'))", "style": {"backgroundColor": "#e2e3e5", "color": "#383d41"}},
+                    {"condition": "params.value === 'reclassifying'", "style": {"backgroundColor": "#fff3cd", "color": "#856404", "fontWeight": "500"}}
                 ]
             }
         },
@@ -330,6 +331,7 @@ def create_review_table():
         
         # Store for item being reclassified
         dcc.Store(id="reclassify-item-store", data=None),
+        dcc.Store(id="reclassify-request-queue", data=None),
         
         # Pre-export validation modal
         dbc.Modal([

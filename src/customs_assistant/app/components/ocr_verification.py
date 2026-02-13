@@ -201,6 +201,7 @@ def create_ocr_loading_state():
             html.H5(t("ocr.processing"), className="mt-3"),
             html.P(t("ocr.running"), className="text-muted", id="ocr-loading-status"),
             dbc.Progress(id="ocr-loading-progress", value=0, striped=True, animated=True, className="mt-3", style={"width": "300px"}),
+            dcc.Interval(id="ocr-process-interval", interval=500, n_intervals=0, max_intervals=1, disabled=True),
         ], className="text-center py-5"),
     ], id="ocr-loading-container", style={"display": "none"})
 

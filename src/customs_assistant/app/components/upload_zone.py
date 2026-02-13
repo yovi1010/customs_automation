@@ -87,6 +87,12 @@ def create_upload_zone():
             ),
         ], id="submit-section", style={"display": "none"}),
         
+    ], className="mb-4")
+
+
+def create_batch_progress_section():
+    """Create the progress section for batch processing."""
+    return html.Div([
         # Progress section (hidden initially)
         html.Div(id="upload-progress-container", children=[
             html.Div([
