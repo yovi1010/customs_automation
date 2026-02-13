@@ -30,6 +30,7 @@ class IncotermPreprocessor:
         - Adds freight and insurance for EXW, FOB, FCA, FAS.
         - Adds insurance for CFR, CPT.
         - Estimates insurance if not provided (0.3% of base price).
+        - Adds warnings if freight cost is missing for FOB, FCA, FAS.
         """
         if not input_data.incoterm:
             return input_data
@@ -40,6 +41,8 @@ class IncotermPreprocessor:
             # Add freight if provided
             if input_data.freight_cost is not None:
                 input_data.additions.transport_to_border += input_data.freight_cost
+            elif incoterm in ["FOB", "FCA", "FAS"]:
+                input_data.warnings.append(f"Freight cost required for {incoterm} but not provided")
 
             # Add insurance
             self._handle_insurance(input_data)

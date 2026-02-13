@@ -1,6 +1,6 @@
 from decimal import Decimal
 from datetime import date
-from typing import Optional, Union
+from typing import Optional, Union, List
 from pydantic import BaseModel, Field
 
 class Additions(BaseModel):
@@ -31,6 +31,8 @@ class Deductions(BaseModel):
 class ValuationInput(BaseModel):
     """
     Input data for customs valuation calculation (Article 70 UCC).
+
+    Includes optional warnings generated during preprocessing.
     """
     base_price: Decimal = Field(ge=0)
     currency: str
@@ -45,6 +47,7 @@ class ValuationInput(BaseModel):
     deductions: Deductions = Field(default_factory=Deductions)
     buyer_seller_related: bool = False
     relationship_justified: bool = False
+    warnings: List[str] = Field(default_factory=list)
 
 class ValuationBreakdown(BaseModel):
     base_eur: Decimal

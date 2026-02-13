@@ -193,3 +193,42 @@ def test_dpu_ddp_logic(base_input, incoterm):
     assert result.additions.transport_to_border == Decimal("0")
     assert result.additions.insurance == Decimal("0")
     assert result.insurance_estimated is False
+
+def test_fob_missing_freight_warning(base_input):
+    preprocessor = IncotermPreprocessor()
+    base_input.incoterm = "FOB"
+    base_input.freight_cost = None
+
+    result = preprocessor.enrich(base_input)
+
+    assert "Freight cost required for FOB but not provided" in result.warnings
+    assert len(result.warnings) == 1
+
+def test_fca_missing_freight_warning(base_input):
+    preprocessor = IncotermPreprocessor()
+    base_input.incoterm = "FCA"
+    base_input.freight_cost = None
+
+    result = preprocessor.enrich(base_input)
+
+    assert "Freight cost required for FCA but not provided" in result.warnings
+    assert len(result.warnings) == 1
+
+def test_fas_missing_freight_warning(base_input):
+    preprocessor = IncotermPreprocessor()
+    base_input.incoterm = "FAS"
+    base_input.freight_cost = None
+
+    result = preprocessor.enrich(base_input)
+
+    assert "Freight cost required for FAS but not provided" in result.warnings
+    assert len(result.warnings) == 1
+
+def test_fob_with_freight_no_warning(base_input):
+    preprocessor = IncotermPreprocessor()
+    base_input.incoterm = "FOB"
+    base_input.freight_cost = Decimal("100.00")
+
+    result = preprocessor.enrich(base_input)
+
+    assert not result.warnings
