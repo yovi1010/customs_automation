@@ -576,12 +576,12 @@ class BatchProcessor:
         item.valuation_confidence = ConfidenceLevel.HIGH if val_result.valuation_method != "Failed" else ConfidenceLevel.LOW
         
         # Duty is now handled by the orchestrator
-        item.duty_rate = val_result.duty_rate or 0.0
-        
-        # Calculate Duty Amount (0 if preference applies)
+        # Override to 0 if preference applies (consistency with Chat mode)
         if item.preference_eligible:
+            item.duty_rate = 0.0
             item.duty_amount = 0.0
         else:
+            item.duty_rate = val_result.duty_rate or 0.0
             item.duty_amount = val_result.duty_amount or 0.0
         
         # Generate clarification prompt for low-confidence items
