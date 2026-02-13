@@ -59,7 +59,7 @@ def show_row_details(selected_rows, row_data, lang_store):
         "alternatives": row.get("alternatives", []),
     }
 
-    # Get language if possible, otherwise default to en
+    # Get language if possible, otherwise default to bg
     lang = lang_store or "bg"
 
     classification_tree = render_classification_details(classification_result, lang=lang)
