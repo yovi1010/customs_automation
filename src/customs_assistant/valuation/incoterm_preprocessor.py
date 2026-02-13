@@ -50,6 +50,12 @@ class IncotermPreprocessor:
 
         # CIF, CIP, DAP, DPU, DDP: No standard additions needed for freight/insurance
         # (either included or deductions handled separately via 'deductions' field)
+        #
+        # Note on CIP:
+        # CIP (Carriage and Insurance Paid To) includes insurance coverage provided by the seller.
+        # Under UCC Article 71(1)(e), the cost of insurance up to the place of entry is part of the customs value.
+        # Since this cost is already included in the CIP price, no further insurance addition is required
+        # unless the buyer has purchased supplementary insurance (handled via specific additions if applicable).
 
         return input_data
 
