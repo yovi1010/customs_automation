@@ -16,7 +16,7 @@ def test_concurrent_readonly_connections(tmp_path):
     # Setup: Create and populate DB
     headers = ["BTI_REFERENCE", "ISSUING_COUNTRY", "START_DATE_OF_VALIDITY", "END_DATE_OF_VALIDITY",
                "NOMENCLATURE_CODE", "CLASSIFICATION_JUSTIFICATION", "STATUS", "INVALIDATION_REASON",
-               "INVALIDATION_JUSTIFICATION", "LANGUAGE", "PLACE_OF_ISSUE", "DATE_OF_ISSUE",
+               "INVALIDATION_JUSTIFICATION", "LANGUAGE", "PLACE_OF_ISSUE", "DATE_OF _ISSUE",
                "NAME_AND_ADDRESS", "DESCRIPTION_OF_GOODS", "KEYWORDS"]
     
     with open(csv_file, 'w', newline='', encoding='utf-8') as f:

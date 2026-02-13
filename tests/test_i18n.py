@@ -16,15 +16,15 @@ def test_translation_keys():
     # These assertions assume en.json and bg.json have been created with the content specified in the plan.
 
     # Test English
-    assert t("chat.title", lang="en") == "Chat"
-    assert t("examples.knife", lang="en") == "Stainless steel kitchen knife"
+    assert t("header.title", lang="en") == "Customs Assistant"
+    assert t("btn.submit", lang="en") == "Submit"
 
-    # Test fallback/default (which is 'bg', and we populate it with English text)
-    assert t("chat.title", lang="bg") == "Chat"
+    # Test fallback/default (which is 'bg')
+    assert t("header.title", lang="bg") == "Митнически Асистент"
 
     # Test a missing key returns the key itself
     assert t("missing.key.123") == "missing.key.123"
 
 def test_nested_keys():
     """Test nested key retrieval."""
-    assert t("modal.structured_details", lang="en") == "Structured details (optional — improves accuracy):"
+    assert t("nav.home", lang="en") == "Home"

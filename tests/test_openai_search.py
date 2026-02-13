@@ -1,6 +1,7 @@
 import asyncio
 import os
 import sys
+import pytest
 
 # Add src to path
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'src'))
@@ -10,6 +11,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+@pytest.mark.asyncio
 async def test_search():
     provider = OpenAIProvider(model="gpt-5-mini")
     print(f"Testing OpenAI Search with model: {provider.model}")

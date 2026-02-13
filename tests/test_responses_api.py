@@ -2,9 +2,11 @@ import asyncio
 import os
 from openai import AsyncOpenAI
 from dotenv import load_dotenv
+import pytest
 
 load_dotenv()
 
+@pytest.mark.asyncio
 async def test_responses():
     client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
     print("Testing Responses API with gpt-5-mini and web_search...")

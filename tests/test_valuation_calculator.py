@@ -121,7 +121,13 @@ def test_validation_negative_base():
         )
 
 def test_missing_service():
-    calculator = ValuationCalculator() # No service
+    # Pass None to force the exception check if needed, 
+    # but the current implementation of __init__ does self.currency_service = currency_service or CurrencyService()
+    # So to actually trigger the ValueError in _calculate_method_a, we'd need to bypass __init__ or change it.
+    # Given the implementation, calculate() will only throw if self.currency_service is None.
+    calculator = ValuationCalculator(currency_service=None)
+    # We need to manually set it to None because __init__ defaults it.
+    calculator.currency_service = None 
     input_data = ValuationInput(
         base_price=Decimal("100.00"),
         currency="EUR",

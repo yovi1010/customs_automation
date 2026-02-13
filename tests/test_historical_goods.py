@@ -56,7 +56,8 @@ def test_find_identical_exact_match(repo):
         country_of_origin="CN",
         export_date_start=today - timedelta(days=1),
         export_date_end=today + timedelta(days=1),
-        quantity=Decimal("100")
+        quantity=Decimal("100"),
+        unit="kg"
     )
 
     result = repo.find_identical(criteria)
@@ -72,7 +73,8 @@ def test_find_identical_no_match(repo):
         country_of_origin="CN",
         export_date_start=today,
         export_date_end=today,
-        quantity=Decimal("100")
+        quantity=Decimal("100"),
+        unit="kg"
     )
     result = repo.find_identical(criteria)
     assert result is None
@@ -104,7 +106,8 @@ def test_find_identical_date_range(repo):
         country_of_origin="JP",
         export_date_start=today - timedelta(days=90),
         export_date_end=today,
-        quantity=Decimal("10")
+        quantity=Decimal("10"),
+        unit="kg"
     )
 
     result = repo.find_identical(criteria)
@@ -138,7 +141,8 @@ def test_find_identical_lowest_value(repo):
         country_of_origin="KR",
         export_date_start=today,
         export_date_end=today,
-        quantity=Decimal("1")
+        quantity=Decimal("1"),
+        unit="kg"
     )
 
     result = repo.find_identical(criteria)
@@ -164,7 +168,8 @@ def test_find_identical_quantity_adjustment(repo):
         country_of_origin="IN",
         export_date_start=today,
         export_date_end=today,
-        quantity=Decimal("5")
+        quantity=Decimal("5"),
+        unit="kg"
     )
 
     result = repo.find_identical(criteria)
@@ -202,6 +207,7 @@ def test_find_similar_hs_chapter_match(repo):
         export_date_start=today,
         export_date_end=today,
         quantity=Decimal("10"),
+        unit="kg",
         commercially_interchangeable=False # Test without this requirement first
     )
 
@@ -239,6 +245,7 @@ def test_find_similar_commercially_interchangeable(repo):
         export_date_start=today,
         export_date_end=today,
         quantity=Decimal("10"),
+        unit="kg",
         commercially_interchangeable=True
     )
 
