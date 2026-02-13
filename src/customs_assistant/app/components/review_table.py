@@ -211,10 +211,13 @@ def create_review_table():
             "valueFormatter": {"function": f"""
                 const v = params.value || '';
                 const status = v.replace('ItemStatus.', '').toLowerCase();
-                const icons = {{success: '✓', error: '✗', warning: '⚠', pending: '○', reclassifying: '⏳'}};
+                const icons = {{success: '✓', error: '✗', warning: '⚠', pending: '○', reclassifying: ''}};
                 const labels = {{success: '{t('table.status_success')}', error: '{t('table.status_error')}', warning: '{t('table.status_warning')}', pending: '{t('table.status_pending')}', reclassifying: 'Processing...'}};
-                return (icons[status] || '') + ' ' + (labels[status] || status);
+                return (icons[status] ? icons[status] + ' ' : '') + (labels[status] || status);
             """},
+            "cellClassRules": {
+                "status-reclassifying": "params.value === 'reclassifying'"
+            },
             "cellStyle": {
                 "styleConditions": [
                     {"condition": "params.value && (params.value == 'error' || params.value.includes('ERROR'))", "style": {"backgroundColor": "#f8d7da", "color": "#721c24", "fontWeight": "500"}},

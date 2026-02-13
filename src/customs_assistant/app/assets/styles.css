@@ -488,3 +488,18 @@
         height: 400px !important;
     }
 }
+/* ============================================
+   Status Spinner Styles
+   ============================================ */
+.status-reclassifying::before {
+    content: "";
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border: 2px solid #ccc;
+    border-top-color: #007bff;
+    border-radius: 50%;
+    animation: spin 1s linear infinite;
+    margin-right: 6px;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
