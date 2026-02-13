@@ -71,7 +71,7 @@ def handle_reclassify_modal(review_clicks, skip_clicks, accept_clicks, row_data,
     State("reclassify-item-store", "data"),
     State("batch-job-id", "data"),
     State("batch-review-table", "rowData"),
-    State("language-store", "data"),
+    State("lang-store", "data"),
     prevent_initial_call=True,
 )
 def queue_reclassification(
@@ -110,7 +110,8 @@ def queue_reclassification(
             "material": material,
             "intended_use": intended_use,
             "origin_country": origin_country
-        }
+        },
+        "language": language
     }
 
     return updated_rows, False, request_data
@@ -141,6 +142,7 @@ def process_reclassification(request_data, current_row_data):
     material = context_data.get("material")
     intended_use = context_data.get("intended_use")
     origin_country = context_data.get("origin_country")
+    language = request_data.get("language")
 
     # Build enhanced description with additional context
     desc_parts = [description]

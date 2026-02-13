@@ -81,7 +81,7 @@ def handle_submit_show_origin_modal(n_clicks, queued_files):
     State("queued-files-store", "data"),
     State("batch-context-input", "value"),
     State("ocr-pending-invoice-store", "data"),
-    State("language-store", "data"),
+    State("lang-store", "data"),
     prevent_initial_call=True,
 )
 def handle_batch_processing_after_origin(skip_clicks, apply_clicks,

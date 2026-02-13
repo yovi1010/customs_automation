@@ -442,8 +442,54 @@ Output ONLY a JSON list of strings, e.g.:
         try:
             data = json.loads(json_str)
         except json.JSONDecodeError:
-            # Fallback: try to extract key information
-            logger.warning(f"Failed to parse JSON response: {response[:500]}")
+            # Fallback: try to extract key information using regex
+            logger.warning(f"Failed to parse JSON response: {response[:500]}... Attempting regex fallback.")
+            
+            # Regex patterns to find TARIC code
+            # 1. Look for explicit label "TARIC code:" followed by digits/spaces
+            # 2. Look for 10-digit codes
+            # 3. Look for 8-digit codes (CN)
+            
+            # Pattern 1: Explicit label (most reliable if present)
+            label_match = re.search(r'(?:TARIC|CN)\s*(?:code|код)?[:\s-]*(\d[\d\s\.]{7,15})', response, re.IGNORECASE)
+            
+            extracted_code = None
+            if label_match:
+                extracted_code = label_match.group(1).replace(".", "").replace(" ", "")
+            
+            # Pattern 2: detailed formatted code like 8703 40 90 00
+            if not extracted_code:
+                fmt_match = re.search(r'\b\d{4}\s\d{2}\s\d{2}\s\d{2}\b', response)
+                if fmt_match:
+                    extracted_code = fmt_match.group(0).replace(" ", "")
+
+            # Pattern 3: Any 10 digit sequence
+            if not extracted_code:
+                ten_digit = re.search(r'\b\d{10}\b', response)
+                if ten_digit:
+                    extracted_code = ten_digit.group(0)
+
+            if extracted_code:
+                # Pad to 10 if needed (e.g. if 8 digits found)
+                if len(extracted_code) < 10:
+                    extracted_code = extracted_code.ljust(10, "0")
+                
+                # Truncate if too long (unlikely with regex)
+                extracted_code = extracted_code[:10]
+                
+                formatted = f"{extracted_code[:4]}.{extracted_code[4:6]}.{extracted_code[6:8]}.{extracted_code[8:10]}"
+                
+                logger.info(f"Regex fallback successful: Extracted {extracted_code}")
+                
+                return ClassificationResult(
+                    taric_code=extracted_code,
+                    taric_code_formatted=formatted,
+                    description="Extracted from text response (JSON parsing failed)",
+                    confidence=ConfidenceLevel.LOW,
+                    reasoning=response, # Keep original text as reasoning
+                    needs_clarification=False,
+                )
+
             return ClassificationResult(
                 taric_code="0000000000",
                 taric_code_formatted="0000.00.00.00",

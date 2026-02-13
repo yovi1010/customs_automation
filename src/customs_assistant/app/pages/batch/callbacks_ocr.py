@@ -221,7 +221,7 @@ def handle_ocr_confirm(cfm, txt, res, idx, qf, ctx_text):
     State("origin-manufacturing-location", "value"),
     State("ocr-pending-invoice-store", "data"),
     State("ocr-verification-pending", "data"),
-    State("language-store", "data"),
+    State("lang-store", "data"),
     prevent_initial_call=True,
 )
 def handle_ocr_process_after_origin(skip_clicks, apply_clicks,
