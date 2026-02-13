@@ -43,6 +43,10 @@ class ValuationInput(BaseModel):
     deductions: Deductions = Field(default_factory=Deductions)
     buyer_seller_related: bool = False
     relationship_justified: bool = False
+    incoterm: Optional[str] = None
+    freight_cost: Optional[Decimal] = None
+    insurance_cost: Optional[Decimal] = None
+    insurance_estimated: bool = False
 
 class ValuationBreakdown(BaseModel):
     base_eur: Decimal

@@ -1,0 +1,69 @@
+"""
+Incoterm Preprocessor
+Enriches valuation input based on Incoterms logic.
+"""
+
+from decimal import Decimal
+
+from customs_assistant.valuation.models import ValuationInput
+
+
+class IncotermPreprocessor:
+    """
+    Enriches valuation input with Incoterm-based adjustments.
+    """
+
+    def __init__(self, default_insurance_rate: float = 0.003):
+        """
+        Initialize the preprocessor.
+
+        Args:
+            default_insurance_rate: Rate for insurance estimation when not provided
+                                    (default: 0.003 = 0.3% per WCO guidance)
+        """
+        self.default_insurance_rate = Decimal(str(default_insurance_rate))
+
+    def enrich(self, input_data: ValuationInput) -> ValuationInput:
+        """
+        Enrich valuation input based on Incoterm rules.
+
+        - Adds freight and insurance for EXW, FOB, FCA, FAS.
+        - Adds insurance for CFR, CPT.
+        - Estimates insurance if not provided (0.3% of base price).
+        """
+        if not input_data.incoterm:
+            return input_data
+
+        incoterm = input_data.incoterm.upper()
+
+        if incoterm in ["EXW", "FOB", "FCA", "FAS"]:
+            # Add freight if provided
+            if input_data.freight_cost is not None:
+                input_data.additions.transport_to_border += input_data.freight_cost
+
+            # Add insurance
+            self._handle_insurance(input_data)
+
+        elif incoterm in ["CFR", "CPT"]:
+            # Add insurance only (freight included in base price)
+            self._handle_insurance(input_data)
+
+        # CIF, CIP, DAP, DPU, DDP: No standard additions needed for freight/insurance
+        # (either included or deductions handled separately via 'deductions' field)
+
+        return input_data
+
+    def _handle_insurance(self, input_data: ValuationInput):
+        """Handle insurance addition or estimation."""
+        if input_data.insurance_cost is not None:
+            input_data.additions.insurance += input_data.insurance_cost
+        else:
+            # Estimate insurance
+            # Estimation base: usually on base price (matching legacy behavior)
+            estimated_insurance = input_data.base_price * self.default_insurance_rate
+
+            # Round to 2 decimal places
+            estimated_insurance = round(estimated_insurance, 2)
+
+            input_data.additions.insurance += estimated_insurance
+            input_data.insurance_estimated = True
