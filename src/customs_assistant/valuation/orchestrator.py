@@ -9,8 +9,8 @@ Orchestrates the customs valuation process, handling:
 import logging
 import json
 from decimal import Decimal
-from typing import Optional, List, Dict, Any, Union
 from datetime import date, timedelta, datetime
+from typing import Optional, List, Dict, Any, Union
 
 from customs_assistant.core.models import (
     InvoiceAnalysis,
@@ -24,7 +24,7 @@ from customs_assistant.valuation.models import (
     ValuationInput,
     ValuationResult as CalcValuationResult,
     MethodNotApplicable,
-    Additions, 
+    Additions,
     Deductions
 )
 from customs_assistant.valuation.calculator import ValuationCalculator
@@ -35,6 +35,7 @@ from customs_assistant.valuation.historical_goods_models import (
     MethodBResult,
     MethodCResult
 )
+from customs_assistant.valuation.incoterm_preprocessor import IncotermPreprocessor
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_valuation_config
 from customs_assistant.valuation.prompts import (
@@ -60,6 +61,7 @@ class ValuationOrchestrator:
     ):
         self.calculator = calculator or ValuationCalculator()
         self.historical_repo = historical_repo or HistoricalGoodsRepository()
+        self.incoterm_preprocessor = IncotermPreprocessor()
         
         # Initialize LLM provider lazily if not provided
         self._llm_provider = llm_provider
@@ -144,19 +146,76 @@ class ValuationOrchestrator:
             invoice_date=date.today(), # Placeholder
         )
 
+    def _create_valuation_input(self, analysis: InvoiceAnalysis) -> ValuationInput:
+        """Construct ValuationInput from InvoiceAnalysis."""
+        # Convert date string to date object
+        inv_date = date.today()
+        if analysis.invoice_date:
+            try:
+                if isinstance(analysis.invoice_date, str):
+                    # Handle typical formats
+                    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"):
+                        try:
+                            inv_date = datetime.strptime(analysis.invoice_date, fmt).date()
+                            break
+                        except ValueError:
+                            continue
+                elif isinstance(analysis.invoice_date, date):
+                    inv_date = analysis.invoice_date
+            except Exception as e:
+                logger.warning(f"Failed to parse invoice date {analysis.invoice_date}: {e}")
+
+        # Map additions
+        # We start with empty Additions and populate based on detected dict
+        additions = Additions()
+        if analysis.detected_additions:
+            for key, val in analysis.detected_additions.items():
+                # Simple mapping: normalized key to attribute
+                norm_key = key.lower().replace(" ", "_").replace("-", "_")
+                if hasattr(additions, norm_key):
+                    setattr(additions, norm_key, Decimal(str(val)))
+        
+        # Map deductions
+        deductions = Deductions()
+        if analysis.detected_deductions:
+             for key, val in analysis.detected_deductions.items():
+                norm_key = key.lower().replace(" ", "_").replace("-", "_")
+                if hasattr(deductions, norm_key):
+                    setattr(deductions, norm_key, Decimal(str(val)))
+        
+        return ValuationInput(
+            base_price=Decimal(str(analysis.base_price or 0)),
+            currency=analysis.currency or "EUR",
+            invoice_date=inv_date,
+            incoterm=analysis.incoterm,
+            quantity=Decimal(str(analysis.quantity)) if analysis.quantity else None,
+            unit=analysis.unit,
+            additions=additions,
+            deductions=deductions,
+            buyer_seller_related=analysis.is_related_party or False
+        )
+
     def calculate(
         self, 
-        input_data: ValuationInput,
+        input_data: Union[ValuationInput, InvoiceAnalysis],
         item_info: Item
     ) -> CoreValuationResult:
         """
-        Execute the valuation method hierarchy (Method 1 -> 2 -> 3).
+        Execute the valuation method hierarchy (Method A -> B -> C).
         """
+        # Convert InvoiceAnalysis to ValuationInput if needed
+        if isinstance(input_data, InvoiceAnalysis):
+            val_input = self._create_valuation_input(input_data)
+        else:
+            val_input = input_data
+            
+        # Enrich with Incoterm Preprocessor (adds freight/insurance based on Incoterm)
+        val_input = self.incoterm_preprocessor.enrich(val_input)
         
         # --- Method A: Transaction Value ---
         logger.info("Attempting Method A (Transaction Value)...")
         try:
-            result = self.calculator.calculate(input_data)
+            result = self.calculator.calculate(val_input)
             
             if isinstance(result, CalcValuationResult):
                 # Convert to CoreValuationResult
@@ -184,38 +243,38 @@ class ValuationOrchestrator:
              logger.warning("Method B skipped: missing TARIC code.")
         else:
             # Use valid quantity if available, default to 1 if missing (failed extraction)
-            qty = input_data.quantity or Decimal("1")
+            qty = val_input.quantity or Decimal("1")
             
             method_b_result = self.historical_repo.find_identical(IdenticalGoodsCriteria(
                 taric_code=taric_code,
                 country_of_origin=item_info.country_of_origin or "Unknown",
-                export_date_start=input_data.invoice_date - timedelta(days=90),
-                export_date_end=input_data.invoice_date + timedelta(days=90),
+                export_date_start=val_input.invoice_date - timedelta(days=90),
+                export_date_end=val_input.invoice_date + timedelta(days=90),
                 quantity=qty,
-                unit=input_data.unit,
+                unit=val_input.unit,
                 commercial_level="wholesale" # Placeholder
             ))
             
             if method_b_result:
-                 return self._convert_historical_result(method_b_result, input_data.currency, input_data.invoice_date)
+                 return self._convert_historical_result(method_b_result, val_input.currency, val_input.invoice_date)
 
         # --- Method C: Similar Goods ---
         logger.info("Attempting Method C (Similar Goods)...")
         
         if taric_code:
-             qty = input_data.quantity or Decimal("1")
+             qty = val_input.quantity or Decimal("1")
              method_c_result = self.historical_repo.find_similar(SimilarGoodsCriteria(
                 taric_code=taric_code,
                 country_of_origin=item_info.country_of_origin or "Unknown",
-                export_date_start=input_data.invoice_date - timedelta(days=90),
-                export_date_end=input_data.invoice_date + timedelta(days=90),
+                export_date_start=val_input.invoice_date - timedelta(days=90),
+                export_date_end=val_input.invoice_date + timedelta(days=90),
                 quantity=qty,
-                unit=input_data.unit,
+                unit=val_input.unit,
                 commercial_level="wholesale" # Placeholder
             ))
 
              if method_c_result:
-                return self._convert_historical_result(method_c_result, input_data.currency, input_data.invoice_date)
+                return self._convert_historical_result(method_c_result, val_input.currency, val_input.invoice_date)
         
         # --- Fallback ---
         return self._create_failure_result("All valuation methods (A, B, C) failed. Manual valuation required.")

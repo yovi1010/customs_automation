@@ -66,9 +66,8 @@ class ValuationCalculator:
         Dispatches to appropriate method based on input type.
         """
         if isinstance(input_data, ValuationInput):
-            # Pre-process additions based on Incoterms
-            enriched_input = self.preprocessor.enrich(input_data)
-            return self._calculate_method_a(enriched_input)
+            # Enrichment is now handled by Orchestrator
+            return self._calculate_method_a(input_data)
         elif isinstance(input_data, InvoiceData):
             return self._calculate_legacy(input_data, incoterm, freight_cost, insurance_cost)
         else:

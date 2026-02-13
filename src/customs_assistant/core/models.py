@@ -278,6 +278,7 @@ class InvoiceAnalysis(BaseModel):
     detected_deductions: dict[str, float] = Field(default_factory=dict)
     incoterm: Optional[str] = None
     missing_fields: list[str] = Field(default_factory=list)
+    is_related_party: Optional[bool] = None
     confidence: ConfidenceLevel
 
 
