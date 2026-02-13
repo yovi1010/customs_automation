@@ -124,6 +124,7 @@ class AuditTrailExporter:
             "",
             "## Classification Result",
             "",
+            f"**Description:** {classification.description}",
             f"**TARIC Code:** `{classification.taric_code}`",
             f"**Confidence:** {classification.confidence.value.upper()}",
             "",

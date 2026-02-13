@@ -10,6 +10,7 @@ import dash_bootstrap_components as dbc
 from customs_assistant.app.app_factory import app
 from customs_assistant.batch.export import generate_csv, generate_excel
 from customs_assistant.app.pages.batch._state import batch_processor, logger
+from customs_assistant.app._state import assistant
 
 
 @app.callback(
@@ -52,9 +53,31 @@ def export_results_xml(n_clicks, job_id):
     prevent_initial_call=True
 )
 def export_audit_trail_callback(n_clicks, session_id):
-    """Export audit trail."""
-    if not session_id: return no_update
-    return no_update
+    """Export audit trail for the current chat session."""
+    if not n_clicks or not session_id:
+        return no_update
+    
+    session = assistant.get_session(session_id)
+    if not session or not session.classification:
+        return no_update
+    
+    # Construct legal context for the exporter
+    from customs_assistant.core.models import LegalContext
+    legal_context = LegalContext(
+        bti_decisions=session.classification.bti_references,
+        ecj_rulings=session.ecj_rulings,
+        gir_rules_applied=session.classification.legal_notes_used,
+        audit_summary=session.classification.reasoning
+    )
+    
+    from customs_assistant.export.audit_trail import AuditTrailExporter
+    md_content = AuditTrailExporter.to_markdown(
+        classification=session.classification,
+        legal_context=legal_context
+    )
+    
+    filename = f"audit_trail_{session.classification.taric_code}_{session_id[:8]}.md"
+    return dcc.send_string(md_content, filename)
 
 
 @app.callback(
