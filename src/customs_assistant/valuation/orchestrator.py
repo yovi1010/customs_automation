@@ -16,7 +16,6 @@ from customs_assistant.core.models import (
     InvoiceAnalysis,
     ValuationResult as CoreValuationResult,
     Adjustment,
-    InvoiceData,
     ConfidenceLevel,
     Item,
 )

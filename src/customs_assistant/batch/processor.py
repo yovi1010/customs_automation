@@ -31,7 +31,7 @@ from customs_assistant.core.session import CustomsAssistant
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_valuation_config, get_settings
 from customs_assistant.valuation.duty_service import TaricDutyService
-from customs_assistant.core.models import InvoiceData, Item
+from customs_assistant.core.models import Item
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
 from customs_assistant.valuation.models import ValuationInput
 

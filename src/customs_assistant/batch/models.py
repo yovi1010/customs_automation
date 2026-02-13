@@ -7,7 +7,7 @@ from datetime import datetime
 from enum import Enum
 from pydantic import BaseModel, Field
 
-from customs_assistant.core.models import ConfidenceLevel, ClassificationResult, OriginResult, InvoiceData, Alternative
+from customs_assistant.core.models import ConfidenceLevel, ClassificationResult, OriginResult, Alternative
 
 class JobStatus(str, Enum):
     PROCESSING = "processing"

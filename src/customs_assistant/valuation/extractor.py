@@ -8,7 +8,7 @@ Status: Placeholder for future development
 import logging
 from typing import Optional
 
-from customs_assistant.core.models import InvoiceData
+from customs_assistant.core.models import InvoiceAnalysis
 from customs_assistant.core.llm_providers import get_llm_provider
 
 logger = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ class InvoiceExtractor:
     def __init__(self):
         self.llm = get_llm_provider()
     
-    async def extract_from_text(self, text: str) -> InvoiceData:
+    async def extract_from_text(self, text: str) -> InvoiceAnalysis:
         """Extract invoice data from text."""
         prompt = f"""Extract customs-relevant data from this invoice text.
 
@@ -37,16 +37,15 @@ INVOICE TEXT:
 Extract and return as JSON:
 ```json
 {{
-    "invoice_number": "...",
+    "base_price": X.XX,
+    "currency": "EUR|USD|...",
     "invoice_date": "YYYY-MM-DD",
-    "seller": "Company name and address",
-    "buyer": "Company name and address",
-    "currency": "EUR|USD|GBP|...",
-    "items": [
-        {{"description": "...", "quantity": N, "unit_price": X.XX, "total": X.XX}}
-    ],
-    "total_value": X.XX,
-    "incoterm": "CIF|FOB|EXW|..."
+    "incoterm": "CIF|FOB|...",
+    "quantity": N,
+    "unit": "...",
+    "detected_additions": {{...}},
+    "detected_deductions": {{...}},
+    "is_related_party": true/false
 }}
 ```"""
         
@@ -56,15 +55,14 @@ Extract and return as JSON:
             temperature=0.0,
         )
         
-        # TODO: Parse response into InvoiceData
-        return InvoiceData()
+        # TODO: Parse response into InvoiceAnalysis
+        return InvoiceAnalysis(confidence="low", missing_fields=["Not implemented"])
     
-    async def extract_from_image(self, image_base64: str) -> InvoiceData:
+    async def extract_from_image(self, image_base64: str) -> InvoiceAnalysis:
         """Extract invoice data from an image."""
         prompt = """Extract all customs-relevant data from this commercial invoice image.
 
-Return as JSON with: invoice_number, invoice_date, seller, buyer, currency, 
-items (description, quantity, unit_price, total), total_value, incoterm."""
+Return as JSON matching the InvoiceAnalysis model structure."""
         
         response = await self.llm.generate_with_image(
             prompt=prompt,
@@ -73,10 +71,10 @@ items (description, quantity, unit_price, total), total_value, incoterm."""
             temperature=0.0,
         )
         
-        # TODO: Parse response into InvoiceData
-        return InvoiceData()
+        # TODO: Parse response into InvoiceAnalysis
+        return InvoiceAnalysis(confidence="low", missing_fields=["Not implemented"])
     
-    async def extract_from_pdf(self, pdf_path: str) -> InvoiceData:
+    async def extract_from_pdf(self, pdf_path: str) -> InvoiceAnalysis:
         """Extract invoice data from a PDF file."""
         # TODO: Implement PDF extraction
         raise NotImplementedError("PDF extraction not yet implemented")

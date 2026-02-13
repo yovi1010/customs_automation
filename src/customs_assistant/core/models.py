@@ -1,5 +1,18 @@
 """
 Unified Pydantic models for all customs assistant components.
+
+This module defines the core data structures used throughout the application,
+facilitating the flow of data between the Chat Interface, Batch Processor,
+and Valuation logic.
+
+Valuation Cascade Overview:
+The models here support the hierarchical valuation process (Article 70-74 UCC):
+1. Method A (Transaction Value): Primary method using `InvoiceAnalysis` and `ValuationInput`.
+2. Method B (Identical Goods): Fallback using `HistoricalGoodsRepository` if Method A fails.
+3. Method C (Similar Goods): Secondary fallback if Method B fails.
+
+The `ValuationOrchestrator` manages this flow, converting `InvoiceAnalysis` -> `ValuationInput`
+and generating a final `ValuationResult`.
 """
 
 from enum import Enum
@@ -222,29 +235,9 @@ class OriginResult(BaseModel):
 # Valuation Models
 # ============================================================================
 
-class InvoiceData(BaseModel):
-    """Extracted data from commercial invoice."""
-    invoice_number: Optional[str] = None
-    invoice_date: Optional[str] = None
-    seller: Optional[str] = None
-    buyer: Optional[str] = None
-    currency: str = "EUR"
-    items: list[dict] = Field(default_factory=list)
-    total_value: Optional[float] = None
-    incoterm: Optional[str] = None  # e.g., CIF, FOB, EXW
-    
-    # Related party (Article 70(3)(d) UCC)
-    is_related_party: Optional[bool] = None
-    
-    # Article 71 additions
-    royalties_and_license_fees: Optional[float] = None
-    assists_value: Optional[float] = None  # Tooling, molds, materials provided
-    buying_commissions: Optional[float] = None
-    
-    # Article 72 deductions (typically for DAP/DDP)
-    post_import_transport: Optional[float] = None
-    construction_costs: Optional[float] = None
-
+# ============================================================================
+# Valuation Models
+# ============================================================================
 
 class Adjustment(BaseModel):
     """A single customs value adjustment."""
