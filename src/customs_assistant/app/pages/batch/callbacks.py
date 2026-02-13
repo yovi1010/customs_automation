@@ -15,3 +15,4 @@ import customs_assistant.app.pages.batch.callbacks_export       # noqa: F401
 import customs_assistant.app.pages.batch.callbacks_ocr          # noqa: F401
 import customs_assistant.app.pages.batch.callbacks_origin       # noqa: F401
 import customs_assistant.app.pages.batch.callbacks_bulk         # noqa: F401
+import customs_assistant.app.pages.batch.callbacks_detail       # noqa: F401

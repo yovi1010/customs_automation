@@ -4,7 +4,7 @@ TARIC code helpers - hierarchy lookup and URL generation.
 
 import json
 import logging
-from dash import html
+from dash import html, dcc
 import dash_bootstrap_components as dbc
 
 from customs_assistant.classification.context import ContextEngine
@@ -314,3 +314,114 @@ def render_taric_code_link(taric_code: str, taric_code_formatted: str, lang: str
             style={"fontSize": "0.7em", "verticalAlign": "super"},
         ),
     ], className="d-flex align-items-baseline mb-3")
+
+
+def render_alternatives(alternatives: list, lang: str = "en") -> html.Div:
+    """
+    Render the alternative codes section.
+
+    Args:
+        alternatives: List of Alternative objects or dicts
+        lang: Language code
+
+    Returns:
+        Dash HTML component or None
+    """
+    if not alternatives:
+        return None
+
+    from customs_assistant.app.i18n import t
+
+    items = []
+    for alt in alternatives:
+        # Handle both object and dict
+        code = getattr(alt, "code", alt.get("code") if isinstance(alt, dict) else "")
+        desc = getattr(alt, "description", alt.get("description") if isinstance(alt, dict) else "")
+        reason = getattr(alt, "reason_rejected", alt.get("reason_rejected") if isinstance(alt, dict) else "")
+
+        items.append(
+            html.Div([
+                html.Div([
+                    html.Code(code, className="fw-bold me-2"),
+                    html.Span(desc, className="small text-muted")
+                ], className="mb-1"),
+                html.Div([
+                    html.I(className="bi bi-x-circle text-danger me-2", style={"fontSize": "0.8rem"}),
+                    html.Span(reason, className="small fst-italic")
+                ], className="ps-3 border-start border-danger")
+            ], className="mb-3 p-2 bg-light rounded")
+        )
+
+    return html.Div([
+        html.H6([html.I(className="bi bi-shuffle me-2"), t("results.alternatives", lang=lang)]),
+        html.Div(items)
+    ], className="alternatives-section mt-4")
+
+
+def render_classification_details(classification_result, lang: str = "en") -> html.Div:
+    """
+    Render the full classification details including hierarchy, confidence, and reasoning.
+
+    Args:
+        classification_result: The classification object from the assistant response or a dict.
+        lang: Language code ('en' or 'bg')
+
+    Returns:
+        Dash HTML component with full details.
+    """
+    if not classification_result:
+        return html.Div()
+
+    c = classification_result
+    # Handle both object and dict access
+    def get_attr(obj, attr, default=None):
+        if isinstance(obj, dict):
+            return obj.get(attr, default)
+        return getattr(obj, attr, default)
+
+    confidence_val = get_attr(c, "confidence")
+    if not confidence_val:
+        confidence_val = "low" # Default
+
+    # Handle enum
+    confidence_level = (confidence_val.value if hasattr(confidence_val, "value") else str(confidence_val)).lower()
+
+    confidence_icons = {"high": "✓", "medium": "!", "low": "✗"}
+
+    taric_code = get_attr(c, "taric_code")
+    taric_code_formatted = get_attr(c, "taric_code_formatted")
+    if not taric_code_formatted and taric_code:
+        taric_code_formatted = f"{taric_code[:4]}.{taric_code[4:6]}.{taric_code[6:8]}.{taric_code[8:10]}"
+
+    description = get_attr(c, "description") or get_attr(c, "taric_description")
+    reasoning = get_attr(c, "reasoning") or get_attr(c, "classification_reasoning")
+    alternatives = get_attr(c, "alternatives") or []
+
+    # Get the raw TARIC code (remove formatting)
+    taric_code_raw = taric_code if taric_code else (taric_code_formatted.replace(".", "") if taric_code_formatted else "")
+
+    from customs_assistant.app.i18n import t
+
+    return html.Div([
+        # TARIC code with hyperlink to EU database
+        render_taric_code_link(taric_code_raw, taric_code_formatted or taric_code_raw, lang) if taric_code_raw else html.Div(),
+        html.P(description, className="text-muted mb-3", style={"fontSize": "1rem"}) if description else None,
+        html.Div([
+            html.Span([
+                html.Span(confidence_icons.get(confidence_level, "•"), className="me-1"),
+                f"{confidence_level.upper()} CONFIDENCE"
+            ], className=f"confidence-hero {confidence_level}")
+        ], className="mb-4"),
+
+        # Collapsible classification hierarchy tree
+        render_taric_hierarchy_accordion(taric_code_raw, lang=lang) if taric_code_raw else None,
+
+        # Alternatives
+        render_alternatives(alternatives, lang=lang),
+
+        # Reasoning
+        html.Div([
+            html.H6([html.I(className="bi bi-lightbulb me-2"), t("results.classification_reasoning", lang=lang)]),
+            dcc.Markdown(reasoning or "", className="mb-0"),
+        ], className="reasoning-card mt-4") if reasoning else None,
+    ])
