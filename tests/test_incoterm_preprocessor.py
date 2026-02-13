@@ -170,6 +170,11 @@ def test_fca_fas_logic(base_input, incoterm):
 
 @pytest.mark.parametrize("incoterm", ["CIP"])
 def test_cip_logic(base_input, incoterm):
+    """
+    Verify CIP behavior:
+    - Insurance is included in the price (UCC Art 71(1)(e)).
+    - No automatic insurance addition is required.
+    """
     preprocessor = IncotermPreprocessor()
     base_input.incoterm = incoterm
     base_input.freight_cost = Decimal("100.00")
