@@ -19,6 +19,7 @@ from customs_assistant.valuation.models import (
     ValuationBreakdown
 )
 from customs_assistant.valuation.currency_service import CurrencyService
+from customs_assistant.valuation.incoterm_preprocessor import IncotermPreprocessor
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,7 @@ class ValuationCalculator:
         """
         self.currency_service = currency_service or CurrencyService()
         self.default_insurance_rate = default_insurance_rate
+        self.preprocessor = IncotermPreprocessor(default_insurance_rate=default_insurance_rate)
     
     def calculate(
         self,
@@ -64,7 +66,9 @@ class ValuationCalculator:
         Dispatches to appropriate method based on input type.
         """
         if isinstance(input_data, ValuationInput):
-            return self._calculate_method_a(input_data)
+            # Pre-process additions based on Incoterms
+            enriched_input = self.preprocessor.enrich(input_data)
+            return self._calculate_method_a(enriched_input)
         elif isinstance(input_data, InvoiceData):
             return self._calculate_legacy(input_data, incoterm, freight_cost, insurance_cost)
         else:
