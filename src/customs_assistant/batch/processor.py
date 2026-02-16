@@ -34,6 +34,7 @@ from customs_assistant.valuation.duty_service import TaricDutyService
 from customs_assistant.core.models import Item
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
 from customs_assistant.valuation.models import ValuationInput
+from customs_assistant.app.i18n import t
 
 logger = logging.getLogger(__name__)
 
@@ -493,6 +494,7 @@ class BatchProcessor:
     async def _process_single_item(self, item: ProcessedLineItem, assistant: Optional[CustomsAssistant] = None, job: Optional[BatchJob] = None, language: Optional[str] = None):
         """Process a single line item: Classify -> ECJ -> Origin -> Valuation."""
         assistant = assistant or self.assistant
+        lang = language or (job.language if job else "en")
         
         # 1. Classification (with retry for transient errors)
         # Create Item manually to pass language
@@ -500,7 +502,7 @@ class BatchProcessor:
             description=item.description,
             material=item.material_info,
             intended_use=item.intended_use_info,
-            language=language or (job.language if job else "en")
+            language=lang
         )
 
         cl_result = await retry_async(
@@ -521,7 +523,7 @@ class BatchProcessor:
             # User declined origin check — skip API call entirely
             logger.info(f"Item {item.line_number}: Origin check skipped by user")
             item.origin_confidence = ConfidenceLevel.LOW
-            item.origin_reasoning = "Origin check was skipped by user."
+            item.origin_reasoning = t("origin.skipped", lang=lang)
         else:
             # Handle missing origin - flag for review instead of defaulting to CN
             if not item.origin_country:
@@ -534,13 +536,19 @@ class BatchProcessor:
             target = (job.target_market if job else None) or "EU"
             agreement = (job.trade_agreement if job else None) or "auto-detect"
             manufacturing = (job.manufacturing_location if job else None) or "unknown"
-            origin_q = f"Importing from {item.origin_country} to {target}. Agreement: {agreement}. Manufacturing: {manufacturing}. Check preferential origin."
+
+            origin_q = t("origin.query_template", lang=lang).format(
+                origin=item.origin_country,
+                target=target,
+                agreement=agreement,
+                manufacturing=manufacturing
+            )
             
             origin_result = await retry_async(
                 assistant.determine_origin,
                 hs_code,
                 origin_q,
-                language=language or (job.language if job else "en")
+                language=lang
             )
             item.preference_eligible = origin_result.qualifies_preferential
             item.preference_agreement = origin_result.agreement

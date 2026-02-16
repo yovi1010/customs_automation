@@ -8,6 +8,7 @@ import dash_bootstrap_components as dbc
 
 from customs_assistant.app.app_factory import app
 from customs_assistant.app.pages.shared.taric_helpers import render_classification_details
+from customs_assistant.app.i18n import t
 
 @app.callback(
     Output("detail-panel", "is_open"),
@@ -95,7 +96,7 @@ def show_row_details(selected_rows, row_data, lang_store):
         legal_notes_display,
         origin_rule_display,
         docs_display,
-        row.get("origin_reasoning") or "No origin analysis available.",
+        row.get("origin_reasoning") or t("origin.no_analysis", lang=lang),
         f"{inv_val:,.2f} {curr}",
         f"{rate:.2f}%" + (" (0% preferential)" if pref_eligible else ""),
         f"{duty:,.2f} {curr}",
