@@ -425,46 +425,61 @@ class BatchProcessor:
         """
         
         try:
-            if invoice.file_type in ["png", "jpg", "jpeg"]:
-                # Image processing
-                b64_img = base64.b64encode(invoice.raw_content).decode('utf-8')
-                response = await retry_async(provider.generate_with_image, prompt, b64_img, json_mode=True)
-            elif invoice.file_type == "pdf":
-                # PDF processing - Try Mistral OCR first if configured
-                mistral_key = get_settings().mistral_api_key
-                mistral_text = ""
-                
-                if mistral_key:
-                    logger.info("Attempting extraction with Mistral OCR")
-                    mistral_text = self._extract_with_mistral_ocr(invoice.raw_content)
-                
-                if mistral_text:
-                    full_prompt = f"{prompt}\n\nInvoice Content (OCR):\n{mistral_text}"
+            # FIX: Check if OCR is already verified - skip re-extraction
+            if invoice.ocr_verified and invoice.additional_context:
+                logger.info(f"Using OCR-verified text, skipping re-extraction. Length: {len(invoice.additional_context)}")
+                full_prompt = f"{prompt}\n\nInvoice Content:\n{invoice.additional_context}"
+                response = await retry_async(provider.generate, full_prompt, json_mode=True)
+
+            else:
+                # FIX: Inject additional context for all other paths
+                context_injection = ""
+                if invoice.additional_context:
+                    context_injection = f"\n\nAdditional context from user:\n{invoice.additional_context}"
+                    logger.info(f"Using user context: {len(invoice.additional_context)} chars")
+
+                if invoice.file_type in ["png", "jpg", "jpeg"]:
+                    # Image processing
+                    b64_img = base64.b64encode(invoice.raw_content).decode('utf-8')
+                    # Inject context into prompt
+                    final_prompt = prompt + context_injection
+                    response = await retry_async(provider.generate_with_image, final_prompt, b64_img, json_mode=True)
+                elif invoice.file_type == "pdf":
+                    # PDF processing - Try Mistral OCR first if configured
+                    mistral_key = get_settings().mistral_api_key
+                    mistral_text = ""
+
+                    if mistral_key:
+                        logger.info("Attempting extraction with Mistral OCR")
+                        mistral_text = self._extract_with_mistral_ocr(invoice.raw_content)
+
+                    if mistral_text:
+                        full_prompt = f"{prompt}\n\nInvoice Content (OCR):\n{mistral_text}" + context_injection
+                        response = await retry_async(provider.generate, full_prompt, json_mode=True)
+                    else:
+                        # Fallback to local pypdf
+                        logger.info("Falling back to local pypdf extraction")
+                        text_content = self._extract_pdf_text(invoice.raw_content)
+                        if not text_content.strip():
+                            # Fail loudly instead of sending bad image to generic LLM
+                            raise ValueError("Could not extract text from PDF. Please use a text-based PDF or configure Mistral OCR for scanned documents.")
+
+                        full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}" + context_injection
+                        response = await retry_async(provider.generate, full_prompt, json_mode=True)
+                elif invoice.file_type in ["xlsx", "xls"]:
+                    # Excel processing
+                    text_content = self._extract_excel_text(invoice.raw_content)
+                    full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}" + context_injection
                     response = await retry_async(provider.generate, full_prompt, json_mode=True)
                 else:
-                    # Fallback to local pypdf
-                    logger.info("Falling back to local pypdf extraction")
-                    text_content = self._extract_pdf_text(invoice.raw_content)
-                    if not text_content.strip():
-                        # Fail loudly instead of sending bad image to generic LLM
-                        raise ValueError("Could not extract text from PDF. Please use a text-based PDF or configure Mistral OCR for scanned documents.")
+                    # CSV/Text processing
+                    try:
+                        text_content = invoice.raw_content.decode('utf-8')
+                    except UnicodeDecodeError:
+                        text_content = invoice.raw_content.decode('latin-1')
                     
-                    full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}"
+                    full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}" + context_injection
                     response = await retry_async(provider.generate, full_prompt, json_mode=True)
-            elif invoice.file_type in ["xlsx", "xls"]:
-                # Excel processing
-                text_content = self._extract_excel_text(invoice.raw_content)
-                full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}"
-                response = await retry_async(provider.generate, full_prompt, json_mode=True)
-            else:
-                # CSV/Text processing
-                try:
-                    text_content = invoice.raw_content.decode('utf-8')
-                except UnicodeDecodeError:
-                    text_content = invoice.raw_content.decode('latin-1')
-                
-                full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}"
-                response = await retry_async(provider.generate, full_prompt, json_mode=True)
 
             # Clean response (remove markdown if present)
             cleaned = response.replace("```json", "").replace("```", "").strip()
