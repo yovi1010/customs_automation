@@ -119,10 +119,10 @@ class CustomsConfig(BaseModel):
     log_dir: str = Field(default=os.getenv("CUSTOMS_LOG_DIR", "logs"))
     
     # Rate limiting for batch processing
-    # Default 4 RPM to stay safely under free tier's 5 RPM limit
+    # Default 30 RPM (Paid Tier)
     # Increase for paid API tiers (e.g., 60 for standard paid, 300+ for high-volume)
     batch_requests_per_minute: int = Field(
-        default=int(os.getenv("CUSTOMS_BATCH_RPM", "4"))
+        default=int(os.getenv("CUSTOMS_BATCH_RPM", "30"))
     )
     
     # Mistral API Key (for OCR)
