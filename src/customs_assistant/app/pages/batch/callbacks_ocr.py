@@ -12,6 +12,7 @@ from customs_assistant.app.app_factory import app
 from customs_assistant.batch.models import UploadedInvoice
 from customs_assistant.valuation.ingestion import DocumentIngestion
 from customs_assistant.app.pages.batch._state import batch_processor, logger
+from customs_assistant.app.utils.markdown_converter import convert_html_tables_to_markdown
 
 
 def _run_ocr_for_file(file_data: dict) -> dict:
@@ -28,6 +29,7 @@ def _run_ocr_for_file(file_data: dict) -> dict:
         try:
             ingestion = DocumentIngestion()
             txt, pg = ingestion.ocr_document(tp)
+            txt = convert_html_tables_to_markdown(txt)
             extracted = ingestion.extract_invoice_data(txt)
             iss, _ = ingestion.validate_extraction(extracted, txt)
             res.update({"text": txt, "pages": pg, "issues": iss or [], "status": "warning" if iss else "success"})
