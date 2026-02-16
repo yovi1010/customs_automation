@@ -109,7 +109,7 @@ class RateLimiter:
     Ensures requests are spaced to stay under RPM limits.
     """
     
-    def __init__(self, requests_per_minute: int = 5):
+    def __init__(self, requests_per_minute: int = 30):
         self.rpm = requests_per_minute
         self.min_interval = 60.0 / requests_per_minute  # seconds between requests
         self._lock = threading.Lock()
@@ -147,7 +147,7 @@ class BatchProcessor:
         
         Args:
             requests_per_minute: API rate limit. If None, reads from config 
-                                 (CUSTOMS_BATCH_RPM env var, default 4 for free tier).
+                                 (CUSTOMS_BATCH_RPM env var, default 30).
                                  Increase for paid API tiers.
         """
         self.jobs: Dict[str, BatchJob] = {}
