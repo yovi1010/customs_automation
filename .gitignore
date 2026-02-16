@@ -83,5 +83,5 @@ dmypy.json
 tmp/
 temp/
 *.csv
-*.json
+
 *.npy
