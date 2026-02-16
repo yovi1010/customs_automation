@@ -199,12 +199,18 @@
         "export_all": "Export All (with Flags)",
         "cancel": "Cancel"
     },
+    "origin": {
+        "skipped": "Origin check was skipped by user.",
+        "no_analysis": "No origin analysis available.",
+        "query_template": "Importing from {origin} to {target}. Trade agreement: {agreement}. Manufacturing location: {manufacturing}. Does this product qualify for preferential origin?"
+    },
     "breakdown": {
         "base_value": "Base Value",
         "adjustments": "Adjustments",
         "customs_value": "Customs Value",
         "duty_rate": "Duty Rate",
         "duty_amount": "Duty Amount",
-        "preferential": "Preferential"
+        "preferential": "Preferential",
+        "no_data": "No duty calculation data available."
     }
 }
