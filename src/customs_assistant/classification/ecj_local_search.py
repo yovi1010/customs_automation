@@ -35,6 +35,7 @@ SPARQL_ENDPOINT = "https://publications.europa.eu/webapi/rdf/sparql"
 CUSTOMS_SUBJECTS = [
     "http://publications.europa.eu/resource/authority/subject-matter/TDC",   # Common Customs Tariff
     "http://publications.europa.eu/resource/authority/subject-matter/UD",    # Customs Union
+    "http://publications.europa.eu/resource/authority/subject-matter/LCM",   # Free movement of goods
 ]
 
 # Default data directory
@@ -130,6 +131,14 @@ class ECJLocalSearch:
         # Load embeddings
         if self.embeddings_path.exists():
             self._embeddings = np.load(self.embeddings_path)
+            
+            # Validate sync between embeddings and metadata
+            if self._embeddings is not None and len(self._cases) != self._embeddings.shape[0]:
+                logger.error(
+                    f"ECJ index mismatch: {len(self._cases)} cases vs "
+                    f"{self._embeddings.shape[0]} embeddings. Truncating embeddings to match."
+                )
+                self._embeddings = self._embeddings[:len(self._cases)]
         
         self._loaded = True
         logger.info(f"Loaded {len(self._cases)} cases with embeddings")
@@ -312,6 +321,12 @@ class ECJLocalSearch:
             
             # Rate limiting - be nice to the APIs
             await asyncio.sleep(0.5)
+            
+            # Incremental save every 50 cases
+            if (len(new_cases) % 50 == 0):
+                all_cases = self._cases + new_cases
+                self._save_index(all_cases)
+                logger.info(f"Incremental save: {len(all_cases)} total cases")
         
         # Merge with existing and save
         all_cases = self._cases + new_cases
@@ -333,15 +348,21 @@ class ECJLocalSearch:
         
         query = f"""
 PREFIX cdm: <http://publications.europa.eu/ontology/cdm#>
+PREFIX cmr: <http://publications.europa.eu/ontology/cdm/cmr#>
 
-SELECT DISTINCT ?celex ?title ?date
+SELECT DISTINCT ?celex ?title ?work_title ?date
 WHERE {{
-  ?work a cdm:case-law.
-  ?work cdm:resource_legal_is_about_subject-matter ?subject.
   VALUES ?subject {{ {subject_values} }}
+  ?work cdm:resource_legal_is_about_subject-matter ?subject.
   ?work cdm:resource_legal_id_celex ?celex.
   FILTER(STRSTARTS(?celex, "6"))
-  OPTIONAL {{ ?work cdm:work_title ?title. }}
+  
+  OPTIONAL {{ 
+    ?expr cdm:expression_belongs_to_work ?work .
+    ?expr cmr:lang "en"^^<http://www.w3.org/2001/XMLSchema#language> .
+    ?expr cdm:expression_title ?title .
+  }}
+  OPTIONAL {{ ?work cdm:work_title ?work_title . }}
   OPTIONAL {{ ?work cdm:work_date_document ?date. }}
 }}
 ORDER BY DESC(?date)
@@ -359,9 +380,14 @@ ORDER BY DESC(?date)
         
         cases = []
         for binding in data["results"]["bindings"]:
+            # Prefer expression title, fallback to work title
+            title = binding.get("title", {}).get("value", "")
+            if not title:
+                title = binding.get("work_title", {}).get("value", "")
+
             cases.append({
                 "celex": binding.get("celex", {}).get("value", ""),
-                "title": binding.get("title", {}).get("value", ""),
+                "title": title,
                 "date": binding.get("date", {}).get("value", "")[:10] if binding.get("date") else "",
                 "subjects": subjects,
             })
@@ -454,7 +480,11 @@ ORDER BY DESC(?date)
         
         # Save embeddings as numpy array
         if embeddings:
-            np.save(self.embeddings_path, np.array(embeddings))
+            embeddings_arr = np.array(embeddings)
+            assert len(cases) == embeddings_arr.shape[0], (
+                f"Cannot save: {len(cases)} cases vs {embeddings_arr.shape[0]} embeddings"
+            )
+            np.save(self.embeddings_path, embeddings_arr)
         
         # Save metadata
         metadata = {
