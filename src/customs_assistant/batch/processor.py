@@ -506,6 +506,42 @@ class BatchProcessor:
             # Fallback/Mock for demo if extraction fails heavily
             raise e
 
+    def _generate_duty_breakdown(self, val_result, item: ProcessedLineItem, language: str = "en") -> str:
+        """Generate markdown string explaining duty calculation."""
+        lines = []
+
+        # 1. Base value
+        base_val = val_result.transaction_value
+        lines.append(f"**{t('breakdown.base_value', language)}**: {base_val:,.2f} {val_result.currency}")
+
+        # 2. Adjustments (Customs Value - Base Value)
+        adjustments = val_result.customs_value - val_result.transaction_value
+
+        if abs(adjustments) > 0.01:
+            lines.append(f"**{t('breakdown.adjustments', language)}**: {adjustments:+,.2f} {val_result.currency}")
+
+            # Extract specific adjustments from notes if available
+            relevant_notes = [n for n in val_result.notes if any(k in n for k in ["Additions", "Deductions", "Freight", "Insurance"])]
+            for note in relevant_notes:
+                lines.append(f"- {note}")
+        else:
+            lines.append(f"**{t('breakdown.adjustments', language)}**: 0.00 {val_result.currency}")
+
+        lines.append(f"**{t('breakdown.customs_value', language)}**: {val_result.customs_value:,.2f} {val_result.currency}")
+        lines.append("---")
+
+        # 3. Duty
+        if item.preference_eligible:
+            lines.append(f"**{t('breakdown.duty_rate', language)}**: 0.0% ({t('breakdown.preferential', language)}: {item.preference_agreement})")
+            lines.append(f"**{t('breakdown.duty_amount', language)}**: 0.00 {val_result.currency}")
+        else:
+            rate = item.duty_rate or 0.0
+            amount = item.duty_amount or 0.0
+            lines.append(f"**{t('breakdown.duty_rate', language)}**: {rate:.2f}%")
+            lines.append(f"**{t('breakdown.duty_amount', language)}**: {val_result.customs_value:,.2f} × {rate/100:.4f} = **{amount:,.2f} {val_result.currency}**")
+
+        return "\n\n".join(lines)
+
     async def _process_single_item(self, item: ProcessedLineItem, assistant: Optional[CustomsAssistant] = None, job: Optional[BatchJob] = None, language: Optional[str] = None):
         """Process a single line item: Classify -> ECJ -> Origin -> Valuation."""
         assistant = assistant or self.assistant
@@ -612,6 +648,9 @@ class BatchProcessor:
             item.duty_rate = val_result.duty_rate or 0.0
             item.duty_amount = val_result.duty_amount or 0.0
         
+        # Capture breakdown string
+        item.duty_breakdown = self._generate_duty_breakdown(val_result, item, language=lang)
+
         # Generate clarification prompt for low-confidence items
         if item.is_reclassification:
             # On reclassification: clear clarification if confidence improved

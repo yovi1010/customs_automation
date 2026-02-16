@@ -63,8 +63,12 @@ async def test_process_single_item_passes_language():
     processor.valuation_orchestrator = MagicMock()
     processor.valuation_orchestrator.calculate = MagicMock(return_value=MagicMock(
         customs_value=100.0,
+        transaction_value=100.0,
+        notes=[],
         valuation_method="Method A",
-        currency="EUR"
+        currency="EUR",
+        duty_rate=0.0,
+        duty_amount=0.0
     ))
 
     item = ProcessedLineItem(
@@ -110,7 +114,13 @@ async def test_process_single_item_language_override():
         agreement="None", confidence=ConfidenceLevel.HIGH
     ))
     processor.valuation_orchestrator.calculate = MagicMock(return_value=MagicMock(
-        customs_value=100.0, valuation_method="Method A"
+        customs_value=100.0,
+        transaction_value=100.0,
+        notes=[],
+        valuation_method="Method A",
+        currency="EUR",
+        duty_rate=0.0,
+        duty_amount=0.0
     ))
 
     item = ProcessedLineItem(line_number=1, description="Test item")
@@ -122,3 +132,26 @@ async def test_process_single_item_language_override():
     mock_classifier.classify.assert_called_once()
     passed_item = mock_classifier.classify.call_args[0][0]
     assert passed_item.language == "bg"
+
+@pytest.mark.asyncio
+async def test_generate_duty_breakdown_localized():
+    """Verify duty breakdown uses localized strings."""
+    processor = BatchProcessor()
+
+    val_result = MagicMock(
+        transaction_value=100.0,
+        customs_value=100.0,
+        notes=[],
+        currency="EUR",
+        duty_rate=0.0,
+        duty_amount=0.0
+    )
+    item = ProcessedLineItem(line_number=1, description="Test")
+
+    # English
+    en_breakdown = processor._generate_duty_breakdown(val_result, item, language="en")
+    assert "Base Value" in en_breakdown
+
+    # Bulgarian
+    bg_breakdown = processor._generate_duty_breakdown(val_result, item, language="bg")
+    assert "Базова Стойност" in bg_breakdown

@@ -175,6 +175,7 @@ def handle_bulk_reclassify(n_clicks, selected_rows, job_id, current_rows):
                 "duty_rate": item.duty_rate,
                 "duty_amount": item.duty_amount,
                 "customs_value": item.customs_value,
+                "duty_breakdown": item.duty_breakdown,
                 "clarification_needed": item.clarification_needed or "",
                 "status": item.status.value if item.status else "pending",
                 "error_message": item.error_message,

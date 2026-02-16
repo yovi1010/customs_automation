@@ -61,6 +61,7 @@ class ProcessedLineItem(BaseModel):
     customs_value: Optional[float] = None
     duty_rate: Optional[float] = None
     duty_amount: Optional[float] = None
+    duty_breakdown: Optional[str] = None  # Markdown string explaining calculation
     valuation_confidence: Optional[ConfidenceLevel] = None
     
     # Overall status

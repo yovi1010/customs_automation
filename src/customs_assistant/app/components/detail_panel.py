@@ -106,6 +106,8 @@ def create_detail_panel():
                             dbc.Col(html.Strong(t("panel.total_landed_cost")), width=6),
                             dbc.Col(id="detail-val-total", className="text-success fw-bold", width=6)
                         ]),
+                        # Breakdown section
+                        dcc.Markdown(id="detail-val-breakdown", className="mt-3 small border-top pt-2"),
                     ],
                     title=f"💰 {t('panel.valuation_duty')}",
                     item_id="item-valuation"

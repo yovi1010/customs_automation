@@ -23,6 +23,7 @@ from customs_assistant.app.i18n import t
     Output("detail-val-rate", "children"),
     Output("detail-val-duty", "children"),
     Output("detail-val-total", "children"),
+    Output("detail-val-breakdown", "children"),
     Output("detail-errors", "children"),
     Output("detail-clarification-alert", "style"),
     Output("detail-clarification-text", "children"),
@@ -39,7 +40,7 @@ def show_row_details(selected_rows, row_data, lang_store):
     # as they are now part of "detail-classification-tree"
 
     if not selected_rows:
-        return (False,) + (no_update,) * 16
+        return (False,) + (no_update,) * 17
 
     row = selected_rows[0]
     line_number = row.get("line_number")
@@ -101,6 +102,7 @@ def show_row_details(selected_rows, row_data, lang_store):
         f"{rate:.2f}%" + (" (0% preferential)" if pref_eligible else ""),
         f"{duty:,.2f} {curr}",
         f"{total:,.2f} {curr}",
+        row.get("duty_breakdown") or t("breakdown.no_data", lang=lang),
         errors_display,
         {"display": "block"} if clarification else {"display": "none"},
         clarification or "",
