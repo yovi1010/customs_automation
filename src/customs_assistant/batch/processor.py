@@ -639,6 +639,13 @@ class BatchProcessor:
         item.customs_value = float(val_result.customs_value)
         item.valuation_confidence = ConfidenceLevel.HIGH if val_result.valuation_method != "Failed" else ConfidenceLevel.LOW
         
+        # Hard failure: if valuation failed, mark item as error to prevent 0-duty declarations
+        if val_result.valuation_method == "Failed":
+            item.status = ItemStatus.ERROR
+            item.error_message = t("valuation.failed", lang=lang)
+            logger.error(f"Item {item.line_number}: Valuation failed — marking as ERROR to prevent 0-duty declaration")
+            return item
+        
         # Duty is now handled by the orchestrator
         # Override to 0 if preference applies (consistency with Chat mode)
         if item.preference_eligible:

@@ -204,6 +204,9 @@
         "no_analysis": "No origin analysis available.",
         "query_template": "Importing from {origin} to {target}. Trade agreement: {agreement}. Manufacturing location: {manufacturing}. Does this product qualify for preferential origin?"
     },
+    "valuation": {
+        "failed": "Customs value calculation failed. This item requires manual review to prevent an incorrect duty declaration."
+    },
     "breakdown": {
         "base_value": "Base Value",
         "adjustments": "Adjustments",
