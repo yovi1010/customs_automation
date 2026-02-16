@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 from decimal import Decimal
 from typing import Optional, Tuple
 
-import requests
+import httpx
 from pydantic import BaseModel, Field
 
 from customs_assistant.core.config import ECBConfig, get_ecb_config
@@ -25,22 +25,32 @@ class CurrencyService:
     def __init__(self, config: Optional[ECBConfig] = None, db_path: Optional[str] = None):
         self.config = config or get_ecb_config()
         self.db_path = db_path or self.config.db_path
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._init_db()
 
     def _init_db(self):
-        conn = sqlite3.connect(self.db_path)
+        self._conn.execute("""
+            CREATE TABLE IF NOT EXISTS rates (
+                currency TEXT,
+                rate TEXT,
+                reference_date DATE,
+                fetched_at TIMESTAMP,
+                PRIMARY KEY (currency, reference_date)
+            )
+        """)
+        self._conn.commit()
+
+    def close(self):
+        """Close the database connection."""
+        if self._conn:
+            self._conn.close()
+            self._conn = None
+
+    def __del__(self):
         try:
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS rates (
-                    currency TEXT,
-                    rate TEXT,
-                    reference_date DATE,
-                    fetched_at TIMESTAMP,
-                    PRIMARY KEY (currency, reference_date)
-                )
-            """)
-        finally:
-            conn.close()
+            self.close()
+        except Exception:
+            pass
 
     def _get_penultimate_wednesday(self, date: datetime.date) -> datetime.date:
         """
@@ -86,7 +96,6 @@ class CurrencyService:
             return cached
 
         # Fetch from ECB
-        # Fetch from ECB
         try:
             rate, fetched_date = self._fetch_from_ecb(currency, ref_date)
             
@@ -116,43 +125,31 @@ class CurrencyService:
             ) from e
 
     def _get_cached_rate(self, currency: str, date: datetime.date) -> Optional[Decimal]:
-        conn = sqlite3.connect(self.db_path)
-        try:
-            cursor = conn.execute(
-                "SELECT rate FROM rates WHERE currency = ? AND reference_date = ?",
-                (currency, date.isoformat())
-            )
-            row = cursor.fetchone()
-            if row:
-                return Decimal(row[0])
-        finally:
-            conn.close()
+        cursor = self._conn.execute(
+            "SELECT rate FROM rates WHERE currency = ? AND reference_date = ?",
+            (currency, date.isoformat())
+        )
+        row = cursor.fetchone()
+        if row:
+            return Decimal(row[0])
         return None
 
     def _get_latest_cached_before(self, currency: str, date: datetime.date) -> Optional[Tuple[Decimal, datetime.date]]:
-        conn = sqlite3.connect(self.db_path)
-        try:
-            cursor = conn.execute(
-                "SELECT rate, reference_date FROM rates WHERE currency = ? AND reference_date < ? ORDER BY reference_date DESC LIMIT 1",
-                (currency, date.isoformat())
-            )
-            row = cursor.fetchone()
-            if row:
-                return Decimal(row[0]), datetime.date.fromisoformat(row[1])
-        finally:
-            conn.close()
+        cursor = self._conn.execute(
+            "SELECT rate, reference_date FROM rates WHERE currency = ? AND reference_date < ? ORDER BY reference_date DESC LIMIT 1",
+            (currency, date.isoformat())
+        )
+        row = cursor.fetchone()
+        if row:
+            return Decimal(row[0]), datetime.date.fromisoformat(row[1])
         return None
 
     def _cache_rate(self, currency: str, rate: Decimal, date: datetime.date):
-        conn = sqlite3.connect(self.db_path)
-        try:
-            with conn:
-                conn.execute(
-                    "INSERT OR REPLACE INTO rates (currency, rate, reference_date, fetched_at) VALUES (?, ?, ?, ?)",
-                    (currency, str(rate), date.isoformat(), datetime.datetime.now().isoformat())
-                )
-        finally:
-            conn.close()
+        with self._conn:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO rates (currency, rate, reference_date, fetched_at) VALUES (?, ?, ?, ?)",
+                (currency, str(rate), date.isoformat(), datetime.datetime.now().isoformat())
+            )
 
     def _fetch_from_ecb(self, currency: str, date: datetime.date) -> Tuple[Decimal, datetime.date]:
         # SDMX URL
@@ -165,7 +162,7 @@ class CurrencyService:
             "detail": "dataonly"
         }
 
-        response = requests.get(url, params=params, timeout=10)
+        response = httpx.get(url, params=params, timeout=10)
         if response.status_code == 404:
              raise UnsupportedCurrencyError(f"Currency {currency} not found in ECB data")
         response.raise_for_status()
@@ -190,8 +187,7 @@ class CurrencyService:
             # Sort by date
             observations.sort(key=lambda x: x[0])
 
-            # Return the last one (closest to our target date, <= date)
-            # Return the last one (closest to our target date, <= date)
+            # Return the closest rate on or before target date
             best_date_str, best_rate = observations[-1]
             return Decimal(best_rate), datetime.date.fromisoformat(best_date_str)
 

@@ -15,6 +15,7 @@ def service():
         svc = CurrencyService(db_path=path)
         yield svc
     finally:
+        svc.close()
         if os.path.exists(path):
             os.remove(path)
 
@@ -68,7 +69,7 @@ def test_get_rate_live_integration(service):
     assert abs(rate - Decimal("1.0713")) < Decimal("0.0001")
 
 def test_fetch_from_ecb_mocked(service):
-    with patch("requests.get") as mock_get:
+    with patch("httpx.get") as mock_get:
         mock_response = MagicMock()
         mock_response.status_code = 200
         # Minimal SDMX XML mock
