@@ -86,8 +86,16 @@ class CurrencyService:
             return cached
 
         # Fetch from ECB
+        # Fetch from ECB
         try:
-            rate = self._fetch_from_ecb(currency, ref_date)
+            rate, fetched_date = self._fetch_from_ecb(currency, ref_date)
+            
+            if fetched_date != ref_date:
+                logger.info(
+                    f"Rate for {currency} on {ref_date} not strictly found. "
+                    f"Using fallback rate from {fetched_date} (Standard Customs Rule)."
+                )
+            
             self._cache_rate(currency, rate, ref_date)
             return rate
         except Exception as e:
@@ -146,7 +154,7 @@ class CurrencyService:
         finally:
             conn.close()
 
-    def _fetch_from_ecb(self, currency: str, date: datetime.date) -> Decimal:
+    def _fetch_from_ecb(self, currency: str, date: datetime.date) -> Tuple[Decimal, datetime.date]:
         # SDMX URL
         # Fetch a reasonable range ending on date to find the most recent published rate
         start_date = date - datetime.timedelta(days=30)
@@ -183,8 +191,9 @@ class CurrencyService:
             observations.sort(key=lambda x: x[0])
 
             # Return the last one (closest to our target date, <= date)
-            best_rate = observations[-1][1]
-            return Decimal(best_rate)
+            # Return the last one (closest to our target date, <= date)
+            best_date_str, best_rate = observations[-1]
+            return Decimal(best_rate), datetime.date.fromisoformat(best_date_str)
 
         except ET.ParseError as e:
             raise ValueError("Failed to parse ECB response") from e

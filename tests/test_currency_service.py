@@ -84,8 +84,9 @@ def test_fetch_from_ecb_mocked(service):
         mock_response.content = xml_content.encode('utf-8')
         mock_get.return_value = mock_response
 
-        rate = service._fetch_from_ecb("USD", datetime.date(2023, 9, 20))
+        rate, fetched_date = service._fetch_from_ecb("USD", datetime.date(2023, 9, 20))
         assert rate == Decimal("1.0713")
+        assert fetched_date == datetime.date(2023, 9, 20)
 
 def test_cache_logic(service):
     date = datetime.date(2023, 9, 20)
