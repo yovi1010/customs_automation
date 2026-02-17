@@ -443,10 +443,11 @@ Output ONLY a JSON list of strings, e.g.:
             json_str = response
         
         try:
+            logger.debug(f"Attempting JSON parse. First 300 chars: {json_str[:300]}")
             data = json.loads(json_str)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as je:
             # Fallback: try to extract key information using regex
-            logger.warning(f"Failed to parse JSON response: {response[:500]}... Attempting regex fallback.")
+            logger.warning(f"Failed to parse JSON response (error: {je}). Raw first 500 chars: {response[:500]}... Attempting regex fallback.")
             
             # Regex patterns to find TARIC code
             # 1. Look for explicit label "TARIC code:" followed by digits/spaces
