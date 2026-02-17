@@ -12,7 +12,7 @@ import threading
 import pandas as pd
 from datetime import datetime, date
 from decimal import Decimal
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 try:
     import pypdf
@@ -339,7 +339,12 @@ class BatchProcessor:
         try:
             # 1. Extract Items (OCR/LLM)
             logger.info(f"Extracting items from invoice {invoice.filename}")
-            raw_items = await self._extract_items(invoice)
+            raw_items, invoice_date = await self._extract_items(invoice)
+            
+            # Store invoice date on job (fall back to today if not extracted)
+            job.invoice_date = invoice_date or date.today()
+            if not invoice_date:
+                logger.warning(f"Invoice date not extracted from {invoice.filename}, using today's date")
             
             # Create a loop-local assistant instance
             assistant = CustomsAssistant()
@@ -404,7 +409,7 @@ class BatchProcessor:
             job.status = JobStatus.ERROR
             job.error = str(e)
 
-    async def _extract_items(self, invoice: UploadedInvoice) -> List[Dict]:
+    async def _extract_items(self, invoice: UploadedInvoice) -> Tuple[List[Dict], Optional[date]]:
         """
         Extract line items from invoice using LLM (Mistral/GPT/Gemini).
         """
@@ -412,14 +417,15 @@ class BatchProcessor:
         provider = get_llm_provider(config)
         
         prompt = """
-        Extract all line items from this invoice.
-        Return a JSON object with a key "items" containing a list of objects.
-        Each object must have:
-        - "description": string (detailed product description)
-        - "value": number (unit price * quantity, or total line value)
-        - "currency": string (ISO code, e.g., EUR, USD)
-        - "incoterm": string (if available, e.g., CIF, FOB)
-        - "origin_country": string (ISO 2 code if available, e.g., CN, US)
+        Extract all line items and the invoice date from this invoice.
+        Return a JSON object with:
+        - "invoice_date": string (date in DD-MM-YYYY format, extracted from the document header/metadata)
+        - "items": a list of objects, each with:
+          - "description": string (detailed product description)
+          - "value": number (unit price * quantity, or total line value)
+          - "currency": string (ISO code, e.g., EUR, USD)
+          - "incoterm": string (if available, e.g., CIF, FOB)
+          - "origin_country": string (ISO 2 code if available, e.g., CN, US)
         
         If the file is an image, extract purely from visual data.
         JSON ONLY. No markdown formatting.
@@ -499,7 +505,17 @@ class BatchProcessor:
                         raise ValueError(f"Could not parse LLM response as JSON. Response started with: {cleaned[:200]}")
                 else:
                     raise ValueError(f"Could not parse LLM response as JSON. Response started with: {cleaned[:200]}")
-            return data.get("items", [])
+            # Parse invoice date (DD-MM-YYYY format)
+            invoice_date = None
+            raw_date = data.get("invoice_date")
+            if raw_date:
+                try:
+                    invoice_date = datetime.strptime(raw_date, "%d-%m-%Y").date()
+                    logger.info(f"Extracted invoice date: {invoice_date.isoformat()}")
+                except ValueError:
+                    logger.warning(f"Could not parse invoice date '{raw_date}', falling back to today")
+
+            return data.get("items", []), invoice_date
             
         except Exception as e:
             logger.error(f"Extraction failed: {e}")
@@ -617,7 +633,7 @@ class BatchProcessor:
         val_input = ValuationInput(
             base_price=Decimal(str(item.invoice_value or 0)),
             currency=item.currency or "EUR",
-            invoice_date=date.today(), # Batch items don't have per-item date usually, maybe job metadata?
+            invoice_date=job.invoice_date if job and job.invoice_date else date.today(),
             incoterm=item.incoterm,
             quantity=Decimal(str(item.quantity)) if item.quantity is not None else None,
             unit=item.unit

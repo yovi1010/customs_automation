@@ -172,14 +172,24 @@ class CurrencyService:
             root = ET.fromstring(response.content)
             observations = []
 
-            # Generic traversal to find Obs elements with TIME_PERIOD and OBS_VALUE
-            # SDMX 2.1 generic data structure
+            # SDMX 2.1 generic data format: Obs elements contain child elements
+            # <generic:Obs>
+            #   <generic:ObsDimension value="2025-12-22"/>
+            #   <generic:ObsValue value="1.6168"/>
+            # </generic:Obs>
             for elem in root.iter():
-                # We look for elements that have both attributes
-                if 'TIME_PERIOD' in elem.attrib and 'OBS_VALUE' in elem.attrib:
-                    obs_date = elem.attrib['TIME_PERIOD']
-                    obs_val = elem.attrib['OBS_VALUE']
-                    observations.append((obs_date, obs_val))
+                tag = elem.tag.split('}')[-1] if '}' in elem.tag else elem.tag
+                if tag == 'Obs':
+                    obs_date = None
+                    obs_val = None
+                    for child in elem:
+                        child_tag = child.tag.split('}')[-1] if '}' in child.tag else child.tag
+                        if child_tag == 'ObsDimension':
+                            obs_date = child.attrib.get('value')
+                        elif child_tag == 'ObsValue':
+                            obs_val = child.attrib.get('value')
+                    if obs_date and obs_val:
+                        observations.append((obs_date, obs_val))
 
             if not observations:
                 raise ValueError(f"No rate data found in response for {currency}")

@@ -3,7 +3,7 @@ Pydantic models for batch processing.
 """
 
 from typing import Optional, List, Dict, Any
-from datetime import datetime
+from datetime import datetime, date
 from enum import Enum
 from pydantic import BaseModel, Field
 
@@ -89,6 +89,9 @@ class BatchJob(BaseModel):
     processed_items: int = 0
     items: List[ProcessedLineItem] = Field(default_factory=list)
     error: Optional[str] = None
+
+    # Invoice metadata (extracted from document)
+    invoice_date: Optional[date] = None  # Extracted invoice date for FX rate lookup
 
     # Origin context (collected from user before processing)
     check_origin: bool = False
