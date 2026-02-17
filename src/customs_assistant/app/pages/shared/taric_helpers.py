@@ -50,18 +50,22 @@ def _find_description_recursive(data: dict, target_code: str) -> str:
     if not isinstance(data, dict):
         return ""
 
-    name = data.get("name", "")
-    if name == target_code:
-        return data.get("description", "")
+    name = str(data.get("name", "")).replace(" ", "").split("_")[0]
+    # Pad target_code with zeros to 10 digits for comparison with TARIC 10-digit format
+    padded_target = target_code + "0" * (10 - len(target_code))
+    
+    if name == padded_target:
+        desc = data.get("description", "")
+        if desc:
+            return desc
 
     # Check children
     children = data.get("children", [])
     if isinstance(children, list):
         for child in children:
-            # Only recurse if the target code starts with the child code
-            # (optimization for hierarchical search)
-            child_name = child.get("name", "")
-            if target_code.startswith(child_name) or child_name.startswith(target_code):
+            child_name = str(child.get("name", "")).replace(" ", "").split("_")[0]
+            # Optimization: only recurse if target_code is a prefix or child_name is a prefix
+            if target_code.startswith(child_name[:len(target_code)]) or child_name.startswith(target_code):
                  result = _find_description_recursive(child, target_code)
                  if result:
                      return result
@@ -135,41 +139,48 @@ def get_taric_hierarchy(taric_code: str, lang: str = "en") -> list[dict]:
 
     # Fallback to English HS data if descriptions missing
     if (not chapter_desc or not heading_desc or not subheading_desc) and engine.hs_data:
-        for section in engine.hs_data:
-            if not isinstance(section, dict):
+        # Collect all chapters from sections and root level
+        all_chapters = []
+        for item in engine.hs_data:
+            if not isinstance(item, dict):
+                continue
+            if "chapters" in item:
+                all_chapters.extend(item.get("chapters", []))
+            elif "number" in item:
+                all_chapters.append(item)
+
+        for chapter in all_chapters:
+            if not isinstance(chapter, dict):
                 continue
             
-            for chapter in section.get("chapters", []):
-                if not isinstance(chapter, dict):
-                    continue
+            ch_num = str(chapter.get("number", "")).zfill(2)
+            if ch_num == chapter_code:
+                if not chapter_desc:
+                    chapter_desc = chapter.get("title", "")
                 
-                ch_num = str(chapter.get("number", "")).zfill(2)
-                if ch_num == chapter_code:
-                    if not chapter_desc:
-                        chapter_desc = chapter.get("title", "")
+                # Look for heading
+                for heading in chapter.get("headings", []):
+                    if not isinstance(heading, dict):
+                        continue
                     
-                    # Look for heading
-                    for heading in chapter.get("headings", []):
-                        if not isinstance(heading, dict):
-                            continue
+                    h_code = str(heading.get("code", "")).replace(".", "")
+                    if h_code.startswith(heading_code):
+                        if not heading_desc:
+                            heading_desc = heading.get("description", "")
                         
-                        h_code = str(heading.get("code", "")).replace(".", "")
-                        if h_code.startswith(heading_code):
-                            if not heading_desc:
-                                heading_desc = heading.get("description", "")
+                        # Look for subheading
+                        for sub in heading.get("subheadings", []):
+                            if not isinstance(sub, dict):
+                                continue
                             
-                            # Look for subheading
-                            for sub in heading.get("subheadings", []):
-                                if not isinstance(sub, dict):
-                                    continue
-                                
-                                s_code = str(sub.get("code", "")).replace(".", "")
-                                if s_code.startswith(subheading_code):
-                                    if not subheading_desc:
-                                        subheading_desc = sub.get("description", "")
-                                    break
-                            break
-                    break
+                            s_code = str(sub.get("code", "")).replace(".", "")
+                            if s_code.startswith(subheading_code):
+                                if not subheading_desc:
+                                    subheading_desc = sub.get("description", "")
+                                # Don't break here, keep searching other subheadings if needed
+                                # (though usually only one matches)
+                # Keep searching other chapters for this chapter_code in case one has headings and another has decs
+    
 
     if not chapter_desc:
         logger.warning(f"Missing description for chapter {chapter_code}")
@@ -394,8 +405,37 @@ def render_classification_details(classification_result, lang: str = "en") -> ht
         taric_code_formatted = f"{taric_code[:4]}.{taric_code[4:6]}.{taric_code[6:8]}.{taric_code[8:10]}"
 
     description = get_attr(c, "description") or get_attr(c, "taric_description")
-    reasoning = get_attr(c, "reasoning") or get_attr(c, "classification_reasoning")
+    reasoning_raw = get_attr(c, "reasoning") or get_attr(c, "classification_reasoning")
     alternatives = get_attr(c, "alternatives") or []
+
+    # Clean up reasoning if it's JSON or truncated
+    def clean_reasoning(text):
+        if not text:
+            return ""
+        if isinstance(text, dict):
+            return text.get("reasoning", text.get("text", str(text)))
+        if not isinstance(text, str):
+            return str(text)
+            
+        text = text.strip()
+        if text.startswith("{"):
+            try:
+                import json as py_json
+                data = py_json.loads(text)
+                if isinstance(data, dict):
+                    return data.get("reasoning", data.get("text", text))
+            except:
+                # Handle truncated JSON
+                import re as py_re
+                # Try to extract content between "reasoning": "..."
+                match = py_re.search(r'"reasoning":\s*"([^"]+)"', text)
+                if match:
+                    return match.group(1)
+                # Fallback: remove common JSON artifacts
+                return py_re.sub(r'[{"}\]]', '', text).strip()
+        return text
+
+    reasoning = clean_reasoning(reasoning_raw)
 
     # Get the raw TARIC code (remove formatting)
     taric_code_raw = taric_code if taric_code else (taric_code_formatted.replace(".", "") if taric_code_formatted else "")

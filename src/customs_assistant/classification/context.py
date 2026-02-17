@@ -78,7 +78,7 @@ class ContextEngine:
         
         notes = []
         for section in self.hs_data:
-            if isinstance(section, dict):
+            if isinstance(section, dict) and "roman_id" in section:
                 roman_id = section.get("roman_id", "")
                 title = section.get("title", "")
                 legal = section.get("legal_notes", "")
@@ -102,12 +102,21 @@ class ContextEngine:
         
         context_parts = []
         
-        for section in self.hs_data:
-            if not isinstance(section, dict):
+        # Collect all chapters from sections and root level
+        all_chapters_with_context = []
+        for item in self.hs_data:
+            if not isinstance(item, dict):
                 continue
             
-            chapters = section.get("chapters", [])
-            for chapter in chapters:
+            chapters_to_check = []
+            section_info = item.get("roman_id", "N/A")
+            
+            if "chapters" in item:
+                chapters_to_check = item.get("chapters", [])
+            elif "number" in item:
+                chapters_to_check = [item]
+                
+            for chapter in chapters_to_check:
                 if not isinstance(chapter, dict):
                     continue
                 
