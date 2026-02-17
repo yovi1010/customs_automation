@@ -164,6 +164,7 @@
     },
     "results": {
         "classification_reasoning": "Classification Reasoning",
+        "alternatives": "Alternatives",
         "relevant_rulings": "Relevant Ruling(s)",
         "no_rulings": "No relevant rulings found.",
         "no_ecj_found": "No relevant ECJ rulings found for this classification.",

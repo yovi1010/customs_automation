@@ -162,6 +162,7 @@
     },
     "results": {
         "classification_reasoning": "Обосновка на класификацията",
+        "alternatives": "Алтернативи",
         "relevant_rulings": "Съдебни решения",
         "no_rulings": "Няма намерени решения.",
         "no_ecj_found": "Няма намерени решения на СЕС за тази класификация.",
