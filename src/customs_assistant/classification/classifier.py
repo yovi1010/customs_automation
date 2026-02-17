@@ -149,12 +149,14 @@ class TARICClassifier:
                 image_base64=item.image_base64,
                 system=system_prompt,
                 temperature=0.1,
+                json_mode=True,
             )
         else:
             response = await self.llm.generate(
                 prompt=prompt,
                 system=system_prompt,
                 temperature=0.1,
+                json_mode=True,
             )
         
         # Parse response
@@ -243,6 +245,7 @@ Respond with JSON:
             prompt=refine_prompt,
             system=system_prompt,
             temperature=0.1,
+            json_mode=True,
         )
         
         return self._parse_response(response)
@@ -481,10 +484,19 @@ Output ONLY a JSON list of strings, e.g.:
                 
                 logger.info(f"Regex fallback successful: Extracted {extracted_code}")
                 
+                # Attempt to extract description from text
+                # Look for "Description: ..." or just assume the text contains it
+                description = "Predicted TARIC code (description extraction failed)"
+                
+                # Try simple regex for description
+                desc_match = re.search(r'(?:Description|Item)\s*[:\-]\s*(.+?)(?:\n|$|Reasoning)', response, re.IGNORECASE)
+                if desc_match:
+                    description = desc_match.group(1).strip()
+                
                 return ClassificationResult(
                     taric_code=extracted_code,
                     taric_code_formatted=formatted,
-                    description="Extracted from text response (JSON parsing failed)",
+                    description=description,
                     confidence=ConfidenceLevel.LOW,
                     reasoning=response, # Keep original text as reasoning
                     needs_clarification=False,
