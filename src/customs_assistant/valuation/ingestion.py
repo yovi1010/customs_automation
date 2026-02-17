@@ -92,17 +92,25 @@ INVOICE_SCHEMA = {
                             "type": "object",
                             "properties": {
                                 "name": {"type": "string"},
-                                "country": {"type": "string"},
+                                "country": {
+                                    "type": "string",
+                                    "description": "2-letter ISO country code (e.g., CA, US, BG, DE). Extract from address if not explicitly stated."
+                                },
                                 "vatNumber": {"type": "string"}
-                            }
+                            },
+                            "required": ["country"]
                         },
                         "issuer": {
                             "type": "object",
                             "properties": {
                                 "name": {"type": "string"},
-                                "country": {"type": "string"},
+                                "country": {
+                                    "type": "string",
+                                    "description": "2-letter ISO country code (e.g., CA, US, BG, DE). Extract from address if not explicitly stated."
+                                },
                                 "vatNumber": {"type": "string"}
-                            }
+                            },
+                            "required": ["country"]
                         }
                     },
                     "required": ["invoiceNumber", "invoiceDate"]
