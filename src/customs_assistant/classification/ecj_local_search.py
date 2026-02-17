@@ -191,6 +191,7 @@ class ECJLocalSearch:
                 hs_code_clean[:6],  # Subheading (e.g., "847130")
             ]
             
+            boost_counts = {prefix: 0 for prefix in hs_prefixes}
             for idx, case in enumerate(self._cases):
                 # Check if any HS prefix appears in the case title or summary
                 text_to_search = (case.title + " " + case.summary).lower()
@@ -201,8 +202,12 @@ class ECJLocalSearch:
                         # More specific matches get higher boost
                         boost = hs_code_boost * (1 + i * 0.5)  # 0.15, 0.225, 0.30
                         similarities[idx] = min(1.0, similarities[idx] + boost)
-                        logger.debug(f"Boosted case {case.celex} by {boost:.3f} for HS match {prefix}")
+                        boost_counts[prefix] += 1
                         break  # Apply only the most specific match
+            
+            for prefix, count in boost_counts.items():
+                if count > 0:
+                    logger.debug(f"Boosted {count} cases for HS match {prefix}")
         
         # Get top-k results above threshold
         top_indices = np.argsort(similarities)[::-1][:top_k * 2]  # Get extra for filtering
