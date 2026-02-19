@@ -56,6 +56,7 @@ def show_row_details(selected_rows, row_data, lang_store):
         "taric_code_formatted": None, # Let helper handle format
         "description": row.get("taric_description") or row.get("description"),
         "confidence": row.get("classification_confidence"),
+        "confidence_reasoning": row.get("confidence_reasoning"),
         "classification_reasoning": row.get("classification_reasoning"),
         "reasoning": row.get("classification_reasoning"), # Duplicate for helper flexibility
         "alternatives": row.get("alternatives", []),
@@ -67,7 +68,21 @@ def show_row_details(selected_rows, row_data, lang_store):
     classification_tree = render_classification_details(classification_result, lang=lang)
 
     conf_str = str(row.get("classification_confidence", ""))
-    status_badge = dbc.Badge("LOW CONFIDENCE", color="danger", className="ms-2") if conf_str == "low" else (dbc.Badge("✓ Edited", color="info", className="ms-2") if row.get("user_edited") else None)
+    conf_reason = row.get("confidence_reasoning") or ""
+    if conf_str == "low":
+        status_badge = html.Div([
+            dbc.Badge("LOW CONFIDENCE", color="danger", className="ms-2"),
+            html.Small(f" — {conf_reason}", className="text-muted ms-1") if conf_reason else None,
+        ], className="d-inline")
+    elif conf_str == "medium":
+        status_badge = html.Div([
+            dbc.Badge("MEDIUM CONFIDENCE", color="warning", className="ms-2"),
+            html.Small(f" — {conf_reason}", className="text-muted ms-1") if conf_reason else None,
+        ], className="d-inline")
+    elif row.get("user_edited"):
+        status_badge = dbc.Badge("✓ Edited", color="info", className="ms-2")
+    else:
+        status_badge = None
 
     legal_notes = row.get("legal_notes", [])
     legal_notes_display = html.Div([html.Div([html.I(className="bi bi-bookmark-check me-2"), html.Span(note)], className="mb-1 small") for note in legal_notes]) if legal_notes else html.Span("No specific legal notes cited.", className="text-muted small")

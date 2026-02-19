@@ -15,28 +15,48 @@ from customs_assistant.app.pages.batch._state import batch_processor, logger
 from customs_assistant.app.utils.markdown_converter import convert_html_tables_to_markdown
 
 
-def _run_ocr_for_file(file_data: dict) -> dict:
-    """Run OCR (Helper)."""
-    import tempfile, os
+def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
+    """Run OCR with retry for transient API errors."""
+    import tempfile, os, time
     fn, cont = file_data["filename"], file_data["content"]
     _, cont_str = cont.split(',')
     decoded = base64.b64decode(cont_str)
     ext = fn.split('.')[-1].lower() if '.' in fn else "unk"
     res = {"filename": fn, "text": "", "doc_data": cont_str, "file_type": ext, "issues": [], "pages": 0, "status": "success"}
-    try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}") as tmp:
-            tmp.write(decoded); tp = tmp.name
+
+    last_exception = None
+    for attempt in range(max_retries):
         try:
-            ingestion = DocumentIngestion()
-            txt, pg = ingestion.ocr_document(tp)
-            txt = convert_html_tables_to_markdown(txt)
-            extracted = ingestion.extract_invoice_data(txt)
-            iss, _ = ingestion.validate_extraction(extracted, txt)
-            res.update({"text": txt, "pages": pg, "issues": iss or [], "status": "warning" if iss else "success"})
-        finally: os.unlink(tp)
-    except Exception as e:
-        logger.error(f"OCR failed: {e}")
-        res.update({"text": f"Error: {e}", "issues": [f"OCR_FAILED: {e}"], "status": "error"})
+            with tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}") as tmp:
+                tmp.write(decoded); tp = tmp.name
+            try:
+                ingestion = DocumentIngestion()
+                txt, pg = ingestion.ocr_document(tp)
+                txt = convert_html_tables_to_markdown(txt)
+                extracted = ingestion.extract_invoice_data(txt)
+                iss, _ = ingestion.validate_extraction(extracted, txt)
+                res.update({"text": txt, "pages": pg, "issues": iss or [], "status": "warning" if iss else "success"})
+                return res  # Success — return immediately
+            finally:
+                os.unlink(tp)
+        except Exception as e:
+            last_exception = e
+            error_str = str(e).lower()
+            is_transient = any(x in error_str for x in [
+                '500', '503', '502', '429', 'rate limit', 'timeout',
+                'connection', 'internal_server_error', 'service unavailable',
+                'temporarily', 'overloaded', 'capacity'
+            ])
+            if not is_transient or attempt == max_retries - 1:
+                logger.error(f"OCR failed for {fn} (attempt {attempt + 1}/{max_retries}): {e}")
+                res.update({"text": f"Error: {e}", "issues": [f"OCR_FAILED: {e}"], "status": "error"})
+                return res
+            delay = 2 ** attempt
+            logger.warning(f"OCR transient error for {fn} (attempt {attempt + 1}/{max_retries}): {e}. Retrying in {delay}s...")
+            time.sleep(delay)
+
+    # Should not reach here, but safety net
+    res.update({"text": f"Error: {last_exception}", "issues": [f"OCR_FAILED: {last_exception}"], "status": "error"})
     return res
 
 

@@ -3,6 +3,7 @@ Batch callbacks — table details, filtering, editing.
 """
 
 import logging
+from datetime import datetime
 
 from dash import html, dcc, Input, Output, State, no_update, ctx
 import dash_bootstrap_components as dbc
@@ -40,11 +41,21 @@ def update_backend_on_edit(cell_change, job_id):
     prevent_initial_call=True,
 )
 def handle_detail_panel_actions(mark_reviewed, accept_asis, selected_item, job_id, current_rows):
-    """Mark as reviewed."""
+    """Mark as reviewed: update status to REVIEWED, stamp timestamp, clear clarification."""
     if not selected_item or not job_id: return no_update, no_update, no_update
     line_number = selected_item.get("line_number")
-    batch_processor.update_item(job_id, line_number, {"user_edited": True, "clarification_needed": ""})
-    updated_rows = [dict(row, user_edited=True, clarification_needed="") if row.get("line_number") == line_number else row for row in current_rows]
+    reviewed_at = datetime.now().isoformat()
+    batch_processor.update_item(job_id, line_number, {
+        "user_edited": True,
+        "clarification_needed": "",
+        "status": "reviewed",
+        "reviewed_at": reviewed_at,
+    })
+    updated_rows = [
+        dict(row, user_edited=True, clarification_needed="", status="reviewed")
+        if row.get("line_number") == line_number else row
+        for row in current_rows
+    ]
     return updated_rows, {"display": "none"}, dbc.Badge("✓ Reviewed", color="success", className="ms-2")
 
 

@@ -68,6 +68,7 @@ Otherwise, respond with a JSON object in this exact format:
     "taric_code": "XXXXXXXXXX",
     "description": "Official description from the nomenclature",
     "confidence": "high|medium|low",
+    "confidence_reasoning": "Why this confidence level was chosen — what specific information is missing or ambiguous that prevents higher confidence",
     "reasoning": "Step-by-step reasoning citing specific legal notes",
     "alternatives": [
         {{"code": "YYYYYYYYYY", "description": "...", "reason_rejected": "..."}}
@@ -558,6 +559,7 @@ Output ONLY a JSON list of strings, e.g.:
             taric_code_formatted=formatted,
             description=data.get("description", ""),
             confidence=confidence,
+            confidence_reasoning=data.get("confidence_reasoning"),
             reasoning=data.get("reasoning", ""),
             alternatives=alternatives,
             legal_notes_used=data.get("legal_notes_used", []),

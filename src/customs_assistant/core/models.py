@@ -93,6 +93,7 @@ class ClassificationResult(BaseModel):
     taric_code_formatted: str = Field(..., description="Formatted: XXXX.XX.XX.XX")
     description: str = Field(..., description="Official code description")
     confidence: ConfidenceLevel
+    confidence_reasoning: Optional[str] = Field(default=None, description="Why this confidence level was chosen")
     reasoning: str = Field(..., description="Step-by-step reasoning citing legal notes")
     alternatives: list[Alternative] = Field(default_factory=list)
     legal_notes_used: list[str] = Field(default_factory=list)

@@ -12,19 +12,19 @@ import dash_bootstrap_components as dbc
 from ..i18n import t
 
 def create_color_map():
-    """Create styling rules for confidence scores."""
+    """Create styling rules for confidence scores. Always reflects confidence regardless of status."""
     return {
         "styleConditions": [
             {
-                "condition": "params.value == 'high' && !(params.data.status && (params.data.status === 'success' || params.data.status.includes('SUCCESS')))",
+                "condition": "params.value == 'high'",
                 "style": {"backgroundColor": "#d4edda", "color": "#155724", "fontWeight": "bold"},
             },
             {
-                "condition": "params.value == 'medium' && !(params.data.status && (params.data.status === 'success' || params.data.status.includes('SUCCESS')))",
+                "condition": "params.value == 'medium'",
                 "style": {"backgroundColor": "#fff3cd", "color": "#856404", "fontWeight": "bold"},
             },
             {
-                "condition": "params.value == 'low' && !(params.data.status && (params.data.status === 'success' || params.data.status.includes('SUCCESS')))",
+                "condition": "params.value == 'low'",
                 "style": {"backgroundColor": "#f8d7da", "color": "#721c24", "fontWeight": "bold"},
             },
         ]
@@ -171,7 +171,11 @@ def create_review_table():
             "headerName": t("table.conf"), 
             "field": "classification_confidence", 
             "width": 90,
-            "cellStyle": create_color_map()
+            "editable": True,
+            "cellEditor": "agSelectCellEditor",
+            "cellEditorParams": {"values": ["high", "medium", "low"]},
+            "cellStyle": create_color_map(),
+            "tooltipField": "confidence_reasoning",
         },
         {
             "headerName": t("table.origin"), 
@@ -211,8 +215,8 @@ def create_review_table():
             "valueFormatter": {"function": f"""
                 const v = params.value || '';
                 const status = v.replace('ItemStatus.', '').toLowerCase();
-                const icons = {{success: '✓', error: '✗', warning: '⚠', pending: '○', reclassifying: ''}};
-                const labels = {{success: '{t('table.status_success')}', error: '{t('table.status_error')}', warning: '{t('table.status_warning')}', pending: '{t('table.status_pending')}', reclassifying: 'Processing...'}};
+                const icons = {{success: '\u2713', error: '\u2717', warning: '\u26a0', pending: '\u25cb', reclassifying: '', reviewed: '\u2713'}};
+                const labels = {{success: '{t('table.status_success')}', error: '{t('table.status_error')}', warning: '{t('table.status_warning')}', pending: '{t('table.status_pending')}', reclassifying: 'Processing...', reviewed: 'Reviewed'}};
                 return (icons[status] ? icons[status] + ' ' : '') + (labels[status] || status);
             """},
             "cellClassRules": {
@@ -224,7 +228,8 @@ def create_review_table():
                     {"condition": "params.value && (params.value == 'warning' || params.value.includes('WARNING'))", "style": {"backgroundColor": "#fff3cd", "color": "#856404", "fontWeight": "500"}},
                     {"condition": "params.value && (params.value == 'success' || params.value.includes('SUCCESS'))", "style": {"backgroundColor": "#d4edda", "color": "#155724", "fontWeight": "500"}},
                     {"condition": "params.value && (params.value == 'pending' || params.value.includes('PENDING'))", "style": {"backgroundColor": "#e2e3e5", "color": "#383d41"}},
-                    {"condition": "params.value === 'reclassifying'", "style": {"backgroundColor": "#fff3cd", "color": "#856404", "fontWeight": "500"}}
+                    {"condition": "params.value === 'reclassifying'", "style": {"backgroundColor": "#fff3cd", "color": "#856404", "fontWeight": "500"}},
+                    {"condition": "params.value && (params.value == 'reviewed' || params.value.includes('REVIEWED'))", "style": {"backgroundColor": "#cfe2ff", "color": "#084298", "fontWeight": "500"}}
                 ]
             }
         },
@@ -271,14 +276,16 @@ def create_review_table():
                     "function": """
                         function(params) {
                             if (params.data && params.data.classification_confidence === 'low') {
-                                const isSuccess = params.data.status && (params.data.status === 'success' || params.data.status.includes('SUCCESS'));
-                                const style = {
-                                    'borderLeft': '4px solid #dc3545'
+                                return {
+                                    'borderLeft': '4px solid #dc3545',
+                                    'backgroundColor': '#fff5f5'
                                 };
-                                if (!isSuccess) {
-                                    style['backgroundColor'] = '#fff5f5';
-                                }
-                                return style;
+                            }
+                            if (params.data && params.data.classification_confidence === 'medium') {
+                                return {
+                                    'borderLeft': '4px solid #ffc107',
+                                    'backgroundColor': '#fffbf0'
+                                };
                             }
                             if (params.data && params.data.clarification_needed && params.data.clarification_needed.length > 0) {
                                 return {

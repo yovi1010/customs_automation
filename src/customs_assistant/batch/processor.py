@@ -53,8 +53,9 @@ async def retry_async(coro_func, *args, max_retries: int = 3, base_delay: float 
             error_str = str(e).lower()
             # Only retry on transient errors
             is_transient = any(x in error_str for x in [
-                'rate limit', 'timeout', 'connection', '429', '503', '502', 
-                'temporarily', 'overloaded', 'capacity'
+                'rate limit', 'timeout', 'connection', '429', '503', '502', '500',
+                'temporarily', 'overloaded', 'capacity', 'internal_server_error',
+                'service unavailable'
             ])
             if not is_transient or attempt == max_retries - 1:
                 raise
@@ -64,44 +65,84 @@ async def retry_async(coro_func, *args, max_retries: int = 3, base_delay: float 
     raise last_exception
 
 
-def generate_clarification_prompt(item) -> str:
+async def generate_clarification_prompt_llm(item) -> str:
     """
-    Generate a human-readable clarification prompt for low-confidence items.
-    Suggests what additional info would help improve classification.
+    Generate targeted clarification questions using LLM based on the
+    classification reasoning. Falls back to keyword-based if LLM fails.
     """
+    reasoning = item.classification_reasoning or ""
+    description = item.description or ""
+
+    # Only call LLM if we have reasoning to work with
+    if reasoning and len(reasoning) > 20:
+        try:
+            config = get_valuation_config()
+            provider = get_llm_provider(config)
+            prompt = f"""Given this customs classification attempt:
+
+Product: "{description}"
+Classification reasoning: "{reasoning[:1000]}"
+Confidence: {item.classification_confidence}
+
+What 1-2 specific questions would resolve the classification ambiguity?
+Be concise and specific to this product. Do NOT ask generic questions.
+Return ONLY the questions separated by semicolons, nothing else."""
+
+            response = await provider.generate(
+                prompt=prompt,
+                system="You generate targeted customs classification clarification questions. Be specific and concise.",
+                temperature=0.2,
+                max_tokens=200,
+            )
+            questions = response.strip()
+            if questions and len(questions) > 5:
+                return questions
+        except Exception as e:
+            logger.warning(f"LLM clarification generation failed, falling back to keyword-based: {e}")
+
+    # Fallback: keyword-based (kept as safety net)
+    return generate_clarification_prompt_keyword(item)
+
+
+def generate_clarification_prompt_keyword(item) -> str:
+    """Keyword-based fallback for clarification prompt generation."""
     prompts = []
-    
-    # Check classification confidence
+
     if item.classification_confidence == ConfidenceLevel.LOW:
         desc_lower = (item.description or "").lower()
-        
-        # Material-based clarification
+
         if any(w in desc_lower for w in ["part", "component", "accessory"]):
             prompts.append("Specify the machine/device this is intended for")
         if any(w in desc_lower for w in ["plastic", "metal", "rubber", "wood", "textile"]):
             prompts.append("Confirm primary material composition (%)")
         elif not any(w in desc_lower for w in ["steel", "iron", "aluminium", "copper", "leather", "cotton", "polyester"]):
             prompts.append("Specify material composition")
-        
-        # Function-based clarification
+
         if any(w in desc_lower for w in ["device", "machine", "equipment", "tool"]):
             prompts.append("Clarify primary function/purpose")
-        
-        # Use-based clarification
-        if any(w in desc_lower for w in ["industrial", "commercial", "consumer", "household"]):
-            pass  # Already specified
-        else:
+
+        if not any(w in desc_lower for w in ["industrial", "commercial", "consumer", "household"]):
             prompts.append("Industrial or consumer use?")
-    
-    # Check origin confidence
+
     if item.origin_confidence == ConfidenceLevel.LOW:
         prompts.append("Confirm country of origin with documentation")
-    
-    # Default if no specific prompts
+
     if not prompts:
         prompts.append("Provide more detailed product specifications")
-    
-    return "; ".join(prompts[:3])  # Limit to 3 clarifications
+
+    return "; ".join(prompts[:3])
+
+
+def generate_clarification_prompt(item) -> str:
+    """Sync wrapper — kept for backward compatibility. Prefers LLM-based."""
+    import asyncio
+    try:
+        loop = asyncio.get_running_loop()
+        # Already in async context — can't await here, fall back to keyword-based
+        return generate_clarification_prompt_keyword(item)
+    except RuntimeError:
+        # No running loop — safe to run async
+        return asyncio.run(generate_clarification_prompt_llm(item))
 
 
 class RateLimiter:
@@ -222,6 +263,13 @@ class BatchProcessor:
                 item.user_edited = True
                 for k, v in updates.items():
                     if hasattr(item, k):
+                        # Convert string confidence values to enum
+                        if k in ('classification_confidence', 'origin_confidence', 'valuation_confidence') and isinstance(v, str):
+                            try:
+                                v = ConfidenceLevel(v.lower())
+                            except ValueError:
+                                logger.warning(f"Invalid confidence value '{v}' for {k}")
+                                continue
                         setattr(item, k, v)
                 return True
         return False
@@ -259,36 +307,53 @@ class BatchProcessor:
             logger.error(f"Excel extraction failed: {e}")
             return ""
 
-    def _extract_with_mistral_ocr(self, content: bytes) -> str:
-        """Extract text from PDF using Mistral OCR."""
+    def _extract_with_mistral_ocr(self, content: bytes, max_retries: int = 3) -> str:
+        """Extract text from PDF using Mistral OCR with retry for transient errors."""
         api_key = get_settings().mistral_api_key
         if not api_key or not HAS_MISTRAL:
             logger.warning("Mistral OCR requested but not available (key missing or lib missing)")
             return ""
-            
-        try:
-            client = Mistral(api_key=api_key)
-            b64_content = base64.b64encode(content).decode('utf-8')
-            
-            # Use data URI for file content
-            response = client.ocr.process(
-                document={
-                    "type": "document_url",
-                    "document_url": f"data:application/pdf;base64,{b64_content}"
-                },
-                model="mistral-ocr-latest"
-            )
-            
-            # Combine pages
-            full_text = []
-            for page in response.pages:
-                full_text.append(page.markdown)
+
+        import time
+        last_exception = None
+        for attempt in range(max_retries):
+            try:
+                client = Mistral(api_key=api_key)
+                b64_content = base64.b64encode(content).decode('utf-8')
                 
-            return "\n\n".join(full_text)
-            
-        except Exception as e:
-            logger.error(f"Mistral OCR failed: {e}")
-            return ""
+                # Use data URI for file content
+                response = client.ocr.process(
+                    document={
+                        "type": "document_url",
+                        "document_url": f"data:application/pdf;base64,{b64_content}"
+                    },
+                    model="mistral-ocr-latest"
+                )
+                
+                # Combine pages
+                full_text = []
+                for page in response.pages:
+                    full_text.append(page.markdown)
+                    
+                return "\n\n".join(full_text)
+                
+            except Exception as e:
+                last_exception = e
+                error_str = str(e).lower()
+                is_transient = any(x in error_str for x in [
+                    '500', '503', '502', '429', 'rate limit', 'timeout',
+                    'connection', 'internal_server_error', 'service unavailable',
+                    'temporarily', 'overloaded', 'capacity'
+                ])
+                if not is_transient or attempt == max_retries - 1:
+                    logger.error(f"Mistral OCR failed (attempt {attempt + 1}/{max_retries}): {e}")
+                    return ""
+                delay = 2 ** attempt
+                logger.warning(f"Mistral OCR transient error (attempt {attempt + 1}/{max_retries}): {e}. Retrying in {delay}s...")
+                time.sleep(delay)
+        
+        logger.error(f"Mistral OCR failed after {max_retries} attempts: {last_exception}")
+        return ""
 
 
     def _get_required_documents(self, preference_eligible: bool, agreement: str) -> List[str]:
@@ -579,6 +644,7 @@ class BatchProcessor:
         item.taric_code = cl_result.taric_code
         item.taric_description = cl_result.description
         item.classification_reasoning = cl_result.reasoning
+        item.confidence_reasoning = cl_result.confidence_reasoning
         item.classification_confidence = cl_result.confidence
         item.legal_notes = cl_result.legal_notes_used
         item.alternatives = cl_result.alternatives
@@ -683,6 +749,6 @@ class BatchProcessor:
         else:
             # Initial classification: auto-generate clarification for low-confidence
             if item.classification_confidence == ConfidenceLevel.LOW or item.origin_confidence == ConfidenceLevel.LOW:
-                item.clarification_needed = generate_clarification_prompt(item)
+                item.clarification_needed = await generate_clarification_prompt_llm(item)
         
         return item

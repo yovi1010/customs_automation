@@ -20,6 +20,7 @@ class ItemStatus(str, Enum):
     SUCCESS = "success"
     WARNING = "warning"  # Processed with issues (e.g. placeholder TARIC code)
     ERROR = "error"      # Failed to process
+    REVIEWED = "reviewed"  # Manually reviewed and confirmed by user
 
 class UploadedInvoice(BaseModel):
     """Represents an uploaded invoice file."""
@@ -39,6 +40,7 @@ class ProcessedLineItem(BaseModel):
     taric_code: Optional[str] = None
     taric_description: Optional[str] = None
     classification_reasoning: Optional[str] = None
+    confidence_reasoning: Optional[str] = None  # Why this confidence level was chosen
     classification_confidence: Optional[ConfidenceLevel] = None
     legal_notes: List[str] = Field(default_factory=list)
     alternatives: List[Alternative] = Field(default_factory=list)
@@ -78,6 +80,7 @@ class ProcessedLineItem(BaseModel):
     # Edit tracking
     user_edited: bool = False
     is_reclassification: bool = False  # Flag to distinguish initial vs reclassification
+    reviewed_at: Optional[datetime] = None  # Timestamp when user marked as reviewed
     
 class BatchJob(BaseModel):
     """A batch processing job."""
