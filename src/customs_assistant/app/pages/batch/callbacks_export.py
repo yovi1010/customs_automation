@@ -96,7 +96,11 @@ def show_export_validation(n_clicks, row_data, job_id):
     unk = sum(1 for r in row_data if r.get("origin_country") in [None, "", "UNKNOWN"])
     if low == 0 and unk == 0:
         job = batch_processor.get_job(job_id)
-        return (False, no_update, dcc.send_string(generate_csv(job.items), f"export_{job_id}.csv")) if job else (False, no_update, no_update)
+        if not job:
+            # Handle missing job (e.g. session expired)
+            return True, html.Div([html.Span("⚠️ ", className="me-2"), "Export failed: Job data not found. Please re-upload."], className="text-danger"), no_update
+        return (False, no_update, dcc.send_string(generate_csv(job.items), f"export_{job_id}.csv"))
+
     checklist = html.Div([html.Div([html.Span("✅ "), f"{len(row_data) - low} items ready"], className="mb-2"), html.Div([html.Span("⚠️ "), f"{low} LOW confidence"], className="mb-2 text-warning") if low > 0 else None, html.Div([html.Span("🚫 "), f"{unk} UNKNOWN origin"], className="mb-2 text-danger") if unk > 0 else None])
     return True, checklist, no_update
 
@@ -117,7 +121,10 @@ def handle_export_decision(ex_all, ex_filt, cancel, job_id, confirmed):
     if tid == "btn-export-cancel": return no_update, False
     if not job_id: return no_update, False
     job = batch_processor.get_job(job_id)
-    if not job: return no_update, False
+    if not job: 
+        # Ideally we would show an error, but this callback only outputs download data and modal state.
+        # Closing the modal is the safest fallback to avoid stuck state.
+        return no_update, False
     items = job.items if tid == "btn-export-all-flagged" else [i for i in job.items if i.classification_confidence and i.classification_confidence.value in ["high", "medium"]]
     csv = generate_csv(items)
     return dcc.send_string(csv, f"export_{job_id}.csv"), False

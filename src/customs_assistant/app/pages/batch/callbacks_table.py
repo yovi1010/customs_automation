@@ -74,17 +74,37 @@ def handle_detail_panel_actions(mark_reviewed, accept_asis, selected_item, job_i
     Output("btn-review-low", "style"),
     Output("full-row-data", "data"),
     Input("batch-review-table", "rowData"),
+    State("full-row-data", "data"),
     prevent_initial_call=True,
 )
-def update_confidence_summary(row_data):
+def update_confidence_summary(row_data, full_row_data):
     """Update summary row."""
-    if not row_data: return ({"display": "none"},) * 2 + ("0",) * 9 + ({"display": "none"}, [])
-    high = sum(1 for r in row_data if r.get("classification_confidence") == "high")
-    med = sum(1 for r in row_data if r.get("classification_confidence") == "medium")
-    low = sum(1 for r in row_data if r.get("classification_confidence") == "low")
-    edit = sum(1 for r in row_data if r.get("clarification_needed"))
-    total = len(row_data)
-    return ({"display": "block"}, {"display": "flex"}, str(high), str(med), str(low), str(edit), str(total), str(high), str(med), str(low), str(edit), {"display": "inline-block"}, row_data)
+    # If full_row_data is missing, it might be the first load or data cleared.
+    # If row_data is present but full_row_data is not, assume row_data IS the full data initially.
+    if not full_row_data and row_data:
+        full_row_data = row_data
+
+    if not full_row_data: 
+        return ({"display": "none"},) * 2 + ("0",) * 9 + ({"display": "none"}, [])
+    
+    # Calculate stats based on FULL data, not just visible (filtered) rows
+    high = sum(1 for r in full_row_data if r.get("classification_confidence") == "high")
+    med = sum(1 for r in full_row_data if r.get("classification_confidence") == "medium")
+    low = sum(1 for r in full_row_data if r.get("classification_confidence") == "low")
+    edit = sum(1 for r in full_row_data if r.get("clarification_needed"))
+    total = len(full_row_data)
+
+    # Determine visibility of "Review Low Confidence" button (only if low > 0)
+    btn_review_style = {"display": "inline-block"} if low > 0 else {"display": "none"}
+
+    return (
+        {"display": "block"},     # confidence-summary-stats
+        {"display": "flex"},      # filter-buttons-row (ALWAYS VISIBLE if data exists)
+        str(high), str(med), str(low), str(edit), # Stats counts
+        str(total), str(high), str(med), str(low), str(edit), # Filter button counts
+        btn_review_style,         # btn-review-low
+        full_row_data             # Persist full data
+    )
 
 
 @app.callback(
