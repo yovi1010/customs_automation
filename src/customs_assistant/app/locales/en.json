@@ -179,6 +179,7 @@
         "xml": "XML",
         "processing": "Processing:",
         "starting": "Starting...",
+        "extracting_items": "Extracting items from documents",
         "processing_line": "Processing line",
         "processing_complete": "✅ Processing Complete!",
         "error": "Error:",

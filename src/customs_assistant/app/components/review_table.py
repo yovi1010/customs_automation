@@ -89,16 +89,8 @@ def create_confidence_summary():
                 ], id="filter-needs-edit", color="info", outline=True, size="sm", className="px-2"),
             ], className="mb-3"),
             
-            # Review low confidence items button
-            dbc.Button(
-                [html.I(className="bi bi-eye me-2"), t("table.review_low_conf")],
-                id="btn-review-low",
-                color="danger",
-                outline=True,
-                size="sm",
-                className="ms-3",
-                # style={"display": "none"} # Removed as per ticket #3
-            ),
+            # Hidden placeholder — button removed from UI, kept for callback compatibility
+            html.Div(id="btn-review-low", style={"display": "none"}),
         ], id="filter-buttons-row", style={"display": "none"}),
         
         # Store for current filter
@@ -155,13 +147,15 @@ def create_review_table():
             "headerName": f"⚠️ {t('table.clarification_needed')}",
             "field": "clarification_needed",
             "editable": True,
-            "flex": 1,
-            "minWidth": 150,
+            "flex": 2,
+            "minWidth": 250,
+            "wrapText": True,
+            "autoHeight": True,
             "cellEditor": "agLargeTextCellEditor",
             "cellEditorParams": {"maxLength": 500, "rows": 3},
             "cellStyle": {
                 "styleConditions": [
-                    {"condition": "params.value && params.value.length > 0", "style": {"backgroundColor": "#fff3cd", "color": "#856404", "whiteSpace": "nowrap", "overflow": "hidden", "textOverflow": "ellipsis"}},
+                    {"condition": "params.value && params.value.length > 0", "style": {"backgroundColor": "#fff3cd", "color": "#856404", "whiteSpace": "normal", "lineHeight": "1.4", "paddingTop": "6px", "paddingBottom": "6px"}},
                 ],
                 "defaultStyle": {"whiteSpace": "nowrap", "overflow": "hidden", "textOverflow": "ellipsis"}
             },

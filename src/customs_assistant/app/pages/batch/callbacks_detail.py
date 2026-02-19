@@ -3,7 +3,7 @@ Batch callbacks — Detail Panel Logic.
 Unified reasoning display between Chat and Batch.
 """
 
-from dash import html, dcc, Input, Output, State, no_update
+from dash import html, dcc, Input, Output, State, no_update, ctx
 import dash_bootstrap_components as dbc
 
 from customs_assistant.app.app_factory import app
@@ -41,6 +41,11 @@ def show_row_details(selected_rows, row_data, lang_store):
 
     if not selected_rows:
         return (False,) + (no_update,) * 17
+
+    triggered = ctx.triggered_id
+    # If triggered by rowData refresh (polling), don't reopen the panel — only update content
+    # Return no_update for is_open so we don't force it open
+    panel_open = True if triggered == "batch-review-table.selectedRows" or triggered == "batch-review-table" else no_update
 
     row = selected_rows[0]
     line_number = row.get("line_number")
@@ -105,7 +110,7 @@ def show_row_details(selected_rows, row_data, lang_store):
     errors_display = html.Div([html.Div([dbc.Badge("Error", color="danger", className="me-2"), html.Span(error_msg)]) if error_msg else None, html.Div([dbc.Badge("Needs Clarification", color="warning", className="me-2"), html.Span(clarification, className="small")], className="mt-2") if clarification else None]) if (error_msg or clarification) else html.Span("None", className="text-muted")
 
     return (
-        True,
+        panel_open,
         f"Item #{row.get('line_number')}: {(row.get('description') or '')[:50]}...",
         f"TARIC: {row.get('taric_code')} — {row.get('taric_description', '')}",
         classification_tree,

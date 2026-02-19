@@ -177,6 +177,7 @@
         "xml": "XML",
         "processing": "Обработка:",
         "starting": "Стартиране...",
+        "extracting_items": "Извличане на артикули от документите",
         "processing_line": "Обработка на ред",
         "processing_complete": "✅ Обработката завърши!",
         "error": "Грешка:",

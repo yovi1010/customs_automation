@@ -138,7 +138,16 @@ def execute_ocr_process(n_intervals, back_clicks, queued_files):
     if not needing_ocr:
         return (no_update,) * 16
 
-    results = [_run_ocr_for_file(f) for f in needing_ocr]
+    # Track which files are primary for validation filtering
+    primary_filenames = {f["filename"] for f in queued_files if f.get("is_primary")}
+    results = []
+    for f in needing_ocr:
+        r = _run_ocr_for_file(f)
+        # Only show validation warnings (MISSING_CURRENCY, MISSING_INCOTERM etc.) for primary docs
+        # Supporting docs won't have these fields and that's expected
+        if f["filename"] not in primary_filenames:
+            r["issues"] = [i for i in r.get("issues", []) if not i.startswith("MISSING_")]
+        results.append(r)
 
     from customs_assistant.app.components.ocr_verification import create_validation_warning
     tabs = [dbc.Tab(label=r["filename"][:20], tab_id=f"tab-{i}") for i, r in enumerate(results)]

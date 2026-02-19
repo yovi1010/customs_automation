@@ -199,5 +199,8 @@ def poll_batch_status(n, job_id, current_rows):
         return 100, "Error", f"❌ {t('results.error')} {job.error}", True, table_style, items_data, {"display": "none"}, False, False, "danger"
 
     completed = len([i for i in job.items if i.status.value != "pending"])
-    status_text = f"{t('results.processing_line')} {completed + 1} of {job.total_items}..."
+    if job.total_items == 0:
+        status_text = f"{t('results.extracting_items')}..."
+    else:
+        status_text = f"{t('results.processing_line')} {completed + 1}/{job.total_items}..."
     return progress, label, status_text, False, table_style, items_data, no_update, no_update, no_update, no_update
