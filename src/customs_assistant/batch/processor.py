@@ -93,7 +93,7 @@ Return ONLY the questions separated by semicolons, nothing else."""
                 prompt=prompt,
                 system="You generate targeted customs classification clarification questions. Be specific and concise.",
                 temperature=0.2,
-                max_tokens=200,
+                max_tokens=500,
             )
             questions = response.strip()
             if questions and len(questions) > 5:
