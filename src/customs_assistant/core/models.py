@@ -78,6 +78,7 @@ class Item(BaseModel):
     taric_code: Optional[str] = None  # Expected for valuation
     image_base64: Optional[str] = None  # Optional product image
     language: Optional[str] = None  # Language for response (e.g., "en", "bg")
+    additional_context: Optional[str] = None  # Supporting doc context (material specs, intended use, etc.)
 
 
 class Alternative(BaseModel):

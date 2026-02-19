@@ -22,6 +22,30 @@ class ItemStatus(str, Enum):
     ERROR = "error"      # Failed to process
     REVIEWED = "reviewed"  # Manually reviewed and confirmed by user
 
+class SupportingDocContext(BaseModel):
+    """Structured metadata extracted from supporting documents (one-time LLM extraction)."""
+    # Origin evidence
+    origin_certificates: List[Dict[str, Any]] = Field(default_factory=list, description="e.g. [{country: 'CN', cert_type: 'EUR.1', details: '...'}]")
+    supplier_declarations: List[str] = Field(default_factory=list)
+    shipping_route: Optional[str] = None  # From Bill of Lading
+
+    # Material & technical info
+    material_specs: List[Dict[str, str]] = Field(default_factory=list, description="e.g. [{product: '...', material: '95% polyester, 5% elastane'}]")
+    technical_details: List[str] = Field(default_factory=list, description="Technical data sheet info")
+    intended_use_notes: List[str] = Field(default_factory=list, description="Usage context from POs, emails")
+
+    # Valuation-relevant
+    incoterm_mentioned: Optional[str] = None
+    freight_cost: Optional[str] = None
+    insurance_cost: Optional[str] = None
+    buyer_seller_related: Optional[bool] = None
+    royalties_or_license_fees: Optional[str] = None
+    assists_or_tooling: Optional[str] = None
+
+    # Raw summary for fallback injection
+    raw_summary: Optional[str] = None
+
+
 class UploadedInvoice(BaseModel):
     """Represents an uploaded invoice file."""
     filename: str
@@ -95,6 +119,9 @@ class BatchJob(BaseModel):
 
     # Invoice metadata (extracted from document)
     invoice_date: Optional[date] = None  # Extracted invoice date for FX rate lookup
+
+    # Structured context from supporting documents (extracted once by LLM)
+    supporting_context: Optional[SupportingDocContext] = None
 
     # Origin context (collected from user before processing)
     check_origin: bool = False

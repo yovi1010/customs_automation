@@ -131,13 +131,14 @@ class TARICClassifier:
         context = self.context_engine.get_classification_context(item.description)
         
         # Build prompt
+        supporting_context_line = f"\nAdditional context from supporting documents: {item.additional_context}" if item.additional_context else ""
         prompt = CLASSIFICATION_PROMPT_TEMPLATE.format(
             description=item.description,
             material_line=f"Material: {item.material}" if item.material else "",
             use_line=f"Intended use: {item.intended_use}" if item.intended_use else "",
             origin_line=f"Country of origin: {item.country_of_origin}" if item.country_of_origin else "",
             context=context,
-        )
+        ) + supporting_context_line
         
         # Format system prompt with language
         language_name = {"en": "English", "bg": "Bulgarian"}.get(item.language or "en", "English")

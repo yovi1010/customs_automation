@@ -8,6 +8,7 @@ import uuid
 import json
 import base64
 import io
+import re
 import threading
 import pandas as pd
 from datetime import datetime, date
@@ -397,6 +398,73 @@ class BatchProcessor:
         
         return docs
 
+    async def _extract_supporting_context(self, additional_context_text: str) -> 'SupportingDocContext':
+        """
+        One-time LLM extraction of structured metadata from all supporting documents.
+        This runs once per job, before item processing begins.
+        """
+        from customs_assistant.batch.models import SupportingDocContext
+
+        if not additional_context_text or len(additional_context_text.strip()) < 20:
+            return SupportingDocContext(raw_summary=additional_context_text)
+
+        config = get_valuation_config()
+        provider = get_llm_provider(config)
+
+        prompt = f"""Analyze these supporting documents from a customs declaration file.
+Extract ALL relevant structured information.
+
+SUPPORTING DOCUMENTS:
+{additional_context_text[:8000]}
+
+Return a JSON object with these fields (use null if not found):
+{{
+    "origin_certificates": [
+        {{"country": "XX", "cert_type": "EUR.1|Form A|supplier declaration|other", "details": "..."}}
+    ],
+    "supplier_declarations": ["any origin/manufacturing declarations found"],
+    "shipping_route": "origin port -> destination port, carrier info if available",
+    "material_specs": [
+        {{"product": "product name/ref", "material": "composition details"}}
+    ],
+    "technical_details": ["any technical specs, dimensions, grades, standards"],
+    "intended_use_notes": ["usage context from POs, emails, instructions"],
+    "incoterm_mentioned": "CIF|FOB|EXW|etc or null",
+    "freight_cost": "amount + currency if mentioned, or null",
+    "insurance_cost": "amount + currency if mentioned, or null",
+    "buyer_seller_related": true/false/null,
+    "royalties_or_license_fees": "details if mentioned, or null",
+    "assists_or_tooling": "details if buyer-supplied moulds/tooling/designs, or null"
+}}
+
+JSON ONLY. No markdown."""
+
+        try:
+            response = await retry_async(provider.generate, prompt, json_mode=True)
+            data = json.loads(response)
+            ctx = SupportingDocContext(
+                origin_certificates=data.get("origin_certificates", []),
+                supplier_declarations=data.get("supplier_declarations", []),
+                shipping_route=data.get("shipping_route"),
+                material_specs=data.get("material_specs", []),
+                technical_details=data.get("technical_details", []),
+                intended_use_notes=data.get("intended_use_notes", []),
+                incoterm_mentioned=data.get("incoterm_mentioned"),
+                freight_cost=data.get("freight_cost"),
+                insurance_cost=data.get("insurance_cost"),
+                buyer_seller_related=data.get("buyer_seller_related"),
+                royalties_or_license_fees=data.get("royalties_or_license_fees"),
+                assists_or_tooling=data.get("assists_or_tooling"),
+                raw_summary=additional_context_text[:3000],
+            )
+            logger.info(f"Extracted supporting context: {len(ctx.origin_certificates)} origin certs, "
+                        f"{len(ctx.material_specs)} material specs, "
+                        f"incoterm={ctx.incoterm_mentioned}, related={ctx.buyer_seller_related}")
+            return ctx
+        except Exception as e:
+            logger.warning(f"Supporting context extraction failed: {e}, using raw text fallback")
+            return SupportingDocContext(raw_summary=additional_context_text[:3000])
+
     async def _process_job(self, job_id: str, invoice: UploadedInvoice):
         """Main processing pipeline."""
         job = self.jobs[job_id]
@@ -410,6 +478,11 @@ class BatchProcessor:
             job.invoice_date = invoice_date or date.today()
             if not invoice_date:
                 logger.warning(f"Invoice date not extracted from {invoice.filename}, using today's date")
+            
+            # 1b. Extract structured context from supporting documents (one-time)
+            if invoice.additional_context and len(invoice.additional_context.strip()) > 20:
+                logger.info(f"Extracting structured context from supporting docs ({len(invoice.additional_context)} chars)")
+                job.supporting_context = await self._extract_supporting_context(invoice.additional_context)
             
             # Create a loop-local assistant instance
             assistant = CustomsAssistant()
@@ -628,13 +701,31 @@ class BatchProcessor:
         assistant = assistant or self.assistant
         lang = language or (job.language if job else "en")
         
+        # Build supporting context string for this item
+        sup = job.supporting_context if job else None
+        item_context_parts = []
+        if sup:
+            # Match material specs to this item by fuzzy description match
+            for spec in (sup.material_specs or []):
+                prod = (spec.get("product") or "").lower()
+                desc_lower = (item.description or "").lower()
+                # Include if product ref matches or if there's only one spec (applies to all)
+                if prod in desc_lower or desc_lower in prod or len(sup.material_specs) == 1:
+                    item_context_parts.append(f"Material: {spec.get('material', '')}")
+            for note in (sup.intended_use_notes or []):
+                item_context_parts.append(f"Intended use: {note}")
+            for detail in (sup.technical_details or []):
+                item_context_parts.append(f"Technical: {detail}")
+        item_context_str = "; ".join(item_context_parts) if item_context_parts else None
+
         # 1. Classification (with retry for transient errors)
-        # Create Item manually to pass language
+        # Create Item manually to pass language + supporting context
         classification_item = Item(
             description=item.description,
-            material=item.material_info,
+            material=item.material_info or (item_context_parts[0] if item_context_parts and item_context_parts[0].startswith("Material:") else None),
             intended_use=item.intended_use_info,
-            language=lang
+            language=lang,
+            additional_context=item_context_str,
         )
 
         cl_result = await retry_async(
@@ -677,6 +768,18 @@ class BatchProcessor:
                 manufacturing=manufacturing
             )
             
+            # Enrich origin query with supporting doc evidence
+            if sup:
+                origin_extras = []
+                for cert in (sup.origin_certificates or []):
+                    origin_extras.append(f"Origin certificate found: {cert.get('cert_type', '?')} for country {cert.get('country', '?')}: {cert.get('details', '')}")
+                for decl in (sup.supplier_declarations or []):
+                    origin_extras.append(f"Supplier declaration: {decl}")
+                if sup.shipping_route:
+                    origin_extras.append(f"Shipping route: {sup.shipping_route}")
+                if origin_extras:
+                    origin_q += "\n\nEvidence from supporting documents:\n" + "\n".join(origin_extras)
+            
             origin_result = await retry_async(
                 assistant.determine_origin,
                 hs_code,
@@ -696,11 +799,47 @@ class BatchProcessor:
         
         # 3. Valuation & Duty using Orchestrator
         # Map batch item to ValuationInput
+        # Build valuation input, enriched with supporting doc context
+        val_incoterm = item.incoterm
+        val_freight = None
+        val_insurance = None
+        val_related = False
+        val_royalties = Decimal(0)
+        val_assists = Decimal(0)
+
+        if sup:
+            # Incoterm from supporting docs if not on invoice
+            if not val_incoterm and sup.incoterm_mentioned:
+                val_incoterm = sup.incoterm_mentioned
+            # Freight cost
+            if sup.freight_cost:
+                try:
+                    val_freight = Decimal(re.sub(r'[^\d.]', '', sup.freight_cost))
+                except Exception:
+                    logger.warning(f"Could not parse freight cost: {sup.freight_cost}")
+            # Insurance cost
+            if sup.insurance_cost:
+                try:
+                    val_insurance = Decimal(re.sub(r'[^\d.]', '', sup.insurance_cost))
+                except Exception:
+                    logger.warning(f"Could not parse insurance cost: {sup.insurance_cost}")
+            # Related parties
+            if sup.buyer_seller_related is True:
+                val_related = True
+            # Royalties — flag as warning, can't auto-parse amount reliably
+            if sup.royalties_or_license_fees:
+                item.clarification_needed = (item.clarification_needed or "") + f"; Royalties/license fees detected in supporting docs: {sup.royalties_or_license_fees} — verify if condition of sale"
+            if sup.assists_or_tooling:
+                item.clarification_needed = (item.clarification_needed or "") + f"; Assists/tooling detected: {sup.assists_or_tooling} — value must be added to customs value"
+
         val_input = ValuationInput(
             base_price=Decimal(str(item.invoice_value or 0)),
             currency=item.currency or "EUR",
             invoice_date=job.invoice_date if job and job.invoice_date else date.today(),
-            incoterm=item.incoterm,
+            incoterm=val_incoterm,
+            freight_cost=val_freight,
+            insurance_cost=val_insurance,
+            buyer_seller_related=val_related,
             quantity=Decimal(str(item.quantity)) if item.quantity is not None else None,
             unit=item.unit
         )
