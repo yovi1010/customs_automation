@@ -31,10 +31,14 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
                 tmp.write(decoded); tp = tmp.name
             try:
                 ingestion = DocumentIngestion()
+                logger.debug(f"OCR starting for {fn} (type={ext}, size={len(decoded)} bytes)")
                 txt, pg = ingestion.ocr_document(tp)
+                logger.debug(f"OCR raw output for {fn}: {len(txt)} chars, {pg} pages")
                 txt = convert_html_tables_to_markdown(txt)
                 extracted = ingestion.extract_invoice_data(txt)
+                logger.debug(f"OCR extracted data for {fn}: {str(extracted)[:300]}")
                 iss, _ = ingestion.validate_extraction(extracted, txt)
+                logger.debug(f"OCR validation for {fn}: issues={iss}")
                 res.update({"text": txt, "pages": pg, "issues": iss or [], "status": "warning" if iss else "success"})
                 return res  # Success — return immediately
             finally:

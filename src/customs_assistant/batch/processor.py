@@ -460,6 +460,16 @@ JSON ONLY. No markdown."""
             logger.info(f"Extracted supporting context: {len(ctx.origin_certificates)} origin certs, "
                         f"{len(ctx.material_specs)} material specs, "
                         f"incoterm={ctx.incoterm_mentioned}, related={ctx.buyer_seller_related}")
+            logger.debug(f"Supporting context origin_certificates: {ctx.origin_certificates}")
+            logger.debug(f"Supporting context material_specs: {ctx.material_specs}")
+            logger.debug(f"Supporting context supplier_declarations: {ctx.supplier_declarations}")
+            logger.debug(f"Supporting context shipping_route: {ctx.shipping_route}")
+            logger.debug(f"Supporting context intended_use_notes: {ctx.intended_use_notes}")
+            logger.debug(f"Supporting context technical_details: {ctx.technical_details}")
+            logger.debug(f"Supporting context valuation fields: incoterm={ctx.incoterm_mentioned}, "
+                        f"freight={ctx.freight_cost}, insurance={ctx.insurance_cost}, "
+                        f"related={ctx.buyer_seller_related}, royalties={ctx.royalties_or_license_fees}, "
+                        f"assists={ctx.assists_or_tooling}")
             return ctx
         except Exception as e:
             logger.warning(f"Supporting context extraction failed: {e}, using raw text fallback")
@@ -500,6 +510,9 @@ JSON ONLY. No markdown."""
                     incoterm=raw.get("incoterm"),
                     origin_country=raw.get("origin_country")
                 )
+                logger.debug(f"Extracted item {i}: desc='{item.description[:80]}', "
+                            f"value={item.invoice_value}, currency={item.currency}, "
+                            f"incoterm={item.incoterm}, origin={item.origin_country}")
                 job.items.append(item)
             
             # 2. Process each item with rate limiting
@@ -727,6 +740,11 @@ JSON ONLY. No markdown."""
             language=lang,
             additional_context=item_context_str,
         )
+        logger.debug(f"Item {item.line_number} -> Classification input: "
+                    f"desc='{classification_item.description[:100]}', "
+                    f"material='{classification_item.material}', "
+                    f"intended_use='{classification_item.intended_use}', "
+                    f"additional_context='{(classification_item.additional_context or '')[:200]}'")
 
         cl_result = await retry_async(
             assistant.classifier.classify,
@@ -739,6 +757,10 @@ JSON ONLY. No markdown."""
         item.classification_confidence = cl_result.confidence
         item.legal_notes = cl_result.legal_notes_used
         item.alternatives = cl_result.alternatives
+        logger.debug(f"Item {item.line_number} <- Classification result: "
+                    f"code={cl_result.taric_code}, confidence={cl_result.confidence}, "
+                    f"confidence_reasoning='{(cl_result.confidence_reasoning or '')[:200]}', "
+                    f"alternatives={[a.code for a in cl_result.alternatives]}")
         
         # 2. Origin — skip entirely if user declined origin check
         hs_code = item.taric_code[:6]
@@ -780,6 +802,13 @@ JSON ONLY. No markdown."""
                 if origin_extras:
                     origin_q += "\n\nEvidence from supporting documents:\n" + "\n".join(origin_extras)
             
+            logger.debug(f"Item {item.line_number} -> Origin input: "
+                        f"hs_code={hs_code}, origin_country={item.origin_country}, "
+                        f"target={target}, agreement={agreement}, "
+                        f"query_length={len(origin_q)}, "
+                        f"has_doc_evidence={'Evidence from supporting' in origin_q}")
+            logger.debug(f"Item {item.line_number} -> Origin query: {origin_q[:300]}")
+
             origin_result = await retry_async(
                 assistant.determine_origin,
                 hs_code,
@@ -790,6 +819,12 @@ JSON ONLY. No markdown."""
             item.preference_agreement = origin_result.agreement
             item.origin_reasoning = origin_result.explanation
             item.origin_confidence = origin_result.confidence
+            logger.debug(f"Item {item.line_number} <- Origin result: "
+                        f"preferential={origin_result.qualifies_preferential}, "
+                        f"agreement={origin_result.agreement}, "
+                        f"confidence={origin_result.confidence}, "
+                        f"explanation='{origin_result.explanation[:200]}'")
+
         
         # Determine required documents based on origin rule
         item.required_documents = self._get_required_documents(
@@ -832,6 +867,14 @@ JSON ONLY. No markdown."""
             if sup.assists_or_tooling:
                 item.clarification_needed = (item.clarification_needed or "") + f"; Assists/tooling detected: {sup.assists_or_tooling} — value must be added to customs value"
 
+        logger.debug(f"Item {item.line_number} -> Valuation input: "
+                    f"base_price={item.invoice_value}, currency={item.currency}, "
+                    f"incoterm={val_incoterm} (from_docs={val_incoterm != item.incoterm}), "
+                    f"freight={val_freight}, insurance={val_insurance}, "
+                    f"related_parties={val_related}, "
+                    f"royalties_flagged={bool(sup and sup.royalties_or_license_fees)}, "
+                    f"assists_flagged={bool(sup and sup.assists_or_tooling)}")
+
         val_input = ValuationInput(
             base_price=Decimal(str(item.invoice_value or 0)),
             currency=item.currency or "EUR",
@@ -859,6 +902,11 @@ JSON ONLY. No markdown."""
         
         item.customs_value = float(val_result.customs_value)
         item.valuation_confidence = ConfidenceLevel.HIGH if val_result.valuation_method != "Failed" else ConfidenceLevel.LOW
+        logger.debug(f"Item {item.line_number} <- Valuation result: "
+                    f"customs_value={val_result.customs_value}, "
+                    f"method={val_result.valuation_method}, "
+                    f"duty_rate={val_result.duty_rate}, duty_amount={val_result.duty_amount}, "
+                    f"notes={val_result.notes[:200] if hasattr(val_result, 'notes') and val_result.notes else 'none'}")
         
         # Hard failure: if valuation failed, mark item as error to prevent 0-duty declarations
         if val_result.valuation_method == "Failed":

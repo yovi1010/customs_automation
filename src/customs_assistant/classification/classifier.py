@@ -144,6 +144,11 @@ class TARICClassifier:
         language_name = {"en": "English", "bg": "Bulgarian"}.get(item.language or "en", "English")
         system_prompt = CLASSIFICATION_SYSTEM_PROMPT.format(language=language_name)
         
+        logger.debug(f"Classifier input: desc='{item.description[:100]}', "
+                    f"material='{item.material}', use='{item.intended_use}', "
+                    f"additional_context='{(item.additional_context or '')[:200]}', "
+                    f"prompt_length={len(prompt)}")
+
         # Call LLM
         if item.image_base64:
             response = await self.llm.generate_with_image(
@@ -161,6 +166,8 @@ class TARICClassifier:
                 json_mode=True,
             )
         
+        logger.debug(f"Classifier raw LLM response: {response[:500]}")
+
         # Parse response
         result = self._parse_response(response)
 

@@ -159,6 +159,9 @@ def process_reclassification(request_data, current_row_data):
         return no_update, False, no_update, no_update, no_update
     
     # Update item with structured context
+    logger.debug(f"Reclassify item {line_number}: enhanced_desc='{enhanced_desc[:200]}', "
+                f"material='{material}', intended_use='{intended_use}', "
+                f"origin_country='{origin_country}', old_confidence={old_confidence}")
     item.description = enhanced_desc
     item.clarification_needed = ""
     item.user_edited = True
