@@ -3,6 +3,7 @@ Tests for TARIC classifier.
 """
 
 import pytest
+from unittest.mock import MagicMock, patch
 from customs_assistant.core.models import Item, ConfidenceLevel
 from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.classification.context import ContextEngine
@@ -33,12 +34,11 @@ class TestContextEngine:
 class TestClassifierParsing:
     """Test response parsing."""
     
-    def test_parse_valid_json(self):
+    @patch("customs_assistant.classification.classifier.BTISearchEngine")
+    @patch("customs_assistant.classification.classifier.ECJSearchEngine")
+    def test_parse_valid_json(self, mock_ecj, mock_bti):
         """Should parse valid JSON response."""
-        from unittest.mock import MagicMock, patch
-        with patch('customs_assistant.classification.classifier.BTISearchEngine'), \
-             patch('customs_assistant.classification.classifier.ECJSearchEngine'):
-            classifier = TARICClassifier(llm_provider=MagicMock())
+        classifier = TARICClassifier(llm_provider=MagicMock())
         
         response = '''```json
 {
@@ -59,12 +59,11 @@ class TestClassifierParsing:
         assert result.confidence == ConfidenceLevel.HIGH
         assert not result.needs_clarification
     
-    def test_parse_clarification_request(self):
+    @patch("customs_assistant.classification.classifier.BTISearchEngine")
+    @patch("customs_assistant.classification.classifier.ECJSearchEngine")
+    def test_parse_clarification_request(self, mock_ecj, mock_bti):
         """Should detect clarification request."""
-        from unittest.mock import MagicMock, patch
-        with patch('customs_assistant.classification.classifier.BTISearchEngine'), \
-             patch('customs_assistant.classification.classifier.ECJSearchEngine'):
-            classifier = TARICClassifier(llm_provider=MagicMock())
+        classifier = TARICClassifier(llm_provider=MagicMock())
         
         response = '''```json
 {

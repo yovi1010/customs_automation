@@ -115,7 +115,6 @@ class TARICClassifier:
         self.ecj_search = ECJSearchEngine()
         self.duty_service = TaricDutyService()
         logger.info(f"Initialized classifier with {config.provider.value}/{config.model}")
-        logger.info(f"Initialized classifier with {config.provider.value}/{config.model}")
     
     async def classify(self, item: Item) -> ClassificationResult:
         """
