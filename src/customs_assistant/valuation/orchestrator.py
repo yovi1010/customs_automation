@@ -83,6 +83,12 @@ class ValuationOrchestrator:
         try:
             response_json = await self.llm_provider.generate_json(prompt)
             # Normalize and validate JSON
+            missing_fields = response_json.get("missing_fields", [])
+            is_related = response_json.get("is_related_party", False)
+
+            if is_related and "Relationship Justification" not in str(missing_fields):
+                missing_fields.append("Relationship Justification (e.g. transfer pricing study, arm's length evidence)")
+
             return InvoiceAnalysis(
                 base_price=response_json.get("base_price"),
                 currency=response_json.get("currency"),
@@ -90,11 +96,11 @@ class ValuationOrchestrator:
                 incoterm=response_json.get("incoterm"),
                 detected_additions=response_json.get("detected_additions", {}),
                 detected_deductions=response_json.get("detected_deductions", {}),
-                is_related_party=response_json.get("is_related_party", False),
+                is_related_party=is_related,
                 quantity=response_json.get("quantity"),
                 unit=response_json.get("unit"),
-                missing_fields=response_json.get("missing_fields", []),
-                confidence=ConfidenceLevel.HIGH if not response_json.get("missing_fields") else ConfidenceLevel.MEDIUM
+                missing_fields=missing_fields,
+                confidence=ConfidenceLevel.HIGH if not missing_fields else ConfidenceLevel.MEDIUM
             )
         except Exception as e:
             logger.error(f"Invoice analysis failed: {e}")
@@ -102,6 +108,22 @@ class ValuationOrchestrator:
                 missing_fields=["Failed to analyze invoice"],
                 confidence=ConfidenceLevel.LOW
             )
+
+    async def assess_relationship_justification(self, user_justification: str) -> Dict[str, Any]:
+        """
+        Assess if the relationship is justified using LLM.
+        """
+        prompt = RELATIONSHIP_ASSESSMENT_PROMPT.format(user_response=user_justification)
+        try:
+            return await self.llm_provider.generate_json(prompt)
+        except Exception as e:
+            logger.error(f"Relationship assessment failed: {e}")
+            return {
+                "is_related": True,
+                "influence_on_price": True,
+                "method_1_applicable": False,
+                "reasoning": "Assessment failed due to error."
+            }
 
     async def generate_clarification_question(self, analysis: InvoiceAnalysis, context_summary: str = "") -> str:
         """
@@ -124,28 +146,44 @@ class ValuationOrchestrator:
     async def collect_missing_data(self, analysis: InvoiceAnalysis, user_response: str) -> ValuationInput:
         """
         Update analysis with data extracted from user's response.
-        (Simplified version - in reality, would re-run LLM extraction on conversation input)
         """
-        # This would use another LLM call to merge user response into structured data
-        # For now, we assume this is handled by session state management or a dedicated extractor
-        # Logic placeholder for extracting specific additions
+        # 1. Create base input from analysis
+        val_input = self._create_valuation_input(analysis)
         
+        # 2. Check for related party justification if detected
+        if analysis.is_related_party:
+            logger.info("Assessing related party justification...")
+            assessment = await self.assess_relationship_justification(user_response)
+
+            is_related = assessment.get("is_related", True)
+            method_1_applicable = assessment.get("method_1_applicable", False)
+            reasoning = assessment.get("reasoning", "")
+
+            val_input.buyer_seller_related = is_related
+
+            # If relationship is confirmed, check justification
+            if is_related:
+                val_input.relationship_justified = method_1_applicable
+                if not method_1_applicable:
+                    val_input.warnings.append(f"Relationship assessment: {reasoning}")
+            else:
+                # If assessment concludes they are not related (despite initial flag), justified is effectively true
+                val_input.relationship_justified = True
+                val_input.warnings.append(f"Relationship assessment: Determined not related ({reasoning})")
+
+        # 3. Check for additions (simple extraction)
         prompt = ADDITIONS_DETECTION_PROMPT.format(user_response=user_response)
         try:
             updates = await self.llm_provider.generate_json(prompt)
+            if updates and "additions" in updates:
+                 for key, val in updates["additions"].items():
+                    norm_key = key.lower().replace(" ", "_").replace("-", "_")
+                    if hasattr(val_input.additions, norm_key):
+                        setattr(val_input.additions, norm_key, Decimal(str(val)))
+        except Exception as e:
+            logger.warning(f"Failed to extract additions from user response: {e}")
             
-            # Merge logic would go here
-            # Return updated input structure
-            pass 
-        except Exception:
-            pass
-            
-        # For MVP, returning a placeholder as this logic is often complex state management
-        return ValuationInput(
-            base_price=Decimal(analysis.base_price or 0),
-            currency=analysis.currency or "EUR",
-            invoice_date=date.today(), # Placeholder
-        )
+        return val_input
 
     def _create_valuation_input(self, analysis: InvoiceAnalysis) -> ValuationInput:
         """Construct ValuationInput from InvoiceAnalysis."""
