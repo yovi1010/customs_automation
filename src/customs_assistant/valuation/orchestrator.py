@@ -350,9 +350,9 @@ class ValuationOrchestrator:
             core_result = self._create_failure_result("All valuation methods (A, B, C) failed. Manual valuation required.")
 
         # Enrich with duty calculation
-        return self._enrich_with_duty(core_result, item_info)
+        return await self._enrich_with_duty(core_result, item_info)
 
-    def _enrich_with_duty(self, result: ValuationResult, item_info: Item) -> ValuationResult:
+    async def _enrich_with_duty(self, result: ValuationResult, item_info: Item) -> ValuationResult:
         """Enrich the valuation result with duty calculation."""
         if result.valuation_method == "Failed":
             return result
@@ -368,7 +368,7 @@ class ValuationOrchestrator:
             return result
 
         try:
-            duty_rate_float = self.duty_service.get_duty_rate(taric_code, origin_country)
+            duty_rate_float = await self.duty_service.get_duty_rate(taric_code, origin_country)
 
             if duty_rate_float is not None:
                 result.duty_rate = Decimal(str(duty_rate_float))

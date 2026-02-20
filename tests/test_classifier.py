@@ -35,7 +35,10 @@ class TestClassifierParsing:
     
     def test_parse_valid_json(self):
         """Should parse valid JSON response."""
-        classifier = TARICClassifier()
+        from unittest.mock import MagicMock, patch
+        with patch('customs_assistant.classification.classifier.BTISearchEngine'), \
+             patch('customs_assistant.classification.classifier.ECJSearchEngine'):
+            classifier = TARICClassifier(llm_provider=MagicMock())
         
         response = '''```json
 {
@@ -58,7 +61,10 @@ class TestClassifierParsing:
     
     def test_parse_clarification_request(self):
         """Should detect clarification request."""
-        classifier = TARICClassifier()
+        from unittest.mock import MagicMock, patch
+        with patch('customs_assistant.classification.classifier.BTISearchEngine'), \
+             patch('customs_assistant.classification.classifier.ECJSearchEngine'):
+            classifier = TARICClassifier(llm_provider=MagicMock())
         
         response = '''```json
 {

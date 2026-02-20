@@ -4,7 +4,8 @@ Service to fetch duty rates from the EU TARIC database.
 
 import json
 import logging
-import requests
+import asyncio
+import httpx
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
@@ -42,7 +43,7 @@ class TaricDutyService:
     Fetches duty rates from the EU TARIC SOAP API.
     """
 
-    def get_duty_rate(self, taric_code: str, origin_country: str) -> Optional[float]:
+    async def get_duty_rate(self, taric_code: str, origin_country: str) -> Optional[float]:
         """
         Fetch the applicable duty rate for a TARIC code and origin country.
         """
@@ -56,7 +57,7 @@ class TaricDutyService:
             return None
 
         # 1. Validate if code is declarable (leaf node)
-        if not self.check_declarable(taric_code):
+        if not await self.check_declarable(taric_code):
             logger.warning(f"TARIC code {taric_code} is NOT declarable (likely an intermediate heading).")
             return None
 
@@ -69,29 +70,28 @@ class TaricDutyService:
             "User-Agent": "CustomsAssistant/1.0"
         }
 
-        for attempt in range(max_retries):
-            try:
-                response = requests.post(TARIC_API_URL, data=soap_body, headers=headers, timeout=15)
-                
-                if response.status_code == 502:
-                    logger.warning(f"502 Bad Gateway (attempt {attempt+1}/{max_retries}). Retrying...")
-                    import time
-                    time.sleep(1)
-                    continue
+        async with httpx.AsyncClient() as client:
+            for attempt in range(max_retries):
+                try:
+                    response = await client.post(TARIC_API_URL, content=soap_body, headers=headers, timeout=15)
                     
-                response.raise_for_status()
-                return self._parse_duty_rate(response.text)
+                    if response.status_code == 502:
+                        logger.warning(f"502 Bad Gateway (attempt {attempt+1}/{max_retries}). Retrying...")
+                        await asyncio.sleep(1)
+                        continue
 
-            except Exception as e:
-                if attempt == max_retries - 1:
-                    logger.error(f"Failed to fetch duty rate: {e}")
-                    return None
-                import time
-                time.sleep(1)
+                    response.raise_for_status()
+                    return self._parse_duty_rate(response.text)
+
+                except Exception as e:
+                    if attempt == max_retries - 1:
+                        logger.error(f"Failed to fetch duty rate: {e}")
+                        return None
+                    await asyncio.sleep(1)
 
         return None
 
-    def check_declarable(self, taric_code: str) -> bool:
+    async def check_declarable(self, taric_code: str) -> bool:
         """
         Check if the TARIC code is declarable (leaf node) using goodsDescrForWs.
         """
@@ -111,7 +111,9 @@ class TaricDutyService:
         headers = {"Content-Type": "text/xml;charset=UTF-8", "User-Agent": "CustomsAssistant/1.0"}
         
         try:
-            response = requests.post(TARIC_API_URL, data=xml, headers=headers, timeout=10)
+            async with httpx.AsyncClient() as client:
+                response = await client.post(TARIC_API_URL, content=xml, headers=headers, timeout=10)
+
             if response.status_code != 200:
                 logger.warning(f"Failed to check declarable status for {taric_code}")
                 return False # Safer to assume not declarable if check fails
@@ -125,7 +127,7 @@ class TaricDutyService:
             logger.error(f"Error checking declarable status: {e}")
             return False # Fail closed to prevent invalid codes
 
-    def check_exists(self, taric_code: str) -> bool:
+    async def check_exists(self, taric_code: str) -> bool:
         """
         Check if the TARIC code exists in the database by checking for measures.
         Using goodsMeasForWs is more reliable than goodsDescrForWs for validation.
@@ -140,7 +142,9 @@ class TaricDutyService:
         headers = {"Content-Type": "text/xml;charset=UTF-8", "User-Agent": "CustomsAssistant/1.0"}
         
         try:
-            response = requests.post(TARIC_API_URL, data=soap_body, headers=headers, timeout=10)
+            async with httpx.AsyncClient() as client:
+                response = await client.post(TARIC_API_URL, content=soap_body, headers=headers, timeout=10)
+
             if response.status_code != 200:
                 # 500 often means code doesn't exist or is invalid hierarchy
                 logger.warning(f"TARIC existence check failed for {check_code}: {response.status_code}")
@@ -223,7 +227,7 @@ class TaricDutyService:
             logger.error(f"Error parsing TARIC XML: {e}")
             return None
     
-    def get_valid_children(self, prefix: str, max_results: int = 10) -> List[tuple[str, str]]:
+    async def get_valid_children(self, prefix: str, max_results: int = 10) -> List[tuple[str, str]]:
         """
         Get valid 10-digit TARIC codes under a given prefix from the local cache.
         
@@ -242,8 +246,12 @@ class TaricDutyService:
             return []
         
         try:
-            with open(cache_file, 'r', encoding='utf-8') as f:
-                data = json.load(f)
+            # Running file I/O in thread to avoid blocking loop
+            def read_json():
+                with open(cache_file, 'r', encoding='utf-8') as f:
+                    return json.load(f)
+
+            data = await asyncio.to_thread(read_json)
             
             # Find all 10-digit codes starting with prefix
             valid_codes = []
@@ -251,17 +259,22 @@ class TaricDutyService:
             
             # Filter to only declarable codes (those ending in 0 at position 10 are usually leaf nodes)
             # But better: validate each against API
-            # Filter to only declarable codes (those ending in 0 at position 10 are usually leaf nodes)
-            # But better: validate each against API
-            validated = []
-            for item in valid_codes[:max_results * 2]:  # Check more to account for invalid ones
+
+            candidates = valid_codes[:max_results * 2] # Check more to account for invalid ones
+
+            # Parallelize validation using gather
+            async def validate(item):
                 code = item[0]
-                if len(code) == 10 and self.check_declarable(code):
-                    validated.append(item)
-                    if len(validated) >= max_results:
-                        break
+                if len(code) == 10 and await self.check_declarable(code):
+                    return item
+                return None
+
+            tasks = [validate(item) for item in candidates]
+            results = await asyncio.gather(*tasks)
+
+            validated = [res for res in results if res is not None]
             
-            return validated
+            return validated[:max_results]
             
         except Exception as e:
             logger.error(f"Error reading TARIC cache: {e}")
