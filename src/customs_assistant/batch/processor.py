@@ -583,14 +583,14 @@ JSON ONLY. No markdown."""
         """
         
         try:
-            # FIX: Check if OCR is already verified - skip re-extraction
+            # Check if OCR is already verified - skip re-extraction
             if invoice.ocr_verified and invoice.additional_context:
                 logger.info(f"Using OCR-verified text, skipping re-extraction. Length: {len(invoice.additional_context)}")
                 full_prompt = f"{prompt}\n\nInvoice Content:\n{invoice.additional_context}"
                 response = await retry_async(provider.generate, full_prompt, json_mode=True)
 
             else:
-                # FIX: Inject additional context for all other paths
+                # Inject additional context for all other paths
                 context_injection = ""
                 if invoice.additional_context:
                     context_injection = f"\n\nAdditional context from user:\n{invoice.additional_context}"
