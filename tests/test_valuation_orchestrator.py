@@ -20,7 +20,11 @@ def mock_calculator():
 
 @pytest.fixture
 def mock_historical_repo():
-    return MagicMock()
+    repo = MagicMock()
+    repo.find_identical = AsyncMock()
+    repo.find_similar = AsyncMock()
+    repo.add_record = AsyncMock()
+    return repo
 
 @pytest.fixture
 def mock_duty_service():
@@ -71,7 +75,8 @@ async def test_analyze_invoice_missing_fields(orchestrator, mock_llm_provider):
     assert "incoterm" in analysis.missing_fields
     assert analysis.confidence == ConfidenceLevel.MEDIUM
 
-def test_calculate_method_a_success(orchestrator, mock_calculator):
+@pytest.mark.asyncio
+async def test_calculate_method_a_success(orchestrator, mock_calculator):
     input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
     item_info = MagicMock()
     
@@ -88,13 +93,14 @@ def test_calculate_method_a_success(orchestrator, mock_calculator):
         )
     )
     
-    result = orchestrator.calculate(input_data, item_info)
+    result = await orchestrator.calculate(input_data, item_info)
     
     assert result.customs_value == 120.0
     assert result.valuation_method == "Transaction Value"
     mock_calculator.calculate.assert_called_once()
 
-def test_calculate_method_a_failure_fallback_b(orchestrator, mock_calculator, mock_historical_repo):
+@pytest.mark.asyncio
+async def test_calculate_method_a_failure_fallback_b(orchestrator, mock_calculator, mock_historical_repo):
     input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
     item_info = MagicMock()
     item_info.taric_code = "12345678"
@@ -110,14 +116,15 @@ def test_calculate_method_a_failure_fallback_b(orchestrator, mock_calculator, mo
         adjustment_factor=Decimal("1.1")
     )
     
-    result = orchestrator.calculate(input_data, item_info)
+    result = await orchestrator.calculate(input_data, item_info)
     
     assert result.valuation_method == "Method B - Identical Goods"
     assert result.customs_value == 110.0
     mock_calculator.calculate.assert_called_once()
     mock_historical_repo.find_identical.assert_called_once()
 
-def test_calculate_all_methods_fail(orchestrator, mock_calculator, mock_historical_repo):
+@pytest.mark.asyncio
+async def test_calculate_all_methods_fail(orchestrator, mock_calculator, mock_historical_repo):
     input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
     item_info = MagicMock()
     item_info.taric_code = "12345678"
@@ -126,12 +133,13 @@ def test_calculate_all_methods_fail(orchestrator, mock_calculator, mock_historic
     mock_historical_repo.find_identical.return_value = None
     mock_historical_repo.find_similar.return_value = None
     
-    result = orchestrator.calculate(input_data, item_info)
+    result = await orchestrator.calculate(input_data, item_info)
     
     assert result.valuation_method == "Failed"
     assert "All valuation methods (A, B, C) failed" in result.fallback_reason
 
-def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_service):
+@pytest.mark.asyncio
+async def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_service):
     """Test that calculate enriches result with duty info."""
     input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
     item_info = MagicMock()
@@ -154,7 +162,7 @@ def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_servic
     # Duty service returns 5%
     mock_duty_service.get_duty_rate.return_value = 5.0
 
-    result = orchestrator.calculate(input_data, item_info)
+    result = await orchestrator.calculate(input_data, item_info)
 
     assert result.customs_value == 100.0
     assert result.duty_rate == 5.0
@@ -163,7 +171,8 @@ def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_servic
 
     mock_duty_service.get_duty_rate.assert_called_with("1234567890", "CN")
 
-def test_calculate_propagates_warnings_and_breakdown(orchestrator, mock_calculator):
+@pytest.mark.asyncio
+async def test_calculate_propagates_warnings_and_breakdown(orchestrator, mock_calculator):
     """Test that preprocessor warnings and breakdown are included in notes."""
     input_data = ValuationInput(
         base_price=Decimal("1000"), 
@@ -185,7 +194,7 @@ def test_calculate_propagates_warnings_and_breakdown(orchestrator, mock_calculat
         )
     )
     
-    result = orchestrator.calculate(input_data, item_info)
+    result = await orchestrator.calculate(input_data, item_info)
     
     assert any("WARNING: Some warning" in note for note in result.notes)
     assert any("Additions: +150.00 EUR" in note for note in result.notes)

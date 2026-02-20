@@ -1,5 +1,6 @@
 import sqlite3
 import os
+import asyncio
 from decimal import Decimal, getcontext
 from datetime import date, datetime
 from typing import List, Optional
@@ -65,11 +66,14 @@ class HistoricalGoodsRepository:
             # TARIC codes are typically 8 or 10 digits
             pass # Keep it flexible but could log a warning
 
-    def add_record(self, record: HistoricalGoodRecord) -> str:
+    async def add_record(self, record: HistoricalGoodRecord) -> str:
         self._validate_record(record)
         if not record.id:
             record.id = str(uuid4())
 
+        return await asyncio.to_thread(self._add_record_sync, record)
+
+    def _add_record_sync(self, record: HistoricalGoodRecord) -> str:
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
             cursor.execute("""
@@ -121,7 +125,10 @@ class HistoricalGoodsRepository:
             created_at=datetime.fromisoformat(row[15])
         )
 
-    def find_identical(self, criteria: IdenticalGoodsCriteria) -> Optional[MethodBResult]:
+    async def find_identical(self, criteria: IdenticalGoodsCriteria) -> Optional[MethodBResult]:
+        return await asyncio.to_thread(self._find_identical_sync, criteria)
+
+    def _find_identical_sync(self, criteria: IdenticalGoodsCriteria) -> Optional[MethodBResult]:
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
             query = """
@@ -166,7 +173,10 @@ class HistoricalGoodsRepository:
 
         return best_result
 
-    def find_similar(self, criteria: SimilarGoodsCriteria) -> Optional[MethodCResult]:
+    async def find_similar(self, criteria: SimilarGoodsCriteria) -> Optional[MethodCResult]:
+        return await asyncio.to_thread(self._find_similar_sync, criteria)
+
+    def _find_similar_sync(self, criteria: SimilarGoodsCriteria) -> Optional[MethodCResult]:
         # Relaxed matching: same HS chapter (first 4 digits)
         hs_chapter = criteria.taric_code[:4]
 

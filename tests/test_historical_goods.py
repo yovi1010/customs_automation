@@ -17,7 +17,8 @@ def repo(tmp_path):
     db_path = tmp_path / "test_historical_goods.db"
     return HistoricalGoodsRepository(str(db_path))
 
-def test_add_record(repo):
+@pytest.mark.asyncio
+async def test_add_record(repo):
     record = HistoricalGoodRecord(
         taric_code="1234567890",
         description="Test Item",
@@ -26,7 +27,7 @@ def test_add_record(repo):
         quantity=Decimal("100"),
         customs_value_eur=Decimal("1000")
     )
-    record_id = repo.add_record(record)
+    record_id = await repo.add_record(record)
     assert record_id is not None
 
     # Verify directly in DB
@@ -39,7 +40,8 @@ def test_add_record(repo):
     assert row is not None
     assert row[1] == "1234567890"
 
-def test_find_identical_exact_match(repo):
+@pytest.mark.asyncio
+async def test_find_identical_exact_match(repo):
     today = date.today()
     record = HistoricalGoodRecord(
         taric_code="1234567890",
@@ -49,7 +51,7 @@ def test_find_identical_exact_match(repo):
         quantity=Decimal("100"),
         customs_value_eur=Decimal("1000")
     )
-    repo.add_record(record)
+    await repo.add_record(record)
 
     criteria = IdenticalGoodsCriteria(
         taric_code="1234567890",
@@ -60,13 +62,14 @@ def test_find_identical_exact_match(repo):
         unit="kg"
     )
 
-    result = repo.find_identical(criteria)
+    result = await repo.find_identical(criteria)
     assert result is not None
     assert result.matched_record.taric_code == "1234567890"
     assert result.adjusted_value_eur == Decimal("1000")
     assert result.adjustment_factor == Decimal("1")
 
-def test_find_identical_no_match(repo):
+@pytest.mark.asyncio
+async def test_find_identical_no_match(repo):
     today = date.today()
     criteria = IdenticalGoodsCriteria(
         taric_code="9999999999",
@@ -76,13 +79,14 @@ def test_find_identical_no_match(repo):
         quantity=Decimal("100"),
         unit="kg"
     )
-    result = repo.find_identical(criteria)
+    result = await repo.find_identical(criteria)
     assert result is None
 
-def test_find_identical_date_range(repo):
+@pytest.mark.asyncio
+async def test_find_identical_date_range(repo):
     today = date.today()
     # Record outside range
-    repo.add_record(HistoricalGoodRecord(
+    await repo.add_record(HistoricalGoodRecord(
         taric_code="1111111111",
         description="Old Item",
         country_of_origin="JP",
@@ -92,7 +96,7 @@ def test_find_identical_date_range(repo):
     ))
 
     # Record inside range
-    repo.add_record(HistoricalGoodRecord(
+    await repo.add_record(HistoricalGoodRecord(
         taric_code="1111111111",
         description="New Item",
         country_of_origin="JP",
@@ -110,14 +114,15 @@ def test_find_identical_date_range(repo):
         unit="kg"
     )
 
-    result = repo.find_identical(criteria)
+    result = await repo.find_identical(criteria)
     assert result is not None
     assert result.matched_record.description == "New Item"
 
-def test_find_identical_lowest_value(repo):
+@pytest.mark.asyncio
+async def test_find_identical_lowest_value(repo):
     today = date.today()
     # Expensive record
-    repo.add_record(HistoricalGoodRecord(
+    await repo.add_record(HistoricalGoodRecord(
         taric_code="2222222222",
         description="Expensive",
         country_of_origin="KR",
@@ -127,7 +132,7 @@ def test_find_identical_lowest_value(repo):
     ))
 
     # Cheap record
-    repo.add_record(HistoricalGoodRecord(
+    await repo.add_record(HistoricalGoodRecord(
         taric_code="2222222222",
         description="Cheap",
         country_of_origin="KR",
@@ -145,15 +150,16 @@ def test_find_identical_lowest_value(repo):
         unit="kg"
     )
 
-    result = repo.find_identical(criteria)
+    result = await repo.find_identical(criteria)
     assert result is not None
     assert result.matched_record.description == "Cheap"
     assert result.adjusted_value_eur == Decimal("100")
 
-def test_find_identical_quantity_adjustment(repo):
+@pytest.mark.asyncio
+async def test_find_identical_quantity_adjustment(repo):
     today = date.today()
     # Record: 10 units for 100 EUR (unit price 10)
-    repo.add_record(HistoricalGoodRecord(
+    await repo.add_record(HistoricalGoodRecord(
         taric_code="3333333333",
         description="Bulk",
         country_of_origin="IN",
@@ -172,17 +178,18 @@ def test_find_identical_quantity_adjustment(repo):
         unit="kg"
     )
 
-    result = repo.find_identical(criteria)
+    result = await repo.find_identical(criteria)
     assert result is not None
     # Factor = 5/10 = 0.5
     # Adjusted Value = 100 * 0.5 = 50
     assert result.adjustment_factor == Decimal("0.5")
     assert result.adjusted_value_eur == Decimal("50")
 
-def test_find_similar_hs_chapter_match(repo):
+@pytest.mark.asyncio
+async def test_find_similar_hs_chapter_match(repo):
     today = date.today()
     # Record with same first 4 digits (1234)
-    repo.add_record(HistoricalGoodRecord(
+    await repo.add_record(HistoricalGoodRecord(
         taric_code="1234999999",
         description="Similar Item",
         country_of_origin="MX",
@@ -192,7 +199,7 @@ def test_find_similar_hs_chapter_match(repo):
     ))
 
     # Record with different chapter
-    repo.add_record(HistoricalGoodRecord(
+    await repo.add_record(HistoricalGoodRecord(
         taric_code="5678000000",
         description="Different Item",
         country_of_origin="MX",
@@ -211,14 +218,15 @@ def test_find_similar_hs_chapter_match(repo):
         commercially_interchangeable=False # Test without this requirement first
     )
 
-    result = repo.find_similar(criteria)
+    result = await repo.find_similar(criteria)
     assert result is not None
     assert result.matched_record.taric_code == "1234999999"
 
-def test_find_similar_commercially_interchangeable(repo):
+@pytest.mark.asyncio
+async def test_find_similar_commercially_interchangeable(repo):
     today = date.today()
     # Record NOT interchangeable
-    repo.add_record(HistoricalGoodRecord(
+    await repo.add_record(HistoricalGoodRecord(
         taric_code="8888000001",
         description="Not Interchangeable",
         country_of_origin="BR",
@@ -229,7 +237,7 @@ def test_find_similar_commercially_interchangeable(repo):
     ))
 
     # Record IS interchangeable
-    repo.add_record(HistoricalGoodRecord(
+    await repo.add_record(HistoricalGoodRecord(
         taric_code="8888000002",
         description="Interchangeable",
         country_of_origin="BR",
@@ -249,7 +257,7 @@ def test_find_similar_commercially_interchangeable(repo):
         commercially_interchangeable=True
     )
 
-    result = repo.find_similar(criteria)
+    result = await repo.find_similar(criteria)
     assert result is not None
     assert result.matched_record.description == "Interchangeable"
     assert result.adjusted_value_eur == Decimal("120")
