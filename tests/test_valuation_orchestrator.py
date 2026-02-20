@@ -28,7 +28,12 @@ def mock_historical_repo():
 
 @pytest.fixture
 def mock_duty_service():
-    return MagicMock()
+    service = MagicMock()
+    service.get_duty_rate = AsyncMock()
+    service.check_declarable = AsyncMock()
+    service.check_exists = AsyncMock()
+    service.get_valid_children = AsyncMock()
+    return service
 
 @pytest.fixture
 def mock_llm_provider():

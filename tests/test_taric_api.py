@@ -1,7 +1,7 @@
 import asyncio
 from customs_assistant.valuation.duty_service import TaricDutyService
 
-def test_live_taric():
+async def test_live_taric():
     service = TaricDutyService()
     
     # Test cases: (TARIC Code, Country, Expected hint)
@@ -17,7 +17,7 @@ def test_live_taric():
         print(f"🔍 Checking: {label}")
         print(f"   Code: {code}, Country: {country}")
         
-        rate = service.get_duty_rate(code, country)
+        rate = await service.get_duty_rate(code, country)
         
         if rate is not None:
             print(f"   ✅ Success! Found Rate: {rate}%")
@@ -26,4 +26,4 @@ def test_live_taric():
         print("-" * 30)
 
 if __name__ == "__main__":
-    test_live_taric()
+    asyncio.run(test_live_taric())
