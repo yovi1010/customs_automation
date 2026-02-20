@@ -30,6 +30,11 @@ AGREEMENT_NAMES = {
     'uk_eu': 'EU-UK Trade and Cooperation Agreement',
     'eu_japan': 'EU-Japan Economic Partnership Agreement',
     'ceta': 'CETA (EU-Canada)',
+    'evfta': 'EU-Vietnam Free Trade Agreement',
+    'eu_korea': 'EU-South Korea Free Trade Agreement',
+    'eusfta': 'EU-Singapore Free Trade Agreement',
+    'eu_turkey': 'EU-Turkey Customs Union',
+    'gsp': 'Generalised Scheme of Preferences (GSP)',
 }
 
 # Agreement aliases for extraction from text
@@ -41,6 +46,11 @@ AGREEMENT_ALIASES = [
     ('eu-canada', 'ceta'), ('canada', 'ceta'), ('ceta', 'ceta'),
     ('eu-japan', 'eu_japan'), ('japan', 'eu_japan'), ('jefta', 'eu_japan'), ('epa japan', 'eu_japan'),
     ('switzerland', 'eu_switzerland'), ('swiss', 'eu_switzerland'), ('efta', 'eu_switzerland'),
+    ('evfta', 'evfta'), ('eu-vietnam', 'evfta'), ('vietnam', 'evfta'), ('eu-vn', 'evfta'),
+    ('eu-korea', 'eu_korea'), ('korea', 'eu_korea'), ('eu-kr', 'eu_korea'), ('korea fta', 'eu_korea'), ('south korea', 'eu_korea'),
+    ('eusfta', 'eusfta'), ('eu-singapore', 'eusfta'), ('singapore', 'eusfta'), ('eu-sg', 'eusfta'),
+    ('eu-turkey', 'eu_turkey'), ('turkey', 'eu_turkey'), ('customs union', 'eu_turkey'), ('atr', 'eu_turkey'),
+    ('gsp', 'gsp'), ('generalized system', 'gsp'), ('generalised system', 'gsp'), ('gsp+', 'gsp'),
 ]
 
 
