@@ -6,7 +6,6 @@ import uuid
 import logging
 from datetime import date
 from typing import Optional
-from datetime import date
 
 from customs_assistant.core.models import (
     Item, SessionState, SessionStage, AssistantResponse,
@@ -411,8 +410,9 @@ class CustomsAssistant:
             ('uk', 'eu'): 'EU-UK TCA',
         }
         
+        import re as _re
         for (t, s), agreement in agreements.items():
-            if t in target_l and s in source_l:
+            if _re.search(rf'\b{t}\b', target_l) and _re.search(rf'\b{s}\b', source_l):
                 return agreement
         
         return None

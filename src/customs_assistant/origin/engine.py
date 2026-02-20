@@ -466,16 +466,19 @@ IMPORTANT:
             except json.JSONDecodeError:
                 logger.warning("Failed to parse fenced JSON block")
         
-        # Try 2: Look for plain JSON object (outmost braces)
-        try:
-            start_idx = response.find('{')
-            end_idx = response.rfind('}')
-            
-            if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
-                json_str = response[start_idx : end_idx + 1]
-                return json.loads(json_str)
-        except (ValueError, json.JSONDecodeError):
-            logger.warning("Failed to parse plain JSON object")
+        # Try 2: Iteratively try parsing from each '{' found
+        idx = 0
+        while idx < len(response):
+            start_idx = response.find('{', idx)
+            if start_idx == -1:
+                break
+            for end_idx in range(len(response) - 1, start_idx, -1):
+                if response[end_idx] == '}':
+                    try:
+                        return json.loads(response[start_idx : end_idx + 1])
+                    except json.JSONDecodeError:
+                        continue
+            idx = start_idx + 1
         
         # Fallback: return raw response
         logger.warning("No valid JSON found in LLM response, returning raw text")

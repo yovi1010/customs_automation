@@ -67,9 +67,9 @@ class IncotermPreprocessor:
         if input_data.insurance_cost is not None:
             input_data.additions.insurance += input_data.insurance_cost
         else:
-            # Estimate insurance
-            # Estimation base: usually on base price (matching legacy behavior)
-            estimated_insurance = input_data.base_price * self.default_insurance_rate
+            # Estimate insurance on (base price + freight) per UCC IR Article 142
+            freight = input_data.additions.transport_to_border or Decimal(0)
+            estimated_insurance = (input_data.base_price + freight) * self.default_insurance_rate
 
             # Round to 2 decimal places
             estimated_insurance = round(estimated_insurance, 2)

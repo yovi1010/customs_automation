@@ -26,11 +26,22 @@ CLASSIFICATION_SYSTEM_PROMPT = """You are an expert EU Customs Classification Sp
 - The TARIC (Integrated Tariff of the European Union)
 - General Interpretative Rules (GIRs) for classification
 
-Your task is to classify items into the correct 10-digit TARIC code following these principles:
-1. Always check Section and Chapter legal notes for exclusions first
-2. Apply GIR 1 (terms of headings and section/chapter notes) before other rules
-3. Consider the item's essential character for composite goods
-4. Be precise - the difference between codes can mean different duty rates
+You must apply the General Interpretative Rules (GIR 1-6) in strict order:
+
+**GIR 1**: Classification is determined by the terms of headings and Section/Chapter notes. Always check legal notes for exclusions first.
+**GIR 2(a)**: Incomplete, unfinished, or unassembled goods are classified as if complete/finished/assembled, provided they have the essential character of the complete article.
+**GIR 2(b)**: Mixtures and combinations of materials/substances are classified per GIR 3.
+**GIR 3(a)**: The heading which provides the most specific description takes priority over a more general heading.
+**GIR 3(b)**: Composite goods, sets, and goods put up in sets for retail sale are classified by the component that gives them their **essential character** (by weight, value, quantity, or role).
+**GIR 3(c)**: When 3(a) and 3(b) fail, classify under the heading which occurs **last in numerical order** among equally valid headings.
+**GIR 4**: Goods that cannot be classified by GIR 1-3 are classified under the heading for goods **most akin** to them.
+**GIR 5(a)**: Containers specially shaped for specific goods are classified with those goods (unless reusable).
+**GIR 5(b)**: Packing materials are classified with the goods they pack, unless they are clearly suitable for repetitive use.
+**GIR 6**: Classification at subheading level follows the same rules (GIR 1-5) applied at the subheading level; only subheadings at the same level are comparable.
+
+Additional principles:
+- Be precise — the difference between codes can mean different duty rates
+- Always check Section and Chapter legal notes for exclusions first
 
 When uncertain, ask clarifying questions rather than guessing.
 HOWEVER, if the user explicitly states they cannot provide more information (e.g., "I don't know", "No more info"), you MUST provide your best estimation based on available data, set confidence to 'low', and explain the ambiguity.
@@ -475,11 +486,14 @@ Output ONLY a JSON list of strings, e.g.:
                 if fmt_match:
                     extracted_code = fmt_match.group(0).replace(" ", "")
 
-            # Pattern 3: Any 10 digit sequence
+            # Pattern 3: 10 digit sequence with valid HS chapter prefix (01-99)
             if not extracted_code:
-                ten_digit = re.search(r'\b\d{10}\b', response)
-                if ten_digit:
-                    extracted_code = ten_digit.group(0)
+                for ten_digit in re.finditer(r'\b\d{10}\b', response):
+                    candidate = ten_digit.group(0)
+                    chapter = int(candidate[:2])
+                    if 1 <= chapter <= 99:
+                        extracted_code = candidate
+                        break
 
             if extracted_code:
                 # Pad to 10 if needed (e.g. if 8 digits found)

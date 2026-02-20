@@ -10,12 +10,22 @@ from typing import Optional
 from pydantic import BaseModel, Field
 from difflib import SequenceMatcher
 
-from mistralai import Mistral
 import os
+from mistralai import Mistral
 
 logger = logging.getLogger(__name__)
 
-client = Mistral(api_key=os.environ.get("MISTRAL_API_KEY", ""))
+_client = None
+
+def _get_client() -> Mistral:
+    """Lazy-initialize Mistral client. Raises if API key is not set."""
+    global _client
+    if _client is None:
+        api_key = os.environ.get("MISTRAL_API_KEY")
+        if not api_key:
+            raise RuntimeError("MISTRAL_API_KEY environment variable is not set")
+        _client = Mistral(api_key=api_key)
+    return _client
 
 
 # ============================================================================
@@ -154,7 +164,7 @@ Respond with ONLY one of these exact words:
 
 def classify_document(markdown: str) -> DocumentType:
     """Classify document as invoice or packing list."""
-    response = client.chat.complete(
+    response = _get_client().chat.complete(
         model="mistral-small-latest",
         messages=[{"role": "user", "content": CLASSIFICATION_PROMPT.format(markdown=markdown[:3000])}],
         max_tokens=20
@@ -222,7 +232,7 @@ Document:
 {markdown}
 """
     
-    response = client.chat.complete(
+    response = _get_client().chat.complete(
         model="mistral-small-latest",
         messages=[{"role": "user", "content": prompt}],
         response_format=PACKING_LIST_SCHEMA

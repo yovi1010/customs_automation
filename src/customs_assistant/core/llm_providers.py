@@ -46,6 +46,34 @@ class BaseLLMProvider(ABC):
         """Generate a response with an image input."""
         pass
 
+    async def generate_json(
+        self,
+        prompt: str,
+        system: Optional[str] = None,
+        temperature: float = 0.0,
+        max_tokens: int = 4096,
+    ) -> dict:
+        """Generate a JSON response from the LLM and parse it.
+
+        Wraps ``generate()`` with ``json_mode=True``, then parses the
+        result with ``json.loads``.  If the response is not valid JSON
+        a ``ValueError`` is raised with the raw text for debugging.
+        """
+        raw = await self.generate(
+            prompt=prompt,
+            system=system,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            json_mode=True,
+        )
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError as exc:
+            logger.error("generate_json: LLM returned invalid JSON: %s", raw[:500])
+            raise ValueError(
+                f"LLM returned invalid JSON: {exc}. Raw response: {raw[:200]}"
+            ) from exc
+
     async def close(self):
         """Clean up resources."""
         pass

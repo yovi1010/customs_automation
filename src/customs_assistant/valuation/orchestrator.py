@@ -345,9 +345,46 @@ class ValuationOrchestrator:
                  if method_c_result:
                     core_result = self._convert_historical_result(method_c_result, val_input.currency, val_input.invoice_date)
         
+        # --- Method D: Deductive Value (UCC Article 74(2)(a)) ---
+        if not core_result:
+            logger.info("Attempting Method D (Deductive Value)...")
+            # Method D derives customs value from the unit price at which
+            # imported goods (or identical/similar goods) are sold in the EU
+            # in the greatest aggregate quantity, minus deductions for
+            # commissions, transport within the EU, import duties, and profit.
+            # TODO: Implement resale-price database lookup and deduction logic.
+            logger.warning("Method D not yet implemented — skipping.")
+
+        # --- Method E: Computed Value (UCC Article 74(2)(b)) ---
+        if not core_result:
+            logger.info("Attempting Method E (Computed Value)...")
+            # Method E builds up the customs value from:
+            #   (a) cost of materials and fabrication in the country of export
+            #   (b) profit and general expenses equal to those of the exporting country
+            #   (c) cost of transport/insurance to the EU border
+            # Requires cooperation from the exporter; rarely used in practice.
+            # TODO: Implement computed value data collection and calculation.
+            logger.warning("Method E not yet implemented — skipping.")
+
+        # --- Method F: Fall-back / Reasonable Means (UCC Article 74(3)) ---
+        if not core_result:
+            logger.info("Attempting Method F (Fall-back / Reasonable Means)...")
+            # Method F uses any of Methods A-E applied flexibly, using
+            # available data and reasonable adjustments. It must not use:
+            #   - selling price of goods produced in the EU
+            #   - higher of two alternative values
+            #   - price on the domestic market of the country of export
+            #   - arbitrary or fictitious values
+            # TODO: Implement flexible valuation with manual override support.
+            logger.warning("Method F not yet implemented — skipping.")
+
         # --- Fallback ---
         if not core_result:
-            core_result = self._create_failure_result("All valuation methods (A, B, C) failed. Manual valuation required.")
+            core_result = self._create_failure_result(
+                "All valuation methods (A through F) exhausted. "
+                "Methods D (Deductive), E (Computed), and F (Fall-back) are not yet automated. "
+                "Manual valuation is required per UCC Articles 74(2)-(3)."
+            )
 
         # Enrich with duty calculation
         return await self._enrich_with_duty(core_result, item_info)
