@@ -4,6 +4,7 @@ Session management and main CustomsAssistant orchestrator.
 
 import uuid
 import logging
+from datetime import date
 from typing import Optional
 
 from customs_assistant.core.models import (
