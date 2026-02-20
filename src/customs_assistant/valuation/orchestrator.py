@@ -41,7 +41,7 @@ from customs_assistant.valuation.prompts import (
     INVOICE_ANALYSIS_PROMPT,
     CLARIFICATION_PROMPT,
     RELATIONSHIP_ASSESSMENT_PROMPT,
-    ADDITIONS_DETECTION_PROMPT
+    MISSING_DATA_EXTRACTION_PROMPT
 )
 
 logger = logging.getLogger(__name__)
@@ -81,7 +81,7 @@ class ValuationOrchestrator:
         prompt = INVOICE_ANALYSIS_PROMPT.format(invoice_text=invoice_text[:15000]) # Truncate if too long
         
         try:
-            response_json = await self.llm_provider.generate_json(prompt)
+            response_json = await self.llm_provider.generate_json(prompt, temperature=0.0)
             # Normalize and validate JSON
             missing_fields = response_json.get("missing_fields", [])
             is_related = response_json.get("is_related_party", False)
@@ -138,7 +138,7 @@ class ValuationOrchestrator:
         )
         
         try:
-            return await self.llm_provider.generate(prompt)
+            return await self.llm_provider.generate(prompt, temperature=0.0)
         except Exception as e:
             logger.error(f"Clarification generation failed: {e}")
             return f"Please provide the following missing information: {', '.join(analysis.missing_fields)}"
@@ -147,43 +147,70 @@ class ValuationOrchestrator:
         """
         Update analysis with data extracted from user's response.
         """
-        # 1. Create base input from analysis
-        val_input = self._create_valuation_input(analysis)
+        prompt = MISSING_DATA_EXTRACTION_PROMPT.format(user_response=user_response)
         
-        # 2. Check for related party justification if detected
-        if analysis.is_related_party:
-            logger.info("Assessing related party justification...")
-            assessment = await self.assess_relationship_justification(user_response)
-
-            is_related = assessment.get("is_related", True)
-            method_1_applicable = assessment.get("method_1_applicable", False)
-            reasoning = assessment.get("reasoning", "")
-
-            val_input.buyer_seller_related = is_related
-
-            # If relationship is confirmed, check justification
-            if is_related:
-                val_input.relationship_justified = method_1_applicable
-                if not method_1_applicable:
-                    val_input.warnings.append(f"Relationship assessment: {reasoning}")
-            else:
-                # If assessment concludes they are not related (despite initial flag), justified is effectively true
-                val_input.relationship_justified = True
-                val_input.warnings.append(f"Relationship assessment: Determined not related ({reasoning})")
-
-        # 3. Check for additions (simple extraction)
-        prompt = ADDITIONS_DETECTION_PROMPT.format(user_response=user_response)
         try:
-            updates = await self.llm_provider.generate_json(prompt)
-            if updates and "additions" in updates:
-                 for key, val in updates["additions"].items():
-                    norm_key = key.lower().replace(" ", "_").replace("-", "_")
-                    if hasattr(val_input.additions, norm_key):
-                        setattr(val_input.additions, norm_key, Decimal(str(val)))
-        except Exception as e:
-            logger.warning(f"Failed to extract additions from user response: {e}")
+            updates = await self.llm_provider.generate_json(prompt, temperature=0.0)
             
-        return val_input
+            # Prepare update dictionary
+            update_data = {}
+            for field in ["base_price", "currency", "invoice_date", "incoterm", "quantity", "unit", "is_related_party"]:
+                if updates.get(field) is not None:
+                    update_data[field] = updates[field]
+            
+            # Merge nested dictionaries (additions/deductions)
+            if updates.get("detected_additions"):
+                current_additions = analysis.detected_additions.copy()
+                current_additions.update({k: v for k, v in updates["detected_additions"].items() if v is not None})
+                update_data["detected_additions"] = current_additions
+
+            if updates.get("detected_deductions"):
+                current_deductions = analysis.detected_deductions.copy()
+                current_deductions.update({k: v for k, v in updates["detected_deductions"].items() if v is not None})
+                update_data["detected_deductions"] = current_deductions
+
+            # Update analysis object (handle Pydantic v1/v2 compatibility)
+            if hasattr(analysis, "model_copy"):
+                updated_analysis = analysis.model_copy(update=update_data)
+            else:
+                updated_analysis = analysis.copy(update=update_data)
+
+            # Convert to ValuationInput
+            val_input = self._create_valuation_input(updated_analysis)
+
+            # --- Related Party Assessment Logic ---
+            if updated_analysis.is_related_party:
+                logger.info("Assessing related party justification...")
+                assessment = await self.assess_relationship_justification(user_response)
+
+                is_related = assessment.get("is_related", True)
+                method_1_applicable = assessment.get("method_1_applicable", False)
+                reasoning = assessment.get("reasoning", "")
+
+                val_input.buyer_seller_related = is_related
+
+                # If relationship is confirmed, check justification
+                if is_related:
+                    val_input.relationship_justified = method_1_applicable
+                    if not method_1_applicable:
+                        val_input.warnings.append(f"Relationship assessment: {reasoning}")
+                else:
+                    # If assessment concludes they are not related (despite initial flag), justified is effectively true
+                    val_input.relationship_justified = True
+                    val_input.warnings.append(f"Relationship assessment: Determined not related ({reasoning})")
+
+            if val_input.base_price <= 0:
+                raise ValueError("Base price must be greater than 0")
+
+            return val_input
+
+        except Exception as e:
+            logger.error(f"Error collecting missing data: {e}")
+            # If we fail to extract or validate, re-raise if it was a validation error,
+            # otherwise allow fallback or raise generic error
+            if "Base price must be greater than 0" in str(e):
+                raise
+            raise ValueError(f"Failed to process missing data: {str(e)}")
 
     def _create_valuation_input(self, analysis: InvoiceAnalysis) -> ValuationInput:
         """Construct ValuationInput from InvoiceAnalysis."""
