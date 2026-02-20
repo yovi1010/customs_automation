@@ -5,6 +5,7 @@ Session management and main CustomsAssistant orchestrator.
 import uuid
 import logging
 from typing import Optional
+from datetime import date
 
 from customs_assistant.core.models import (
     Item, SessionState, SessionStage, AssistantResponse,
@@ -188,6 +189,10 @@ class CustomsAssistant:
         
         # Classification complete - search ECJ in parallel
         session.classification = result
+        session.item.taric_code = result.taric_code
+        if session.conversation_context.source_country:
+            session.item.country_of_origin = session.conversation_context.source_country
+
         ecj_rulings = await self.ecj_search.search(
             taric_code=result.taric_code,
             product_description=session.item.description,
@@ -475,6 +480,19 @@ class CustomsAssistant:
             input_prompt=prompt,
         )
     
+    def _ask_for_origin(self, session: SessionState) -> AssistantResponse:
+        """Prompt user for country of origin."""
+        msg = "I need to know the **Country of Origin** to calculate duties correctly. Please specify it (e.g. China, UK)."
+        return AssistantResponse(
+            stage=SessionStage.VALUATION,
+            message=msg,
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            origin=session.origin,
+            needs_input=True,
+            input_prompt=msg
+        )
+
     async def _handle_valuation(
         self,
         session: SessionState,
@@ -494,10 +512,16 @@ class CustomsAssistant:
             
             # If high confidence/complete, proceed to calculation
             if not analysis.missing_fields:
+                if not session.item.country_of_origin:
+                    return self._ask_for_origin(session)
                 return await self._run_valuation_calculation(session)
             
             # Otherwise, ask for missing info
             question = await self.valuation_orchestrator.generate_clarification_question(analysis)
+
+            if not session.item.country_of_origin:
+                question += "\n\nAlso, please specify the **Country of Origin** (e.g., China, USA)."
+
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
                 message=question,
@@ -513,6 +537,12 @@ class CustomsAssistant:
         # Note: In a real app, we'd iteratively update InvoiceAnalysis. 
         # For this MVP, we'll try to create ValuationInput from the combination.
         
+        # Try to extract origin from message if missing (simple heuristic via context extraction)
+        if not session.item.country_of_origin:
+            self._extract_context(session, message)
+            if session.conversation_context.detected_countries:
+                session.item.country_of_origin = session.conversation_context.detected_countries[-1].upper()
+
         # We need to merge the new info into the analysis or context
         # Simplified: Just re-analyze the concatenation or use specific extracting logic
         # For now, let's assume the orchestrator can take the previous analysis + new message
@@ -520,6 +550,9 @@ class CustomsAssistant:
         # Try to build ValuationInput (this will use defaults for anything still missing)
         val_input = await self.valuation_orchestrator.collect_missing_data(session.invoice_analysis, message)
         
+        if not session.item.country_of_origin:
+            return self._ask_for_origin(session)
+
         # We might still want to verify if critical fields are present before calculating
         # But collect_missing_data returns a valid input object (with 0s/defaults if needed)
         
@@ -535,17 +568,16 @@ class CustomsAssistant:
         
         # If no input provided, try to build from current context/analysis
         if not val_input:
-             # Fallback to creating input from analysis if it exists
-             if session.invoice_analysis:
-                 val_input = ValuationInput(
-                     base_price=session.invoice_analysis.base_price or 0,
-                     currency=session.invoice_analysis.currency or "EUR",
-                     invoice_date=date.today(), # Placeholder
-                     # Additions/Deductions could be mapped here if detailed in analysis
-                 )
-             else:
-                 # Should not happen given flow, but fail safe
-                 val_input = ValuationInput(base_price=0, currency="EUR", invoice_date=date.today())
+            # Fallback to creating input from analysis if it exists
+            if session.invoice_analysis:
+                val_input = ValuationInput(
+                    base_price=session.invoice_analysis.base_price or 0,
+                    currency=session.invoice_analysis.currency or "EUR",
+                    invoice_date=date.today(), # Placeholder
+                    # Additions/Deductions could be mapped here if detailed in analysis
+                )
+            else:
+                val_input = ValuationInput(base_price=0, currency="EUR", invoice_date=date.today())
 
         # Calculate using orchestrator
         # We need the item description for Method B/C
@@ -574,7 +606,7 @@ class CustomsAssistant:
         session.valuation = val_result
         session.stage = SessionStage.COMPLETE
         
-        origin_country = session.item.country_of_origin or "CN" # Default
+        origin_country = session.item.country_of_origin or "Unknown"
 
         return self._build_final_response(
             session,

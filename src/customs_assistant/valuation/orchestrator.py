@@ -304,7 +304,14 @@ class ValuationOrchestrator:
             return result
 
         taric_code = getattr(item_info, 'taric_code', None) or "0000000000"
-        origin_country = getattr(item_info, 'country_of_origin', None) or "CN"
+        origin_country = getattr(item_info, 'country_of_origin', None)
+
+        if not origin_country:
+            result.notes.append("WARNING: Country of origin missing. Duty calculated as 0.0%.")
+            result.duty_rate = 0.0
+            result.duty_amount = 0.0
+            result.total_landed_cost = result.customs_value
+            return result
 
         try:
             duty_rate = self.duty_service.get_duty_rate(taric_code, origin_country)
