@@ -2,6 +2,7 @@ from decimal import Decimal
 from datetime import date
 from typing import Optional, Union, List
 from pydantic import BaseModel, Field
+from customs_assistant.core.models import ValuationResult, ValuationBreakdown
 
 class Additions(BaseModel):
     """
@@ -48,18 +49,6 @@ class ValuationInput(BaseModel):
     buyer_seller_related: bool = False
     relationship_justified: bool = False
     warnings: List[str] = Field(default_factory=list)
-
-class ValuationBreakdown(BaseModel):
-    base_eur: Decimal
-    additions_eur: Decimal
-    deductions_eur: Decimal
-    total_eur: Decimal
-
-class ValuationResult(BaseModel):
-    customs_value_eur: Decimal
-    method_applied: str
-    exchange_rate_used: Decimal
-    breakdown: ValuationBreakdown
 
 class MethodNotApplicable(BaseModel):
     reason: str

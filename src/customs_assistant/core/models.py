@@ -17,6 +17,7 @@ and generating a final `ValuationResult`.
 
 from enum import Enum
 from typing import Optional
+from decimal import Decimal
 from pydantic import BaseModel, Field
 from datetime import datetime
 
@@ -237,20 +238,32 @@ class OriginResult(BaseModel):
 # Valuation Models
 # ============================================================================
 
+class ValuationBreakdown(BaseModel):
+    """Breakdown of the customs value calculation."""
+    base_eur: Decimal
+    additions_eur: Decimal
+    deductions_eur: Decimal
+    total_eur: Decimal
+
+
 class ValuationResult(BaseModel):
     """Result of customs valuation."""
-    transaction_value: float
+    transaction_value: Decimal
     currency: str
-    customs_value: float  # Final value for duty calculation
+    customs_value: Decimal  # Final value for duty calculation
     valuation_method: str = "Transaction Value (Article 70)"
     fallback_reason: Optional[str] = None
     notes: list[str] = Field(default_factory=list)
     is_related_party: bool = False
 
     # Duty and landed cost
-    duty_rate: Optional[float] = None
-    duty_amount: Optional[float] = None
-    total_landed_cost: Optional[float] = None
+    duty_rate: Optional[Decimal] = None
+    duty_amount: Optional[Decimal] = None
+    total_landed_cost: Optional[Decimal] = None
+
+    # Detailed calculation info
+    exchange_rate_used: Optional[Decimal] = None
+    breakdown: Optional[ValuationBreakdown] = None
 
 
 class InvoiceAnalysis(BaseModel):

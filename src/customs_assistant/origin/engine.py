@@ -7,6 +7,7 @@ import os
 import re
 import json
 import sqlite3
+import threading
 import logging
 from typing import Optional
 
@@ -74,6 +75,7 @@ class OriginEngine:
         """
         self.db_path = db_path or os.environ.get('ORIGIN_DB', 'origin.db')
         self.chroma_path = chroma_path or './chroma_db'
+        self._lock = threading.RLock()
         self._db = None
         self._chroma = None
         self._collection = None
@@ -85,18 +87,21 @@ class OriginEngine:
     def db(self):
         """Lazy load database connection (thread-safe)."""
         if self._db is None:
-            if os.path.exists(self.db_path):
-                # check_same_thread=False allows use across threads
-                self._db = sqlite3.connect(self.db_path, check_same_thread=False)
-                logger.info(f"Connected to origin database: {self.db_path}")
-            else:
-                logger.warning(f"Origin database not found: {self.db_path}")
-                self._db = self._create_empty_db()
+            with self._lock:
+                if self._db is None:
+                    if os.path.exists(self.db_path):
+                        # check_same_thread=False allows use across threads
+                        self._db = sqlite3.connect(self.db_path, check_same_thread=False)
+                        logger.info(f"Connected to origin database: {self.db_path}")
+                    else:
+                        logger.warning(f"Origin database not found: {self.db_path}")
+                        self._db = self._create_empty_db()
         return self._db
     
     def _create_empty_db(self):
         """Create an empty in-memory database if no data exists."""
-        db = sqlite3.connect(':memory:')
+        # check_same_thread=False needed as this db connection is shared
+        db = sqlite3.connect(':memory:', check_same_thread=False)
         db.execute('''CREATE TABLE hs_rules (
             agreement_slug TEXT, code TEXT, desc TEXT, rule TEXT,
             PRIMARY KEY (agreement_slug, code)
@@ -250,17 +255,20 @@ class OriginEngine:
         
         rules = []
         try:
-            if agreement:
-                cursor = self.db.execute(
-                    "SELECT agreement_slug, code, desc, rule FROM hs_rules WHERE agreement_slug = ?",
-                    (agreement,)
-                )
-            else:
-                cursor = self.db.execute(
-                    "SELECT agreement_slug, code, desc, rule FROM hs_rules"
-                )
+            with self._lock:
+                if agreement:
+                    cursor = self.db.execute(
+                        "SELECT agreement_slug, code, desc, rule FROM hs_rules WHERE agreement_slug = ?",
+                        (agreement,)
+                    )
+                else:
+                    cursor = self.db.execute(
+                        "SELECT agreement_slug, code, desc, rule FROM hs_rules"
+                    )
+
+                rows = cursor.fetchall()
             
-            for row in cursor:
+            for row in rows:
                 slug, code, desc, rule = row
                 if self._code_matches(hs_code, code):
                     rules.append(HSRuleSource(

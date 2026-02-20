@@ -5,10 +5,10 @@ from datetime import date, timedelta
 
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
 from customs_assistant.core.models import (
-    InvoiceAnalysis, ValuationResult as CoreValuationResult, ConfidenceLevel, Item
+    InvoiceAnalysis, ValuationResult, ConfidenceLevel, Item, ValuationBreakdown
 )
 from customs_assistant.valuation.models import (
-    ValuationInput, MethodNotApplicable, ValuationResult as CalcValuationResult, ValuationBreakdown
+    ValuationInput, MethodNotApplicable
 )
 from customs_assistant.valuation.historical_goods_models import (
     MethodBResult, MethodCResult, HistoricalGoodRecord
@@ -80,10 +80,12 @@ async def test_calculate_method_a_success(orchestrator, mock_calculator):
     input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
     item_info = MagicMock()
     
-    # Mock calculator returning CalcValuationResult
-    mock_calculator.calculate.return_value = CalcValuationResult(
-        customs_value_eur=Decimal("120.0"),
-        method_applied="Transaction Value",
+    # Mock calculator returning ValuationResult
+    mock_calculator.calculate.return_value = ValuationResult(
+        transaction_value=Decimal("100.0"),
+        currency="EUR",
+        customs_value=Decimal("120.0"),
+        valuation_method="Transaction Value",
         exchange_rate_used=Decimal("1.0"),
         breakdown=ValuationBreakdown(
             base_eur=Decimal("100.0"),
@@ -95,7 +97,7 @@ async def test_calculate_method_a_success(orchestrator, mock_calculator):
     
     result = await orchestrator.calculate(input_data, item_info)
     
-    assert result.customs_value == 120.0
+    assert result.customs_value == Decimal("120.0")
     assert result.valuation_method == "Transaction Value"
     mock_calculator.calculate.assert_called_once()
 
@@ -119,7 +121,7 @@ async def test_calculate_method_a_failure_fallback_b(orchestrator, mock_calculat
     result = await orchestrator.calculate(input_data, item_info)
     
     assert result.valuation_method == "Method B - Identical Goods"
-    assert result.customs_value == 110.0
+    assert result.customs_value == Decimal("110.0")
     mock_calculator.calculate.assert_called_once()
     mock_historical_repo.find_identical.assert_called_once()
 
@@ -147,9 +149,11 @@ async def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_
     item_info.country_of_origin = "CN"
 
     # Method A succeeds (Customs Value = 100)
-    mock_calculator.calculate.return_value = CalcValuationResult(
-        customs_value_eur=Decimal("100.0"),
-        method_applied="Transaction Value",
+    mock_calculator.calculate.return_value = ValuationResult(
+        transaction_value=Decimal("100.0"),
+        currency="EUR",
+        customs_value=Decimal("100.0"),
+        valuation_method="Transaction Value",
         exchange_rate_used=Decimal("1.0"),
         breakdown=ValuationBreakdown(
             base_eur=Decimal("100.0"),
@@ -164,10 +168,10 @@ async def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_
 
     result = await orchestrator.calculate(input_data, item_info)
 
-    assert result.customs_value == 100.0
-    assert result.duty_rate == 5.0
-    assert result.duty_amount == 5.0  # 100 * 0.05
-    assert result.total_landed_cost == 105.0
+    assert result.customs_value == Decimal("100.0")
+    assert result.duty_rate == Decimal("5.0")
+    assert result.duty_amount == Decimal("5.0")  # 100 * 0.05
+    assert result.total_landed_cost == Decimal("105.0")
 
     mock_duty_service.get_duty_rate.assert_called_with("1234567890", "CN")
 
@@ -182,9 +186,11 @@ async def test_calculate_propagates_warnings_and_breakdown(orchestrator, mock_ca
     )
     item_info = MagicMock()
     
-    mock_calculator.calculate.return_value = CalcValuationResult(
-        customs_value_eur=Decimal("1150.0"),
-        method_applied="Transaction Value",
+    mock_calculator.calculate.return_value = ValuationResult(
+        transaction_value=Decimal("1000.0"),
+        currency="EUR",
+        customs_value=Decimal("1150.0"),
+        valuation_method="Transaction Value",
         exchange_rate_used=Decimal("1.0"),
         breakdown=ValuationBreakdown(
             base_eur=Decimal("1000.0"),
@@ -197,5 +203,6 @@ async def test_calculate_propagates_warnings_and_breakdown(orchestrator, mock_ca
     result = await orchestrator.calculate(input_data, item_info)
     
     assert any("WARNING: Some warning" in note for note in result.notes)
-    assert any("Additions: +150.00 EUR" in note for note in result.notes)
+    # Check breakdown field instead of text note
+    assert result.breakdown.additions_eur == Decimal("150.0")
 
