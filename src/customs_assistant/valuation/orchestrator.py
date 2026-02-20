@@ -81,7 +81,7 @@ class ValuationOrchestrator:
         prompt = INVOICE_ANALYSIS_PROMPT.format(invoice_text=invoice_text[:15000]) # Truncate if too long
         
         try:
-            response_json = await self.llm_provider.generate_json(prompt)
+            response_json = await self.llm_provider.generate_json(prompt, temperature=0.0)
             # Normalize and validate JSON
             return InvoiceAnalysis(
                 base_price=response_json.get("base_price"),
@@ -116,7 +116,7 @@ class ValuationOrchestrator:
         )
         
         try:
-            return await self.llm_provider.generate(prompt)
+            return await self.llm_provider.generate(prompt, temperature=0.0)
         except Exception as e:
             logger.error(f"Clarification generation failed: {e}")
             return f"Please provide the following missing information: {', '.join(analysis.missing_fields)}"
@@ -128,7 +128,7 @@ class ValuationOrchestrator:
         prompt = MISSING_DATA_EXTRACTION_PROMPT.format(user_response=user_response)
         
         try:
-            updates = await self.llm_provider.generate_json(prompt)
+            updates = await self.llm_provider.generate_json(prompt, temperature=0.0)
             
             # Prepare update dictionary
             update_data = {}

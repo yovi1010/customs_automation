@@ -427,7 +427,7 @@ Output ONLY a JSON list of strings, e.g.:
             response = await self.llm.generate(
                 prompt=prompt,
                 system="You are a TARIC code generator. Output only JSON lists.",
-                temperature=0.2
+                temperature=0.0
             )
             
             json_match = re.search(r'\[.*\]', response, re.DOTALL)
