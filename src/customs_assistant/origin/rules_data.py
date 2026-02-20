@@ -36,6 +36,7 @@ class ProofOfOriginType(str, Enum):
     ORIGIN_DECLARATION = "origin_declaration"      # For approved exporters
     REX = "REX"                             # Registered Exporter System
     FORM_A = "Form A"                       # GSP certificate
+    ATR = "A.TR"                            # Customs Union movement certificate
 
 
 # ============================================================================
@@ -280,6 +281,166 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         special_provisions=[
             "Agricultural products largely excluded from FTA",
             "Protocol 3 of EU-Switzerland FTA incorporates PEM rules",
+        ]
+    ),
+
+    # --- New Agreements (CUST-007) ---
+
+    "evfta": AgreementRules(
+        agreement_slug="evfta",
+        agreement_name="EU-Vietnam Free Trade Agreement",
+        cumulation=CumulationRule(
+            cumulation_type=CumulationType.BILATERAL,
+            partner_countries=["EU", "Vietnam"],
+            diagonal_zone=None,
+            requires_supplier_declaration=True,
+            notes="Bilateral cumulation. Extended cumulation with South Korea for fabrics. Regional cumulation with ASEAN for certain fishery products (squid, octopus)."
+        ),
+        tolerance=ToleranceRule(
+            general_percent=10.0,
+            textile_percent=10.0,
+            weight_based=True,
+            notes="10% of ex-works price. For textiles, specific tolerances apply (usually by weight)."
+        ),
+        proof_requirements=ProofRequirements(
+            accepted_proofs=[
+                ProofOfOriginType.STATEMENT_ON_INVOICE,
+                ProofOfOriginType.ORIGIN_DECLARATION,
+                ProofOfOriginType.EUR1
+            ],
+            approved_exporter_threshold_eur=6000,
+            rex_applicable=True,
+            notes="EU exporters: REX system. Vietnam exporters: EUR.1 certificates."
+        ),
+        insufficient_operations=STANDARD_INSUFFICIENT_OPERATIONS,
+        special_provisions=[
+            "No duty drawback prohibition",
+            "Accounting segregation permitted",
+        ]
+    ),
+
+    "eu_korea": AgreementRules(
+        agreement_slug="eu_korea",
+        agreement_name="EU-South Korea Free Trade Agreement",
+        cumulation=CumulationRule(
+            cumulation_type=CumulationType.BILATERAL,
+            partner_countries=["EU", "South Korea"],
+            diagonal_zone=None,
+            requires_supplier_declaration=True,
+            notes="Bilateral cumulation."
+        ),
+        tolerance=ToleranceRule(
+            general_percent=10.0,
+            textile_percent=10.0,
+            weight_based=False,
+            notes="10% of ex-works price. For textiles, see product specific rules (often weight based)."
+        ),
+        proof_requirements=ProofRequirements(
+            accepted_proofs=[
+                ProofOfOriginType.ORIGIN_DECLARATION
+            ],
+            approved_exporter_threshold_eur=6000,
+            rex_applicable=False,
+            notes="Origin declaration by Approved Exporter required for consignments > 6000 EUR."
+        ),
+        insufficient_operations=STANDARD_INSUFFICIENT_OPERATIONS,
+        special_provisions=[
+            "Duty drawback allowed",
+        ]
+    ),
+
+    "eusfta": AgreementRules(
+        agreement_slug="eusfta",
+        agreement_name="EU-Singapore Free Trade Agreement",
+        cumulation=CumulationRule(
+            cumulation_type=CumulationType.BILATERAL,
+            partner_countries=["EU", "Singapore"],
+            diagonal_zone=None,
+            requires_supplier_declaration=True,
+            notes="Bilateral cumulation. ASEAN cumulation for certain materials."
+        ),
+        tolerance=ToleranceRule(
+            general_percent=10.0,
+            textile_percent=10.0,
+            weight_based=False,
+            notes="10% of ex-works price."
+        ),
+        proof_requirements=ProofRequirements(
+            accepted_proofs=[
+                ProofOfOriginType.ORIGIN_DECLARATION
+            ],
+            approved_exporter_threshold_eur=6000,
+            rex_applicable=False,
+            notes="Origin declaration by Approved Exporter required for consignments > 6000 EUR."
+        ),
+        insufficient_operations=STANDARD_INSUFFICIENT_OPERATIONS,
+        special_provisions=[
+            "Specific rules for Asian food products",
+        ]
+    ),
+
+    "eu_turkey": AgreementRules(
+        agreement_slug="eu_turkey",
+        agreement_name="EU-Turkey Customs Union",
+        cumulation=CumulationRule(
+            cumulation_type=CumulationType.DIAGONAL,
+            partner_countries=["EU", "Turkey", "Pan-Euro-Mediterranean Countries"],
+            diagonal_zone="Pan-Euro-Mediterranean zone",
+            requires_supplier_declaration=True,
+            notes="Customs Union for industrial goods (free circulation). Diagonal cumulation under PEM for agri/coal/steel products."
+        ),
+        tolerance=ToleranceRule(
+            general_percent=0.0,
+            textile_percent=0.0,
+            weight_based=False,
+            notes="Not applicable for Customs Union goods (free circulation). For preferential origin products, PEM rules apply."
+        ),
+        proof_requirements=ProofRequirements(
+            accepted_proofs=[
+                ProofOfOriginType.ATR,
+                ProofOfOriginType.EUR1,
+                ProofOfOriginType.EUR_MED
+            ],
+            approved_exporter_threshold_eur=None,
+            rex_applicable=False,
+            notes="A.TR Movement Certificate for goods in free circulation (Customs Union). EUR.1/EUR-MED for agricultural, coal, and steel products."
+        ),
+        insufficient_operations=STANDARD_INSUFFICIENT_OPERATIONS,
+        special_provisions=[
+            "Customs Union covers industrial goods and processed agricultural products",
+            "Does not cover primary agricultural products, coal, and steel (covered by separate FTA)",
+        ]
+    ),
+
+    "gsp": AgreementRules(
+        agreement_slug="gsp",
+        agreement_name="Generalised Scheme of Preferences (GSP)",
+        cumulation=CumulationRule(
+            cumulation_type=CumulationType.FULL,
+            partner_countries=["GSP Beneficiary Countries", "EU", "Norway", "Switzerland", "Turkey"],
+            diagonal_zone="GSP Regional Groups",
+            requires_supplier_declaration=True,
+            notes="Bilateral, Regional, Extended cumulation available. Cumulation with Norway, Switzerland, Turkey."
+        ),
+        tolerance=ToleranceRule(
+            general_percent=15.0,
+            textile_percent=15.0,
+            weight_based=True,
+            notes="15% of ex-works price for industrial products (except textiles). 15% by weight for agricultural products."
+        ),
+        proof_requirements=ProofRequirements(
+            accepted_proofs=[
+                ProofOfOriginType.REX,
+                ProofOfOriginType.FORM_A
+            ],
+            approved_exporter_threshold_eur=6000,
+            rex_applicable=True,
+            notes="Statement on Origin (REX) is the primary proof. Form A transition period ended."
+        ),
+        insufficient_operations=STANDARD_INSUFFICIENT_OPERATIONS,
+        special_provisions=[
+            "Product graduating mechanism",
+            "Special Incentive Arrangement (GSP+)",
         ]
     ),
 }
