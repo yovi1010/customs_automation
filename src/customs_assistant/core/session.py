@@ -549,7 +549,7 @@ class CustomsAssistant:
 
         # Calculate using orchestrator
         # We need the item description for Method B/C
-        val_result = self.valuation_orchestrator.calculate(val_input, session.item)
+        val_result = await self.valuation_orchestrator.calculate(val_input, session.item)
         
         # Duty is now handled by the orchestrator
         # Check if preferential origin applies, override duty if so

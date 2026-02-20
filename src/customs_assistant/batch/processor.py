@@ -895,7 +895,7 @@ JSON ONLY. No markdown."""
                 self.description = i.description
 
         # Calculate Customs Value
-        val_result = self.valuation_orchestrator.calculate(
+        val_result = await self.valuation_orchestrator.calculate(
             val_input, 
             BatchItemWrapper(item)
         )

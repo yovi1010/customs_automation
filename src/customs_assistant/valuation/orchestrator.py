@@ -196,7 +196,7 @@ class ValuationOrchestrator:
             buyer_seller_related=analysis.is_related_party or False
         )
 
-    def calculate(
+    async def calculate(
         self, 
         input_data: Union[ValuationInput, InvoiceAnalysis],
         item_info: Item
@@ -258,7 +258,7 @@ class ValuationOrchestrator:
                 # Use valid quantity if available, default to 1 if missing (failed extraction)
                 qty = val_input.quantity or Decimal("1")
 
-                method_b_result = self.historical_repo.find_identical(IdenticalGoodsCriteria(
+                method_b_result = await self.historical_repo.find_identical(IdenticalGoodsCriteria(
                     taric_code=taric_code,
                     country_of_origin=item_info.country_of_origin or "Unknown",
                     export_date_start=val_input.invoice_date - timedelta(days=90),
@@ -278,7 +278,7 @@ class ValuationOrchestrator:
 
             if taric_code:
                  qty = val_input.quantity or Decimal("1")
-                 method_c_result = self.historical_repo.find_similar(SimilarGoodsCriteria(
+                 method_c_result = await self.historical_repo.find_similar(SimilarGoodsCriteria(
                     taric_code=taric_code,
                     country_of_origin=item_info.country_of_origin or "Unknown",
                     export_date_start=val_input.invoice_date - timedelta(days=90),
