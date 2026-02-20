@@ -64,7 +64,7 @@ class TestContextExtraction:
         session = assistant.get_session(session_id)
         
         # Test Vietnam detection
-        assistant._extract_context(session, "importing from Vietnam to EU")
+        assistant.context_extractor.extract_context(session, "importing from Vietnam to EU")
         assert "vn" in session.conversation_context.detected_countries
         assert "eu" in session.conversation_context.detected_countries
     
@@ -74,7 +74,7 @@ class TestContextExtraction:
         session_id = assistant.create_session()
         session = assistant.get_session(session_id)
         
-        assistant._extract_context(session, "checking under EVFTA rules")
+        assistant.context_extractor.extract_context(session, "checking under EVFTA rules")
         assert session.conversation_context.detected_agreement == "EVFTA"
     
     def test_detect_agreement_from_countries(self):
@@ -82,11 +82,11 @@ class TestContextExtraction:
         assistant = CustomsAssistant()
         
         # EU-Vietnam should suggest EVFTA
-        agreement = assistant._detect_agreement("EU", "Vietnam")
+        agreement = assistant.context_extractor.detect_agreement("EU", "Vietnam")
         assert agreement == "EVFTA"
         
         # EU-UK should suggest TCA
-        agreement = assistant._detect_agreement("EU", "UK")
+        agreement = assistant.context_extractor.detect_agreement("EU", "UK")
         assert agreement == "EU-UK TCA"
 
 

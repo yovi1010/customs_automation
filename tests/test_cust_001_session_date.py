@@ -59,7 +59,7 @@ async def test_session_date_import_fix():
 
         # This call triggers date.today() internally if val_input is None
         try:
-            await assistant._run_valuation_calculation(session, val_input=None)
+            await assistant.conversation_handler._run_valuation_calculation(session, val_input=None)
         except NameError as e:
             pytest.fail(f"NameError raised: {e} - likely missing 'from datetime import date'")
         except Exception as e:

@@ -59,9 +59,8 @@ async def test_process_single_item_passes_language():
         confidence=ConfidenceLevel.HIGH
     ))
 
-    # Mock valuation orchestrator
     processor.valuation_orchestrator = MagicMock()
-    processor.valuation_orchestrator.calculate = MagicMock(return_value=MagicMock(
+    processor.valuation_orchestrator.calculate = AsyncMock(return_value=MagicMock(
         customs_value=100.0,
         transaction_value=100.0,
         notes=[],
@@ -113,7 +112,7 @@ async def test_process_single_item_language_override():
         qualifies_preferential=False,
         agreement="None", confidence=ConfidenceLevel.HIGH
     ))
-    processor.valuation_orchestrator.calculate = MagicMock(return_value=MagicMock(
+    processor.valuation_orchestrator.calculate = AsyncMock(return_value=MagicMock(
         customs_value=100.0,
         transaction_value=100.0,
         notes=[],
