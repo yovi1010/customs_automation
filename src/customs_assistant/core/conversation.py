@@ -360,9 +360,15 @@ class ConversationHandler:
                     base_price=session.invoice_analysis.base_price or 0,
                     currency=session.invoice_analysis.currency or "EUR",
                     invoice_date=date.today(),
+                    incoterm=session.invoice_analysis.incoterm or "CIF",
                 )
             else:
                 val_input = ValuationInput(base_price=0, currency="EUR", invoice_date=date.today())
+
+        # Sync back to context for the formatter
+        session.conversation_context.invoice_value = float(val_input.base_price)
+        session.conversation_context.currency = val_input.currency
+        session.conversation_context.incoterm = val_input.incoterm
 
         val_result = await self.valuation_orchestrator.calculate(val_input, session.item)
         
