@@ -16,6 +16,13 @@ from customs_assistant.valuation.historical_goods_models import (
 from customs_assistant.core.config import get_config
 
 class HistoricalGoodsRepository:
+    """
+    Repository for historical goods valuation data.
+
+    Uses SQLite for storage. Methods are async wrappers around synchronous DB operations.
+    Thread safety is ensured by creating a new SQLite connection for each operation
+    (avoiding shared connections across threads).
+    """
     def __init__(self, db_path: str = None):
         if db_path is None:
             # Use configured data path

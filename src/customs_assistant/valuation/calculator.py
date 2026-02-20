@@ -100,8 +100,10 @@ class ValuationCalculator:
              raise ValueError("Calculated customs value is negative.")
 
         return ValuationResult(
-            customs_value_eur=customs_value,
-            method_applied="Method A - Transaction Value",
+            transaction_value=base_eur,
+            currency="EUR",
+            customs_value=customs_value,
+            valuation_method="Method A - Transaction Value",
             exchange_rate_used=rate,
             breakdown=ValuationBreakdown(
                 base_eur=base_eur,

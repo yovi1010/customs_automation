@@ -46,8 +46,8 @@ def test_calculate_simple_eur(mock_currency_service):
     result = calculator.calculate(input_data)
 
     assert isinstance(result, ValuationResult)
-    assert result.customs_value_eur == Decimal("1000.00")
-    assert result.method_applied == "Method A - Transaction Value"
+    assert result.customs_value == Decimal("1000.00")
+    assert result.valuation_method == "Method A - Transaction Value"
 
 def test_calculate_usd_with_adjustments(mock_currency_service):
     calculator = ValuationCalculator(currency_service=mock_currency_service)
@@ -77,7 +77,7 @@ def test_calculate_usd_with_adjustments(mock_currency_service):
     assert result.breakdown.base_eur == Decimal("1000.00")
     assert result.breakdown.additions_eur == Decimal("100.00")
     assert result.breakdown.deductions_eur == Decimal("50.00")
-    assert result.customs_value_eur == Decimal("1050.00")
+    assert result.customs_value == Decimal("1050.00")
     assert result.exchange_rate_used == Decimal("1.1")
 
 def test_related_party_rejection(mock_currency_service):

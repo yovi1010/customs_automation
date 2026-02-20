@@ -1,6 +1,8 @@
 import datetime
 import logging
 import sqlite3
+import threading
+import time
 import xml.etree.ElementTree as ET
 from decimal import Decimal
 from typing import Optional, Tuple
@@ -25,26 +27,31 @@ class CurrencyService:
     def __init__(self, config: Optional[ECBConfig] = None, db_path: Optional[str] = None):
         self.config = config or get_ecb_config()
         self.db_path = db_path or self.config.db_path
+        self._lock = threading.RLock()
+        # check_same_thread=False is required to share connection across threads,
+        # but access must be serialized via lock.
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._init_db()
 
     def _init_db(self):
-        self._conn.execute("""
-            CREATE TABLE IF NOT EXISTS rates (
-                currency TEXT,
-                rate TEXT,
-                reference_date DATE,
-                fetched_at TIMESTAMP,
-                PRIMARY KEY (currency, reference_date)
-            )
-        """)
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute("""
+                CREATE TABLE IF NOT EXISTS rates (
+                    currency TEXT,
+                    rate TEXT,
+                    reference_date DATE,
+                    fetched_at TIMESTAMP,
+                    PRIMARY KEY (currency, reference_date)
+                )
+            """)
+            self._conn.commit()
 
     def close(self):
         """Close the database connection."""
-        if self._conn:
-            self._conn.close()
-            self._conn = None
+        with self._lock:
+            if self._conn:
+                self._conn.close()
+                self._conn = None
 
     def __del__(self):
         try:
@@ -125,31 +132,34 @@ class CurrencyService:
             ) from e
 
     def _get_cached_rate(self, currency: str, date: datetime.date) -> Optional[Decimal]:
-        cursor = self._conn.execute(
-            "SELECT rate FROM rates WHERE currency = ? AND reference_date = ?",
-            (currency, date.isoformat())
-        )
-        row = cursor.fetchone()
+        with self._lock:
+            cursor = self._conn.execute(
+                "SELECT rate FROM rates WHERE currency = ? AND reference_date = ?",
+                (currency, date.isoformat())
+            )
+            row = cursor.fetchone()
         if row:
             return Decimal(row[0])
         return None
 
     def _get_latest_cached_before(self, currency: str, date: datetime.date) -> Optional[Tuple[Decimal, datetime.date]]:
-        cursor = self._conn.execute(
-            "SELECT rate, reference_date FROM rates WHERE currency = ? AND reference_date < ? ORDER BY reference_date DESC LIMIT 1",
-            (currency, date.isoformat())
-        )
-        row = cursor.fetchone()
+        with self._lock:
+            cursor = self._conn.execute(
+                "SELECT rate, reference_date FROM rates WHERE currency = ? AND reference_date < ? ORDER BY reference_date DESC LIMIT 1",
+                (currency, date.isoformat())
+            )
+            row = cursor.fetchone()
         if row:
             return Decimal(row[0]), datetime.date.fromisoformat(row[1])
         return None
 
     def _cache_rate(self, currency: str, rate: Decimal, date: datetime.date):
-        with self._conn:
-            self._conn.execute(
-                "INSERT OR REPLACE INTO rates (currency, rate, reference_date, fetched_at) VALUES (?, ?, ?, ?)",
-                (currency, str(rate), date.isoformat(), datetime.datetime.now().isoformat())
-            )
+        with self._lock:
+            with self._conn:
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO rates (currency, rate, reference_date, fetched_at) VALUES (?, ?, ?, ?)",
+                    (currency, str(rate), date.isoformat(), datetime.datetime.now().isoformat())
+                )
 
     def _fetch_from_ecb(self, currency: str, date: datetime.date) -> Tuple[Decimal, datetime.date]:
         # SDMX URL
@@ -162,10 +172,45 @@ class CurrencyService:
             "detail": "dataonly"
         }
 
-        response = httpx.get(url, params=params, timeout=10)
-        if response.status_code == 404:
-             raise UnsupportedCurrencyError(f"Currency {currency} not found in ECB data")
-        response.raise_for_status()
+        max_retries = 3
+        last_exception = None
+
+        for attempt in range(max_retries):
+            try:
+                response = httpx.get(url, params=params, timeout=10)
+
+                if response.status_code == 404:
+                    raise UnsupportedCurrencyError(f"Currency {currency} not found in ECB data")
+
+                if response.status_code == 502:
+                    logger.warning(f"502 Bad Gateway from ECB (attempt {attempt+1}/{max_retries}). Retrying...")
+                    time.sleep(1 * (2 ** attempt))
+                    if attempt == max_retries - 1:
+                        response.raise_for_status() # Will raise 502 error
+                    continue
+
+                response.raise_for_status()
+                break # Success
+
+            except (httpx.TimeoutException, httpx.NetworkError) as e:
+                last_exception = e
+                logger.warning(f"Network error fetching from ECB (attempt {attempt+1}/{max_retries}): {e}")
+                if attempt < max_retries - 1:
+                    time.sleep(1 * (2 ** attempt))
+                else:
+                    raise last_exception
+            except Exception as e:
+                # If it's the UnsupportedCurrencyError, re-raise immediately
+                if isinstance(e, UnsupportedCurrencyError):
+                    raise
+                # Other HTTP errors
+                raise e
+        else:
+            # If loop finished without breaking
+            if last_exception:
+                raise last_exception
+            # Fallback if somehow loop exits without exception (e.g. 502 flow without explicit raise)
+            raise ValueError(f"Failed to fetch rate for {currency} after {max_retries} attempts")
 
         # Parse XML
         try:

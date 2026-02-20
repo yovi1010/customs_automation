@@ -72,14 +72,18 @@ def test_fetch_from_ecb_mocked(service):
     with patch("httpx.get") as mock_get:
         mock_response = MagicMock()
         mock_response.status_code = 200
-        # Minimal SDMX XML mock
+        # Minimal SDMX XML mock (Generic Data Format 2.1)
         xml_content = """
-        <message:GenericData xmlns:message="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/message">
-            <DataSet>
-                <Series>
-                    <Obs TIME_PERIOD="2023-09-20" OBS_VALUE="1.0713"/>
-                </Series>
-            </DataSet>
+        <message:GenericData xmlns:message="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/message"
+                             xmlns:generic="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/data/generic">
+            <message:DataSet>
+                <generic:Series>
+                    <generic:Obs>
+                        <generic:ObsDimension value="2023-09-20"/>
+                        <generic:ObsValue value="1.0713"/>
+                    </generic:Obs>
+                </generic:Series>
+            </message:DataSet>
         </message:GenericData>
         """
         mock_response.content = xml_content.encode('utf-8')

@@ -14,13 +14,12 @@ from typing import Optional, List, Dict, Any, Union
 
 from customs_assistant.core.models import (
     InvoiceAnalysis,
-    ValuationResult as CoreValuationResult,
+    ValuationResult,
     ConfidenceLevel,
     Item,
 )
 from customs_assistant.valuation.models import (
     ValuationInput,
-    ValuationResult as CalcValuationResult,
     MethodNotApplicable,
     Additions,
     Deductions
@@ -265,7 +264,7 @@ class ValuationOrchestrator:
         self, 
         input_data: Union[ValuationInput, InvoiceAnalysis],
         item_info: Item
-    ) -> CoreValuationResult:
+    ) -> ValuationResult:
         """
         Execute the valuation method hierarchy (Method A -> B -> C).
         """
@@ -285,21 +284,11 @@ class ValuationOrchestrator:
         try:
             result = self.calculator.calculate(val_input)
             
-            if isinstance(result, CalcValuationResult):
-                # Convert to CoreValuationResult
-                core_result = CoreValuationResult(
-                    transaction_value=float(result.breakdown.base_eur), # Approx mapping
-                    currency="EUR",
-                    customs_value=float(result.customs_value_eur),
-                    valuation_method=result.method_applied,
-                    notes=[f"Calculated using Method A. Exchange rate: {result.exchange_rate_used}"]
-                )
-                
-                # Add breakdown to notes (since specific adjustments list was removed)
-                if result.breakdown.additions_eur > 0:
-                    core_result.notes.append(f"Additions: +{result.breakdown.additions_eur:,.2f} EUR")
-                if result.breakdown.deductions_eur > 0:
-                    core_result.notes.append(f"Deductions: -{result.breakdown.deductions_eur:,.2f} EUR")
+            if isinstance(result, ValuationResult):
+                core_result = result
+                # Ensure notes are populated with extra info if needed
+                if not core_result.notes:
+                    core_result.notes = []
                 
                 # Add preprocessor warnings to notes
                 for warning in val_input.warnings:
@@ -363,7 +352,7 @@ class ValuationOrchestrator:
         # Enrich with duty calculation
         return self._enrich_with_duty(core_result, item_info)
 
-    def _enrich_with_duty(self, result: CoreValuationResult, item_info: Item) -> CoreValuationResult:
+    def _enrich_with_duty(self, result: ValuationResult, item_info: Item) -> ValuationResult:
         """Enrich the valuation result with duty calculation."""
         if result.valuation_method == "Failed":
             return result
@@ -373,24 +362,30 @@ class ValuationOrchestrator:
 
         if not origin_country:
             result.notes.append("WARNING: Country of origin missing. Duty calculated as 0.0%.")
-            result.duty_rate = 0.0
-            result.duty_amount = 0.0
+            result.duty_rate = Decimal("0.0")
+            result.duty_amount = Decimal("0.0")
             result.total_landed_cost = result.customs_value
             return result
 
         try:
-            duty_rate = self.duty_service.get_duty_rate(taric_code, origin_country)
-            result.duty_rate = duty_rate if duty_rate is not None else 0.0
+            duty_rate_float = self.duty_service.get_duty_rate(taric_code, origin_country)
 
-            result.duty_amount = float(Decimal(str(result.customs_value)) * (Decimal(str(result.duty_rate)) / 100))
-            result.total_landed_cost = result.customs_value + result.duty_amount
+            if duty_rate_float is not None:
+                result.duty_rate = Decimal(str(duty_rate_float))
+                result.duty_amount = result.customs_value * (result.duty_rate / Decimal("100"))
+                result.total_landed_cost = result.customs_value + result.duty_amount
 
-            # Add note about duty
-            result.notes.append(f"Duty Rate: {result.duty_rate}% (TARIC {taric_code}, Origin {origin_country})")
+                # Add note about duty
+                result.notes.append(f"Duty Rate: {result.duty_rate}% (TARIC {taric_code}, Origin {origin_country})")
+            else:
+                result.duty_rate = Decimal("0.0")
+                result.duty_amount = Decimal("0.0")
+                result.total_landed_cost = result.customs_value
+
         except Exception as e:
             logger.warning(f"Failed to calculate duty: {e}")
-            result.duty_rate = 0.0
-            result.duty_amount = 0.0
+            result.duty_rate = Decimal("0.0")
+            result.duty_amount = Decimal("0.0")
             result.total_landed_cost = result.customs_value
             result.notes.append("Duty calculation failed.")
 
@@ -401,7 +396,7 @@ class ValuationOrchestrator:
         historical_result: Union[MethodBResult, MethodCResult], 
         target_currency: str = "EUR",
         invoice_date: date = None
-    ) -> CoreValuationResult:
+    ) -> ValuationResult:
         """Convert a historical finding into a valuation result, handling currency conversion."""
         
         # Historical value is in EUR
@@ -419,28 +414,28 @@ class ValuationOrchestrator:
                 # Fallback to EUR if conversion fails
                 target_currency = "EUR"
         
-        return CoreValuationResult(
-            transaction_value=0, # Not applicable
+        return ValuationResult(
+            transaction_value=Decimal("0"), # Not applicable
             currency=target_currency,
-            customs_value=float(final_value),
+            customs_value=final_value,
             valuation_method=historical_result.method,
             notes=[f"Based on historical record: {historical_result.matched_record.taric_code}", 
                    f"Scaled by {historical_result.adjustment_factor:.2f}x"],
             fallback_reason=None
         )
 
-    def _create_failure_result(self, reason: str) -> CoreValuationResult:
+    def _create_failure_result(self, reason: str) -> ValuationResult:
         """Create a placeholder result when valuation fails completely."""
-        return CoreValuationResult(
-            transaction_value=0,
+        return ValuationResult(
+            transaction_value=Decimal("0"),
             currency="EUR",
-            customs_value=0,
+            customs_value=Decimal("0"),
             valuation_method="Failed",
             fallback_reason=reason,
             notes=[reason]
         )
 
-    async def generate_valuation_response(self, result: CoreValuationResult) -> str:
+    async def generate_valuation_response(self, result: ValuationResult) -> str:
         """
         Generate a human-readable summary of the valuation result.
         """
