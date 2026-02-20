@@ -76,7 +76,7 @@ def generate_excel(items: list[ProcessedLineItem]) -> bytes:
                 try:
                     if len(str(cell.value)) > max_length:
                         max_length = len(str(cell.value))
-                except:
+                except Exception:
                     pass
 
             # Set width with some padding, max out at 50

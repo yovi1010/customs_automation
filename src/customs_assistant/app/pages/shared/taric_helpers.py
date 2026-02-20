@@ -424,7 +424,7 @@ def render_classification_details(classification_result, lang: str = "en") -> ht
                 data = py_json.loads(text)
                 if isinstance(data, dict):
                     return data.get("reasoning", data.get("text", text))
-            except:
+            except Exception:
                 # Handle truncated JSON
                 import re as py_re
                 # Try to extract content between "reasoning": "..."

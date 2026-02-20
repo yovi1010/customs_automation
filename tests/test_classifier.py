@@ -3,6 +3,7 @@ Tests for TARIC classifier.
 """
 
 import pytest
+from unittest.mock import MagicMock, patch
 from customs_assistant.core.models import Item, ConfidenceLevel
 from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.classification.context import ContextEngine
@@ -33,7 +34,12 @@ class TestContextEngine:
 class TestClassifierParsing:
     """Test response parsing."""
     
-    def test_parse_valid_json(self):
+    @patch("customs_assistant.classification.classifier.get_llm_provider")
+    @patch("customs_assistant.classification.classifier.BTISearchEngine")
+    @patch("customs_assistant.classification.classifier.ECJSearchEngine")
+    @patch("customs_assistant.classification.classifier.TaricDutyService")
+    @patch("customs_assistant.classification.classifier.ContextEngine")
+    def test_parse_valid_json(self, mock_llm, mock_bti, mock_ecj, mock_duty, mock_context):
         """Should parse valid JSON response."""
         classifier = TARICClassifier()
         
@@ -56,7 +62,12 @@ class TestClassifierParsing:
         assert result.confidence == ConfidenceLevel.HIGH
         assert not result.needs_clarification
     
-    def test_parse_clarification_request(self):
+    @patch("customs_assistant.classification.classifier.get_llm_provider")
+    @patch("customs_assistant.classification.classifier.BTISearchEngine")
+    @patch("customs_assistant.classification.classifier.ECJSearchEngine")
+    @patch("customs_assistant.classification.classifier.TaricDutyService")
+    @patch("customs_assistant.classification.classifier.ContextEngine")
+    def test_parse_clarification_request(self, mock_llm, mock_bti, mock_ecj, mock_duty, mock_context):
         """Should detect clarification request."""
         classifier = TARICClassifier()
         

@@ -9,7 +9,6 @@ Extract the following fields:
 1. **Total Invoice Value** (base_price): The total amount to be paid.
 2. **Currency**: The currency code (e.g., EUR, USD, GBP).
 3. **Invoice Date**: The date of the invoice (YYYY-MM-DD).
-3. **Invoice Date**: The date of the invoice (YYYY-MM-DD).
 4. **Incoterm**: The delivery term (e.g., CIF, FOB, EXW, DDP).
 5. **Quantity & Unit**: Total quantity of goods and the unit of measure (e.g., 1000 pcs, 500 kg).
 6. **Additions**: Any costs NOT included in the price that must be ADDED to the customs value (Article 71 UCC), such as:

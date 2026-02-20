@@ -135,7 +135,7 @@ def _extract_text_from_supporting_doc(content: str, filename: str) -> str:
                     text += page.extract_text() or ""
                 if text.strip():
                     return f"\n--- {filename} ---\n{text[:3000]}"
-            except:
+            except Exception:
                 pass
         
         if ext in ['png', 'jpg', 'jpeg', 'gif', 'webp']:
@@ -147,7 +147,7 @@ def _extract_text_from_supporting_doc(content: str, filename: str) -> str:
                 import io
                 df = pd.read_excel(io.BytesIO(decoded), nrows=50)
                 return f"\n--- {filename} ---\n{df.to_string()[:3000]}"
-            except:
+            except Exception:
                 pass
         
         return f"\n--- {filename} ---\n[Unable to extract text]"

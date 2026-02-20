@@ -56,7 +56,7 @@ def render_chat_history(messages, pending_message=None, is_loading=False):
             try:
                 ts = datetime.fromisoformat(msg["timestamp"])
                 timestamp = ts.strftime("%H:%M")
-            except:
+            except Exception:
                 pass
         
         if msg["role"] == "user":
