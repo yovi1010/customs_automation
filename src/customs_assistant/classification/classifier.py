@@ -173,7 +173,7 @@ class TARICClassifier:
         # Validate and Refine if necessary
         if result.taric_code and not result.needs_clarification:
             # Check if declarable
-            is_valid = self.duty_service.check_declarable(result.taric_code)
+            is_valid = await self.duty_service.check_declarable(result.taric_code)
             
             if not is_valid:
                 logger.warning(f"Initial code {result.taric_code} is NOT declarable. Attempting refinement...")
@@ -272,7 +272,7 @@ Respond with JSON:
                 continue
             sub_code = code[:length]
             # Use improved check_exists (measures check)
-            if self.duty_service.check_exists(sub_code):
+            if await self.duty_service.check_exists(sub_code):
                 valid_prefix = sub_code
                 logger.info(f"Found valid prefix: {valid_prefix} (len {length})")
                 break
@@ -292,7 +292,7 @@ Respond with JSON:
         final_code = None
         for candidate in candidates:
             # Validate each candidate directly. MUST be declarable.
-            if self.duty_service.check_exists(candidate) and self.duty_service.check_declarable(candidate):
+            if await self.duty_service.check_exists(candidate) and await self.duty_service.check_declarable(candidate):
                 final_code = candidate
                 break
         
@@ -313,7 +313,7 @@ Respond with JSON:
             logger.warning("LLM candidate validation failed. Trying direct cache fallback...")
             for prefix_len in [8, 6, 4]:
                 short_prefix = code[:prefix_len]
-                fallback_codes = self.duty_service.get_valid_children(short_prefix, max_results=3)
+                fallback_codes = await self.duty_service.get_valid_children(short_prefix, max_results=3)
                 if fallback_codes:
                     fallback_code = fallback_codes[0][0]  # Take first valid code
                     logger.info(f"Cache fallback successful: {fallback_code}")
@@ -346,7 +346,7 @@ Respond with JSON:
             if prefix_len > len(prefix):
                 continue
             check_prefix = prefix[:prefix_len]
-            valid_codes = self.duty_service.get_valid_children(check_prefix, max_results=30)
+            valid_codes = await self.duty_service.get_valid_children(check_prefix, max_results=30)
             if valid_codes:
                 used_prefix = check_prefix
                 logger.info(f"Found valid codes using prefix {check_prefix} (original: {prefix})")
