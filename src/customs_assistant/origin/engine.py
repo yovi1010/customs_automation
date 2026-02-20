@@ -5,6 +5,7 @@ Simplified version for unified customs assistant.
 
 import os
 import re
+import json
 import sqlite3
 import logging
 from typing import Optional
@@ -16,9 +17,7 @@ from customs_assistant.core.models import (
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_origin_config
 from customs_assistant.origin.rules_data import (
-    get_agreement_rules, get_all_agreement_slugs,
-    get_cumulation_summary, get_tolerance_summary, get_proof_summary,
-    AGREEMENT_RULES, CumulationType
+    get_agreement_rules, CumulationType, ProofOfOriginType
 )
 
 logger = logging.getLogger(__name__)
@@ -309,12 +308,10 @@ class OriginEngine:
         
         # For PEM with diagonal cumulation potential, recommend EUR-MED
         if agreement in ('pem_2023', 'eu_switzerland'):
-            from customs_assistant.origin.rules_data import ProofOfOriginType
             if ProofOfOriginType.EUR_MED in proofs:
                 return "EUR-MED (recommended for potential diagonal cumulation)"
         
         # For self-certification agreements, recommend statement
-        from customs_assistant.origin.rules_data import ProofOfOriginType
         if ProofOfOriginType.STATEMENT_ON_INVOICE in proofs:
             return "Statement on Invoice (self-certification)"
         if ProofOfOriginType.ORIGIN_DECLARATION in proofs:
@@ -442,7 +439,6 @@ IMPORTANT:
         )
         
         # Parse JSON response
-        import json
         
         # Try 1: Look for ```json fenced block
         json_match = re.search(r'```(?:json)?\s*(.*?)\s*```', response, re.DOTALL)
