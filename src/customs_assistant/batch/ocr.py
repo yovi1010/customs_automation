@@ -1,0 +1,225 @@
+import base64
+import io
+import json
+import logging
+from datetime import datetime, date
+from typing import Dict, List, Optional, Tuple
+
+import pandas as pd
+
+try:
+    import pypdf
+    HAS_PYPDF = True
+except ImportError:
+    HAS_PYPDF = False
+
+try:
+    from mistralai import Mistral
+    HAS_MISTRAL = True
+except ImportError:
+    HAS_MISTRAL = False
+
+from customs_assistant.batch.models import UploadedInvoice
+from customs_assistant.core.llm_providers import get_llm_provider
+from customs_assistant.core.config import get_valuation_config, get_settings
+from customs_assistant.core.utils import retry_async
+
+logger = logging.getLogger(__name__)
+
+
+class DocumentExtractor:
+    """Extracts text and structured data from uploaded invoices."""
+
+    def _extract_pdf_text(self, content: bytes) -> str:
+        """Extract text from PDF bytes."""
+        if not HAS_PYPDF:
+            logger.warning("pypdf not installed, cannot extract PDF text")
+            return ""
+        try:
+            reader = pypdf.PdfReader(io.BytesIO(content))
+            text_parts = []
+            for page in reader.pages:
+                text_parts.append(page.extract_text() or "")
+            return "\n".join(text_parts)
+        except Exception as e:
+            logger.error(f"PDF extraction failed: {e}")
+            return ""
+
+    def _extract_excel_text(self, content: bytes) -> str:
+        """Extract text from Excel bytes as CSV-like format. Reads all sheets."""
+        try:
+            excel_file = io.BytesIO(content)
+            # Read all sheets
+            all_sheets = pd.read_excel(excel_file, sheet_name=None)
+            
+            combined_text = []
+            for sheet_name, df in all_sheets.items():
+                if not df.empty:
+                    combined_text.append(f"=== Sheet: {sheet_name} ===")
+                    combined_text.append(df.to_csv(index=False))
+            
+            return "\n\n".join(combined_text) if combined_text else ""
+        except Exception as e:
+            logger.error(f"Excel extraction failed: {e}")
+            return ""
+
+    def _extract_with_mistral_ocr(self, content: bytes, max_retries: int = 3) -> str:
+        """Extract text from PDF using Mistral OCR with retry for transient errors."""
+        api_key = get_settings().mistral_api_key
+        if not api_key or not HAS_MISTRAL:
+            logger.warning("Mistral OCR requested but not available (key missing or lib missing)")
+            return ""
+
+        import time
+        last_exception = None
+        for attempt in range(max_retries):
+            try:
+                client = Mistral(api_key=api_key)
+                b64_content = base64.b64encode(content).decode('utf-8')
+                
+                # Use data URI for file content
+                response = client.ocr.process(
+                    document={
+                        "type": "document_url",
+                        "document_url": f"data:application/pdf;base64,{b64_content}"
+                    },
+                    model="mistral-ocr-latest"
+                )
+                
+                # Combine pages
+                full_text = []
+                for page in response.pages:
+                    full_text.append(page.markdown)
+                    
+                return "\n\n".join(full_text)
+                
+            except Exception as e:
+                last_exception = e
+                error_str = str(e).lower()
+                is_transient = any(x in error_str for x in [
+                    '500', '503', '502', '429', 'rate limit', 'timeout',
+                    'connection', 'internal_server_error', 'service unavailable',
+                    'temporarily', 'overloaded', 'capacity'
+                ])
+                if not is_transient or attempt == max_retries - 1:
+                    logger.error(f"Mistral OCR failed (attempt {attempt + 1}/{max_retries}): {e}")
+                    return ""
+                delay = 2 ** attempt
+                logger.warning(f"Mistral OCR transient error (attempt {attempt + 1}/{max_retries}): {e}. Retrying in {delay}s...")
+                time.sleep(delay)
+        
+        logger.error(f"Mistral OCR failed after {max_retries} attempts: {last_exception}")
+        return ""
+
+    async def extract_items(self, invoice: UploadedInvoice) -> Tuple[List[Dict], Optional[date]]:
+        """
+        Extract line items from invoice using LLM (Mistral/GPT/Gemini).
+        """
+        config = get_valuation_config()
+        provider = get_llm_provider(config)
+        
+        prompt = """
+        Extract all line items and the invoice date from this invoice.
+        Return a JSON object with:
+        - "invoice_date": string (date in DD-MM-YYYY format, extracted from the document header/metadata)
+        - "items": a list of objects, each with:
+          - "description": string (detailed product description)
+          - "value": number (unit price * quantity, or total line value)
+          - "currency": string (ISO code, e.g., EUR, USD)
+          - "incoterm": string (if available, e.g., CIF, FOB)
+          - "origin_country": string (ISO 2 code if available, e.g., CN, US)
+        
+        If the file is an image, extract purely from visual data.
+        JSON ONLY. No markdown formatting.
+        """
+        
+        try:
+            # Check if OCR is already verified - skip re-extraction
+            if invoice.ocr_verified and invoice.additional_context:
+                logger.info(f"Using OCR-verified text, skipping re-extraction. Length: {len(invoice.additional_context)}")
+                full_prompt = f"{prompt}\n\nInvoice Content:\n{invoice.additional_context}"
+                response = await retry_async(provider.generate, full_prompt, json_mode=True)
+
+            else:
+                # Inject additional context for all other paths
+                context_injection = ""
+                if invoice.additional_context:
+                    context_injection = f"\n\nAdditional context from user:\n{invoice.additional_context}"
+                    logger.info(f"Using user context: {len(invoice.additional_context)} chars")
+
+                if invoice.file_type in ["png", "jpg", "jpeg"]:
+                    # Image processing
+                    b64_img = base64.b64encode(invoice.raw_content).decode('utf-8')
+                    # Inject context into prompt
+                    final_prompt = prompt + context_injection
+                    response = await retry_async(provider.generate_with_image, final_prompt, b64_img, json_mode=True)
+                elif invoice.file_type == "pdf":
+                    # PDF processing - Try Mistral OCR first if configured
+                    mistral_key = get_settings().mistral_api_key
+                    mistral_text = ""
+
+                    if mistral_key:
+                        logger.info("Attempting extraction with Mistral OCR")
+                        mistral_text = self._extract_with_mistral_ocr(invoice.raw_content)
+
+                    if mistral_text:
+                        full_prompt = f"{prompt}\n\nInvoice Content (OCR):\n{mistral_text}" + context_injection
+                        response = await retry_async(provider.generate, full_prompt, json_mode=True)
+                    else:
+                        # Fallback to local pypdf
+                        logger.info("Falling back to local pypdf extraction")
+                        text_content = self._extract_pdf_text(invoice.raw_content)
+                        if not text_content.strip():
+                            # Fail loudly instead of sending bad image to generic LLM
+                            raise ValueError("Could not extract text from PDF. Please use a text-based PDF or configure Mistral OCR for scanned documents.")
+
+                        full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}" + context_injection
+                        response = await retry_async(provider.generate, full_prompt, json_mode=True)
+                elif invoice.file_type in ["xlsx", "xls"]:
+                    # Excel processing
+                    text_content = self._extract_excel_text(invoice.raw_content)
+                    full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}" + context_injection
+                    response = await retry_async(provider.generate, full_prompt, json_mode=True)
+                else:
+                    # CSV/Text processing
+                    try:
+                        text_content = invoice.raw_content.decode('utf-8')
+                    except UnicodeDecodeError:
+                        text_content = invoice.raw_content.decode('latin-1')
+                    
+                    full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}" + context_injection
+                    response = await retry_async(provider.generate, full_prompt, json_mode=True)
+
+            # Clean response (remove markdown if present)
+            cleaned = response.replace("```json", "").replace("```", "").strip()
+            try:
+                data = json.loads(cleaned)
+            except json.JSONDecodeError as je:
+                logger.error(f"JSON parsing failed: {je}. Raw response: {cleaned[:500]}")
+                # Try to extract JSON from the response if it's embedded in text
+                import re
+                json_match = re.search(r'\{.*\}', cleaned, re.DOTALL)
+                if json_match:
+                    try:
+                        data = json.loads(json_match.group())
+                        logger.info("Successfully extracted JSON from malformed response")
+                    except json.JSONDecodeError:
+                        raise ValueError(f"Could not parse LLM response as JSON. Response started with: {cleaned[:200]}")
+                else:
+                    raise ValueError(f"Could not parse LLM response as JSON. Response started with: {cleaned[:200]}")
+            # Parse invoice date (DD-MM-YYYY format)
+            invoice_date = None
+            raw_date = data.get("invoice_date")
+            if raw_date:
+                try:
+                    invoice_date = datetime.strptime(raw_date, "%d-%m-%Y").date()
+                    logger.info(f"Extracted invoice date: {invoice_date.isoformat()}")
+                except ValueError:
+                    logger.warning(f"Could not parse invoice date '{raw_date}', falling back to today")
+
+            return data.get("items", []), invoice_date
+            
+        except Exception as e:
+            logger.error(f"Extraction failed: {e}")
+            # Fallback/Mock for demo if extraction fails heavily
+            raise e

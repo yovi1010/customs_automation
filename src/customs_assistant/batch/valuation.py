@@ -1,0 +1,205 @@
+import json
+import logging
+import re
+from datetime import date
+from decimal import Decimal
+from typing import Optional
+
+from customs_assistant.batch.models import ProcessedLineItem, BatchJob, SupportingDocContext, ConfidenceLevel, ItemStatus
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+from customs_assistant.valuation.models import ValuationInput
+from customs_assistant.core.llm_providers import get_llm_provider
+from customs_assistant.core.config import get_valuation_config
+from customs_assistant.core.utils import retry_async
+from customs_assistant.batch.classification import generate_clarification_prompt_llm
+from customs_assistant.app.i18n import t
+
+logger = logging.getLogger(__name__)
+
+
+class BatchValuator:
+    """Handles valuation, duty calculation, and clarification for batch items."""
+
+    def __init__(self, valuation_orchestrator: Optional[ValuationOrchestrator] = None):
+        self.valuation_orchestrator = valuation_orchestrator or ValuationOrchestrator()
+
+    async def extract_supporting_context(self, additional_context_text: str) -> SupportingDocContext:
+        """
+        One-time LLM extraction of structured metadata from all supporting documents.
+        This runs once per job, before item processing begins.
+        """
+        if not additional_context_text or len(additional_context_text.strip()) < 20:
+            return SupportingDocContext(raw_summary=additional_context_text)
+
+        config = get_valuation_config()
+        provider = get_llm_provider(config)
+
+        prompt = f"""Analyze these supporting documents from a customs declaration file.
+Extract ALL relevant structured information.
+
+SUPPORTING DOCUMENTS:
+{additional_context_text[:8000]}
+
+Return a JSON object with these fields (use null if not found):
+{{
+    "origin_certificates": [
+        {{"country": "XX", "cert_type": "EUR.1|Form A|supplier declaration|other", "details": "..."}}
+    ],
+    "supplier_declarations": ["any origin/manufacturing declarations found"],
+    "shipping_route": "origin port -> destination port, carrier info if available",
+    "material_specs": [
+        {{"product": "product name/ref", "material": "composition details"}}
+    ],
+    "technical_details": ["any technical specs, dimensions, grades, standards"],
+    "intended_use_notes": ["usage context from POs, emails, instructions"],
+    "incoterm_mentioned": "CIF|FOB|EXW|etc or null",
+    "freight_cost": "amount + currency if mentioned, or null",
+    "insurance_cost": "amount + currency if mentioned, or null",
+    "buyer_seller_related": true/false/null,
+    "royalties_or_license_fees": "details if mentioned, or null",
+    "assists_or_tooling": "details if buyer-supplied moulds/tooling/designs, or null"
+}}
+
+JSON ONLY. No markdown."""
+
+        try:
+            response = await retry_async(provider.generate, prompt, json_mode=True)
+            data = json.loads(response)
+            ctx = SupportingDocContext(
+                origin_certificates=data.get("origin_certificates", []),
+                supplier_declarations=data.get("supplier_declarations", []),
+                shipping_route=data.get("shipping_route"),
+                material_specs=data.get("material_specs", []),
+                technical_details=data.get("technical_details", []),
+                intended_use_notes=data.get("intended_use_notes", []),
+                incoterm_mentioned=data.get("incoterm_mentioned"),
+                freight_cost=data.get("freight_cost"),
+                insurance_cost=data.get("insurance_cost"),
+                buyer_seller_related=data.get("buyer_seller_related"),
+                royalties_or_license_fees=data.get("royalties_or_license_fees"),
+                assists_or_tooling=data.get("assists_or_tooling"),
+                raw_summary=additional_context_text[:3000],
+            )
+            logger.info(f"Extracted supporting context: {len(ctx.origin_certificates)} origin certs, "
+                        f"{len(ctx.material_specs)} material specs, "
+                        f"incoterm={ctx.incoterm_mentioned}, related={ctx.buyer_seller_related}")
+            return ctx
+        except Exception as e:
+            logger.warning(f"Supporting context extraction failed: {e}, using raw text fallback")
+            return SupportingDocContext(raw_summary=additional_context_text[:3000])
+
+    def _generate_duty_breakdown(self, val_result, item: ProcessedLineItem, language: str = "en") -> str:
+        """Generate markdown string explaining duty calculation."""
+        lines = []
+
+        # 1. Base value
+        base_val = val_result.transaction_value
+        lines.append(f"**{t('breakdown.base_value', language)}**: {base_val:,.2f} {val_result.currency}")
+
+        # 2. Adjustments (Customs Value - Base Value)
+        adjustments = val_result.customs_value - val_result.transaction_value
+
+        if abs(adjustments) > 0.01:
+            lines.append(f"**{t('breakdown.adjustments', language)}**: {adjustments:+,.2f} {val_result.currency}")
+
+            # Extract specific adjustments from notes if available
+            relevant_notes = [n for n in val_result.notes if any(k in n for k in ["Additions", "Deductions", "Freight", "Insurance"])]
+            for note in relevant_notes:
+                lines.append(f"- {note}")
+        else:
+            lines.append(f"**{t('breakdown.adjustments', language)}**: 0.00 {val_result.currency}")
+
+        lines.append(f"**{t('breakdown.customs_value', language)}**: {val_result.customs_value:,.2f} {val_result.currency}")
+        lines.append("---")
+
+        # 3. Duty
+        if item.preference_eligible:
+            lines.append(f"**{t('breakdown.duty_rate', language)}**: 0.0% ({t('breakdown.preferential', language)}: {item.preference_agreement})")
+            lines.append(f"**{t('breakdown.duty_amount', language)}**: 0.00 {val_result.currency}")
+        else:
+            rate = item.duty_rate or 0.0
+            amount = item.duty_amount or 0.0
+            lines.append(f"**{t('breakdown.duty_rate', language)}**: {rate:.2f}%")
+            lines.append(f"**{t('breakdown.duty_amount', language)}**: {val_result.customs_value:,.2f} × {rate/100:.4f} = **{amount:,.2f} {val_result.currency}**")
+
+        return "\n\n".join(lines)
+
+    async def valuate_item(self, item: ProcessedLineItem, job: Optional[BatchJob] = None, language: Optional[str] = None) -> ProcessedLineItem:
+        """Process valuation natively for a classified item."""
+        lang = language or (job.language if job else "en")
+        sup = job.supporting_context if job else None
+
+        val_incoterm = item.incoterm
+        val_freight = None
+        val_insurance = None
+        val_related = False
+
+        if sup:
+            if not val_incoterm and sup.incoterm_mentioned:
+                val_incoterm = sup.incoterm_mentioned
+            if sup.freight_cost:
+                try:
+                    val_freight = Decimal(re.sub(r'[^\d.]', '', sup.freight_cost))
+                except Exception:
+                    logger.warning(f"Could not parse freight cost: {sup.freight_cost}")
+            if sup.insurance_cost:
+                try:
+                    val_insurance = Decimal(re.sub(r'[^\d.]', '', sup.insurance_cost))
+                except Exception:
+                    logger.warning(f"Could not parse insurance cost: {sup.insurance_cost}")
+            if sup.buyer_seller_related is True:
+                val_related = True
+            if sup.royalties_or_license_fees:
+                item.clarification_needed = (item.clarification_needed or "") + f"; Royalties/license fees detected in supporting docs: {sup.royalties_or_license_fees} — verify if condition of sale"
+            if sup.assists_or_tooling:
+                item.clarification_needed = (item.clarification_needed or "") + f"; Assists/tooling detected: {sup.assists_or_tooling} — value must be added to customs value"
+
+        val_input = ValuationInput(
+            base_price=Decimal(str(item.invoice_value or 0)),
+            currency=item.currency or "EUR",
+            invoice_date=job.invoice_date if job and job.invoice_date else date.today(),
+            incoterm=val_incoterm,
+            freight_cost=val_freight,
+            insurance_cost=val_insurance,
+            buyer_seller_related=val_related,
+            quantity=Decimal(str(item.quantity)) if item.quantity is not None else None,
+            unit=item.unit
+        )
+        
+        class BatchItemWrapper:
+            def __init__(self, i):
+                self.taric_code = i.taric_code
+                self.country_of_origin = i.origin_country
+                self.description = i.description
+
+        val_result = await self.valuation_orchestrator.calculate(
+            val_input, 
+            BatchItemWrapper(item)
+        )
+        
+        item.customs_value = float(val_result.customs_value)
+        item.valuation_confidence = ConfidenceLevel.HIGH if val_result.valuation_method != "Failed" else ConfidenceLevel.LOW
+        
+        if val_result.valuation_method == "Failed":
+            item.status = ItemStatus.ERROR
+            item.error_message = t("valuation.failed", lang=lang)
+            logger.error(f"Item {item.line_number}: Valuation failed — marking as ERROR to prevent 0-duty declaration")
+            return item
+        
+        if item.preference_eligible:
+            item.duty_rate = 0.0
+            item.duty_amount = 0.0
+        else:
+            item.duty_rate = val_result.duty_rate or 0.0
+            item.duty_amount = val_result.duty_amount or 0.0
+        
+        item.duty_breakdown = self._generate_duty_breakdown(val_result, item, language=lang)
+
+        if item.is_reclassification:
+            if item.classification_confidence != ConfidenceLevel.LOW and item.origin_confidence != ConfidenceLevel.LOW:
+                item.clarification_needed = ""
+        else:
+            if item.classification_confidence == ConfidenceLevel.LOW or item.origin_confidence == ConfidenceLevel.LOW:
+                item.clarification_needed = await generate_clarification_prompt_llm(item)
+        
+        return item

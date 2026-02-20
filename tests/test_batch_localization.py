@@ -16,8 +16,8 @@ def mock_invoice():
 def mock_dependencies():
     """Mock external dependencies for all tests."""
     with patch("customs_assistant.batch.processor.CustomsAssistant"), \
-         patch("customs_assistant.batch.processor.TaricDutyService"), \
-         patch("customs_assistant.batch.processor.ValuationOrchestrator"):
+         patch("customs_assistant.batch.classification.CustomsAssistant"), \
+         patch("customs_assistant.batch.valuation.ValuationOrchestrator"):
         yield
 
 @pytest.mark.asyncio
@@ -37,10 +37,9 @@ async def test_process_single_item_passes_language():
     """Verify _process_single_item passes language to classifier."""
     processor = BatchProcessor()
 
-    # Mock assistant and classifier
-    mock_assistant = MagicMock()
+    # Mock assistant and classifier internally inside BatchClassifier
     mock_classifier = MagicMock()
-    mock_assistant.classifier = mock_classifier
+    processor.classifier.assistant.classifier = mock_classifier
 
     # Return a dummy result
     mock_classifier.classify = AsyncMock(return_value=ClassificationResult(
@@ -52,15 +51,15 @@ async def test_process_single_item_passes_language():
     ))
 
     # Mock origin determination to avoid errors
-    mock_assistant.determine_origin = AsyncMock(return_value=MagicMock(
+    processor.classifier.assistant.determine_origin = AsyncMock(return_value=MagicMock(
         qualifies_preferential=False,
         agreement="None",
         explanation="None",
         confidence=ConfidenceLevel.HIGH
     ))
 
-    processor.valuation_orchestrator = MagicMock()
-    processor.valuation_orchestrator.calculate = AsyncMock(return_value=MagicMock(
+    processor.valuator.valuation_orchestrator = MagicMock()
+    processor.valuator.valuation_orchestrator.calculate = AsyncMock(return_value=MagicMock(
         customs_value=100.0,
         transaction_value=100.0,
         notes=[],
@@ -79,7 +78,7 @@ async def test_process_single_item_passes_language():
     job = BatchJob(job_id="test_job", language="bg")
 
     # Run _process_single_item
-    await processor._process_single_item(item, assistant=mock_assistant, job=job)
+    await processor._process_single_item(item, job=job)
 
     # Verify classifier called with item having language="bg"
     mock_classifier.classify.assert_called_once()
@@ -95,9 +94,8 @@ async def test_process_single_item_language_override():
     """Verify language argument overrides job language."""
     processor = BatchProcessor()
 
-    mock_assistant = MagicMock()
     mock_classifier = MagicMock()
-    mock_assistant.classifier = mock_classifier
+    processor.classifier.assistant.classifier = mock_classifier
 
     mock_classifier.classify = AsyncMock(return_value=ClassificationResult(
         taric_code="1234567890",
@@ -108,11 +106,11 @@ async def test_process_single_item_language_override():
     ))
 
     # Mock other calls... (same as above)
-    mock_assistant.determine_origin = AsyncMock(return_value=MagicMock(
+    processor.classifier.assistant.determine_origin = AsyncMock(return_value=MagicMock(
         qualifies_preferential=False,
         agreement="None", confidence=ConfidenceLevel.HIGH
     ))
-    processor.valuation_orchestrator.calculate = AsyncMock(return_value=MagicMock(
+    processor.valuator.valuation_orchestrator.calculate = AsyncMock(return_value=MagicMock(
         customs_value=100.0,
         transaction_value=100.0,
         notes=[],
@@ -126,7 +124,7 @@ async def test_process_single_item_language_override():
     job = BatchJob(job_id="test_job", language="en")
 
     # Call with explicit language="bg"
-    await processor._process_single_item(item, assistant=mock_assistant, job=job, language="bg")
+    await processor._process_single_item(item, job=job, language="bg")
 
     mock_classifier.classify.assert_called_once()
     passed_item = mock_classifier.classify.call_args[0][0]
@@ -148,9 +146,9 @@ async def test_generate_duty_breakdown_localized():
     item = ProcessedLineItem(line_number=1, description="Test")
 
     # English
-    en_breakdown = processor._generate_duty_breakdown(val_result, item, language="en")
+    en_breakdown = processor.valuator._generate_duty_breakdown(val_result, item, language="en")
     assert "Base Value" in en_breakdown
 
     # Bulgarian
-    bg_breakdown = processor._generate_duty_breakdown(val_result, item, language="bg")
+    bg_breakdown = processor.valuator._generate_duty_breakdown(val_result, item, language="bg")
     assert "Базова Стойност" in bg_breakdown

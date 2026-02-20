@@ -30,10 +30,10 @@ async def test_extract_items_ocr_verified_skips_extraction(mock_llm_provider):
         ocr_verified=True
     )
 
-    with patch("customs_assistant.batch.processor.get_llm_provider", return_value=mock_llm_provider), \
-         patch("customs_assistant.batch.processor.get_valuation_config"):
+    with patch("customs_assistant.batch.ocr.get_llm_provider", return_value=mock_llm_provider), \
+         patch("customs_assistant.batch.ocr.get_valuation_config"):
 
-        items, invoice_date = await processor._extract_items(invoice)
+        items, invoice_date = await processor.extractor.extract_items(invoice)
 
         assert len(items) == 1
         assert items[0]["description"] == "Item 1"
@@ -60,15 +60,15 @@ async def test_extract_items_not_ocr_verified_injects_context(mock_llm_provider)
         ocr_verified=False
     )
 
-    with patch("customs_assistant.batch.processor.get_llm_provider", return_value=mock_llm_provider), \
-         patch("customs_assistant.batch.processor.get_valuation_config"), \
-         patch.object(processor, "_extract_pdf_text", return_value="EXTRACTED PDF TEXT") as mock_extract:
+    with patch("customs_assistant.batch.ocr.get_llm_provider", return_value=mock_llm_provider), \
+         patch("customs_assistant.batch.ocr.get_valuation_config"), \
+         patch.object(processor.extractor, "_extract_pdf_text", return_value="EXTRACTED PDF TEXT") as mock_extract:
 
         # Ensure Mistral OCR is not used for this test
-        with patch("customs_assistant.batch.processor.get_settings") as mock_settings:
+        with patch("customs_assistant.batch.ocr.get_settings") as mock_settings:
             mock_settings.return_value.mistral_api_key = None
 
-            items, invoice_date = await processor._extract_items(invoice)
+            items, invoice_date = await processor.extractor.extract_items(invoice)
 
             mock_extract.assert_called_once()
             mock_llm_provider.generate.assert_called_once()
@@ -91,10 +91,10 @@ async def test_extract_items_image_not_ocr_verified_injects_context(mock_llm_pro
         ocr_verified=False
     )
 
-    with patch("customs_assistant.batch.processor.get_llm_provider", return_value=mock_llm_provider), \
-         patch("customs_assistant.batch.processor.get_valuation_config"):
+    with patch("customs_assistant.batch.ocr.get_llm_provider", return_value=mock_llm_provider), \
+         patch("customs_assistant.batch.ocr.get_valuation_config"):
 
-        items, invoice_date = await processor._extract_items(invoice)
+        items, invoice_date = await processor.extractor.extract_items(invoice)
 
         mock_llm_provider.generate_with_image.assert_called_once()
         args, kwargs = mock_llm_provider.generate_with_image.call_args
