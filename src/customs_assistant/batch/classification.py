@@ -26,19 +26,19 @@ async def generate_clarification_prompt_llm(item: ProcessedLineItem) -> str:
         try:
             config = get_valuation_config()
             provider = get_llm_provider(config)
-            prompt = f"""Given this customs classification attempt:
+            # Keep prompt short so the model has plenty of output token budget
+            # Ask for exactly ONE question to avoid token limit truncation mid-sentence
+            prompt = f"""Customs classification question generation:
 
-Product: "{description}"
-Classification reasoning: "{reasoning[:1000]}"
-Confidence: {item.classification_confidence}
+Product: "{description[:200]}"
+Key ambiguity: "{reasoning[:300]}"
 
-What 1-2 specific questions would resolve the classification ambiguity?
-Be concise and specific to this product. Do NOT ask generic questions.
-Return ONLY the questions separated by semicolons, nothing else."""
+Write exactly ONE short, specific clarification question (a complete sentence ending with '?') that would resolve the most critical ambiguity.
+Return ONLY the question, nothing else."""
 
             response = await provider.generate(
                 prompt=prompt,
-                system="You generate targeted customs classification clarification questions. Be specific and concise.",
+                system="Generate a specific customs clarification question as a complete sentence.",
                 temperature=0.2,
                 max_tokens=500,
             )

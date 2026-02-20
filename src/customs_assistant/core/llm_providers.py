@@ -273,20 +273,22 @@ class GoogleProvider(BaseLLMProvider):
         tools: Optional[list] = None,
     ) -> str:
         from google.genai import types
-        
-        config = types.GenerateContentConfig(
-            temperature=temperature,
-            max_output_tokens=max_tokens,
-        )
-        if system:
-            config.system_instruction = system
-        if json_mode:
-            config.response_mime_type = "application/json"
-            
-        if tools:
-            config.tools = tools
 
-        
+        # Build all config kwargs upfront — do NOT use post-init attribute assignment,
+        # as the google-genai Pydantic model may silently ignore those.
+        config_kwargs = {
+            "temperature": temperature,
+            "max_output_tokens": max_tokens,
+        }
+        if system:
+            config_kwargs["system_instruction"] = system
+        if json_mode:
+            config_kwargs["response_mime_type"] = "application/json"
+        if tools:
+            config_kwargs["tools"] = tools
+
+        config = types.GenerateContentConfig(**config_kwargs)
+
         # google-genai uses sync API; run in thread for proper async
         response = await asyncio.to_thread(
             self.client.models.generate_content,
@@ -306,16 +308,18 @@ class GoogleProvider(BaseLLMProvider):
     ) -> str:
         from google.genai import types
         import base64
-        
-        config = types.GenerateContentConfig(
-            temperature=temperature,
-            max_output_tokens=4096,
-        )
+
+        config_kwargs = {
+            "temperature": temperature,
+            "max_output_tokens": 4096,
+        }
         if system:
-            config.system_instruction = system
+            config_kwargs["system_instruction"] = system
         if json_mode:
-            config.response_mime_type = "application/json"
-        
+            config_kwargs["response_mime_type"] = "application/json"
+
+        config = types.GenerateContentConfig(**config_kwargs)
+
         # Decode base64 to bytes for Gemini
         image_bytes = base64.b64decode(image_base64)
         
