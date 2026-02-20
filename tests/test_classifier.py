@@ -34,17 +34,11 @@ class TestContextEngine:
 class TestClassifierParsing:
     """Test response parsing."""
     
-    @patch("customs_assistant.classification.classifier.get_llm_provider")
     @patch("customs_assistant.classification.classifier.BTISearchEngine")
     @patch("customs_assistant.classification.classifier.ECJSearchEngine")
-    @patch("customs_assistant.classification.classifier.TaricDutyService")
-    @patch("customs_assistant.classification.classifier.ContextEngine")
-    def test_parse_valid_json(self, mock_llm, mock_bti, mock_ecj, mock_duty, mock_context):
+    def test_parse_valid_json(self, mock_ecj, mock_bti):
         """Should parse valid JSON response."""
-        from unittest.mock import MagicMock, patch
-        with patch('customs_assistant.classification.classifier.BTISearchEngine'), \
-             patch('customs_assistant.classification.classifier.ECJSearchEngine'):
-            classifier = TARICClassifier(llm_provider=MagicMock())
+        classifier = TARICClassifier(llm_provider=MagicMock())
         
         response = '''```json
 {
@@ -65,17 +59,11 @@ class TestClassifierParsing:
         assert result.confidence == ConfidenceLevel.HIGH
         assert not result.needs_clarification
     
-    @patch("customs_assistant.classification.classifier.get_llm_provider")
     @patch("customs_assistant.classification.classifier.BTISearchEngine")
     @patch("customs_assistant.classification.classifier.ECJSearchEngine")
-    @patch("customs_assistant.classification.classifier.TaricDutyService")
-    @patch("customs_assistant.classification.classifier.ContextEngine")
-    def test_parse_clarification_request(self, mock_llm, mock_bti, mock_ecj, mock_duty, mock_context):
+    def test_parse_clarification_request(self, mock_ecj, mock_bti):
         """Should detect clarification request."""
-        from unittest.mock import MagicMock, patch
-        with patch('customs_assistant.classification.classifier.BTISearchEngine'), \
-             patch('customs_assistant.classification.classifier.ECJSearchEngine'):
-            classifier = TARICClassifier(llm_provider=MagicMock())
+        classifier = TARICClassifier(llm_provider=MagicMock())
         
         response = '''```json
 {

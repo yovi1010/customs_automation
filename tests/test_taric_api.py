@@ -1,6 +1,8 @@
 import asyncio
+import pytest
 from customs_assistant.valuation.duty_service import TaricDutyService
 
+@pytest.mark.asyncio
 async def test_live_taric():
     service = TaricDutyService()
     
