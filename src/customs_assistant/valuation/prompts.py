@@ -86,24 +86,45 @@ Return JSON:
 }}
 """
 
-ADDITIONS_DETECTION_PROMPT = """
-Analyze the user's response to identify any costs that should be ADDED to the customs value (Art. 71 UCC).
+MISSING_DATA_EXTRACTION_PROMPT = """
+You are a customs valuation expert. The user is providing missing information to complete a valuation assessment.
+
+Your task is to extract the following fields from the user's response if present:
+- Base Price (Total Invoice Value)
+- Currency
+- Invoice Date
+- Incoterm
+- Quantity & Unit
+- Additions (freight, insurance, royalties, assists, packing, etc.)
+- Deductions (internal EU transport, installation, duties, buying commissions)
+- Relationship status (buyer/seller related?)
 
 User Response: "{user_response}"
 
-Look for:
-- Transport/Freight costs to the border
-- Insurance costs
-- Royalties/License fees related to the goods
-- "Assists" (molds, tools, materials provided by buyer free of charge)
-- Packing costs
-
-Return JSON:
+Return the data in this JSON format:
 {{
-    "additions": {{
-        "type_of_cost": amount (number)
+    "base_price": number or null,
+    "currency": "string" or null,
+    "invoice_date": "YYYY-MM-DD" or null,
+    "incoterm": "string" or null,
+    "quantity": number or null,
+    "unit": "string" or null,
+    "detected_additions": {{
+        "transport_to_border": number,
+        "insurance": number,
+        "commissions": number,
+        "royalties": number,
+        "packaging": number,
+        "assists": number
     }},
-    "currency": "string"
+    "detected_deductions": {{
+        "transport_internal_eu": number,
+        "installation_costs": number,
+        "buying_commissions": number,
+        "eu_duties_taxes": number
+    }},
+    "is_related_party": boolean or null
 }}
-If no additions found, return empty dict.
+
+Only include fields that are explicitly mentioned or clarified in the user's response. For fields not mentioned, return null (or empty dict/list).
 """

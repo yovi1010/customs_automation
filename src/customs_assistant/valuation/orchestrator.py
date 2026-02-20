@@ -41,7 +41,7 @@ from customs_assistant.valuation.prompts import (
     INVOICE_ANALYSIS_PROMPT,
     CLARIFICATION_PROMPT,
     RELATIONSHIP_ASSESSMENT_PROMPT,
-    ADDITIONS_DETECTION_PROMPT
+    MISSING_DATA_EXTRACTION_PROMPT
 )
 
 logger = logging.getLogger(__name__)
@@ -124,28 +124,50 @@ class ValuationOrchestrator:
     async def collect_missing_data(self, analysis: InvoiceAnalysis, user_response: str) -> ValuationInput:
         """
         Update analysis with data extracted from user's response.
-        (Simplified version - in reality, would re-run LLM extraction on conversation input)
         """
-        # This would use another LLM call to merge user response into structured data
-        # For now, we assume this is handled by session state management or a dedicated extractor
-        # Logic placeholder for extracting specific additions
+        prompt = MISSING_DATA_EXTRACTION_PROMPT.format(user_response=user_response)
         
-        prompt = ADDITIONS_DETECTION_PROMPT.format(user_response=user_response)
         try:
             updates = await self.llm_provider.generate_json(prompt)
             
-            # Merge logic would go here
-            # Return updated input structure
-            pass 
-        except Exception:
-            pass
+            # Prepare update dictionary
+            update_data = {}
+            for field in ["base_price", "currency", "invoice_date", "incoterm", "quantity", "unit", "is_related_party"]:
+                if updates.get(field) is not None:
+                    update_data[field] = updates[field]
             
-        # For MVP, returning a placeholder as this logic is often complex state management
-        return ValuationInput(
-            base_price=Decimal(analysis.base_price or 0),
-            currency=analysis.currency or "EUR",
-            invoice_date=date.today(), # Placeholder
-        )
+            # Merge nested dictionaries (additions/deductions)
+            if updates.get("detected_additions"):
+                current_additions = analysis.detected_additions.copy()
+                current_additions.update({k: v for k, v in updates["detected_additions"].items() if v is not None})
+                update_data["detected_additions"] = current_additions
+
+            if updates.get("detected_deductions"):
+                current_deductions = analysis.detected_deductions.copy()
+                current_deductions.update({k: v for k, v in updates["detected_deductions"].items() if v is not None})
+                update_data["detected_deductions"] = current_deductions
+
+            # Update analysis object (handle Pydantic v1/v2 compatibility)
+            if hasattr(analysis, "model_copy"):
+                updated_analysis = analysis.model_copy(update=update_data)
+            else:
+                updated_analysis = analysis.copy(update=update_data)
+
+            # Convert to ValuationInput
+            val_input = self._create_valuation_input(updated_analysis)
+
+            if val_input.base_price <= 0:
+                raise ValueError("Base price must be greater than 0")
+
+            return val_input
+
+        except Exception as e:
+            logger.error(f"Error collecting missing data: {e}")
+            # If we fail to extract or validate, re-raise if it was a validation error,
+            # otherwise allow fallback or raise generic error
+            if "Base price must be greater than 0" in str(e):
+                raise
+            raise ValueError(f"Failed to process missing data: {str(e)}")
 
     def _create_valuation_input(self, analysis: InvoiceAnalysis) -> ValuationInput:
         """Construct ValuationInput from InvoiceAnalysis."""
