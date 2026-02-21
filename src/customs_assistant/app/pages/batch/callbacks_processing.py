@@ -160,6 +160,7 @@ def handle_batch_processing_after_origin(skip_clicks, apply_clicks,
     Output("batch-poll-interval", "disabled", allow_duplicate=True),
     Output("review-section", "style"),
     Output("batch-review-table", "rowData"),
+    Output("full-row-data", "data", allow_duplicate=True),
     Output("progress-spinner", "style", allow_duplicate=True),
     Output("batch-progress", "striped", allow_duplicate=True),
     Output("batch-progress", "animated", allow_duplicate=True),
@@ -167,16 +168,17 @@ def handle_batch_processing_after_origin(skip_clicks, apply_clicks,
     Input("batch-poll-interval", "n_intervals"),
     State("batch-job-id", "data"),
     State("batch-review-table", "rowData"),
+    State("current-filter", "data"),
     prevent_initial_call=True,
 )
-def poll_batch_status(n, job_id, current_rows):
+def poll_batch_status(n, job_id, current_rows, current_filter):
     """Poll for batch status."""
     if not job_id:
-        return (no_update,) * 10
+        return (no_update,) * 11
 
     job = batch_processor.get_job(job_id)
     if not job:
-        return (no_update,) * 10
+        return (no_update,) * 11
 
     progress = (job.processed_items / job.total_items) * 100 if job.total_items > 0 else 0
     label = f"{int(progress)}%"
@@ -193,14 +195,29 @@ def poll_batch_status(n, job_id, current_rows):
     show_table = len(items_data) > 0
     table_style = {"display": "block"} if show_table else no_update
 
+    # Apply current filter so polling doesn't overwrite a user's active filter
+    if current_filter and current_filter != "all":
+        if current_filter == "high":
+            display_data = [r for r in items_data if r.get("classification_confidence") == "high"]
+        elif current_filter == "medium":
+            display_data = [r for r in items_data if r.get("classification_confidence") == "medium"]
+        elif current_filter == "low":
+            display_data = [r for r in items_data if r.get("classification_confidence") == "low"]
+        elif current_filter == "needs-edit":
+            display_data = [r for r in items_data if r.get("clarification_needed")]
+        else:
+            display_data = items_data
+    else:
+        display_data = items_data
+
     if job.status == "complete":
-        return 100, "✓ Complete", t("results.processing_complete"), True, table_style, items_data, {"display": "none"}, False, False, "success"
+        return 100, "✓ Complete", t("results.processing_complete"), True, table_style, display_data, items_data, {"display": "none"}, False, False, "success"
     if job.status == "error":
-        return 100, "Error", f"❌ {t('results.error')} {job.error}", True, table_style, items_data, {"display": "none"}, False, False, "danger"
+        return 100, "Error", f"❌ {t('results.error')} {job.error}", True, table_style, display_data, items_data, {"display": "none"}, False, False, "danger"
 
     completed = len([i for i in job.items if i.status.value != "pending"])
     if job.total_items == 0:
         status_text = f"{t('results.extracting_items')}..."
     else:
         status_text = f"{t('results.processing_line')} {completed + 1}/{job.total_items}..."
-    return progress, label, status_text, False, table_style, items_data, no_update, no_update, no_update, no_update
+    return progress, label, status_text, False, table_style, display_data, items_data, no_update, no_update, no_update, no_update
