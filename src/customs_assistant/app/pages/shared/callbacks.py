@@ -64,9 +64,9 @@ def switch_view(chat_clicks, batch_clicks, back_chat, back_batch, current):
 def update_language(n_en, n_bg):
     """Update language store based on selection."""
     triggered = ctx.triggered_id
-    if triggered == "lang-en":
+    if triggered == "lang-en" and n_en:
         return "en"
-    elif triggered == "lang-bg":
+    elif triggered == "lang-bg" and n_bg:
         return "bg"
     return no_update
 

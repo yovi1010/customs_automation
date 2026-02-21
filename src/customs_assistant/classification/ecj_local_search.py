@@ -213,13 +213,18 @@ class ECJLocalSearch:
         top_indices = np.argsort(similarities)[::-1][:top_k * 2]  # Get extra for filtering
         
         results = []
+        seen_celex = set()
         for idx in top_indices:
             if similarities[idx] < min_similarity:
                 continue
-            if len(results) >= top_k:
-                break
                 
             case = self._cases[idx]
+            
+            # Avoid duplicate CELEXes from appearing
+            if case.celex in seen_celex:
+                continue
+            seen_celex.add(case.celex)
+            
             results.append({
                 "celex": case.celex,
                 "title": case.title,
@@ -228,6 +233,9 @@ class ECJLocalSearch:
                 "url": case.full_text_url,
                 "similarity": float(similarities[idx]),
             })
+            
+            if len(results) >= top_k:
+                break
         
         return results
     
@@ -293,6 +301,9 @@ class ECJLocalSearch:
             logger.info("No new cases to process")
             return 0
         
+        # Save a copy of the original cases
+        original_cases = list(self._cases)
+        
         # Fetch content and create embeddings
         new_cases = []
         for i, meta in enumerate(new_cases_meta):
@@ -329,7 +340,10 @@ class ECJLocalSearch:
             
             # Incremental save every 50 cases
             if (len(new_cases) % 50 == 0):
-                all_cases = self._cases + new_cases
+                # We need to take care not to add the same ones multiple times in self._cases
+                # new_cases grows, but self._save_index sets self._cases to the argument passed
+                # To avoid O(N^2) duplication we can construct all_cases from original _cases (before this loop) + current new_cases
+                all_cases = original_cases + new_cases
                 self._save_index(all_cases)
                 logger.info(f"Incremental save: {len(all_cases)} total cases")
         
