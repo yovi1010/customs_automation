@@ -42,10 +42,11 @@ def show_row_details(selected_rows, row_data, lang_store):
     if not selected_rows:
         return (False,) + (no_update,) * 17
 
-    triggered = ctx.triggered_id
-    # If triggered by rowData refresh (polling), don't reopen the panel — only update content
-    # Return no_update for is_open so we don't force it open
-    panel_open = True if triggered == "batch-review-table.selectedRows" or triggered == "batch-review-table" else no_update
+    # Distinguish which property triggered: selectedRows vs rowData
+    trigger_prop = ctx.triggered[0]["prop_id"] if ctx.triggered else ""
+    # Only open panel when user clicks a row (selectedRows change).
+    # rowData changes (from polling) should update content but NOT reopen a closed panel.
+    panel_open = True if "selectedRows" in trigger_prop else no_update
 
     row = selected_rows[0]
     line_number = row.get("line_number")

@@ -75,13 +75,18 @@ def handle_detail_panel_actions(mark_reviewed, accept_asis, selected_item, job_i
     Output("full-row-data", "data"),
     Input("batch-review-table", "rowData"),
     State("full-row-data", "data"),
+    State("current-filter", "data"),
     prevent_initial_call=True,
 )
-def update_confidence_summary(row_data, full_row_data):
+def update_confidence_summary(row_data, full_row_data, current_filter):
     """Update summary row."""
-    # If full_row_data is missing, it might be the first load or data cleared.
-    # If row_data is present but full_row_data is not, assume row_data IS the full data initially.
-    if not full_row_data and row_data:
+    # Update full_row_data from row_data when no filter is active (i.e. row_data IS the full set).
+    # When a filter is active, row_data is a filtered subset — don't overwrite the full store.
+    if not current_filter or current_filter == "all":
+        if row_data:
+            full_row_data = row_data
+    elif not full_row_data and row_data:
+        # First load with a filter somehow active — seed from what we have
         full_row_data = row_data
 
     if not full_row_data: 
