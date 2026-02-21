@@ -141,8 +141,7 @@ _Start a new session to analyze another product._
                 lines.append(f"  {ruling.summary[:200]}...")
                 if ruling.url:
                     lines.append(f"  [Read more]({ruling.url})")
-        
-        return "\\n".join(lines)
+        return "\n".join(lines)
     
     def format_origin_result(self, result: OriginResult) -> str:
         """Format origin result for display."""
@@ -170,4 +169,4 @@ _Start a new session to analyze another product._
             for cond in result.conditions:
                 lines.append(f"- {cond}")
         
-        return "\\n".join(lines)
+        return "\n".join(lines)
