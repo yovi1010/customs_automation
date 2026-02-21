@@ -182,18 +182,33 @@ class BatchClassifier:
         item.classification_confidence = cl_result.confidence
         item.legal_notes = cl_result.legal_notes_used
         item.alternatives = cl_result.alternatives
-        
+
+        # Surface clarification question to the user when we only have a best-guess
+        if cl_result.needs_clarification and cl_result.clarification_question:
+            extra = cl_result.clarification_question
+            item.clarification_needed = (
+                (item.clarification_needed + "; " if item.clarification_needed else "") + extra
+            )
+
         logger.debug(f"Item {item.line_number} <- Classification result: "
                     f"code={cl_result.taric_code}, confidence={cl_result.confidence}, "
                     f"confidence_reasoning='{(cl_result.confidence_reasoning or '')[:200]}', "
                     f"alternatives={[a.code for a in cl_result.alternatives]}")
-        
-        hs_code = item.taric_code[:6]
-        
+
+        # hs_code for origin: use best-guess if available, else empty (handled below)
+        hs_code = item.taric_code[:6] if item.taric_code else ""
+
         if job and not job.check_origin:
             logger.info(f"Item {item.line_number}: Origin check skipped by user")
             item.origin_confidence = ConfidenceLevel.LOW
             item.origin_reasoning = t("origin.skipped", lang=lang)
+        elif not hs_code:
+            # No HS code available at all (classification failed entirely) — skip origin
+            logger.warning(
+                f"Item {item.line_number}: No HS code available for origin check — skipped"
+            )
+            item.origin_confidence = ConfidenceLevel.LOW
+            item.origin_reasoning = "Origin could not be determined: HS code classification failed. Please provide more details and reclassify."
         else:
             if not item.origin_country:
                 item.origin_country = "UNKNOWN"

@@ -43,8 +43,8 @@ Additional principles:
 - Be precise — the difference between codes can mean different duty rates
 - Always check Section and Chapter legal notes for exclusions first
 
-When uncertain, ask clarifying questions rather than guessing.
-HOWEVER, if the user explicitly states they cannot provide more information (e.g., "I don't know", "No more info"), you MUST provide your best estimation based on available data, set confidence to 'low', and explain the ambiguity.
+When uncertain, you may ask a clarifying question, BUT you MUST always include your best-guess TARIC code even when asking for clarification.
+If the user explicitly states they cannot provide more information (e.g., "I don't know", "No more info"), do NOT ask again — just classify with the best available information and set confidence to 'low'.
 
 IMPORTANT: Respond in {language}. All explanations, clarification questions, and classification descriptions must be in {language}."""
 
@@ -89,14 +89,18 @@ Otherwise, respond with a JSON object in this exact format:
 }}
 ```
 
-If clarification is needed (AND user has not refused to provide info):
+If clarification is needed (AND user has not refused to provide info), include BOTH the clarification AND your best-guess code:
 ```json
 {{
     "needs_clarification": true,
     "clarification_question": "What is the specific material composition?",
-    "clarification_reason": "The classification depends on whether..."
+    "clarification_reason": "The classification depends on whether...",
+    "best_guess_code": "XXXXXXXXXX",
+    "best_guess_description": "Most likely category based on available information",
+    "confidence": "low"
 }}
 ```"""
+
 
 
 class TARICClassifier:
@@ -525,26 +529,60 @@ Output ONLY a JSON list of strings, e.g.:
                     needs_clarification=False,
                 )
 
+            # Complete parse failure with no extractable code — flag for review but
+            # don't emit the meaningless 0000000000 placeholder.
             return ClassificationResult(
-                taric_code="0000000000",
-                taric_code_formatted="0000.00.00.00",
-                description="Unable to classify - please provide more details",
+                taric_code="",
+                taric_code_formatted="",
+                description="Classification could not be determined automatically",
                 confidence=ConfidenceLevel.LOW,
                 reasoning=response,
                 needs_clarification=True,
                 clarification_question="Could you provide more details about the item?",
+                confidence_reasoning=(
+                    "The classifier was unable to parse a valid TARIC code from the available information. "
+                    "Please review this item manually and provide additional details."
+                ),
             )
-        
+
         # Check if clarification needed
         if data.get("needs_clarification"):
+            # Extract best-guess code if provided by the LLM
+            best_guess = data.get("best_guess_code", "").replace(".", "").replace(" ", "")
+            if best_guess:
+                best_guess = best_guess.ljust(10, "0")[:10]
+                # Validate that the chapter looks plausible (01–99)
+                try:
+                    chapter = int(best_guess[:2])
+                    if not (1 <= chapter <= 99):
+                        best_guess = ""
+                except ValueError:
+                    best_guess = ""
+
+            best_guess_formatted = (
+                f"{best_guess[:4]}.{best_guess[4:6]}.{best_guess[6:8]}.{best_guess[8:10]}"
+                if best_guess else ""
+            )
+            clarification_q = data.get("clarification_question", "Please provide more details.")
+            clarification_reason = data.get("clarification_reason", "")
+            confidence_note = (
+                f"⚠️ Clarification needed: {clarification_q} "
+                f"({clarification_reason})"
+                if best_guess else
+                clarification_q
+            )
+            logger.info(
+                f"Clarification needed. Best-guess code: '{best_guess}'. Question: {clarification_q[:100]}"
+            )
             return ClassificationResult(
-                taric_code="",
-                taric_code_formatted="",
-                description="",
+                taric_code=best_guess,
+                taric_code_formatted=best_guess_formatted,
+                description=data.get("best_guess_description", "Best-guess classification — clarification needed") if best_guess else "",
                 confidence=ConfidenceLevel.LOW,
-                reasoning=data.get("clarification_reason", ""),
+                reasoning=clarification_reason,
                 needs_clarification=True,
-                clarification_question=data.get("clarification_question", "Please provide more details."),
+                clarification_question=clarification_q,
+                confidence_reasoning=confidence_note,
             )
         
         # Parse successful classification
