@@ -173,12 +173,12 @@ class DocumentExtractor:
                             # Fail loudly instead of sending bad image to generic LLM
                             raise ValueError("Could not extract text from PDF. Please use a text-based PDF or configure Mistral OCR for scanned documents.")
 
-                        full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}" + context_injection
+                        full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content}" + context_injection
                         response = await retry_async(provider.generate, full_prompt, json_mode=True)
                 elif invoice.file_type in ["xlsx", "xls"]:
                     # Excel processing
                     text_content = self._extract_excel_text(invoice.raw_content)
-                    full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}" + context_injection
+                    full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content}" + context_injection
                     response = await retry_async(provider.generate, full_prompt, json_mode=True)
                 else:
                     # CSV/Text processing
@@ -187,7 +187,7 @@ class DocumentExtractor:
                     except UnicodeDecodeError:
                         text_content = invoice.raw_content.decode('latin-1')
                     
-                    full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content[:10000]}" + context_injection
+                    full_prompt = f"{prompt}\n\nInvoice Content:\n{text_content}" + context_injection
                     response = await retry_async(provider.generate, full_prompt, json_mode=True)
 
             # Clean response (remove markdown if present)
