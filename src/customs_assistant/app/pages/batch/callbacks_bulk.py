@@ -122,13 +122,16 @@ def handle_bulk_reclassify(n_clicks, selected_rows, job_id, current_rows):
     selected_ids = {r.get("line_number") for r in selected_rows}
 
     async def run_reclassification():
-        assistant = CustomsAssistant()
         tasks = []
         
         async def process_with_limit(item):
             await batch_processor.rate_limiter.acquire()
             item.is_reclassification = True
-            return await batch_processor._process_single_item(item, assistant=assistant)
+            return await batch_processor._process_single_item(
+                item, 
+                job=job, 
+                language=job.language if hasattr(job, 'language') else "bg"
+            )
 
         for item in job.items:
             if item.line_number in selected_ids:

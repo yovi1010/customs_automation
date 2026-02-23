@@ -179,10 +179,8 @@ def process_reclassification(request_data, current_row_data):
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         try:
-            local_assistant = CustomsAssistant()
             loop.run_until_complete(batch_processor._process_single_item(
                 item,
-                assistant=local_assistant,
                 job=job,
                 language=language or "bg"
             ))
