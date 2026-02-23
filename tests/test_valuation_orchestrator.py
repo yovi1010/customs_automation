@@ -143,7 +143,7 @@ async def test_calculate_all_methods_fail(orchestrator, mock_calculator, mock_hi
     result = await orchestrator.calculate(input_data, item_info)
     
     assert result.valuation_method == "Failed"
-    assert "All valuation methods (A, B, C) failed" in result.fallback_reason
+    assert "All valuation methods (A through F) exhausted" in result.fallback_reason
 
 @pytest.mark.asyncio
 async def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_service):

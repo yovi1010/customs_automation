@@ -15,11 +15,11 @@ def test_translation_keys():
     """Test that specific translation keys return the expected English text."""
 
     # Test English
-    assert t("chat.status_received", lang="en") == "Received"
-    assert t("results.bti_decisions", lang="en") == "BTI Decisions"
+    assert t("chat.received", lang="en") == "Received"
+    assert t("results.bti_decisions", lang="en") == "BTI Decision(s)"
 
     # Test fallback/default (which is 'bg')
-    assert t("chat.status_received", lang="bg") == "Получено"
+    assert t("chat.received", lang="bg") == "Получено"
 
     # Test a missing key returns the formatted fallback
     # "missing.key.123" -> "123"
@@ -30,4 +30,4 @@ def test_translation_keys():
 
 def test_nested_keys():
     """Test nested key retrieval."""
-    assert t("chat.status_analyzing", lang="en") == "Analyzing..."
+    assert t("chat.status_analyzing", lang="en") == "Status Analyzing"

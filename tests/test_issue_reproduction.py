@@ -18,16 +18,19 @@ def test_fallback_logic_mocked(service):
     
     # Mock XML with data only for 2026-01-20
     xml_content = """
-    <message:GenericData xmlns:message="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/message">
-        <DataSet>
-            <Series>
-                <Obs TIME_PERIOD="2026-01-20" OBS_VALUE="1.5000"/>
-            </Series>
-        </DataSet>
-    </message:GenericData>
+        <message:GenericData xmlns:message="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/message" xmlns:generic="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/data/generic">
+            <generic:DataSet>
+                <generic:Series>
+                    <generic:Obs>
+                        <generic:ObsDimension value="2026-01-20"/>
+                        <generic:ObsValue value="1.5000"/>
+                    </generic:Obs>
+                </generic:Series>
+            </generic:DataSet>
+        </message:GenericData>
     """
     
-    with patch("requests.get") as mock_get:
+    with patch("httpx.get") as mock_get:
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.content = xml_content.encode('utf-8')
@@ -51,15 +54,18 @@ def test_mocked_access_2026_02_11(service):
     """
     target_date = datetime.date(2026, 2, 11)
     xml_content = """
-    <message:GenericData xmlns:message="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/message">
-        <DataSet>
-            <Series>
-                <Obs TIME_PERIOD="2026-02-11" OBS_VALUE="1.5555"/>
-            </Series>
-        </DataSet>
-    </message:GenericData>
+        <message:GenericData xmlns:message="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/message" xmlns:generic="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/data/generic">
+            <generic:DataSet>
+                <generic:Series>
+                    <generic:Obs>
+                        <generic:ObsDimension value="2026-02-11"/>
+                        <generic:ObsValue value="1.5555"/>
+                    </generic:Obs>
+                </generic:Series>
+            </generic:DataSet>
+        </message:GenericData>
     """
-    with patch("requests.get") as mock_get:
+    with patch("httpx.get") as mock_get:
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.content = xml_content.encode('utf-8')

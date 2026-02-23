@@ -8,22 +8,23 @@ def test_missing_descriptions_fallback(caplog):
     mock_engine = MagicMock()
     mock_engine.hs_data = []  # No data loaded
 
-    with patch('customs_assistant.app.pages.shared.taric_helpers.get_context_engine', return_value=mock_engine):
+    with patch('customs_assistant.app.pages.shared.taric_helpers.get_context_engine', return_value=mock_engine), \
+         patch('pathlib.Path.exists', return_value=False):
         # Use a sample code
         with caplog.at_level(logging.WARNING):
-            hierarchy = get_taric_hierarchy("8471300000")
+            hierarchy = get_taric_hierarchy("9999990000")
 
         # Check specific levels for expected fallback behavior
         chapter = next(level for level in hierarchy if level['level'] == 'Chapter')
         heading = next(level for level in hierarchy if level['level'] == 'Heading')
 
         # Verify new fallback behavior
-        assert chapter['description'] == "(description unavailable for 84)"
-        assert heading['description'] == "(description unavailable for 8471)"
+        assert chapter['description'] == "(description unavailable for 99)"
+        assert heading['description'] == "(description unavailable for 9999)"
 
         # Verify warnings were logged
-        assert "Missing description for chapter 84" in caplog.text
-        assert "Missing description for heading 8471" in caplog.text
+        assert "Missing description for chapter 99" in caplog.text
+        assert "Missing description for heading 9999" in caplog.text
 
 
 from dash import html

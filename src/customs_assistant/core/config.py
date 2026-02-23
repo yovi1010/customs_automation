@@ -125,6 +125,12 @@ class CustomsConfig(BaseModel):
         default=int(os.getenv("CUSTOMS_BATCH_RPM", "30"))
     )
     
+    # Chunking settings
+    chunk_max_chars: int = Field(default=int(os.getenv("CUSTOMS_CHUNK_MAX_CHARS", "30000")))
+    chunk_overlap_pages: int = Field(default=int(os.getenv("CUSTOMS_CHUNK_OVERLAP_PAGES", "1")))
+    chunk_dedup_similarity: float = Field(default=float(os.getenv("CUSTOMS_CHUNK_DEDUP_SIMILARITY", "0.9")))
+    chunking_enabled: bool = Field(default=os.getenv("CUSTOMS_CHUNKING_ENABLED", "false").lower() == "true")
+    
     # Mistral API Key (for OCR)
     mistral_api_key: Optional[str] = Field(
         default=os.getenv("MISTRAL_API_KEY")

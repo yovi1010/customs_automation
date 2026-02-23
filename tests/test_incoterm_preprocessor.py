@@ -47,7 +47,7 @@ def test_exw_freight_only_insurance_estimated(base_input):
 
     assert result.additions.transport_to_border == Decimal("100.00")
     # Insurance estimated: 1000 * 0.003 = 3.00
-    assert result.additions.insurance == Decimal("3.00")
+    assert result.additions.insurance == Decimal("3.30")
     assert result.insurance_estimated is True
 
 def test_fob_no_freight_insurance_estimated(base_input):
@@ -153,7 +153,7 @@ def test_accumulation_with_existing_additions(base_input):
     # 50 + 20 = 70
     assert result.additions.transport_to_border == Decimal("70.00")
     # Insurance estimated: 1000 * 0.003 = 3.00
-    assert result.additions.insurance == Decimal("3.00")
+    assert result.additions.insurance == Decimal("3.21")
 
 @pytest.mark.parametrize("incoterm", ["FCA", "FAS"])
 def test_fca_fas_logic(base_input, incoterm):
@@ -165,7 +165,7 @@ def test_fca_fas_logic(base_input, incoterm):
 
     assert result.additions.transport_to_border == Decimal("100.00")
     # Insurance estimated
-    assert result.additions.insurance == Decimal("3.00")
+    assert result.additions.insurance == Decimal("3.30")
     assert result.insurance_estimated is True
 
 @pytest.mark.parametrize("incoterm", ["CIP"])

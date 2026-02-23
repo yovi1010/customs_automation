@@ -46,6 +46,59 @@ class SupportingDocContext(BaseModel):
     raw_summary: Optional[str] = None
 
 
+class PageInfo(BaseModel):
+    """A single page extracted from a document."""
+    page_num: int              # 1-based page number
+    text: str                  # Full text content of this page
+    char_count: int            # len(text), precomputed for chunking math
+    source: str                # "mistral_ocr", "pypdf", "excel", "csv"
+
+
+class DocumentChunk(BaseModel):
+    """A group of consecutive pages to be processed as one unit."""
+    chunk_index: int           # 0-based position in chunk sequence
+    total_chunks: int          # Total number of chunks (set after all chunks created)
+    pages: List[PageInfo]      # The pages in this chunk
+    start_page: int            # First page number (1-based)
+    end_page: int              # Last page number (1-based)
+    is_overlap_start: bool     # True if first page(s) are overlap from previous chunk
+    is_overlap_end: bool       # True if last page(s) are overlap into next chunk
+    
+    @property
+    def text(self) -> str:
+        """Concatenated text of all pages"""
+        return "\n\n".join(p.text for p in self.pages)
+
+    @property
+    def char_count(self) -> int:
+        """Total chars in this chunk"""
+        return sum(p.char_count for p in self.pages)
+
+
+class InvoiceHeader(BaseModel):
+    """Invoice-level metadata, extracted per-chunk and merged."""
+    invoice_number: str = ""
+    invoice_date: str = ""        # DD-MM-YYYY
+    currency: str = ""            # ISO code
+    incoterm: str = ""            # CIF, FOB, etc.
+    seller_name: str = ""
+    seller_country: str = ""
+    buyer_name: str = ""
+    buyer_country: str = ""
+
+    def completeness_score(self) -> int:
+        """Count of non-empty fields. Used to pick the best header across chunks."""
+        return sum(1 for f in self.model_fields if getattr(self, f, ""))
+
+
+class ChunkResult(BaseModel):
+    """Result from a single chunk extraction."""
+    chunk_index: int
+    header: Optional[InvoiceHeader] = None
+    items: List[Dict] = Field(default_factory=list)
+    raw_response: str = ""     # For debugging: the raw LLM output
+
+
 class UploadedInvoice(BaseModel):
     """Represents an uploaded invoice file."""
     filename: str

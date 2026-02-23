@@ -3,6 +3,7 @@ import json
 from unittest.mock import MagicMock, patch, AsyncMock
 from customs_assistant.batch.processor import BatchProcessor
 from customs_assistant.batch.models import UploadedInvoice
+from customs_assistant.core.config import get_settings
 
 @pytest.fixture
 def mock_llm_provider():
@@ -66,6 +67,8 @@ async def test_extract_items_not_ocr_verified_injects_context(mock_llm_provider)
 
         # Ensure Mistral OCR is not used for this test
         with patch("customs_assistant.batch.ocr.get_settings") as mock_settings:
+            real_settings = get_settings()
+            mock_settings.return_value = real_settings
             mock_settings.return_value.mistral_api_key = None
 
             items, invoice_date = await processor.extractor.extract_items(invoice)

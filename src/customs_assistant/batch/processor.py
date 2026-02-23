@@ -159,7 +159,7 @@ class BatchProcessor:
         try:
             # 1. Extract Items (OCR/LLM)
             logger.info(f"Extracting items from invoice {invoice.filename}")
-            raw_items, invoice_date = await self.extractor.extract_items(invoice)
+            raw_items, invoice_date = await self.extractor.extract_items(invoice, rate_limiter=self.rate_limiter)
             
             # Store invoice date on job (fall back to today if not extracted)
             job.invoice_date = invoice_date or date.today()

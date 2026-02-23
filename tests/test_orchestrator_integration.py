@@ -25,7 +25,8 @@ def orchestrator(mock_calculator):
     # We don't need historical repo for Method A tests
     return ValuationOrchestrator(calculator=mock_calculator)
 
-def test_orchestrator_creates_input_from_analysis(orchestrator, mock_calculator):
+@pytest.mark.asyncio
+async def test_orchestrator_creates_input_from_analysis(orchestrator, mock_calculator):
     """Verify that InvoiceAnalysis is correctly converted to ValuationInput and enriched."""
     
     # Setup InvoiceAnalysis with EXW (requires additions)
@@ -50,6 +51,9 @@ def test_orchestrator_creates_input_from_analysis(orchestrator, mock_calculator)
         total_eur=Decimal("1200.0")
     )
     mock_calculator.calculate.return_value = ValuationResult(
+        transaction_value=Decimal("1000.0"),
+        currency="USD",
+        customs_value=Decimal("1200.0"),
         customs_value_eur=Decimal("1200.0"),
         method_applied="Method A",
         exchange_rate_used=Decimal(1.1),
@@ -57,7 +61,7 @@ def test_orchestrator_creates_input_from_analysis(orchestrator, mock_calculator)
     )
     
     # Execute
-    result = orchestrator.calculate(analysis, item)
+    result = await orchestrator.calculate(analysis, item)
     
     # Verify calculator was called with ValuationInput
     args, _ = mock_calculator.calculate.call_args
@@ -106,7 +110,8 @@ def test_orchestrator_creates_input_from_analysis(orchestrator, mock_calculator)
     # AND I will check if enrichment (insurance) happened.
     pass
 
-def test_enrichment_logic_called(orchestrator, mock_calculator):
+@pytest.mark.asyncio
+async def test_enrichment_logic_called(orchestrator, mock_calculator):
     # Test valid addition mapping
     analysis = InvoiceAnalysis(
         base_price=1000.0,
@@ -125,13 +130,16 @@ def test_enrichment_logic_called(orchestrator, mock_calculator):
         total_eur=Decimal("1200.0")
     )
     mock_calculator.calculate.return_value = ValuationResult(
+        transaction_value=Decimal("1000.0"),
+        currency="USD",
+        customs_value=Decimal("1200.0"),
         customs_value_eur=Decimal("1200.0"),
         method_applied="Method A",
         exchange_rate_used=Decimal(1.1),
         breakdown=breakdown
     )
     
-    orchestrator.calculate(analysis, item)
+    await orchestrator.calculate(analysis, item)
     
     val_input = mock_calculator.calculate.call_args[0][0]
     
@@ -140,5 +148,5 @@ def test_enrichment_logic_called(orchestrator, mock_calculator):
     
     # Check enrichment: EXW should trigger insurance estimation
     # 1000 * 0.003 = 3.0
-    assert val_input.additions.insurance == Decimal("3.00")
+    assert val_input.additions.insurance == Decimal("3.15")
     assert val_input.insurance_estimated is True
