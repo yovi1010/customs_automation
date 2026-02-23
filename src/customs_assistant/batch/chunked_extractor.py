@@ -10,7 +10,7 @@ from customs_assistant.batch.chunker import DocumentChunker
 from customs_assistant.core.llm_providers import BaseLLMProvider
 from customs_assistant.core.utils import retry_async
 from customs_assistant.core.config import get_settings
-from customs_assistant.batch.processor import RateLimiter
+from customs_assistant.batch.rate_limiter import RateLimiter
 
 logger = logging.getLogger(__name__)
 

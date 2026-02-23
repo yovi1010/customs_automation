@@ -40,7 +40,7 @@ class DocumentExtractor:
             text_parts = []
             for page in reader.pages:
                 text_parts.append(page.extract_text() or "")
-            return "\n".join(text_parts)
+            return "\f".join(text_parts)  # form-feed preserves page boundaries for chunker
         except Exception as e:
             logger.error(f"PDF extraction failed: {e}")
             return ""
@@ -144,7 +144,7 @@ class DocumentExtractor:
             if invoice.ocr_verified and invoice.additional_context:
                 logger.info(f"Using OCR-verified text, skipping re-extraction. Length: {len(invoice.additional_context)}")
                 text_content = invoice.additional_context
-                source = "ocr_verified"
+                source = "ocr_verified"  # NB: page markers from Mistral OCR are lost after user editing; chunker falls back to line-based splitting
             else:
                 if invoice.file_type in ["png", "jpg", "jpeg"]:
                     is_image = True
