@@ -53,7 +53,7 @@ def process_shipment_documents(file_paths: list[str]) -> "ReconciliationResult":
     
     for path in file_paths:
         # First pass: OCR + classify
-        markdown, _pages = ingestion.ocr_document(path)
+        markdown, _pages, _per_page = ingestion.ocr_document(path)
         doc_type = classify_document(markdown)
         
         if doc_type == DocumentType.INVOICE:
@@ -196,7 +196,7 @@ Respond with ONLY one of these exact words:
 
 
 def classify_document(markdown: str) -> DocumentType:
-    """Classify document as invoice or packing list."""
+    """Classify a document (or single page) by its content."""
     response = _get_client().chat.complete(
         model="mistral-small-latest",
         messages=[{"role": "user", "content": CLASSIFICATION_PROMPT.format(markdown=markdown[:3000])}],
@@ -213,6 +213,54 @@ def classify_document(markdown: str) -> DocumentType:
     elif "INVOICE" in result:
         return DocumentType.INVOICE
     return DocumentType.UNKNOWN
+
+
+def classify_pages(per_page_markdowns: list[str]) -> list[tuple[DocumentType, list[int], str]]:
+    """
+    Classify each page individually and group consecutive pages of the same type.
+
+    Args:
+        per_page_markdowns: list of markdown strings, one per page (from ocr_document)
+
+    Returns:
+        List of (doc_type, page_indices, combined_markdown) tuples.
+        Consecutive pages with the same classification are merged into one group.
+        Example for a 4-page PDF [INVOICE, INVOICE, TRANSPORT_INVOICE, INVOICE]:
+          [(INVOICE, [0,1], "..."), (TRANSPORT_INVOICE, [2], "..."), (INVOICE, [3], "...")]
+    """
+    if not per_page_markdowns:
+        return []
+
+    # Classify each page
+    page_types = []
+    for i, page_md in enumerate(per_page_markdowns):
+        doc_type = classify_document(page_md)
+        logger.debug(f"Page {i+1}/{len(per_page_markdowns)} classified as {doc_type.value}")
+        page_types.append(doc_type)
+
+    # Group consecutive pages of the same type
+    groups: list[tuple[DocumentType, list[int], str]] = []
+    current_type = page_types[0]
+    current_indices = [0]
+
+    for i in range(1, len(page_types)):
+        if page_types[i] == current_type:
+            current_indices.append(i)
+        else:
+            combined_md = "\n\n".join(per_page_markdowns[j] for j in current_indices)
+            groups.append((current_type, current_indices, combined_md))
+            current_type = page_types[i]
+            current_indices = [i]
+
+    # Don't forget the last group
+    combined_md = "\n\n".join(per_page_markdowns[j] for j in current_indices)
+    groups.append((current_type, current_indices, combined_md))
+
+    logger.info(
+        f"Page classification: {len(per_page_markdowns)} pages -> "
+        f"{len(groups)} groups: {[(g[0].value, g[1]) for g in groups]}"
+    )
+    return groups
 
 
 # ============================================================================

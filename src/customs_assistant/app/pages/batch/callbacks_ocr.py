@@ -11,13 +11,20 @@ import dash_bootstrap_components as dbc
 from customs_assistant.app.app_factory import app
 from customs_assistant.batch.models import UploadedInvoice
 from customs_assistant.valuation.ingestion import DocumentIngestion
-from customs_assistant.valuation.reconciliation import classify_document, DocumentType
+from customs_assistant.valuation.reconciliation import classify_document, classify_pages, DocumentType
 from customs_assistant.app.pages.batch._state import batch_processor, logger
 from customs_assistant.app.utils.markdown_converter import convert_html_tables_to_markdown
 
 
 def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
-    """Run OCR with retry for transient API errors."""
+    """Run OCR with retry for transient API errors.
+
+    For multi-page documents (e.g. a PDF with 4 pages), classifies each page
+    individually to detect mixed-content documents (e.g. commercial invoice +
+    transport invoice in a single file).  Only the commercial-invoice pages are
+    sent to the invoice extraction pipeline; transport-invoice pages are routed
+    to the transport extraction pipeline.
+    """
     import tempfile, os, time
     fn, cont = file_data["filename"], file_data["content"]
     _, cont_str = cont.split(',')
@@ -35,34 +42,93 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
             try:
                 ingestion = DocumentIngestion()
                 logger.debug(f"OCR starting for {fn} (type={ext}, size={len(decoded)} bytes)")
-                txt, pg = ingestion.ocr_document(tp)
-                logger.debug(f"OCR raw output for {fn}: {len(txt)} chars, {pg} pages")
-                txt = convert_html_tables_to_markdown(txt)
+                full_txt, pg, per_page = ingestion.ocr_document(tp)
+                logger.debug(f"OCR raw output for {fn}: {len(full_txt)} chars, {pg} pages")
 
-                # Classify document to route extraction appropriately
-                doc_type = classify_document(txt)
-                logger.debug(f"Document classified as {doc_type.value} for {fn}")
+                # Convert HTML tables in each page's markdown
+                per_page = [convert_html_tables_to_markdown(p) for p in per_page]
+                full_txt = convert_html_tables_to_markdown(full_txt)
 
-                if doc_type == DocumentType.TRANSPORT_INVOICE:
-                    transport_extracted = ingestion.extract_transport_data(txt)
-                    iss = ingestion.validate_transport_extraction(transport_extracted)
-                    logger.debug(f"Transport extraction for {fn}: {str(transport_extracted)[:300]}")
-                    res.update({
-                        "text": txt, "pages": pg, "issues": iss or [],
-                        "status": "warning" if iss else "success",
-                        "doc_class": "transport_invoice",
-                        "transport_data": transport_extracted,
-                    })
+                # --- Page-level classification ---
+                if len(per_page) > 1:
+                    groups = classify_pages(per_page)
                 else:
-                    extracted = ingestion.extract_invoice_data(txt)
+                    # Single page — classify the whole thing (no need for per-page overhead)
+                    doc_type = classify_document(full_txt)
+                    groups = [(doc_type, [0], full_txt)]
+                    logger.debug(f"Document classified as {doc_type.value} for {fn}")
+
+                # Separate page groups by type
+                invoice_parts = []
+                transport_parts = []
+                packing_parts = []
+                all_issues = []
+
+                for doc_type, page_indices, group_md in groups:
+                    page_desc = f"pages {[i+1 for i in page_indices]}"
+                    logger.debug(f"{fn} {page_desc}: classified as {doc_type.value}")
+
+                    if doc_type == DocumentType.TRANSPORT_INVOICE:
+                        transport_extracted = ingestion.extract_transport_data(group_md)
+                        t_iss, _ = ingestion.validate_transport_extraction(
+                            transport_extracted, group_md
+                        )
+                        logger.debug(
+                            f"Transport extraction for {fn} {page_desc}: "
+                            f"{str(transport_extracted)[:300]}"
+                        )
+                        transport_parts.append(transport_extracted)
+                        if t_iss:
+                            all_issues.extend(t_iss)
+
+                    elif doc_type == DocumentType.INVOICE:
+                        invoice_parts.append(group_md)
+
+                    elif doc_type == DocumentType.PACKING_LIST:
+                        packing_parts.append(group_md)
+
+                    else:
+                        all_issues.append(
+                            f"UNKNOWN_PAGE_TYPE: Could not classify {page_desc} — "
+                            f"review manually"
+                        )
+
+                # --- Extract and validate the commercial invoice pages ---
+                if invoice_parts:
+                    invoice_md = "\n\n".join(invoice_parts)
+                    extracted = ingestion.extract_invoice_data(invoice_md)
                     logger.debug(f"OCR extracted data for {fn}: {str(extracted)[:300]}")
-                    iss, _ = ingestion.validate_extraction(extracted, txt)
-                    logger.debug(f"OCR validation for {fn}: issues={iss}")
-                    res.update({
-                        "text": txt, "pages": pg, "issues": iss or [],
-                        "status": "warning" if iss else "success",
-                        "doc_class": doc_type.value,
-                    })
+
+                    # If we found transport data, suppress MISSING_FREIGHT from
+                    # validation — the freight is in the transport document
+                    inv_iss, _ = ingestion.validate_extraction(extracted, invoice_md)
+
+                    if transport_parts:
+                        inv_iss = [
+                            i for i in inv_iss
+                            if not i.startswith("MISSING_FREIGHT")
+                        ]
+                    all_issues.extend(inv_iss)
+                    logger.debug(f"OCR validation for {fn}: issues={all_issues}")
+
+                # Determine primary doc_class for downstream routing
+                if invoice_parts:
+                    primary_class = "invoice"
+                elif transport_parts:
+                    primary_class = "transport_invoice"
+                elif packing_parts:
+                    primary_class = "packing_list"
+                else:
+                    primary_class = "unknown"
+
+                res.update({
+                    "text": full_txt,
+                    "pages": pg,
+                    "issues": all_issues,
+                    "status": "warning" if all_issues else "success",
+                    "doc_class": primary_class,
+                    "transport_data": transport_parts[0] if transport_parts else None,
+                })
                 return res  # Success — return immediately
             finally:
                 os.unlink(tp)

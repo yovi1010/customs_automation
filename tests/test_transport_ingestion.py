@@ -256,7 +256,7 @@ class TestTransportIngestion:
         """End-to-end: split transport invoice → TransportIngestionResult."""
         # Mock OCR
         ingestion.ocr_document = MagicMock(
-            return_value=("mocked markdown for freight invoice", 1)
+            return_value=("mocked markdown for freight invoice", 1, ["mocked markdown for freight invoice"])
         )
 
         # Mock LLM extraction
@@ -314,7 +314,7 @@ class TestTransportIngestion:
 
     def test_ingest_transport_lump_sum(self, ingestion):
         """Lump-sum freight invoice → warns about conservative approach."""
-        ingestion.ocr_document = MagicMock(return_value=("markdown", 1))
+        ingestion.ocr_document = MagicMock(return_value=("markdown", 1, ["markdown"]))
 
         llm_response = {
             "transportInvoiceNumber": "FRT-2024-200",

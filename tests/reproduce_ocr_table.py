@@ -29,7 +29,7 @@ class TestOCRIntegration(unittest.TestCase):
 
         # HTML output
         html_output = "Text before <table><tr><td>Cell1</td></tr></table> Text after"
-        mock_instance.ocr_document.return_value = (html_output, 1)
+        mock_instance.ocr_document.return_value = (html_output, 1, [html_output])
         mock_instance.extract_invoice_data.return_value = {}
         mock_instance.validate_extraction.return_value = ([], False)
 

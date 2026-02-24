@@ -294,12 +294,15 @@ class DocumentIngestion:
         else:
             raise ValueError(f"Unsupported file type: {ext}. Use PDF, PNG, or JPEG.")
     
-    def ocr_document(self, file_path: str) -> tuple[str, int]:
+    def ocr_document(self, file_path: str) -> tuple[str, int, list[str]]:
         """
         Run OCR on document and return markdown content with tables embedded.
         
         Returns:
-            tuple: (markdown_content, pages_processed)
+            tuple: (markdown_content, pages_processed, per_page_markdowns)
+                - markdown_content: all pages joined into a single string
+                - pages_processed: number of pages processed by OCR
+                - per_page_markdowns: list of markdown strings, one per page
         """
         logger.info(f"Processing document: {file_path}")
         
@@ -311,8 +314,8 @@ class DocumentIngestion:
             table_format="html"
         )
         
-        # Build markdown with tables embedded
-        full_markdown_parts = []
+        # Build markdown with tables embedded, keeping per-page results
+        per_page_markdowns = []
         for page in response.pages:
             page_md = page.markdown
             
@@ -324,13 +327,13 @@ class DocumentIngestion:
                     table_content = f"\n\n<!-- TABLE: {table.id} -->\n{table.content}\n<!-- END TABLE -->\n\n"
                     page_md = page_md.replace(placeholder, table_content)
             
-            full_markdown_parts.append(page_md)
+            per_page_markdowns.append(page_md)
         
-        markdown = "\n\n".join(full_markdown_parts)
+        markdown = "\n\n".join(per_page_markdowns)
         pages = response.usage_info.pages_processed
         
         logger.info(f"OCR complete: {pages} pages processed")
-        return markdown, pages
+        return markdown, pages, per_page_markdowns
     
     def extract_invoice_data(self, markdown: str) -> dict:
         """
@@ -393,7 +396,7 @@ Document content:
         # Check freight and insurance (needed for non-CIF terms)
         if totals.get("freightCost", -1) == -1:
             if incoterm in ("EXW", "FCA", "FAS", "FOB"):
-                issues.append("MISSING_FREIGHT: Freight cost required for EXW/FOB terms but not found")
+                issues.append(f"MISSING_FREIGHT: Freight cost required for {incoterm} terms but not found")
         
         if totals.get("insuranceCost", -1) == -1:
             if incoterm in ("EXW", "FCA", "FAS", "FOB", "CFR", "CPT"):
@@ -436,7 +439,7 @@ Document content:
             IngestionResult with extracted data and validation status
         """
         # Step 1: OCR
-        markdown, pages = self.ocr_document(file_path)
+        markdown, pages, _per_page = self.ocr_document(file_path)
         
         # Step 2: Extract
         extracted = self.extract_invoice_data(markdown)
@@ -628,7 +631,7 @@ Document content:
         from decimal import Decimal
 
         # Step 1: OCR
-        markdown, pages = self.ocr_document(file_path)
+        markdown, pages, _per_page = self.ocr_document(file_path)
 
         # Step 2: Extract
         extracted = self.extract_transport_data(markdown)
