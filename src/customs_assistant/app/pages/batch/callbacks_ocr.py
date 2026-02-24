@@ -11,7 +11,7 @@ import dash_bootstrap_components as dbc
 from customs_assistant.app.app_factory import app
 from customs_assistant.batch.models import UploadedInvoice
 from customs_assistant.valuation.ingestion import DocumentIngestion
-from customs_assistant.valuation.reconciliation import classify_document, classify_pages, DocumentType
+from customs_assistant.valuation.reconciliation import classify_document, classify_pages, _recheck_invoice, DocumentType
 from customs_assistant.app.pages.batch._state import batch_processor, logger
 from customs_assistant.app.utils.markdown_converter import convert_html_tables_to_markdown
 
@@ -312,6 +312,32 @@ def execute_ocr_process(n_intervals, back_clicks, queued_files):
         if f["filename"] not in primary_filenames:
             r["issues"] = [i for i in r.get("issues", []) if not i.startswith("MISSING_")]
         results.append(r)
+
+    # --- Batch-level recheck: if multiple files classified as "invoice",
+    # run second-pass verification on each to catch freight invoices ---
+    invoice_indices = [i for i, r in enumerate(results) if r.get("doc_class") == "invoice"]
+    if len(invoice_indices) > 1:
+        logger.info(f"Batch recheck: {len(invoice_indices)} files classified as invoice — running second pass")
+        for idx in invoice_indices:
+            r = results[idx]
+            rechecked = _recheck_invoice(r["text"])
+            if rechecked != DocumentType.INVOICE:
+                old_class = r["doc_class"]
+                r["doc_class"] = rechecked.value
+                logger.info(f"Batch recheck: {r['filename']} reclassified {old_class} → {rechecked.value}")
+                if rechecked == DocumentType.TRANSPORT_INVOICE:
+                    # Extract transport data from the reclassified document
+                    ingestion = DocumentIngestion()
+                    transport_extracted = ingestion.extract_transport_data(r["text"])
+                    t_iss, _ = ingestion.validate_transport_extraction(transport_extracted, r["text"])
+                    r["transport_data"] = transport_extracted
+                    r["issues"] = [i for i in r.get("issues", []) if not i.startswith("MISSING_FREIGHT")]
+                    r["issues"].extend(t_iss)
+                    logger.debug(f"Batch recheck: extracted transport data for {r['filename']}")
+                elif rechecked == DocumentType.OTHER:
+                    # DISCARD — remove from goods pipeline context
+                    r["issues"] = [f"DISCARDED: {r['filename']} identified as EU-internal/irrelevant document"]
+                    logger.info(f"Batch recheck: {r['filename']} discarded (EU-internal document)")
 
     from customs_assistant.app.components.ocr_verification import create_validation_warning
     tabs = [dbc.Tab(label=r["filename"][:20], tab_id=f"tab-{i}") for i, r in enumerate(results)]
