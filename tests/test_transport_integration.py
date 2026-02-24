@@ -96,7 +96,7 @@ def split_transport():
         total_amount=Decimal("1500"),
         freight_to_eu_border=Decimal("1200"),
         freight_internal_eu=Decimal("300"),
-        freight_total=Decimal("1500"),
+        total_amount=Decimal("1500"),
         freight_split_detected=True,
         eu_entry_point="Rotterdam",
     )
@@ -121,7 +121,7 @@ def unsplit_transport():
         total_amount=Decimal("1500"),
         freight_to_eu_border=None,
         freight_internal_eu=None,
-        freight_total=Decimal("1500"),
+        total_amount=Decimal("1500"),
         freight_split_detected=False,
     )
 
@@ -276,7 +276,7 @@ class TestBatchValuatorTransport:
             transport_data={
                 "freight_to_eu_border": "1200",
                 "freight_internal_eu": "300",
-                "freight_total": "1500",
+                "total_amount": "1500",
                 "freight_split_detected": True,
             },
         )
@@ -388,7 +388,7 @@ class TestEndToEndTransportFlow:
         )
 
         transport = TransportInvoiceExtraction(
-            freight_total=Decimal("2000"),
+            total_amount=Decimal("2000"),
             freight_split_detected=False,
         )
 

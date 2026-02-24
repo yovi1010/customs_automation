@@ -238,10 +238,10 @@ class ValuationOrchestrator:
         # use the total conservatively (avoids undervaluation).
         if (
             not transport.freight_split_detected
-            and transport.freight_total is not None
+            and transport.total_amount is not None
             and val_input.freight_to_eu_border is None
         ):
-            val_input.freight_to_eu_border = transport.freight_total
+            val_input.freight_to_eu_border = transport.total_amount
             val_input.warnings.append(
                 "No freight split detected — full freight total applied to customs value. "
                 "Manual review recommended if partial intra-EU leg exists."
