@@ -205,7 +205,7 @@ class DocumentExtractor:
             # Clean response (remove markdown if present)
             cleaned = response.replace("```json", "").replace("```", "").strip()
             try:
-                data = json.loads(cleaned)
+                data = json.loads(cleaned, strict=False)
             except json.JSONDecodeError as je:
                 logger.error(f"JSON parsing failed: {je}. Raw response: {cleaned[:500]}")
                 # Try to extract JSON from the response if it's embedded in text
@@ -213,7 +213,7 @@ class DocumentExtractor:
                 json_match = re.search(r'\{.*\}', cleaned, re.DOTALL)
                 if json_match:
                     try:
-                        data = json.loads(json_match.group())
+                        data = json.loads(json_match.group(), strict=False)
                         logger.info("Successfully extracted JSON from malformed response")
                     except json.JSONDecodeError:
                         raise ValueError(f"Could not parse LLM response as JSON. Response started with: {cleaned[:200]}")
