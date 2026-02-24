@@ -48,24 +48,37 @@ def process_shipment_documents(file_paths: list[str]) -> "ReconciliationResult":
     ingestion = DocumentIngestion()
     invoice_data = None
     packing_data = None
+    transport_data = None
     issues = []
     
     for path in file_paths:
-        # Single API call per document
-        result = ingestion.ingest(path)
-        doc_type = classify_document(result.raw_markdown)
+        # First pass: OCR + classify
+        markdown, _pages = ingestion.ocr_document(path)
+        doc_type = classify_document(markdown)
         
         if doc_type == DocumentType.INVOICE:
             if invoice_data is not None:
                 issues.append(f"Multiple invoices detected - using first one, ignoring {path}")
             else:
-                invoice_data = result.extracted_data.model_dump()
-                issues.extend(result.validation_issues)
+                extracted = ingestion.extract_invoice_data(markdown)
+                inv_issues, _ = ingestion.validate_extraction(extracted, markdown)
+                issues.extend(inv_issues)
+                invoice_data = extracted
         elif doc_type == DocumentType.PACKING_LIST:
             if packing_data is not None:
                 issues.append(f"Multiple packing lists detected - using first one, ignoring {path}")
             else:
-                packing_data = extract_packing_list(result.raw_markdown)
+                packing_data = extract_packing_list(markdown)
+        elif doc_type == DocumentType.TRANSPORT_INVOICE:
+            if transport_data is not None:
+                issues.append(f"Multiple transport invoices detected - using first one, ignoring {path}")
+            else:
+                transport_extracted = ingestion.extract_transport_data(markdown)
+                transport_issues, _ = ingestion.validate_transport_extraction(
+                    transport_extracted, markdown
+                )
+                issues.extend(transport_issues)
+                transport_data = transport_extracted
         else:
             issues.append(f"Could not classify document: {path}")
     
@@ -78,7 +91,13 @@ def process_shipment_documents(file_paths: list[str]) -> "ReconciliationResult":
             issues=["No invoice found in uploaded documents"]
         )
     
-    return reconcile_documents(invoice_data, packing_data, additional_issues=issues)
+    result = reconcile_documents(invoice_data, packing_data, additional_issues=issues)
+    
+    # Attach transport data to the result if available
+    if transport_data is not None:
+        result.transport_data = transport_data
+    
+    return result
 
 
 # ============================================================================
@@ -88,6 +107,7 @@ def process_shipment_documents(file_paths: list[str]) -> "ReconciliationResult":
 class DocumentType(str, Enum):
     INVOICE = "invoice"
     PACKING_LIST = "packing_list"
+    TRANSPORT_INVOICE = "transport_invoice"
     UNKNOWN = "unknown"
 
 
@@ -127,7 +147,7 @@ class MergedLineItem(BaseModel):
 
 
 class ReconciliationResult(BaseModel):
-    """Result of reconciling invoice with packing list."""
+    """Result of reconciling invoice with packing list (and optionally transport invoice)."""
     invoiceNumber: str = ""
     packingListNumber: str = ""
     mergedItems: list[MergedLineItem] = Field(default_factory=list)
@@ -138,6 +158,10 @@ class ReconciliationResult(BaseModel):
     totalGrossWeight: float = 0.0
     currency: str = ""
     issues: list[str] = Field(default_factory=list)
+    transport_data: Optional[dict] = Field(
+        default=None,
+        description="Extracted transport invoice data (raw dict from LLM extraction), if a transport document was provided"
+    )
 
 
 # ============================================================================
@@ -147,17 +171,26 @@ class ReconciliationResult(BaseModel):
 CLASSIFICATION_PROMPT = """Analyze this document and determine its type.
 
 CLASSIFICATION RULES (in order of importance):
-1. Look at the document TITLE/HEADER first - "PACKING LIST" or "INVOICE" in the title is the strongest signal
-2. Check for WEIGHT columns (Net Weight, Gross Weight, kg) - strong indicator of PACKING_LIST
-3. Check for PRICE columns (Unit Price, Amount, Total, currency symbols) - strong indicator of INVOICE
-4. Note: Packing lists often REFERENCE an invoice number - this does NOT make them invoices
+1. Look at the document TITLE/HEADER first:
+   - "PACKING LIST" → PACKING_LIST
+   - "COMMERCIAL INVOICE" or "PROFORMA INVOICE" → INVOICE
+   - "FREIGHT INVOICE", "TRANSPORT INVOICE", "SHIPPING INVOICE", "BILL OF LADING",
+     "WAYBILL", "CMR", "AIRWAY BILL" → TRANSPORT_INVOICE
+2. Check content signals:
+   - WEIGHT columns (Net Weight, Gross Weight, kg) → PACKING_LIST
+   - Product line items with Unit Price, Amount, Total → INVOICE
+   - Route/leg descriptions (origin→destination), freight charges,
+     carrier names, container numbers, voyage/flight references → TRANSPORT_INVOICE
+3. Note: Packing lists and transport invoices often REFERENCE a commercial invoice number
+   — this does NOT make them commercial invoices.
 
 Document content:
 {markdown}
 
 Respond with ONLY one of these exact words:
-- INVOICE (commercial invoice with prices/values/amounts to pay)
+- INVOICE (commercial invoice with product prices/values/amounts to pay)
 - PACKING_LIST (shipping document with weights/dimensions/package counts)
+- TRANSPORT_INVOICE (freight/shipping cost document with route and transport charges)
 - UNKNOWN (if you cannot determine)
 """
 
@@ -172,10 +205,13 @@ def classify_document(markdown: str) -> DocumentType:
     
     result = response.choices[0].message.content.strip().upper()
     
-    if "INVOICE" in result:
-        return DocumentType.INVOICE
+    # Order matters: check TRANSPORT_INVOICE before INVOICE since both contain "INVOICE"
+    if "TRANSPORT" in result:
+        return DocumentType.TRANSPORT_INVOICE
     elif "PACKING" in result:
         return DocumentType.PACKING_LIST
+    elif "INVOICE" in result:
+        return DocumentType.INVOICE
     return DocumentType.UNKNOWN
 
 

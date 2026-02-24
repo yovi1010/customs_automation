@@ -13,6 +13,8 @@ from pydantic import BaseModel, Field
 from mistralai import Mistral
 import os
 
+from customs_assistant.valuation.models import TransportInvoiceExtraction, TransportLeg
+
 logger = logging.getLogger(__name__)
 
 
@@ -142,6 +144,112 @@ INVOICE_SCHEMA = {
             "required": ["header", "items", "totals"]
         }
     }
+}
+
+
+# ============================================================================
+# Transport Invoice JSON Schema for Mistral Extraction
+# ============================================================================
+
+TRANSPORT_INVOICE_SCHEMA = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "transport_invoice_data",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "transportInvoiceNumber": {"type": "string"},
+                "transportInvoiceDate": {"type": "string"},
+                "carrierName": {"type": "string"},
+                "currency": {"type": "string"},
+                "legs": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "origin": {"type": "string"},
+                            "destination": {"type": "string"},
+                            "amount": {"type": "number"},
+                            "currency": {"type": "string"},
+                            "is_pre_eu_entry": {
+                                "type": ["boolean", "null"],
+                                "description": (
+                                    "true if leg ends at/before EU entry point, "
+                                    "false if leg starts at/after EU entry, "
+                                    "null if undetermined"
+                                )
+                            },
+                            "description": {
+                                "type": "string",
+                                "description": "Raw text describing this leg (e.g. 'Pre-carriage', 'Main carriage', 'On-carriage')"
+                            }
+                        },
+                        "required": ["origin", "destination", "amount"]
+                    }
+                },
+                "totalAmount": {"type": "number"},
+                "freightToEuBorder": {
+                    "type": ["number", "null"],
+                    "description": "Sum of costs for legs up to and including the EU entry point. null if not determinable."
+                },
+                "freightInternalEu": {
+                    "type": ["number", "null"],
+                    "description": "Sum of costs for legs from the EU entry point to the final destination. null if not determinable."
+                },
+                "freightSplitDetected": {
+                    "type": "boolean",
+                    "description": "true if the invoice contains separate cost lines for pre-EU and intra-EU segments"
+                },
+                "euEntryPoint": {
+                    "type": ["string", "null"],
+                    "description": "The EU port/border crossing identified as the entry point (e.g. Rotterdam, Hamburg, Piraeus)"
+                },
+                "originLocation": {
+                    "type": ["string", "null"],
+                    "description": "Shipment origin location"
+                },
+                "finalDestination": {
+                    "type": ["string", "null"],
+                    "description": "Final delivery destination"
+                }
+            },
+            "required": ["totalAmount", "freightSplitDetected"]
+        }
+    }
+}
+
+
+class TransportIngestionResult(BaseModel):
+    """Complete result from transport document ingestion."""
+    raw_markdown: str
+    extracted_data: Optional["TransportInvoiceExtraction"] = None
+    pages_processed: int
+    validation_issues: list[str] = Field(default_factory=list)
+    requires_human_review: bool = False
+
+
+# EU member state ports and border crossings commonly seen on transport invoices.
+# Used for validation heuristics — not exhaustive, but covers the major entry points.
+EU_ENTRY_POINTS = {
+    # Major container ports
+    "rotterdam", "antwerp", "hamburg", "bremerhaven", "le havre",
+    "piraeus", "algeciras", "valencia", "barcelona", "genoa", "gioia tauro",
+    "felixstowe", "gdansk", "koper", "constanta", "thessaloniki",
+    "marseille", "lisbon", "sines", "trieste", "ravenna", "livorno",
+    # Major airports (freight)
+    "frankfurt", "amsterdam schiphol", "paris cdg", "liege", "luxembourg",
+    "leipzig", "cologne", "brussels", "vienna", "warsaw",
+    # Road/rail border crossings
+    "kapitan andreevo", "kulata", "svilengrad",  # Bulgaria
+    "calais", "dunkirk",  # France
+    "halkali", "kapikule",  # Turkey-EU border
+}
+
+# Countries that are EU member states (ISO 3166-1 alpha-2)
+EU_COUNTRIES = {
+    "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR",
+    "DE", "GR", "HU", "IE", "IT", "LV", "LT", "LU", "MT", "NL",
+    "PL", "PT", "RO", "SK", "SI", "ES", "SE",
 }
 
 
@@ -345,9 +453,239 @@ Document content:
             requires_human_review=requires_review
         )
 
+    # ====================================================================
+    # Transport Invoice Extraction
+    # ====================================================================
+
+    def extract_transport_data(self, markdown: str) -> dict:
+        """
+        Extract structured transport/freight invoice data from markdown using LLM.
+
+        The prompt is tuned to detect:
+        - Multi-leg cost breakdowns (pre-carriage, main carriage, on-carriage)
+        - EU entry point identification
+        - Lump-sum vs split freight invoices
+        """
+        extraction_prompt = f"""You are a customs valuation specialist analyzing a transport/freight invoice.
+
+Your task is to extract structured data about shipping costs and route legs for customs duty purposes.
+
+CRITICAL CONTEXT:
+Under EU customs law (UCC Article 71), only transport costs up to the EU point of entry
+are included in the customs value. Transport costs WITHIN the EU (from the entry port to
+the final destination) must be separated and excluded.
+
+EXTRACTION RULES:
+1. **Legs**: Extract each separately priced transport segment as a "leg" with origin, destination, and cost.
+   - Common labels: "pre-carriage", "main carriage", "on-carriage", "inland haulage",
+     "ocean freight", "destination charges", "delivery", "last mile"
+   - A leg from a non-EU origin to an EU port is pre-EU entry (is_pre_eu_entry = true)
+   - A leg from an EU location to another EU location is intra-EU (is_pre_eu_entry = false)
+   - If you cannot determine, set is_pre_eu_entry to null
+
+2. **EU entry point**: Identify the first EU port/border crossing in the route.
+   Common EU entry ports: Rotterdam, Antwerp, Hamburg, Bremerhaven, Le Havre, Piraeus,
+   Algeciras, Valencia, Barcelona, Genoa, Felixstowe, Gdansk, Koper, Constanta, Trieste.
+
+3. **Split detection**:
+   - Set freightSplitDetected = true if costs are broken down by route segment
+   - Set freightSplitDetected = false if only a single total freight amount is shown
+
+4. **Totals**:
+   - freightToEuBorder: sum of all leg costs up to and including the EU entry point
+   - freightInternalEu: sum of all leg costs from the EU entry point onward
+   - If split not detected, set both to null and only populate totalAmount
+
+5. **Missing fields**: Use empty string "" for text, 0 for numbers, null for nullable fields
+
+Document content:
+{markdown}
+"""
+
+        response = self.client.chat.complete(
+            model="mistral-small-latest",
+            messages=[{"role": "user", "content": extraction_prompt}],
+            response_format=TRANSPORT_INVOICE_SCHEMA
+        )
+
+        return json.loads(response.choices[0].message.content)
+
+    def validate_transport_extraction(
+        self, extracted: dict, markdown: str
+    ) -> tuple[list[str], bool]:
+        """
+        Validate extracted transport data and identify issues for human review.
+
+        Checks:
+        - Leg amounts sum to total
+        - EU entry point is recognized
+        - Split consistency (legs classified vs totals)
+        - Missing critical fields
+
+        Returns:
+            tuple: (list of issues, requires_human_review flag)
+        """
+        issues = []
+        legs = extracted.get("legs", [])
+        total = extracted.get("totalAmount", 0)
+        split_detected = extracted.get("freightSplitDetected", False)
+        to_border = extracted.get("freightToEuBorder")
+        internal = extracted.get("freightInternalEu")
+        eu_entry = extracted.get("euEntryPoint")
+
+        # --- Total amount ---
+        if not total or total <= 0:
+            issues.append(
+                "MISSING_TOTAL: Transport invoice total amount is zero or missing"
+            )
+
+        # --- Leg-level checks ---
+        if legs:
+            leg_sum = sum(leg.get("amount", 0) for leg in legs)
+            if total > 0 and abs(leg_sum - total) > 0.01 * total:
+                issues.append(
+                    f"LEG_SUM_MISMATCH: Leg amounts sum to {leg_sum:.2f} "
+                    f"but total is {total:.2f}"
+                )
+
+            # Check for unclassified legs
+            unclassified = [
+                leg for leg in legs if leg.get("is_pre_eu_entry") is None
+            ]
+            if unclassified:
+                descs = [
+                    f"{leg.get('origin', '?')}→{leg.get('destination', '?')}"
+                    for leg in unclassified
+                ]
+                issues.append(
+                    f"UNCLASSIFIED_LEGS: Could not determine EU entry status for: "
+                    f"{', '.join(descs)}"
+                )
+
+        # --- Split consistency ---
+        if split_detected:
+            if to_border is None and internal is None:
+                issues.append(
+                    "SPLIT_INCONSISTENCY: freightSplitDetected=true but neither "
+                    "freightToEuBorder nor freightInternalEu is populated"
+                )
+            elif to_border is not None and internal is not None and total > 0:
+                split_sum = (to_border or 0) + (internal or 0)
+                if abs(split_sum - total) > 0.01 * total:
+                    issues.append(
+                        f"SPLIT_SUM_MISMATCH: EU border ({to_border:.2f}) + "
+                        f"internal ({internal:.2f}) = {split_sum:.2f}, "
+                        f"but total is {total:.2f}"
+                    )
+        else:
+            # No split: warn if total exists but we can't break it down
+            if total > 0 and to_border is None:
+                issues.append(
+                    "NO_SPLIT_DETECTED: Single lump-sum freight — cannot separate "
+                    "pre-EU and intra-EU portions. Full amount will be used as "
+                    "freight to EU border (conservative approach). Provide a "
+                    "breakdown or transport contract for accurate apportionment."
+                )
+
+        # --- EU entry point ---
+        if eu_entry:
+            if eu_entry.lower().strip() not in EU_ENTRY_POINTS:
+                issues.append(
+                    f"UNKNOWN_EU_ENTRY_POINT: '{eu_entry}' is not in the recognized "
+                    f"list of EU entry points — verify manually"
+                )
+        elif split_detected:
+            issues.append(
+                "MISSING_EU_ENTRY_POINT: Split detected but no EU entry point "
+                "identified — needed to verify leg classification"
+            )
+
+        # --- Invoice metadata ---
+        if not extracted.get("transportInvoiceNumber"):
+            issues.append(
+                "MISSING_TRANSPORT_INVOICE_NUMBER: No transport invoice number found"
+            )
+
+        if not extracted.get("carrierName"):
+            issues.append("MISSING_CARRIER: Carrier/forwarder name not found")
+
+        requires_review = len(issues) > 0
+        return issues, requires_review
+
+    def ingest_transport(self, file_path: str) -> TransportIngestionResult:
+        """
+        Complete transport document ingestion pipeline.
+
+        Steps:
+        1. OCR document → markdown
+        2. Extract structured transport data via LLM
+        3. Validate and flag issues
+        4. Build TransportInvoiceExtraction model
+
+        Returns:
+            TransportIngestionResult with extracted data and validation status
+        """
+        from decimal import Decimal
+
+        # Step 1: OCR
+        markdown, pages = self.ocr_document(file_path)
+
+        # Step 2: Extract
+        extracted = self.extract_transport_data(markdown)
+
+        # Step 3: Validate
+        issues, requires_review = self.validate_transport_extraction(
+            extracted, markdown
+        )
+
+        # Step 4: Build the domain model
+        legs = [
+            TransportLeg(
+                origin=leg.get("origin", ""),
+                destination=leg.get("destination", ""),
+                amount=Decimal(str(leg.get("amount", 0))),
+                currency=leg.get("currency", extracted.get("currency", "EUR")),
+                is_pre_eu_entry=leg.get("is_pre_eu_entry"),
+                description=leg.get("description", ""),
+            )
+            for leg in extracted.get("legs", [])
+        ]
+
+        to_border_raw = extracted.get("freightToEuBorder")
+        internal_raw = extracted.get("freightInternalEu")
+
+        extraction_model = TransportInvoiceExtraction(
+            transport_invoice_number=extracted.get("transportInvoiceNumber", ""),
+            transport_invoice_date=extracted.get("transportInvoiceDate", ""),
+            carrier_name=extracted.get("carrierName", ""),
+            currency=extracted.get("currency", "EUR"),
+            legs=legs,
+            total_amount=Decimal(str(extracted.get("totalAmount", 0))),
+            freight_to_eu_border=(
+                Decimal(str(to_border_raw)) if to_border_raw is not None else None
+            ),
+            freight_internal_eu=(
+                Decimal(str(internal_raw)) if internal_raw is not None else None
+            ),
+            freight_split_detected=extracted.get("freightSplitDetected", False),
+            eu_entry_point=extracted.get("euEntryPoint"),
+            origin_location=extracted.get("originLocation"),
+            final_destination=extracted.get("finalDestination"),
+            validation_issues=issues,
+            requires_human_review=requires_review,
+        )
+
+        return TransportIngestionResult(
+            raw_markdown=markdown,
+            extracted_data=extraction_model,
+            pages_processed=pages,
+            validation_issues=issues,
+            requires_human_review=requires_review,
+        )
+
 
 # ============================================================================
-# Convenience Function
+# Convenience Functions
 # ============================================================================
 
 def ingest_invoice(file_path: str, api_key: Optional[str] = None) -> IngestionResult:
@@ -370,3 +708,27 @@ def ingest_invoice(file_path: str, api_key: Optional[str] = None) -> IngestionRe
     """
     ingestion = DocumentIngestion(api_key=api_key)
     return ingestion.ingest(file_path)
+
+
+def ingest_transport_invoice(
+    file_path: str, api_key: Optional[str] = None
+) -> TransportIngestionResult:
+    """
+    Convenience function for transport/freight invoice ingestion.
+
+    Args:
+        file_path: Path to PDF or image file
+        api_key: Mistral API key (defaults to MISTRAL_API_KEY env var)
+
+    Returns:
+        TransportIngestionResult with extracted data and validation flags
+
+    Example:
+        result = ingest_transport_invoice("freight_invoice.pdf")
+        print(result.extracted_data.freight_split_detected)
+        print(result.extracted_data.freight_to_eu_border)
+        if result.requires_human_review:
+            print("Manual review needed!", result.validation_issues)
+    """
+    ingestion = DocumentIngestion(api_key=api_key)
+    return ingestion.ingest_transport(file_path)
