@@ -239,6 +239,7 @@ class ValuationOrchestrator:
         if (
             not transport.freight_split_detected
             and transport.total_amount is not None
+            and transport.total_amount > 0
             and val_input.freight_to_eu_border is None
         ):
             val_input.freight_to_eu_border = transport.total_amount
