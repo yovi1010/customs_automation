@@ -51,10 +51,12 @@ class ValuationCalculator:
         # Enrichment is now handled by Orchestrator
         return self._calculate_method_a(input_data)
 
-    def _calculate_method_a(self, input: ValuationInput) -> Union[ValuationResult, MethodNotApplicable]:
+<TRUNCATED>…_calculate_method_a(self, input: ValuationInput) -> Union[ValuationResult, MethodNotApplicable]:
         """
         Calculate Transaction Value (Method A).
         """
+        from customs_assistant.core.models import ValuationStep
+
         if not self.currency_service:
             raise ValueError("CurrencyService is required for Method A calculation")
             
@@ -64,6 +66,8 @@ class ValuationCalculator:
                 reason="Buyer and seller are related and relationship is not justified."
             )
 
+        steps: list[ValuationStep] = []
+
         # 2. Convert base price to EUR
         try:
             rate = self.currency_service.get_rate(input.currency, input.invoice_date)
@@ -72,21 +76,83 @@ class ValuationCalculator:
             logger.error(f"Currency conversion failed: {e}")
             raise
 
+        running = base_eur
+        logger.debug("[VALUATION] Base price: %s %s = %s EUR (rate=%s)", input.base_price, input.currency, base_eur, rate)
+        steps.append(ValuationStep(
+            label="Invoice value (transaction price)",
+            category="base",
+            original_amount=input.base_price,
+            original_currency=input.currency,
+            eur_amount=base_eur,
+            running_total=running
+        ))
+
+        # If currency ≠ EUR, add an explicit conversion note step
+        if input.currency != "EUR":
+            logger.debug("[VALUATION] Currency conversion: %s → EUR @ %s", input.currency, rate)
+            steps.append(ValuationStep(
+                label=f"Currency conversion ({input.currency} → EUR @ {rate})",
+                category="conversion",
+                eur_amount=Decimal(0),  # informational, no amount change
+                running_total=running
+            ))
+
+        # Human-readable labels for Additions/Deductions fields
+        _addition_labels = {
+            "transport_to_border": "Transport to EU border (Art. 71§1(e))",
+            "insurance": "Insurance (Art. 71§1(e))",
+            "loading_charges": "Loading & handling charges (Art. 71§1(e))",
+            "commissions": "Commissions (Art. 71§1(a))",
+            "brokerage_fees": "Brokerage fees (Art. 71§1(a))",
+            "selling_commissions": "Selling commissions (Art. 71§1(a))",
+            "packaging": "Packaging costs (Art. 71§1(b))",
+            "assists": "Assists – materials/tools (Art. 71§1(b))",
+            "royalties": "Royalties & license fees (Art. 71§1(c))",
+            "resale_proceeds": "Resale proceeds accruing to seller (Art. 71§1(d))",
+        }
+        _deduction_labels = {
+            "transport_internal_eu": "Intra-EU transport (Art. 72(a))",
+            "installation_costs": "Installation/assembly after import (Art. 72(b))",
+            "interest_charges": "Interest charges (Art. 72(c))",
+            "buying_commissions": "Buying commissions (Art. 72(a))",
+            "eu_duties_taxes": "EU duties & taxes (Art. 72(e))",
+        }
+
         # 3. Additions
         additions_total_eur = Decimal(0)
-        # Sum all fields in additions
-        # We assume all addition fields are monetary and in the same currency
-        for val in input.additions.model_dump().values():
+        for field_name, val in input.additions.model_dump().items():
             if val:
                 val_eur = self.currency_service.to_eur(val, input.currency, input.invoice_date)
                 additions_total_eur += val_eur
+                running += val_eur
+                label = _addition_labels.get(field_name, field_name.replace("_", " ").title())
+                logger.debug("[VALUATION]   + %s: %s %s = %s EUR → running=%s EUR", label, val, input.currency, val_eur, running)
+                steps.append(ValuationStep(
+                    label=label,
+                    category="addition",
+                    original_amount=val,
+                    original_currency=input.currency,
+                    eur_amount=val_eur,
+                    running_total=running
+                ))
 
         # 4. Deductions
         deductions_total_eur = Decimal(0)
-        for val in input.deductions.model_dump().values():
+        for field_name, val in input.deductions.model_dump().items():
             if val:
                 val_eur = self.currency_service.to_eur(val, input.currency, input.invoice_date)
                 deductions_total_eur += val_eur
+                running -= val_eur
+                label = _deduction_labels.get(field_name, field_name.replace("_", " ").title())
+                logger.debug("[VALUATION]   − %s: %s %s = %s EUR → running=%s EUR", label, val, input.currency, val_eur, running)
+                steps.append(ValuationStep(
+                    label=label,
+                    category="deduction",
+                    original_amount=val,
+                    original_currency=input.currency,
+                    eur_amount=val_eur,
+                    running_total=running
+                ))
 
         # 5. Validation
         potential_value = base_eur + additions_total_eur
@@ -99,6 +165,15 @@ class ValuationCalculator:
         if customs_value < 0:
              raise ValueError("Calculated customs value is negative.")
 
+        # Final subtotal step
+        logger.debug("[VALUATION] ═══ Customs value: %s EUR (base=%s + additions=%s − deductions=%s)", customs_value, base_eur, additions_total_eur, deductions_total_eur)
+        steps.append(ValuationStep(
+            label="Customs value (Art. 70 UCC)",
+            category="subtotal",
+            eur_amount=customs_value,
+            running_total=customs_value
+        ))
+
         return ValuationResult(
             transaction_value=base_eur,
             currency="EUR",
@@ -109,6 +184,7 @@ class ValuationCalculator:
                 base_eur=base_eur,
                 additions_eur=additions_total_eur,
                 deductions_eur=deductions_total_eur,
-                total_eur=customs_value
+                total_eur=customs_value,
+                steps=steps
             )
         )

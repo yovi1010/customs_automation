@@ -94,39 +94,94 @@ JSON ONLY. No markdown."""
             logger.warning(f"Supporting context extraction failed: {e}, using raw text fallback")
             return SupportingDocContext(raw_summary=additional_context_text[:3000])
 
-    def _generate_duty_breakdown(self, val_result, item: ProcessedLineItem, language: str = "en") -> str:
-        """Generate markdown string explaining duty calculation."""
+<TRUNCATED>…generate_duty_breakdown(self, val_result, item: ProcessedLineItem, language: str = "en") -> str:
+        """Generate markdown string explaining duty calculation with full audit trail."""
         lines = []
+        ccy = val_result.currency  # almost always "EUR"
 
-        # 1. Base value
-        base_val = val_result.transaction_value
-        lines.append(f"**{t('breakdown.base_value', language)}**: {base_val:,.2f} {val_result.currency}")
+        # ── Itemized steps from the calculator ──────────────────────────
+        breakdown = getattr(val_result, "breakdown", None)
+        has_steps = breakdown and getattr(breakdown, "steps", None)
 
-        # 2. Adjustments (Customs Value - Base Value)
-        adjustments = val_result.customs_value - val_result.transaction_value
+        if has_steps:
+            for step in breakdown.steps:
+                cat = step.category
 
-        if abs(adjustments) > 0.01:
-            lines.append(f"**{t('breakdown.adjustments', language)}**: {adjustments:+,.2f} {val_result.currency}")
+                if cat == "base":
+                    # Show original amount + conversion if different currency
+                    if step.original_currency and step.original_currency != ccy:
+                        lines.append(
+                            f"**{t('breakdown.base_value', language)}**: "
+                            f"{step.original_amount:,.2f} {step.original_currency} "
+                            f"= {step.eur_amount:,.2f} {ccy}"
+                        )
+                    else:
+                        lines.append(
+                            f"**{t('breakdown.base_value', language)}**: "
+                            f"{step.eur_amount:,.2f} {ccy}"
+                        )
 
-            # Extract specific adjustments from notes if available
-            relevant_notes = [n for n in val_result.notes if any(k in n for k in ["Additions", "Deductions", "Freight", "Insurance"])]
-            for note in relevant_notes:
-                lines.append(f"- {note}")
+                elif cat == "conversion":
+                    lines.append(f"  ↳ {step.label}")
+
+                elif cat == "addition":
+                    sign = "+"
+                    if step.original_currency and step.original_currency != ccy:
+                        lines.append(
+                            f"  {sign} {step.label}: "
+                            f"{step.original_amount:,.2f} {step.original_currency} "
+                            f"= {step.eur_amount:,.2f} {ccy}"
+                        )
+                    else:
+                        lines.append(
+                            f"  {sign} {step.label}: "
+                            f"{step.eur_amount:,.2f} {ccy}"
+                        )
+
+                elif cat == "deduction":
+                    sign = "−"
+                    if step.original_currency and step.original_currency != ccy:
+                        lines.append(
+                            f"  {sign} {step.label}: "
+                            f"{step.original_amount:,.2f} {step.original_currency} "
+                            f"= {step.eur_amount:,.2f} {ccy}"
+                        )
+                    else:
+                        lines.append(
+                            f"  {sign} {step.label}: "
+                            f"{step.eur_amount:,.2f} {ccy}"
+                        )
+
+                elif cat == "subtotal":
+                    lines.append("---")
+                    lines.append(
+                        f"**{t('breakdown.customs_value', language)}**: "
+                        f"{step.eur_amount:,.2f} {ccy}"
+                    )
         else:
-            lines.append(f"**{t('breakdown.adjustments', language)}**: 0.00 {val_result.currency}")
+            # Fallback: no steps available (e.g. Method B/C results)
+            lines.append(f"**{t('breakdown.base_value', language)}**: {val_result.transaction_value:,.2f} {ccy}")
+            adjustments = val_result.customs_value - val_result.transaction_value
+            if abs(adjustments) > 0.01:
+                lines.append(f"**{t('breakdown.adjustments', language)}**: {adjustments:+,.2f} {ccy}")
+            else:
+                lines.append(f"**{t('breakdown.adjustments', language)}**: 0.00 {ccy}")
+            lines.append(f"**{t('breakdown.customs_value', language)}**: {val_result.customs_value:,.2f} {ccy}")
 
-        lines.append(f"**{t('breakdown.customs_value', language)}**: {val_result.customs_value:,.2f} {val_result.currency}")
         lines.append("---")
 
-        # 3. Duty
+        # ── Duty calculation ────────────────────────────────────────────
         if item.preference_eligible:
             lines.append(f"**{t('breakdown.duty_rate', language)}**: 0.0% ({t('breakdown.preferential', language)}: {item.preference_agreement})")
-            lines.append(f"**{t('breakdown.duty_amount', language)}**: 0.00 {val_result.currency}")
+            lines.append(f"**{t('breakdown.duty_amount', language)}**: 0.00 {ccy}")
         else:
             rate = item.duty_rate or 0.0
             amount = item.duty_amount or 0.0
             lines.append(f"**{t('breakdown.duty_rate', language)}**: {rate:.2f}%")
-            lines.append(f"**{t('breakdown.duty_amount', language)}**: {val_result.customs_value:,.2f} × {rate/100:.4f} = **{amount:,.2f} {val_result.currency}**")
+            lines.append(
+                f"**{t('breakdown.duty_amount', language)}**: "
+                f"{val_result.customs_value:,.2f} × {rate/100:.4f} = **{amount:,.2f} {ccy}**"
+            )
 
         return "\n\n".join(lines)
 

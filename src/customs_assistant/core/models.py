@@ -238,12 +238,23 @@ class OriginResult(BaseModel):
 # Valuation Models
 # ============================================================================
 
+class ValuationStep(BaseModel):
+    """A single step in the customs value calculation audit trail."""
+    label: str                          # e.g. "Transport to border", "Insurance"
+    category: str                       # "base", "addition", "deduction", "subtotal", "conversion"
+    original_amount: Optional[Decimal] = None   # Amount in original currency
+    original_currency: Optional[str] = None     # e.g. "USD"
+    eur_amount: Decimal                 # Amount converted to EUR
+    running_total: Decimal              # Running customs value after this step
+
+
 class ValuationBreakdown(BaseModel):
     """Breakdown of the customs value calculation."""
     base_eur: Decimal
     additions_eur: Decimal
     deductions_eur: Decimal
     total_eur: Decimal
+    steps: list[ValuationStep] = Field(default_factory=list)
 
 
 class ValuationResult(BaseModel):
