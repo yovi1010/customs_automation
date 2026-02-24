@@ -190,8 +190,10 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
                     for p in parts:
                         supporting_docs.append({"type": dtype, "data": p})
 
+                invoice_text = "\n\n".join(invoice_parts) if invoice_parts else ""
                 res.update({
                     "text": full_txt,
+                    "invoice_text": invoice_text,
                     "pages": pg,
                     "issues": all_issues,
                     "status": "warning" if all_issues else "success",
@@ -320,7 +322,9 @@ def execute_ocr_process(n_intervals, back_clicks, queued_files):
         logger.info(f"Batch recheck: {len(invoice_indices)} files classified as invoice — running second pass")
         for idx in invoice_indices:
             r = results[idx]
-            rechecked = _recheck_invoice(r["text"])
+            # Use invoice-only text (excludes transport/CMR pages from multi-page PDFs)
+            recheck_text = r.get("invoice_text") or r["text"]
+            rechecked = _recheck_invoice(recheck_text)
             if rechecked != DocumentType.INVOICE:
                 old_class = r["doc_class"]
                 r["doc_class"] = rechecked.value
@@ -328,14 +332,16 @@ def execute_ocr_process(n_intervals, back_clicks, queued_files):
                 if rechecked == DocumentType.TRANSPORT_INVOICE:
                     # Extract transport data from the reclassified document
                     ingestion = DocumentIngestion()
-                    transport_extracted = ingestion.extract_transport_data(r["text"])
-                    t_iss, _ = ingestion.validate_transport_extraction(transport_extracted, r["text"])
+                    transport_extracted = ingestion.extract_transport_data(recheck_text)
+                    t_iss, _ = ingestion.validate_transport_extraction(transport_extracted, recheck_text)
                     r["transport_data"] = transport_extracted
                     r["issues"] = [i for i in r.get("issues", []) if not i.startswith("MISSING_FREIGHT")]
                     r["issues"].extend(t_iss)
                     logger.debug(f"Batch recheck: extracted transport data for {r['filename']}")
                 elif rechecked == DocumentType.OTHER:
                     # DISCARD — remove from goods pipeline context
+                    r["text"] = ""           # Clear text so it can't leak into item extraction
+                    r["invoice_text"] = ""   # Clear invoice text
                     r["issues"] = [f"DISCARDED: {r['filename']} identified as EU-internal/irrelevant document"]
                     logger.info(f"Batch recheck: {r['filename']} discarded (EU-internal document)")
 
