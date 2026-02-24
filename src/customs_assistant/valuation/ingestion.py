@@ -311,7 +311,10 @@ class DocumentIngestion:
         response = self.client.ocr.process(
             model="mistral-ocr-latest",
             document=document,
-            table_format="html"
+            table_format="html",
+            include_image_base64=False,
+            extract_header=True,
+            extract_footer=True
         )
         
         # Build markdown with tables embedded, keeping per-page results
