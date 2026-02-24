@@ -14,6 +14,16 @@ from mistralai import Mistral
 import os
 
 from customs_assistant.valuation.models import TransportInvoiceExtraction, TransportLeg
+from customs_assistant.valuation.document_models import (
+    CMRExtraction,
+    BillOfLadingExtraction,
+    AirWaybillExtraction,
+    OriginCertificateExtraction,
+    CertificateOfOriginExtraction,
+    PhytosanitaryExtraction,
+    InsuranceCertificateExtraction,
+    OtherDocumentExtraction,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -617,6 +627,228 @@ Document content:
 
         requires_review = len(issues) > 0
         return issues, requires_review
+
+    # ====================================================================
+    # CMR Extraction
+    # ====================================================================
+
+    def extract_cmr_data(self, markdown: str) -> dict:
+        """Extract structured data from a CMR road consignment note."""
+        prompt = f"""You are a customs documentation expert. Extract structured data from this CMR
+(Convention relative au contrat de transport international de Marchandises par Route).
+
+CMR boxes reference:
+- Box 1: Sender  - Box 2: Consignee  - Box 3: Place of delivery
+- Box 4: Place/date of loading  - Box 6: Goods description
+- Box 8: Number of packages  - Box 11: Gross weight (kg)
+- Box 16: Carrier  - Box 18: Vehicle registration
+- Box 21: Border crossing points
+
+CRITICAL: Identify the EU entry point — the first border crossing into EU territory.
+EU member states: AT, BE, BG, HR, CY, CZ, DK, EE, FI, FR, DE, GR, HU, IE, IT, LV, LT, LU, MT, NL, PL, PT, RO, SK, SI, ES, SE.
+
+Document content:
+{markdown}
+"""
+        response = self.client.chat.complete(
+            model="mistral-small-latest",
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"}
+        )
+        return json.loads(response.choices[0].message.content)
+
+    # ====================================================================
+    # Bill of Lading Extraction
+    # ====================================================================
+
+    def extract_bill_of_lading_data(self, markdown: str) -> dict:
+        """Extract structured data from a Bill of Lading."""
+        prompt = f"""You are a customs documentation expert. Extract structured data from this Bill of Lading.
+
+CRITICAL: Identify the EU entry port — typically the port of discharge if it is in the EU.
+EU member states: AT, BE, BG, HR, CY, CZ, DK, EE, FI, FR, DE, GR, HU, IE, IT, LV, LT, LU, MT, NL, PL, PT, RO, SK, SI, ES, SE.
+
+Extract: bl_number, shipper, consignee, notify_party, port_of_loading, port_of_discharge,
+place_of_delivery, vessel_name, voyage_number, container_numbers (list), seal_numbers (list),
+goods_description, gross_weight_kg, number_of_packages, date_of_issue (YYYY-MM-DD),
+freight_payable_at ("ORIGIN" or "DESTINATION"), declared_value_for_customs (if present),
+eu_entry_port, eu_entry_country (2-letter ISO code).
+
+Document content:
+{markdown}
+"""
+        response = self.client.chat.complete(
+            model="mistral-small-latest",
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"}
+        )
+        return json.loads(response.choices[0].message.content)
+
+    # ====================================================================
+    # Air Waybill Extraction
+    # ====================================================================
+
+    def extract_air_waybill_data(self, markdown: str) -> dict:
+        """Extract structured data from an Air Waybill."""
+        prompt = f"""You are a customs documentation expert. Extract structured data from this Air Waybill.
+
+CRITICAL: Identify the EU entry airport — typically the airport of destination if in the EU.
+EU member states: AT, BE, BG, HR, CY, CZ, DK, EE, FI, FR, DE, GR, HU, IE, IT, LV, LT, LU, MT, NL, PL, PT, RO, SK, SI, ES, SE.
+
+Extract: awb_number, shipper, consignee, airport_of_departure, airport_of_destination,
+carrier, flight_date (YYYY-MM-DD), goods_description, gross_weight_kg, chargeable_weight_kg,
+number_of_pieces, declared_value_for_customs (if present), declared_value_currency,
+date_of_issue (YYYY-MM-DD), eu_entry_airport, eu_entry_country (2-letter ISO code).
+
+Document content:
+{markdown}
+"""
+        response = self.client.chat.complete(
+            model="mistral-small-latest",
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"}
+        )
+        return json.loads(response.choices[0].message.content)
+
+    # ====================================================================
+    # Origin Certificate (EUR.1 / Form A / REX) Extraction
+    # ====================================================================
+
+    def extract_origin_certificate_data(self, markdown: str) -> dict:
+        """Extract structured data from a preferential origin certificate."""
+        prompt = f"""You are a customs documentation expert. Extract structured data from this
+preferential origin certificate (EUR.1, Form A, REX, or EUR-MED).
+
+Extract: certificate_type ("EUR.1", "FORM_A", "REX", "EUR-MED"),
+certificate_number, exporter_name, exporter_country (2-letter ISO), consignee_name,
+consignee_country (2-letter ISO), country_of_origin (2-letter ISO), destination_country,
+goods_description, hs_codes (list of HS codes mentioned), issuing_authority,
+date_of_issue (YYYY-MM-DD), validity_end_date (YYYY-MM-DD if stated),
+trade_agreement (name of the trade agreement/arrangement referenced).
+
+Document content:
+{markdown}
+"""
+        response = self.client.chat.complete(
+            model="mistral-small-latest",
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"}
+        )
+        return json.loads(response.choices[0].message.content)
+
+    # ====================================================================
+    # Certificate of Origin (non-preferential) Extraction
+    # ====================================================================
+
+    def extract_certificate_of_origin_data(self, markdown: str) -> dict:
+        """Extract structured data from a non-preferential certificate of origin."""
+        prompt = f"""You are a customs documentation expert. Extract structured data from this
+non-preferential certificate of origin.
+
+Extract: certificate_number, exporter_name, exporter_country (2-letter ISO),
+consignee_name, consignee_country (2-letter ISO), country_of_origin (2-letter ISO),
+goods_description, issuing_authority, date_of_issue (YYYY-MM-DD).
+
+Document content:
+{markdown}
+"""
+        response = self.client.chat.complete(
+            model="mistral-small-latest",
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"}
+        )
+        return json.loads(response.choices[0].message.content)
+
+    # ====================================================================
+    # Phytosanitary / Health Certificate Extraction
+    # ====================================================================
+
+    def extract_phytosanitary_data(self, markdown: str) -> dict:
+        """Extract structured data from a phytosanitary or health certificate."""
+        prompt = f"""You are a customs documentation expert. Extract structured data from this
+phytosanitary, health, or veterinary certificate.
+
+Extract: certificate_type ("PHYTOSANITARY", "HEALTH", "VETERINARY"),
+certificate_number, issuing_authority, issuing_country (2-letter ISO),
+country_of_origin (2-letter ISO), place_of_origin, goods_description,
+botanical_name (for phytosanitary — Latin name if present), quantity (e.g. "1200 boxes"),
+treatment_applied (any treatment mentioned), date_of_issue (YYYY-MM-DD),
+date_of_inspection (YYYY-MM-DD), port_of_entry, expiry_date (YYYY-MM-DD if stated).
+
+Document content:
+{markdown}
+"""
+        response = self.client.chat.complete(
+            model="mistral-small-latest",
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"}
+        )
+        return json.loads(response.choices[0].message.content)
+
+    # ====================================================================
+    # Insurance Certificate Extraction
+    # ====================================================================
+
+    def extract_insurance_data(self, markdown: str) -> dict:
+        """Extract structured data from a cargo insurance certificate."""
+        prompt = f"""You are a customs documentation expert. Extract structured data from this
+cargo/transport insurance certificate or policy.
+
+CRITICAL for customs valuation: The premium_amount feeds into customs value calculation
+(UCC Article 71§1(e)). Identify whether coverage extends beyond the EU entry point
+(if so, the premium may need to be split similarly to freight).
+
+Extract: policy_number, insurer_name, insured_party, coverage_amount, coverage_currency,
+premium_amount (the cost of the insurance), premium_currency, voyage_from, voyage_to,
+goods_description, risks_covered (e.g. "All Risks", "ICC(A)", "ICC(C)"),
+date_of_issue (YYYY-MM-DD), covers_intra_eu (true if coverage explicitly extends
+to a destination inside the EU, beyond the EU entry point; false otherwise).
+
+Document content:
+{markdown}
+"""
+        response = self.client.chat.complete(
+            model="mistral-small-latest",
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"}
+        )
+        return json.loads(response.choices[0].message.content)
+
+    # ====================================================================
+    # Generic document extraction dispatch
+    # ====================================================================
+
+    def extract_document_by_type(self, doc_type: str, markdown: str) -> dict:
+        """
+        Route extraction to the appropriate method based on document type.
+
+        Args:
+            doc_type: string value from DocumentType enum
+            markdown: OCR'd text content
+
+        Returns:
+            dict of extracted fields (keys match the corresponding Pydantic model)
+        """
+        _EXTRACTORS = {
+            "cmr": self.extract_cmr_data,
+            "bill_of_lading": self.extract_bill_of_lading_data,
+            "air_waybill": self.extract_air_waybill_data,
+            "origin_certificate": self.extract_origin_certificate_data,
+            "certificate_of_origin": self.extract_certificate_of_origin_data,
+            "phytosanitary": self.extract_phytosanitary_data,
+            "insurance_certificate": self.extract_insurance_data,
+            "transport_invoice": self.extract_transport_data,
+            "invoice": self.extract_invoice_data,
+        }
+        extractor = _EXTRACTORS.get(doc_type)
+        if extractor:
+            return extractor(markdown)
+        # OTHER / UNKNOWN — return minimal extraction
+        return {
+            "document_title": "",
+            "raw_text_summary": markdown[:500],
+            "possible_type": doc_type,
+        }
 
     def ingest_transport(self, file_path: str) -> TransportIngestionResult:
         """
