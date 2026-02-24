@@ -94,7 +94,7 @@ JSON ONLY. No markdown."""
             logger.warning(f"Supporting context extraction failed: {e}, using raw text fallback")
             return SupportingDocContext(raw_summary=additional_context_text[:3000])
 
-<TRUNCATED>…generate_duty_breakdown(self, val_result, item: ProcessedLineItem, language: str = "en") -> str:
+    def _generate_duty_breakdown(self, val_result, item: ProcessedLineItem, language: str = "en") -> str:
         """Generate markdown string explaining duty calculation with full audit trail."""
         lines = []
         ccy = val_result.currency  # almost always "EUR"

@@ -51,7 +51,7 @@ class ValuationCalculator:
         # Enrichment is now handled by Orchestrator
         return self._calculate_method_a(input_data)
 
-<TRUNCATED>…_calculate_method_a(self, input: ValuationInput) -> Union[ValuationResult, MethodNotApplicable]:
+    def _calculate_method_a(self, input: ValuationInput) -> Union[ValuationResult, MethodNotApplicable]:
         """
         Calculate Transaction Value (Method A).
         """
