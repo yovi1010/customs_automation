@@ -272,6 +272,41 @@ def classify_document(markdown: str) -> DocumentType:
     return DocumentType.UNKNOWN
 
 
+_INVOICE_RECHECK_PROMPT = """This document was initially classified as a COMMERCIAL INVOICE.
+However, some invoices are actually FREIGHT/TRANSPORT invoices disguised with a generic "Invoice" or
+"Fatura" title.
+
+Check for these TRANSPORT INVOICE signals:
+- Freight cost line items: "navlun", "navlun bedeli", "freight", "fret", "transport cost", "nakliye"
+- Vehicle/plate references: "plaka", "plate", "araç", "vehicle"
+- Route/destination fields: "gittiği yer", "destination", "varış", "çıkış"
+- Carrier/haulage info: "nakliyeci", "taşıyıcı", "carrier", "spedition"
+- Absence of product/goods line items with unit prices and quantities
+
+If transport signals OUTWEIGH goods signals, respond: TRANSPORT_INVOICE
+Otherwise respond: INVOICE
+
+Document content:
+{markdown}
+
+Respond with ONLY one word: INVOICE or TRANSPORT_INVOICE
+"""
+
+
+def _recheck_invoice(markdown: str) -> DocumentType:
+    """Second-pass: check if a page classified as INVOICE is actually a transport invoice."""
+    response = _get_client().chat.complete(
+        model="mistral-small-latest",
+        messages=[{"role": "user", "content": _INVOICE_RECHECK_PROMPT.format(markdown=markdown[:3000])}],
+        max_tokens=20
+    )
+    result = response.choices[0].message.content.strip().upper()
+    logger.debug("Invoice recheck LLM raw response: '%s'", result)
+    if "TRANSPORT" in result:
+        return DocumentType.TRANSPORT_INVOICE
+    return DocumentType.INVOICE
+
+
 def classify_pages(per_page_markdowns: list[str]) -> list[tuple[DocumentType, list[int], str]]:
     """
     Classify each page individually and group consecutive pages of the same type.
@@ -288,13 +323,21 @@ def classify_pages(per_page_markdowns: list[str]) -> list[tuple[DocumentType, li
     if not per_page_markdowns:
         return []
 
-    # Classify each page
+    # Pass 1: Classify each page
     page_types = []
     for i, page_md in enumerate(per_page_markdowns):
         logger.debug(f"Page {i+1}/{len(per_page_markdowns)} OCR preview: {page_md[:200]!r}")
         doc_type = classify_document(page_md)
         logger.debug(f"Page {i+1}/{len(per_page_markdowns)} classified as {doc_type.value}")
         page_types.append(doc_type)
+
+    # Pass 2: Recheck pages classified as INVOICE — they might be transport invoices
+    for i, (doc_type, page_md) in enumerate(zip(page_types, per_page_markdowns)):
+        if doc_type == DocumentType.INVOICE and page_md.strip():
+            rechecked = _recheck_invoice(page_md)
+            if rechecked != doc_type:
+                logger.info(f"Page {i+1}/{len(per_page_markdowns)} reclassified: {doc_type.value} → {rechecked.value}")
+                page_types[i] = rechecked
 
     # Group consecutive pages of the same type
     groups: list[tuple[DocumentType, list[int], str]] = []
