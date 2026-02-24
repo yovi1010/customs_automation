@@ -104,17 +104,7 @@ def create_review_table():
     """Create the AG Grid review table."""
     
     columnDefs = [
-        {
-            "headerName": "",
-            "field": "checkbox",
-            "checkboxSelection": True,
-            "headerCheckboxSelection": True,
-            "width": 50,
-            "pinned": "left",
-            "lockPinned": True,
-            "sortable": False,
-            "filter": False,
-        },
+
         {
             "headerName": t("table.line_number"), 
             "field": "line_number", 
@@ -258,11 +248,15 @@ def create_review_table():
             id="batch-review-table",
             columnDefs=columnDefs,
             rowData=[], # Initial empty data
-            getRowId="params.data.line_number",  # Persist selection across data updates
+            getRowId="String(params.data.line_number)",  # Persist selection across data updates
             className="ag-theme-alpine",
             columnSize="sizeToFit",
             dashGridOptions={
-                "rowSelection": "multiple",
+                "rowSelection": {
+                    "mode": "multiRow",
+                    "checkboxes": True,
+                    "headerCheckbox": True
+                },
                 "animateRows": False,  # Disable to prevent layout shifts
                 "tooltipShowDelay": 500,
                 "suppressRowHoverHighlight": False,
