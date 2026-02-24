@@ -42,6 +42,7 @@ from customs_assistant.valuation.prompts import (
     RELATIONSHIP_ASSESSMENT_PROMPT,
     MISSING_DATA_EXTRACTION_PROMPT
 )
+from customs_assistant.valuation.models import TransportInvoiceExtraction
 
 logger = logging.getLogger(__name__)
 
@@ -210,6 +211,82 @@ class ValuationOrchestrator:
             if "Base price must be greater than 0" in str(e):
                 raise
             raise ValueError(f"Failed to process missing data: {str(e)}")
+
+    def apply_transport_data(
+        self,
+        val_input: ValuationInput,
+        transport: TransportInvoiceExtraction,
+    ) -> ValuationInput:
+        """
+        Merge a TransportInvoiceExtraction into a ValuationInput.
+
+        Rules (UCC Article 71/72):
+        - freight_to_eu_border  → additions.transport_to_border (includable)
+        - freight_internal_eu   → deductions.transport_internal_eu (deductible)
+
+        Only overwrites freight fields if they are not already set on val_input,
+        so that manually-provided values always take precedence.
+        """
+        if transport.freight_to_eu_border is not None and val_input.freight_to_eu_border is None:
+            val_input.freight_to_eu_border = transport.freight_to_eu_border
+        if transport.freight_internal_eu is not None and val_input.freight_internal_eu is None:
+            val_input.freight_internal_eu = transport.freight_internal_eu
+        if transport.freight_split_detected:
+            val_input.freight_split_detected = True
+
+        # If no split was detected but a total is present and no border freight set,
+        # use the total conservatively (avoids undervaluation).
+        if (
+            not transport.freight_split_detected
+            and transport.freight_total is not None
+            and val_input.freight_to_eu_border is None
+        ):
+            val_input.freight_to_eu_border = transport.freight_total
+            val_input.warnings.append(
+                "No freight split detected — full freight total applied to customs value. "
+                "Manual review recommended if partial intra-EU leg exists."
+            )
+
+        return val_input
+
+    async def calculate_from_reconciliation(
+        self,
+        reconciliation_result: "ReconciliationResult",  # noqa: F821
+        analysis: InvoiceAnalysis,
+        item_info: "Item",
+    ) -> ValuationResult:
+        """
+        Full pipeline entry point when documents have been processed via
+        process_shipment_documents().
+
+        Merges transport invoice data (if present in ReconciliationResult)
+        into the ValuationInput before running the valuation method hierarchy.
+
+        Args:
+            reconciliation_result: Output of process_shipment_documents()
+            analysis:              InvoiceAnalysis from analyze_invoice()
+            item_info:             Item with TARIC code and country of origin
+        """
+        val_input = self._create_valuation_input(analysis)
+
+        if reconciliation_result.transport_data:
+            try:
+                transport = TransportInvoiceExtraction(**reconciliation_result.transport_data)
+                val_input = self.apply_transport_data(val_input, transport)
+                logger.info(
+                    "Transport data merged: freight_to_eu_border=%s, "
+                    "freight_internal_eu=%s, split_detected=%s",
+                    transport.freight_to_eu_border,
+                    transport.freight_internal_eu,
+                    transport.freight_split_detected,
+                )
+            except Exception as e:
+                logger.warning("Failed to merge transport data: %s — proceeding without it.", e)
+                val_input.warnings.append(
+                    f"Transport invoice data could not be applied: {e}"
+                )
+
+        return await self.calculate(val_input, item_info)
 
     def _create_valuation_input(self, analysis: InvoiceAnalysis) -> ValuationInput:
         """Construct ValuationInput from InvoiceAnalysis."""
