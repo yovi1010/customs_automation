@@ -485,12 +485,19 @@ class ValuationOrchestrator:
         try:
             duty_rate_float = await self.duty_service.get_duty_rate(taric_code, origin_country)
 
-            if duty_rate_float is not None:
+            if duty_rate_float == -1.0:
+                # Specific / compound duty detected — cannot auto-calculate, flag for manual review
+                result.duty_rate = Decimal("-1")
+                result.duty_amount = Decimal("0")
+                result.total_landed_cost = result.customs_value
+                result.notes.append(
+                    f"WARNING: Non-percentage (specific) duty detected for TARIC {taric_code}, "
+                    f"Origin {origin_country}. Manual duty calculation required."
+                )
+            elif duty_rate_float is not None:
                 result.duty_rate = Decimal(str(duty_rate_float))
                 result.duty_amount = result.customs_value * (result.duty_rate / Decimal("100"))
                 result.total_landed_cost = result.customs_value + result.duty_amount
-
-                # Add note about duty
                 result.notes.append(f"Duty Rate: {result.duty_rate}% (TARIC {taric_code}, Origin {origin_country})")
             else:
                 result.duty_rate = Decimal("0.0")

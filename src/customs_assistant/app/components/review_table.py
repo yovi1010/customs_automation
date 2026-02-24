@@ -181,16 +181,21 @@ def create_review_table():
             "valueFormatter": {"function": "d3.format(',.2f')(params.value)"}
         },
         {
-            "headerName": t("table.duty_rate"), 
-            "field": "duty_rate", 
-            "width": 100,
-            "valueFormatter": {"function": "params.value == null ? 'N/A' : d3.format('.1f')(params.value) + '%'"}
+            "headerName": t("table.duty_rate"),
+            "field": "duty_rate",
+            "width": 130,
+            "valueFormatter": {"function": "params.value == null ? 'N/A' : params.value === -1 ? '⚠ Check manually' : d3.format('.1f')(params.value) + '%'"},
+            "cellStyle": {
+                "styleConditions": [
+                    {"condition": "params.value === -1", "style": {"backgroundColor": "#f8d7da", "color": "#721c24", "fontWeight": "600", "fontStyle": "italic"}},
+                ]
+            }
         },
         {
-            "headerName": t("table.duty_amount"), 
-            "field": "duty_amount", 
+            "headerName": t("table.duty_amount"),
+            "field": "duty_amount",
             "width": 100,
-            "valueFormatter": {"function": "d3.format(',.2f')(params.value)"}
+            "valueFormatter": {"function": "params.value == null ? '—' : d3.format(',.2f')(params.value)"}
         },
         {
             "headerName": t("table.status"), 
@@ -248,7 +253,7 @@ def create_review_table():
             id="batch-review-table",
             columnDefs=columnDefs,
             rowData=[], # Initial empty data
-            getRowId="String(params.data.line_number)",  # Persist selection across data updates
+            getRowId="params.data.line_number ? String(params.data.line_number) : ''",  # Persist selection across data updates
             className="ag-theme-alpine",
             columnSize="sizeToFit",
             dashGridOptions={

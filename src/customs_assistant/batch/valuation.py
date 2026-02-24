@@ -282,9 +282,16 @@ JSON ONLY. No markdown."""
         if item.preference_eligible:
             item.duty_rate = 0.0
             item.duty_amount = 0.0
+        elif val_result.duty_rate is not None and float(val_result.duty_rate) == -1.0:
+            # Specific (non-%) duty — flag for manual review rather than showing 0%
+            item.duty_rate = -1.0
+            item.duty_amount = None
+            existing = item.clarification_needed or ""
+            sep = "; " if existing else ""
+            item.clarification_needed = existing + sep + "Specific duty applies — please calculate manually (duty is not a simple % of customs value)"
         else:
-            item.duty_rate = val_result.duty_rate or 0.0
-            item.duty_amount = val_result.duty_amount or 0.0
+            item.duty_rate = float(val_result.duty_rate or 0.0)
+            item.duty_amount = float(val_result.duty_amount or 0.0)
         
         item.duty_breakdown = self._generate_duty_breakdown(val_result, item, language=lang)
 

@@ -187,6 +187,12 @@ class TaricDutyService:
     def _parse_duty_rate(self, xml_content: str) -> Optional[float]:
         """
         Parse the SOAP response to find the applicable duty rate.
+
+        Returns:
+            float: The ad valorem duty rate as a percentage (e.g. 12.0 for 12%).
+            -1.0:  A duty exists but its format is specific/compound (e.g. "203.3 EUR/100 kg").
+                   The caller should flag this for manual review rather than defaulting to 0%.
+            None:  No duty rate could be found or parsed.
         """
         try:
             root = ET.fromstring(xml_content)
@@ -198,27 +204,28 @@ class TaricDutyService:
                         return elem.text
                 return None
 
-            # Look for 'duty_rate' as per XSD
-            best_rate = None
-            
+            import re
+
             # Extract all measure blocks
             for measure in root.iter():
                 if measure.tag.endswith("measure"):
-                    # Find duty_rate in this measure
                     duty_rate_str = find_text(measure, "duty_rate")
                     if duty_rate_str:
-                        # Parse rate, e.g. "12.00 %" or "12.0 %"
-                        import re
-                        match = re.search(r"(\d+(?:\.\d+)?)", duty_rate_str)
+                        # Ad valorem rate: "12.00 %" or "12.0%"
+                        match = re.search(r"(\d+(?:\.\d+)?)\s*%", duty_rate_str)
                         if match:
-                            rate = float(match.group(1))
-                            
-                            # Prioritize Third country duty (measure type 103 usually)
-                            # For MVP, we'll return the first percentage rate found.
-                            return rate
-            
-            return None # No percentage rate found in measures
-            
+                            return float(match.group(1))
+
+                        # Specific duty present (e.g. "203.3 EUR / 100 kg") but no % found
+                        if re.search(r"\d", duty_rate_str):
+                            logger.info(
+                                f"Specific (non-%) duty detected: '{duty_rate_str.strip()}' "
+                                "— returning sentinel -1.0 for manual review flag."
+                            )
+                            return -1.0
+
+            return None  # No duty rate element found at all
+
         except Exception as e:
             logger.error(f"Error parsing TARIC XML: {e}")
             return None
