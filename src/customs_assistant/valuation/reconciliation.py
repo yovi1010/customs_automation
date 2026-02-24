@@ -108,6 +108,14 @@ class DocumentType(str, Enum):
     INVOICE = "invoice"
     PACKING_LIST = "packing_list"
     TRANSPORT_INVOICE = "transport_invoice"
+    CMR = "cmr"
+    BILL_OF_LADING = "bill_of_lading"
+    AIR_WAYBILL = "air_waybill"
+    ORIGIN_CERTIFICATE = "origin_certificate"          # EUR.1, Form A, REX
+    CERTIFICATE_OF_ORIGIN = "certificate_of_origin"    # Non-preferential
+    PHYTOSANITARY = "phytosanitary"
+    INSURANCE_CERTIFICATE = "insurance_certificate"
+    OTHER = "other"
     UNKNOWN = "unknown"
 
 
@@ -170,28 +178,66 @@ class ReconciliationResult(BaseModel):
 
 CLASSIFICATION_PROMPT = """Analyze this document and determine its type.
 
-CLASSIFICATION RULES (in order of importance):
-1. Look at the document TITLE/HEADER first:
-   - "PACKING LIST" → PACKING_LIST
-   - "COMMERCIAL INVOICE" or "PROFORMA INVOICE" → INVOICE
-   - "FREIGHT INVOICE", "TRANSPORT INVOICE", "SHIPPING INVOICE", "BILL OF LADING",
-     "WAYBILL", "CMR", "AIRWAY BILL" → TRANSPORT_INVOICE
-2. Check content signals:
-   - WEIGHT columns (Net Weight, Gross Weight, kg) → PACKING_LIST
-   - Product line items with Unit Price, Amount, Total → INVOICE
-   - Route/leg descriptions (origin→destination), freight charges,
-     carrier names, container numbers, voyage/flight references → TRANSPORT_INVOICE
-3. Note: Packing lists and transport invoices often REFERENCE a commercial invoice number
-   — this does NOT make them commercial invoices.
+CLASSIFICATION RULES (in order of priority):
+
+1. **CMR** — Road consignment note.
+   Signals: "CMR" header/watermark, "INTERNATIONALER FRACHTBRIEF", "LETTRE DE VOITURE",
+   numbered box layout (boxes 1–24), sender/carrier/consignee structure.
+   NOTE: A CMR is NOT a transport invoice — it proves the route, not the cost.
+
+2. **BILL_OF_LADING** — Sea freight consignment note.
+   Signals: "BILL OF LADING", "B/L", "OCEAN BILL OF LADING", vessel/voyage references,
+   container numbers, port of loading/discharge, shipping line logos.
+
+3. **AIR_WAYBILL** — Air freight consignment note.
+   Signals: "AIR WAYBILL", "AWB", IATA format, 11-digit AWB number, airline codes,
+   airport of departure/destination, chargeable weight.
+
+4. **TRANSPORT_INVOICE** — Invoice for freight/shipping costs.
+   Signals: "FREIGHT INVOICE", "TRANSPORT INVOICE", "SHIPPING INVOICE",
+   freight charges with amounts, route/leg cost breakdowns, carrier billing.
+   Must contain COSTS/PRICES for transport services — not just route info.
+
+5. **ORIGIN_CERTIFICATE** — Preferential origin certificate (EUR.1, Form A, REX).
+   Signals: "EUR.1", "MOVEMENT CERTIFICATE", "FORM A", "REX", "GSP",
+   references to trade agreements or tariff preferences, customs authority stamps.
+
+6. **CERTIFICATE_OF_ORIGIN** — Non-preferential origin certificate.
+   Signals: "CERTIFICATE OF ORIGIN" WITHOUT preference/trade agreement language,
+   Chamber of Commerce stamps, country of manufacture declaration.
+
+7. **PHYTOSANITARY** — Health/sanitary/veterinary certificate.
+   Signals: "PHYTOSANITARY CERTIFICATE", "HEALTH CERTIFICATE", "VETERINARY CERTIFICATE",
+   "SANITARY CERTIFICATE", IPPC logo, government ministry stamps,
+   inspection references, botanical/species names.
+
+8. **INSURANCE_CERTIFICATE** — Cargo/transport insurance document.
+   Signals: "CERTIFICATE OF INSURANCE", "INSURANCE POLICY", "CARGO INSURANCE",
+   insurer name, policy number, coverage amount, premium, risks covered.
+
+9. **INVOICE** — Commercial invoice for goods.
+   Signals: "COMMERCIAL INVOICE", "PROFORMA INVOICE", "FATURA", "FACTURA", "RECHNUNG",
+   "FACTURE", product line items with Unit Price/Amount/Total, buyer/seller details.
+
+10. **PACKING_LIST** — Shipping document with package details.
+    Signals: "PACKING LIST", weight columns (Net Weight, Gross Weight, kg),
+    dimensions, package counts, carton/box references.
+
+11. **OTHER** — Recognizable document but not one of the above types.
+
+IMPORTANT:
+- Packing lists and transport documents often REFERENCE a commercial invoice number
+  — this does NOT make them commercial invoices.
+- Documents may be in any language (English, Turkish, German, French, Bulgarian, etc.)
+  — classify by STRUCTURE and CONTENT, not just keywords.
+- A CMR with a "CMR" watermark is ALWAYS a CMR, even if it references freight amounts.
 
 Document content:
 {markdown}
 
 Respond with ONLY one of these exact words:
-- INVOICE (commercial invoice with product prices/values/amounts to pay)
-- PACKING_LIST (shipping document with weights/dimensions/package counts)
-- TRANSPORT_INVOICE (freight/shipping cost document with route and transport charges)
-- UNKNOWN (if you cannot determine)
+INVOICE, PACKING_LIST, TRANSPORT_INVOICE, CMR, BILL_OF_LADING, AIR_WAYBILL,
+ORIGIN_CERTIFICATE, CERTIFICATE_OF_ORIGIN, PHYTOSANITARY, INSURANCE_CERTIFICATE, OTHER
 """
 
 
@@ -203,15 +249,25 @@ def classify_document(markdown: str) -> DocumentType:
         max_tokens=20
     )
     
-    result = response.choices[0].message.content.strip().upper()
+    result = response.choices[0].message.content.strip().upper().replace(" ", "_")
     
-    # Order matters: check TRANSPORT_INVOICE before INVOICE since both contain "INVOICE"
-    if "TRANSPORT" in result:
-        return DocumentType.TRANSPORT_INVOICE
-    elif "PACKING" in result:
-        return DocumentType.PACKING_LIST
-    elif "INVOICE" in result:
-        return DocumentType.INVOICE
+    # Check most specific types first (order matters for substring matches)
+    _TYPE_MAP = [
+        ("TRANSPORT_INVOICE", DocumentType.TRANSPORT_INVOICE),
+        ("BILL_OF_LADING", DocumentType.BILL_OF_LADING),
+        ("AIR_WAYBILL", DocumentType.AIR_WAYBILL),
+        ("CMR", DocumentType.CMR),
+        ("ORIGIN_CERTIFICATE", DocumentType.ORIGIN_CERTIFICATE),
+        ("CERTIFICATE_OF_ORIGIN", DocumentType.CERTIFICATE_OF_ORIGIN),
+        ("PHYTOSANITARY", DocumentType.PHYTOSANITARY),
+        ("INSURANCE_CERTIFICATE", DocumentType.INSURANCE_CERTIFICATE),
+        ("PACKING", DocumentType.PACKING_LIST),
+        ("INVOICE", DocumentType.INVOICE),
+        ("OTHER", DocumentType.OTHER),
+    ]
+    for keyword, doc_type in _TYPE_MAP:
+        if keyword in result:
+            return doc_type
     return DocumentType.UNKNOWN
 
 

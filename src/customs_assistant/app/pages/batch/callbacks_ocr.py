@@ -32,7 +32,8 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
     ext = fn.split('.')[-1].lower() if '.' in fn else "unk"
     res = {"filename": fn, "text": "", "doc_data": cont_str, "file_type": ext,
            "issues": [], "pages": 0, "status": "success", "doc_class": "invoice",
-           "transport_data": None}
+           "transport_data": None, "cmr_data": None, "insurance_data": None,
+           "origin_cert_data": None, "supporting_docs": []}
 
     last_exception = None
     for attempt in range(max_retries):
@@ -62,13 +63,24 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
                 invoice_parts = []
                 transport_parts = []
                 packing_parts = []
+                cmr_parts = []
+                bol_parts = []
+                awb_parts = []
+                origin_cert_parts = []
+                cert_origin_parts = []
+                phyto_parts = []
+                insurance_parts = []
+                other_parts = []
                 all_issues = []
 
                 for doc_type, page_indices, group_md in groups:
                     page_desc = f"pages {[i+1 for i in page_indices]}"
                     logger.debug(f"{fn} {page_desc}: classified as {doc_type.value}")
 
-                    if doc_type == DocumentType.TRANSPORT_INVOICE:
+                    if doc_type == DocumentType.INVOICE:
+                        invoice_parts.append(group_md)
+
+                    elif doc_type == DocumentType.TRANSPORT_INVOICE:
                         transport_extracted = ingestion.extract_transport_data(group_md)
                         t_iss, _ = ingestion.validate_transport_extraction(
                             transport_extracted, group_md
@@ -81,11 +93,48 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
                         if t_iss:
                             all_issues.extend(t_iss)
 
-                    elif doc_type == DocumentType.INVOICE:
-                        invoice_parts.append(group_md)
+                    elif doc_type == DocumentType.CMR:
+                        cmr_extracted = ingestion.extract_cmr_data(group_md)
+                        logger.debug(f"CMR extraction for {fn} {page_desc}: {str(cmr_extracted)[:300]}")
+                        cmr_parts.append(cmr_extracted)
+
+                    elif doc_type == DocumentType.BILL_OF_LADING:
+                        bol_extracted = ingestion.extract_bill_of_lading_data(group_md)
+                        logger.debug(f"B/L extraction for {fn} {page_desc}: {str(bol_extracted)[:300]}")
+                        bol_parts.append(bol_extracted)
+
+                    elif doc_type == DocumentType.AIR_WAYBILL:
+                        awb_extracted = ingestion.extract_air_waybill_data(group_md)
+                        logger.debug(f"AWB extraction for {fn} {page_desc}: {str(awb_extracted)[:300]}")
+                        awb_parts.append(awb_extracted)
+
+                    elif doc_type == DocumentType.ORIGIN_CERTIFICATE:
+                        origin_extracted = ingestion.extract_origin_certificate_data(group_md)
+                        logger.debug(f"Origin cert extraction for {fn} {page_desc}: {str(origin_extracted)[:300]}")
+                        origin_cert_parts.append(origin_extracted)
+
+                    elif doc_type == DocumentType.CERTIFICATE_OF_ORIGIN:
+                        co_extracted = ingestion.extract_certificate_of_origin_data(group_md)
+                        logger.debug(f"Cert of Origin extraction for {fn} {page_desc}: {str(co_extracted)[:300]}")
+                        cert_origin_parts.append(co_extracted)
+
+                    elif doc_type == DocumentType.PHYTOSANITARY:
+                        phyto_extracted = ingestion.extract_phytosanitary_data(group_md)
+                        logger.debug(f"Phyto cert extraction for {fn} {page_desc}: {str(phyto_extracted)[:300]}")
+                        phyto_parts.append(phyto_extracted)
+
+                    elif doc_type == DocumentType.INSURANCE_CERTIFICATE:
+                        insurance_extracted = ingestion.extract_insurance_data(group_md)
+                        logger.debug(f"Insurance extraction for {fn} {page_desc}: {str(insurance_extracted)[:300]}")
+                        insurance_parts.append(insurance_extracted)
 
                     elif doc_type == DocumentType.PACKING_LIST:
                         packing_parts.append(group_md)
+
+                    elif doc_type == DocumentType.OTHER:
+                        other_extracted = ingestion.extract_other_document_data(group_md)
+                        logger.debug(f"Other doc for {fn} {page_desc}: {str(other_extracted)[:300]}")
+                        other_parts.append(other_extracted)
 
                     else:
                         all_issues.append(
@@ -99,17 +148,26 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
                     extracted = ingestion.extract_invoice_data(invoice_md)
                     logger.debug(f"OCR extracted data for {fn}: {str(extracted)[:300]}")
 
-                    # If we found transport data, suppress MISSING_FREIGHT from
-                    # validation — the freight is in the transport document
                     inv_iss, _ = ingestion.validate_extraction(extracted, invoice_md)
 
+                    # Suppress warnings when supporting docs provide the data
                     if transport_parts:
-                        inv_iss = [
-                            i for i in inv_iss
-                            if not i.startswith("MISSING_FREIGHT")
-                        ]
+                        inv_iss = [i for i in inv_iss if not i.startswith("MISSING_FREIGHT")]
+                    if insurance_parts:
+                        inv_iss = [i for i in inv_iss if not i.startswith("MISSING_INSURANCE")]
                     all_issues.extend(inv_iss)
                     logger.debug(f"OCR validation for {fn}: issues={all_issues}")
+
+                # --- Cross-validate CMR EU entry point vs transport invoice ---
+                if cmr_parts and transport_parts:
+                    cmr_eu = cmr_parts[0].get("eu_entry_point", "")
+                    transport_eu = transport_parts[0].get("euEntryPoint", "")
+                    if cmr_eu and transport_eu and cmr_eu.lower() != transport_eu.lower():
+                        all_issues.append(
+                            f"EU_ENTRY_MISMATCH: CMR says '{cmr_eu}' but "
+                            f"transport invoice says '{transport_eu}' — verify"
+                        )
+                        logger.warning(f"EU entry point mismatch for {fn}: CMR={cmr_eu}, transport={transport_eu}")
 
                 # Determine primary doc_class for downstream routing
                 if invoice_parts:
@@ -121,6 +179,17 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
                 else:
                     primary_class = "unknown"
 
+                # Collect supporting docs for downstream use
+                supporting_docs = []
+                for parts, dtype in [
+                    (cmr_parts, "cmr"), (bol_parts, "bill_of_lading"),
+                    (awb_parts, "air_waybill"), (origin_cert_parts, "origin_certificate"),
+                    (cert_origin_parts, "certificate_of_origin"),
+                    (phyto_parts, "phytosanitary"), (other_parts, "other"),
+                ]:
+                    for p in parts:
+                        supporting_docs.append({"type": dtype, "data": p})
+
                 res.update({
                     "text": full_txt,
                     "pages": pg,
@@ -128,6 +197,12 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
                     "status": "warning" if all_issues else "success",
                     "doc_class": primary_class,
                     "transport_data": transport_parts[0] if transport_parts else None,
+                    "cmr_data": cmr_parts[0] if cmr_parts else None,
+                    "insurance_data": insurance_parts[0] if insurance_parts else None,
+                    "origin_cert_data": (origin_cert_parts[0] if origin_cert_parts
+                                         else cert_origin_parts[0] if cert_origin_parts
+                                         else None),
+                    "supporting_docs": supporting_docs,
                 })
                 return res  # Success — return immediately
             finally:
