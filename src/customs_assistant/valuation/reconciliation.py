@@ -272,38 +272,44 @@ def classify_document(markdown: str) -> DocumentType:
     return DocumentType.UNKNOWN
 
 
-_INVOICE_RECHECK_PROMPT = """This document was initially classified as a COMMERCIAL INVOICE.
-However, some invoices are actually FREIGHT/TRANSPORT invoices disguised with a generic "Invoice" or
-"Fatura" title.
+_INVOICE_RECHECK_PROMPT = """A document was initially classified as a COMMERCIAL INVOICE. Your job is to verify this.
 
-Check for these TRANSPORT INVOICE signals:
-- Freight cost line items: "navlun", "navlun bedeli", "freight", "fret", "transport cost", "nakliye"
-- Vehicle/plate references: "plaka", "plate", "araç", "vehicle"
-- Route/destination fields: "gittiği yer", "destination", "varış", "çıkış"
-- Carrier/haulage info: "nakliyeci", "taşıyıcı", "carrier", "spedition"
-- Absence of product/goods line items with unit prices and quantities
+Determine which of these three categories best describes it:
 
-If transport signals OUTWEIGH goods signals, respond: TRANSPORT_INVOICE
-Otherwise respond: INVOICE
+1. INVOICE — A genuine commercial invoice for goods being imported.
+   Signals: product descriptions, quantities, unit prices, total goods value, seller/buyer info.
+
+2. TRANSPORT_INVOICE — A freight or transport cost invoice covering the movement of goods,
+   with at least one leg originating outside the EU.
+   Signals: freight charges, route descriptions, carrier info, vehicle/vessel references,
+   origin and destination locations, no product line items with unit prices.
+
+3. DISCARD — An invoice related to activities entirely within the EU (e.g. local haulage from
+   EU port to warehouse, EU storage fees, EU-internal services), or any other document that
+   is not relevant to the customs value of the imported goods.
+   Signals: both origin and destination are within the EU, service invoices for EU-based work,
+   no reference to non-EU origins.
 
 Document content:
 {markdown}
 
-Respond with ONLY one word: INVOICE or TRANSPORT_INVOICE
+Respond with ONLY one of: INVOICE, TRANSPORT_INVOICE, DISCARD
 """
 
 
 def _recheck_invoice(markdown: str) -> DocumentType:
-    """Second-pass: check if a page classified as INVOICE is actually a transport invoice."""
+    """Second-pass: verify a page classified as INVOICE is not a transport invoice or discardable doc."""
     response = _get_client().chat.complete(
         model="mistral-small-latest",
         messages=[{"role": "user", "content": _INVOICE_RECHECK_PROMPT.format(markdown=markdown[:3000])}],
-        max_tokens=20
+        max_tokens=10
     )
     result = response.choices[0].message.content.strip().upper()
     logger.debug("Invoice recheck LLM raw response: '%s'", result)
     if "TRANSPORT" in result:
         return DocumentType.TRANSPORT_INVOICE
+    if "DISCARD" in result:
+        return DocumentType.OTHER
     return DocumentType.INVOICE
 
 
