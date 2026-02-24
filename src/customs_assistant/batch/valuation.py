@@ -7,7 +7,7 @@ from typing import Optional
 
 from customs_assistant.batch.models import ProcessedLineItem, BatchJob, SupportingDocContext, ConfidenceLevel, ItemStatus
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
-from customs_assistant.valuation.models import ValuationInput
+from customs_assistant.valuation.models import ValuationInput, TransportInvoiceExtraction
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.utils import retry_async
@@ -195,6 +195,15 @@ JSON ONLY. No markdown."""
             unit=item.unit
         )
         
+        # Merge transport invoice data if available on the job
+        if job and job.transport_data:
+            try:
+                transport = TransportInvoiceExtraction(**job.transport_data)
+                val_input = self.valuation_orchestrator.apply_transport_data(val_input, transport)
+                logger.info("Transport data merged into batch valuation input")
+            except Exception as e:
+                logger.warning(f"Failed to merge transport data in batch: {e}")
+
         class BatchItemWrapper:
             def __init__(self, i):
                 self.taric_code = i.taric_code

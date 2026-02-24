@@ -11,6 +11,7 @@ import dash_bootstrap_components as dbc
 from customs_assistant.app.app_factory import app
 from customs_assistant.batch.models import UploadedInvoice
 from customs_assistant.valuation.ingestion import DocumentIngestion
+from customs_assistant.valuation.reconciliation import classify_document, DocumentType
 from customs_assistant.app.pages.batch._state import batch_processor, logger
 from customs_assistant.app.utils.markdown_converter import convert_html_tables_to_markdown
 
@@ -22,7 +23,9 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
     _, cont_str = cont.split(',')
     decoded = base64.b64decode(cont_str)
     ext = fn.split('.')[-1].lower() if '.' in fn else "unk"
-    res = {"filename": fn, "text": "", "doc_data": cont_str, "file_type": ext, "issues": [], "pages": 0, "status": "success"}
+    res = {"filename": fn, "text": "", "doc_data": cont_str, "file_type": ext,
+           "issues": [], "pages": 0, "status": "success", "doc_class": "invoice",
+           "transport_data": None}
 
     last_exception = None
     for attempt in range(max_retries):
@@ -35,11 +38,31 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
                 txt, pg = ingestion.ocr_document(tp)
                 logger.debug(f"OCR raw output for {fn}: {len(txt)} chars, {pg} pages")
                 txt = convert_html_tables_to_markdown(txt)
-                extracted = ingestion.extract_invoice_data(txt)
-                logger.debug(f"OCR extracted data for {fn}: {str(extracted)[:300]}")
-                iss, _ = ingestion.validate_extraction(extracted, txt)
-                logger.debug(f"OCR validation for {fn}: issues={iss}")
-                res.update({"text": txt, "pages": pg, "issues": iss or [], "status": "warning" if iss else "success"})
+
+                # Classify document to route extraction appropriately
+                doc_type = classify_document(txt)
+                logger.debug(f"Document classified as {doc_type.value} for {fn}")
+
+                if doc_type == DocumentType.TRANSPORT_INVOICE:
+                    transport_extracted = ingestion.extract_transport_data(txt)
+                    iss = ingestion.validate_transport_extraction(transport_extracted)
+                    logger.debug(f"Transport extraction for {fn}: {str(transport_extracted)[:300]}")
+                    res.update({
+                        "text": txt, "pages": pg, "issues": iss or [],
+                        "status": "warning" if iss else "success",
+                        "doc_class": "transport_invoice",
+                        "transport_data": transport_extracted,
+                    })
+                else:
+                    extracted = ingestion.extract_invoice_data(txt)
+                    logger.debug(f"OCR extracted data for {fn}: {str(extracted)[:300]}")
+                    iss, _ = ingestion.validate_extraction(extracted, txt)
+                    logger.debug(f"OCR validation for {fn}: issues={iss}")
+                    res.update({
+                        "text": txt, "pages": pg, "issues": iss or [],
+                        "status": "warning" if iss else "success",
+                        "doc_class": doc_type.value,
+                    })
                 return res  # Success — return immediately
             finally:
                 os.unlink(tp)
@@ -218,6 +241,13 @@ def handle_ocr_confirm(cfm, txt, res, idx, qf, ctx_text):
     ) + (f"\n=== User Notes ===\n{ctx_text}" if ctx_text else "")
 
     r0 = res[0]
+    # Collect transport data from any document classified as a transport invoice
+    transport_data = None
+    for r in res:
+        if r.get("doc_class") == "transport_invoice" and r.get("transport_data"):
+            transport_data = r["transport_data"]
+            break
+
     # Stash everything needed to create the invoice later (after origin config)
     pending = {
         "filename": r0["filename"],
@@ -225,6 +255,7 @@ def handle_ocr_confirm(cfm, txt, res, idx, qf, ctx_text):
         "doc_data": r0["doc_data"],
         "context": context,
         "num_docs": len(res),
+        "transport_data": transport_data,
     }
 
     # Hide OCR panel, mark OCR as pending, open origin modal
@@ -287,6 +318,7 @@ def handle_ocr_process_after_origin(skip_clicks, apply_clicks,
         raw_content=decoded,
         additional_context=pending_invoice.get("context"),
         ocr_verified=True,
+        transport_data=pending_invoice.get("transport_data"),
     )
     jid = batch_processor.submit_job(
         invoice,

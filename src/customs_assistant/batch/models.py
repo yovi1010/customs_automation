@@ -110,6 +110,7 @@ class UploadedInvoice(BaseModel):
     additional_context: Optional[str] = None  # User-provided context (emails, instructions)
     upload_timestamp: datetime = Field(default_factory=datetime.now)
     ocr_verified: bool = False  # Whether OCR text was verified by user
+    transport_data: Optional[Dict[str, Any]] = None  # Extracted transport invoice data (from Layer 2 ingestion)
 
 class ProcessedLineItem(BaseModel):
     """A single line item from an invoice with processing results."""
@@ -178,6 +179,9 @@ class BatchJob(BaseModel):
 
     # Structured context from supporting documents (extracted once by LLM)
     supporting_context: Optional[SupportingDocContext] = None
+
+    # Transport invoice data (extracted via Layer 2 ingestion pipeline)
+    transport_data: Optional[Dict[str, Any]] = None
 
     # Origin context (collected from user before processing)
     check_origin: bool = False
