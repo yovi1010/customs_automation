@@ -90,10 +90,31 @@ def create_ocr_verification_panel():
                         html.Div(
                             id="ocr-document-viewer",
                             children=[
+                                # Placeholder shown before any upload
                                 html.Div([
                                     html.I(className="bi bi-file-earmark", style={"fontSize": "48px"}),
                                     html.P(t("ocr.upload_preview"), className="text-muted mt-2"),
-                                ], className="text-center text-muted py-5")
+                                ], id="ocr-placeholder", className="text-center text-muted py-5"),
+                                # PDF iframe — src set by clientside callback via Blob URL
+                                html.Iframe(
+                                    id="ocr-pdf-iframe",
+                                    style={
+                                        "width": "100%",
+                                        "height": "100%",
+                                        "border": "none",
+                                        "display": "none",
+                                    },
+                                ),
+                                # Image preview
+                                html.Img(
+                                    id="ocr-img-viewer",
+                                    style={
+                                        "maxWidth": "100%",
+                                        "maxHeight": "100%",
+                                        "objectFit": "contain",
+                                        "display": "none",
+                                    },
+                                ),
                             ],
                             style={
                                 "height": "600px",
@@ -160,6 +181,7 @@ def create_ocr_verification_panel():
         dcc.Store(id="ocr-total-pages", data=1),
         dcc.Store(id="ocr-document-data", data=None),  # Base64 document data for current file
         dcc.Store(id="ocr-file-type", data=""),  # pdf, image, etc.
+        dcc.Store(id="ocr-preview-dummy", data=""),  # Dummy output for clientside preview callback
         
     ], id="ocr-verification-panel", style={"display": "none"}, className="p-3")
 
