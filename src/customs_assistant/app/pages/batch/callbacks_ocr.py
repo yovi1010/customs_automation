@@ -131,14 +131,14 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
                     elif doc_type == DocumentType.PACKING_LIST:
                         packing_parts.append(group_md)
 
-                    elif doc_type == DocumentType.OTHER:
-                        other_extracted = ingestion.extract_other_document_data(group_md)
-                        logger.debug(f"Other doc for {fn} {page_desc}: {str(other_extracted)[:300]}")
+                    elif doc_type in (DocumentType.OTHER, DocumentType.UNKNOWN):
+                        other_extracted = ingestion.extract_document_by_type(
+                            doc_type.value, group_md
+                        )
+                        logger.debug(f"Other/unknown doc for {fn} {page_desc}: {str(other_extracted)[:300]}")
                         other_parts.append(other_extracted)
-
-                    else:
                         all_issues.append(
-                            f"UNKNOWN_PAGE_TYPE: Could not classify {page_desc} — "
+                            f"UNRECOGNIZED_DOC: {page_desc} classified as {doc_type.value} — "
                             f"review manually"
                         )
 

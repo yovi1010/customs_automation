@@ -250,6 +250,7 @@ def classify_document(markdown: str) -> DocumentType:
     )
     
     result = response.choices[0].message.content.strip().upper().replace(" ", "_")
+    logger.debug("Classification LLM raw response: '%s' (from %d chars of input)", result, min(len(markdown), 3000))
     
     # Check most specific types first (order matters for substring matches)
     _TYPE_MAP = [
@@ -290,6 +291,7 @@ def classify_pages(per_page_markdowns: list[str]) -> list[tuple[DocumentType, li
     # Classify each page
     page_types = []
     for i, page_md in enumerate(per_page_markdowns):
+        logger.debug(f"Page {i+1}/{len(per_page_markdowns)} OCR preview: {page_md[:200]!r}")
         doc_type = classify_document(page_md)
         logger.debug(f"Page {i+1}/{len(per_page_markdowns)} classified as {doc_type.value}")
         page_types.append(doc_type)
