@@ -36,7 +36,10 @@ class SupportingDocContext(BaseModel):
 
     # Valuation-relevant
     incoterm_mentioned: Optional[str] = None
-    freight_cost: Optional[str] = None
+    freight_to_eu_border: Optional[str] = None
+    freight_internal_eu: Optional[str] = None
+    freight_total: Optional[str] = None
+    freight_split_detected: bool = False
     insurance_cost: Optional[str] = None
     buyer_seller_related: Optional[bool] = None
     royalties_or_license_fees: Optional[str] = None

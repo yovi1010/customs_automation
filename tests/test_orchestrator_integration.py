@@ -74,16 +74,16 @@ async def test_orchestrator_creates_input_from_analysis(orchestrator, mock_calcu
     
     # Verify mapping of detected additions
     # Note: "freight cost" mapping depends on implementation. 
-    # In my impl, "freight cost" -> "freight_cost" (if exact match not guaranteed, check logic)
+    # In my impl, "freight cost" -> "freight_to_eu_border" (if exact match not guaranteed, check logic)
     # Re-reading orchestrator logic: 
     # norm_key = key.lower().replace(" ", "_").replace("-", "_")
-    # "freight cost" -> "freight_cost"
+    # "freight cost" -> "freight_to_eu_border"
     # ValuationInput has fields strictly defined in Additions model, NOT arbitrary fields.
     # Additions model has: transport_to_border, insurance, etc.
-    # "freight_cost" is NOT in Additions model. 
-    # "freight_cost" is on ValuationInput root? Yes line 41 of models.py.
+    # "freight_to_eu_border" is NOT in Additions model. 
+    # "freight_to_eu_border" is on ValuationInput root? Yes line 41 of models.py.
     # BUT `_create_valuation_input` maps `detected_additions` to `additions` attributes.
-    # So "freight cost" -> "freight_cost" attribute on `additions`? `Additions` does NOT have `freight_cost`.
+    # So "freight cost" -> "freight_to_eu_border" attribute on `additions`? `Additions` does NOT have `freight_to_eu_border`.
     # `Additions` has `transport_to_border`.
     # So if the LLM output "transport to border": 50.0, it would work.
     # If LLM output "freight cost", and I didn't map it to `transport_to_border`, it gets ignored by `setattr` if not present.
@@ -92,17 +92,17 @@ async def test_orchestrator_creates_input_from_analysis(orchestrator, mock_calcu
     # Additions fields: transport_to_border, insurance, loading_charges, ...
     
     # Adjust test expectation to check `enrich` occurred.
-    # logic: IncotermPreprocessor.enrich checks `input_data.freight_cost`.
-    # AND `ValuationInput` has `freight_cost` at root.
+    # logic: IncotermPreprocessor.enrich checks `input_data.freight_to_eu_border`.
+    # AND `ValuationInput` has `freight_to_eu_border` at root.
     # But `_create_valuation_input` logic maps `detected_additions` to `additions` sub-model.
-    # It DOES NOT map to root fields like `freight_cost`.
+    # It DOES NOT map to root fields like `freight_to_eu_border`.
     # This is a POTENTIAL BUG in my implementation or understanding.
-    # models.py: ValuationInput has `freight_cost`.
+    # models.py: ValuationInput has `freight_to_eu_border`.
     # orchestrator.py: 
     #   if hasattr(additions, norm_key): setattr(additions, norm_key, val)
     # It does NOT assign to `input_data` root.
     
-    # So if I want to test enrichment using `freight_cost`, I should ensure `ValuationInput` gets it.
+    # So if I want to test enrichment using `freight_to_eu_border`, I should ensure `ValuationInput` gets it.
     # If the LLM returns "freight cost", `additions` doesn't have it.
     # I should probably update `orchestrator.py` to also map root fields if they exist on ValuationInput?
     # Or just ensure LLM returns strict keys.

@@ -38,10 +38,10 @@ class IncotermPreprocessor:
         incoterm = input_data.incoterm.upper()
 
         if incoterm in ["EXW", "FOB", "FCA", "FAS"]:
-            # Add freight if provided
-            if input_data.freight_cost is not None:
-                input_data.additions.transport_to_border += input_data.freight_cost
-            elif incoterm in ["EXW", "FOB", "FCA", "FAS"]:
+            # Add freight to EU border if provided
+            if input_data.freight_to_eu_border is not None:
+                input_data.additions.transport_to_border += input_data.freight_to_eu_border
+            else:
                 input_data.warnings.append(f"Freight cost required for {incoterm} but not provided")
 
             # Add insurance
@@ -59,6 +59,12 @@ class IncotermPreprocessor:
         # Under UCC Article 71(1)(e), the cost of insurance up to the place of entry is part of the customs value.
         # Since this cost is already included in the CIP price, no further insurance addition is required
         # unless the buyer has purchased supplementary insurance (handled via specific additions if applicable).
+
+        # For any incoterm: if intra-EU freight is known, record it as a deduction
+        # This applies when the base price includes delivery beyond the EU entry point
+        # (e.g. DDP, DAP, or when a transport invoice split has been detected)
+        if input_data.freight_internal_eu is not None and input_data.freight_internal_eu > 0:
+            input_data.deductions.transport_internal_eu += input_data.freight_internal_eu
 
         return input_data
 

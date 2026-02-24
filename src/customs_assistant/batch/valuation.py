@@ -53,7 +53,10 @@ Return a JSON object with these fields (use null if not found):
     "technical_details": ["any technical specs, dimensions, grades, standards"],
     "intended_use_notes": ["usage context from POs, emails, instructions"],
     "incoterm_mentioned": "CIF|FOB|EXW|etc or null",
-    "freight_cost": "amount + currency if mentioned, or null",
+    "freight_to_eu_border": "freight amount to EU border + currency if identifiable, or null",
+    "freight_internal_eu": "freight amount within EU + currency if identifiable, or null",
+    "freight_total": "total freight amount + currency if mentioned, or null",
+    "freight_split_detected": true/false,
     "insurance_cost": "amount + currency if mentioned, or null",
     "buyer_seller_related": true/false/null,
     "royalties_or_license_fees": "details if mentioned, or null",
@@ -73,7 +76,10 @@ JSON ONLY. No markdown."""
                 technical_details=data.get("technical_details", []),
                 intended_use_notes=data.get("intended_use_notes", []),
                 incoterm_mentioned=data.get("incoterm_mentioned"),
-                freight_cost=data.get("freight_cost"),
+                freight_to_eu_border=data.get("freight_to_eu_border"),
+                freight_internal_eu=data.get("freight_internal_eu"),
+                freight_total=data.get("freight_total"),
+                freight_split_detected=data.get("freight_split_detected", False),
                 insurance_cost=data.get("insurance_cost"),
                 buyer_seller_related=data.get("buyer_seller_related"),
                 royalties_or_license_fees=data.get("royalties_or_license_fees"),
@@ -130,18 +136,39 @@ JSON ONLY. No markdown."""
         sup = job.supporting_context if job else None
 
         val_incoterm = item.incoterm
-        val_freight = None
+        val_freight_to_eu = None
+        val_freight_internal = None
+        val_freight_split = False
         val_insurance = None
         val_related = False
 
         if sup:
             if not val_incoterm and sup.incoterm_mentioned:
                 val_incoterm = sup.incoterm_mentioned
-            if sup.freight_cost:
+
+            # Parse split freight fields
+            if sup.freight_to_eu_border:
                 try:
-                    val_freight = Decimal(re.sub(r'[^\d.]', '', sup.freight_cost))
+                    val_freight_to_eu = Decimal(re.sub(r'[^\d.]', '', sup.freight_to_eu_border))
                 except Exception:
-                    logger.warning(f"Could not parse freight cost: {sup.freight_cost}")
+                    logger.warning(f"Could not parse freight_to_eu_border: {sup.freight_to_eu_border}")
+            if sup.freight_internal_eu:
+                try:
+                    val_freight_internal = Decimal(re.sub(r'[^\d.]', '', sup.freight_internal_eu))
+                except Exception:
+                    logger.warning(f"Could not parse freight_internal_eu: {sup.freight_internal_eu}")
+            val_freight_split = sup.freight_split_detected
+
+            # Fallback: if no split detected but a total freight was extracted,
+            # treat the entire amount as freight to EU border (conservative approach
+            # that may overstate customs value but avoids undervaluation risk)
+            if val_freight_to_eu is None and not val_freight_split and sup.freight_total:
+                try:
+                    val_freight_to_eu = Decimal(re.sub(r'[^\d.]', '', sup.freight_total))
+                    logger.info("No freight split detected — using total freight as freight_to_eu_border")
+                except Exception:
+                    logger.warning(f"Could not parse freight_total: {sup.freight_total}")
+
             if sup.insurance_cost:
                 try:
                     val_insurance = Decimal(re.sub(r'[^\d.]', '', sup.insurance_cost))
@@ -159,7 +186,9 @@ JSON ONLY. No markdown."""
             currency=item.currency or "EUR",
             invoice_date=job.invoice_date if job and job.invoice_date else date.today(),
             incoterm=val_incoterm,
-            freight_cost=val_freight,
+            freight_to_eu_border=val_freight_to_eu,
+            freight_internal_eu=val_freight_internal,
+            freight_split_detected=val_freight_split,
             insurance_cost=val_insurance,
             buyer_seller_related=val_related,
             quantity=Decimal(str(item.quantity)) if item.quantity is not None else None,
