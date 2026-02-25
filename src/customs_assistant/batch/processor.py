@@ -137,9 +137,12 @@ class BatchProcessor:
                 logger.warning(f"Invoice date not extracted from {invoice.filename}, using today's date")
             
             # 1b. Extract structured context from supporting documents (one-time)
-            if invoice.additional_context and len(invoice.additional_context.strip()) > 20:
-                logger.info(f"Extracting structured context from supporting docs ({len(invoice.additional_context)} chars)")
-                job.supporting_context = await self.valuator.extract_supporting_context(invoice.additional_context)
+            # Use supporting_docs_context (full text incl. transport invoices) for freight split detection;
+            # fall back to additional_context (goods-only) if not available
+            ctx_for_support = invoice.supporting_docs_context or invoice.additional_context
+            if ctx_for_support and len(ctx_for_support.strip()) > 20:
+                logger.info(f"Extracting structured context from supporting docs ({len(ctx_for_support)} chars)")
+                job.supporting_context = await self.valuator.extract_supporting_context(ctx_for_support)
             
             job.total_items = len(raw_items)
             logger.info(f"Extracted {job.total_items} items")

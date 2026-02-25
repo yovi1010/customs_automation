@@ -108,6 +108,7 @@ class UploadedInvoice(BaseModel):
     file_type: str  # pdf, csv, xlsx, image
     raw_content: bytes
     additional_context: Optional[str] = None  # User-provided context (emails, instructions)
+    supporting_docs_context: Optional[str] = None  # Full context incl. transport/other docs (for supporting context extraction)
     upload_timestamp: datetime = Field(default_factory=datetime.now)
     ocr_verified: bool = False  # Whether OCR text was verified by user
     transport_data: Optional[Dict[str, Any]] = None  # Extracted transport invoice data (from Layer 2 ingestion)

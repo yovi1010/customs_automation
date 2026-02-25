@@ -407,12 +407,17 @@ def handle_ocr_confirm(cfm, txt, res, idx, qf, ctx_text):
     if idx is not None:
         res[idx]["text"] = txt
 
-    # Build context from verified OCR text (exclude transport invoices and
-    # unrecognised pages — their data flows via the structured transport_data path)
+    # Build two context strings:
+    # 1. context_for_items: goods-only (excludes transport/other) → item extraction
+    # 2. context_full: all docs → extract_supporting_context (needs transport text for freight split)
+    user_notes = f"\n=== User Notes ===\n{ctx_text}" if ctx_text else ""
     goods_docs = [r for r in res if r.get("doc_class") not in ("transport_invoice", "other")]
-    context = "=== Verified Docs ===\n" + "\n".join(
+    context_for_items = "=== Verified Docs ===\n" + "\n".join(
         [f"--- {r['filename']} ---\n{r['text']}" for r in (goods_docs or res)]
-    ) + (f"\n=== User Notes ===\n{ctx_text}" if ctx_text else "")
+    ) + user_notes
+    context_full = "=== Verified Docs ===\n" + "\n".join(
+        [f"--- {r['filename']} ---\n{r['text']}" for r in res]
+    ) + user_notes
 
     r0 = res[0]
     # Collect transport data from any document classified as a transport invoice
@@ -427,7 +432,8 @@ def handle_ocr_confirm(cfm, txt, res, idx, qf, ctx_text):
         "filename": r0["filename"],
         "file_type": r0["file_type"],
         "doc_data": r0["doc_data"],
-        "context": context,
+        "context": context_for_items,
+        "context_full": context_full,
         "num_docs": len(res),
         "transport_data": transport_data,
     }
@@ -491,6 +497,7 @@ def handle_ocr_process_after_origin(skip_clicks, apply_clicks,
         file_type=pending_invoice["file_type"],
         raw_content=decoded,
         additional_context=pending_invoice.get("context"),
+        supporting_docs_context=pending_invoice.get("context_full"),
         ocr_verified=True,
         transport_data=pending_invoice.get("transport_data"),
     )
