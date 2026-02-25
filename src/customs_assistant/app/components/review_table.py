@@ -115,6 +115,16 @@ def create_review_table():
             "lockPinned": True
         },
         {
+            "headerName": "",
+            "width": 40,
+            "checkboxSelection": True,
+            "headerCheckboxSelection": True,
+            "pinned": "left",
+            "lockPinned": True,
+            "suppressMenu": True,
+            "sortable": False,
+        },
+        {
             "headerName": t("table.description"), 
             "field": "description", 
             "editable": True, 
@@ -257,11 +267,7 @@ def create_review_table():
             className="ag-theme-alpine",
             columnSize="sizeToFit",
             dashGridOptions={
-                "rowSelection": {
-                    "mode": "multiRow",
-                    "checkboxes": True,
-                    "headerCheckbox": True
-                },
+                "rowSelection": "multiple",
                 "animateRows": False,  # Disable to prevent layout shifts
                 "tooltipShowDelay": 500,
                 "suppressRowHoverHighlight": False,
