@@ -407,9 +407,11 @@ def handle_ocr_confirm(cfm, txt, res, idx, qf, ctx_text):
     if idx is not None:
         res[idx]["text"] = txt
 
-    # Build context from verified OCR text
+    # Build context from verified OCR text (exclude transport invoices and
+    # unrecognised pages — their data flows via the structured transport_data path)
+    goods_docs = [r for r in res if r.get("doc_class") not in ("transport_invoice", "other")]
     context = "=== Verified Docs ===\n" + "\n".join(
-        [f"--- {r['filename']} ---\n{r['text']}" for r in res]
+        [f"--- {r['filename']} ---\n{r['text']}" for r in (goods_docs or res)]
     ) + (f"\n=== User Notes ===\n{ctx_text}" if ctx_text else "")
 
     r0 = res[0]

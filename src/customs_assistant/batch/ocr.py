@@ -129,6 +129,8 @@ class DocumentExtractor:
           - "incoterm": string (if available, e.g., CIF, FOB)
           - "origin_country": string (ISO 2 code if available, e.g., CN, US)
         
+        IMPORTANT: Only extract physical GOODS line items (products, merchandise).
+        Do NOT extract transport/freight charges, shipping costs, or vehicle/truck references as items.
         If the file is an image, extract purely from visual data.
         JSON ONLY. No markdown formatting.
         """
