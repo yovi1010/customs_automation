@@ -253,7 +253,7 @@ def create_review_table():
             id="batch-review-table",
             columnDefs=columnDefs,
             rowData=[], # Initial empty data
-            getRowId="params.data.line_number ? String(params.data.line_number) : ''",  # Persist selection across data updates
+            getRowId="params.data.line_number",  # Persist selection across data updates
             className="ag-theme-alpine",
             columnSize="sizeToFit",
             dashGridOptions={
