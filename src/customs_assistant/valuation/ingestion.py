@@ -3,6 +3,7 @@ Document Ingestion Pipeline for Customs Valuation
 Uses Mistral OCR for document processing and extraction.
 """
 
+import asyncio
 import base64
 import json
 import logging
@@ -502,8 +503,6 @@ EXTRACTION RULES:
 2. **EU entry point**: Identify the first EU port/border crossing in the route.
    Common EU entry ports: Rotterdam, Antwerp, Hamburg, Bremerhaven, Le Havre, Piraeus,
    Algeciras, Valencia, Barcelona, Genoa, Felixstowe, Gdansk, Koper, Constanta, Trieste.
-   Land border crossings: Svilengrad/Kapitan Andreevo (BG-TR), Kapikule (TR-BG/GR),
-   Röszke (HU-RS), Calais (FR-UK).
 
 3. **Split detection**:
    - Set freightSplitDetected = true if costs are broken down by route segment
@@ -514,27 +513,20 @@ EXTRACTION RULES:
    - freightInternalEu: sum of all leg costs from the EU entry point onward
    - If split not detected, set both to null and only populate totalAmount
 
-5. **OCR artifacts**: Amounts and route segments are often concatenated in a single cell
-   without separators due to OCR. For example:
-   - "1.700.EURO675.EURO2.375.EURO" means three amounts: 1700, 675, and 2375 (total)
-   - "ANTALYA / SVILENGRADSVILENGRAD / BULGARISTAN" means two legs: Antalya→Svilengrad, Svilengrad→Bulgaria
-   - The LAST amount is usually the total; preceding amounts are the individual legs
-   - Look for repeated city names as leg boundaries (e.g. "SVILENGRADSVILENGRAD" = end of leg 1 / start of leg 2)
-   - EU border crossings in the Balkans: Svilengrad, Kapitan Andreevo, Kapikule (Bulgaria-Turkey border)
-
-6. **Missing fields**: Use empty string "" for text, 0 for numbers, null for nullable fields
+5. **Missing fields**: Use empty string "" for text, 0 for numbers, null for nullable fields
 
 Document content:
 {markdown}
 """
 
-        response = self.client.chat.complete(
-            model="mistral-small-latest",
-            messages=[{"role": "user", "content": extraction_prompt}],
-            response_format=TRANSPORT_INVOICE_SCHEMA
-        )
+        from customs_assistant.core.llm_providers import get_llm_provider
+        from customs_assistant.core.config import get_valuation_config
 
-        return json.loads(response.choices[0].message.content)
+        config = get_valuation_config()
+        provider = get_llm_provider(config)
+        response = asyncio.run(provider.generate(extraction_prompt, json_mode=True))
+        cleaned = response.replace("```json", "").replace("```", "").strip()
+        return json.loads(cleaned)
 
     def validate_transport_extraction(
         self, extracted: dict, markdown: str
