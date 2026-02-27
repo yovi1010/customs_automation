@@ -55,11 +55,11 @@ async def test_find_identical_exact_match(repo):
 
     criteria = IdenticalGoodsCriteria(
         taric_code="1234567890",
-        country_of_origin="CN",
         export_date_start=today - timedelta(days=1),
         export_date_end=today + timedelta(days=1),
         quantity=Decimal("100"),
-        unit="kg"
+        unit="kg",
+        country_of_origin="CN"
     )
 
     result = await repo.find_identical(criteria)
@@ -73,11 +73,11 @@ async def test_find_identical_no_match(repo):
     today = date.today()
     criteria = IdenticalGoodsCriteria(
         taric_code="9999999999",
-        country_of_origin="CN",
         export_date_start=today,
         export_date_end=today,
         quantity=Decimal("100"),
-        unit="kg"
+        unit="kg",
+        country_of_origin="CN"
     )
     result = await repo.find_identical(criteria)
     assert result is None
@@ -107,11 +107,11 @@ async def test_find_identical_date_range(repo):
 
     criteria = IdenticalGoodsCriteria(
         taric_code="1111111111",
-        country_of_origin="JP",
         export_date_start=today - timedelta(days=90),
         export_date_end=today,
         quantity=Decimal("10"),
-        unit="kg"
+        unit="kg",
+        country_of_origin="JP"
     )
 
     result = await repo.find_identical(criteria)
@@ -143,11 +143,11 @@ async def test_find_identical_lowest_value(repo):
 
     criteria = IdenticalGoodsCriteria(
         taric_code="2222222222",
-        country_of_origin="KR",
         export_date_start=today,
         export_date_end=today,
         quantity=Decimal("1"),
-        unit="kg"
+        unit="kg",
+        country_of_origin="KR"
     )
 
     result = await repo.find_identical(criteria)
@@ -171,11 +171,11 @@ async def test_find_identical_quantity_adjustment(repo):
     # Query: 5 units
     criteria = IdenticalGoodsCriteria(
         taric_code="3333333333",
-        country_of_origin="IN",
         export_date_start=today,
         export_date_end=today,
         quantity=Decimal("5"),
-        unit="kg"
+        unit="kg",
+        country_of_origin="IN"
     )
 
     result = await repo.find_identical(criteria)
@@ -210,11 +210,11 @@ async def test_find_similar_hs_chapter_match(repo):
 
     criteria = SimilarGoodsCriteria(
         taric_code="1234000000", # Different suffix, same chapter
-        country_of_origin="MX",
         export_date_start=today,
         export_date_end=today,
         quantity=Decimal("10"),
         unit="kg",
+        country_of_origin="MX",
         commercially_interchangeable=False # Test without this requirement first
     )
 
@@ -249,11 +249,11 @@ async def test_find_similar_commercially_interchangeable(repo):
 
     criteria = SimilarGoodsCriteria(
         taric_code="8888000000",
-        country_of_origin="BR",
         export_date_start=today,
         export_date_end=today,
         quantity=Decimal("10"),
         unit="kg",
+        country_of_origin="BR",
         commercially_interchangeable=True
     )
 

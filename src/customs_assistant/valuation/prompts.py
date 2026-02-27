@@ -97,6 +97,8 @@ Your task is to extract the following fields from the user's response if present
 - Additions (freight, insurance, royalties, assists, packing, etc.)
 - Deductions (internal EU transport, installation, duties, buying commissions)
 - Relationship status (buyer/seller related?)
+- Manual customs value (if provided as a direct override)
+- Manual method details (reasoning for manual value)
 
 User Response: "{user_response}"
 
@@ -122,7 +124,9 @@ Return the data in this JSON format:
         "buying_commissions": number,
         "eu_duties_taxes": number
     }},
-    "is_related_party": boolean or null
+    "is_related_party": boolean or null,
+    "manual_customs_value": number or null,
+    "manual_method_details": "string" or null
 }}
 
 Only include fields that are explicitly mentioned or clarified in the user's response. For fields not mentioned, return null (or empty dict/list).

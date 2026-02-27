@@ -50,6 +50,8 @@ class ValuationInput(BaseModel):
     deductions: Deductions = Field(default_factory=Deductions)
     buyer_seller_related: bool = False
     relationship_justified: bool = False
+    manual_customs_value: Optional[Decimal] = None
+    manual_method_details: Optional[str] = None
     warnings: List[str] = Field(default_factory=list)
 
 class MethodNotApplicable(BaseModel):

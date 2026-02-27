@@ -27,22 +27,22 @@ class HistoricalGoodRecord:
 class IdenticalGoodsCriteria:
     """Criteria for finding identical goods (Method B)."""
     taric_code: str
-    country_of_origin: str
     export_date_start: date
     export_date_end: date
     quantity: Decimal
     unit: str
+    country_of_origin: Optional[str] = None
     commercial_level: Optional[str] = None
 
 @dataclass
 class SimilarGoodsCriteria:
     """Criteria for finding similar goods (Method C)."""
     taric_code: str  # Will use first 4 digits for HS chapter matching
-    country_of_origin: str
     export_date_start: date
     export_date_end: date
     quantity: Decimal
     unit: str
+    country_of_origin: Optional[str] = None
     commercial_level: Optional[str] = None
     commercially_interchangeable: bool = True
 

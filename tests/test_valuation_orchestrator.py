@@ -211,3 +211,68 @@ async def test_calculate_propagates_warnings_and_breakdown(orchestrator, mock_ca
     # Check breakdown field instead of text note
     assert result.breakdown.additions_eur == Decimal("150.0")
 
+@pytest.mark.asyncio
+async def test_calculate_method_f_manual_override(orchestrator, mock_calculator):
+    input_data = ValuationInput(
+        base_price=Decimal("1000"),
+        currency="USD",
+        invoice_date=date.today(),
+        manual_customs_value=Decimal("950"),
+        manual_method_details="Agreed value"
+    )
+    item_info = MagicMock()
+
+    # Method A, B, C fail
+    mock_calculator.calculate.return_value = MethodNotApplicable(reason="Failed")
+    orchestrator.historical_repo.find_identical.return_value = None
+    orchestrator.historical_repo.find_similar.return_value = None
+
+    result = await orchestrator.calculate(input_data, item_info)
+
+    assert result.valuation_method == "Method F - Manual Override"
+    assert result.customs_value == Decimal("950")
+    assert any("Manual override applied: Agreed value" in note for note in result.notes)
+
+@pytest.mark.asyncio
+async def test_calculate_method_f_flexible_b(orchestrator, mock_calculator, mock_historical_repo):
+    input_data = ValuationInput(
+        base_price=Decimal("1000"),
+        currency="EUR",
+        invoice_date=date.today(),
+        unit="kg"
+    )
+    item_info = MagicMock()
+    item_info.taric_code = "12345678"
+    item_info.country_of_origin = "CN"
+
+    # All primary methods fail
+    mock_calculator.calculate.return_value = MethodNotApplicable(reason="Failed")
+    mock_historical_repo.find_identical.side_effect = [
+        None, # Strict Method B fails
+        MethodBResult( # Flexible Method B succeeds
+            matched_record=HistoricalGoodRecord(
+                taric_code="12345678",
+                description="Flexible match",
+                country_of_origin="US",
+                customs_value_eur=Decimal("1100"),
+                quantity=Decimal("100"),
+                unit="kg"
+            ),
+            adjusted_value_eur=Decimal("1100"),
+            adjustment_factor=Decimal("1.0")
+        )
+    ]
+    mock_historical_repo.find_similar.return_value = None
+
+    result = await orchestrator.calculate(input_data, item_info)
+
+    assert result.valuation_method == "Method F - Flexible Identical Goods"
+    assert result.customs_value == Decimal("1100")
+    assert any("Flexible application" in note for note in result.notes)
+
+    # Verify calls
+    assert mock_historical_repo.find_identical.call_count == 2
+    # Second call (Flexible) should have country_of_origin=None and 180 day window
+    last_call_args = mock_historical_repo.find_identical.call_args_list[1][0][0]
+    assert last_call_args.country_of_origin is None
+    assert (last_call_args.export_date_end - last_call_args.export_date_start).days >= 360
