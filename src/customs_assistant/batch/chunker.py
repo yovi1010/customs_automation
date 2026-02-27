@@ -1,8 +1,9 @@
 import logging
 import re
-from typing import List
+from typing import List, Optional
 
 from customs_assistant.batch.models import PageInfo, DocumentChunk
+from customs_assistant.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -11,16 +12,23 @@ class DocumentChunker:
 
     def __init__(
         self,
-        max_chars_per_chunk: int = 30_000,
-        overlap_pages: int = 1,
+        max_chars_per_chunk: Optional[int] = None,
+        overlap_pages: Optional[int] = None,
     ):
         """
         Args:
-            max_chars_per_chunk: Soft limit per chunk.
-            overlap_pages: Number of pages to repeat at chunk boundaries.
+            max_chars_per_chunk: Soft limit per chunk. Defaults to config if None.
+            overlap_pages: Number of pages to repeat at chunk boundaries. Defaults to config if None.
         """
-        self.max_chars_per_chunk = max_chars_per_chunk
-        self.overlap_pages = overlap_pages
+        settings = get_settings()
+        self.max_chars_per_chunk = (
+            max_chars_per_chunk if max_chars_per_chunk is not None
+            else settings.chunk_max_chars
+        )
+        self.overlap_pages = (
+            overlap_pages if overlap_pages is not None
+            else settings.chunk_overlap_pages
+        )
 
     def needs_chunking(self, text: str) -> bool:
         """Returns True if len(text) exceeds max_chars_per_chunk."""
