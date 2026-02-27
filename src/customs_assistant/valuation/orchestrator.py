@@ -154,7 +154,10 @@ class ValuationOrchestrator:
             
             # Prepare update dictionary
             update_data = {}
-            for field in ["base_price", "currency", "invoice_date", "incoterm", "quantity", "unit", "is_related_party"]:
+            for field in [
+                "base_price", "currency", "invoice_date", "incoterm", "quantity",
+                "unit", "is_related_party", "manual_customs_value", "manual_method_details"
+            ]:
                 if updates.get(field) is not None:
                     update_data[field] = updates[field]
             
@@ -335,7 +338,9 @@ class ValuationOrchestrator:
             unit=analysis.unit,
             additions=additions,
             deductions=deductions,
-            buyer_seller_related=analysis.is_related_party or False
+            buyer_seller_related=analysis.is_related_party or False,
+            manual_customs_value=Decimal(str(analysis.manual_customs_value)) if analysis.manual_customs_value else None,
+            manual_method_details=analysis.manual_method_details
         )
 
     async def calculate(
@@ -447,14 +452,55 @@ class ValuationOrchestrator:
         # --- Method F: Fall-back / Reasonable Means (UCC Article 74(3)) ---
         if not core_result:
             logger.info("Attempting Method F (Fall-back / Reasonable Means)...")
-            # Method F uses any of Methods A-E applied flexibly, using
-            # available data and reasonable adjustments. It must not use:
-            #   - selling price of goods produced in the EU
-            #   - higher of two alternative values
-            #   - price on the domestic market of the country of export
-            #   - arbitrary or fictitious values
-            # TODO: Implement flexible valuation with manual override support.
-            logger.warning("Method F not yet implemented — skipping.")
+
+            # Priority 1: Manual Override
+            if val_input.manual_customs_value is not None:
+                logger.info("Using manual customs value override.")
+                core_result = ValuationResult(
+                    transaction_value=val_input.base_price,
+                    currency=val_input.currency,
+                    customs_value=val_input.manual_customs_value,
+                    valuation_method="Method F - Manual Override",
+                    notes=[f"Manual override applied: {val_input.manual_method_details or 'No details provided'}"]
+                )
+
+            # Priority 2: Flexible Method B (Identical Goods)
+            if not core_result:
+                taric_code = getattr(item_info, 'taric_code', None)
+                if taric_code:
+                    logger.info("Attempting Flexible Method B (Identical Goods)...")
+                    qty = val_input.quantity or Decimal("1")
+                    method_f_b_result = await self.historical_repo.find_identical(IdenticalGoodsCriteria(
+                        taric_code=taric_code,
+                        export_date_start=val_input.invoice_date - timedelta(days=180),
+                        export_date_end=val_input.invoice_date + timedelta(days=180),
+                        quantity=qty,
+                        unit=val_input.unit,
+                        country_of_origin=None # Flexible: any country
+                    ))
+                    if method_f_b_result:
+                        core_result = self._convert_historical_result(method_f_b_result, val_input.currency, val_input.invoice_date)
+                        core_result.valuation_method = "Method F - Flexible Identical Goods"
+                        core_result.notes.append("Flexible application: Extended date range and any country of origin.")
+
+            # Priority 3: Flexible Method C (Similar Goods)
+            if not core_result:
+                taric_code = getattr(item_info, 'taric_code', None)
+                if taric_code:
+                    logger.info("Attempting Flexible Method C (Similar Goods)...")
+                    qty = val_input.quantity or Decimal("1")
+                    method_f_c_result = await self.historical_repo.find_similar(SimilarGoodsCriteria(
+                        taric_code=taric_code,
+                        export_date_start=val_input.invoice_date - timedelta(days=180),
+                        export_date_end=val_input.invoice_date + timedelta(days=180),
+                        quantity=qty,
+                        unit=val_input.unit,
+                        country_of_origin=None # Flexible: any country
+                    ))
+                    if method_f_c_result:
+                        core_result = self._convert_historical_result(method_f_c_result, val_input.currency, val_input.invoice_date)
+                        core_result.valuation_method = "Method F - Flexible Similar Goods"
+                        core_result.notes.append("Flexible application: Extended date range and any country of origin.")
 
         # --- Fallback ---
         if not core_result:

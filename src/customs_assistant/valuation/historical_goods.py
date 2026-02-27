@@ -141,17 +141,22 @@ class HistoricalGoodsRepository:
             query = """
                 SELECT * FROM historical_goods
                 WHERE taric_code = ?
-                AND country_of_origin = ?
+            """
+            params = [criteria.taric_code]
+
+            if criteria.country_of_origin:
+                query += " AND country_of_origin = ?"
+                params.append(criteria.country_of_origin)
+
+            query += """
                 AND unit = ?
                 AND export_date BETWEEN ? AND ?
             """
-            params = [
-                criteria.taric_code,
-                criteria.country_of_origin,
+            params.extend([
                 criteria.unit,
                 criteria.export_date_start.isoformat(),
                 criteria.export_date_end.isoformat()
-            ]
+            ])
 
             cursor.execute(query, params)
             rows = cursor.fetchall()
@@ -192,17 +197,22 @@ class HistoricalGoodsRepository:
             query = """
                 SELECT * FROM historical_goods
                 WHERE substr(taric_code, 1, 4) = ?
-                AND country_of_origin = ?
+            """
+            params = [hs_chapter]
+
+            if criteria.country_of_origin:
+                query += " AND country_of_origin = ?"
+                params.append(criteria.country_of_origin)
+
+            query += """
                 AND unit = ?
                 AND export_date BETWEEN ? AND ?
             """
-            params = [
-                hs_chapter,
-                criteria.country_of_origin,
+            params.extend([
                 criteria.unit,
                 criteria.export_date_start.isoformat(),
                 criteria.export_date_end.isoformat()
-            ]
+            ])
 
             if criteria.commercially_interchangeable:
                 query += " AND commercially_interchangeable = 1"
