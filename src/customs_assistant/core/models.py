@@ -289,7 +289,7 @@ class InvoiceAnalysis(BaseModel):
     incoterm: Optional[str] = None
     missing_fields: list[str] = Field(default_factory=list)
     is_related_party: Optional[bool] = None
-    manual_customs_value: Optional[float] = None
+    manual_customs_value: Optional[Decimal] = None
     manual_method_details: Optional[str] = None
     confidence: ConfidenceLevel
 
