@@ -305,7 +305,7 @@ class DocumentIngestion:
         else:
             raise ValueError(f"Unsupported file type: {ext}. Use PDF, PNG, or JPEG.")
     
-    def ocr_document(self, file_path: str) -> tuple[str, int, list[str]]:
+    async def ocr_document(self, file_path: str) -> tuple[str, int, list[str]]:
         """
         Run OCR on document and return markdown content with tables embedded.
         
@@ -319,7 +319,8 @@ class DocumentIngestion:
         
         document = self._get_document_payload(file_path)
         
-        response = self.client.ocr.process(
+        response = await asyncio.to_thread(
+            self.client.ocr.process,
             model="mistral-ocr-latest",
             document=document,
             table_format="html",
@@ -349,7 +350,7 @@ class DocumentIngestion:
         logger.info(f"OCR complete: {pages} pages processed")
         return markdown, pages, per_page_markdowns
     
-    def extract_invoice_data(self, markdown: str) -> dict:
+    async def extract_invoice_data(self, markdown: str) -> dict:
         """
         Extract structured invoice data from markdown using LLM.
         
@@ -369,7 +370,8 @@ Document content:
 {markdown}
 """
         
-        response = self.client.chat.complete(
+        response = await asyncio.to_thread(
+            self.client.chat.complete,
             model="mistral-small-latest",
             messages=[{"role": "user", "content": extraction_prompt}],
             response_format=INVOICE_SCHEMA
@@ -440,7 +442,7 @@ Document content:
         requires_review = len(issues) > 0
         return issues, requires_review
     
-    def ingest(self, file_path: str) -> IngestionResult:
+    async def ingest(self, file_path: str) -> IngestionResult:
         """
         Complete document ingestion pipeline.
         
@@ -453,10 +455,10 @@ Document content:
             IngestionResult with extracted data and validation status
         """
         # Step 1: OCR
-        markdown, pages, _per_page = self.ocr_document(file_path)
+        markdown, pages, _per_page = await self.ocr_document(file_path)
         
         # Step 2: Extract
-        extracted = self.extract_invoice_data(markdown)
+        extracted = await self.extract_invoice_data(markdown)
         
         # Step 3: Validate
         issues, requires_review = self.validate_extraction(extracted, markdown)
@@ -474,7 +476,7 @@ Document content:
     # Transport Invoice Extraction
     # ====================================================================
 
-    def extract_transport_data(self, markdown: str) -> dict:
+    async def extract_transport_data(self, markdown: str) -> dict:
         """
         Extract structured transport/freight invoice data from markdown using LLM.
 
@@ -524,7 +526,7 @@ Document content:
 
         config = get_valuation_config()
         provider = get_llm_provider(config)
-        response = asyncio.run(provider.generate(extraction_prompt, json_mode=True))
+        response = await provider.generate(extraction_prompt, json_mode=True)
         cleaned = response.replace("```json", "").replace("```", "").strip()
         return json.loads(cleaned)
 
@@ -634,7 +636,7 @@ Document content:
     # CMR Extraction
     # ====================================================================
 
-    def extract_cmr_data(self, markdown: str) -> dict:
+    async def extract_cmr_data(self, markdown: str) -> dict:
         """Extract structured data from a CMR road consignment note."""
         prompt = f"""You are a customs documentation expert. Extract structured data from this CMR
 (Convention relative au contrat de transport international de Marchandises par Route).
@@ -652,7 +654,8 @@ EU member states: AT, BE, BG, HR, CY, CZ, DK, EE, FI, FR, DE, GR, HU, IE, IT, LV
 Document content:
 {markdown}
 """
-        response = self.client.chat.complete(
+        response = await asyncio.to_thread(
+            self.client.chat.complete,
             model="mistral-small-latest",
             messages=[{"role": "user", "content": prompt}],
             response_format={"type": "json_object"}
@@ -663,7 +666,7 @@ Document content:
     # Bill of Lading Extraction
     # ====================================================================
 
-    def extract_bill_of_lading_data(self, markdown: str) -> dict:
+    async def extract_bill_of_lading_data(self, markdown: str) -> dict:
         """Extract structured data from a Bill of Lading."""
         prompt = f"""You are a customs documentation expert. Extract structured data from this Bill of Lading.
 
@@ -679,7 +682,8 @@ eu_entry_port, eu_entry_country (2-letter ISO code).
 Document content:
 {markdown}
 """
-        response = self.client.chat.complete(
+        response = await asyncio.to_thread(
+            self.client.chat.complete,
             model="mistral-small-latest",
             messages=[{"role": "user", "content": prompt}],
             response_format={"type": "json_object"}
@@ -690,7 +694,7 @@ Document content:
     # Air Waybill Extraction
     # ====================================================================
 
-    def extract_air_waybill_data(self, markdown: str) -> dict:
+    async def extract_air_waybill_data(self, markdown: str) -> dict:
         """Extract structured data from an Air Waybill."""
         prompt = f"""You are a customs documentation expert. Extract structured data from this Air Waybill.
 
@@ -705,7 +709,8 @@ date_of_issue (YYYY-MM-DD), eu_entry_airport, eu_entry_country (2-letter ISO cod
 Document content:
 {markdown}
 """
-        response = self.client.chat.complete(
+        response = await asyncio.to_thread(
+            self.client.chat.complete,
             model="mistral-small-latest",
             messages=[{"role": "user", "content": prompt}],
             response_format={"type": "json_object"}
@@ -716,7 +721,7 @@ Document content:
     # Origin Certificate (EUR.1 / Form A / REX) Extraction
     # ====================================================================
 
-    def extract_origin_certificate_data(self, markdown: str) -> dict:
+    async def extract_origin_certificate_data(self, markdown: str) -> dict:
         """Extract structured data from a preferential origin certificate."""
         prompt = f"""You are a customs documentation expert. Extract structured data from this
 preferential origin certificate (EUR.1, Form A, REX, or EUR-MED).
@@ -731,7 +736,8 @@ trade_agreement (name of the trade agreement/arrangement referenced).
 Document content:
 {markdown}
 """
-        response = self.client.chat.complete(
+        response = await asyncio.to_thread(
+            self.client.chat.complete,
             model="mistral-small-latest",
             messages=[{"role": "user", "content": prompt}],
             response_format={"type": "json_object"}
@@ -742,7 +748,7 @@ Document content:
     # Certificate of Origin (non-preferential) Extraction
     # ====================================================================
 
-    def extract_certificate_of_origin_data(self, markdown: str) -> dict:
+    async def extract_certificate_of_origin_data(self, markdown: str) -> dict:
         """Extract structured data from a non-preferential certificate of origin."""
         prompt = f"""You are a customs documentation expert. Extract structured data from this
 non-preferential certificate of origin.
@@ -754,7 +760,8 @@ goods_description, issuing_authority, date_of_issue (YYYY-MM-DD).
 Document content:
 {markdown}
 """
-        response = self.client.chat.complete(
+        response = await asyncio.to_thread(
+            self.client.chat.complete,
             model="mistral-small-latest",
             messages=[{"role": "user", "content": prompt}],
             response_format={"type": "json_object"}
@@ -765,7 +772,7 @@ Document content:
     # Phytosanitary / Health Certificate Extraction
     # ====================================================================
 
-    def extract_phytosanitary_data(self, markdown: str) -> dict:
+    async def extract_phytosanitary_data(self, markdown: str) -> dict:
         """Extract structured data from a phytosanitary or health certificate."""
         prompt = f"""You are a customs documentation expert. Extract structured data from this
 phytosanitary, health, or veterinary certificate.
@@ -780,7 +787,8 @@ date_of_inspection (YYYY-MM-DD), port_of_entry, expiry_date (YYYY-MM-DD if state
 Document content:
 {markdown}
 """
-        response = self.client.chat.complete(
+        response = await asyncio.to_thread(
+            self.client.chat.complete,
             model="mistral-small-latest",
             messages=[{"role": "user", "content": prompt}],
             response_format={"type": "json_object"}
@@ -791,7 +799,7 @@ Document content:
     # Insurance Certificate Extraction
     # ====================================================================
 
-    def extract_insurance_data(self, markdown: str) -> dict:
+    async def extract_insurance_data(self, markdown: str) -> dict:
         """Extract structured data from a cargo insurance certificate."""
         prompt = f"""You are a customs documentation expert. Extract structured data from this
 cargo/transport insurance certificate or policy.
@@ -809,7 +817,8 @@ to a destination inside the EU, beyond the EU entry point; false otherwise).
 Document content:
 {markdown}
 """
-        response = self.client.chat.complete(
+        response = await asyncio.to_thread(
+            self.client.chat.complete,
             model="mistral-small-latest",
             messages=[{"role": "user", "content": prompt}],
             response_format={"type": "json_object"}
@@ -820,7 +829,7 @@ Document content:
     # Generic document extraction dispatch
     # ====================================================================
 
-    def extract_document_by_type(self, doc_type: str, markdown: str) -> dict:
+    async def extract_document_by_type(self, doc_type: str, markdown: str) -> dict:
         """
         Route extraction to the appropriate method based on document type.
 
@@ -844,7 +853,7 @@ Document content:
         }
         extractor = _EXTRACTORS.get(doc_type)
         if extractor:
-            return extractor(markdown)
+            return await extractor(markdown)
         # OTHER / UNKNOWN — return minimal extraction
         return {
             "document_title": "",
@@ -852,7 +861,7 @@ Document content:
             "possible_type": doc_type,
         }
 
-    def ingest_transport(self, file_path: str) -> TransportIngestionResult:
+    async def ingest_transport(self, file_path: str) -> TransportIngestionResult:
         """
         Complete transport document ingestion pipeline.
 
@@ -868,10 +877,10 @@ Document content:
         from decimal import Decimal
 
         # Step 1: OCR
-        markdown, pages, _per_page = self.ocr_document(file_path)
+        markdown, pages, _per_page = await self.ocr_document(file_path)
 
         # Step 2: Extract
-        extracted = self.extract_transport_data(markdown)
+        extracted = await self.extract_transport_data(markdown)
 
         # Step 3: Validate
         issues, requires_review = self.validate_transport_extraction(
@@ -928,7 +937,7 @@ Document content:
 # Convenience Functions
 # ============================================================================
 
-def ingest_invoice(file_path: str, api_key: Optional[str] = None) -> IngestionResult:
+async def ingest_invoice(file_path: str, api_key: Optional[str] = None) -> IngestionResult:
     """
     Convenience function for invoice ingestion.
     
@@ -940,17 +949,17 @@ def ingest_invoice(file_path: str, api_key: Optional[str] = None) -> IngestionRe
         IngestionResult with extracted data and validation flags
     
     Example:
-        result = ingest_invoice("invoice.pdf")
+        result = await ingest_invoice("invoice.pdf")
         print(result.extracted_data.header.invoiceNumber)
         print(result.validation_issues)
         if result.requires_human_review:
             print("Manual review needed!")
     """
     ingestion = DocumentIngestion(api_key=api_key)
-    return ingestion.ingest(file_path)
+    return await ingestion.ingest(file_path)
 
 
-def ingest_transport_invoice(
+async def ingest_transport_invoice(
     file_path: str, api_key: Optional[str] = None
 ) -> TransportIngestionResult:
     """
@@ -964,11 +973,11 @@ def ingest_transport_invoice(
         TransportIngestionResult with extracted data and validation flags
 
     Example:
-        result = ingest_transport_invoice("freight_invoice.pdf")
+        result = await ingest_transport_invoice("freight_invoice.pdf")
         print(result.extracted_data.freight_split_detected)
         print(result.extracted_data.freight_to_eu_border)
         if result.requires_human_review:
             print("Manual review needed!", result.validation_issues)
     """
     ingestion = DocumentIngestion(api_key=api_key)
-    return ingestion.ingest_transport(file_path)
+    return await ingestion.ingest_transport(file_path)

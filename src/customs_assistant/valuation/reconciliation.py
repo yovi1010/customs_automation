@@ -32,7 +32,7 @@ def _get_client() -> Mistral:
 # High-Level Pipeline
 # ============================================================================
 
-def process_shipment_documents(file_paths: list[str]) -> "ReconciliationResult":
+async def process_shipment_documents(file_paths: list[str]) -> "ReconciliationResult":
     """
     Process multiple documents for a single shipment.
     Automatically classifies, extracts, and reconciles.
@@ -43,6 +43,7 @@ def process_shipment_documents(file_paths: list[str]) -> "ReconciliationResult":
     Returns:
         ReconciliationResult with merged data and any issues
     """
+    import asyncio
     from customs_assistant.valuation.ingestion import DocumentIngestion
     
     ingestion = DocumentIngestion()
@@ -53,14 +54,14 @@ def process_shipment_documents(file_paths: list[str]) -> "ReconciliationResult":
     
     for path in file_paths:
         # First pass: OCR + classify
-        markdown, _pages, _per_page = ingestion.ocr_document(path)
-        doc_type = classify_document(markdown)
+        markdown, _pages, _per_page = await ingestion.ocr_document(path)
+        doc_type = await asyncio.to_thread(classify_document, markdown)
         
         if doc_type == DocumentType.INVOICE:
             if invoice_data is not None:
                 issues.append(f"Multiple invoices detected - using first one, ignoring {path}")
             else:
-                extracted = ingestion.extract_invoice_data(markdown)
+                extracted = await ingestion.extract_invoice_data(markdown)
                 inv_issues, _ = ingestion.validate_extraction(extracted, markdown)
                 issues.extend(inv_issues)
                 invoice_data = extracted
@@ -68,12 +69,12 @@ def process_shipment_documents(file_paths: list[str]) -> "ReconciliationResult":
             if packing_data is not None:
                 issues.append(f"Multiple packing lists detected - using first one, ignoring {path}")
             else:
-                packing_data = extract_packing_list(markdown)
+                packing_data = await extract_packing_list(markdown)
         elif doc_type == DocumentType.TRANSPORT_INVOICE:
             if transport_data is not None:
                 issues.append(f"Multiple transport invoices detected - using first one, ignoring {path}")
             else:
-                transport_extracted = ingestion.extract_transport_data(markdown)
+                transport_extracted = await ingestion.extract_transport_data(markdown)
                 transport_issues, _ = ingestion.validate_transport_extraction(
                     transport_extracted, markdown
                 )
@@ -313,7 +314,7 @@ def _recheck_invoice(markdown: str) -> DocumentType:
     return DocumentType.INVOICE
 
 
-def classify_pages(per_page_markdowns: list[str]) -> list[tuple[DocumentType, list[int], str]]:
+async def classify_pages(per_page_markdowns: list[str]) -> list[tuple[DocumentType, list[int], str]]:
     """
     Classify each page individually and group consecutive pages of the same type.
 
@@ -329,18 +330,20 @@ def classify_pages(per_page_markdowns: list[str]) -> list[tuple[DocumentType, li
     if not per_page_markdowns:
         return []
 
+    import asyncio
+
     # Pass 1: Classify each page
     page_types = []
     for i, page_md in enumerate(per_page_markdowns):
         logger.debug(f"Page {i+1}/{len(per_page_markdowns)} OCR preview: {page_md[:200]!r}")
-        doc_type = classify_document(page_md)
+        doc_type = await asyncio.to_thread(classify_document, page_md)
         logger.debug(f"Page {i+1}/{len(per_page_markdowns)} classified as {doc_type.value}")
         page_types.append(doc_type)
 
     # Pass 2: Recheck pages classified as INVOICE — they might be transport invoices
     for i, (doc_type, page_md) in enumerate(zip(page_types, per_page_markdowns)):
         if doc_type == DocumentType.INVOICE and page_md.strip():
-            rechecked = _recheck_invoice(page_md)
+            rechecked = await asyncio.to_thread(_recheck_invoice, page_md)
             if rechecked != doc_type:
                 logger.info(f"Page {i+1}/{len(per_page_markdowns)} reclassified: {doc_type.value} → {rechecked.value}")
                 page_types[i] = rechecked
@@ -410,8 +413,9 @@ PACKING_LIST_SCHEMA = {
 }
 
 
-def extract_packing_list(markdown: str) -> PackingListData:
+async def extract_packing_list(markdown: str) -> PackingListData:
     """Extract structured data from packing list markdown."""
+    import asyncio
     prompt = f"""Extract packing list data from this document.
 
 RULES:
@@ -423,7 +427,8 @@ Document:
 {markdown}
 """
     
-    response = _get_client().chat.complete(
+    response = await asyncio.to_thread(
+        _get_client().chat.complete,
         model="mistral-small-latest",
         messages=[{"role": "user", "content": prompt}],
         response_format=PACKING_LIST_SCHEMA

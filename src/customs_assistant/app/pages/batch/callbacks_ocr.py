@@ -2,6 +2,7 @@
 Batch callbacks — OCR verification flow.
 """
 
+import asyncio
 import base64
 import logging
 
@@ -16,7 +17,7 @@ from customs_assistant.app.pages.batch._state import batch_processor, logger
 from customs_assistant.app.utils.markdown_converter import convert_html_tables_to_markdown
 
 
-def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
+async def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
     """Run OCR with retry for transient API errors.
 
     For multi-page documents (e.g. a PDF with 4 pages), classifies each page
@@ -25,7 +26,7 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
     sent to the invoice extraction pipeline; transport-invoice pages are routed
     to the transport extraction pipeline.
     """
-    import tempfile, os, time
+    import tempfile, os
     fn, cont = file_data["filename"], file_data["content"]
     _, cont_str = cont.split(',')
     decoded = base64.b64decode(cont_str)
@@ -43,7 +44,7 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
             try:
                 ingestion = DocumentIngestion()
                 logger.debug(f"OCR starting for {fn} (type={ext}, size={len(decoded)} bytes)")
-                full_txt, pg, per_page = ingestion.ocr_document(tp)
+                full_txt, pg, per_page = await ingestion.ocr_document(tp)
                 logger.debug(f"OCR raw output for {fn}: {len(full_txt)} chars, {pg} pages")
 
                 # Convert HTML tables in each page's markdown
@@ -52,10 +53,10 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
 
                 # --- Page-level classification ---
                 if len(per_page) > 1:
-                    groups = classify_pages(per_page)
+                    groups = await classify_pages(per_page)
                 else:
                     # Single page — classify the whole thing (no need for per-page overhead)
-                    doc_type = classify_document(full_txt)
+                    doc_type = await asyncio.to_thread(classify_document, full_txt)
                     groups = [(doc_type, [0], full_txt)]
                     logger.debug(f"Document classified as {doc_type.value} for {fn}")
 
@@ -81,7 +82,7 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
                         invoice_parts.append(group_md)
 
                     elif doc_type == DocumentType.TRANSPORT_INVOICE:
-                        transport_extracted = ingestion.extract_transport_data(group_md)
+                        transport_extracted = await ingestion.extract_transport_data(group_md)
                         t_iss, _ = ingestion.validate_transport_extraction(
                             transport_extracted, group_md
                         )
@@ -94,37 +95,37 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
                             all_issues.extend(t_iss)
 
                     elif doc_type == DocumentType.CMR:
-                        cmr_extracted = ingestion.extract_cmr_data(group_md)
+                        cmr_extracted = await ingestion.extract_cmr_data(group_md)
                         logger.debug(f"CMR extraction for {fn} {page_desc}: {str(cmr_extracted)[:300]}")
                         cmr_parts.append(cmr_extracted)
 
                     elif doc_type == DocumentType.BILL_OF_LADING:
-                        bol_extracted = ingestion.extract_bill_of_lading_data(group_md)
+                        bol_extracted = await ingestion.extract_bill_of_lading_data(group_md)
                         logger.debug(f"B/L extraction for {fn} {page_desc}: {str(bol_extracted)[:300]}")
                         bol_parts.append(bol_extracted)
 
                     elif doc_type == DocumentType.AIR_WAYBILL:
-                        awb_extracted = ingestion.extract_air_waybill_data(group_md)
+                        awb_extracted = await ingestion.extract_air_waybill_data(group_md)
                         logger.debug(f"AWB extraction for {fn} {page_desc}: {str(awb_extracted)[:300]}")
                         awb_parts.append(awb_extracted)
 
                     elif doc_type == DocumentType.ORIGIN_CERTIFICATE:
-                        origin_extracted = ingestion.extract_origin_certificate_data(group_md)
+                        origin_extracted = await ingestion.extract_origin_certificate_data(group_md)
                         logger.debug(f"Origin cert extraction for {fn} {page_desc}: {str(origin_extracted)[:300]}")
                         origin_cert_parts.append(origin_extracted)
 
                     elif doc_type == DocumentType.CERTIFICATE_OF_ORIGIN:
-                        co_extracted = ingestion.extract_certificate_of_origin_data(group_md)
+                        co_extracted = await ingestion.extract_certificate_of_origin_data(group_md)
                         logger.debug(f"Cert of Origin extraction for {fn} {page_desc}: {str(co_extracted)[:300]}")
                         cert_origin_parts.append(co_extracted)
 
                     elif doc_type == DocumentType.PHYTOSANITARY:
-                        phyto_extracted = ingestion.extract_phytosanitary_data(group_md)
+                        phyto_extracted = await ingestion.extract_phytosanitary_data(group_md)
                         logger.debug(f"Phyto cert extraction for {fn} {page_desc}: {str(phyto_extracted)[:300]}")
                         phyto_parts.append(phyto_extracted)
 
                     elif doc_type == DocumentType.INSURANCE_CERTIFICATE:
-                        insurance_extracted = ingestion.extract_insurance_data(group_md)
+                        insurance_extracted = await ingestion.extract_insurance_data(group_md)
                         logger.debug(f"Insurance extraction for {fn} {page_desc}: {str(insurance_extracted)[:300]}")
                         insurance_parts.append(insurance_extracted)
 
@@ -132,7 +133,7 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
                         packing_parts.append(group_md)
 
                     elif doc_type in (DocumentType.OTHER, DocumentType.UNKNOWN):
-                        other_extracted = ingestion.extract_document_by_type(
+                        other_extracted = await ingestion.extract_document_by_type(
                             doc_type.value, group_md
                         )
                         logger.debug(f"Other/unknown doc for {fn} {page_desc}: {str(other_extracted)[:300]}")
@@ -145,7 +146,7 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
                 # --- Extract and validate the commercial invoice pages ---
                 if invoice_parts:
                     invoice_md = "\n\n".join(invoice_parts)
-                    extracted = ingestion.extract_invoice_data(invoice_md)
+                    extracted = await ingestion.extract_invoice_data(invoice_md)
                     logger.debug(f"OCR extracted data for {fn}: {str(extracted)[:300]}")
 
                     inv_iss, _ = ingestion.validate_extraction(extracted, invoice_md)
@@ -223,7 +224,7 @@ def _run_ocr_for_file(file_data: dict, max_retries: int = 3) -> dict:
                 return res
             delay = 2 ** attempt
             logger.warning(f"OCR transient error for {fn} (attempt {attempt + 1}/{max_retries}): {e}. Retrying in {delay}s...")
-            time.sleep(delay)
+            await asyncio.sleep(delay)
 
     # Should not reach here, but safety net
     res.update({"text": f"Error: {last_exception}", "issues": [f"OCR_FAILED: {last_exception}"], "status": "error"})
@@ -286,7 +287,7 @@ def initiate_ocr_process(submit_clicks, back_clicks, queued_files):
     State("queued-files-store", "data"),
     prevent_initial_call=True,
 )
-def execute_ocr_process(n_intervals, back_clicks, queued_files):
+async def execute_ocr_process(n_intervals, back_clicks, queued_files):
     """Run OCR and show results.  Document preview is handled by the
     clientside callback listening to ocr-document-data / ocr-file-type."""
     tid = ctx.triggered_id
@@ -306,14 +307,16 @@ def execute_ocr_process(n_intervals, back_clicks, queued_files):
 
     # Track which files are primary for validation filtering
     primary_filenames = {f["filename"] for f in queued_files if f.get("is_primary")}
-    results = []
-    for f in needing_ocr:
-        r = _run_ocr_for_file(f)
+
+    # Process files in parallel
+    results = await asyncio.gather(*[_run_ocr_for_file(f) for f in needing_ocr])
+
+    for i, r in enumerate(results):
+        fn = needing_ocr[i]["filename"]
         # Only show validation warnings (MISSING_CURRENCY, MISSING_INCOTERM etc.) for primary docs
         # Supporting docs won't have these fields and that's expected
-        if f["filename"] not in primary_filenames:
-            r["issues"] = [i for i in r.get("issues", []) if not i.startswith("MISSING_")]
-        results.append(r)
+        if fn not in primary_filenames:
+            r["issues"] = [issue for issue in r.get("issues", []) if not issue.startswith("MISSING_")]
 
     # --- Batch-level recheck: if multiple files classified as "invoice",
     # run second-pass verification on each to catch freight invoices ---
@@ -324,7 +327,7 @@ def execute_ocr_process(n_intervals, back_clicks, queued_files):
             r = results[idx]
             # Use invoice-only text (excludes transport/CMR pages from multi-page PDFs)
             recheck_text = r.get("invoice_text") or r["text"]
-            rechecked = _recheck_invoice(recheck_text)
+            rechecked = await asyncio.to_thread(_recheck_invoice, recheck_text)
             if rechecked != DocumentType.INVOICE:
                 old_class = r["doc_class"]
                 r["doc_class"] = rechecked.value
@@ -332,10 +335,10 @@ def execute_ocr_process(n_intervals, back_clicks, queued_files):
                 if rechecked == DocumentType.TRANSPORT_INVOICE:
                     # Extract transport data from the reclassified document
                     ingestion = DocumentIngestion()
-                    transport_extracted = ingestion.extract_transport_data(recheck_text)
+                    transport_extracted = await ingestion.extract_transport_data(recheck_text)
                     t_iss, _ = ingestion.validate_transport_extraction(transport_extracted, recheck_text)
                     r["transport_data"] = transport_extracted
-                    r["issues"] = [i for i in r.get("issues", []) if not i.startswith("MISSING_FREIGHT")]
+                    r["issues"] = [iss for iss in r.get("issues", []) if not iss.startswith("MISSING_FREIGHT")]
                     r["issues"].extend(t_iss)
                     logger.debug(f"Batch recheck: extracted transport data for {r['filename']}")
                 elif rechecked == DocumentType.OTHER:
