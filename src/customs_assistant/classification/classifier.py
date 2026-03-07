@@ -286,8 +286,10 @@ Respond with JSON:
             if length > len(code):
                 continue
             sub_code = code[:length]
-            # Use improved check_exists (measures check)
-            if await self.duty_service.check_exists(sub_code):
+            # Use local cache to verify if this prefix has any valid children
+            # This is more reliable than check_exists which pads with 0s and fails on intermediate nodes
+            valid_children = await self.duty_service.get_valid_children(sub_code, max_results=1)
+            if valid_children:
                 valid_prefix = sub_code
                 logger.info(f"Found valid prefix: {valid_prefix} (len {length})")
                 break
