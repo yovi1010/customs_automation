@@ -162,17 +162,26 @@ class BatchProcessor:
                             f"incoterm={item.incoterm}, origin={item.origin_country}")
                 job.items.append(item)
             
-            # 2. Process each item with rate limiting
+            # 2. Process each item with rate limiting and bounded concurrency
             results = []
-            for idx, item in enumerate(job.items):
+            # Use a semaphore to limit concurrent in-flight items
+            concurrency_limit = 10
+            semaphore = asyncio.Semaphore(concurrency_limit)
+
+            async def process_with_limit(idx, item):
                 logger.info(f"Processing item {idx + 1}/{len(job.items)}: {item.description[:50]}...")
+                # Rate limit first, before acquiring concurrency slot, so we don't block other tasks
                 await self.rate_limiter.acquire()
-                try:
-                    result = await self._process_single_item(item, job=job)
-                    results.append(result)
-                except Exception as e:
-                    logger.error(f"Item {idx + 1} raised exception: {e}")
-                    results.append(e)
+                async with semaphore:
+                    try:
+                        return await self._process_single_item(item, job=job)
+                    except Exception as e:
+                        logger.error(f"Item {idx + 1} raised exception: {e}")
+                        return e
+
+            # Gather all item processing tasks concurrently
+            tasks = [process_with_limit(idx, item) for idx, item in enumerate(job.items)]
+            results = await asyncio.gather(*tasks)
             
             # Update job with results
             self.aggregator.aggregate(job, results)
