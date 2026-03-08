@@ -168,7 +168,7 @@ class BatchProcessor:
             concurrency_limit = 10
             semaphore = asyncio.Semaphore(concurrency_limit)
 
-            async def process_with_limit(idx, item):
+            async def process_with_limit(idx: int, item: ProcessedLineItem) -> ProcessedLineItem | Exception:
                 logger.info(f"Processing item {idx + 1}/{len(job.items)}: {item.description[:50]}...")
                 # Rate limit first, before acquiring concurrency slot, so we don't block other tasks
                 await self.rate_limiter.acquire()
