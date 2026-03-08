@@ -4,7 +4,7 @@ import logging
 import sqlite3
 import threading
 import time
-import xml.etree.ElementTree as ET
+import defusedxml.ElementTree as ET
 from decimal import Decimal
 from typing import Optional, Tuple
 
@@ -15,17 +15,22 @@ from customs_assistant.core.config import ECBConfig, get_ecb_config
 
 logger = logging.getLogger(__name__)
 
+
 class ExchangeRate(BaseModel):
     currency: str
     rate: Decimal
     reference_date: datetime.date
     fetched_at: datetime.datetime = Field(default_factory=datetime.datetime.now)
 
+
 class UnsupportedCurrencyError(Exception):
     pass
 
+
 class CurrencyService:
-    def __init__(self, config: Optional[ECBConfig] = None, db_path: Optional[str] = None):
+    def __init__(
+        self, config: Optional[ECBConfig] = None, db_path: Optional[str] = None
+    ):
         self.config = config or get_ecb_config()
         self.db_path = db_path or self.config.db_path
         self._lock = threading.RLock()
@@ -74,7 +79,7 @@ class CurrencyService:
         wednesdays = []
         curr = last_day_of_prev_month
         while curr.month == last_day_of_prev_month.month:
-            if curr.weekday() == 2: # Wednesday is 2
+            if curr.weekday() == 2:  # Wednesday is 2
                 wednesdays.append(curr)
             curr -= datetime.timedelta(days=1)
 
@@ -83,10 +88,12 @@ class CurrencyService:
         if len(wednesdays) >= 2:
             return wednesdays[1]
         elif len(wednesdays) == 1:
-             # Should practically not happen for valid months
+            # Should practically not happen for valid months
             return wednesdays[0]
         else:
-            raise ValueError(f"No Wednesdays found in {last_day_of_prev_month.strftime('%B %Y')}")
+            raise ValueError(
+                f"No Wednesdays found in {last_day_of_prev_month.strftime('%B %Y')}"
+            )
 
     async def get_rate(self, currency: str, invoice_date: datetime.date) -> Decimal:
         """
@@ -106,13 +113,13 @@ class CurrencyService:
         # Fetch from ECB
         try:
             rate, fetched_date = await self._fetch_from_ecb(currency, ref_date)
-            
+
             if fetched_date != ref_date:
                 logger.info(
                     f"Rate for {currency} on {ref_date} not strictly found. "
                     f"Using fallback rate from {fetched_date} (Standard Customs Rule)."
                 )
-            
+
             self._cache_rate(currency, rate, ref_date)
             return rate
         except Exception as e:
@@ -136,18 +143,20 @@ class CurrencyService:
         with self._lock:
             cursor = self._conn.execute(
                 "SELECT rate FROM rates WHERE currency = ? AND reference_date = ?",
-                (currency, date.isoformat())
+                (currency, date.isoformat()),
             )
             row = cursor.fetchone()
         if row:
             return Decimal(row[0])
         return None
 
-    def _get_latest_cached_before(self, currency: str, date: datetime.date) -> Optional[Tuple[Decimal, datetime.date]]:
+    def _get_latest_cached_before(
+        self, currency: str, date: datetime.date
+    ) -> Optional[Tuple[Decimal, datetime.date]]:
         with self._lock:
             cursor = self._conn.execute(
                 "SELECT rate, reference_date FROM rates WHERE currency = ? AND reference_date < ? ORDER BY reference_date DESC LIMIT 1",
-                (currency, date.isoformat())
+                (currency, date.isoformat()),
             )
             row = cursor.fetchone()
         if row:
@@ -159,10 +168,17 @@ class CurrencyService:
             with self._conn:
                 self._conn.execute(
                     "INSERT OR REPLACE INTO rates (currency, rate, reference_date, fetched_at) VALUES (?, ?, ?, ?)",
-                    (currency, str(rate), date.isoformat(), datetime.datetime.now().isoformat())
+                    (
+                        currency,
+                        str(rate),
+                        date.isoformat(),
+                        datetime.datetime.now().isoformat(),
+                    ),
                 )
 
-    async def _fetch_from_ecb(self, currency: str, date: datetime.date) -> Tuple[Decimal, datetime.date]:
+    async def _fetch_from_ecb(
+        self, currency: str, date: datetime.date
+    ) -> Tuple[Decimal, datetime.date]:
         # SDMX URL
         # Fetch a reasonable range ending on date to find the most recent published rate
         start_date = date - datetime.timedelta(days=30)
@@ -170,7 +186,7 @@ class CurrencyService:
         params = {
             "startPeriod": start_date.isoformat(),
             "endPeriod": date.isoformat(),
-            "detail": "dataonly"
+            "detail": "dataonly",
         }
 
         max_retries = 3
@@ -182,23 +198,29 @@ class CurrencyService:
                     response = await client.get(url, params=params, timeout=10)
 
                 if response.status_code == 404:
-                    raise UnsupportedCurrencyError(f"Currency {currency} not found in ECB data")
+                    raise UnsupportedCurrencyError(
+                        f"Currency {currency} not found in ECB data"
+                    )
 
                 if response.status_code == 502:
-                    logger.warning(f"502 Bad Gateway from ECB (attempt {attempt+1}/{max_retries}). Retrying...")
-                    await asyncio.sleep(1 * (2 ** attempt))
+                    logger.warning(
+                        f"502 Bad Gateway from ECB (attempt {attempt+1}/{max_retries}). Retrying..."
+                    )
+                    await asyncio.sleep(1 * (2**attempt))
                     if attempt == max_retries - 1:
-                        response.raise_for_status() # Will raise 502 error
+                        response.raise_for_status()  # Will raise 502 error
                     continue
 
                 response.raise_for_status()
-                break # Success
+                break  # Success
 
             except (httpx.TimeoutException, httpx.NetworkError) as e:
                 last_exception = e
-                logger.warning(f"Network error fetching from ECB (attempt {attempt+1}/{max_retries}): {e}")
+                logger.warning(
+                    f"Network error fetching from ECB (attempt {attempt+1}/{max_retries}): {e}"
+                )
                 if attempt < max_retries - 1:
-                    await asyncio.sleep(1 * (2 ** attempt))
+                    await asyncio.sleep(1 * (2**attempt))
                 else:
                     raise last_exception
             except Exception as e:
@@ -212,7 +234,9 @@ class CurrencyService:
             if last_exception:
                 raise last_exception
             # Fallback if somehow loop exits without exception (e.g. 502 flow without explicit raise)
-            raise ValueError(f"Failed to fetch rate for {currency} after {max_retries} attempts")
+            raise ValueError(
+                f"Failed to fetch rate for {currency} after {max_retries} attempts"
+            )
 
         # Parse XML
         try:
@@ -225,16 +249,18 @@ class CurrencyService:
             #   <generic:ObsValue value="1.6168"/>
             # </generic:Obs>
             for elem in root.iter():
-                tag = elem.tag.split('}')[-1] if '}' in elem.tag else elem.tag
-                if tag == 'Obs':
+                tag = elem.tag.split("}")[-1] if "}" in elem.tag else elem.tag
+                if tag == "Obs":
                     obs_date = None
                     obs_val = None
                     for child in elem:
-                        child_tag = child.tag.split('}')[-1] if '}' in child.tag else child.tag
-                        if child_tag == 'ObsDimension':
-                            obs_date = child.attrib.get('value')
-                        elif child_tag == 'ObsValue':
-                            obs_val = child.attrib.get('value')
+                        child_tag = (
+                            child.tag.split("}")[-1] if "}" in child.tag else child.tag
+                        )
+                        if child_tag == "ObsDimension":
+                            obs_date = child.attrib.get("value")
+                        elif child_tag == "ObsValue":
+                            obs_val = child.attrib.get("value")
                     if obs_date and obs_val:
                         observations.append((obs_date, obs_val))
 
@@ -251,7 +277,9 @@ class CurrencyService:
         except ET.ParseError as e:
             raise ValueError("Failed to parse ECB response") from e
 
-    async def to_eur(self, amount: Decimal, currency: str, invoice_date: datetime.date) -> Decimal:
+    async def to_eur(
+        self, amount: Decimal, currency: str, invoice_date: datetime.date
+    ) -> Decimal:
         """
         Convert the amount to EUR using the applicable exchange rate.
         """
@@ -268,7 +296,9 @@ class CurrencyService:
 
         return amount / rate
 
-    async def convert(self, amount: Decimal, from_currency: str, to_currency: str, date: datetime.date) -> Decimal:
+    async def convert(
+        self, amount: Decimal, from_currency: str, to_currency: str, date: datetime.date
+    ) -> Decimal:
         """
         Convert an amount from one currency to another using ECB rates.
         Cross-rates via EUR are used.
@@ -278,11 +308,10 @@ class CurrencyService:
 
         # Convert to EUR first
         amount_eur = await self.to_eur(amount, from_currency, date)
-        
         # If target is EUR, we are done
         if to_currency == "EUR":
             return amount_eur
-            
+
         # Convert EUR to target currency
         # Rate is Target/EUR, so: EUR * Rate = Target
         target_rate = await self.get_rate(to_currency, date)

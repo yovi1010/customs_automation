@@ -27,6 +27,7 @@ dependencies = [
     "pypdf",
     "duckdb>=0.10.0",
     "mistralai>=1.0.0",
+    "defusedxml",
 ]
 
 [project.optional-dependencies]

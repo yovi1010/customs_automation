@@ -6,7 +6,7 @@ import json
 import logging
 import asyncio
 import httpx
-import xml.etree.ElementTree as ET
+import defusedxml.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, List
@@ -16,12 +16,15 @@ logger = logging.getLogger(__name__)
 # TARIC SOAP API Endpoint
 TARIC_API_URL = "https://ec.europa.eu/taxation_customs/dds2/taric/services/goods"
 
+
 # Path to cached TARIC data - try multiple locations
 def _find_taric_cache():
     """Find the TARIC cache directory, checking multiple possible locations."""
     candidates = [
         # Relative to this file (e2e structure)
-        Path(__file__).parent.parent.parent.parent.parent / "harmonized-customs" / "taric_cache",
+        Path(__file__).parent.parent.parent.parent.parent
+        / "harmonized-customs"
+        / "taric_cache",
         # Relative to cwd
         Path.cwd() / "harmonized-customs" / "taric_cache",
         Path.cwd().parent / "harmonized-customs" / "taric_cache",
@@ -35,6 +38,7 @@ def _find_taric_cache():
     logger.warning(f"TARIC cache not found in any of: {[str(p) for p in candidates]}")
     return candidates[0]  # Return first candidate even if not found
 
+
 TARIC_CACHE_DIR = _find_taric_cache()
 
 
@@ -43,36 +47,45 @@ class TaricDutyService:
     Fetches duty rates from the EU TARIC SOAP API.
     """
 
-    async def get_duty_rate(self, taric_code: str, origin_country: str) -> Optional[float]:
+    async def get_duty_rate(
+        self, taric_code: str, origin_country: str
+    ) -> Optional[float]:
         """
         Fetch the applicable duty rate for a TARIC code and origin country.
         """
         if not taric_code or len(taric_code) < 10:
-            logger.warning(f"Invalid or empty TARIC code: '{taric_code}' — skipping duty lookup")
+            logger.warning(
+                f"Invalid or empty TARIC code: '{taric_code}' — skipping duty lookup"
+            )
             return None
-
 
         # 1. Validate if code is declarable (leaf node)
         if not await self.check_declarable(taric_code):
-            logger.warning(f"TARIC code {taric_code} is NOT declarable (likely an intermediate heading).")
+            logger.warning(
+                f"TARIC code {taric_code} is NOT declarable (likely an intermediate heading)."
+            )
             return None
 
         soap_body = self._build_soap_request_measures(taric_code, origin_country)
-        
+
         # Retry logic for 502/server issues
         max_retries = 3
         headers = {
             "Content-Type": "text/xml;charset=UTF-8",
-            "User-Agent": "CustomsAssistant/1.0"
+            "User-Agent": "CustomsAssistant/1.0",
         }
 
         async with httpx.AsyncClient() as client:
             for attempt in range(max_retries):
                 try:
-                    response = await client.post(TARIC_API_URL, content=soap_body, headers=headers, timeout=15)
-                    
+                    response = await client.post(
+                        TARIC_API_URL, content=soap_body, headers=headers, timeout=15
+                    )
+
                     if response.status_code == 502:
-                        logger.warning(f"502 Bad Gateway (attempt {attempt+1}/{max_retries}). Retrying...")
+                        logger.warning(
+                            f"502 Bad Gateway (attempt {attempt+1}/{max_retries}). Retrying..."
+                        )
                         await asyncio.sleep(1)
                         continue
 
@@ -104,24 +117,32 @@ class TaricDutyService:
    </soapenv:Body>
 </soapenv:Envelope>
 """
-        headers = {"Content-Type": "text/xml;charset=UTF-8", "User-Agent": "CustomsAssistant/1.0"}
-        
+        headers = {
+            "Content-Type": "text/xml;charset=UTF-8",
+            "User-Agent": "CustomsAssistant/1.0",
+        }
+
         try:
             async with httpx.AsyncClient() as client:
-                response = await client.post(TARIC_API_URL, content=xml, headers=headers, timeout=10)
+                response = await client.post(
+                    TARIC_API_URL, content=xml, headers=headers, timeout=10
+                )
 
             if response.status_code != 200:
                 logger.warning(f"Failed to check declarable status for {taric_code}")
-                return False # Safer to assume not declarable if check fails
-            
+                return False  # Safer to assume not declarable if check fails
+
             # Simple check for <declarable>true</declarable> (namespace agnostic)
-            if "<declarable>true</declarable>" in response.text or "declarable>true<" in response.text:
+            if (
+                "<declarable>true</declarable>" in response.text
+                or "declarable>true<" in response.text
+            ):
                 return True
             return False
-            
+
         except Exception as e:
             logger.error(f"Error checking declarable status: {e}")
-            return False # Fail closed to prevent invalid codes
+            return False  # Fail closed to prevent invalid codes
 
     async def check_exists(self, taric_code: str) -> bool:
         """
@@ -130,35 +151,42 @@ class TaricDutyService:
         """
         # Ensure 10 digits for API call
         check_code = taric_code.ljust(10, "0")
-        
+
         # We need a valid country context for measures, usually generic 'US' or 'CN' works to see if code is valid
-        origin_country = "US" 
+        origin_country = "US"
         soap_body = self._build_soap_request_measures(check_code, origin_country)
-        
-        headers = {"Content-Type": "text/xml;charset=UTF-8", "User-Agent": "CustomsAssistant/1.0"}
-        
+
+        headers = {
+            "Content-Type": "text/xml;charset=UTF-8",
+            "User-Agent": "CustomsAssistant/1.0",
+        }
+
         try:
             async with httpx.AsyncClient() as client:
-                response = await client.post(TARIC_API_URL, content=soap_body, headers=headers, timeout=10)
+                response = await client.post(
+                    TARIC_API_URL, content=soap_body, headers=headers, timeout=10
+                )
 
             if response.status_code != 200:
                 # 500 often means code doesn't exist or is invalid hierarchy
-                logger.warning(f"TARIC existence check failed for {check_code}: {response.status_code}")
+                logger.warning(
+                    f"TARIC existence check failed for {check_code}: {response.status_code}"
+                )
                 return False
-            
+
             # If response contains 'measure', it definitively exists
             if "measure" in response.text or "validity_start_date" in response.text:
                 return True
-                
+
             # If explicit fault
             if "faultstring" in response.text:
                 return False
 
-            # If empty but 200 OK, it might exist but have no measures for US? 
+            # If empty but 200 OK, it might exist but have no measures for US?
             # But usually leaf nodes have *some* measures (VAT, Third Country Duty).
             # If no measures found, it might be an intermediate node (heading) which IS NOT queryable via this EP.
             return False
-            
+
         except Exception as e:
             logger.error(f"Error checking existence: {e}")
             return False
@@ -166,8 +194,8 @@ class TaricDutyService:
     def _build_soap_request_measures(self, taric_code: str, origin_country: str) -> str:
         """Construct the SOAP XML request body for Measures."""
         today = datetime.now().strftime("%Y-%m-%d")
-        
-        # Elements based on WSDL ref="ns0:goodsCode" etc. 
+
+        # Elements based on WSDL ref="ns0:goodsCode" etc.
         # Using standard SOAP 1.1 envelope.
         xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:goo="http://goodsNomenclatureForWS.ws.taric.dds.s/">
@@ -196,7 +224,7 @@ class TaricDutyService:
         """
         try:
             root = ET.fromstring(xml_content)
-            
+
             def find_text(node, tag_name):
                 # Search for tag name suffix to ignore namespaces
                 for elem in node.iter():
@@ -229,41 +257,45 @@ class TaricDutyService:
         except Exception as e:
             logger.error(f"Error parsing TARIC XML: {e}")
             return None
-    
-    async def get_valid_children(self, prefix: str, max_results: int = 10) -> List[tuple[str, str]]:
+
+    async def get_valid_children(
+        self, prefix: str, max_results: int = 10
+    ) -> List[tuple[str, str]]:
         """
         Get valid 10-digit TARIC codes under a given prefix from the local cache.
-        
+
         Args:
             prefix: TARIC code prefix (e.g., "330210" for heading 3302.10)
             max_results: Maximum number of codes to return
-            
+
         Returns:
             List of valid 10-digit TARIC codes that are declarable
         """
         chapter = prefix[:2]
         cache_file = TARIC_CACHE_DIR / f"{chapter}_en.json"
-        
+
         if not cache_file.exists():
             logger.warning(f"No cache file found for chapter {chapter}")
             return []
-        
+
         try:
             # Running file I/O in thread to avoid blocking loop
             def read_json():
-                with open(cache_file, 'r', encoding='utf-8') as f:
+                with open(cache_file, "r", encoding="utf-8") as f:
                     return json.load(f)
 
             data = await asyncio.to_thread(read_json)
-            
+
             # Find all 10-digit codes starting with prefix
             valid_codes = []
             self._extract_codes_recursive(data, prefix, valid_codes)
-            
+
             # Filter to only declarable codes (those ending in 0 at position 10 are usually leaf nodes)
             # But better: validate each against API
 
-            candidates = valid_codes[:max_results * 2] # Check more to account for invalid ones
+            candidates = valid_codes[
+                : max_results * 2
+            ]  # Check more to account for invalid ones
 
             # Parallelize validation using gather
             async def validate(item):
@@ -276,26 +308,25 @@ class TaricDutyService:
             results = await asyncio.gather(*tasks)
 
             validated = [res for res in results if res is not None]
-            
+
             return validated[:max_results]
-            
+
         except Exception as e:
             logger.error(f"Error reading TARIC cache: {e}")
             return []
-    
+
     def _extract_codes_recursive(self, node: dict, prefix: str, results: List[str]):
         """Recursively extract codes from TARIC JSON tree."""
         if isinstance(node, dict):
             name = node.get("name", "")
             children = node.get("children", [])
-            
+
             # Only consider 10-digit codes that are leaf nodes (no children or children are only metadata)
             # A code is a leaf if it has empty children OR only has metadata nodes (with _6, _7 suffixes)
             is_leaf = not children or all(
-                isinstance(c, dict) and "_" in c.get("name", "") 
-                for c in children
+                isinstance(c, dict) and "_" in c.get("name", "") for c in children
             )
-            
+
             if len(name) == 10 and name.isdigit() and is_leaf:
                 # Check if code matches prefix (allow for different prefix lengths)
                 prefix_clean = prefix.rstrip("0")  # "3302100000" -> "330210"
@@ -303,7 +334,7 @@ class TaricDutyService:
                 if name.startswith(prefix_clean) and name not in existing_codes:
                     desc = node.get("description", "").strip().rstrip(":").strip()
                     results.append((name, desc))
-            
+
             # Recurse into children
             for child in children:
                 self._extract_codes_recursive(child, prefix, results)
