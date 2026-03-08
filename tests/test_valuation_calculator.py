@@ -1,7 +1,7 @@
 import datetime
 import pytest
 from decimal import Decimal
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, AsyncMock
 from customs_assistant.valuation.calculator import ValuationCalculator
 from customs_assistant.valuation.models import (
     ValuationInput,
@@ -16,25 +16,26 @@ from customs_assistant.valuation.currency_service import CurrencyService
 def mock_currency_service():
     service = MagicMock(spec=CurrencyService)
     # Mock to_eur to return amount * 1.0 for EUR, and amount / 1.1 for USD
-    def to_eur_side_effect(amount, currency, date):
+    async def to_eur_side_effect(amount, currency, date):
         if currency == "EUR":
             return amount
         if currency == "USD":
             return amount / Decimal("1.1")
         return amount # Default fallback for simplicity
 
-    service.to_eur.side_effect = to_eur_side_effect
+    service.to_eur = AsyncMock(side_effect=to_eur_side_effect)
 
     # Mock get_rate
-    def get_rate_side_effect(currency, date):
+    async def get_rate_side_effect(currency, date):
         if currency == "USD":
             return Decimal("1.1")
         return Decimal("1.0")
-    service.get_rate.side_effect = get_rate_side_effect
+    service.get_rate = AsyncMock(side_effect=get_rate_side_effect)
 
     return service
 
-def test_calculate_simple_eur(mock_currency_service):
+@pytest.mark.asyncio
+async def test_calculate_simple_eur(mock_currency_service):
     calculator = ValuationCalculator(currency_service=mock_currency_service)
 
     input_data = ValuationInput(
@@ -43,13 +44,14 @@ def test_calculate_simple_eur(mock_currency_service):
         invoice_date=datetime.date(2023, 1, 1),
     )
 
-    result = calculator.calculate(input_data)
+    result = await calculator.calculate(input_data)
 
     assert isinstance(result, ValuationResult)
     assert result.customs_value == Decimal("1000.00")
     assert result.valuation_method == "Method A - Transaction Value"
 
-def test_calculate_usd_with_adjustments(mock_currency_service):
+@pytest.mark.asyncio
+async def test_calculate_usd_with_adjustments(mock_currency_service):
     calculator = ValuationCalculator(currency_service=mock_currency_service)
 
     # 1.1 USD = 1 EUR.
@@ -70,7 +72,7 @@ def test_calculate_usd_with_adjustments(mock_currency_service):
         deductions=deductions
     )
 
-    result = calculator.calculate(input_data)
+    result = await calculator.calculate(input_data)
 
     assert isinstance(result, ValuationResult)
     # Base 1000 + Add 100 - Ded 50 = 1050
@@ -80,7 +82,8 @@ def test_calculate_usd_with_adjustments(mock_currency_service):
     assert result.customs_value == Decimal("1050.00")
     assert result.exchange_rate_used == Decimal("1.1")
 
-def test_related_party_rejection(mock_currency_service):
+@pytest.mark.asyncio
+async def test_related_party_rejection(mock_currency_service):
     calculator = ValuationCalculator(currency_service=mock_currency_service)
 
     input_data = ValuationInput(
@@ -91,11 +94,12 @@ def test_related_party_rejection(mock_currency_service):
         relationship_justified=False
     )
 
-    result = calculator.calculate(input_data)
+    result = await calculator.calculate(input_data)
     assert isinstance(result, MethodNotApplicable)
     assert "related" in result.reason
 
-def test_validation_deductions_exceed_total(mock_currency_service):
+@pytest.mark.asyncio
+async def test_validation_deductions_exceed_total(mock_currency_service):
     calculator = ValuationCalculator(currency_service=mock_currency_service)
 
     # 100 base + 0 add < 200 ded
@@ -110,7 +114,7 @@ def test_validation_deductions_exceed_total(mock_currency_service):
 
     # Should raise ValueError because deductions > base
     with pytest.raises(ValueError, match="Total deductions exceed"):
-        calculator.calculate(input_data)
+        await calculator.calculate(input_data)
 
 def test_validation_negative_base():
     with pytest.raises(Exception): # Pydantic ValidationError
@@ -120,7 +124,8 @@ def test_validation_negative_base():
             invoice_date=datetime.date(2023, 1, 1),
         )
 
-def test_missing_service():
+@pytest.mark.asyncio
+async def test_missing_service():
     # Pass None to force the exception check if needed, 
     # but the current implementation of __init__ does self.currency_service = currency_service or CurrencyService()
     # So to actually trigger the ValueError in _calculate_method_a, we'd need to bypass __init__ or change it.
@@ -134,4 +139,4 @@ def test_missing_service():
         invoice_date=datetime.date(2023, 1, 1),
     )
     with pytest.raises(ValueError, match="CurrencyService is required"):
-        calculator.calculate(input_data)
+        await calculator.calculate(input_data)

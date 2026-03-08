@@ -120,7 +120,7 @@ def assistant(mock_llm_provider):
         
     # Also patch anything that might make HTTP/API calls directly
     # Mock ECB fetcher and Tariff API
-    with patch('customs_assistant.valuation.currency_service.CurrencyService._fetch_from_ecb') as mock_ecb, \
+    with patch('customs_assistant.valuation.currency_service.CurrencyService._fetch_from_ecb', new_callable=AsyncMock) as mock_ecb, \
          patch('customs_assistant.valuation.duty_service.TaricDutyService.get_duty_rate', new_callable=AsyncMock) as mock_get_duty, \
          patch('customs_assistant.valuation.duty_service.TaricDutyService.check_declarable', new_callable=AsyncMock) as mock_check_decl, \
          patch('customs_assistant.valuation.duty_service.TaricDutyService.check_exists', new_callable=AsyncMock) as mock_check_exists, \
@@ -269,7 +269,7 @@ async def test_6_currency_conversion_failure_resilience(assistant):
     session.item = Item(description="Test", taric_code="1234567890", country_of_origin="US")
     
     # Let's override the ECB fetcher mock for this test
-    with patch('customs_assistant.valuation.currency_service.CurrencyService._fetch_from_ecb') as ecb_mock:
+    with patch('customs_assistant.valuation.currency_service.CurrencyService._fetch_from_ecb', new_callable=AsyncMock) as ecb_mock:
         # Simulate connection error
         ecb_mock.side_effect = ConnectionError("ECB down")
         
