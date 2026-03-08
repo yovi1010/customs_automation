@@ -63,14 +63,14 @@ class DocumentExtractor:
             logger.error(f"Excel extraction failed: {e}")
             return ""
 
-    def _extract_with_mistral_ocr(self, content: bytes, max_retries: int = 3) -> str:
+    async def _extract_with_mistral_ocr(self, content: bytes, max_retries: int = 3) -> str:
         """Extract text from PDF using Mistral OCR with retry for transient errors."""
         api_key = get_settings().mistral_api_key
         if not api_key or not HAS_MISTRAL:
             logger.warning("Mistral OCR requested but not available (key missing or lib missing)")
             return ""
 
-        import time
+        import asyncio
         last_exception = None
         for attempt in range(max_retries):
             try:
@@ -78,7 +78,7 @@ class DocumentExtractor:
                 b64_content = base64.b64encode(content).decode('utf-8')
                 
                 # Use data URI for file content
-                response = client.ocr.process(
+                response = await client.ocr.process_async(
                     document={
                         "type": "document_url",
                         "document_url": f"data:application/pdf;base64,{b64_content}"
@@ -106,7 +106,7 @@ class DocumentExtractor:
                     return ""
                 delay = 2 ** attempt
                 logger.warning(f"Mistral OCR transient error (attempt {attempt + 1}/{max_retries}): {e}. Retrying in {delay}s...")
-                time.sleep(delay)
+                await asyncio.sleep(delay)
         
         logger.error(f"Mistral OCR failed after {max_retries} attempts: {last_exception}")
         return ""
@@ -154,7 +154,7 @@ class DocumentExtractor:
                     mistral_key = settings.mistral_api_key
                     if mistral_key:
                         logger.info("Attempting extraction with Mistral OCR")
-                        text_content = self._extract_with_mistral_ocr(invoice.raw_content)
+                        text_content = await self._extract_with_mistral_ocr(invoice.raw_content)
                         source = "mistral_ocr"
                     
                     if not text_content: # Fallback to local
