@@ -101,23 +101,8 @@ class AuditTrailExporter:
         return json_output
     
     @staticmethod
-    def to_markdown(
-        classification: ClassificationResult,
-        legal_context: LegalContext,
-        output_path: Optional[str] = None
-    ) -> str:
-        """
-        Export audit trail as Markdown.
-        
-        Args:
-            classification: Classification result
-            legal_context: Legal context
-            output_path: Optional file path to save Markdown
-        
-        Returns:
-            Markdown string
-        """
-        md_lines = [
+    def _format_classification_header(classification: ClassificationResult) -> list[str]:
+        return [
             "# Customs Classification Audit Trail",
             "",
             f"**Generated:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
@@ -133,7 +118,10 @@ class AuditTrailExporter:
             classification.reasoning,
             ""
         ]
-        
+
+    @staticmethod
+    def _format_alternatives(classification: ClassificationResult) -> list[str]:
+        md_lines = []
         if classification.alternatives:
             md_lines.extend([
                 "### Alternative Classifications Considered",
@@ -142,7 +130,11 @@ class AuditTrailExporter:
             for alt in classification.alternatives:
                 md_lines.append(f"- **{alt.code}** ({alt.description}): {alt.reason_rejected}")
             md_lines.append("")
-        
+        return md_lines
+
+    @staticmethod
+    def _format_legal_context(legal_context: LegalContext) -> list[str]:
+        md_lines = []
         # GIR rules
         if legal_context.gir_rules_applied:
             md_lines.extend([
@@ -195,6 +187,28 @@ class AuditTrailExporter:
                 legal_context.audit_summary,
                 ""
             ])
+        return md_lines
+
+    @staticmethod
+    def to_markdown(
+        classification: ClassificationResult,
+        legal_context: LegalContext,
+        output_path: Optional[str] = None
+    ) -> str:
+        """
+        Export audit trail as Markdown.
+
+        Args:
+            classification: Classification result
+            legal_context: Legal context
+            output_path: Optional file path to save Markdown
+
+        Returns:
+            Markdown string
+        """
+        md_lines = AuditTrailExporter._format_classification_header(classification)
+        md_lines.extend(AuditTrailExporter._format_alternatives(classification))
+        md_lines.extend(AuditTrailExporter._format_legal_context(legal_context))
         
         md_output = "\n".join(md_lines)
         
