@@ -1,14 +1,15 @@
 import datetime
 import pytest
 from decimal import Decimal
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, AsyncMock, patch
 from customs_assistant.valuation.currency_service import CurrencyService
 
 @pytest.fixture
 def service():
     return CurrencyService(db_path=":memory:")
 
-def test_fallback_logic_mocked(service):
+@pytest.mark.asyncio
+async def test_fallback_logic_mocked(service):
     """
     Test that the service correctly falls back to the previous available rate
     when the specific date is missing in the ECB response, but previous data exists.
@@ -30,13 +31,13 @@ def test_fallback_logic_mocked(service):
         </message:GenericData>
     """
     
-    with patch("httpx.get") as mock_get:
+    with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.content = xml_content.encode('utf-8')
         mock_get.return_value = mock_response
         
-        rate, _ = service._fetch_from_ecb("CAD", target_date)
+        rate, _ = await service._fetch_from_ecb("CAD", target_date)
         
         assert rate == Decimal("1.5000")
         
@@ -47,7 +48,8 @@ def test_fallback_logic_mocked(service):
         assert params['startPeriod'] < params['endPeriod']
         assert params['endPeriod'] == target_date.isoformat()
 
-def test_mocked_access_2026_02_11(service):
+@pytest.mark.asyncio
+async def test_mocked_access_2026_02_11(service):
     """
     Mocked test to validate logic for requested date 2026-02-11.
     Simulates successful API response.
@@ -65,17 +67,18 @@ def test_mocked_access_2026_02_11(service):
             </generic:DataSet>
         </message:GenericData>
     """
-    with patch("httpx.get") as mock_get:
+    with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.content = xml_content.encode('utf-8')
         mock_get.return_value = mock_response
         
-        rate, _ = service._fetch_from_ecb("CAD", target_date)
+        rate, _ = await service._fetch_from_ecb("CAD", target_date)
         assert rate == Decimal("1.5555")
 
 @pytest.mark.integration
-def test_real_ecb_connectivity(service):
+@pytest.mark.asyncio
+async def test_real_ecb_connectivity(service):
     """
     Real integration test to validate proper access to the data source.
     Verifies that we can reach the ECB API (Status 200) even if data is missing in the test environment.
@@ -95,7 +98,8 @@ def test_real_ecb_connectivity(service):
     }
     
     try:
-        response = requests.get(url, params=params, timeout=10)
+        async with __import__('httpx').AsyncClient() as client:
+            response = await client.get(url, params=params, timeout=10)
         print(f"Connectivity Status: {response.status_code}")
         assert response.status_code == 200, f"Failed to connect to ECB API. Status: {response.status_code}"
     except Exception as e:

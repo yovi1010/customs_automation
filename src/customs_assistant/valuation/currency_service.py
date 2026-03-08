@@ -1,3 +1,4 @@
+import asyncio
 import datetime
 import logging
 import sqlite3
@@ -87,7 +88,7 @@ class CurrencyService:
         else:
             raise ValueError(f"No Wednesdays found in {last_day_of_prev_month.strftime('%B %Y')}")
 
-    def get_rate(self, currency: str, invoice_date: datetime.date) -> Decimal:
+    async def get_rate(self, currency: str, invoice_date: datetime.date) -> Decimal:
         """
         Get the exchange rate for the given currency and invoice date,
         using the customs rule: penultimate Wednesday of the previous month.
@@ -104,7 +105,7 @@ class CurrencyService:
 
         # Fetch from ECB
         try:
-            rate, fetched_date = self._fetch_from_ecb(currency, ref_date)
+            rate, fetched_date = await self._fetch_from_ecb(currency, ref_date)
             
             if fetched_date != ref_date:
                 logger.info(
@@ -161,7 +162,7 @@ class CurrencyService:
                     (currency, str(rate), date.isoformat(), datetime.datetime.now().isoformat())
                 )
 
-    def _fetch_from_ecb(self, currency: str, date: datetime.date) -> Tuple[Decimal, datetime.date]:
+    async def _fetch_from_ecb(self, currency: str, date: datetime.date) -> Tuple[Decimal, datetime.date]:
         # SDMX URL
         # Fetch a reasonable range ending on date to find the most recent published rate
         start_date = date - datetime.timedelta(days=30)
@@ -177,14 +178,15 @@ class CurrencyService:
 
         for attempt in range(max_retries):
             try:
-                response = httpx.get(url, params=params, timeout=10)
+                async with httpx.AsyncClient() as client:
+                    response = await client.get(url, params=params, timeout=10)
 
                 if response.status_code == 404:
                     raise UnsupportedCurrencyError(f"Currency {currency} not found in ECB data")
 
                 if response.status_code == 502:
                     logger.warning(f"502 Bad Gateway from ECB (attempt {attempt+1}/{max_retries}). Retrying...")
-                    time.sleep(1 * (2 ** attempt))
+                    await asyncio.sleep(1 * (2 ** attempt))
                     if attempt == max_retries - 1:
                         response.raise_for_status() # Will raise 502 error
                     continue
@@ -196,7 +198,7 @@ class CurrencyService:
                 last_exception = e
                 logger.warning(f"Network error fetching from ECB (attempt {attempt+1}/{max_retries}): {e}")
                 if attempt < max_retries - 1:
-                    time.sleep(1 * (2 ** attempt))
+                    await asyncio.sleep(1 * (2 ** attempt))
                 else:
                     raise last_exception
             except Exception as e:
@@ -249,14 +251,14 @@ class CurrencyService:
         except ET.ParseError as e:
             raise ValueError("Failed to parse ECB response") from e
 
-    def to_eur(self, amount: Decimal, currency: str, invoice_date: datetime.date) -> Decimal:
+    async def to_eur(self, amount: Decimal, currency: str, invoice_date: datetime.date) -> Decimal:
         """
         Convert the amount to EUR using the applicable exchange rate.
         """
         if currency == "EUR":
             return amount
 
-        rate = self.get_rate(currency, invoice_date)
+        rate = await self.get_rate(currency, invoice_date)
 
         # ECB rates are quantity of foreign currency per 1 EUR.
         # e.g., 1 EUR = 1.10 USD.
@@ -266,7 +268,7 @@ class CurrencyService:
 
         return amount / rate
 
-    def convert(self, amount: Decimal, from_currency: str, to_currency: str, date: datetime.date) -> Decimal:
+    async def convert(self, amount: Decimal, from_currency: str, to_currency: str, date: datetime.date) -> Decimal:
         """
         Convert an amount from one currency to another using ECB rates.
         Cross-rates via EUR are used.
@@ -275,7 +277,7 @@ class CurrencyService:
             return amount
 
         # Convert to EUR first
-        amount_eur = self.to_eur(amount, from_currency, date)
+        amount_eur = await self.to_eur(amount, from_currency, date)
         
         # If target is EUR, we are done
         if to_currency == "EUR":
@@ -283,5 +285,5 @@ class CurrencyService:
             
         # Convert EUR to target currency
         # Rate is Target/EUR, so: EUR * Rate = Target
-        target_rate = self.get_rate(to_currency, date)
+        target_rate = await self.get_rate(to_currency, date)
         return amount_eur * target_rate

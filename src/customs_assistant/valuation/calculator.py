@@ -38,7 +38,7 @@ class ValuationCalculator:
         """
         self.currency_service = currency_service or CurrencyService()
     
-    def calculate(
+    async def calculate(
         self,
         input_data: ValuationInput,
     ) -> Union[ValuationResult, MethodNotApplicable]:
@@ -49,9 +49,9 @@ class ValuationCalculator:
             raise TypeError(f"Unsupported input type: {type(input_data)}. Expected ValuationInput.")
 
         # Enrichment is now handled by Orchestrator
-        return self._calculate_method_a(input_data)
+        return await self._calculate_method_a(input_data)
 
-    def _calculate_method_a(self, input: ValuationInput) -> Union[ValuationResult, MethodNotApplicable]:
+    async def _calculate_method_a(self, input: ValuationInput) -> Union[ValuationResult, MethodNotApplicable]:
         """
         Calculate Transaction Value (Method A).
         """
@@ -70,8 +70,8 @@ class ValuationCalculator:
 
         # 2. Convert base price to EUR
         try:
-            rate = self.currency_service.get_rate(input.currency, input.invoice_date)
-            base_eur = self.currency_service.to_eur(input.base_price, input.currency, input.invoice_date)
+            rate = await self.currency_service.get_rate(input.currency, input.invoice_date)
+            base_eur = await self.currency_service.to_eur(input.base_price, input.currency, input.invoice_date)
         except Exception as e:
             logger.error(f"Currency conversion failed: {e}")
             raise
@@ -122,7 +122,7 @@ class ValuationCalculator:
         additions_total_eur = Decimal(0)
         for field_name, val in input.additions.model_dump().items():
             if val:
-                val_eur = self.currency_service.to_eur(val, input.currency, input.invoice_date)
+                val_eur = await self.currency_service.to_eur(val, input.currency, input.invoice_date)
                 additions_total_eur += val_eur
                 running += val_eur
                 label = _addition_labels.get(field_name, field_name.replace("_", " ").title())
@@ -140,7 +140,7 @@ class ValuationCalculator:
         deductions_total_eur = Decimal(0)
         for field_name, val in input.deductions.model_dump().items():
             if val:
-                val_eur = self.currency_service.to_eur(val, input.currency, input.invoice_date)
+                val_eur = await self.currency_service.to_eur(val, input.currency, input.invoice_date)
                 deductions_total_eur += val_eur
                 running -= val_eur
                 label = _deduction_labels.get(field_name, field_name.replace("_", " ").title())

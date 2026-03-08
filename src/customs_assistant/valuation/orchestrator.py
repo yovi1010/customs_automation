@@ -365,7 +365,7 @@ class ValuationOrchestrator:
         core_result = None
 
         try:
-            result = self.calculator.calculate(val_input)
+            result = await self.calculator.calculate(val_input)
             
             if isinstance(result, ValuationResult):
                 core_result = result
