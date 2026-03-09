@@ -23,20 +23,57 @@ from customs_assistant.app import i18n
     Output("chat-messages", "data", allow_duplicate=True),
     Output("chat-history", "children", allow_duplicate=True),
     Output("session-id", "data", allow_duplicate=True),
+    Output("queued-files-store", "data", allow_duplicate=True),
+    Output("batch-job-id", "data", allow_duplicate=True),
+    Output("ocr-pending-invoice-store", "data", allow_duplicate=True),
+    Output("batch-review-table", "rowData", allow_duplicate=True),
+    Output("upload-progress-container", "style", allow_duplicate=True),
+    Output("review-section", "style", allow_duplicate=True),
+    Output("batch-poll-interval", "disabled", allow_duplicate=True),
     Input("btn-mode-chat", "n_clicks"),
     Input("btn-mode-batch", "n_clicks"),
     Input("btn-back-from-chat", "n_clicks"),
     Input("btn-back-from-batch", "n_clicks"),
+    Input("btn-new-session", "n_clicks"),
     State("current-view", "data"),
     prevent_initial_call=True,
 )
-def switch_view(chat_clicks, batch_clicks, back_chat, back_batch, current):
-    """Switch between landing, chat, and batch views."""
+def switch_view(chat_clicks, batch_clicks, back_chat, back_batch, new_session_clicks, current):
+    """Switch between landing, chat, and batch views, or reset to a new session."""
     triggered = ctx.triggered_id
     
     hide = {"display": "none"}
     show = {"display": "block"}
     
+    # Common return values for non-updates
+    no_up = (no_update,) * 14
+    
+    # Handle New Session (from header)
+    if triggered == "btn-new-session":
+        session_id = assistant.create_session()
+        logger.info(f"App-wide reset via New Session: {session_id}")
+        
+        welcome_messages = [{
+            "role": "assistant",
+            "content": get_welcome_message(),
+            "timestamp": datetime.now().isoformat(),
+        }]
+        chat_display = render_chat_history(welcome_messages)
+        
+        # Reset everything: 
+        # 1-3. Landing visible, others hidden
+        # 4. View state to landing
+        # 5-6. Chat messages & display reset
+        # 7. New session ID
+        # 8-11. Clear batch stores
+        # 12-13. Hide progress & review sections
+        # 14. Disable poll interval
+        return (
+            show, hide, hide, "landing", 
+            welcome_messages, chat_display, session_id,
+            [], None, None, [], hide, hide, True
+        )
+
     if triggered == "btn-mode-chat" and chat_clicks:
         # Create new session and show welcome message
         session_id = assistant.create_session()
@@ -46,14 +83,15 @@ def switch_view(chat_clicks, batch_clicks, back_chat, back_batch, current):
             "timestamp": datetime.now().isoformat(),
         }]
         chat_display = render_chat_history(welcome_messages)
-        return hide, show, hide, "chat", welcome_messages, chat_display, session_id
-    elif triggered == "btn-mode-batch" and batch_clicks:
-        return hide, hide, show, "batch", no_update, no_update, no_update
-    elif triggered in ["btn-back-from-chat", "btn-back-from-batch"]:
-        return show, hide, hide, "landing", no_update, no_update, no_update
+        return hide, show, hide, "chat", welcome_messages, chat_display, session_id, no_update, no_update, no_update, no_update, no_update, no_update, no_update
     
-    return no_update, no_update, no_update, no_update, no_update, no_update, no_update
-
+    elif triggered == "btn-mode-batch" and batch_clicks:
+        return hide, hide, show, "batch", no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+    
+    elif triggered in ["btn-back-from-chat", "btn-back-from-batch"]:
+        return show, hide, hide, "landing", no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+    
+    return no_up
 
 @app.callback(
     Output("lang-store", "data"),

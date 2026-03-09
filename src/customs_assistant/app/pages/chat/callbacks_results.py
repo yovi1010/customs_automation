@@ -132,7 +132,7 @@ def show_skeleton_loading(pending_message, current_classification, lang):
     State("lang-store", "data"),
     prevent_initial_call=True,
 )
-def process_message(pending_message, session_id, image_data, messages, lang):
+async def process_message(pending_message, session_id, image_data, messages, lang):
     """Process user message and get assistant response."""
     if not pending_message:
         return (no_update,) * 13
@@ -160,19 +160,12 @@ def process_message(pending_message, session_id, image_data, messages, lang):
         if image_data:
             logger.info(f"Image data present: {len(image_data)} chars")
         
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            response = loop.run_until_complete(
-                assistant.process_message(
-                    session_id=session_id,
-                    message=pending_message,
-                    image_base64=image_data if image_data else None,
-                    language=lang or "bg",
-                )
-            )
-        finally:
-            loop.close()
+        response = await assistant.process_message(
+            session_id=session_id,
+            message=pending_message,
+            image_base64=image_data if image_data else None,
+            language=lang or "bg",
+        )
         
         logger.info(f"Response received: {response.message[:100]}...")
         
