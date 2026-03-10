@@ -170,6 +170,7 @@ class BatchJob(BaseModel):
     status: JobStatus = JobStatus.PROCESSING
     language: str = "en"
     upload_timestamp: datetime = Field(default_factory=datetime.now)
+    last_accessed: datetime = Field(default_factory=datetime.now)
     total_items: int = 0
     processed_items: int = 0
     items: List[ProcessedLineItem] = Field(default_factory=list)

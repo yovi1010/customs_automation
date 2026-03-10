@@ -6,6 +6,7 @@ import uuid
 import logging
 import threading
 from typing import Optional
+from datetime import datetime, timedelta
 
 from customs_assistant.core.models import (
     Item, SessionState, SessionStage, AssistantResponse,
@@ -55,8 +56,24 @@ class CustomsAssistant:
             response_formatter=self.response_formatter
         )
     
+    def _cleanup_stale_sessions(self, max_age_hours: int = 2):
+        """Remove sessions older than max_age_hours."""
+        cutoff_time = datetime.now() - timedelta(hours=max_age_hours)
+        with self._lock:
+            stale_keys = [
+                sid for sid, session in self.sessions.items()
+                if session.last_accessed < cutoff_time
+            ]
+            for sid in stale_keys:
+                del self.sessions[sid]
+                if sid in self._session_locks:
+                    del self._session_locks[sid]
+            if stale_keys:
+                logger.info(f"Cleaned up {len(stale_keys)} stale sessions.")
+
     def create_session(self) -> str:
         """Create a new session and return its ID."""
+        self._cleanup_stale_sessions()
         session_id = str(uuid.uuid4())
         with self._lock:
             self.sessions[session_id] = SessionState(session_id=session_id)
@@ -66,7 +83,10 @@ class CustomsAssistant:
     def get_session(self, session_id: str) -> Optional[SessionState]:
         """Get session by ID."""
         with self._lock:
-            return self.sessions.get(session_id)
+            session = self.sessions.get(session_id)
+            if session:
+                session.last_accessed = datetime.now()
+            return session
     
     async def process_message(
         self,

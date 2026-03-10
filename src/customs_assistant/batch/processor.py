@@ -6,7 +6,7 @@ import asyncio
 import logging
 import uuid
 import threading
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import Dict, Optional
 
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem, UploadedInvoice, JobStatus, ConfidenceLevel, ItemStatus
@@ -49,11 +49,25 @@ class BatchProcessor:
         self.rate_limiter = RateLimiter(rpm)
         logger.info(f"BatchProcessor initialized with {rpm} RPM limit")
         
+    def _cleanup_stale_jobs(self, max_age_minutes: int = 120):
+        """Remove jobs older than max_age_minutes."""
+        cutoff_time = datetime.now() - timedelta(minutes=max_age_minutes)
+        with self._lock:
+            stale_keys = [
+                jid for jid, job in self.jobs.items()
+                if job.last_accessed < cutoff_time
+            ]
+            for jid in stale_keys:
+                del self.jobs[jid]
+            if stale_keys:
+                logger.info(f"Cleaned up {len(stale_keys)} stale batch jobs.")
+
     def submit_job(self, invoice: UploadedInvoice, origin_config: Optional[dict] = None, language: str = "en") -> str:
         """
         Submit an invoice for batch processing.
         Returns job_id.
         """
+        self._cleanup_stale_jobs()
         job_id = str(uuid.uuid4())
         job = BatchJob(job_id=job_id, status=JobStatus.PROCESSING, language=language)
         if origin_config:
@@ -101,7 +115,10 @@ class BatchProcessor:
     def get_job(self, job_id: str) -> Optional[BatchJob]:
         """Get job status and results."""
         with self._lock:
-            return self.jobs.get(job_id)
+            job = self.jobs.get(job_id)
+            if job:
+                job.last_accessed = datetime.now()
+            return job
         
     def update_item(self, job_id: str, line_number: int, updates: Dict) -> bool:
         """Update a specific line item (user edit)."""

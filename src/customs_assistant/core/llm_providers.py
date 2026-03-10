@@ -7,15 +7,18 @@ import os
 import json
 import logging
 import asyncio
+import threading
 from abc import ABC, abstractmethod
 from typing import Optional
-from dotenv import load_dotenv
 
 from customs_assistant.core.models import LLMProvider
 from customs_assistant.core.config import ModelConfig
 
-load_dotenv(override=True)  # Force .env values to override existing env vars
 logger = logging.getLogger(__name__)
+
+_clients_lock = threading.Lock()
+_clients: dict[tuple[LLMProvider, str], "BaseLLMProvider"] = {}
+_search_clients: dict[str, "GoogleProviderWithSearch"] = {}
 
 
 class BaseLLMProvider(ABC):
@@ -412,15 +415,23 @@ def get_llm_provider(
         provider = provider or LLMProvider(os.getenv("CUSTOMS_LLM_PROVIDER", "openai"))
         model = model or os.getenv("CUSTOMS_LLM_MODEL", "gpt-5-mini")
     
-    match provider:
-        case LLMProvider.OPENAI:
-            return OpenAIProvider(model=model)
-        case LLMProvider.ANTHROPIC:
-            return AnthropicProvider(model=model)
-        case LLMProvider.GOOGLE:
-            return GoogleProvider(model=model)
-        case _:
-            raise ValueError(f"Unknown provider: {provider}")
+    cache_key = (provider, model)
+    with _clients_lock:
+        if cache_key in _clients:
+            return _clients[cache_key]
+            
+        match provider:
+            case LLMProvider.OPENAI:
+                client = OpenAIProvider(model=model)
+            case LLMProvider.ANTHROPIC:
+                client = AnthropicProvider(model=model)
+            case LLMProvider.GOOGLE:
+                client = GoogleProvider(model=model)
+            case _:
+                raise ValueError(f"Unknown provider: {provider}")
+                
+        _clients[cache_key] = client
+        return client
 
 
 def get_search_provider(config: ModelConfig = None) -> GoogleProviderWithSearch:
@@ -436,4 +447,21 @@ def get_search_provider(config: ModelConfig = None) -> GoogleProviderWithSearch:
     else:
         model = os.getenv("CUSTOMS_SEARCH_MODEL", "gemini-2.0-flash")
     
-    return GoogleProviderWithSearch(model=model)
+    with _clients_lock:
+        if model in _search_clients:
+            return _search_clients[model]
+            
+        client = GoogleProviderWithSearch(model=model)
+        _search_clients[model] = client
+        return client
+
+
+async def shutdown():
+    """Close all cached LLM providers."""
+    with _clients_lock:
+        for client in _clients.values():
+            await client.close()
+        for client in _search_clients.values():
+            await client.close()
+        _clients.clear()
+        _search_clients.clear()

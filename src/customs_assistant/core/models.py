@@ -335,6 +335,7 @@ class SessionState(BaseModel):
     messages: list[dict] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=datetime.now)
     updated_at: datetime = Field(default_factory=datetime.now)
+    last_accessed: datetime = Field(default_factory=datetime.now)
 
 
 # ============================================================================
