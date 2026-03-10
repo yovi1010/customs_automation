@@ -110,7 +110,7 @@ def submit_bulk_origin(n_clicks, origin_value, selected_rows, job_id, current_ro
     State("batch-review-table", "rowData"),
     prevent_initial_call=True,
 )
-def handle_bulk_reclassify(n_clicks, selected_rows, job_id, current_rows):
+async def handle_bulk_reclassify(n_clicks, selected_rows, job_id, current_rows):
     """Re-classify selected items."""
     if not n_clicks or not selected_rows or not job_id:
         return no_update, no_update, no_update, no_update
@@ -142,18 +142,14 @@ def handle_bulk_reclassify(n_clicks, selected_rows, job_id, current_rows):
         return []
 
     # Process items
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
     try:
-        results = loop.run_until_complete(run_reclassification())
+        results = await run_reclassification()
         errors = [r for r in results if isinstance(r, Exception)]
         if errors:
             logger.error(f"Bulk reclassify had {len(errors)} errors: {errors[0]}")
     except Exception as e:
         logger.error(f"Bulk reclassify failed: {e}")
         return no_update, True, f"Bulk reclassification failed: {str(e)}", "danger"
-    finally:
-        loop.close()
 
     updated_rows_map = {item.line_number: item for item in job.items if item.line_number in selected_ids}
 
