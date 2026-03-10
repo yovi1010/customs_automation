@@ -332,7 +332,13 @@ class DocumentIngestion:
         # Build markdown with tables embedded, keeping per-page results
         per_page_markdowns = []
         for page in response.pages:
-            page_md = page.markdown
+            # Prepend header / append footer (extract_header/extract_footer
+            # remove them from page.markdown and place them in separate fields)
+            header = getattr(page, 'header', None) or ""
+            footer = getattr(page, 'footer', None) or ""
+            page_md = f"{header}\n\n{page.markdown}" if header else page.markdown
+            if footer:
+                page_md = f"{page_md}\n\n{footer}"
             
             # Replace table placeholders with actual table content
             if page.tables:

@@ -88,10 +88,15 @@ class DocumentExtractor:
                     extract_footer=True,
                 )
                 
-                # Combine pages
+                # Combine pages (include header/footer extracted by Mistral)
                 full_text = []
                 for page in response.pages:
-                    full_text.append(page.markdown)
+                    header = getattr(page, 'header', None) or ""
+                    footer = getattr(page, 'footer', None) or ""
+                    page_md = f"{header}\n\n{page.markdown}" if header else page.markdown
+                    if footer:
+                        page_md = f"{page_md}\n\n{footer}"
+                    full_text.append(page_md)
                     
                 return "\n\n".join(full_text)
                 
