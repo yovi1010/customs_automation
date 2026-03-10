@@ -36,6 +36,7 @@ class BatchProcessor:
                                  Increase for paid API tiers.
         """
         self.jobs: Dict[str, BatchJob] = {}
+        self._lock = threading.Lock()
         self.assistant = CustomsAssistant()
         
         self.extractor = DocumentExtractor()
@@ -62,7 +63,9 @@ class BatchProcessor:
             job.manufacturing_location = origin_config.get("manufacturing_location")
         if invoice.transport_data:
             job.transport_data = invoice.transport_data
-        self.jobs[job_id] = job
+            
+        with self._lock:
+            self.jobs[job_id] = job
         
         # Start processing in background thread
         thread = threading.Thread(
@@ -97,34 +100,37 @@ class BatchProcessor:
         
     def get_job(self, job_id: str) -> Optional[BatchJob]:
         """Get job status and results."""
-        return self.jobs.get(job_id)
+        with self._lock:
+            return self.jobs.get(job_id)
         
     def update_item(self, job_id: str, line_number: int, updates: Dict) -> bool:
         """Update a specific line item (user edit)."""
-        job = self.jobs.get(job_id)
-        if not job:
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if not job:
+                return False
+                
+            for item in job.items:
+                if item.line_number == line_number:
+                    # Update fields
+                    item.user_edited = True
+                    for k, v in updates.items():
+                        if hasattr(item, k):
+                            # Convert string confidence values to enum
+                            if k in ('classification_confidence', 'origin_confidence', 'valuation_confidence') and isinstance(v, str):
+                                try:
+                                    v = ConfidenceLevel(v.lower())
+                                except ValueError:
+                                    logger.warning(f"Invalid confidence value '{v}' for {k}")
+                                    continue
+                            setattr(item, k, v)
+                    return True
             return False
-            
-        for item in job.items:
-            if item.line_number == line_number:
-                # Update fields
-                item.user_edited = True
-                for k, v in updates.items():
-                    if hasattr(item, k):
-                        # Convert string confidence values to enum
-                        if k in ('classification_confidence', 'origin_confidence', 'valuation_confidence') and isinstance(v, str):
-                            try:
-                                v = ConfidenceLevel(v.lower())
-                            except ValueError:
-                                logger.warning(f"Invalid confidence value '{v}' for {k}")
-                                continue
-                        setattr(item, k, v)
-                return True
-        return False
 
     async def _process_job(self, job_id: str, invoice: UploadedInvoice):
         """Main processing pipeline."""
-        job = self.jobs[job_id]
+        with self._lock:
+            job = self.jobs[job_id]
         
         try:
             # 1. Extract Items (OCR/LLM)
@@ -132,7 +138,8 @@ class BatchProcessor:
             raw_items, invoice_date = await self.extractor.extract_items(invoice, rate_limiter=self.rate_limiter)
             
             # Store invoice date on job (fall back to today if not extracted)
-            job.invoice_date = invoice_date or date.today()
+            with self._lock:
+                job.invoice_date = invoice_date or date.today()
             if not invoice_date:
                 logger.warning(f"Invoice date not extracted from {invoice.filename}, using today's date")
             
@@ -142,9 +149,12 @@ class BatchProcessor:
             ctx_for_support = invoice.supporting_docs_context or invoice.additional_context
             if ctx_for_support and len(ctx_for_support.strip()) > 20:
                 logger.info(f"Extracting structured context from supporting docs ({len(ctx_for_support)} chars)")
-                job.supporting_context = await self.valuator.extract_supporting_context(ctx_for_support)
+                job_supporting_context = await self.valuator.extract_supporting_context(ctx_for_support)
+                with self._lock:
+                    job.supporting_context = job_supporting_context
             
-            job.total_items = len(raw_items)
+            with self._lock:
+                job.total_items = len(raw_items)
             logger.info(f"Extracted {job.total_items} items")
             
             # Create initial ProcessedLineItems
@@ -160,7 +170,8 @@ class BatchProcessor:
                 logger.debug(f"Extracted item {i}: desc='{item.description[:80]}', "
                             f"value={item.invoice_value}, currency={item.currency}, "
                             f"incoterm={item.incoterm}, origin={item.origin_country}")
-                job.items.append(item)
+                with self._lock:
+                    job.items.append(item)
             
             # 2. Process each item with rate limiting and bounded concurrency
             results = []
@@ -184,12 +195,14 @@ class BatchProcessor:
             results = await asyncio.gather(*tasks)
             
             # Update job with results
-            self.aggregator.aggregate(job, results)
+            with self._lock:
+                self.aggregator.aggregate(job, results)
             
         except Exception as e:
             logger.error(f"Job {job_id} failed completely: {e}", exc_info=True)
-            job.status = JobStatus.ERROR
-            job.error = str(e)
+            with self._lock:
+                job.status = JobStatus.ERROR
+                job.error = str(e)
 
     async def _process_single_item(self, item: ProcessedLineItem, job: Optional[BatchJob] = None, language: Optional[str] = None):
         """Process a single line item: Classify -> ECJ -> Origin -> Valuation."""

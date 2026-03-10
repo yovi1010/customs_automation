@@ -47,7 +47,8 @@ import os
 def main():
     """Run the Dash server."""
     port = int(os.environ.get("PORT", 8050))
-    app.run(debug=True, host="0.0.0.0", port=port)
+    debug_mode = os.getenv("DASH_DEBUG", "false").lower() == "true"
+    app.run(debug=debug_mode, host="0.0.0.0", port=port)
 
 
 if __name__ == "__main__":

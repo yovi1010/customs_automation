@@ -4,6 +4,7 @@ Session management and main CustomsAssistant orchestrator.
 
 import uuid
 import logging
+import threading
 from typing import Optional
 
 from customs_assistant.core.models import (
@@ -40,6 +41,8 @@ class CustomsAssistant:
         self.origin_engine = OriginEngine()
         self.valuation_orchestrator = ValuationOrchestrator()
         self.sessions: dict[str, SessionState] = {}
+        self._lock = threading.Lock()
+        self._session_locks: dict[str, threading.Lock] = {}
 
         self.context_extractor = ContextExtractor()
         self.response_formatter = ResponseFormatter()
@@ -55,12 +58,15 @@ class CustomsAssistant:
     def create_session(self) -> str:
         """Create a new session and return its ID."""
         session_id = str(uuid.uuid4())
-        self.sessions[session_id] = SessionState(session_id=session_id)
+        with self._lock:
+            self.sessions[session_id] = SessionState(session_id=session_id)
+            self._session_locks[session_id] = threading.Lock()
         return session_id
     
     def get_session(self, session_id: str) -> Optional[SessionState]:
         """Get session by ID."""
-        return self.sessions.get(session_id)
+        with self._lock:
+            return self.sessions.get(session_id)
     
     async def process_message(
         self,
@@ -85,30 +91,36 @@ class CustomsAssistant:
         if not session:
             session_id = self.create_session()
             session = self.get_session(session_id)
+            
+        with self._lock:
+            if session_id not in self._session_locks:
+                self._session_locks[session_id] = threading.Lock()
+            session_lock = self._session_locks[session_id]
         
-        # Add message to history
-        session.messages.append({"role": "user", "content": message})
-        
-        # Update session language
-        session.language = language
-        
-        # Extract context from message (countries, agreements, etc.)
-        self.context_extractor.extract_context(session, message)
-        
-        match session.stage:
-            case SessionStage.GREETING:
-                return await self.conversation_handler.handle_greeting(session, message, image_base64)
-            case SessionStage.CLASSIFICATION:
-                return await self.conversation_handler.handle_classification(session, message, image_base64)
-            case SessionStage.ORIGIN:
-                return await self.conversation_handler.handle_origin(session, message)
-            case SessionStage.VALUATION:
-                return await self.conversation_handler.handle_valuation(session, message)
-            case _:
-                return AssistantResponse(
-                    stage=session.stage,
-                    message="Session complete. Start a new session for another query.",
-                )
+        with session_lock:
+            # Add message to history
+            session.messages.append({"role": "user", "content": message})
+            
+            # Update session language
+            session.language = language
+            
+            # Extract context from message (countries, agreements, etc.)
+            self.context_extractor.extract_context(session, message)
+            
+            match session.stage:
+                case SessionStage.GREETING:
+                    return await self.conversation_handler.handle_greeting(session, message, image_base64)
+                case SessionStage.CLASSIFICATION:
+                    return await self.conversation_handler.handle_classification(session, message, image_base64)
+                case SessionStage.ORIGIN:
+                    return await self.conversation_handler.handle_origin(session, message)
+                case SessionStage.VALUATION:
+                    return await self.conversation_handler.handle_valuation(session, message)
+                case _:
+                    return AssistantResponse(
+                        stage=session.stage,
+                        message="Session complete. Start a new session for another query.",
+                    )
     
     # ========================================================================
     # Convenience methods for direct use (without session management)
