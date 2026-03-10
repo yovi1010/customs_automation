@@ -72,10 +72,10 @@ class DocumentExtractor:
 
         import asyncio
         last_exception = None
+        client = Mistral(api_key=api_key)
+        b64_content = base64.b64encode(content).decode('utf-8')
         for attempt in range(max_retries):
             try:
-                client = Mistral(api_key=api_key)
-                b64_content = base64.b64encode(content).decode('utf-8')
                 
                 # Use data URI for file content
                 response = await client.ocr.process_async(
