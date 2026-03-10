@@ -83,7 +83,9 @@ class DocumentExtractor:
                         "type": "document_url",
                         "document_url": f"data:application/pdf;base64,{b64_content}"
                     },
-                    model="mistral-ocr-latest"
+                    model="mistral-ocr-latest",
+                    extract_header=True,
+                    extract_footer=True,
                 )
                 
                 # Combine pages
