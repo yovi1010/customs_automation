@@ -30,6 +30,18 @@ from customs_assistant.app import i18n
     Output("upload-progress-container", "style", allow_duplicate=True),
     Output("review-section", "style", allow_duplicate=True),
     Output("batch-poll-interval", "disabled", allow_duplicate=True),
+    Output("upload-section", "style", allow_duplicate=True),
+    Output("file-queue-container", "style", allow_duplicate=True),
+    Output("file-queue-list", "children", allow_duplicate=True),
+    Output("file-queue-count", "children", allow_duplicate=True),
+    Output("context-section", "style", allow_duplicate=True),
+    Output("submit-section", "style", allow_duplicate=True),
+    Output("batch-submit-btn", "disabled", allow_duplicate=True),
+    Output("batch-context-input", "value", allow_duplicate=True),
+    Output("ocr-verification-panel", "style", allow_duplicate=True),
+    Output("ocr-loading-container", "style", allow_duplicate=True),
+    Output("batch-upload", "contents", allow_duplicate=True),
+    Output("batch-upload", "filename", allow_duplicate=True),
     Input("btn-mode-chat", "n_clicks"),
     Input("btn-mode-batch", "n_clicks"),
     Input("btn-back-from-chat", "n_clicks"),
@@ -46,7 +58,7 @@ def switch_view(chat_clicks, batch_clicks, back_chat, back_batch, new_session_cl
     show = {"display": "block"}
     
     # Common return values for non-updates
-    no_up = (no_update,) * 14
+    no_up = (no_update,) * 26
     
     # Handle New Session (from header)
     if triggered == "btn-new-session":
@@ -68,10 +80,12 @@ def switch_view(chat_clicks, batch_clicks, back_chat, back_batch, new_session_cl
         # 8-11. Clear batch stores
         # 12-13. Hide progress & review sections
         # 14. Disable poll interval
+        # 15-26. Reset batch UI upload state
         return (
             show, hide, hide, "landing", 
             welcome_messages, chat_display, session_id,
-            [], None, None, [], hide, hide, True
+            [], None, None, [], hide, hide, True,
+            show, hide, [], "", hide, hide, True, "", hide, hide, None, None
         )
 
     if triggered == "btn-mode-chat" and chat_clicks:
@@ -83,13 +97,13 @@ def switch_view(chat_clicks, batch_clicks, back_chat, back_batch, new_session_cl
             "timestamp": datetime.now().isoformat(),
         }]
         chat_display = render_chat_history(welcome_messages)
-        return hide, show, hide, "chat", welcome_messages, chat_display, session_id, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+        return (hide, show, hide, "chat", welcome_messages, chat_display, session_id) + (no_update,) * 19
     
     elif triggered == "btn-mode-batch" and batch_clicks:
-        return hide, hide, show, "batch", no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+        return (hide, hide, show, "batch") + (no_update,) * 22
     
     elif triggered in ["btn-back-from-chat", "btn-back-from-batch"]:
-        return show, hide, hide, "landing", no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+        return (show, hide, hide, "landing") + (no_update,) * 22
     
     return no_up
 
