@@ -127,7 +127,7 @@ def queue_reclassification(
     State("batch-review-table", "rowData"),
     prevent_initial_call=True,
 )
-def process_reclassification(request_data, current_row_data):
+async def process_reclassification(request_data, current_row_data):
     """Process queued reclassification."""
     if not request_data:
         return no_update, no_update, no_update, no_update, no_update
@@ -176,16 +176,11 @@ def process_reclassification(request_data, current_row_data):
         item.origin_country = origin_country.strip()
     
     try:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            loop.run_until_complete(batch_processor._process_single_item(
-                item,
-                job=job,
-                language=language or "bg"
-            ))
-        finally:
-            loop.close()
+        await batch_processor._process_single_item(
+            item,
+            job=job,
+            language=language or "bg"
+        )
     except Exception as e:
         logger.error(f"Reclassification failed: {e}")
         item.clarification_needed = f"Reclassification failed: {str(e)}"
