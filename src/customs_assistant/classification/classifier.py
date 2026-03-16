@@ -307,10 +307,12 @@ Respond with JSON:
         candidates = await self._generate_candidates(item.description, valid_prefix, context)
         
         final_code = None
-        for candidate in candidates:
+        final_desc = None
+        for candidate, desc in candidates:
             # Validate each candidate directly. MUST be declarable.
             if await self.duty_service.check_exists(candidate) and await self.duty_service.check_declarable(candidate):
                 final_code = candidate
+                final_desc = desc
                 break
         
         # 3. Handle Result
@@ -321,6 +323,8 @@ Respond with JSON:
             initial_result.taric_code = final_code
             formatted = f"{final_code[:4]}.{final_code[4:6]}.{final_code[6:8]}.{final_code[8:10]}"
             initial_result.taric_code_formatted = formatted
+            if final_desc and "description extraction failed" not in final_desc:
+                initial_result.description = final_desc
             initial_result.confidence = ConfidenceLevel.MEDIUM # Refined is usually trustworthy but not perfect
             # Log refinement details (not shown to user)
             logger.info(f"[Refinement] Initial code {code} -> {final_code} (prefix: {valid_prefix})")
@@ -333,10 +337,12 @@ Respond with JSON:
                 fallback_codes = await self.duty_service.get_valid_children(short_prefix, max_results=3)
                 if fallback_codes:
                     fallback_code = fallback_codes[0][0]  # Take first valid code
+                    fallback_desc = fallback_codes[0][1]
                     logger.info(f"Cache fallback successful: {fallback_code}")
                     initial_result.taric_code = fallback_code
                     formatted = f"{fallback_code[:4]}.{fallback_code[4:6]}.{fallback_code[6:8]}.{fallback_code[8:10]}"
                     initial_result.taric_code_formatted = formatted
+                    initial_result.description = fallback_desc
                     initial_result.confidence = ConfidenceLevel.LOW
                     # Log fallback details (not shown to user)
                     logger.info(f"[Fallback] Initial code {code} -> {fallback_code} (prefix: {short_prefix})")
@@ -347,7 +353,7 @@ Respond with JSON:
             # Don't append technical message to user-visible reasoning
             return initial_result
 
-    async def _generate_candidates(self, description: str, prefix: str, context: str) -> list[str]:
+    async def _generate_candidates(self, description: str, prefix: str, context: str) -> list[tuple[str, str]]:
         """
         Get valid TARIC codes under a prefix using local cache + LLM ranking.
         
@@ -372,12 +378,13 @@ Respond with JSON:
         if not valid_codes:
             logger.warning(f"No valid children found in cache for prefix {prefix} or shorter prefixes")
             # Fall back to LLM generation (less reliable)
-            return await self._generate_candidates_llm(description, prefix, context)
+            llm_candidates = await self._generate_candidates_llm(description, prefix, context)
+            return [(code, "Generated code (description extraction failed)") for code in llm_candidates]
         
         logger.info(f"Found {len(valid_codes)} valid codes under prefix {prefix}: {valid_codes[:5]}...")
         
         if len(valid_codes) == 1:
-            return [valid_codes[0][0]]  # Only one option, return just the code
+            return valid_codes  # Only one option, return just the code + desc
         
         # Step 2: Ask LLM to rank the valid codes using descriptions
         codes_list = "\n".join([f"- {code}: {desc}" for code, desc in valid_codes])
@@ -402,23 +409,23 @@ Output ONLY a JSON list of the codes (10-digit numbers only) in order of relevan
             if json_match:
                 ranked = json.loads(json_match.group(0))
                 # Filter to only include codes that are in our valid list
-                valid_code_set = {code for code, desc in valid_codes}
-                ranked_valid = [c for c in ranked if c in valid_code_set]
+                valid_code_map = {code: desc for code, desc in valid_codes}
+                ranked_valid = [(c, valid_code_map[c]) for c in ranked if c in valid_code_map]
                 
                 if ranked_valid:
-                    logger.info(f"LLM ranked {len(ranked_valid)} valid codes, top: {ranked_valid[0]}")
+                    logger.info(f"LLM ranked {len(ranked_valid)} valid codes, top: {ranked_valid[0][0]}")
                     return ranked_valid
                 else:
                     # LLM returned codes not in our valid set - fall back to unranked
                     logger.warning(f"LLM ranking returned no valid codes (got {ranked[:3]}...), using unranked fallback")
-                    return [code for code, desc in valid_codes]
+                    return valid_codes
             
             logger.warning("Could not parse LLM ranking response, using unranked fallback")
-            return [code for code, desc in valid_codes]  # Return unranked if parsing fails
+            return valid_codes  # Return unranked if parsing fails
             
         except Exception as e:
             logger.error(f"Error ranking candidates: {e}")
-            return [code for code, desc in valid_codes]
+            return valid_codes
     
     async def _generate_candidates_llm(self, description: str, prefix: str, context: str) -> list[str]:
         """Fallback: Ask LLM to generate candidates (less reliable)."""
@@ -518,9 +525,11 @@ Output ONLY a JSON list of strings, e.g.:
                 description = "Predicted TARIC code (description extraction failed)"
                 
                 # Try simple regex for description
-                desc_match = re.search(r'(?:Description|Item)\s*[:\-]\s*(.+?)(?:\n|$|Reasoning)', response, re.IGNORECASE)
+                desc_match = re.search(r'(?:(?:best_guess_)?description"?[ \t]*[:\-][ \t]*"?)([^"\n]+)', response, re.IGNORECASE)
+                if not desc_match:
+                    desc_match = re.search(r'(?:Description|Item)\s*[:\-]\s*(.+?)(?:\n|$|Reasoning)', response, re.IGNORECASE)
                 if desc_match:
-                    description = desc_match.group(1).strip()
+                    description = desc_match.group(1).strip().rstrip('",')
                 
                 return ClassificationResult(
                     taric_code=extracted_code,
