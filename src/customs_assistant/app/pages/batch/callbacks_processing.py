@@ -56,22 +56,26 @@ def handle_submit_show_origin_modal(n_clicks, queued_files):
     ext = primary_file["filename"].split('.')[-1].lower() if '.' in primary_file["filename"] else "txt"
     needs_ocr = ext in ('pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp')
 
-    if needs_ocr:
-        return no_update, no_update, no_update, no_update
-
     hide = {"display": "none"}
+
+    if needs_ocr:
+        # Hide upload UI but defer modal trigger to callbacks_ocr.py
+        return no_update, hide, hide, hide
+
     return n_clicks, hide, hide, hide
 
 
 # ── Step 2: Skip / Apply directly trigger non-OCR processing ───────────
 @app.callback(
-    Output("batch-job-id", "data"),
-    Output("batch-poll-interval", "disabled"),
-    Output("upload-progress-container", "style"),
-    Output("batch-status-text", "children"),
-    Output("batch-progress", "value"),
-    Output("batch-progress", "label"),
-    Output("upload-filename", "children"),
+    Output("batch-job-id", "data", allow_duplicate=True),
+    Output("batch-poll-interval", "disabled", allow_duplicate=True),
+    Output("upload-progress-container", "style", allow_duplicate=True),
+    Output("batch-status-text", "children", allow_duplicate=True),
+    Output("batch-progress", "value", allow_duplicate=True),
+    Output("batch-progress", "label", allow_duplicate=True),
+    Output("upload-filename", "children", allow_duplicate=True),
+    Output("review-section", "style", allow_duplicate=True),
+    Output("ocr-verification-pending", "data", allow_duplicate=True),
     Input("origin-skip-btn", "n_clicks"),
     Input("origin-apply-btn", "n_clicks"),
     State("origin-target-market", "value"),
@@ -81,34 +85,21 @@ def handle_submit_show_origin_modal(n_clicks, queued_files):
     State("queued-files-store", "data"),
     State("batch-context-input", "value"),
     State("ocr-pending-invoice-store", "data"),
+    State("ocr-verification-pending", "data"),
     State("lang-store", "data"),
     prevent_initial_call=True,
 )
-def handle_batch_processing_after_origin(skip_clicks, apply_clicks,
-                                         target_market, target_market_custom,
-                                         trade_agreement, manufacturing_location,
-                                         queued_files, context_text,
-                                         ocr_pending_data, language):
+def handle_batch_processing_after_origin(skip_clicks: int | None, apply_clicks: int | None,
+                                         target_market: str | None, target_market_custom: str | None,
+                                         trade_agreement: str | None, manufacturing_location: str | None,
+                                         queued_files: list[dict] | None, context_text: str | None,
+                                         ocr_pending_data: dict | None, ocr_verification_pending: bool | None, language: str | None):
     """Start processing after user clicks Skip or Apply on origin modal.
 
-    Non-OCR path only. OCR path handled in callbacks_ocr.
+    Handles both OCR and non-OCR paths.
     """
     if not queued_files:
-        return (no_update,) * 7
-
-    # If OCR data is pending, let callbacks_ocr handle it
-    if ocr_pending_data:
-        return (no_update,) * 7
-
-    primary_file = next((f for f in queued_files if f.get("is_primary")), queued_files[0])
-    supporting_files = [f for f in queued_files if f["index"] != primary_file["index"]]
-
-    filename = primary_file["filename"]
-    contents = primary_file["content"]
-    ext = filename.split('.')[-1].lower() if '.' in filename else "txt"
-
-    if ext in ('pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp'):
-        return (no_update,) * 7
+        return (no_update,) * 9
 
     # Build origin config inline (don't rely on Store being updated yet)
     origin_config = _build_origin_config(
@@ -116,40 +107,72 @@ def handle_batch_processing_after_origin(skip_clicks, apply_clicks,
         trade_agreement, manufacturing_location
     )
 
-    logger.info(f"Batch submit (direct): primary={filename}, origin={origin_config}")
-    _, content_string = contents.split(',')
-    decoded = base64.b64decode(content_string)
-    file_type = "xlsx" if ext in ["xls", "xlsx"] else ext
+    if ocr_verification_pending and ocr_pending_data:
+        # OCR path - process the stashed OCR invoice
+        filename = ocr_pending_data["filename"]
+        logger.info(f"Batch submit (OCR): primary={filename}, origin={origin_config}")
 
-    combined_context_parts = []
-    if context_text:
-        combined_context_parts.append(f"=== User Notes ===\n{context_text}")
-    if supporting_files:
-        combined_context_parts.append("\n=== Supporting Documents ===")
-        for sf in supporting_files:
-            combined_context_parts.append(_extract_text_from_supporting_doc(sf["content"], sf["filename"]))
+        decoded = base64.b64decode(ocr_pending_data["doc_data"])
+        invoice = UploadedInvoice(
+            filename=filename,
+            file_type=ocr_pending_data["file_type"],
+            raw_content=decoded,
+            additional_context=ocr_pending_data.get("context"),
+            supporting_docs_context=ocr_pending_data.get("context_full"),
+            ocr_verified=True,
+            transport_data=ocr_pending_data.get("transport_data"),
+        )
+        status_msg = f"Processing {ocr_pending_data.get('num_docs', 1)} docs"
 
-    combined_context = "\n".join(combined_context_parts) if combined_context_parts else None
+    else:
+        # Non-OCR path
+        primary_file = next((f for f in queued_files if f.get("is_primary")), queued_files[0])
+        supporting_files = [f for f in queued_files if f["index"] != primary_file["index"]]
 
-    invoice = UploadedInvoice(
-        filename=filename,
-        file_type=file_type,
-        raw_content=decoded,
-        additional_context=combined_context
-    )
+        filename = primary_file["filename"]
+        contents = primary_file["content"]
+        ext = filename.split('.')[-1].lower() if '.' in filename else "txt"
 
+        if ext in ('pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp'):
+            return (no_update,) * 9
+
+        logger.info(f"Batch submit (direct): primary={filename}, origin={origin_config}")
+        _, content_string = contents.split(',')
+        decoded = base64.b64decode(content_string)
+        file_type = "xlsx" if ext in ["xls", "xlsx"] else ext
+
+        combined_context_parts = []
+        if context_text:
+            combined_context_parts.append(f"=== User Notes ===\n{context_text}")
+        if supporting_files:
+            combined_context_parts.append("\n=== Supporting Documents ===")
+            for sf in supporting_files:
+                combined_context_parts.append(_extract_text_from_supporting_doc(sf["content"], sf["filename"]))
+
+        combined_context = "\n".join(combined_context_parts) if combined_context_parts else None
+
+        invoice = UploadedInvoice(
+            filename=filename,
+            file_type=file_type,
+            raw_content=decoded,
+            additional_context=combined_context
+        )
+
+        status_msg = f"Processing: {filename}"
+        if supporting_files:
+            status_msg += f" (with {len(supporting_files)} supporting doc(s))"
+
+    # Submit job for both paths
     job_id = batch_processor.submit_job(
         invoice,
         origin_config=origin_config,
         language=language or "bg"
     )
-    status_msg = f"Processing: {filename}"
-    if supporting_files:
-        status_msg += f" (with {len(supporting_files)} supporting doc(s))"
 
     return (
         job_id, False, {"display": "block"}, t("results.starting"),
-        0, "0%", status_msg
+        0, "0%", status_msg,
+        {"display": "none"}, False
     )
 
 

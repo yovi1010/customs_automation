@@ -393,8 +393,6 @@ def handle_tab_switch(active_tab, all_results, current_text, current_idx):
     Output("ocr-verification-pending", "data", allow_duplicate=True),
     Output("ocr-pending-invoice-store", "data"),
     Output("origin-show-modal-trigger", "data", allow_duplicate=True),
-    Output("upload-progress-container", "style", allow_duplicate=True),
-    Output("batch-status-text", "children", allow_duplicate=True),
     Input("btn-ocr-confirm", "n_clicks"),
     State("ocr-text-editor", "value"),
     State("ocr-all-results", "data"),
@@ -447,75 +445,6 @@ def handle_ocr_confirm(cfm, txt, res, idx, qf, ctx_text):
         True,                  # mark OCR pending (so non-OCR processing skips)
         pending,               # stash invoice data
         cfm,                   # trigger origin modal (truthy + changes each click)
-        {"display": "block"},  # show progress container
-        "Preparing classification..."
-    )
-
-
-@app.callback(
-    Output("batch-job-id", "data", allow_duplicate=True),
-    Output("batch-poll-interval", "disabled", allow_duplicate=True),
-    Output("upload-progress-container", "style", allow_duplicate=True),
-    Output("batch-status-text", "children", allow_duplicate=True),
-    Output("batch-progress", "value", allow_duplicate=True),
-    Output("batch-progress", "label", allow_duplicate=True),
-    Output("upload-filename", "children", allow_duplicate=True),
-    Output("review-section", "style", allow_duplicate=True),
-    Output("ocr-verification-pending", "data", allow_duplicate=True),
-    Input("origin-skip-btn", "n_clicks"),
-    Input("origin-apply-btn", "n_clicks"),
-    State("origin-target-market", "value"),
-    State("origin-target-market-custom", "value"),
-    State("origin-trade-agreement", "value"),
-    State("origin-manufacturing-location", "value"),
-    State("ocr-pending-invoice-store", "data"),
-    State("ocr-verification-pending", "data"),
-    State("lang-store", "data"),
-    prevent_initial_call=True,
-)
-def handle_ocr_process_after_origin(skip_clicks, apply_clicks,
-                                    target_market, target_market_custom,
-                                    trade_agreement, manufacturing_location,
-                                    pending_invoice, ocr_pending, language):
-    """After origin config is saved, process the OCR-verified invoice."""
-    if not pending_invoice or not ocr_pending:
-        return (no_update,) * 9
-
-    # Build origin config inline (same pattern as non-OCR path)
-    triggered = ctx.triggered_id
-    if triggered == "origin-skip-btn":
-        origin_config = {"check_origin": False}
-    else:
-        resolved_market = target_market_custom if target_market == "Other" else target_market
-        origin_config = {
-            "check_origin": True,
-            "target_market": resolved_market or "EU",
-            "trade_agreement": trade_agreement,
-            "manufacturing_location": manufacturing_location or None,
-        }
-
-    decoded = base64.b64decode(pending_invoice["doc_data"])
-    invoice = UploadedInvoice(
-        filename=pending_invoice["filename"],
-        file_type=pending_invoice["file_type"],
-        raw_content=decoded,
-        additional_context=pending_invoice.get("context"),
-        supporting_docs_context=pending_invoice.get("context_full"),
-        ocr_verified=True,
-        transport_data=pending_invoice.get("transport_data"),
-    )
-    jid = batch_processor.submit_job(
-        invoice,
-        origin_config=origin_config,
-        language=language or "bg"
-    )
-    num_docs = pending_invoice.get("num_docs", 1)
-    return (
-        jid, False, {"display": "block"},
-        f"Processing {num_docs} docs", 0, "0%",
-        f"{num_docs} docs",
-        {"display": "none"},
-        False,  # clear OCR pending flag
     )
 
 
