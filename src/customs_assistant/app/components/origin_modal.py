@@ -20,35 +20,51 @@ def _build_agreement_options():
     ]
 
 
+COMMON_COUNTRIES = [
+    "United Kingdom", "Japan", "Switzerland", "Vietnam", "South Korea", 
+    "Singapore", "Turkey", "Norway", "Iceland", "Liechtenstein", "Canada",
+    "United States", "China", "India", "Brazil", "Australia",
+    "Albania", "Bosnia and Herzegovina", "North Macedonia", "Montenegro", 
+    "Serbia", "Kosovo", "Moldova", "Georgia", "Ukraine", "Egypt", 
+    "Israel", "Jordan", "Lebanon", "Morocco", "Palestine", "Tunisia", "Algeria"
+]
+
 def create_origin_modals():
     """Create both origin modals and the persistent config store."""
     agreement_options = _build_agreement_options()
+
+    country_datalist = html.Datalist(
+        id="country-suggestions",
+        children=[html.Option(value=c) for c in COMMON_COUNTRIES]
+    )
 
     modal1 = dbc.Modal(
         [
             dbc.ModalHeader(dbc.ModalTitle("Origin Determination"), close_button=False),
             dbc.ModalBody([
-                html.P(
-                    "Do you need to check preferential origin eligibility for duty savings?",
+                html.P("Where are the goods dispatched from?", className="mb-2 fw-bold"),
+                dbc.Input(
+                    id="origin-dispatch-country",
+                    type="text",
+                    list="country-suggestions",
+                    placeholder="Type a country...",
                     className="mb-3",
+                    autocomplete="off",
                 ),
-                html.P(
-                    "Preferential origin can significantly reduce or eliminate customs duties "
-                    "under applicable trade agreements.",
-                    className="text-muted small",
-                ),
+                country_datalist,
+                html.Div(id="origin-fta-feedback", className="text-muted small mt-2"),
             ]),
             dbc.ModalFooter([
                 dbc.Button(
-                    "Skip",
+                    "Skip Origin Check",
                     id="origin-skip-btn",
                     color="secondary",
                     outline=True,
                     className="me-2",
                 ),
                 dbc.Button(
-                    [html.I(className="bi bi-gear me-1"), "Yes, configure"],
-                    id="origin-configure-btn",
+                    [html.I(className="bi bi-search me-1"), "Check FTA"],
+                    id="origin-check-fta-btn",
                     color="primary",
                 ),
             ]),
@@ -64,6 +80,11 @@ def create_origin_modals():
         [
             dbc.ModalHeader(dbc.ModalTitle("Configure Origin Check"), close_button=False),
             dbc.ModalBody([
+                html.Div(
+                    id="origin-fta-success-note",
+                    className="alert alert-info py-2 small mb-3",
+                    style={"display": "none"}
+                ),
                 # Target Market
                 dbc.Label("Target Market", html_for="origin-target-market", className="fw-bold"),
                 dcc.Dropdown(
@@ -90,7 +111,7 @@ def create_origin_modals():
 
                 # Trade Agreement
                 dbc.Label(
-                    "Trade Agreement (optional)",
+                    "Trade Agreement",
                     html_for="origin-trade-agreement",
                     className="fw-bold mt-2",
                 ),
@@ -98,20 +119,8 @@ def create_origin_modals():
                     id="origin-trade-agreement",
                     options=agreement_options,
                     value=None,
-                    placeholder="Auto-detect",
+                    placeholder="Select agreement",
                     clearable=True,
-                    className="mb-2",
-                ),
-
-                # Manufacturing Location
-                dbc.Label(
-                    "Manufacturing Location (optional)",
-                    html_for="origin-manufacturing-location",
-                    className="fw-bold mt-2",
-                ),
-                dbc.Input(
-                    id="origin-manufacturing-location",
-                    placeholder="e.g. Shenzhen, China",
                     className="mb-2",
                 ),
             ]),
@@ -141,7 +150,6 @@ def create_origin_modals():
     store = dcc.Store(id="origin-config-store", data={}, storage_type="session")
 
     # Trigger store: when set to a truthy value, Modal 1 opens.
-    # Written by callbacks_processing (non-OCR) and callbacks_ocr (OCR path).
     trigger = dcc.Store(id="origin-show-modal-trigger", data=None)
 
     return html.Div([modal1, modal2, store, trigger])
