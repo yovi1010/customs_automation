@@ -163,6 +163,7 @@
         "review_tip": "Please review and correct the extracted text if needed."
     },
     "results": {
+        "open_in_taric": "Open in TARIC \u2192",
         "classification_reasoning": "Classification Reasoning",
         "alternatives": "Alternatives",
         "relevant_rulings": "Relevant Ruling(s)",
