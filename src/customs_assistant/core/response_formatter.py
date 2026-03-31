@@ -23,15 +23,6 @@ class ResponseFormatter:
                 val = session.valuation
                 msg = f"""## ✅ Пълен Митнически Анализ
 
-### Класификация
-- **ТАРИК Код:** {session.classification.taric_code_formatted if session.classification else 'N/A'}
-- **Описание:** {session.classification.description if session.classification else 'N/A'}
-
-### Произход
-- **Източник:** {ctx.source_country or origin_country}
-- **Споразумение:** {ctx.trade_agreement or 'МНО (стандартни ставки)'}
-- **Преференциален:** {'Да ✓' if is_preferential else 'Не'}
-
 ### Стойност и Мита
 - **Стойност на фактура:** {ctx.invoice_value:,.2f} {ctx.currency}
 - **Инкотерм:** {ctx.incoterm or 'CIF'}
@@ -46,32 +37,14 @@ class ResponseFormatter:
 _Започнете нова сесия за анализ на друг продукт._
 """
             else:
-                msg = f"""## ✅ Резюме на Митнически Анализ
+                msg = f"""## ✅ Анализът е завършен
 
-### Класификация
-- **ТАРИК Код:** {session.classification.taric_code_formatted if session.classification else 'N/A'}
-- **Описание:** {session.classification.description if session.classification else 'N/A'}
-
-### Произход
-{f"- **Източник:** {ctx.source_country}" if ctx.source_country else "- Не е определен"}
-{f"- **Споразумение:** {ctx.trade_agreement}" if ctx.trade_agreement else ""}
-
----
 _Започнете нова сесия за анализ на друг продукт._
 """
         else:
             if session.valuation and duty_details:
                 val = session.valuation
                 msg = f"""## ✅ Complete Customs Analysis
-
-### Classification
-- **TARIC Code:** {session.classification.taric_code_formatted if session.classification else 'N/A'}
-- **Description:** {session.classification.description if session.classification else 'N/A'}
-
-### Origin
-- **Source:** {ctx.source_country or origin_country}
-- **Agreement:** {ctx.trade_agreement or 'MFN (standard rates)'}
-- **Preferential:** {'Yes ✓' if is_preferential else 'No'}
 
 ### Valuation & Duties
 - **Invoice Value:** {ctx.invoice_value:,.2f} {ctx.currency}
@@ -87,17 +60,8 @@ _Започнете нова сесия за анализ на друг прод
 _Start a new session to analyze another product._
 """
             else:
-                msg = f"""## ✅ Customs Analysis Summary
+                msg = f"""## ✅ Analysis Complete
 
-### Classification
-- **TARIC Code:** {session.classification.taric_code_formatted if session.classification else 'N/A'}
-- **Description:** {session.classification.description if session.classification else 'N/A'}
-
-### Origin
-{f"- **Source:** {ctx.source_country}" if ctx.source_country else "- Not determined"}
-{f"- **Agreement:** {ctx.trade_agreement}" if ctx.trade_agreement else ""}
-
----
 _Start a new session to analyze another product._
 """
         

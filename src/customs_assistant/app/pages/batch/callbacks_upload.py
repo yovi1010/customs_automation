@@ -27,7 +27,7 @@ from customs_assistant.app.pages.batch._state import batch_processor, logger
     State("queued-files-store", "data"),
     prevent_initial_call=True,
 )
-def handle_file_queue(contents, remove_clicks, primary_clicks, filenames, current_queue):
+def handle_file_queue(contents: list[str] | str | None, remove_clicks: list[int] | None, primary_clicks: list[int] | None, filenames: list[str] | str | None, current_queue: list[dict] | None):
     """Handle multi-file upload queue with add/remove and primary selection."""
     from customs_assistant.app.components.upload_zone import create_file_queue_item
     
@@ -57,7 +57,10 @@ def handle_file_queue(contents, remove_clicks, primary_clicks, filenames, curren
         max_idx = max([f["index"] for f in current_queue], default=-1)
         has_primary = any(f.get("is_primary") for f in current_queue)
         
+        # Add deduplication by filename before building the upload list
         for i, (content, fname) in enumerate(zip(contents, filenames)):
+            if any(f["filename"] == fname for f in current_queue):
+                continue
             ext = fname.split('.')[-1].lower()
             is_image = ext in ['png', 'jpg', 'jpeg', 'gif', 'webp']
             is_primary = (not has_primary and i == 0 and len(current_queue) == 0)

@@ -155,6 +155,7 @@
         "upload_preview": "Upload a document to preview",
         "extracted_text": "Extracted Text",
         "editable": "Editable",
+        "info_box": "This is the text extracted from your document. You can correct any OCR errors before confirming — changes here will be used for all subsequent processing.",
         "placeholder": "OCR text will appear here...",
         "edit_tip": "Edit directly to correct OCR errors",
         "processing": "Processing documents...",
@@ -163,6 +164,7 @@
         "review_tip": "Please review and correct the extracted text if needed."
     },
     "results": {
+        "open_in_taric": "Open in TARIC \u2192",
         "classification_reasoning": "Classification Reasoning",
         "alternatives": "Alternatives",
         "relevant_rulings": "Relevant Ruling(s)",

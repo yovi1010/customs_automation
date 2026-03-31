@@ -188,7 +188,10 @@ async def process_message(pending_message, session_id, image_data, messages, lan
         )
     
     # Add assistant response to history
-    if response.message:
+    # Only show the message if we don't have a classification result
+    # to avoid duplicating the final result in the chat bubble when it is shown in the right panel.
+    # However, if it's the COMPLETE stage, we want to show the final summary.
+    if response.message and (not response.classification or response.stage.value == "complete"):
         messages.append({
             "role": "assistant",
             "content": response.message,
@@ -196,12 +199,14 @@ async def process_message(pending_message, session_id, image_data, messages, lan
         })
     
     # Add input prompt as a separate bubble if present
-    if response.input_prompt and response.input_prompt.strip() not in response.message:
-        messages.append({
-            "role": "assistant",
-            "content": response.input_prompt,
-            "timestamp": datetime.now().isoformat(),
-        })
+    if response.input_prompt:
+        # Show input prompt if it's not already in the message, or if the message was hidden
+        if not response.message or response.input_prompt.strip() not in response.message or (response.classification and response.stage.value != "complete"):
+            messages.append({
+                "role": "assistant",
+                "content": response.input_prompt,
+                "timestamp": datetime.now().isoformat(),
+            })
     
     # Build results displays
     classification_result = no_update
