@@ -27,7 +27,7 @@ from customs_assistant.app.pages.batch._state import batch_processor, logger
     State("queued-files-store", "data"),
     prevent_initial_call=True,
 )
-def handle_file_queue(contents, remove_clicks, primary_clicks, filenames, current_queue):
+def handle_file_queue(contents: list[str] | str | None, remove_clicks: list[int] | None, primary_clicks: list[int] | None, filenames: list[str] | str | None, current_queue: list[dict] | None):
     """Handle multi-file upload queue with add/remove and primary selection."""
     from customs_assistant.app.components.upload_zone import create_file_queue_item
     
