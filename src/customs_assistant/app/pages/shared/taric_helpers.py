@@ -297,7 +297,7 @@ def render_taric_hierarchy_accordion(taric_code: str, lang: str = "en") -> html.
 
 def render_taric_code_link(taric_code: str, taric_code_formatted: str, lang: str = "en") -> html.Div:
     """
-    Render the TARIC code as a clickable link to EU database.
+    Render the TARIC code with a visible button to open the EU database.
     
     Args:
         taric_code: Raw 10-digit TARIC code
@@ -305,26 +305,27 @@ def render_taric_code_link(taric_code: str, taric_code_formatted: str, lang: str
         lang: Language code for URL
     
     Returns:
-        Dash HTML div with linked code
+        Dash HTML div with code and linked button
     """
     url = get_taric_url(taric_code, lang)
+    from customs_assistant.app.i18n import t
     
     return html.Div([
-        html.A(
+        html.Div(
             taric_code_formatted,
+            className="result-hero-code",
+            title="TARIC Code",
+        ),
+        dbc.Button(
+            t("results.open_in_taric", lang=lang),
             href=url,
             target="_blank",
-            className="result-hero-code text-decoration-none",
-            title="View in EU TARIC database",
+            outline=True,
+            color="primary",
+            size="sm",
+            className="mt-2 mb-3 d-inline-block",
         ),
-        html.A(
-            html.I(className="bi bi-box-arrow-up-right"),
-            href=url,
-            target="_blank",
-            className="ms-2 text-muted",
-            style={"fontSize": "0.7em", "verticalAlign": "super"},
-        ),
-    ], className="d-flex align-items-baseline mb-3")
+    ], className="d-flex flex-column align-items-start")
 
 
 def render_alternatives(alternatives: list, lang: str = "en") -> html.Div:
