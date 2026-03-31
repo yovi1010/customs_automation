@@ -52,7 +52,7 @@ def create_chat_area():
                     placeholder=t("chat.placeholder"),
                     type="text",
                     n_submit=0,
-                    style={"borderRadius": "0"}
+                    style={"borderRadius": "6px", "border": "1px solid var(--ca-border)"}
                 ),
                 dbc.Button(t("chat.send"), id="btn-send", color="primary"),
             ], className="align-items-center"),

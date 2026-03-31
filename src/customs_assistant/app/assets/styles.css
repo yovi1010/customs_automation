@@ -24,21 +24,23 @@
 }
 
 .chat-bubble-user {
-    background: linear-gradient(135deg, #0d6efd 0%, #0b5ed7 100%);
+    background-color: var(--ca-primary);
     color: white;
+    border-radius: 12px;
     border-bottom-right-radius: 4px;
     margin-left: auto;
 }
 
 .chat-bubble-assistant {
-    background: #f8f9fa;
-    color: #212529;
-    border: 1px solid #e9ecef;
+    background: white;
+    color: var(--ca-text-body);
+    border: 1px solid var(--ca-border);
+    border-radius: 12px;
     border-bottom-left-radius: 4px;
 }
 
 .chat-bubble-content {
-    font-size: 0.95rem;
+    font-size: 14px;
 }
 
 .chat-bubble-content p:last-child {
@@ -108,16 +110,17 @@
    Results Panel Styles  
    ============================================ */
 .result-hero-code {
-    font-family: 'SF Mono', 'Monaco', 'Consolas', monospace;
+    font-family: 'JetBrains Mono', 'SF Mono', 'Monaco', 'Consolas', monospace;
     font-size: 1.75rem;
     font-weight: 600;
-    color: #0d6efd;
-    background: linear-gradient(135deg, #e8f4fd 0%, #f0f7ff 100%);
-    border: 2px solid #0d6efd;
-    border-radius: 12px;
+    color: var(--ca-primary);
+    background: var(--ca-bg-app);
+    border: 1px solid var(--ca-border);
+    border-radius: 8px;
     padding: 16px 20px;
     text-align: center;
     letter-spacing: 1px;
+    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
 }
 
 .confidence-hero {
@@ -131,21 +134,21 @@
 }
 
 .confidence-hero.high {
-    background: #d1e7dd;
-    color: #0f5132;
-    border: 1px solid #badbcc;
+    background: var(--ca-success-bg);
+    color: var(--ca-success-text);
+    border: 1px solid var(--ca-border);
 }
 
 .confidence-hero.medium {
-    background: #fff3cd;
-    color: #664d03;
-    border: 1px solid #ffecb5;
+    background: var(--ca-warning-bg);
+    color: var(--ca-warning-text);
+    border: 1px solid var(--ca-border);
 }
 
 .confidence-hero.low {
-    background: #f8d7da;
-    color: #842029;
-    border: 1px solid #f5c2c7;
+    background: var(--ca-error-bg);
+    color: var(--ca-error-text);
+    border: 1px solid var(--ca-border);
 }
 
 .reasoning-card {
@@ -169,8 +172,8 @@
 
 .ecj-ruling-card {
     background: white;
-    border: 1px solid #e1e4e8;
-    border-left: 4px solid #0d6efd;
+    border: 1px solid var(--ca-border);
+    border-left: 4px solid var(--ca-primary);
     border-radius: 0 8px 8px 0;
     padding: 14px 16px;
     margin-bottom: 12px;
@@ -182,9 +185,9 @@
 }
 
 .ecj-case-number {
-    font-family: 'SF Mono', 'Monaco', 'Consolas', monospace;
+    font-family: 'JetBrains Mono', 'SF Mono', 'Monaco', 'Consolas', monospace;
     font-weight: 600;
-    color: #0d6efd;
+    color: var(--ca-primary);
 }
 
 /* ============================================
@@ -196,7 +199,7 @@
 }
 
 .example-badge:hover {
-    background-color: #0d6efd !important;
+    background-color: var(--ca-primary) !important;
     color: white !important;
     transform: scale(1.05);
 }
