@@ -85,8 +85,8 @@ async def test_calculate_method_a_success(orchestrator, mock_calculator):
     input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
     item_info = MagicMock()
     
-    # Mock calculator returning ValuationResult
-    mock_calculator.calculate.return_value = ValuationResult(
+    # Mock calculator returning ValuationResult via async
+    mock_calculator.calculate = AsyncMock(return_value=ValuationResult(
         transaction_value=Decimal("100.0"),
         currency="EUR",
         customs_value=Decimal("120.0"),
@@ -98,7 +98,7 @@ async def test_calculate_method_a_success(orchestrator, mock_calculator):
             deductions_eur=Decimal("0.0"),
             total_eur=Decimal("120.0")
         )
-    )
+    ))
     
     result = await orchestrator.calculate(input_data, item_info)
     
@@ -114,7 +114,7 @@ async def test_calculate_method_a_failure_fallback_b(orchestrator, mock_calculat
     item_info.country_of_origin = "CN"
     
     # Method A fails
-    mock_calculator.calculate.return_value = MethodNotApplicable(reason="Rel. party")
+    mock_calculator.calculate = AsyncMock(return_value=MethodNotApplicable(reason="Rel. party"))
     
     # Method B succeeds
     mock_historical_repo.find_identical.return_value = MethodBResult(
@@ -136,7 +136,7 @@ async def test_calculate_all_methods_fail(orchestrator, mock_calculator, mock_hi
     item_info = MagicMock()
     item_info.taric_code = "12345678"
     
-    mock_calculator.calculate.return_value = MethodNotApplicable(reason="Reason")
+    mock_calculator.calculate = AsyncMock(return_value=MethodNotApplicable(reason="Reason"))
     mock_historical_repo.find_identical.return_value = None
     mock_historical_repo.find_similar.return_value = None
     
@@ -154,7 +154,7 @@ async def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_
     item_info.country_of_origin = "CN"
 
     # Method A succeeds (Customs Value = 100)
-    mock_calculator.calculate.return_value = ValuationResult(
+    mock_calculator.calculate = AsyncMock(return_value=ValuationResult(
         transaction_value=Decimal("100.0"),
         currency="EUR",
         customs_value=Decimal("100.0"),
@@ -166,7 +166,7 @@ async def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_
             deductions_eur=Decimal("0.0"),
             total_eur=Decimal("100.0")
         )
-    )
+    ))
 
     # Duty service returns 5%
     mock_duty_service.get_duty_rate.return_value = 5.0
@@ -191,7 +191,7 @@ async def test_calculate_propagates_warnings_and_breakdown(orchestrator, mock_ca
     )
     item_info = MagicMock()
     
-    mock_calculator.calculate.return_value = ValuationResult(
+    mock_calculator.calculate = AsyncMock(return_value=ValuationResult(
         transaction_value=Decimal("1000.0"),
         currency="EUR",
         customs_value=Decimal("1150.0"),
@@ -203,7 +203,7 @@ async def test_calculate_propagates_warnings_and_breakdown(orchestrator, mock_ca
             deductions_eur=Decimal("0.0"),
             total_eur=Decimal("1150.0")
         )
-    )
+    ))
     
     result = await orchestrator.calculate(input_data, item_info)
     
@@ -223,7 +223,7 @@ async def test_calculate_method_f_manual_override(orchestrator, mock_calculator)
     item_info = MagicMock()
 
     # Method A, B, C fail
-    mock_calculator.calculate.return_value = MethodNotApplicable(reason="Failed")
+    mock_calculator.calculate = AsyncMock(return_value=MethodNotApplicable(reason="Failed"))
     orchestrator.historical_repo.find_identical.return_value = None
     orchestrator.historical_repo.find_similar.return_value = None
 
@@ -246,7 +246,7 @@ async def test_calculate_method_f_flexible_b(orchestrator, mock_calculator, mock
     item_info.country_of_origin = "CN"
 
     # All primary methods fail
-    mock_calculator.calculate.return_value = MethodNotApplicable(reason="Failed")
+    mock_calculator.calculate = AsyncMock(return_value=MethodNotApplicable(reason="Failed"))
     mock_historical_repo.find_identical.side_effect = [
         None, # Strict Method B fails
         MethodBResult( # Flexible Method B succeeds

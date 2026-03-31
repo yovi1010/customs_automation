@@ -291,6 +291,7 @@ class InvoiceAnalysis(BaseModel):
     is_related_party: Optional[bool] = None
     manual_customs_value: Optional[Decimal] = None
     manual_method_details: Optional[str] = None
+    line_items: list[dict] = Field(default_factory=list)
     confidence: ConfidenceLevel
 
 
