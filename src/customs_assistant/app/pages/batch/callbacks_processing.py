@@ -89,11 +89,11 @@ def handle_submit_show_origin_modal(n_clicks, queued_files):
     State("lang-store", "data"),
     prevent_initial_call=True,
 )
-def handle_batch_processing_after_origin(skip_clicks, apply_clicks,
-                                         target_market, target_market_custom,
-                                         trade_agreement, manufacturing_location,
-                                         queued_files, context_text,
-                                         ocr_pending_data, ocr_verification_pending, language):
+def handle_batch_processing_after_origin(skip_clicks: int | None, apply_clicks: int | None,
+                                         target_market: str | None, target_market_custom: str | None,
+                                         trade_agreement: str | None, manufacturing_location: str | None,
+                                         queued_files: list[dict] | None, context_text: str | None,
+                                         ocr_pending_data: dict | None, ocr_verification_pending: bool | None, language: str | None):
     """Start processing after user clicks Skip or Apply on origin modal.
 
     Handles both OCR and non-OCR paths.
