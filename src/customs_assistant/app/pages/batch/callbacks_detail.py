@@ -29,26 +29,37 @@ from customs_assistant.app.i18n import t
     Output("detail-clarification-text", "children"),
     Output("detail-selected-item", "data"),
     Output("detail-status-badge", "children"),
-    Input("batch-review-table", "selectedRows"),
+    Input("batch-review-table", "cellClicked"),
     Input("batch-review-table", "rowData"),
     State("lang-store", "data"),
+    State("detail-selected-item", "data"),
     prevent_initial_call=True,
 )
-def show_row_details(selected_rows, row_data, lang_store):
+def show_row_details(cell_clicked, row_data, lang_store, current_item):
     """Show details in side panel."""
     # Note: Removed "detail-confidence-badge" and "detail-classification-reasoning" outputs
     # as they are now part of "detail-classification-tree"
 
-    if not selected_rows:
+    # Distinguish which property triggered: cellClicked vs rowData
+    trigger_prop = ctx.triggered[0]["prop_id"] if ctx.triggered else ""
+
+    row = None
+    panel_open = no_update
+
+    if "cellClicked" in trigger_prop:
+        if not cell_clicked:
+            return (no_update,) * 18
+        row = cell_clicked.get("data")
+        panel_open = True
+    else:
+        # rowData changed, keep current item updated
+        if not current_item:
+            return (no_update,) * 18
+        row = current_item
+
+    if not row:
         return (False,) + (no_update,) * 17
 
-    # Distinguish which property triggered: selectedRows vs rowData
-    trigger_prop = ctx.triggered[0]["prop_id"] if ctx.triggered else ""
-    # Only open panel when user clicks a row (selectedRows change).
-    # rowData changes (from polling) should update content but NOT reopen a closed panel.
-    panel_open = True if "selectedRows" in trigger_prop else no_update
-
-    row = selected_rows[0]
     line_number = row.get("line_number")
     if row_data and line_number is not None:
         for r in row_data:
