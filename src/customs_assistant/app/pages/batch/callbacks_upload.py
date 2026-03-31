@@ -57,7 +57,10 @@ def handle_file_queue(contents, remove_clicks, primary_clicks, filenames, curren
         max_idx = max([f["index"] for f in current_queue], default=-1)
         has_primary = any(f.get("is_primary") for f in current_queue)
         
+        # Add deduplication by filename before building the upload list
         for i, (content, fname) in enumerate(zip(contents, filenames)):
+            if any(f["filename"] == fname for f in current_queue):
+                continue
             ext = fname.split('.')[-1].lower()
             is_image = ext in ['png', 'jpg', 'jpeg', 'gif', 'webp']
             is_primary = (not has_primary and i == 0 and len(current_queue) == 0)
