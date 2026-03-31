@@ -146,16 +146,27 @@ def create_ocr_verification_panel():
                         dbc.Badge(t("ocr.editable"), color="info", className="ms-2", style={"fontSize": "10px"}),
                     ], className="d-flex align-items-center mb-2"),
                     
+                    dbc.Alert(
+                        [
+                            html.I(className="bi bi-info-circle-fill me-2"),
+                            html.Span(t("ocr.info_box")),
+                        ],
+                        color="info",
+                        className="mb-2 p-2 small",
+                    ),
+
                     # Editable text area
                     dbc.Textarea(
                         id="ocr-text-editor",
                         placeholder=t("ocr.placeholder"),
+                        readonly=False,
                         style={
                             "height": "600px",
                             "fontFamily": "monospace",
                             "fontSize": "13px",
                             "resize": "none",
                             "whiteSpace": "pre-wrap",
+                            "backgroundColor": "#ffffff",
                         },
                         className="mb-2",
                     ),
