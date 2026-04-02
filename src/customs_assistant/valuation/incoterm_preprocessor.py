@@ -38,9 +38,9 @@ class IncotermPreprocessor:
             found_freight_line = False
             if input_data.line_items:
                 for idx, item in enumerate(input_data.line_items):
-                    desc = item.get("description", "").lower()
+                    desc = item.description.lower() if item.description else ""
                     if "freight" in desc or "transport" in desc or "shipping" in desc:
-                        amount = item.get("total_amount")
+                        amount = item.total_amount
                         if amount is not None and amount > 0:
                             amount_dec = Decimal(str(amount))
                             input_data.additions.transport_to_border += amount_dec

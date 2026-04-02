@@ -3,6 +3,7 @@ from decimal import Decimal
 from datetime import date
 
 from customs_assistant.valuation.models import ValuationInput, Additions
+from customs_assistant.core.models import InvoiceLineItem
 from customs_assistant.valuation.incoterm_preprocessor import IncotermPreprocessor
 
 @pytest.fixture
@@ -134,12 +135,12 @@ def test_missing_incoterm_with_freight_to_eu_border(base_input):
     assert result.insurance_estimated is True
     assert "No Incoterm found — transport costs on invoice line were included in customs value. Please verify." in result.warnings
 
-def test_missing_incoterm_with_freight_in_line_items(base_input):
+def test_missing_incoterm_with_freight_in_line_items(base_input) -> None:
     preprocessor = IncotermPreprocessor()
     base_input.incoterm = None
     base_input.line_items = [
-        {"description": "Product A", "total_amount": 1000.00},
-        {"description": "International Freight", "total_amount": 250.00}
+        InvoiceLineItem(description="Product A", total_amount=1000.00),
+        InvoiceLineItem(description="International Freight", total_amount=250.00)
     ]
 
     result = preprocessor.enrich(base_input)
@@ -149,12 +150,12 @@ def test_missing_incoterm_with_freight_in_line_items(base_input):
     assert result.insurance_estimated is True
     assert "No Incoterm found — transport costs on invoice line 2 were included in customs value. Please verify." in result.warnings
 
-def test_not_found_incoterm_with_shipping_in_line_items(base_input):
+def test_not_found_incoterm_with_shipping_in_line_items(base_input) -> None:
     preprocessor = IncotermPreprocessor()
     base_input.incoterm = "NOT_FOUND"
     base_input.line_items = [
-        {"description": "Shipping charges", "total_amount": 120.00},
-        {"description": "Product A", "total_amount": 1000.00}
+        InvoiceLineItem(description="Shipping charges", total_amount=120.00),
+        InvoiceLineItem(description="Product A", total_amount=1000.00)
     ]
 
     result = preprocessor.enrich(base_input)
