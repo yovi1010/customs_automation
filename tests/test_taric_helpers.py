@@ -38,7 +38,7 @@ def test_render_alternatives():
     ]
     component = render_alternatives(alternatives)
     assert component is not None
-    assert getattr(component, "children", None) is not None
+    assert isinstance(component, html.Div)
     assert len(component.children) == 2
     items_div = component.children[1]
     assert len(items_div.children) == 2
@@ -60,4 +60,4 @@ def test_render_classification_details():
 
     component = render_classification_details(result)
     assert component is not None
-    assert getattr(component, "children", None) is not None
+    assert isinstance(component, html.Div)
