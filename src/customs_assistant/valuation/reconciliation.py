@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from difflib import SequenceMatcher
 
 import os
-from mistralai import Mistral
+from mistralai.client import Mistral
 
 logger = logging.getLogger(__name__)
 

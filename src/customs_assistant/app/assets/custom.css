@@ -4,11 +4,20 @@
    Color Palette (Professional/Government-adjacent)
    ============================================ */
 :root {
-    --ca-primary: #2c5282;
-    --ca-primary-light: #4a7ab3;
-    --ca-bg-subtle: #f7fafc;
-    --ca-border: #e2e8f0;
-    --ca-text-muted: #718096;
+    --ca-primary: #2563EB;
+    --ca-primary-light: #3B82F6;
+    --ca-bg-app: #F8FAFC;
+    --ca-bg-subtle: #F1F5F9;
+    --ca-border: #E2E8F0;
+    --ca-text-main: #0F172A;
+    --ca-text-body: #334155;
+    --ca-text-muted: #64748B;
+    --ca-success-bg: #DCFCE7;
+    --ca-success-text: #166534;
+    --ca-warning-bg: #FEF9C3;
+    --ca-warning-text: #854D0E;
+    --ca-error-bg: #FEE2E2;
+    --ca-error-text: #991B1B;
 }
 
 /* ============================================

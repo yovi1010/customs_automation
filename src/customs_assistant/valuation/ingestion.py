@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Optional
 from pydantic import BaseModel, Field
 
-from mistralai import Mistral
+from mistralai.client import Mistral
 import os
 
 from customs_assistant.valuation.models import TransportInvoiceExtraction, TransportLeg
