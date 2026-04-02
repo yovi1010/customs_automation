@@ -45,11 +45,6 @@ def create_batch_view():
         html.Div(id="review-section", children=[
             dbc.Row([
                 dbc.Col(html.H5(t("results.review_items")), width=True),
-                dbc.Col([
-                    dbc.Button([html.I(className="bi bi-download me-1"), t("results.csv")], id="btn-export-csv", color="success", size="sm", className="me-2"),
-                    dbc.Button([html.I(className="bi bi-file-earmark-excel me-1"), "Excel"], id="btn-export-excel", color="success", size="sm", className="me-2"),
-                    dbc.Button([html.I(className="bi bi-download me-1"), t("results.xml")], id="btn-export-xml", color="success", size="sm"),
-                ], width="auto"),
             ], className="align-items-center mb-2"),
             
             create_review_table(),

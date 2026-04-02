@@ -1,0 +1,310 @@
+﻿diff --git a/src/customs_assistant/app/components/review_table.py b/src/customs_assistant/app/components/review_table.py
+index e2a8547..3f3f048 100644
+--- a/src/customs_assistant/app/components/review_table.py
++++ b/src/customs_assistant/app/components/review_table.py
+@@ -104,33 +104,20 @@ def create_review_table():
+     """Create the AG Grid review table."""
+     
+     columnDefs = [
+-
+         {
+             "headerName": t("table.line_number"), 
+             "field": "line_number", 
+             "width": 55, 
+             "sortable": True,
+-            "filter": True,
+             "pinned": "left",
+             "lockPinned": True
+         },
+-        {
+-            "headerName": "",
+-            "width": 40,
+-            "checkboxSelection": True,
+-            "headerCheckboxSelection": True,
+-            "pinned": "left",
+-            "lockPinned": True,
+-            "suppressMenu": True,
+-            "sortable": False,
+-        },
+         {
+             "headerName": t("table.description"), 
+             "field": "description", 
+             "editable": True, 
+             "minWidth": 180,
+             "flex": 2,
+-            "filter": True,
+             "pinned": "left",
+             "lockPinned": True
+         },
+@@ -181,6 +168,7 @@ def create_review_table():
+             "headerName": t("table.pref"), 
+             "field": "preference_eligible", 
+             "width": 75,
++            "cellDataType": False,
+             "valueFormatter": {"function": f"params.value ? 'Γ£ô {t('table.yes')}' : 'Γ£ù {t('table.no')}'"}
+         },
+         {
+@@ -241,7 +229,7 @@ def create_review_table():
+         html.Div(
+             html.Small([
+                 html.I(className="bi bi-info-circle me-1"),
+-                "Tip: Select rows using checkboxes for bulk actions"
++                "Tip: Click a row to view details, or hold Shift/Ctrl to select multiple rows for bulk actions"
+             ], className="text-muted"),
+             id="selection-hint",
+             className="mb-2",
+@@ -251,11 +239,17 @@ def create_review_table():
+         html.Div([
+             html.Span("Selected items: ", className="me-2 fw-bold"),
+             html.Span(id="bulk-selected-count", className="me-3"),
+-            dbc.ButtonGroup([
+-                dbc.Button([html.I(className="bi bi-check2-all me-2"), "Mark all reviewed"], id="btn-bulk-review", color="success", size="sm", outline=True),
+-                dbc.Button([html.I(className="bi bi-globe me-2"), "Set origin for all"], id="btn-bulk-origin", color="primary", size="sm", outline=True),
+-                dbc.Button([html.I(className="bi bi-arrow-repeat me-2"), "Re-classify selected"], id="btn-bulk-reclassify", color="warning", size="sm", outline=True),
+-            ]),
++            dbc.DropdownMenu(
++                label="Actions",
++                id="bulk-actions-dropdown",
++                color="secondary",
++                size="sm",
++                children=[
++                    dbc.DropdownMenuItem([html.I(className="bi bi-check2-all me-2"), "Mark all reviewed"], id="btn-bulk-review"),
++                    dbc.DropdownMenuItem([html.I(className="bi bi-globe me-2"), "Set origin for all"], id="btn-bulk-origin"),
++                    dbc.DropdownMenuItem([html.I(className="bi bi-arrow-repeat me-2"), "Re-classify selected"], id="btn-bulk-reclassify"),
++                ],
++            ),
+         ], id="bulk-actions-toolbar", className="mb-2 p-2 bg-light border rounded align-items-center", style={"display": "none"}),
+ 
+         # AG Grid table
+diff --git a/src/customs_assistant/app/pages/batch/callbacks_bulk.py b/src/customs_assistant/app/pages/batch/callbacks_bulk.py
+index 5a504fd..58bbaec 100644
+--- a/src/customs_assistant/app/pages/batch/callbacks_bulk.py
++++ b/src/customs_assistant/app/pages/batch/callbacks_bulk.py
+@@ -13,13 +13,17 @@
+     Output("bulk-actions-toolbar", "style"),
+     Output("bulk-selected-count", "children"),
+     Output("selection-hint", "style"),
++    Output("btn-bulk-review", "disabled"),
++    Output("btn-bulk-origin", "disabled"),
++    Output("btn-bulk-reclassify", "disabled"),
+     Input("batch-review-table", "selectedRows"),
+ )
+ def toggle_bulk_toolbar(selected_rows):
+-    """Show toolbar when >1 item selected."""
+-    if not selected_rows or len(selected_rows) < 2:
+-        return {"display": "none"}, "", {"display": "block"}
+-    return {"display": "flex"}, f"{len(selected_rows)} items", {"display": "none"}
++    """Update toolbar state based on selection."""
++    if not selected_rows:
++        return {"display": "flex"}, "0 items", {"display": "block"}, True, True, True
++    count = len(selected_rows)
++    return {"display": "flex"}, f"{count} items", {"display": "none"}, False, False, False
+ 
+ @app.callback(
+     Output("batch-review-table", "rowData", allow_duplicate=True),
+diff --git a/src/customs_assistant/app/pages/batch/callbacks_detail.py b/src/customs_assistant/app/pages/batch/callbacks_detail.py
+index 7de6dfe..9dba049 100644
+--- a/src/customs_assistant/app/pages/batch/callbacks_detail.py
++++ b/src/customs_assistant/app/pages/batch/callbacks_detail.py
+@@ -29,26 +29,37 @@
+     Output("detail-clarification-text", "children"),
+     Output("detail-selected-item", "data"),
+     Output("detail-status-badge", "children"),
+-    Input("batch-review-table", "selectedRows"),
++    Input("batch-review-table", "cellClicked"),
+     Input("batch-review-table", "rowData"),
+     State("lang-store", "data"),
++    State("detail-selected-item", "data"),
+     prevent_initial_call=True,
+ )
+-def show_row_details(selected_rows, row_data, lang_store):
++def show_row_details(cell_clicked, row_data, lang_store, current_item):
+     """Show details in side panel."""
+     # Note: Removed "detail-confidence-badge" and "detail-classification-reasoning" outputs
+     # as they are now part of "detail-classification-tree"
+ 
+-    if not selected_rows:
+-        return (False,) + (no_update,) * 17
+-
+-    # Distinguish which property triggered: selectedRows vs rowData
++    # Distinguish which property triggered: cellClicked vs rowData
+     trigger_prop = ctx.triggered[0]["prop_id"] if ctx.triggered else ""
+-    # Only open panel when user clicks a row (selectedRows change).
+-    # rowData changes (from polling) should update content but NOT reopen a closed panel.
+-    panel_open = True if "selectedRows" in trigger_prop else no_update
+ 
+-    row = selected_rows[0]
++    row = None
++    panel_open = no_update
++
++    if "cellClicked" in trigger_prop:
++        if not cell_clicked:
++            return (no_update,) * 18
++        row = cell_clicked.get("data")
++        panel_open = True
++    else:
++        # rowData changed, keep current item updated
++        if not current_item:
++            return (no_update,) * 18
++        row = current_item
++
++    if not row:
++        return (False,) + (no_update,) * 17
++
+     line_number = row.get("line_number")
+     if row_data and line_number is not None:
+         for r in row_data:
+diff --git a/src/customs_assistant/app/pages/batch/layout.py b/src/customs_assistant/app/pages/batch/layout.py
+index 5b2f0c0..da63cfb 100644
+--- a/src/customs_assistant/app/pages/batch/layout.py
++++ b/src/customs_assistant/app/pages/batch/layout.py
+@@ -45,11 +45,6 @@ def create_batch_view():
+         html.Div(id="review-section", children=[
+             dbc.Row([
+                 dbc.Col(html.H5(t("results.review_items")), width=True),
+-                dbc.Col([
+-                    dbc.Button([html.I(className="bi bi-download me-1"), t("results.csv")], id="btn-export-csv", color="success", size="sm", className="me-2"),
+-                    dbc.Button([html.I(className="bi bi-file-earmark-excel me-1"), "Excel"], id="btn-export-excel", color="success", size="sm", className="me-2"),
+-                    dbc.Button([html.I(className="bi bi-download me-1"), t("results.xml")], id="btn-export-xml", color="success", size="sm"),
+-                ], width="auto"),
+             ], className="align-items-center mb-2"),
+             
+             create_review_table(),
+diff --git a/tests/test_review_table_structure.py b/tests/test_review_table_structure.py
+index 7bd44e3..c0e3bb6 100644
+--- a/tests/test_review_table_structure.py
++++ b/tests/test_review_table_structure.py
+@@ -43,10 +43,8 @@ def test_create_review_table_structure():
+         assert len(col_defs) > 0
+         first_col = col_defs[0]
+ 
+-        # Check if the first column is the checkbox column
+-        assert first_col.get("field") == "checkbox", "First column should be 'checkbox'"
+-        assert first_col.get("checkboxSelection") is True
+-        assert first_col.get("headerCheckboxSelection") is True
++        # Check if the first column is the line number column
++        assert first_col.get("field") == "line_number", "First column should be 'line_number'"
+         assert first_col.get("pinned") == "left"
+ 
+         # Find selection hint
+@@ -60,37 +58,49 @@ def test_create_review_table_structure():
+         # small children: [html.I(...), "Tip: ..."]
+         hint_text_found = False
+         for child in small.children:
+-            if isinstance(child, str) and "Tip: Select rows using checkboxes for bulk actions" in child:
++            if isinstance(child, str) and "Tip: Click a row to view details" in child:
+                 hint_text_found = True
+                 break
+         assert hint_text_found, "Hint text not found in selection-hint"
+ 
+ def test_toggle_bulk_toolbar_logic():
++    # The new logic enables/disables buttons inside the single toolbar depending on selection
++    # Returns: ({"display": "flex"}, "X items", {"display": "none"}, True, True, True) if selected
++    # Or: ({"display": "flex"}, "0 items", {"display": "block"}, True, True, True) if none selected
++
+     # Test with no selection
+     res = toggle_bulk_toolbar(None)
+-    # Expected: toolbar hidden, count empty, hint visible
+-    # Returns: ({"display": "none"}, "", {"display": "block"})
+-    assert res[0] == {"display": "none"}
+-    assert res[1] == ""
++    assert res[0] == {"display": "flex"}
++    assert res[1] == "0 items"
+     assert res[2] == {"display": "block"}
++    # Verify buttons are disabled
++    assert res[3] is True
++    assert res[4] is True
++    assert res[5] is True
+ 
+     # Test with empty selection
+     res = toggle_bulk_toolbar([])
+-    assert res[0] == {"display": "none"}
+-    assert res[1] == ""
++    assert res[0] == {"display": "flex"}
++    assert res[1] == "0 items"
+     assert res[2] == {"display": "block"}
++    assert res[3] is True
+ 
+-    # Test with 1 item (should be hidden according to code: < 2)
++    # Test with 1 item
+     res = toggle_bulk_toolbar([{"line_number": 1}])
+-    assert res[0] == {"display": "none"}
+-    assert res[1] == ""
+-    assert res[2] == {"display": "block"}
++    assert res[0] == {"display": "flex"}
++    assert res[1] == "1 items"
++    assert res[2] == {"display": "none"}
++    # Verify buttons are enabled
++    assert res[3] is False
++    assert res[4] is False
++    assert res[5] is False
+ 
+     # Test with 2 items
+     res = toggle_bulk_toolbar([{"line_number": 1}, {"line_number": 2}])
+     assert res[0] == {"display": "flex"}
+     assert res[1] == "2 items"
+     assert res[2] == {"display": "none"}
++    assert res[3] is False
+ 
+ if __name__ == "__main__":
+     sys.exit(pytest.main([__file__]))
+diff --git a/tests/test_ui.py b/tests/test_ui.py
+new file mode 100644
+index 0000000..ea942df
+--- /dev/null
++++ b/tests/test_ui.py
+@@ -0,0 +1,54 @@
++from dash import html, dcc, Output, Input, State
++import dash_bootstrap_components as dbc
++from customs_assistant.app.app_factory import app
++from customs_assistant.app.pages.batch.layout import create_batch_view
++
++# Mocking i18n
++import customs_assistant.app.i18n
++customs_assistant.app.i18n.t = lambda *args, **kwargs: args[0]
++
++app.layout = html.Div([
++    create_batch_view()
++], style={"display": "block"})
++
++@app.callback(
++    Output("review-section", "style"),
++    Output("batch-review-table", "rowData"),
++    Output("upload-section", "style"),
++    Output("batch-view", "style"),
++    Input("btn-back-from-batch", "n_clicks"),
++)
++def show_table(n):
++    # Mock data to show table
++    mock_data = [
++        {
++            "line_number": 1,
++            "description": "Test item 1",
++            "taric_code": "0101210000",
++            "classification_confidence": "high",
++            "clarification_needed": "",
++            "origin_country": "US",
++            "preference_eligible": False,
++            "invoice_value": 100.0,
++            "duty_rate": 5.0,
++            "duty_amount": 5.0,
++            "status": "success"
++        },
++        {
++            "line_number": 2,
++            "description": "Test item 2",
++            "taric_code": "8471300000",
++            "classification_confidence": "medium",
++            "clarification_needed": "What is the memory capacity?",
++            "origin_country": "CN",
++            "preference_eligible": False,
++            "invoice_value": 500.0,
++            "duty_rate": 0.0,
++            "duty_amount": 0.0,
++            "status": "warning"
++        }
++    ]
++    return {"display": "block"}, mock_data, {"display": "none"}, {"display": "block"}
++
++if __name__ == "__main__":
++    app.run(debug=False, port=8050)
