@@ -49,14 +49,6 @@ Return the output in the following JSON format:
         "eu_duties_taxes": number
     }},
     "is_related_party": boolean,
-    "line_items": [
-        {{
-            "description": "string",
-            "quantity": number or null,
-            "unit_price": number or null,
-            "total_amount": number or null
-        }}
-    ],
     "missing_fields": ["list", "of", "missing", "critical", "fields"]
 }}
 

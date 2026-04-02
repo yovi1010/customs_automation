@@ -277,12 +277,6 @@ class ValuationResult(BaseModel):
     breakdown: Optional[ValuationBreakdown] = None
 
 
-class InvoiceLineItem(BaseModel):
-    description: str
-    quantity: Optional[float] = None
-    unit_price: Optional[float] = None
-    total_amount: Optional[float] = None
-
 class InvoiceAnalysis(BaseModel):
     """LLM analysis of invoice data."""
     base_price: Optional[float] = None
@@ -297,7 +291,6 @@ class InvoiceAnalysis(BaseModel):
     is_related_party: Optional[bool] = None
     manual_customs_value: Optional[Decimal] = None
     manual_method_details: Optional[str] = None
-    line_items: list[InvoiceLineItem] = Field(default_factory=list)
     confidence: ConfidenceLevel
 
 

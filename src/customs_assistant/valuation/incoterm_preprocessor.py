@@ -32,31 +32,10 @@ class IncotermPreprocessor:
         - Estimates insurance if not provided (0.3% of base price).
         - Adds warnings if freight cost is missing for FOB, FCA, FAS.
         """
-        incoterm = input_data.incoterm.upper() if input_data.incoterm else None
+        if not input_data.incoterm:
+            return input_data
 
-        if not incoterm or incoterm == "NOT_FOUND":
-            found_freight_line = False
-            if input_data.line_items:
-                for idx, item in enumerate(input_data.line_items):
-                    desc = item.description.lower() if item.description else ""
-                    if "freight" in desc or "transport" in desc or "shipping" in desc:
-                        amount = item.total_amount
-                        if amount is not None and amount > 0:
-                            amount_dec = Decimal(str(amount))
-                            input_data.additions.transport_to_border += amount_dec
-                            input_data.warnings.append(
-                                f"No Incoterm found — transport costs on invoice line {idx + 1} were included in customs value. Please verify."
-                            )
-                            found_freight_line = True
-                            break
-
-            if not found_freight_line and input_data.freight_to_eu_border is not None and input_data.freight_to_eu_border > 0:
-                input_data.additions.transport_to_border += input_data.freight_to_eu_border
-                input_data.warnings.append("No Incoterm found — transport costs on invoice line were included in customs value. Please verify.")
-                found_freight_line = True
-
-            if found_freight_line:
-                self._handle_insurance(input_data)
+        incoterm = input_data.incoterm.upper()
 
         if incoterm in ["EXW", "FOB", "FCA", "FAS"]:
             # Add freight to EU border if provided

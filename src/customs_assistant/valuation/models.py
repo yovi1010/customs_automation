@@ -2,7 +2,7 @@ from decimal import Decimal
 from datetime import date
 from typing import Optional, Union, List
 from pydantic import BaseModel, Field
-from customs_assistant.core.models import ValuationResult, ValuationBreakdown, InvoiceLineItem
+from customs_assistant.core.models import ValuationResult, ValuationBreakdown
 
 class Additions(BaseModel):
     """
@@ -52,7 +52,6 @@ class ValuationInput(BaseModel):
     relationship_justified: bool = False
     manual_customs_value: Optional[Decimal] = None
     manual_method_details: Optional[str] = None
-    line_items: List[InvoiceLineItem] = Field(default_factory=list)
     warnings: List[str] = Field(default_factory=list)
 
 class MethodNotApplicable(BaseModel):
