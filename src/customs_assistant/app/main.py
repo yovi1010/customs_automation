@@ -39,7 +39,7 @@ app.layout = dbc.Container([
     create_chat_view(),
     create_batch_view(),
     
-], fluid=True, className="p-0", style={"minHeight": "100vh", "backgroundColor": "#F8FAFC"})
+], fluid=True, className="p-0", style={"minHeight": "100vh", "backgroundColor": "#f8f9fa"})
 
 # Expose the Flask server for gunicorn
 server = app.server

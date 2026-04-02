@@ -17,15 +17,15 @@ def create_color_map():
         "styleConditions": [
             {
                 "condition": "params.value == 'high'",
-                "style": {"backgroundColor": "#DCFCE7", "color": "#166534", "fontWeight": "bold"},
+                "style": {"backgroundColor": "#d4edda", "color": "#155724", "fontWeight": "bold"},
             },
             {
                 "condition": "params.value == 'medium'",
-                "style": {"backgroundColor": "#FEF9C3", "color": "#854D0E", "fontWeight": "bold"},
+                "style": {"backgroundColor": "#fff3cd", "color": "#856404", "fontWeight": "bold"},
             },
             {
                 "condition": "params.value == 'low'",
-                "style": {"backgroundColor": "#FEE2E2", "color": "#991B1B", "fontWeight": "bold"},
+                "style": {"backgroundColor": "#f8d7da", "color": "#721c24", "fontWeight": "bold"},
             },
         ]
     }
@@ -211,12 +211,12 @@ def create_review_table():
             },
             "cellStyle": {
                 "styleConditions": [
-                    {"condition": "params.value && (params.value == 'error' || params.value.includes('ERROR'))", "style": {"backgroundColor": "#FEE2E2", "color": "#991B1B", "fontWeight": "500"}},
-                    {"condition": "params.value && (params.value == 'warning' || params.value.includes('WARNING'))", "style": {"backgroundColor": "#FEF9C3", "color": "#854D0E", "fontWeight": "500"}},
-                    {"condition": "params.value && (params.value == 'success' || params.value.includes('SUCCESS'))", "style": {"backgroundColor": "#DCFCE7", "color": "#166534", "fontWeight": "500"}},
-                    {"condition": "params.value && (params.value == 'pending' || params.value.includes('PENDING'))", "style": {"backgroundColor": "#F1F5F9", "color": "#64748B"}},
-                    {"condition": "params.value === 'reclassifying'", "style": {"backgroundColor": "#FEF9C3", "color": "#854D0E", "fontWeight": "500"}},
-                    {"condition": "params.value && (params.value == 'reviewed' || params.value.includes('REVIEWED'))", "style": {"backgroundColor": "#EFF6FF", "color": "#2563EB", "fontWeight": "500"}}
+                    {"condition": "params.value && (params.value == 'error' || params.value.includes('ERROR'))", "style": {"backgroundColor": "#f8d7da", "color": "#721c24", "fontWeight": "500"}},
+                    {"condition": "params.value && (params.value == 'warning' || params.value.includes('WARNING'))", "style": {"backgroundColor": "#fff3cd", "color": "#856404", "fontWeight": "500"}},
+                    {"condition": "params.value && (params.value == 'success' || params.value.includes('SUCCESS'))", "style": {"backgroundColor": "#d4edda", "color": "#155724", "fontWeight": "500"}},
+                    {"condition": "params.value && (params.value == 'pending' || params.value.includes('PENDING'))", "style": {"backgroundColor": "#e2e3e5", "color": "#383d41"}},
+                    {"condition": "params.value === 'reclassifying'", "style": {"backgroundColor": "#fff3cd", "color": "#856404", "fontWeight": "500"}},
+                    {"condition": "params.value && (params.value == 'reviewed' || params.value.includes('REVIEWED'))", "style": {"backgroundColor": "#cfe2ff", "color": "#084298", "fontWeight": "500"}}
                 ]
             }
         },
@@ -270,20 +270,20 @@ def create_review_table():
                         function(params) {
                             if (params.data && params.data.classification_confidence === 'low') {
                                 return {
-                                    'borderLeft': '4px solid #991B1B',
-                                    'backgroundColor': '#FEE2E2'
+                                    'borderLeft': '4px solid #dc3545',
+                                    'backgroundColor': '#fff5f5'
                                 };
                             }
                             if (params.data && params.data.classification_confidence === 'medium') {
                                 return {
-                                    'borderLeft': '4px solid #854D0E',
-                                    'backgroundColor': '#FEF9C3'
+                                    'borderLeft': '4px solid #ffc107',
+                                    'backgroundColor': '#fffbf0'
                                 };
                             }
                             if (params.data && params.data.clarification_needed && params.data.clarification_needed.length > 0) {
                                 return {
-                                    'backgroundColor': '#FEF9C3',
-                                    'borderLeft': '4px solid #854D0E'
+                                    'backgroundColor': '#fffbf0',
+                                    'borderLeft': '4px solid #ffc107'
                                 };
                             }
                             return null;

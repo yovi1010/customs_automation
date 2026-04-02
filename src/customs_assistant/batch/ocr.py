@@ -14,7 +14,7 @@ except ImportError:
     HAS_PYPDF = False
 
 try:
-    from mistralai.client import Mistral
+    from mistralai import Mistral
     HAS_MISTRAL = True
 except ImportError:
     HAS_MISTRAL = False
