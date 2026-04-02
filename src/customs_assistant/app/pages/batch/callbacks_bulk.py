@@ -18,7 +18,7 @@ from customs_assistant.core.session import CustomsAssistant
     Output("btn-bulk-reclassify", "disabled"),
     Input("batch-review-table", "selectedRows"),
 )
-def toggle_bulk_toolbar(selected_rows):
+def toggle_bulk_toolbar(selected_rows: list[dict] | None) -> tuple[dict, str, dict, bool, bool, bool]:
     """Update toolbar state based on selection."""
     if not selected_rows:
         return {"display": "flex"}, "0 items", {"display": "block"}, True, True, True

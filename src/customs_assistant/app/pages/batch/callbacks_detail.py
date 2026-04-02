@@ -35,7 +35,7 @@ from customs_assistant.app.i18n import t
     State("detail-selected-item", "data"),
     prevent_initial_call=True,
 )
-def show_row_details(cell_clicked, row_data, lang_store, current_item):
+def show_row_details(cell_clicked: dict | None, row_data: list[dict] | None, lang_store: str | None, current_item: dict | None) -> tuple:
     """Show details in side panel."""
     # Note: Removed "detail-confidence-badge" and "detail-classification-reasoning" outputs
     # as they are now part of "detail-classification-tree"
