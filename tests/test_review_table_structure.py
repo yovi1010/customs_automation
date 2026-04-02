@@ -43,8 +43,10 @@ def test_create_review_table_structure():
         assert len(col_defs) > 0
         first_col = col_defs[0]
 
-        # Check if the first column is the line number column
-        assert first_col.get("field") == "line_number", "First column should be 'line_number'"
+        # Check if the first column is the checkbox column
+        assert first_col.get("field") == "checkbox", "First column should be 'checkbox'"
+        assert first_col.get("checkboxSelection") is True
+        assert first_col.get("headerCheckboxSelection") is True
         assert first_col.get("pinned") == "left"
 
         # Find selection hint
@@ -58,49 +60,37 @@ def test_create_review_table_structure():
         # small children: [html.I(...), "Tip: ..."]
         hint_text_found = False
         for child in small.children:
-            if isinstance(child, str) and "Tip: Click a row to view details" in child:
+            if isinstance(child, str) and "Tip: Select rows using checkboxes for bulk actions" in child:
                 hint_text_found = True
                 break
         assert hint_text_found, "Hint text not found in selection-hint"
 
 def test_toggle_bulk_toolbar_logic():
-    # The new logic enables/disables buttons inside the single toolbar depending on selection
-    # Returns: ({"display": "flex"}, "X items", {"display": "none"}, True, True, True) if selected
-    # Or: ({"display": "flex"}, "0 items", {"display": "block"}, True, True, True) if none selected
-
     # Test with no selection
     res = toggle_bulk_toolbar(None)
-    assert res[0] == {"display": "flex"}
-    assert res[1] == "0 items"
+    # Expected: toolbar hidden, count empty, hint visible
+    # Returns: ({"display": "none"}, "", {"display": "block"})
+    assert res[0] == {"display": "none"}
+    assert res[1] == ""
     assert res[2] == {"display": "block"}
-    # Verify buttons are disabled
-    assert res[3] is True
-    assert res[4] is True
-    assert res[5] is True
 
     # Test with empty selection
     res = toggle_bulk_toolbar([])
-    assert res[0] == {"display": "flex"}
-    assert res[1] == "0 items"
+    assert res[0] == {"display": "none"}
+    assert res[1] == ""
     assert res[2] == {"display": "block"}
-    assert res[3] is True
 
-    # Test with 1 item
+    # Test with 1 item (should be hidden according to code: < 2)
     res = toggle_bulk_toolbar([{"line_number": 1}])
-    assert res[0] == {"display": "flex"}
-    assert res[1] == "1 items"
-    assert res[2] == {"display": "none"}
-    # Verify buttons are enabled
-    assert res[3] is False
-    assert res[4] is False
-    assert res[5] is False
+    assert res[0] == {"display": "none"}
+    assert res[1] == ""
+    assert res[2] == {"display": "block"}
 
     # Test with 2 items
     res = toggle_bulk_toolbar([{"line_number": 1}, {"line_number": 2}])
     assert res[0] == {"display": "flex"}
     assert res[1] == "2 items"
     assert res[2] == {"display": "none"}
-    assert res[3] is False
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__]))
