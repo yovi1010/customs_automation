@@ -22,7 +22,7 @@ from customs_assistant.app.app_factory import app
 logger = logging.getLogger(__name__)
 
 
-COUNTRY_TO_FTA = {
+COUNTRY_TO_FTA: dict[str, str] = {
     "united kingdom": "uk_eu",
     "uk": "uk_eu",
     "great britain": "uk_eu",
@@ -57,7 +57,7 @@ COUNTRY_TO_FTA = {
     State("origin-dispatch-country", "value"),
     prevent_initial_call=True,
 )
-def handle_origin_modals(trigger_data, skip_clicks, check_clicks, cancel_clicks, apply_clicks, is_open1, dispatch_country):
+def handle_origin_modals(trigger_data: dict | None, skip_clicks: int | None, check_clicks: int | None, cancel_clicks: int | None, apply_clicks: int | None, is_open1: bool | None, dispatch_country: str | None) -> tuple:
     """Manage opening, closing, and transitions between Modal 1 and Modal 2 based on FTA check."""
     triggered = ctx.triggered_id
 

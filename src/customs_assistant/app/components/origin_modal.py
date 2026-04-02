@@ -20,7 +20,7 @@ def _build_agreement_options():
     ]
 
 
-COMMON_COUNTRIES = [
+COMMON_COUNTRIES: list[str] = [
     "United Kingdom", "Japan", "Switzerland", "Vietnam", "South Korea", 
     "Singapore", "Turkey", "Norway", "Iceland", "Liechtenstein", "Canada",
     "United States", "China", "India", "Brazil", "Australia",
