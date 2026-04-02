@@ -100,6 +100,7 @@ class ValuationOrchestrator:
                 quantity=response_json.get("quantity"),
                 unit=response_json.get("unit"),
                 missing_fields=missing_fields,
+                line_items=response_json.get("line_items", []),
                 confidence=ConfidenceLevel.HIGH if not missing_fields else ConfidenceLevel.MEDIUM
             )
         except Exception as e:
@@ -340,7 +341,8 @@ class ValuationOrchestrator:
             deductions=deductions,
             buyer_seller_related=analysis.is_related_party or False,
             manual_customs_value=Decimal(str(analysis.manual_customs_value)) if analysis.manual_customs_value else None,
-            manual_method_details=analysis.manual_method_details
+            manual_method_details=analysis.manual_method_details,
+            line_items=analysis.line_items
         )
 
     async def calculate(
