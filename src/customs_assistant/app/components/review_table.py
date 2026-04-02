@@ -104,25 +104,13 @@ def create_review_table():
     """Create the AG Grid review table."""
     
     columnDefs = [
-
         {
             "headerName": t("table.line_number"), 
             "field": "line_number", 
             "width": 55, 
             "sortable": True,
-            "filter": True,
             "pinned": "left",
             "lockPinned": True
-        },
-        {
-            "headerName": "",
-            "width": 40,
-            "checkboxSelection": True,
-            "headerCheckboxSelection": True,
-            "pinned": "left",
-            "lockPinned": True,
-            "suppressMenu": True,
-            "sortable": False,
         },
         {
             "headerName": t("table.description"), 
@@ -130,7 +118,6 @@ def create_review_table():
             "editable": True, 
             "minWidth": 180,
             "flex": 2,
-            "filter": True,
             "pinned": "left",
             "lockPinned": True
         },
@@ -181,6 +168,7 @@ def create_review_table():
             "headerName": t("table.pref"), 
             "field": "preference_eligible", 
             "width": 75,
+            "cellDataType": False,
             "valueFormatter": {"function": f"params.value ? '✓ {t('table.yes')}' : '✗ {t('table.no')}'"}
         },
         {
@@ -241,7 +229,7 @@ def create_review_table():
         html.Div(
             html.Small([
                 html.I(className="bi bi-info-circle me-1"),
-                "Tip: Select rows using checkboxes for bulk actions"
+                "Tip: Click a row to view details, or hold Shift/Ctrl to select multiple rows for bulk actions"
             ], className="text-muted"),
             id="selection-hint",
             className="mb-2",
@@ -251,11 +239,17 @@ def create_review_table():
         html.Div([
             html.Span("Selected items: ", className="me-2 fw-bold"),
             html.Span(id="bulk-selected-count", className="me-3"),
-            dbc.ButtonGroup([
-                dbc.Button([html.I(className="bi bi-check2-all me-2"), "Mark all reviewed"], id="btn-bulk-review", color="success", size="sm", outline=True),
-                dbc.Button([html.I(className="bi bi-globe me-2"), "Set origin for all"], id="btn-bulk-origin", color="primary", size="sm", outline=True),
-                dbc.Button([html.I(className="bi bi-arrow-repeat me-2"), "Re-classify selected"], id="btn-bulk-reclassify", color="warning", size="sm", outline=True),
-            ]),
+            dbc.DropdownMenu(
+                label="Actions",
+                id="bulk-actions-dropdown",
+                color="secondary",
+                size="sm",
+                children=[
+                    dbc.DropdownMenuItem([html.I(className="bi bi-check2-all me-2"), "Mark all reviewed"], id="btn-bulk-review"),
+                    dbc.DropdownMenuItem([html.I(className="bi bi-globe me-2"), "Set origin for all"], id="btn-bulk-origin"),
+                    dbc.DropdownMenuItem([html.I(className="bi bi-arrow-repeat me-2"), "Re-classify selected"], id="btn-bulk-reclassify"),
+                ],
+            ),
         ], id="bulk-actions-toolbar", className="mb-2 p-2 bg-light border rounded align-items-center", style={"display": "none"}),
 
         # AG Grid table
