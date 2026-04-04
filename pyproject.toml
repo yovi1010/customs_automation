@@ -15,19 +15,17 @@ dependencies = [
     "pydantic>=2.0",
     "fastapi>=0.109",
     "uvicorn>=0.27",
-    "dash[async]>=2.14",
-    "dash-bootstrap-components>=1.5",
     "httpx>=0.26",
     "python-dotenv>=1.0",
     "chromadb>=0.4",
     "sqlite-utils>=3.35",
-    "dash-ag-grid",
     "pandas",
     "openpyxl",
     "pypdf",
     "duckdb>=0.10.0",
     "mistralai>=1.0.0",
     "defusedxml",
+    "python-fasthtml",
 ]
 
 [project.optional-dependencies]

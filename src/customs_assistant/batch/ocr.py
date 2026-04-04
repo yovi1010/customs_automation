@@ -209,7 +209,7 @@ class DocumentExtractor:
             else:
                 content_header = "Invoice Content (OCR):" if source == "mistral_ocr" else "Invoice Content:"
                 full_prompt = f"{prompt}\n\n{content_header}\n{text_content}{context_injection}"
-                response = await retry_async(provider.generate, full_prompt, json_mode=True)
+                response = await retry_async(provider.generate, full_prompt, json_mode=True, max_tokens=8192)
 
             # Clean response (remove markdown if present)
             cleaned = response.replace("```json", "").replace("```", "").strip()
@@ -217,17 +217,41 @@ class DocumentExtractor:
                 data = json.loads(cleaned, strict=False)
             except json.JSONDecodeError as je:
                 logger.error(f"JSON parsing failed: {je}. Raw response: {cleaned[:500]}")
-                # Try to extract JSON from the response if it's embedded in text
                 import re
+                
+                # Try to extract JSON from the response if it's embedded in text
                 json_match = re.search(r'\{.*\}', cleaned, re.DOTALL)
+                success_overall = False
+                data = {"items": []}
+                
                 if json_match:
                     try:
                         data = json.loads(json_match.group(), strict=False)
+                        success_overall = True
                         logger.info("Successfully extracted JSON from malformed response")
                     except json.JSONDecodeError:
+                        pass
+                
+                if not success_overall:
+                    # Robust fallback: extract individual item fragments
+                    logger.warning("JSON still invalid, attempting regex item extraction fallback")
+                    
+                    # Also attempt to find invoice_date
+                    date_match = re.search(r'"invoice_date"\s*:\s*"([^"]+)"', cleaned)
+                    if date_match:
+                        data["invoice_date"] = date_match.group(1)
+                        
+                    # Extract item objects safely via regex
+                    for match_obj in re.finditer(r'\{[^{}]*"description"[^{}]*\}', cleaned, re.DOTALL):
+                        try:
+                            # Use strict=False to handle potential control characters
+                            item_data = json.loads(match_obj.group(), strict=False)
+                            data["items"].append(item_data)
+                        except json.JSONDecodeError:
+                            pass
+                    
+                    if not data["items"]:
                         raise ValueError(f"Could not parse LLM response as JSON. Response started with: {cleaned[:200]}")
-                else:
-                    raise ValueError(f"Could not parse LLM response as JSON. Response started with: {cleaned[:200]}")
             # Parse invoice date (DD-MM-YYYY format)
             invoice_date = None
             raw_date = data.get("invoice_date")

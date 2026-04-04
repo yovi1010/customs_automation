@@ -1,3 +1,0 @@
-"""
-Dash UI components.
-"""

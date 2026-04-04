@@ -62,6 +62,12 @@ class BatchProcessor:
             if stale_keys:
                 logger.info(f"Cleaned up {len(stale_keys)} stale batch jobs.")
 
+    def clear_jobs(self):
+        """Clear all active and completed jobs from the processor's memory."""
+        with self._lock:
+            self.jobs.clear()
+            logger.info("Cleared all batch jobs manually.")
+
     def submit_job(self, invoice: UploadedInvoice, origin_config: Optional[dict] = None, language: str = "en") -> str:
         """
         Submit an invoice for batch processing.
