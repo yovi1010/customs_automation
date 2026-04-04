@@ -14,9 +14,10 @@ for p in paths_to_add:
         sys.path.insert(0, p)
 
 from fasthtml.common import *
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.staticfiles import StaticFiles
 from customs_assistant.core.logging_config import setup_logging
-from app.i18n import t
+from app.i18n import t, set_lang, get_lang
 from app.state import assistant, batch_processor
 from customs_assistant.batch.models import UploadedInvoice
 from app.pages.landing.routes import render_landing
@@ -25,7 +26,13 @@ from app.pages.batch.fasthtml_routes import render_batch_page, FileQueueList, ba
 import datetime
 import asyncio
 from starlette.datastructures import UploadFile
-from starlette.responses import PlainTextResponse, Response
+from starlette.responses import PlainTextResponse, Response, RedirectResponse
+
+# -- Language Detection Hook --
+async def set_lang_hook(session):
+    """FastHTML before-ware to set language from session."""
+    lang = session.get('lang', 'bg')
+    set_lang(lang)
 
 # Initialize logging
 log_file = setup_logging()
@@ -44,11 +51,19 @@ hdrs = (
 )
 
 # Initialize FastHTML app
-app, rt = fast_app(hdrs=hdrs, live=True, static_path="app")
+# Using secret_key for session stability and before=set_lang_hook for i18n
+app, rt = fast_app(
+    hdrs=hdrs, 
+    live=True, 
+    static_path="app", 
+    before=Beforeware(set_lang_hook),
+    secret_key=os.environ.get("SESSION_SECRET", "customs-assistant-dev-secret")
+)
 
 def create_header():
     """Recreate the Dash application header using FastHTML's tags."""
-    # Dash's Navbar(Container(NavbarBrand, Nav(Dropdown, Button, Button)))
+    # current_lang = get_lang()  # Already available via context from set_lang_hook
+    
     return Header(
         Nav(
             Div(
@@ -60,15 +75,16 @@ def create_header():
                     Ul(
                         # Language Switcher Dropdown (Standard Bootstrap Dropdown logic)
                         Li(
-                            A("Language / Език", cls="nav-link dropdown-toggle", href="#", role="button", data_bs_toggle="dropdown", aria_expanded="false"),
+                            A(f"Language / {t('header.lang_switch')}", cls="nav-link dropdown-toggle", href="#", role="button", data_bs_toggle="dropdown", aria_expanded="false"),
                             Ul(
-                                Li(A("English", cls="dropdown-item", id="lang-en", href="#")),
-                                Li(A("Български", cls="dropdown-item", id="lang-bg", href="#")),
+                                Li(A("English", cls="dropdown-item", id="lang-en", href="#", hx_post="/i18n/switch/en", hx_target="body", hx_push_url="true")),
+                                Li(A("Български", cls="dropdown-item", id="lang-bg", href="#", hx_post="/i18n/switch/bg", hx_target="body", hx_push_url="true")),
                                 cls="dropdown-menu"
                             ),
                             cls="nav-item dropdown me-2"
                         ),
                         # Session Stage info
+                        # ... other items ...
                         Li(
                             Button(I(cls="bi bi-geo-alt-fill"), cls="btn btn-info btn-sm me-2", title="Origin configured", id="session-stage"),
                             cls="nav-item d-flex align-items-center"
@@ -97,7 +113,6 @@ def create_header():
 
 def layout(*c):
     """Base layout function that wraps all page content."""
-    # fluid=True, className="p-0", style={"minHeight": "100vh", "backgroundColor": "#f8f9fa"}
     return Main(
         create_header(),
         Div(*c, id="main-content"),
@@ -106,6 +121,14 @@ def layout(*c):
     )
 
 # -- Routes --
+
+@rt("/i18n/switch/{lang}")
+async def post(request, lang: str, session):
+    session['lang'] = lang
+    set_lang(lang)
+    # Redirect back to where we came from, or home
+    referer = request.headers.get('referer', '/')
+    return RedirectResponse(url=referer, status_code=303)
 
 @rt("/session/clear")
 async def post():
@@ -126,11 +149,11 @@ async def post():
     return RedirectResponse(url="/", status_code=303)
 
 @rt("/")
-def get_landing():
+async def get():
     return layout(render_landing())
 
 @rt("/chat")
-def get_chat():
+async def get_chat():
     return layout(render_chat_page())
 
 @rt("/chat/message")
@@ -158,7 +181,7 @@ async def post(content: str):
             session_id=session_id,
             message=content,
             image_base64=None,
-            language="bg"  # Assuming Bulgarian default, per the Dash flow
+            language=get_lang()
         )
         assistant_text = response.message
         if response.input_prompt and not response.message:
@@ -178,7 +201,7 @@ async def post(content: str):
     return user_bubble, assistant_bubble
 
 @rt("/batch")
-def get_batch():
+async def get_batch():
     return layout(render_batch_page())
 
 @rt("/batch/upload")
@@ -234,7 +257,7 @@ async def post():
         additional_context="Processed via FastHTML Batch"
     )
     
-    job_id = batch_processor.submit_job(invoice, origin_config={"check_origin": False}, language="en")
+    job_id = batch_processor.submit_job(invoice, origin_config={"check_origin": False}, language=get_lang())
     
     # Replace the batch view content with the progress container
     return UploadProgressContainer(job_id)
@@ -281,7 +304,7 @@ async def post(ocr_text: str = ""):
         ocr_verified=True
     )
     
-    job_id = batch_processor.submit_job(invoice, origin_config={"check_origin": False}, language="en")
+    job_id = batch_processor.submit_job(invoice, origin_config={"check_origin": False}, language=get_lang())
     return UploadProgressContainer(job_id)
 
 @rt("/batch/file/{id}/stream")

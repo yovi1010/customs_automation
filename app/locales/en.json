@@ -97,7 +97,8 @@
     },
     "header": {
         "title": "Customs Assistant",
-        "new_session": "New Session"
+        "new_session": "New Session",
+        "lang_switch": "Language"
     },
     "tabs": {
         "classification": "Classification",

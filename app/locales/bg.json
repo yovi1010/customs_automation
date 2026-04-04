@@ -97,7 +97,8 @@
     },
     "header": {
         "title": "Митнически Асистент",
-        "new_session": "Нова Сесия"
+        "new_session": "Нова Сесия",
+        "lang_switch": "Език"
     },
     "tabs": {
         "classification": "Класификация",

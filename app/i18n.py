@@ -2,6 +2,7 @@
 Internationalization — loads translations from JSON locale files.
 """
 
+from contextvars import ContextVar
 import json
 from pathlib import Path
 
@@ -16,6 +17,30 @@ for locale_file in _LOCALES_DIR.glob("*.json"):
 
 DEFAULT_LANG = 'bg'
 
+# Per-request language storage
+_current_lang: ContextVar[str] = ContextVar('current_lang', default=DEFAULT_LANG)
+
+def set_lang(lang: str):
+    """Set the current language for this context."""
+    _current_lang.set(lang)
+
+def get_lang() -> str:
+    """Get the current language for this context, with a fallback to the session."""
+    lang = _current_lang.get()
+    
+    # ContextVar might not propagate correctly across all async/sync boundaries in FastHTML
+    # Fallback to checking the current request's session directly if available
+    try:
+        from fasthtml.common import get_request
+        req = get_request()
+        if req and hasattr(req, 'session'):
+            session_lang = req.session.get('lang')
+            if session_lang:
+                return session_lang
+    except Exception:
+        pass
+        
+    return lang
 
 def t(key: str, lang: str = None) -> str:
     """
@@ -29,7 +54,7 @@ def t(key: str, lang: str = None) -> str:
         str: The translated string or a formatted fallback if not found.
     """
     if lang is None:
-        lang = DEFAULT_LANG
+        lang = get_lang()
 
     parts = key.split('.')
     # Try getting the language dict, fallback to default language, then empty dict
