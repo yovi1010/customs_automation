@@ -1,14 +1,7 @@
 from fasthtml.common import *
 from app.i18n import t
 
-# Bootstrap Helper Components
-Card = lambda *c, **kwargs: Div(*c, cls=f"card {kwargs.get('cls', '')}", **{k: v for k, v in kwargs.items() if k != 'cls'})
-CardHeader = lambda *c, **kwargs: Div(*c, cls=f"card-header {kwargs.get('cls', '')}", **{k: v for k, v in kwargs.items() if k != 'cls'})
-CardBody = lambda *c, **kwargs: Div(*c, cls=f"card-body {kwargs.get('cls', '')}", **{k: v for k, v in kwargs.items() if k != 'cls'})
-
 # Phase 1: Simple Database for Session-based chat history
-# In a real app, this would be tied to session['session_id']
-# We'll use a local sqlite db for now.
 db = database('data/chat_history.db')
 messages = db.t.messages
 if messages not in db.t:
@@ -20,140 +13,205 @@ if messages not in db.t:
         pk='id'
     )
     # Mock some data for the first time
-    messages.insert(role="assistant", content=t("chat.welcome"), timestamp="19:00:00")
-    messages.insert(role="assistant", content=t("chat.ask_product"), timestamp="19:00:01")
+    messages.insert(role="assistant", content="welcome", timestamp="19:00:00")
 
 def ChatMessage(msg):
-    """Component to render a single message bubble."""
-    # Use existing CSS classes: .chat-bubble, .chat-bubble-user, .chat-bubble-assistant
+    """Component to render a single message bubble following Vibe UI."""
     is_user = msg['role'] == "user"
-    cls = "chat-bubble-user ms-auto" if is_user else "chat-bubble-assistant"
+    is_welcome = msg['content'] == "welcome"
     
+    avatar_icon = "bi-person" if is_user else "bi-box-seam"
+    msg_cls = "vibe-msg-user" if is_user else ""
+    bubble_cls = "vibe-user-bubble" if is_user else "vibe-assistant-bubble"
+    
+    if is_welcome:
+        content = Div(
+            P("👋 Welcome to Customs Assistant!", style="font-weight: 700; color: var(--vibe-slate-900); margin-bottom: 0.5rem;"),
+            P("I'll help you with:", style="margin-bottom: 0.5rem;"),
+            Ul(
+                Li(Span("Classification", style="font-weight: 700; color: var(--vibe-slate-800);"), " - Find the correct TARIC code"),
+                Li(Span("Origin", style="font-weight: 700; color: var(--vibe-slate-800);"), " - Check preferential treatment"),
+                Li(Span("Valuation", style="font-weight: 700; color: var(--vibe-slate-800);"), " - Calculate customs value"),
+                style="list-style: disc; padding-left: 1.25rem; margin-bottom: 1rem; color: var(--vibe-slate-600);"
+            ),
+            P("What product would you like to classify?", style="font-weight: 600; color: var(--vibe-slate-900);"),
+            P("Describe it in detail (material, function, intended use) or upload an image.", style="font-size: 0.75rem; color: var(--vibe-slate-500); font-style: italic; margin-top: 0.25rem;"),
+        )
+    else:
+        content = P(msg['content'], style="white-space: pre-wrap; margin-bottom: 0;")
+
     return Div(
+        Div(I(cls=f"bi {avatar_icon}"), cls="vibe-avatar") if not is_user else None,
+        Div(content, cls=f"vibe-bubble {bubble_cls}"),
+        cls=f"vibe-msg {msg_cls} animate-in",
+        id=f"msg-{msg['id']}" if 'id' in msg else None
+    )
+
+def ChatLoading(msg_id):
+    """Component to render a loading state for the assistant."""
+    return Div(
+        Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
         Div(
-            Div(msg['content'], cls="chat-bubble-content"),
-            Span(msg['timestamp'], cls="chat-timestamp") if msg.get('timestamp') else None,
-            cls=f"chat-bubble {cls} mb-3"
+            Div(
+                Div(cls="vibe-typing-dot"),
+                Div(cls="vibe-typing-dot"),
+                Div(cls="vibe-typing-dot"),
+                cls="vibe-typing-indicator"
+            ),
+            Div(
+                Div("Understanding your requests......", cls="vibe-loading-msg"),
+                Div("Retrieving the documents.....", cls="vibe-loading-msg"),
+                Div("Analyzing the documents ......", cls="vibe-loading-msg"),
+                Div("Finalizing .....", cls="vibe-loading-msg"),
+                cls="vibe-loading-text-container"
+            ),
+            cls="vibe-bubble vibe-assistant-bubble"
         ),
-        cls="d-flex w-100"
+        cls="vibe-msg animate-in",
+        id=f"msg-{msg_id}",
+        hx_get=f"/chat/process/{msg_id}",
+        hx_trigger="load",
+        hx_swap="outerHTML"
     )
 
-def ChatArea(history):
-    """Left panel: Chat history and input."""
-    return Card(
-        CardHeader(
-            Div(
-                Span(t("header.title"), cls="fw-bold"), # Using header title as placeholder for chat title
-                Button(
-                    I(cls="bi bi-arrow-clockwise me-1"), 
-                    t("chat.new_conversation"), 
-                    id="btn-new-conversation", 
-                    cls="btn btn-link btn-sm text-muted p-0 ms-auto"
-                ),
-                cls="d-flex align-items-center w-100"
-            ),
-            cls="bg-white border-bottom"
-        ),
-        CardBody(
-            # Scrollable History Window
-            Div(
-                *[ChatMessage(m) for m in history],
-                id="chat-history",
-                style="height: 500px; overflow-y: auto; padding: 15px; background-color: #fcfcfc;"
-            ),
-            Hr(),
-            # Input Form (HTMX powered per FastHTML standards)
-            Form(
-                Div(
-                    Span(
-                        I(cls="bi bi-image"),
-                        cls="btn btn-outline-secondary", 
-                        style="border-radius: 0; border-right: none;"
-                    ),
-                    Textarea(
-                        id="user-input", 
-                        name="content",
-                        placeholder=t("chat.placeholder"), 
-                        cls="form-control", 
-                        style="border-radius: 0; resize: none; height: 38px;",
-                        rows="1"
-                    ),
-                    Button(
-                        t("chat.send"), 
-                        id="btn-send", 
-                        cls="btn btn-primary",
-                        style="border-radius: 0;"
-                    ),
-                    cls="input-group"
-                ),
-                hx_post="/chat/message", 
-                hx_target="#chat-history", 
-                hx_swap="beforeend",
-                cls="mt-auto"
-            ),
-            Small(t("chat.press_enter"), cls="text-muted mt-2 d-block", style="font-size: 0.75rem"),
-            cls="d-flex flex-column h-100"
-        ),
-        cls="h-100 border-0 shadow-sm"
+def TabButton(label, icon_cls, active=False, hx_get=None, hx_target=None):
+    cls = "vibe-tab-btn"
+    if active: cls += " active"
+    return Button(
+        I(cls=f"bi {icon_cls}"),
+        label,
+        cls=cls,
+        hx_get=hx_get,
+        hx_target=hx_target,
+        hx_swap="innerHTML"
     )
 
-def ResultsPanel():
-    """Right panel: Classification results, ECJ, BTI tabs."""
-    return Card(
-        CardBody(
-            # Top Actions
+def ClassificationContent():
+    """Default content for Classification tab."""
+    return Div(
+        # Empty state by default
+        Div(
+            P("Describe a product to classify it.", style="color: var(--vibe-slate-600); margin-bottom: 1rem;"),
+            P("Click an example to try:", style="font-size: 0.875rem; color: var(--vibe-slate-500); margin-bottom: 0.75rem;"),
             Div(
-                Div(
-                    Div(Button(I(cls="bi bi-arrows-fullscreen"), " Expand", cls="btn btn-outline-primary btn-sm w-100"), cls="col-4"),
-                    Div(Button(t("results.export_audit"), cls="btn btn-secondary btn-sm w-100"), cls="col-8"),
-                    cls="row g-2 mb-3"
-                ),
-                cls="flex-shrink-0"
+                A("Wooden Pallets", cls="vibe-example-btn", hx_post="/chat/message?content=Дървени палети за транспорт, плоски", hx_target="#chat-area", hx_swap="beforeend"),
+                A("T-shirt", cls="vibe-example-btn", hx_post="/chat/message?content=Cotton T-shirt", hx_target="#chat-area", hx_swap="beforeend"),
+                A("Battery", cls="vibe-example-btn", hx_post="/chat/message?content=Lithium-ion battery for laptop", hx_target="#chat-area", hx_swap="beforeend"),
+                cls="vibe-example-list"
             ),
-            # Pills Navigation
-            Nav(
-                A(f"📦 {t('tabs.classification')}", cls="nav-link active py-2", href="#"),
-                A(f"🌍 {t('tabs.origin')}", cls="nav-link py-2", href="#"),
-                A(f"⚖️ {t('tabs.ecj')}", cls="nav-link py-2", href="#"),
-                A(f"📋 {t('tabs.bti')}", cls="nav-link py-2", href="#"),
-                cls="nav nav-pills nav-fill mb-4 border rounded p-1 bg-light",
-                style="font-size: 0.85rem;"
-            ),
-            # Content Area
-            Div(
-                Div(
-                    P(t("chat.describe_product"), cls="text-muted text-center mt-5"),
-                    # Example badges pattern
-                    Div(
-                        Span("Example: Knife", cls="badge bg-light text-primary me-1 mb-1 p-2 border", style="cursor: pointer"),
-                        Span("Example: T-Shirt", cls="badge bg-light text-primary me-1 mb-1 p-2 border", style="cursor: pointer"),
-                        Span("Example: Battery", cls="badge bg-light text-primary mb-1 p-2 border", style="cursor: pointer"),
-                        cls="text-center mt-3"
-                    ),
-                    cls="tab-pane active"
-                ),
-                cls="tab-content flex-grow-1 overflow-auto"
-            ),
-            cls="d-flex flex-column h-100"
+            cls="vibe-empty-state animate-in"
         ),
-        cls="h-100 border-0 shadow-sm"
+        cls="vibe-panel-content",
+        id="result-content"
     )
 
 def render_chat_page():
-    """Complete Chat View Layout."""
-    history = messages() # Fetch all from db
+    """Complete Chat View Layout using Vibe UI."""
+    history = messages()
     
     return Div(
-        # Navigation
-        A(I(cls="bi bi-arrow-left me-2"), t("chat.back"), href="/", cls="btn btn-link text-decoration-none mb-3"),
-        
-        # Two-column layout
+        # Top Bar
         Div(
-            Div(ChatArea(history), cls="col-md-6 d-flex flex-column px-2"),
-            Div(ResultsPanel(), cls="col-md-6 d-flex flex-column px-2"),
-            cls="row g-0 flex-nowrap",
-            style="height: calc(100vh - 180px); min-height: 600px;"
+            A(I(cls="bi bi-arrow-left"), "Back", href="/", cls="vibe-back-btn"),
+            Div(
+                Span(cls="vibe-status-dot"),
+                "Session Active",
+                cls="vibe-session-status"
+            ),
+            cls="vibe-top-bar"
         ),
-        cls="container-fluid px-4 py-3",
+        
+        # Split View
+        Div(
+            # Left: Chat Panel
+            Div(
+                # Chat Header
+                Div(
+                    H3("Investigation", cls="vibe-panel-title"),
+                    Button(I(cls="bi bi-arrow-clockwise"), "New", cls="vibe-new-btn", hx_post="/session/clear", hx_target="body"),
+                    cls="vibe-panel-header"
+                ),
+                # Messages Area
+                Div(
+                    *[ChatMessage(m) for m in history],
+                    id="chat-area",
+                    cls="vibe-chat-area"
+                ),
+                # Input Area
+                Div(
+                    Div(
+                        # Hidden File Input for Drag & Drop / Image Button
+                        Input(type="file", id="chat-file-input", name="file", style="display: none;", 
+                              hx_post="/chat/upload", hx_target="#chat-area", hx_swap="beforeend",
+                              hx_on_change="this.form.requestSubmit()"),
+                        
+                        # Image Upload Button
+                        Button(I(cls="bi bi-image"), cls="vibe-input-action", 
+                               onclick="document.getElementById('chat-file-input').click()",
+                               type="button"),
+                        
+                        # Text Input
+                        Input(
+                            id="user-input",
+                            name="content",
+                            placeholder="Describe the product to classify or drop a file...",
+                            cls="vibe-input",
+                            hx_on_keydown="if(event.key=='Enter'){ document.getElementById('send-trigger').click(); event.preventDefault(); }"
+                        ),
+                        
+                        # Send Button
+                        Button(
+                            I(cls="bi bi-send-fill"),
+                            id="send-trigger",
+                            cls="vibe-send-btn",
+                            hx_post="/chat/message",
+                            hx_target="#chat-area",
+                            hx_swap="beforeend",
+                            hx_include="#user-input",
+                            onclick="setTimeout(() => { document.getElementById('user-input').value = '' }, 10)"
+                        ),
+                        cls="vibe-input-wrapper",
+                        id="chat-input-wrapper",
+                        # Drag & Drop Events
+                        hx_on_dragover="event.preventDefault(); this.classList.add('dragover')",
+                        hx_on_dragleave="this.classList.remove('dragover')",
+                        hx_on_drop="""
+                            event.preventDefault(); 
+                            this.classList.remove('dragover');
+                            const files = event.dataTransfer.files;
+                            if(files.length > 0) {
+                                const fileInput = document.getElementById('chat-file-input');
+                                fileInput.files = files;
+                                // Trigger formal htmx request via the hidden input
+                                htmx.trigger(fileInput, 'change');
+                            }
+                        """
+                    ),
+                    cls="vibe-input-container"
+                ),
+                cls="vibe-panel"
+            ),
+            
+            # Right: Results Panel
+            Div(
+                # Tabs Bar
+                Div(
+                    Div(
+                        TabButton("Classification", "bi-box", active=True, hx_get="/chat/tabs/classification", hx_target="#result-content"),
+                        TabButton("Origin", "bi-globe", hx_get="/chat/tabs/origin", hx_target="#result-content"),
+                        TabButton("ECJ", "bi-bank", hx_get="/chat/tabs/ecj", hx_target="#result-content"),
+                        TabButton("BTI", "bi-file-earmark-text", hx_get="/chat/tabs/bti", hx_target="#result-content"),
+                        cls="vibe-tabs-list"
+                    ),
+                    Button("Export Audit Trail", cls="vibe-export-btn"),
+                    cls="vibe-tabs-bar"
+                ),
+                ClassificationContent(),
+                cls="vibe-panel"
+                ),
+            cls="vibe-split-view"
+        ),
+        cls="vibe-container",
         id="chat-view"
     )
+

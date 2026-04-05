@@ -108,6 +108,7 @@
     },
     "landing": {
         "what_needed": "What do you need?",
+        "select_workflow": "Select a workflow to begin classifying items, extracting data, or investigating complex customs scenarios.",
         "investigate": "Investigate",
         "complex_items": "Complex or new items",
         "interactive": "Interactive reasoning",

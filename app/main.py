@@ -21,7 +21,7 @@ from app.i18n import t, set_lang, get_lang
 from app.state import assistant, batch_processor
 from customs_assistant.batch.models import UploadedInvoice
 from app.pages.landing.routes import render_landing
-from app.pages.chat.fasthtml_routes import render_chat_page, ChatMessage, messages
+from app.pages.chat.fasthtml_routes import render_chat_page, ChatMessage, ChatLoading, messages
 from app.pages.batch.fasthtml_routes import render_batch_page, FileQueueList, batch_files, UploadProgressContainer, ReviewTable, OcrVerificationPanel, OcrLoadingContainer
 import datetime
 import asyncio
@@ -45,70 +45,94 @@ hdrs = (
     Link(rel="stylesheet", href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css"),
     Script(src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"),
     Link(rel="stylesheet", href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css"),
-    Link(rel="stylesheet", href="/assets/styles.css"),
-    Link(rel="stylesheet", href="/assets/custom.css"),
+    Link(rel="stylesheet", href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"),
+    Link(rel="stylesheet", href="/assets/styles.css?v=1.1"),
+    Link(rel="stylesheet", href="/assets/custom.css?v=1.1"),
     Title("Customs Assistant")
 )
 
 # Initialize FastHTML app
-# Using secret_key for session stability and before=set_lang_hook for i18n
+# live=False prevents the common Starlette/Uvicorn WebSocket disconnect RuntimeError on Windows.
 app, rt = fast_app(
     hdrs=hdrs, 
-    live=True, 
+    live=False, 
     static_path="app", 
     before=Beforeware(set_lang_hook),
     secret_key=os.environ.get("SESSION_SECRET", "customs-assistant-dev-secret")
 )
 
 def create_header():
-    """Recreate the Dash application header using FastHTML's tags."""
-    # current_lang = get_lang()  # Already available via context from set_lang_hook
+    """Recreate the application header to match the premium design."""
+    current_lang = get_lang()
+    lang_label = "English" if current_lang == "en" else "Български"
     
     return Header(
         Nav(
             Div(
                 # Navbar Brand
-                A(f"🛃 {t('header.title')}", cls="navbar-brand ms-2", href="/"),
+                A(
+                    Div(I(cls="bi bi-package"), cls="brand-icon"),
+                    t('header.title'),
+                    cls="navbar-brand-custom", 
+                    href="/"
+                ),
                 
                 # App navigation items
                 Div(
                     Ul(
-                        # Language Switcher Dropdown (Standard Bootstrap Dropdown logic)
+                        # Language Switcher
                         Li(
-                            A(f"Language / {t('header.lang_switch')}", cls="nav-link dropdown-toggle", href="#", role="button", data_bs_toggle="dropdown", aria_expanded="false"),
+                            A(
+                                I(cls="bi bi-globe me-2"),
+                                Span(lang_label),
+                                cls="btn-language dropdown-toggle", 
+                                href="#", 
+                                role="button", 
+                                data_bs_toggle="dropdown"
+                            ),
                             Ul(
-                                Li(A("English", cls="dropdown-item", id="lang-en", href="#", hx_post="/i18n/switch/en", hx_target="body", hx_push_url="true")),
-                                Li(A("Български", cls="dropdown-item", id="lang-bg", href="#", hx_post="/i18n/switch/bg", hx_target="body", hx_push_url="true")),
-                                cls="dropdown-menu"
+                                Li(A("English", 
+                                     cls=f"dropdown-item {'active' if current_lang == 'en' else ''}", 
+                                     hx_post="/i18n/switch/en", hx_target="body")),
+                                Li(A("Български", 
+                                     cls=f"dropdown-item {'active' if current_lang == 'bg' else ''}", 
+                                     hx_post="/i18n/switch/bg", hx_target="body")),
+                                cls="dropdown-menu dropdown-menu-end"
                             ),
                             cls="nav-item dropdown me-2"
                         ),
-                        # Session Stage info
-                        # ... other items ...
+                        # Location/Origin Badge
                         Li(
-                            Button(I(cls="bi bi-geo-alt-fill"), cls="btn btn-info btn-sm me-2", title="Origin configured", id="session-stage"),
+                            Div(
+                                I(cls="bi bi-geo-alt-fill"), 
+                                cls="btn-origin-badge me-2", 
+                                title="Origin configured", 
+                                id="session-stage"
+                            ),
                             cls="nav-item d-flex align-items-center"
                         ),
-                        # New Session (HTMX reset)
+                        # New Session Button
                         Li(
-                            Button(t("header.new_session"), 
-                                   cls="btn btn-secondary btn-sm", 
-                                   id="btn-new-session", 
-                                   hx_post="/session/clear", 
-                                   hx_target="body", 
-                                   hx_push_url="true",
-                                   hx_confirm="Are you sure you want to clear your current progress and start a new session?"),
+                            Button(
+                                I(cls="bi bi-plus-lg me-1"), 
+                                t("header.new_session"), 
+                                cls="btn-new-session", 
+                                hx_post="/session/clear", 
+                                hx_target="body", 
+                                hx_confirm="Are you sure you want to clear your current progress and start a new session?"
+                            ),
                             cls="nav-item d-flex align-items-center"
                         ),
-                        cls="navbar-nav ms-auto mb-2 mb-lg-0"
+                        cls="navbar-nav ms-auto mb-0 align-items-center flex-row"
                     ),
-                    cls="collapse navbar-collapse",
-                    id="navbarContent"
+                    cls="ms-auto", # No collapse needed for these few items
+                    id="navbar-content"
                 ),
-                cls="container-fluid"
+                cls="container-fluid px-0 d-flex align-items-center justify-content-between"
             ),
-            cls="navbar navbar-expand-lg navbar-dark bg-dark mb-3"
-        )
+            cls="navbar navbar-expand navbar-custom"
+        ),
+        cls="vibe-header"
     )
 
 def layout(*c):
@@ -116,8 +140,7 @@ def layout(*c):
     return Main(
         create_header(),
         Div(*c, id="main-content"),
-        cls="container-fluid p-0",
-        style="min-height: 100vh; background-color: #f8f9fa;"
+        cls="p-0"
     )
 
 # -- Routes --
@@ -169,6 +192,35 @@ async def post(content: str):
     )
     user_bubble = ChatMessage(user_msg)
     
+    # Store a placeholder for the assistant message
+    assistant_placeholder = messages.insert(
+        role="assistant",
+        content="...", # Placeholder text
+        timestamp=datetime.datetime.now().strftime("%H:%M:%S")
+    )
+    
+    # Return user bubble and a loading state for the assistant
+    return user_bubble, ChatLoading(assistant_placeholder['id'])
+
+@rt("/chat/process/{msg_id}")
+async def get(msg_id: int):
+    # Find the placeholder message
+    placeholder_msg = messages.get(msg_id)
+    if not placeholder_msg:
+        return "Message not found"
+        
+    # Get the preceding user message to process it
+    # We look for the latest 'user' message in the DB
+    all_msgs = list(messages())
+    user_msg = None
+    for m in reversed(all_msgs):
+        if m['role'] == 'user':
+            user_msg = m
+            break
+            
+    if not user_msg:
+        return ChatMessage({"role": "assistant", "content": "Error: No user message found to process."})
+
     # Ensure a session exists
     session_id = getattr(app, "chat_session_id", None)
     if not session_id:
@@ -179,8 +231,8 @@ async def post(content: str):
     try:
         response = await assistant.process_message(
             session_id=session_id,
-            message=content,
-            image_base64=None,
+            message=user_msg['content'],
+            image_base64=user_msg.get('image_base64'),
             language=get_lang()
         )
         assistant_text = response.message
@@ -189,16 +241,92 @@ async def post(content: str):
     except Exception as e:
         assistant_text = f"Error processing message: {str(e)}"
         
-    # Store assistant message in DB
-    assistant_msg = messages.insert(
-        role="assistant", 
-        content=assistant_text, 
+    # Update the assistant message in DB
+    messages.update({'content': assistant_text}, msg_id)
+    final_msg = messages.get(msg_id)
+    
+    return ChatMessage(final_msg)
+
+@rt("/chat/upload")
+async def post(file: UploadFile):
+    if not file or not file.filename:
+        return ""
+        
+    # Read file content for processing (simulated as base64 if it's an image)
+    content = await file.read()
+    filename = file.filename
+    ext = filename.split('.')[-1].lower()
+    
+    image_base64 = None
+    if ext in ('png', 'jpg', 'jpeg', 'webp', 'gif'):
+        import base64
+        image_base64 = base64.b64encode(content).decode('utf-8')
+    
+    # Create a user message with the file info
+    user_text = f"Uploaded file: {filename}"
+    user_msg = messages.insert(
+        role="user",
+        content=user_text,
+        image_base64=image_base64, # Assistant.process_message can handle this
         timestamp=datetime.datetime.now().strftime("%H:%M:%S")
     )
-    assistant_bubble = ChatMessage(assistant_msg)
+    user_bubble = ChatMessage(user_msg)
     
-    # Return both bubbles for HTMX to append to the chat history
-    return user_bubble, assistant_bubble
+    # Store a placeholder for the assistant message
+    assistant_placeholder = messages.insert(
+        role="assistant",
+        content="...",
+        timestamp=datetime.datetime.now().strftime("%H:%M:%S")
+    )
+    
+    return user_bubble, ChatLoading(assistant_placeholder['id'])
+
+# -- Vibe Chat Tabs --
+
+@rt("/chat/tabs/classification")
+def get():
+    from app.pages.chat.fasthtml_routes import ClassificationContent
+    return ClassificationContent()
+
+@rt("/chat/tabs/origin")
+def get():
+    return Div(
+        P("Preferential Origin Assessment", cls="vibe-section-header"),
+        Div(
+            P("Determine if your product qualifies for reduced or zero customs duties based on its origin and the relevant trade agreements.", cls="text-muted"),
+            P("This section will populate once classification is confirmed.", cls="small text-secondary mt-3 fst-italic"),
+            cls="p-4 animate-in slide-in-from-right-4"
+        )
+    )
+
+@rt("/chat/tabs/ecj")
+def get():
+    return Div(
+        P("European Court of Justice Rulings", cls="vibe-section-header"),
+        Div(
+            P("Relevant legal precedents and interpretations that may affect the classification of your product.", cls="text-muted"),
+            # Placeholder for rulings
+            Div(
+                I(cls="bi bi-info-circle me-1"), "No rulings relevant to the current investigation found yet.",
+                cls="alert alert-light border small mt-3"
+            ),
+            cls="p-4 animate-in slide-in-from-right-4"
+        )
+    )
+
+@rt("/chat/tabs/bti")
+def get():
+    return Div(
+        P("Binding Tariff Information", cls="vibe-section-header"),
+        Div(
+            P("Previous BTI decisions issued by customs authorities for similar products.", cls="text-muted"),
+            Div(
+                I(cls="bi bi-info-circle me-1"), "Start investigation to see matching BTI decisions.",
+                cls="alert alert-light border small mt-3"
+            ),
+            cls="p-4 animate-in slide-in-from-right-4"
+        )
+    )
 
 @rt("/batch")
 async def get_batch():

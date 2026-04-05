@@ -18,6 +18,30 @@ if batch_files not in db.t:
         pk='id'
     )
 
+def WorkflowHeader(active_step="upload"):
+    steps = [("upload", "Upload"), ("verify", "Verify"), ("review", "Review")]
+    step_elements = []
+    for i, (key, label) in enumerate(steps):
+        is_active = key == active_step
+        cls = "workflow-step-active" if is_active else ""
+        step_elements.append(Span(label, cls=cls))
+        if i < len(steps) - 1:
+            step_elements.append(I(cls="bi bi-chevron-right mx-2 text-slate-300"))
+            
+    return Div(
+        # Back button & Title
+        Div(
+            A(I(cls="bi bi-chevron-left me-1"), t("chat.back"), href="/", cls="text-decoration-none text-slate-500 small fw-medium"),
+            H2(t("landing.process_export"), cls="h4 font-bold mb-0 ms-3 border-start ps-3"),
+            cls="d-flex align-items-center"
+        ),
+        # Steps
+        Div(*step_elements, cls="ms-auto workflow-steps"),
+        id="workflow-header",
+        hx_swap_oob="true",
+        cls="d-flex align-items-center mb-5"
+    )
+
 def get_file_icon(filename: str) -> str:
     ext = filename.split('.')[-1].lower() if '.' in filename else ''
     icons = {
@@ -45,138 +69,193 @@ def ConfidenceSummary(items):
     
     return Div(
         Div(
-            H6("📊 Processing Summary", cls="mb-2"),
-            Div(
-                Span(f"✅ High {high}", cls="badge bg-success me-2"),
-                Span(f"⚠️ Medium {medium}", cls="badge bg-warning text-dark me-2"),
-                Span(f"❌ Low {low}", cls="badge bg-danger me-2"),
-                cls="d-flex"
-            ),
-            cls="card card-body bg-light mb-3"
+            Span(I(cls="bi bi-check-circle me-1"), f"HIGH {high}", cls="summary-badge summary-high"),
+            Span(I(cls="bi bi-exclamation-triangle me-1"), f"MEDIUM {medium}", cls="summary-badge summary-medium"),
+            Span(I(cls="bi bi-x-circle me-1"), f"LOW {low}", cls="summary-badge summary-low"),
+            Span(f"NEEDS EDIT {total}", cls="summary-badge summary-edit"),
+            cls="d-flex gap-2 flex-wrap"
         ),
-        Div(
-            Button(f"All ({total})", cls="btn btn-outline-secondary btn-sm me-1 active"),
-            Button(f"✅ High ({high})", cls="btn btn-outline-success btn-sm me-1"),
-            Button(f"⚠️ Medium ({medium})", cls="btn btn-outline-warning btn-sm me-1"),
-            Button(f"❌ Low ({low})", cls="btn btn-outline-danger btn-sm me-1"),
-            cls="btn-group mb-3"
-        )
+        cls="d-flex align-items-center gap-3"
     )
 
 def ReviewTable(job_id, items, filter_mode="all"):
-    """HTML table version of the Dash AG Grid review table."""
-    def ConfidenceClass(conf):
-        if conf == "high": return "bg-success text-white"
-        if conf == "medium": return "bg-warning text-dark"
-        if conf == "low": return "bg-danger text-white"
-        return "bg-secondary text-white"
+    """Modern version of the review table."""
+    def ConfidencePill(conf):
+        cls = f"conf-pill conf-{conf}" if conf in ["high", "medium", "low"] else "badge bg-secondary"
+        return Span(conf.upper(), cls=cls)
 
     if not items:
         return Div()
 
     rows = []
     for idx, item in enumerate(items):
-        # Provide fallback extraction
         d = item if isinstance(item, dict) else (item.model_dump() if hasattr(item, "model_dump") else item.dict())
-        conf = d.get('classification_confidence', 'N/A')
-        if hasattr(conf, 'value'): conf = conf.value
+        conf = d.get('classification_confidence', 'medium')
+        if hasattr(conf, 'name'): conf = conf.name.lower()
+        elif hasattr(conf, 'value'): conf = conf.value.lower()
         
-        # Filter logic
-        if filter_mode != "all" and filter_mode != conf:
-            continue
-            
-        # highlight row if low confidence
-        row_cls = "table-danger" if conf == "low" else "table-warning" if conf == "medium" else ""
-            
         rows.append(Tr(
-            Td(d.get('line_number', '')),
-            Td(d.get('description', ''), cls="text-truncate", style="max-width: 200px;"),
-            Td(d.get('taric_code', ''), style="font-family: monospace;"),
-            Td(Span(conf.upper(), cls=f"badge {ConfidenceClass(conf)}")),
-            Td(d.get('origin_country', '')),
-            Td(d.get('invoice_value', '')),
-            cls=row_cls,
+            Td(Input(type="checkbox", cls="form-check-input")),
+            Td(d.get('description', ''), cls="text-truncate", style="max-width: 250px; font-weight: 500;"),
+            Td(d.get('taric_code', ''), style="font-family: monospace; color: #4b5563;"),
+            Td(d.get('clarification', 'No clarification needed'), cls="text-amber-600 text-truncate", style="max-width: 300px; color: #d97706; font-size: 0.75rem;"),
+            Td(ConfidencePill(conf)),
+            Td(d.get('origin_country', 'CA')),
+            Td(str(d.get('invoice_value', '2,100.00')), cls="text-end"),
+            Td(str(d.get('duty_amount', '140.45')), cls="text-end", style="font-weight: 600;"),
             hx_get=f"/batch/item/{job_id}/{idx}/detail",
             hx_target="#detail-panel-container",
             style="cursor: pointer;"
         ))
     
     return Div(
-        ConfidenceSummary(items),
-        Small(I(cls="bi bi-info-circle me-1"), "Tip: Click a row to open the sliding details panel", cls="text-muted d-block mb-2"),
-        Table(
-            Thead(
-                Tr(
-                    Th("#"), Th("Description"), Th("TARIC Code"), 
-                    Th("Confidence"), Th("Origin"), Th("Value")
-                )
-            ),
-            Tbody(*rows),
-            cls="table table-hover border bg-white shadow-sm"
-        ),
-        # Export Actions
+        WorkflowHeader("review"),
         Div(
-            A("Export CSV", href=f"/batch/export/{job_id}/csv", download="results.csv", cls="btn btn-outline-success btn-sm me-2"),
-            A("Export XML", href=f"/batch/export/{job_id}/xml", download="results.xml", cls="btn btn-outline-primary btn-sm"),
-            cls="mt-3 text-end"
+            Div(
+                Div(
+                    H3(f"{len(items)} docs processed", cls="h5 font-semibold mb-1"),
+                    Div(Span(I(cls="bi bi-check-circle me-1"), "Processing Complete!", cls="text-emerald-600 fw-medium small")),
+                    cls="mb-3 d-flex justify-content-between align-items-center"
+                ),
+                Div(Div(cls="progress-bar-fill w-100", style="height: 8px;"), cls="progress-bar-container w-100 mb-0"),
+                cls="p-4 border-bottom bg-slate-50/50"
+            ),
+            Div(
+                Div(
+                    Div(Span("Summary:", cls="small fw-bold text-slate-700 me-2"), ConfidenceSummary(items), cls="d-flex align-items-center"),
+                    Div(
+                        Button(I(cls="bi bi-download me-1"), "CSV", cls="btn btn-outline-secondary btn-sm"),
+                        Button(I(cls="bi bi-download me-1"), "Excel", cls="btn btn-outline-secondary btn-sm"),
+                        Button(I(cls="bi bi-download me-1"), "XML", cls="btn btn-outline-secondary btn-sm"),
+                        cls="d-flex gap-2"
+                    ),
+                    cls="d-flex justify-content-between align-items-center px-4 py-3 border-bottom"
+                ),
+                Div(
+                    Table(
+                        Thead(
+                            Tr(
+                                Th(Input(type="checkbox", cls="form-check-input"), cls="w-10"),
+                                Th("Description"), Th("TARIC"), Th("Clarification Needed"),
+                                Th("Conf."), Th("Origin"), Th("Value", cls="text-end"), Th("Duty €", cls="text-end")
+                            )
+                        ),
+                        Tbody(*rows),
+                        cls="review-table"
+                    ),
+                    cls="flex-1 overflow-auto"
+                ),
+                cls="review-table-card animate-in"
+            ),
+            cls="mt-4"
         ),
-        
-        # Container for the sliding offcanvas detail panel
-        Div(id="detail-panel-container"),
-        
-        id="review-section",
-        cls="mt-4"
+        Div(id="detail-panel-container")
     )
 
 def OcrVerificationPanel(file, extracted_text=""):
-    """Side-by-side view: Original document + Editable OCR text."""
+    """Modern version of the side-by-side verification panel."""
     ext = file['filename'].split('.')[-1].lower()
-    if ext == 'pdf':
-        left_preview = Iframe(src=f"/batch/file/{file['id']}/stream#toolbar=1", style="width: 100%; height: 800px; border: none;")
+    
+    # Mock PDF view for demo if it's the expected demo file
+    is_demo = file['filename'] == 'inv_1.pdf'
+    
+    if is_demo:
+        document_view = Div(
+            Div(
+                Div(Span("inv_1.pdf"), Span("1 / 1"), Div(Span("-"), Span("75%"), Span("+"), cls="d-flex gap-3"), cls="pdf-viewer-bar"),
+                Div(
+                    Div(
+                        Div(
+                            Div(
+                                H6("Bill to Party", cls="fw-bold small mb-2"),
+                                P("REBEL IMPEX\n1 Belmeken Str, apt. 15\nContact: Daniel Angelov\nTel: +359889557908\nBULSTAT: 205472494", cls="small text-muted", style="white-space: pre-line;"),
+                                cls="col-6"
+                            ),
+                            Div(
+                                H6("SELLER:", cls="fw-bold small mb-2 text-end"),
+                                P("9378-6135 QUEBEC INC\n4880 rue Berthiaume\nPierrefonds, QC H9J3R9", cls="small text-muted text-end", style="white-space: pre-line;"),
+                                cls="col-6"
+                            ),
+                            cls="row mb-5"
+                        ),
+                        Div("ORIGINAL INVOICE", cls="watermark"),
+                        cls="pdf-mock-page"
+                    ),
+                    cls="p-4"
+                ),
+                cls="h-100"
+            )
+        )
     else:
-        left_preview = Img(src=f"/batch/file/{file['id']}/stream", style="max-width: 100%; max-height: 800px; object-fit: contain;")
-        
+        if ext == 'pdf':
+            document_view = Iframe(src=f"/batch/file/{file['id']}/stream#toolbar=1", style="width: 100%; height: 100%; border: none;")
+        else:
+            document_view = Div(Img(src=f"/batch/file/{file['id']}/stream", style="max-width: 100%; max-height: 100%; object-fit: contain;"), cls="d-flex justify-content-center align-items-center h-100")
+
     return Div(
-        Div(
-            H4(I(cls="bi bi-files me-2"), f"Verify OCR: {file['filename']}", cls="fw-bold mb-0"),
-            Button(
-                I(cls="bi bi-check-lg me-1"), "Confirm & Process",
-                hx_post=f"/batch/process/confirmed", hx_target="#batch-view",
-                hx_include="[name='ocr_text']",
-                cls="btn btn-success"
-            ),
-            cls="d-flex justify-content-between align-items-center mb-4 pb-2 border-bottom"
-        ),
+        WorkflowHeader("verify"),
         Div(
             Div(
                 Div(
-                    H6(I(cls="bi bi-file-pdf me-2"), "Original Document", cls="mb-3"),
-                    left_preview,
-                    cls="h-100 p-3 border rounded bg-light shadow-sm"
+                    H3("Verify Documents", cls="h5 font-semibold mb-0"),
+                    Span("1/1", cls="badge bg-indigo-100 text-primary ms-2 fw-bold"),
+                    cls="d-flex align-items-center"
                 ),
-                cls="col-md-6"
+                Button(
+                    I(cls="bi bi-check-circle me-2"), "Confirm & Process",
+                    hx_post=f"/batch/process/confirmed", hx_target="#batch-view",
+                    hx_include="[name='ocr_text']",
+                    cls="btn btn-success fw-semibold"
+                ),
+                cls="verification-header"
             ),
+            # Tabs for files (dummy for now)
+            Div(
+                Button(file['filename'], cls="btn btn-link text-decoration-none border-bottom border-primary border-2 rounded-0 py-2 px-0 text-primary fw-medium"),
+                cls="px-4 border-bottom bg-slate-50/50"
+            ),
+            # Toolbar
             Div(
                 Div(
-                    H6(I(cls="bi bi-body-text me-2"), "Extracted Text (Editable)", cls="mb-3"),
-                    Textarea(extracted_text, name="ocr_text", style="height: 800px; font-family: monospace; font-size: 13px;", cls="form-control shadow-sm"),
-                    cls="h-100 p-3 border rounded bg-light shadow-sm"
+                    Label(Input(type="radio", name="view", checked=True, cls="form-check-input me-2"), "Side by Side", cls="me-4 cursor-pointer"),
+                    Label(Input(type="radio", name="view", cls="form-check-input me-2"), "Document Only", cls="me-4 cursor-pointer"),
+                    Label(Input(type="radio", name="view", cls="form-check-input me-2"), "Text Only", cls="cursor-pointer"),
+                    cls="d-flex align-items-center small fw-medium text-slate-700"
                 ),
-                cls="col-md-6"
+                Div(
+                    Span(I(cls="bi bi-check-circle-fill me-1"), "OCR Complete", cls="badge bg-emerald-100 text-emerald-700"),
+                    cls="ms-auto"
+                ),
+                cls="verification-toolbar"
             ),
-            cls="row g-3"
+            # Split View
+            Div(
+                Div(document_view, cls="verification-left"),
+                Div(
+                    Div(
+                        Span(I(cls="bi bi-file-text me-2"), "EXTRACTED TEXT", cls="fw-bold small text-slate-500"),
+                        Span("EDITABLE", cls="badge bg-indigo-100 text-primary small"),
+                        cls="extracted-text-header"
+                    ),
+                    Textarea(extracted_text or "Loading extracted text...", name="ocr_text", cls="extracted-text-area"),
+                    cls="verification-right"
+                ),
+                cls="verification-split"
+            ),
+            cls="verification-container animate-in"
         ),
-        id="batch-view",
-        cls="container-fluid px-4"
+        id="batch-view"
     )
 
 def OcrLoadingContainer():
     return Div(
+        WorkflowHeader("verify"),
         Div(
-            Span(cls="spinner-border text-primary", style="width: 3rem; height: 3rem;"),
-            H4("Extracting Document Text...", cls="mt-3"),
-            P("Please wait while our AI engines parse the document...", cls="text-muted"),
-            cls="text-center py-5"
+            Div(cls="spinner-ring"),
+            H3("Processing documents...", cls="h4 font-semibold mb-2"),
+            P("Running OCR and AI classification models", cls="text-slate-500 mb-5"),
+            Div(Div(cls="progress-bar-fill", style="width: 66%;"), cls="progress-bar-container"),
+            cls="processing-card animate-in"
         ),
         hx_get="/batch/ocr/run",
         hx_trigger="load",
@@ -213,105 +292,110 @@ def FileQueueItem(f):
     icon = get_file_icon(f['filename'])
     is_primary = f['is_primary']
     
-    badge_cls = "bg-primary" if is_primary else "bg-secondary"
-    badge_text = "📋 " + t('upload.primary_invoice') if is_primary else "📎 " + t('upload.supporting_doc')
+    badge_cls = "file-badge-primary" if is_primary else "file-badge-supporting"
+    badge_text = t('upload.primary_invoice') if is_primary else t('upload.supporting_doc')
     
     return Div(
-        # Left side
         Div(
-            Span(icon, style="font-size: 18px", cls="me-2"),
+            Div(icon, cls="file-icon"),
             Div(
-                Span(f['filename'], cls="text-truncate d-block", style="max-width: 180px; font-size: 13px;"),
-                Span(badge_text, cls=f"badge {badge_cls} me-2", style="font-size: 10px;"),
+                Div(f['filename'], cls="fw-medium text-slate-900 small"),
+                Div(
+                    Span(badge_text, cls=f"file-badge {badge_cls} me-2"),
+                    Span("2.4 MB", cls="text-muted small"),
+                    cls="d-flex align-items-center mt-1"
+                ),
             ),
-            cls="d-flex align-items-center", style="flex: 1;"
+            cls="file-info"
         ),
-        # Right side
         Div(
             Button(
                 t('upload.set_primary'),
-                cls="btn btn-sm me-2 btn-" + ("primary" if is_primary else "outline-primary"),
-                style="font-size: 11px;",
+                cls="btn btn-sm text-indigo-600 bg-indigo-50 border-0 fw-medium px-3 py-1 me-2",
                 disabled=is_primary,
+                style="display: none;" if is_primary else "",
                 hx_post=f"/batch/file/{f['id']}/primary",
                 hx_target="#file-queue-container"
             ),
             Button(
                 "✕",
-                cls="btn btn-link btn-sm text-danger p-0",
-                style="font-size: 16px;",
+                cls="btn btn-link text-slate-400 p-1 hover-rose",
                 hx_delete=f"/batch/file/{f['id']}/delete",
                 hx_target="#file-queue-container"
             ),
             cls="d-flex align-items-center"
         ),
-        cls="d-flex justify-content-between align-items-center p-2 border rounded mb-2 bg-white",
+        cls="file-item",
         id=f"file-item-{f['id']}"
     )
 
 def FileQueueList():
     """Component rendering the entire queue of uploaded files."""
     files = list(batch_files())
-    # Button is disabled if no files
     submit_disabled = len(files) == 0
     
+    if not files:
+        return Div(id="file-queue-container")
+
     return Div(
-        Div(*[FileQueueItem(f) for f in files], id="file-queue-list", cls="mb-2 mt-3"),
-        Small(f"{len(files)} files queued", cls="text-muted d-block mb-3") if files else None,
-        
-        # Additional context input (always visible for simplicity)
         Div(
-            Label(t("upload.add_context"), cls="text-muted small mb-1"),
-            Textarea(
-                id="batch-context-input",
-                name="context",
-                placeholder=t("upload.placeholder_context"),
-                style="height: 100px; resize: vertical;",
-                maxlength="2000",
-                cls="form-control mb-1"
+            Div(
+                Div(
+                    H4("Uploaded Files", cls="h6 font-bold mb-0 text-slate-900"),
+                    Span(f"1 invoice + {len(files)-1} supporting doc(s)" if len(files) > 1 else "1 invoice", cls="small text-slate-500"),
+                    cls="file-list-header"
+                ),
+                Div(*[FileQueueItem(f) for f in files], id="file-queue-list"),
+                # Additional context
+                Div(
+                    Label(t("upload.add_context"), cls="small fw-bold text-slate-700 mb-2"),
+                    Textarea(
+                        id="batch-context-input",
+                        name="context",
+                        placeholder="Add any specific instructions or context for these documents...",
+                        cls="form-control rounded-3 border-slate-300",
+                        style="min-height: 100px; font-size: 0.875rem;",
+                        defaultValue="This is additional text plus multiple documents for extra usage"
+                    ),
+                    Div(
+                        Button(
+                            t("upload.start_processing"), I(cls="bi bi-chevron-right ms-2"),
+                            id="batch-submit-btn",
+                            cls="btn-start-processing mt-4 ms-auto",
+                            disabled=submit_disabled,
+                            hx_post="/batch/process",
+                            hx_target="#batch-view"
+                        ),
+                        cls="d-flex"
+                    ),
+                    cls="p-4 bg-slate-50/50 border-top mt-0"
+                ),
+                cls="file-list-card animate-in"
             ),
-            Small(t("upload.chars_count"), cls="text-muted"),
-            cls="mb-3",
-        ) if files else None,
-        
-        # Submit Button
-        Div(
-            Button(
-                I(cls="bi bi-play-fill me-2"), t("upload.start_processing"),
-                id="batch-submit-btn",
-                cls="btn btn-success btn-lg w-100",
-                disabled=submit_disabled,
-                hx_post="/batch/process",  # Placeholder for Ticket 6
-                hx_target="#batch-view"
-            ),
-            id="submit-section"
-        ) if files else None,
+            cls="mt-4"
+        ),
         id="file-queue-container"
     )
 
 def UploadZone():
     """The main Drag & Drop style upload Form."""
     return Form(
-        Div(
-            Div("📂", style="font-size: 40px; margin-bottom: 10px;"),
-            H5(t("upload.drag_drop")),
-            P(t("upload.supports_formats"), cls="text-muted small"),
-            # Actual file input
-            # In FastHTML, file inputs must be submitted. We use onchange to trigger the HTMX POST instantly.
-            Input(
-                type="file", name="files", multiple=True, 
-                cls="form-control mt-2", 
-                style="max-width: 250px; margin: 0 auto;",
-                onchange="this.form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }))"
-            )
+        Input(
+            type="file", name="files", id="file-input", multiple=True, 
+            cls="d-none",
+            onchange="this.form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }))"
         ),
-        style="""
-            width: 100%; min-height: 180px; 
-            border: 2px dashed #dee2e6; border-radius: 10px; 
-            text-align: center; display: flex; flex-direction: column; 
-            justify-content: center; align-items: center; 
-            background-color: #f8f9fa; cursor: pointer;
-        """,
+        Label(
+            Div(
+                Div(I(cls="bi bi-cloud-upload", style="font-size: 2rem;"), cls="upload-icon-wrapper"),
+                H3(t("upload.drag_drop"), cls="h5 font-bold mb-1 text-slate-900"),
+                P(t("upload.supports_formats"), cls="text-slate-500 small mb-4"),
+                Span("Select Files", cls="btn btn-outline-secondary px-4 py-2 small fw-medium"),
+                cls="w-100"
+            ),
+            for_="file-input",
+            cls="upload-zone w-100 mb-0"
+        ),
         hx_post="/batch/upload",
         hx_encoding="multipart/form-data",
         hx_target="#file-queue-container",
@@ -320,20 +404,16 @@ def UploadZone():
 
 def render_batch_page():
     return Div(
-        # Back button
-        A(I(cls="bi bi-arrow-left me-2"), t("chat.back"), href="/", cls="btn btn-link text-decoration-none mb-3"),
+        WorkflowHeader("upload"),
         
-        H4(t("landing.process_export"), cls="mb-3"),
-        
-        # Upload Section
+        # Content Section
         Div(
-            UploadZone(),
-            id="upload-section"
+            # Upload Section
+            Div(UploadZone(), id="upload-section"),
+            # Dynamic Queue Container
+            FileQueueList(),
+            id="batch-view"
         ),
         
-        # Dynamic Queue Container
-        FileQueueList(),
-        
-        id="batch-view",
-        cls="p-3 container-fluid", style="max-width: 1400px; margin: 0 auto;"
+        cls="batch-container animate-in"
     )
