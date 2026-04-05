@@ -208,7 +208,8 @@ a.navbar-brand-custom {
 .btn-language {
     background-color: transparent !important;
     color: var(--vibe-slate-300) !important;
-    padding: 0.25rem 0.625rem !important;
+    height: 34px !important;
+    padding: 0 0.625rem !important;
     border-radius: 0.5rem !important;
     font-size: 0.875rem !important;
     font-weight: 500 !important;
@@ -228,6 +229,13 @@ a.navbar-brand-custom {
 .btn-language.show,
 .btn-language.show:hover {
     color: white !important;
+    background-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+.btn-language.dropdown-toggle::after {
+    margin-left: 0.5rem !important;
+    vertical-align: middle !important;
+    margin-top: 2px !important;
 }
 
 .btn-new-session {
