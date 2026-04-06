@@ -47,7 +47,18 @@ p, h1, h2, h3, h4, h5, h6 {
     --vibe-indigo-500: #6366f1;
     --vibe-indigo-600: #4f46e5;
     --vibe-indigo-700: #4338ca;
+    --vibe-emerald-50: #ecfdf5;
+    --vibe-emerald-100: #d1fae5;
     --vibe-emerald-500: #10b981;
+    --vibe-emerald-600: #059669;
+    --vibe-rose-50: #fff1f2;
+    --vibe-rose-100: #ffe4e6;
+    --vibe-rose-600: #e11d48;
+    --vibe-rose-700: #be123c;
+    
+    /* Font Stacks */
+    --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
 /* Base Body Styles */
@@ -76,6 +87,15 @@ html, body {
 @keyframes vibe-fade-in {
     from { opacity: 0; transform: translateY(4px); }
     to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
+.animate-spin {
+    animation: spin 1s linear infinite !important;
 }
 
 /* ============================================
@@ -360,8 +380,13 @@ a.navbar-brand-custom {
     border: 1px solid var(--vibe-slate-200) !important;
     box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03) !important;
     overflow: hidden !important;
-    min-width: 0 !important; /* Critical for flex stability in Firefox */
-    position: relative !important;
+    min-width: 0 !important;
+    height: 100% !important;
+}
+
+.vibe-panel-content {
+    flex: 1 !important;
+    overflow-y: auto !important;
 }
 
 .vibe-panel-header {
@@ -642,59 +667,239 @@ a.navbar-brand-custom {
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1) !important;
 }
 
-.vibe-export-btn {
-    font-size: 0.75rem !important;
-    font-weight: 600 !important;
-    color: var(--vibe-slate-700) !important;
+/* Welcome Card Fixes */
+.vibe-welcome-card {
+    background-color: var(--vibe-slate-100) !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    border-radius: 1.25rem !important;
+    border-top-left-radius: 0 !important;
+    padding: 1.5rem !important;
+    max-width: 85% !important;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
+}
+
+.vibe-welcome-card ul li {
+    margin-bottom: 0.5rem !important;
+    list-style-type: disc !important;
+}
+
+/* Analyzing State Fixes */
+.vibe-analyzing-bubble {
     background-color: white !important;
     border: 1px solid var(--vibe-slate-200) !important;
-    padding: 0.5rem 0.875rem !important;
-    border-radius: 0.625rem !important;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
-    transition: all 0.2s ease !important;
-}
-
-.vibe-export-btn:hover {
-    background-color: var(--vibe-slate-50) !important;
-    border-color: var(--vibe-slate-300) !important;
-}
-
-/* Classification Result State */
-.vibe-classification-state {
-    padding: 2rem !important;
-    display: flex !important;
-    flex-direction: column !important;
-    gap: 2rem !important;
-}
-
-.vibe-hero-code {
-    display: inline-flex !important;
-    padding: 0.75rem 1.5rem !important;
     border-radius: 1rem !important;
-    background-color: var(--vibe-indigo-50) !important;
-    border: 2px solid var(--vibe-indigo-600) !important;
-    color: var(--vibe-indigo-700) !important;
-    font-family: var(--font-mono) !important;
-    font-size: 1.75rem !important;
-    font-weight: 800 !important;
-    letter-spacing: 0.05em !important;
-    width: fit-content !important;
-    box-shadow: 0 4px 6px -1px rgba(79, 70, 229, 0.1) !important;
+    border-top-left-radius: 0 !important;
+    padding: 0.75rem 1rem !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.75rem !important;
+    color: var(--vibe-slate-500) !important;
+    font-size: 0.875rem !important;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
 }
 
-.vibe-confidence-badge {
-    display: inline-flex !important;
+/* Classification Card Fixes */
+.vibe-classification-card {
+    background-color: white !important;
+    border: 1px solid var(--vibe-indigo-100) !important;
+    border-radius: 1.25rem !important;
+    border-top-left-radius: 0 !important;
+    padding: 1.5rem !important;
+    max-width: 85% !important;
+    box-shadow: 0 4px 6px -1px rgba(79, 70, 229, 0.05) !important;
+}
+
+.vibe-taric-pill {
+    background-color: var(--vibe-indigo-50) !important;
+    border: 1px solid var(--vibe-indigo-100) !important;
+    padding: 0.75rem 1rem !important;
+    border-radius: 0.75rem !important;
+    display: flex !important;
     align-items: center !important;
-    gap: 0.5rem !important;
-    background-color: #ecfdf5 !important;
-    color: #047857 !important;
-    border: 1px solid #d1fae5 !important;
+    justify-content: space-between !important;
+}
+
+.vibe-taric-text {
+    color: var(--vibe-indigo-600) !important;
+    font-weight: 800 !important;
+    font-size: 1.25rem !important;
+    font-family: var(--font-mono) !important;
+}
+
+.vibe-details-btn {
+    color: var(--vibe-indigo-600) !important;
+    font-weight: 700 !important;
+    font-size: 0.8125rem !important;
+    background: white !important;
+    border: 1px solid var(--vibe-indigo-100) !important;
     padding: 0.375rem 0.75rem !important;
     border-radius: 0.5rem !important;
+    transition: all 0.2s ease !important;
+    text-decoration: none !important;
+}
+
+.vibe-details-btn:hover {
+    background-color: var(--vibe-indigo-50) !important;
+}
+
+/* Right Panel Elements */
+.vibe-hero-box {
+    border: 2px solid var(--vibe-indigo-600) !important;
+    background-color: var(--vibe-indigo-50) !important;
+    border-radius: 1rem !important;
+    padding: 1rem 1.5rem !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+}
+
+.vibe-hero-text {
+    font-size: 2rem !important;
+    font-weight: 800 !important;
+    color: var(--vibe-indigo-700) !important;
+    letter-spacing: 0.025em !important;
+}
+
+.vibe-conf-pill {
+    padding: 0.375rem 0.75rem !important;
+    border-radius: 999px !important;
     font-size: 0.75rem !important;
     font-weight: 700 !important;
     text-transform: uppercase !important;
-    letter-spacing: 0.025em !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.375rem !important;
+}
+
+.vibe-conf-high {
+    background-color: #ecfdf5 !important;
+    color: #065f46 !important;
+}
+
+.vibe-conf-medium {
+    background-color: #fffbeb !important;
+    color: #92400e !important;
+}
+
+.vibe-conf-low {
+    background-color: #fef2f2 !important;
+    color: #991b1b !important;
+}
+
+/* Stepper Fixes */
+.vibe-step {
+    display: flex !important;
+    align-items: center !important;
+    gap: 1rem !important;
+    margin-bottom: 1.5rem !important;
+}
+
+.vibe-step-icon {
+    width: 24px !important;
+    height: 24px !important;
+    border-radius: 50% !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    font-size: 0.75rem !important;
+}
+
+.vibe-step-completed {
+    background-color: var(--vibe-emerald-500) !important;
+    color: white !important;
+}
+
+.vibe-step-active {
+    color: var(--vibe-indigo-600) !important;
+    font-size: 1.25rem !important;
+}
+
+.vibe-step-pending {
+    border: 2px solid var(--vibe-slate-300) !important;
+    background-color: white !important;
+    width: 20px !important;
+    height: 20px !important;
+}
+
+.vibe-step-text-completed { color: var(--vibe-emerald-500) !important; font-weight: 600 !important; }
+.vibe-step-text-active { color: var(--vibe-indigo-600) !important; font-weight: 600 !important; }
+.vibe-step-text-pending { color: var(--vibe-slate-400) !important; }
+
+/* Rose/Danger utility classes - Neutralized for Alternatives */
+.text-rose-600 { color: var(--vibe-slate-600) !important; }
+.text-rose-700 { color: var(--vibe-slate-700) !important; }
+.bg-rose-50 { background-color: var(--vibe-slate-50) !important; }
+.bg-rose-100 { background-color: var(--vibe-slate-100) !important; }
+.border-rose-100 { border-color: var(--vibe-slate-200) !important; }
+.border-rose-200 { border-color: var(--vibe-slate-300) !important; }
+
+/* Accordion Styles */
+.vibe-accordion {
+    border: 1px solid var(--vibe-slate-200);
+    border-radius: 0.75rem;
+    overflow: hidden;
+    margin-top: 1rem;
+    background: white;
+}
+
+.vibe-accordion-item {
+    border-bottom: 1px solid var(--vibe-slate-100);
+}
+
+.vibe-accordion-item:last-child {
+    border-bottom: none;
+}
+
+.vibe-accordion-header {
+    width: 100%;
+    padding: 1rem 1.25rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: white;
+    border: none;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--vibe-slate-700);
+    transition: background 0.2s;
+}
+
+.vibe-accordion-header:hover {
+    background: var(--vibe-slate-50);
+}
+
+.vibe-accordion-content {
+    padding: 0 1.25rem 1.25rem 1.25rem;
+}
+
+/* Valuation Tab Styles */
+.vibe-valuation-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 1rem;
+    margin-bottom: 1.5rem;
+}
+
+.vibe-valuation-card {
+    background: var(--vibe-slate-50);
+    border: 1px solid var(--vibe-slate-200);
+    border-radius: 1rem;
+    padding: 1.25rem;
+}
+
+.vibe-valuation-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--vibe-slate-500);
+    text-transform: uppercase;
+    margin-bottom: 0.5rem;
+}
+
+.vibe-valuation-value {
+    font-size: 1.25rem;
+    font-weight: 800;
+    color: var(--vibe-slate-900);
+    font-family: var(--font-mono);
 }
 
 .vibe-section-header {
@@ -859,3 +1064,92 @@ a.navbar-brand-custom {
 
 .batch-btn { background-color: var(--vibe-slate-900) !important; color: white !important; }
 .batch-btn:hover { background-color: #000 !important; transform: scale(1.02) !important; }
+
+/* New Vibe Components */
+.vibe-btn-primary {
+    background-color: var(--vibe-indigo-600) !important;
+    color: white !important;
+    font-weight: 700 !important;
+    border-radius: 0.875rem !important;
+    border: none !important;
+    transition: all 0.2s ease !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    text-decoration: none !important;
+    cursor: pointer !important;
+}
+
+.vibe-btn-primary:hover {
+    background-color: var(--vibe-indigo-700) !important;
+    transform: translateY(-1px) !important;
+}
+
+.vibe-btn-primary:disabled {
+    background-color: var(--vibe-slate-300) !important;
+    cursor: not-allowed !important;
+    transform: none !important;
+}
+
+.vibe-back-link {
+    text-decoration: none !important;
+    color: var(--vibe-slate-500) !important;
+    font-size: 0.875rem !important;
+    font-weight: 600 !important;
+    display: flex !important;
+    align-items: center !important;
+    transition: color 0.2s !important;
+}
+
+.vibe-back-link:hover {
+    color: var(--vibe-indigo-600) !important;
+}
+
+/* Stepper */
+.vibe-stepper {
+    display: flex !important;
+    align-items: center !important;
+}
+
+.vibe-step-num {
+    width: 24px !important;
+    height: 24px !important;
+    border-radius: 50% !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    font-size: 0.75rem !important;
+    font-weight: 700 !important;
+    margin-right: 0.5rem !important;
+}
+
+.vibe-step-dot-active {
+    background-color: var(--vibe-indigo-600) !important;
+    color: white !important;
+}
+
+.vibe-step-dot-pending {
+    background-color: var(--vibe-slate-100) !important;
+    color: var(--vibe-slate-400) !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+}
+
+.vibe-step-label {
+    font-size: 0.875rem !important;
+    font-weight: 600 !important;
+}
+
+.vibe-step-text-active {
+    color: var(--vibe-indigo-600) !important;
+}
+
+.vibe-step-text-pending {
+    color: var(--vibe-slate-400) !important;
+}
+
+.vibe-step-line {
+    width: 32px !important;
+    height: 2px !important;
+    background-color: var(--vibe-slate-200) !important;
+    margin: 0 1rem !important;
+}

@@ -21,10 +21,11 @@ from app.i18n import t, set_lang, get_lang
 from app.state import assistant, batch_processor
 from customs_assistant.batch.models import UploadedInvoice
 from app.pages.landing.routes import render_landing
-from app.pages.chat.fasthtml_routes import render_chat_page, ChatMessage, ChatLoading, messages
+from app.pages.chat.fasthtml_routes import render_chat_page, ChatMessage, ChatLoading, messages, ClassificationState, LoadingState, ValuationState, OriginState, ErrorState
 from app.pages.batch.fasthtml_routes import render_batch_page, FileQueueList, batch_files, UploadProgressContainer, ReviewTable, OcrVerificationPanel, OcrLoadingContainer
 import datetime
 import asyncio
+import json
 from starlette.datastructures import UploadFile
 from starlette.responses import PlainTextResponse, Response, RedirectResponse
 
@@ -160,6 +161,9 @@ async def post(request, lang: str, session):
 async def post():
     # Clear Chat History DB
     messages.delete_where()
+    # Insert welcome message
+    import datetime
+    messages.insert(role="assistant", content="welcome", timestamp=datetime.datetime.now().strftime("%H:%M:%S"))
     
     # Clear Batch Files DB
     batch_files.delete_where()
@@ -207,31 +211,31 @@ async def post(content: str):
 
 @rt("/chat/process/{msg_id}")
 async def get(msg_id: int):
-    # Find the placeholder message
-    placeholder_msg = messages.get(msg_id)
-    if not placeholder_msg:
-        return "Message not found"
-        
-    # Get the preceding user message to process it
-    # We look for the latest 'user' message in the DB
-    all_msgs = list(messages())
-    user_msg = None
-    for m in reversed(all_msgs):
-        if m['role'] == 'user':
-            user_msg = m
-            break
-            
-    if not user_msg:
-        return ChatMessage({"role": "assistant", "content": "Error: No user message found to process."})
-
-    # Ensure a session exists
-    session_id = getattr(app, "chat_session_id", None)
-    if not session_id:
-        session_id = assistant.create_session()
-        app.chat_session_id = session_id
-        
-    # Process message via Assistant LLM
     try:
+        # Find the placeholder message
+        placeholder_msg = messages.get(msg_id)
+        if not placeholder_msg:
+            return "Message not found"
+            
+        # Get the preceding user message to process it
+        # We look for the latest 'user' message in the DB
+        all_msgs = list(messages())
+        user_msg = None
+        for m in reversed(all_msgs):
+            if m['role'] == 'user':
+                user_msg = m
+                break
+                
+        if not user_msg:
+            return ChatMessage({"role": "assistant", "content": "Error: No user message found to process."})
+
+        # Ensure a session exists
+        session_id = getattr(app, "chat_session_id", None)
+        if not session_id:
+            session_id = assistant.create_session()
+            app.chat_session_id = session_id
+            
+        # Process message via Assistant LLM
         response = await assistant.process_message(
             session_id=session_id,
             message=user_msg['content'],
@@ -241,14 +245,63 @@ async def get(msg_id: int):
         assistant_text = response.message
         if response.input_prompt and not response.message:
             assistant_text = response.input_prompt
-    except Exception as e:
-        assistant_text = f"Error processing message: {str(e)}"
+            
+        # Update the assistant message in DB
+        # Serialize AssistantResponse correctly
+        resp_data = response.model_dump() if hasattr(response, "model_dump") else response.dict()
+        # Handle non-serializable objects (like Decimal or datetime) if any
+        resp_json = json.dumps(resp_data, default=str)
         
-    # Update the assistant message in DB
-    messages.update({'content': assistant_text}, msg_id)
-    final_msg = messages.get(msg_id)
+        messages.update({'content': assistant_text, 'data': resp_json}, msg_id)
+        final_msg = messages.get(msg_id)
+        
+        # Return both the final message bubble AND an OOB update for the right panel if it was a classification/valuation
+        final_bubble = ChatMessage(final_msg)
+        
+        updates = [final_bubble]
+        
+        if response.classification or response.valuation:
+            # Refresh the entire results panel to ensure tabs and content are in sync
+            from app.pages.chat.fasthtml_routes import TabButton
+            
+            results_panel_oob = Div(
+                Div(
+                    # Tabs Bar
+                    Div(
+                        Div(
+                            TabButton("Classification", "bi-box", active=not response.valuation, hx_get="/chat/tabs/classification", hx_target="#result-content"),
+                            TabButton("Origin", "bi-globe", hx_get="/chat/tabs/origin", hx_target="#result-content"),
+                            TabButton("Customs Value", "bi-currency-euro", active=bool(response.valuation), hx_get="/chat/tabs/valuation", hx_target="#result-content"),
+                            cls="vibe-tabs-list",
+                            id="tabs-container"
+                        ),
+                        Button("Export Audit Trail", cls="vibe-export-btn"),
+                        cls="vibe-tabs-bar"
+                    ),
+                    # Show Valuation tab content if it's a valuation response, else Classification
+                    ValuationState(resp_data) if response.valuation else ClassificationState(resp_data),
+                    cls="vibe-panel-inner"
+                ),
+                id="results-panel",
+                hx_swap_oob="true"
+            )
+            updates.append(results_panel_oob)
+            
+        return tuple(updates)
+    except Exception as e:
+        logger.error(f"Error in /chat/process/{msg_id}: {str(e)}", exc_info=True)
+        error_msg = f"Sorry, I encountered an error while processing your request: {str(e)}"
+        messages.update({'content': error_msg}, msg_id)
+        return ChatMessage(messages.get(msg_id)), ErrorState(str(e))
+
+@rt("/chat/details/{msg_id}")
+async def get(msg_id: int):
+    msg = messages.get(msg_id)
+    if not msg or not msg.get('data'):
+        return "No details found for this message."
     
-    return ChatMessage(final_msg)
+    data = json.loads(msg['data'])
+    return ClassificationState(data)
 
 @rt("/chat/upload")
 async def post(file: UploadFile):
@@ -284,51 +337,60 @@ async def post(file: UploadFile):
     
     return user_bubble, ChatLoading(assistant_placeholder['id'])
 
+@rt("/chat/loading")
+def get():
+    return LoadingState()
+
 # -- Vibe Chat Tabs --
 
 @rt("/chat/tabs/classification")
 def get():
-    from app.pages.chat.fasthtml_routes import ClassificationContent
+    from app.pages.chat.fasthtml_routes import ClassificationContent, ClassificationState
+    # Check for the latest classification in messages
+    all_msgs = list(messages())
+    for m in reversed(all_msgs):
+        if m.get('data') and m['role'] == 'assistant':
+            data = json.loads(m['data'])
+            if data.get('classification'):
+                return ClassificationState(data)
     return ClassificationContent()
 
 @rt("/chat/tabs/origin")
 def get():
+    from app.pages.chat.fasthtml_routes import OriginState
+    all_msgs = list(messages())
+    for m in reversed(all_msgs):
+        if m.get('data') and m['role'] == 'assistant':
+            data = json.loads(m['data'])
+            if data.get('origin'):
+                return OriginState(data)
     return Div(
         P("Preferential Origin Assessment", cls="vibe-section-header"),
         Div(
             P("Determine if your product qualifies for reduced or zero customs duties based on its origin and the relevant trade agreements.", cls="text-muted"),
             P("This section will populate once classification is confirmed.", cls="small text-secondary mt-3 fst-italic"),
-            cls="p-4 animate-in slide-in-from-right-4"
-        )
+            cls="p-8 animate-in slide-in-from-right-4"
+        ),
+        id="result-content"
     )
 
-@rt("/chat/tabs/ecj")
+@rt("/chat/tabs/valuation")
 def get():
+    from app.pages.chat.fasthtml_routes import ValuationState
+    all_msgs = list(messages())
+    for m in reversed(all_msgs):
+        if m.get('data') and m['role'] == 'assistant':
+            data = json.loads(m['data'])
+            if data.get('valuation'):
+                return ValuationState(data)
     return Div(
-        P("European Court of Justice Rulings", cls="vibe-section-header"),
+        P("Customs Value Assessment", cls="vibe-section-header"),
         Div(
-            P("Relevant legal precedents and interpretations that may affect the classification of your product.", cls="text-muted"),
-            # Placeholder for rulings
-            Div(
-                I(cls="bi bi-info-circle me-1"), "No rulings relevant to the current investigation found yet.",
-                cls="alert alert-light border small mt-3"
-            ),
-            cls="p-4 animate-in slide-in-from-right-4"
-        )
-    )
-
-@rt("/chat/tabs/bti")
-def get():
-    return Div(
-        P("Binding Tariff Information", cls="vibe-section-header"),
-        Div(
-            P("Previous BTI decisions issued by customs authorities for similar products.", cls="text-muted"),
-            Div(
-                I(cls="bi bi-info-circle me-1"), "Start investigation to see matching BTI decisions.",
-                cls="alert alert-light border small mt-3"
-            ),
-            cls="p-4 animate-in slide-in-from-right-4"
-        )
+            P("Calculate the customs value and duty amount for your shipment.", cls="text-muted"),
+            P("Valuation calculation activates after classification is complete.", cls="small text-secondary mt-3 fst-italic"),
+            cls="p-8 animate-in slide-in-from-right-4"
+        ),
+        id="result-content"
     )
 
 @rt("/batch")

@@ -19,27 +19,35 @@ if batch_files not in db.t:
     )
 
 def WorkflowHeader(active_step="upload"):
-    steps = [("upload", "Upload"), ("verify", "Verify"), ("review", "Review")]
+    steps = [("upload", "Upload Docs"), ("verify", "OCR Verify"), ("review", "Result Review")]
     step_elements = []
     for i, (key, label) in enumerate(steps):
         is_active = key == active_step
-        cls = "workflow-step-active" if is_active else ""
-        step_elements.append(Span(label, cls=cls))
+        # Use more distinct active/pending states
+        dot_cls = "vibe-step-dot-active" if is_active else "vibe-step-dot-pending"
+        text_cls = "vibe-step-text-active" if is_active else "vibe-step-text-pending"
+        
+        step_elements.append(
+            Div(
+                Span(str(i+1), cls=f"vibe-step-num {dot_cls}"),
+                Span(label, cls=f"vibe-step-label {text_cls}"),
+                cls="d-flex align-items-center gap-2"
+            )
+        )
         if i < len(steps) - 1:
-            step_elements.append(I(cls="bi bi-chevron-right mx-2 text-slate-300"))
+            step_elements.append(Div(cls="vibe-step-line"))
             
     return Div(
         # Back button & Title
         Div(
-            A(I(cls="bi bi-chevron-left me-1"), t("chat.back"), href="/", cls="text-decoration-none text-slate-500 small fw-medium"),
-            H2(t("landing.process_export"), cls="h4 font-bold mb-0 ms-3 border-start ps-3"),
-            cls="d-flex align-items-center"
+            A(I(cls="bi bi-arrow-left me-2"), t("chat.back"), href="/", cls="vibe-back-link"),
+            cls="me-5"
         ),
         # Steps
-        Div(*step_elements, cls="ms-auto workflow-steps"),
+        Div(*step_elements, cls="vibe-stepper"),
         id="workflow-header",
         hx_swap_oob="true",
-        cls="d-flex align-items-center mb-5"
+        cls="d-flex align-items-center mb-8"
     )
 
 def get_file_icon(filename: str) -> str:
@@ -359,9 +367,10 @@ def FileQueueList():
                     ),
                     Div(
                         Button(
-                            t("upload.start_processing"), I(cls="bi bi-chevron-right ms-2"),
+                            t("upload.start_processing"), I(cls="bi bi-arrow-right ms-2"),
                             id="batch-submit-btn",
-                            cls="btn-start-processing mt-4 ms-auto",
+                            cls="vibe-btn-primary mt-4 ms-auto",
+                            style="padding: 1rem 2.5rem; font-size: 1.125rem; width: auto !important;",
                             disabled=submit_disabled,
                             hx_post="/batch/process",
                             hx_target="#batch-view"
@@ -388,10 +397,10 @@ def UploadZone():
         Label(
             Div(
                 Div(I(cls="bi bi-cloud-upload", style="font-size: 2rem;"), cls="upload-icon-wrapper"),
-                H3(t("upload.drag_drop"), cls="h5 font-bold mb-1 text-slate-900"),
-                P(t("upload.supports_formats"), cls="text-slate-500 small mb-4"),
-                Span("Select Files", cls="btn btn-outline-secondary px-4 py-2 small fw-medium"),
-                cls="w-100"
+                H3(t("upload.drag_drop"), cls="h5 font-bold mb-2 text-slate-900"),
+                P(t("upload.supports_formats"), cls="text-slate-500 small mb-5"),
+                Span("Select Files", cls="vibe-btn-primary px-6 py-3"),
+                cls="w-100 p-10"
             ),
             for_="file-input",
             cls="upload-zone w-100 mb-0"
