@@ -1153,3 +1153,86 @@ a.navbar-brand-custom {
     background-color: var(--vibe-slate-200) !important;
     margin: 0 1rem !important;
 }
+
+
+/* ============================================
+   Origin Status Badges
+   ============================================ */
+.vibe-origin-badge {
+    display: inline-block;
+    padding: 0.75rem 1.5rem;
+    border-radius: 12px;
+    font-weight: 700;
+    font-size: 1rem;
+    letter-spacing: 0.025em;
+}
+
+.vibe-origin-qualifies {
+    background: linear-gradient(135deg, #d1fae5, #a7f3d0);
+    color: #065f46;
+    border: 1px solid #6ee7b7;
+}
+
+.vibe-origin-not-qualifies {
+    background: linear-gradient(135deg, #fee2e2, #fecaca);
+    color: #991b1b;
+    border: 1px solid #fca5a5;
+}
+
+.vibe-origin-unknown {
+    background: linear-gradient(135deg, #fef3c7, #fde68a);
+    color: #92400e;
+    border: 1px solid #fcd34d;
+}
+
+/* ============================================
+   Export Button Styling
+   ============================================ */
+.vibe-export-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.4rem 1rem;
+    border-radius: 8px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--vibe-slate-600, #475569);
+    background: white;
+    border: 1px solid var(--vibe-slate-200, #e2e8f0);
+    cursor: pointer;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+}
+
+.vibe-export-btn:hover {
+    background: var(--vibe-slate-50, #f8fafc);
+    border-color: var(--vibe-indigo-300, #a5b4fc);
+    color: var(--vibe-indigo-600, #4f46e5);
+}
+
+/* ============================================
+   Reasoning Section
+   ============================================ */
+.vibe-panel-content .leading-relaxed {
+    line-height: 1.75;
+}
+
+.vibe-panel-content .leading-relaxed p {
+    margin-bottom: 0.5rem;
+}
+
+.vibe-panel-content .leading-relaxed ul {
+    padding-left: 1.25rem;
+    margin-bottom: 0.5rem;
+}
+
+.vibe-panel-content .leading-relaxed li {
+    margin-bottom: 0.25rem;
+}
+
+/* ============================================
+   Auto-scroll chat area  
+   ============================================ */
+.vibe-chat-area {
+    scroll-behavior: smooth;
+}

@@ -275,7 +275,13 @@ async def get(msg_id: int):
                             cls="vibe-tabs-list",
                             id="tabs-container"
                         ),
-                        Button("Export Audit Trail", cls="vibe-export-btn"),
+                        A(
+                            I(cls="bi bi-download me-1"),
+                            "Export Audit Trail", 
+                            cls="vibe-export-btn",
+                            href="/chat/export",
+                            download="customs_audit_trail.json"
+                        ),
                         cls="vibe-tabs-bar"
                     ),
                     # Show Valuation tab content if it's a valuation response, else Classification
@@ -359,16 +365,73 @@ def get():
 def get():
     from app.pages.chat.fasthtml_routes import OriginState
     all_msgs = list(messages())
+    
+    # Check if we have origin data
     for m in reversed(all_msgs):
         if m.get('data') and m['role'] == 'assistant':
             data = json.loads(m['data'])
             if data.get('origin'):
                 return OriginState(data)
+    
+    # Check if we have a classification to offer reuse
+    has_classification = False
+    taric_code = None
+    taric_desc = None
+    for m in reversed(all_msgs):
+        if m.get('data') and m['role'] == 'assistant':
+            data = json.loads(m['data'])
+            if data.get('classification'):
+                has_classification = True
+                taric_code = data['classification'].get('taric_code_formatted') or data['classification'].get('taric_code')
+                taric_desc = data['classification'].get('description', '')
+                break
+    
+    # Standalone Origin tab — prompt to start fresh or reuse classification
+    prompt_content = []
+    prompt_content.append(
+        P("Determine if your product qualifies for reduced or zero customs duties based on its origin and applicable trade agreements.", cls="text-slate-600 mb-4")
+    )
+    
+    if has_classification:
+        prompt_content.append(
+            Div(
+                P("You have an active classification:", cls="text-sm text-slate-500 mb-2"),
+                Div(
+                    Span(taric_code, cls="font-monospace fw-bold text-indigo-600 me-2"),
+                    Span(taric_desc, cls="text-sm text-slate-600"),
+                    cls="mb-3 p-3 bg-indigo-50 rounded-lg border border-indigo-100"
+                ),
+                Div(
+                    Button(
+                        I(cls="bi bi-arrow-right-circle me-1"),
+                        "Use this TARIC code for Origin check",
+                        cls="btn btn-sm btn-outline-primary me-2",
+                        hx_post=f"/chat/message?content=Check preferential origin for TARIC code {taric_code}",
+                        hx_target="#chat-area",
+                        hx_swap="beforeend"
+                    ),
+                    Button(
+                        I(cls="bi bi-plus-circle me-1"),
+                        "Start fresh Origin analysis",
+                        cls="btn btn-sm btn-outline-secondary",
+                        hx_post="/chat/message?content=I want to check preferential origin for a new product",
+                        hx_target="#chat-area",
+                        hx_swap="beforeend"
+                    ),
+                    cls="d-flex flex-wrap gap-2"
+                ),
+                cls="mb-4"
+            )
+        )
+    else:
+        prompt_content.append(
+            P("Describe a product or provide a TARIC code to check origin eligibility.", cls="text-sm text-slate-500 fst-italic")
+        )
+    
     return Div(
         P("Preferential Origin Assessment", cls="vibe-section-header"),
         Div(
-            P("Determine if your product qualifies for reduced or zero customs duties based on its origin and the relevant trade agreements.", cls="text-muted"),
-            P("This section will populate once classification is confirmed.", cls="small text-secondary mt-3 fst-italic"),
+            *prompt_content,
             cls="p-8 animate-in slide-in-from-right-4"
         ),
         id="result-content"
@@ -378,19 +441,133 @@ def get():
 def get():
     from app.pages.chat.fasthtml_routes import ValuationState
     all_msgs = list(messages())
+    
     for m in reversed(all_msgs):
         if m.get('data') and m['role'] == 'assistant':
             data = json.loads(m['data'])
             if data.get('valuation'):
                 return ValuationState(data)
+    
+    # Check if we have a classification to offer reuse
+    has_classification = False
+    taric_code = None
+    taric_desc = None
+    for m in reversed(all_msgs):
+        if m.get('data') and m['role'] == 'assistant':
+            data = json.loads(m['data'])
+            if data.get('classification'):
+                has_classification = True
+                taric_code = data['classification'].get('taric_code_formatted') or data['classification'].get('taric_code')
+                taric_desc = data['classification'].get('description', '')
+                break
+    
+    # Standalone Valuation tab
+    prompt_content = []
+    prompt_content.append(
+        P("Calculate the customs value and duty amount for your shipment using the EU Customs Valuation methods (Article 70-74 UCC).", cls="text-slate-600 mb-4")
+    )
+    
+    if has_classification:
+        prompt_content.append(
+            Div(
+                P("You have an active classification:", cls="text-sm text-slate-500 mb-2"),
+                Div(
+                    Span(taric_code, cls="font-monospace fw-bold text-indigo-600 me-2"),
+                    Span(taric_desc, cls="text-sm text-slate-600"),
+                    cls="mb-3 p-3 bg-indigo-50 rounded-lg border border-indigo-100"
+                ),
+                Div(
+                    Button(
+                        I(cls="bi bi-arrow-right-circle me-1"),
+                        "Use this TARIC code for Valuation",
+                        cls="btn btn-sm btn-outline-primary me-2",
+                        hx_post=f"/chat/message?content=Calculate customs value for TARIC code {taric_code}",
+                        hx_target="#chat-area",
+                        hx_swap="beforeend"
+                    ),
+                    Button(
+                        I(cls="bi bi-plus-circle me-1"),
+                        "Start fresh Valuation",
+                        cls="btn btn-sm btn-outline-secondary",
+                        hx_post="/chat/message?content=I want to calculate customs value for a new shipment",
+                        hx_target="#chat-area",
+                        hx_swap="beforeend"
+                    ),
+                    cls="d-flex flex-wrap gap-2"
+                ),
+                cls="mb-4"
+            )
+        )
+    else:
+        prompt_content.append(
+            P("Describe a product or provide a TARIC code to calculate customs value.", cls="text-sm text-slate-500 fst-italic")
+        )
+    
     return Div(
         P("Customs Value Assessment", cls="vibe-section-header"),
         Div(
-            P("Calculate the customs value and duty amount for your shipment.", cls="text-muted"),
-            P("Valuation calculation activates after classification is complete.", cls="small text-secondary mt-3 fst-italic"),
+            *prompt_content,
             cls="p-8 animate-in slide-in-from-right-4"
         ),
         id="result-content"
+    )
+
+@rt("/chat/export")
+def get():
+    """Export audit trail as JSON download."""
+    all_msgs = list(messages())
+    
+    # Find the latest response with classification data
+    resp_data = None
+    for m in reversed(all_msgs):
+        if m.get('data') and m['role'] == 'assistant':
+            data = json.loads(m['data'])
+            if data.get('classification'):
+                resp_data = data
+                break
+    
+    if not resp_data:
+        return PlainTextResponse(
+            content=json.dumps({"error": "No classification data to export"}, indent=2),
+            media_type="application/json",
+            headers={'Content-Disposition': 'attachment; filename="audit_trail.json"'}
+        )
+    
+    c = resp_data.get('classification', {})
+    ecj = resp_data.get('ecj_rulings', [])
+    origin = resp_data.get('origin')
+    valuation = resp_data.get('valuation')
+    
+    import datetime as _dt
+    audit = {
+        "metadata": {
+            "timestamp": _dt.datetime.now().isoformat(),
+            "version": "1.0",
+            "system": "Customs Assistant (FastHTML)"
+        },
+        "classification": {
+            "taric_code": c.get('taric_code', ''),
+            "taric_code_formatted": c.get('taric_code_formatted', ''),
+            "description": c.get('description', ''),
+            "confidence": c.get('confidence', ''),
+            "reasoning": c.get('reasoning', ''),
+            "alternatives": c.get('alternatives', []),
+            "legal_notes_used": c.get('legal_notes_used', [])
+        },
+        "legal_references": {
+            "bti_decisions": c.get('bti_references', []),
+            "ecj_rulings": ecj
+        }
+    }
+    if origin:
+        audit["origin"] = origin
+    if valuation:
+        audit["valuation"] = valuation
+    
+    return PlainTextResponse(
+        content=json.dumps(audit, indent=2, default=str, ensure_ascii=False),
+        media_type="application/json",
+        headers={'Content-Disposition': 'attachment; filename="customs_audit_trail.json"'}
     )
 
 @rt("/batch")

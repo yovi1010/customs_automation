@@ -1,6 +1,29 @@
 from fasthtml.common import *
 from app.i18n import t
 
+
+def get_taric_url(taric_code, lang="en"):
+    """Build a link to the EU TARIC measures page for a given code."""
+    clean = "".join(filter(str.isdigit, taric_code))
+    return f"https://ec.europa.eu/taxation_customs/dds2/taric/measures.jsp?Taric={clean}&Lang={lang}&GoodsText=&Domain=TARIC&MeasType=&StartPub=&EndPub=&MeasExpr=&DatePicker="
+
+
+def _render_markdown(text):
+    """Convert markdown text to HTML for display in assistant bubbles."""
+    import re
+    if not text:
+        return ""
+    # Simple markdown-to-html: bold, italic, lists, line breaks
+    html = text
+    html = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', html)
+    html = re.sub(r'\*(.+?)\*', r'<em>\1</em>', html)
+    html = re.sub(r'^- (.+)$', r'<li>\1</li>', html, flags=re.MULTILINE)
+    html = re.sub(r'(<li>.*?</li>(\s*<li>.*?</li>)*)', r'<ul>\1</ul>', html, flags=re.DOTALL)
+    html = re.sub(r'\n{2,}', '</p><p>', html)
+    html = html.replace('\n', '<br>')
+    html = f'<p>{html}</p>' if not html.startswith('<') else html
+    return html
+
 # Phase 1: Simple Database for Session-based chat history
 db = database('data/chat_history.db')
 messages = db.t.messages
@@ -114,10 +137,10 @@ def ChatMessage(msg):
             
         return card
 
-    # Default Bot Message
+    # Default Bot Message — render markdown for rich formatting
     return Div(
         Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
-        Div(msg['content'], cls="vibe-bubble vibe-assistant-bubble animate-in"),
+        Div(NotStr(_render_markdown(msg['content'])), cls="vibe-bubble vibe-assistant-bubble animate-in"),
         cls="vibe-msg animate-in slide-in-from-left-4",
         id=f"msg-{msg['id']}"
     )
@@ -248,6 +271,7 @@ def ClassificationState(data):
     
     taric = c.get('taric_code_formatted') or c.get('taric_code', 'N/A')
     desc = c.get('description', 'N/A')
+    reasoning = c.get('reasoning', '')
     confidence = c.get('confidence', 'low')
     
     # Standardize confidence label (handle Enum or string)
@@ -264,51 +288,72 @@ def ClassificationState(data):
 
     alternatives = c.get('alternatives', [])
     
-    # Hierarchy logic - Use clean numeric string for slicing
+    # Hierarchy logic - Use clean numeric string for slicing, with description context
     clean_taric = "".join(filter(str.isdigit, taric))
     if len(clean_taric) >= 8:
         hierarchy = [
-            f"Chapter: {clean_taric[:2]}",
-            f"Heading: {clean_taric[:2]}.{clean_taric[2:4]}",
-            f"Subheading: {clean_taric[:4]}.{clean_taric[4:6]}",
-            f"CN Code: {clean_taric[:4]}.{clean_taric[4:6]}.{clean_taric[6:8]}"
+            f"Chapter {clean_taric[:2]}",
+            f"Heading {clean_taric[:2]}.{clean_taric[2:4]}",
+            f"Subheading {clean_taric[:4]}.{clean_taric[4:6]}",
+            f"CN Code {clean_taric[:4]}.{clean_taric[4:6]}.{clean_taric[6:8]}",
         ]
+        # Add full TARIC level if 10 digits
+        if len(clean_taric) >= 10:
+            hierarchy.append(f"TARIC {taric} — {desc}")
     else:
         hierarchy = ["Awaiting full code..."]
 
-    # Accordions
+    # Build TARIC URL for EU database link
+    taric_url = get_taric_url(taric)
+
+    # Accordions (ECJ + BTI inside Classification tab)
     accordions = []
     if ecj_rulings:
+        ecj_items = ecj_rulings[:5]  # Cap at 5
         ecj_content = Div(
             *[Div(
-                A(f"{r.get('case_number')} - {r.get('title')}", href=r.get('url', '#'), target="_blank", cls="text-indigo-600 font-bold d-block mb-1"),
+                A(f"{r.get('case_number')} — {r.get('title')}", href=r.get('url', '#'), target="_blank", cls="text-indigo-600 font-bold d-block mb-1"),
                 P(r.get('summary'), cls="text-sm text-slate-600 mb-2"),
                 Div(f"Relevance: {r.get('relevance')}", cls="text-xs font-semibold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-md inline-block"),
                 cls="mb-4 pb-3 border-bottom last:border-0"
-            ) for r in ecj_rulings],
+            ) for r in ecj_items],
             cls="pt-2"
         )
-        accordions.append(Accordion(f"Legal Precedents (ECJ) - {len(ecj_rulings)} Available", ecj_content, "acc-ecj"))
+        accordions.append(Accordion(f"⚖️ Legal Precedents (ECJ) — {len(ecj_rulings)} Available", ecj_content, "acc-ecj"))
 
     if bti_refs:
         bti_content = Div(
             *[Div(
                 A(r.get('bti_reference'), href="#", cls="text-indigo-600 font-bold d-block mb-1"),
-                P(r.get('description_of_goods'), cls="text-sm text-slate-600 mb-2"),
-                Div(f"Nomenclature: {r.get('nomenclature_code')}", cls="text-xs font-semibold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-md inline-block"),
+                Div(
+                    Span(f"🏳 {r.get('issuing_country', 'N/A')}", cls="text-xs text-slate-500 me-3") if r.get('issuing_country') else None,
+                    Span(f"Code: ", cls="text-xs text-slate-500"),
+                    Span(r.get('nomenclature_code', ''), cls="text-xs font-monospace fw-bold text-slate-700"),
+                    cls="mb-2"
+                ),
+                P(r.get('description_of_goods', '')[:200], cls="text-sm text-slate-600 mb-2"),
+                P(
+                    Strong("Justification: "), r.get('classification_justification', 'N/A')[:300],
+                    cls="text-xs text-slate-500 fst-italic mb-2"
+                ) if r.get('classification_justification') else None,
                 cls="mb-4 pb-3 border-bottom last:border-0"
             ) for r in bti_refs],
             cls="pt-2"
         )
-        accordions.append(Accordion(f"BTI Decisions - {len(bti_refs)} Found", bti_content, "acc-bti"))
+        accordions.append(Accordion(f"📋 BTI Decisions — {len(bti_refs)} Found", bti_content, "acc-bti"))
 
     return Div(
         Div(
-            # Header
+            # Header — TARIC code as clickable link to EU database
             Div(
                 Div(
-                    Div(taric, cls="vibe-hero-text"),
-                    cls="vibe-hero-box"
+                    A(taric, href=taric_url, target="_blank", cls="vibe-hero-text", 
+                      title="View on EU TARIC database", style="text-decoration: none; color: inherit;"),
+                    Div(
+                        I(cls="bi bi-box-arrow-up-right", style="font-size: 0.75rem;"),
+                        cls="text-indigo-400 ms-2", style="font-size: 0.7rem;"
+                    ),
+                    cls="vibe-hero-box", style="cursor: pointer;"
                 ),
                 cls="mb-4"
             ),
@@ -321,6 +366,16 @@ def ClassificationState(data):
                 ),
                 cls="mb-4"
             ),
+            
+            # Reasoning Section
+            Div(
+                Div(Span("Classification Reasoning", cls="fw-bold text-sm text-slate-800"), cls="bg-slate-50 px-4 py-3 border-bottom"),
+                Div(
+                    NotStr(_render_markdown(reasoning)) if reasoning else P("No reasoning provided.", cls="text-muted fst-italic"),
+                    cls="p-4 text-sm text-slate-700 leading-relaxed"
+                ),
+                cls="border border-slate-200 rounded-2xl overflow-hidden mb-6 bg-white shadow-sm"
+            ) if reasoning else None,
             
             # Hierarchy
             Div(
@@ -357,7 +412,7 @@ def ClassificationState(data):
                 cls="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-sm mb-6"
             ) if alternatives else None,
 
-            # Accordions for ECJ/BTI
+            # Accordions for ECJ/BTI (collapsible inside Classification tab)
             Div(*accordions, cls="vibe-accordion") if accordions else None,
             
             cls="p-8 animate-in slide-in-from-right-4"
@@ -374,10 +429,24 @@ def OriginState(data):
             id="result-content"
         )
     
+    # Handle qualifies_preferential: True / False / None (UNKNOWN)
+    qual = o.get('qualifies_preferential')
+    if qual is True:
+        qual_text, qual_cls = "✓ QUALIFIES FOR PREFERENCE", "vibe-origin-qualifies"
+    elif qual is False:
+        qual_text, qual_cls = "✗ DOES NOT QUALIFY", "vibe-origin-not-qualifies"
+    else:
+        qual_text, qual_cls = "? UNKNOWN — Insufficient data", "vibe-origin-unknown"
+    
     return Div(
         Div(
             P("Preferential Origin Analysis", cls="vibe-section-header"),
             Div(
+                # Prominent status badge
+                Div(
+                    Div(qual_text, cls=f"vibe-origin-badge {qual_cls}"),
+                    cls="mb-4"
+                ),
                 P(o.get('explanation', 'No explanation provided.'), cls="text-slate-700 mb-4"),
                 Div(
                     H6("Applicable Rules", cls="font-semibold text-sm mb-2"),
@@ -388,12 +457,6 @@ def OriginState(data):
                     ) for r in o.get('applicable_rules', [])],
                     cls="mb-4"
                 ) if o.get('applicable_rules') else None,
-                Div(
-                    Span("Qualifies for Preference:", cls="text-sm font-medium"),
-                    Span("YES" if o.get('qualifies_preferential') else "NO", 
-                         cls=f"ms-2 badge {'bg-emerald-100 text-emerald-800' if o.get('qualifies_preferential') else 'bg-rose-100 text-rose-800'}"),
-                    cls="mt-4 p-3 bg-slate-50 rounded-lg"
-                ),
                 cls="p-8 animate-in slide-in-from-right-4"
             )
         ),
@@ -571,7 +634,13 @@ def render_chat_page():
                             cls="vibe-tabs-list",
                             id="tabs-container"
                         ),
-                        Button("Export Audit Trail", cls="vibe-export-btn"),
+                        A(
+                            I(cls="bi bi-download me-1"),
+                            "Export Audit Trail", 
+                            cls="vibe-export-btn",
+                            href="/chat/export",
+                            download="customs_audit_trail.json"
+                        ),
                         cls="vibe-tabs-bar"
                     ),
                     ClassificationContent(),
@@ -582,6 +651,20 @@ def render_chat_page():
             ),
             cls="vibe-split-view"
         ),
+        # Auto-scroll script
+        Script(NotStr("""
+            document.addEventListener('htmx:afterSwap', function(evt) {
+                if (evt.detail.target.id === 'chat-area' || evt.detail.target.closest && evt.detail.target.closest('#chat-area')) {
+                    var chatArea = document.getElementById('chat-area');
+                    if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;
+                }
+            });
+            // Also scroll on load
+            (function() {
+                var chatArea = document.getElementById('chat-area');
+                if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;
+            })();
+        """)),
         cls="vibe-container",
         id="chat-view"
     )
