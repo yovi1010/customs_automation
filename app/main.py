@@ -21,7 +21,7 @@ from app.i18n import t, set_lang, get_lang
 from app.state import assistant, batch_processor
 from customs_assistant.batch.models import UploadedInvoice
 from app.pages.landing.routes import render_landing
-from app.pages.chat.fasthtml_routes import render_chat_page, ChatMessage, ChatLoading, messages, ClassificationState, LoadingState, ValuationState, OriginState, ErrorState
+from app.pages.chat.fasthtml_routes import render_chat_page, ChatMessage, ChatLoading, messages, ClassificationState, LoadingState, ValuationState, OriginState, ErrorState, CarryoverInlinePrompt
 from app.pages.batch.fasthtml_routes import render_batch_page, FileQueueList, batch_files, UploadProgressContainer, ReviewTable, OcrVerificationPanel, OcrLoadingContainer
 import datetime
 import asyncio
@@ -276,9 +276,9 @@ async def get(msg_id: int):
                     # Tabs Bar
                     Div(
                         Div(
-                            TabButton("Classification", "bi-box", active=not response.valuation, hx_get="/chat/tabs/classification", hx_target="#result-content"),
-                            TabButton("Origin", "bi-globe", hx_get="/chat/tabs/origin", hx_target="#result-content"),
-                            TabButton("Customs Value", "bi-currency-euro", active=bool(response.valuation), hx_get="/chat/tabs/valuation", hx_target="#result-content"),
+                            TabButton("Classification", "bi-box", active=not response.valuation, hx_get="/chat/tabs/classification", hx_target="#results-panel", hx_swap="innerHTML"),
+                            TabButton("Origin", "bi-globe", hx_get="/chat/tabs/origin", hx_target="#results-panel", hx_swap="innerHTML"),
+                            TabButton("Customs Value", "bi-currency-euro", active=bool(response.valuation), hx_get="/chat/tabs/valuation", hx_target="#results-panel", hx_swap="innerHTML"),
                             cls="vibe-tabs-list",
                             id="tabs-container"
                         ),
@@ -291,13 +291,15 @@ async def get(msg_id: int):
                         ),
                         cls="vibe-tabs-bar"
                     ),
+                    # Inline carryover prompt container - must persist across swaps
+                    Div(id="inline-prompt-container"),
                     # Show Valuation tab content if it's a valuation response, else Classification
                     ValuationState(resp_data) if response.valuation else ClassificationState(resp_data),
                     cls="vibe-panel-inner"
                 ),
                 # Signal to JS that a fresh classification result is now live.
                 # This flag (window._vibeClassificationReady) is the sole gate for the
-                # carryover modal — it is NOT set when the user merely clicks the
+                # carryover inline prompt — it is NOT set when the user merely clicks the
                 # Classification tab to reload historical data.
                 Script(NotStr("window._vibeClassificationReady = true;")),
                 id="results-panel",
@@ -360,7 +362,44 @@ async def post(file: UploadFile):
 def get():
     return LoadingState()
 
+# -- Inline Carryover Prompt --
+@rt("/chat/carryover-prompt")
+def get(tab: str, taric: str, desc: str = ""):
+    return CarryoverInlinePrompt(tab=tab, taric=taric, desc=desc)
+
 # -- Vibe Chat Tabs --
+
+def _build_panel_inner(tab_content, active_tab="classification"):
+    """Build the .vibe-panel-inner structure for HTMX innerHTML swaps."""
+    from app.pages.chat.fasthtml_routes import TabButton
+    return Div(
+        # Tabs Bar
+        Div(
+            Div(
+                TabButton("Classification", "bi-box", active=(active_tab == "classification"),
+                         hx_get="/chat/tabs/classification", hx_target="#results-panel", hx_swap="innerHTML"),
+                TabButton("Origin", "bi-globe", active=(active_tab == "origin"),
+                         hx_get="/chat/tabs/origin", hx_target="#results-panel", hx_swap="innerHTML"),
+                TabButton("Customs Value", "bi-currency-euro", active=(active_tab == "valuation"),
+                         hx_get="/chat/tabs/valuation", hx_target="#results-panel", hx_swap="innerHTML"),
+                cls="vibe-tabs-list",
+                id="tabs-container"
+            ),
+            A(
+                I(cls="bi bi-download me-1"),
+                "Export Audit Trail",
+                cls="vibe-export-btn",
+                href="/chat/export",
+                download="customs_audit_trail.json"
+            ),
+            cls="vibe-tabs-bar"
+        ),
+        # Inline carryover prompt container - must persist across swaps
+        Div(id="inline-prompt-container"),
+        # Tab content
+        tab_content,
+        cls="vibe-panel-inner"
+    )
 
 @rt("/chat/tabs/classification")
 def get():
@@ -371,14 +410,14 @@ def get():
         if m.get('data') and m['role'] == 'assistant':
             data = json.loads(m['data'])
             if data.get('classification'):
-                return ClassificationState(data), WelcomeCard("classification", oob=True)
-    return ClassificationContent(), WelcomeCard("classification", oob=True)
+                return _build_panel_inner(ClassificationState(data), "classification"), WelcomeCard("classification", oob=True)
+    return _build_panel_inner(ClassificationContent(), "classification"), WelcomeCard("classification", oob=True)
 
 @rt("/chat/tabs/origin")
 def get():
     from app.pages.chat.fasthtml_routes import OriginState, WelcomeCard
     all_msgs = list(messages())
-    
+
     welcome_oob = WelcomeCard("origin", oob=True)
 
     # Check if we have origin data
@@ -386,7 +425,7 @@ def get():
         if m.get('data') and m['role'] == 'assistant':
             data = json.loads(m['data'])
             if data.get('origin'):
-                return OriginState(data), welcome_oob
+                return _build_panel_inner(OriginState(data), "origin"), welcome_oob
 
     # Check if we have a classification to offer reuse
     has_classification = False
@@ -418,15 +457,13 @@ def get():
                 ),
                 Div(
                     Button(
-                        I(cls="bi bi-arrow-right-circle me-1"),
                         "Use this TARIC code for Origin check",
-                        cls="btn btn-sm btn-outline-primary me-2",
+                        cls="btn btn-sm btn-primary me-2",
                         hx_post=f"/chat/message?content=Check preferential origin for TARIC code {taric_code}",
                         hx_target="#chat-area",
                         hx_swap="beforeend"
                     ),
                     Button(
-                        I(cls="bi bi-plus-circle me-1"),
                         "Start fresh Origin analysis",
                         cls="btn btn-sm btn-outline-secondary",
                         hx_post="/chat/message?content=I want to check preferential origin for a new product",
@@ -443,7 +480,7 @@ def get():
             P("Use the chat on the left to describe your product. The origin eligibility results will appear here.", cls="text-sm text-slate-500 fst-italic")
         )
 
-    return Div(
+    origin_content = Div(
         P("Preferential Origin Assessment", cls="vibe-section-header"),
         Div(
             *prompt_content,
@@ -451,7 +488,8 @@ def get():
         ),
         id="result-content",
         cls="vibe-panel-content"
-    ), welcome_oob
+    )
+    return _build_panel_inner(origin_content, "origin"), welcome_oob
 
 @rt("/chat/tabs/valuation")
 def get():
@@ -463,7 +501,7 @@ def get():
         if m.get('data') and m['role'] == 'assistant':
             data = json.loads(m['data'])
             if data.get('valuation'):
-                return ValuationState(data), welcome_oob
+                return _build_panel_inner(ValuationState(data), "valuation"), welcome_oob
 
     # Check if we have a classification to offer reuse
     has_classification = False
@@ -495,15 +533,13 @@ def get():
                 ),
                 Div(
                     Button(
-                        I(cls="bi bi-arrow-right-circle me-1"),
                         "Use this TARIC code for Valuation",
-                        cls="btn btn-sm btn-outline-primary me-2",
+                        cls="btn btn-sm btn-primary me-2",
                         hx_post=f"/chat/message?content=Calculate customs value for TARIC code {taric_code}",
                         hx_target="#chat-area",
                         hx_swap="beforeend"
                     ),
                     Button(
-                        I(cls="bi bi-plus-circle me-1"),
                         "Start fresh Valuation",
                         cls="btn btn-sm btn-outline-secondary",
                         hx_post="/chat/message?content=I want to calculate customs value for a new shipment",
@@ -520,14 +556,16 @@ def get():
             P("Use the chat on the left to describe your product. The customs value results will appear here.", cls="text-sm text-slate-500 fst-italic")
         )
 
-    return Div(
+    valuation_content = Div(
         P("Customs Value Assessment", cls="vibe-section-header"),
         Div(
             *prompt_content,
             cls="p-8 animate-in slide-in-from-right-4"
         ),
-        id="result-content"
-    ), welcome_oob
+        id="result-content",
+        cls="vibe-panel-content"
+    )
+    return _build_panel_inner(valuation_content, "valuation"), welcome_oob
 
 @rt("/chat/export")
 def get():

@@ -703,15 +703,17 @@ a.navbar-brand-custom {
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
 }
 
-/* Classification Card Fixes */
+/* Classification Card Fixes - Ticket 5.1: Remove box-in-box styling */
 .vibe-classification-card {
-    background-color: white !important;
-    border: 1px solid var(--vibe-indigo-100) !important;
-    border-radius: 1.25rem !important;
-    border-top-left-radius: 0 !important;
-    padding: 1.5rem !important;
+    background-color: transparent !important;
+    border: none !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
     max-width: 85% !important;
-    box-shadow: 0 4px 6px -1px rgba(79, 70, 229, 0.05) !important;
+    box-shadow: none !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 0.75rem !important;
 }
 
 .vibe-taric-pill {
@@ -732,8 +734,17 @@ a.navbar-brand-custom {
 .vibe-taric-pill .vibe-taric-text {
     color: #4C1D95 !important;
     font-weight: 800 !important;
-    font-size: 1.25rem !important;
+    font-size: 1.5rem !important;
     font-family: var(--font-mono) !important;
+}
+
+/* Ticket 5.3: Primary Result Header - TARIC description styling */
+.vibe-taric-description {
+    font-size: 1rem !important;
+    font-weight: 500 !important;
+    color: var(--vibe-slate-700) !important;
+    margin-top: 0.5rem !important;
+    line-height: 1.5 !important;
 }
 
 .vibe-details-btn {
@@ -750,6 +761,16 @@ a.navbar-brand-custom {
 
 .vibe-details-btn:hover {
     background-color: var(--vibe-indigo-50) !important;
+}
+
+/* Ticket 5.1: Assistant text styling for Classification Complete */
+.vibe-classification-intro {
+    background: var(--vibe-slate-50) !important;
+    padding: 0.75rem 1rem !important;
+    border-radius: 0.5rem !important;
+    display: inline-block !important;
+    color: var(--vibe-slate-600) !important;
+    font-size: 0.875rem !important;
 }
 
 /* Right Panel Elements */
@@ -780,6 +801,7 @@ a.navbar-brand-custom {
     align-items: center !important;
     gap: 0.375rem !important;
     letter-spacing: 0.025em !important;
+    margin-top: 1.25rem !important;
 }
 
 .vibe-conf-high {
@@ -847,30 +869,32 @@ a.navbar-brand-custom {
 .border-rose-100 { border-color: var(--vibe-slate-200) !important; }
 .border-rose-200 { border-color: var(--vibe-slate-300) !important; }
 
-/* Accordion Styles */
+/* Accordion Styles - Ticket 5.2: Modernize with horizontal dividers only */
 .vibe-accordion {
-    border: 1px solid var(--vibe-slate-200);
-    border-radius: 0.75rem;
-    overflow: hidden;
     margin-top: 1rem;
-    background: white;
+    background: transparent;
 }
 
 .vibe-accordion-item {
-    border-bottom: 1px solid var(--vibe-slate-100);
+    border: none;
+    border-top: 1px solid #E5E7EB;
+}
+
+.vibe-accordion-item:first-child {
+    border-top: none;
 }
 
 .vibe-accordion-item:last-child {
-    border-bottom: none;
+    border-bottom: 1px solid #E5E7EB;
 }
 
 .vibe-accordion-header {
     width: 100%;
-    padding: 1rem 1.25rem;
+    padding: 1rem 0;
     display: flex;
     justify-content: space-between;
     align-items: center;
-    background: white !important;
+    background: transparent !important;
     border: none !important;
     font-size: 0.875rem !important;
     font-weight: 700 !important;
@@ -879,7 +903,7 @@ a.navbar-brand-custom {
 }
 
 .vibe-accordion-header:hover {
-    background: var(--vibe-slate-50) !important;
+    background: transparent !important;
 }
 
 /* Ensure nested elements inherit the header color */
@@ -890,7 +914,7 @@ a.navbar-brand-custom {
 }
 
 .vibe-accordion-content {
-    padding: 0 1.25rem 1.25rem 1.25rem;
+    padding: 0 0 1.25rem 0;
 }
 
 /* Valuation Tab Styles */
@@ -1346,83 +1370,39 @@ a.navbar-brand-custom {
 }
 
 /* ============================================
-   CARRYOVER MODAL
+   INLINE CARRYOVER PROMPT
    ============================================ */
-.vibe-modal-backdrop {
-    display: none;          /* hidden by default — JS adds .is-open to show */
-    position: fixed !important;
-    inset: 0 !important;
-    background: rgba(15, 23, 42, 0.45) !important;
-    align-items: center !important;
-    justify-content: center !important;
-    z-index: 1000 !important;
-    backdrop-filter: blur(2px) !important;
+.vibe-inline-prompt-container {
+    margin: 0 1rem 1rem 1rem !important;
 }
 
-.vibe-modal-backdrop.is-open {
+.vibe-inline-prompt-box {
+    background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%) !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    border-radius: 1rem !important;
+    padding: 1.25rem !important;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04) !important;
+}
+
+.vibe-inline-prompt {
     display: flex !important;
+    flex-direction: column !important;
+    gap: 1rem !important;
 }
 
-.vibe-modal-box {
-    background: white !important;
-    border-radius: 1.25rem !important;
-    padding: 2rem !important;
-    max-width: 440px !important;
-    width: calc(100% - 2rem) !important;
-    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.15), 0 4px 16px rgba(0, 0, 0, 0.08) !important;
-    position: relative !important;
-    animation: vibe-modal-in 0.18s ease-out !important;
-}
-
-@keyframes vibe-modal-in {
-    from { opacity: 0; transform: scale(0.95) translateY(-8px); }
-    to   { opacity: 1; transform: scale(1) translateY(0); }
-}
-
-.vibe-modal-close {
-    position: absolute !important;
-    top: 1rem !important;
-    right: 1rem !important;
-    background: none !important;
-    border: none !important;
-    font-size: 1.375rem !important;
-    color: var(--vibe-slate-400) !important;
-    cursor: pointer !important;
-    padding: 0.125rem 0.5rem !important;
-    border-radius: 0.375rem !important;
-    line-height: 1 !important;
-    transition: color 0.15s, background 0.15s !important;
-}
-
-.vibe-modal-close:hover {
-    color: var(--vibe-slate-700) !important;
-    background: var(--vibe-slate-100) !important;
-}
-
-.vibe-modal-icon {
-    font-size: 1.75rem !important;
-    color: var(--vibe-indigo-600) !important;
-    display: block !important;
-}
-
-.vibe-modal-title {
-    font-size: 1.125rem !important;
+.vibe-inline-prompt-title {
+    font-size: 1rem !important;
     font-weight: 700 !important;
     color: var(--vibe-slate-900) !important;
-    margin-bottom: 0.625rem !important;
 }
 
-.vibe-modal-meta {
-    display: flex !important;
-    align-items: baseline !important;
-    gap: 0.25rem !important;
-    flex-wrap: wrap !important;
+.vibe-inline-meta {
     font-size: 0.8125rem !important;
     color: var(--vibe-slate-500) !important;
-    margin-bottom: 0.875rem !important;
+    margin-top: 0.25rem !important;
 }
 
-.vibe-modal-taric-pill {
+.vibe-inline-taric-pill {
     background: var(--vibe-indigo-50) !important;
     border: 1px solid rgba(99, 102, 241, 0.2) !important;
     border-radius: 0.375rem !important;
@@ -1433,49 +1413,62 @@ a.navbar-brand-custom {
     font-family: monospace !important;
 }
 
-.vibe-modal-body {
+.vibe-inline-body {
     color: var(--vibe-slate-600) !important;
     font-size: 0.9375rem !important;
-    line-height: 1.6 !important;
-    margin-bottom: 1.5rem !important;
+    line-height: 1.5 !important;
 }
 
-.vibe-modal-actions {
+.vibe-inline-actions {
     display: flex !important;
-    flex-direction: column !important;
-    gap: 0.625rem !important;
+    gap: 0.5rem !important;
+    margin-top: 0.5rem !important;
 }
 
-.vibe-modal-btn {
-    display: flex !important;
+.vibe-inline-btn {
+    display: inline-flex !important;
     align-items: center !important;
     justify-content: center !important;
-    gap: 0.5rem !important;
-    padding: 0.6875rem 1.25rem !important;
-    border-radius: 0.75rem !important;
+    padding: 0.625rem 1rem !important;
+    border-radius: 0.625rem !important;
     font-size: 0.9375rem !important;
     font-weight: 600 !important;
     cursor: pointer !important;
-    border: none !important;
     transition: all 0.15s ease !important;
+    border: none !important;
+    white-space: nowrap !important;
 }
 
-.vibe-modal-btn-primary {
+.vibe-inline-btn-primary {
     background: var(--vibe-indigo-600) !important;
     color: white !important;
 }
 
-.vibe-modal-btn-primary:hover {
+.vibe-inline-btn-primary:hover {
     background: var(--vibe-indigo-700) !important;
     transform: translateY(-1px) !important;
     box-shadow: 0 4px 12px rgba(79, 70, 229, 0.3) !important;
 }
 
-.vibe-modal-btn-secondary {
-    background: var(--vibe-slate-100) !important;
+.vibe-inline-btn-secondary {
+    background: white !important;
     color: var(--vibe-slate-700) !important;
+    border: 1px solid var(--vibe-slate-300) !important;
 }
 
-.vibe-modal-btn-secondary:hover {
-    background: var(--vibe-slate-200) !important;
+.vibe-inline-btn-secondary:hover {
+    background: var(--vibe-slate-50) !important;
+    border-color: var(--vibe-slate-400) !important;
+}
+
+/* Chat system message styling */
+.chat-system-message {
+    text-align: center !important;
+    font-size: 0.75rem !important;
+    color: var(--vibe-slate-400) !important;
+    font-style: italic !important;
+    padding: 0.5rem 0 !important;
+    margin: 0.5rem 0 !important;
+    border-top: 1px dashed var(--vibe-slate-200) !important;
+    border-bottom: 1px dashed var(--vibe-slate-200) !important;
 }

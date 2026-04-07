@@ -189,20 +189,6 @@
         "ecj_appear": "Relevant rulings will appear after classification.",
         "bti_appear": "BTI decisions will appear after classification."
     },
-    "modal": {
-        "provide_clarification": "Provide Clarification",
-        "whats_needed": "What's needed:",
-        "add_more_details": "Add more details:",
-        "placeholder_context": "Provide additional context.",
-        "skip": "Skip for now",
-        "accept": "Accept as-is",
-        "reclassify": "Re-classify",
-        "export_checklist": "Export Checklist",
-        "reviewed_low_conf": "I've reviewed low-confidence items",
-        "export_filtered": "Export Only High/Medium",
-        "export_all": "Export All (with Flags)",
-        "cancel": "Cancel"
-    },
     "origin": {
         "skipped": "Origin check was skipped by user.",
         "no_analysis": "No origin analysis available.",
