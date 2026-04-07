@@ -754,9 +754,9 @@ def ClassificationContent():
             P("Use the chat on the left to describe your product. The classification results will appear here.", cls="text-slate-600 mb-4"),
             P("Click an example to try:", cls="text-sm text-slate-500 mb-3"),
             Div(
-                A("Wooden Pallets", cls="vibe-example-btn", hx_post="/chat/message?content=Дървени палети за транспорт, плоски", hx_target="#chat-area", hx_swap="beforeend"),
-                A("T-shirt", cls="vibe-example-btn", hx_post="/chat/message?content=Cotton T-shirt", hx_target="#chat-area", hx_swap="beforeend"),
-                A("Battery", cls="vibe-example-btn", hx_post="/chat/message?content=Lithium-ion battery for laptop", hx_target="#chat-area", hx_swap="beforeend"),
+                A("Wooden Pallets", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", hx_post="/chat/message?content=Дървени палети за транспорт, плоски", hx_target="#chat-area", hx_swap="beforeend"),
+                A("T-shirt", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", hx_post="/chat/message?content=Cotton T-shirt", hx_target="#chat-area", hx_swap="beforeend"),
+                A("Battery", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", hx_post="/chat/message?content=Lithium-ion battery for laptop", hx_target="#chat-area", hx_swap="beforeend"),
                 cls="vibe-example-list"
             ),
             cls="vibe-empty-state animate-in fade-in"
@@ -770,25 +770,21 @@ def render_chat_page():
     history = messages()
     
     return Div(
-        # Top Bar
-        Div(
-            A(I(cls="bi bi-arrow-left"), "Back", href="/", cls="vibe-back-btn"),
-            Div(
-                Span(cls="vibe-status-dot"),
-                "Session Active",
-                cls="vibe-session-status"
-            ),
-            cls="vibe-top-bar"
-        ),
-        
         # Split View
         Div(
             # Left: Chat Panel
             Div(
                 # Chat Header
                 Div(
-                    H3("Investigation", cls="vibe-panel-title"),
-                    Button(I(cls="bi bi-arrow-clockwise"), "New", cls="vibe-new-btn", hx_post="/session/clear", hx_target="body"),
+                    Div(
+                        H3("Investigation", cls="vibe-panel-title"),
+                        Div(
+                            Span(cls="vibe-status-dot"),
+                            "Session Active",
+                            cls="vibe-session-status"
+                        ),
+                        cls="d-flex align-items-center gap-3"
+                    ),
                     cls="vibe-panel-header"
                 ),
                 # Messages Area

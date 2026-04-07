@@ -62,22 +62,24 @@ app, rt = fast_app(
     secret_key=os.environ.get("SESSION_SECRET", "customs-assistant-dev-secret")
 )
 
-def create_header():
+def create_header(show_back: bool = False):
     """Recreate the application header to match the premium design."""
     current_lang = get_lang()
     lang_label = "English" if current_lang == "en" else "Български"
-    
+
     # PackageSearch Lucide-like icon as SVG for brand identity
     package_search_svg = NotStr('''<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;"><path d="M21 10V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l2-1.14"/><path d="m7.5 4.27 9 5.15"/><polyline points="3.29 7 12 12 20.71 7"/><line x1="12" y1="22" x2="12" y2="12"/><circle cx="18.5" cy="15.5" r="2.5"/><path d="M20.27 17.27 22 19"/></svg>''')
-    
+
     return Header(
         Nav(
             Div(
+                # Back button (chat page only)
+                A(I(cls="bi bi-arrow-left me-1"), "Back", href="/", cls="vibe-header-back-btn me-3") if show_back else None,
                 # Navbar Brand
                 A(
                     Div(package_search_svg, cls="brand-icon"),
                     t('header.title'),
-                    cls="navbar-brand-custom", 
+                    cls="navbar-brand-custom",
                     href="/"
                 ),
                 
@@ -139,10 +141,10 @@ def create_header():
         cls="vibe-header"
     )
 
-def layout(*c):
+def layout(*c, show_back: bool = False):
     """Base layout function that wraps all page content."""
     return Main(
-        create_header(),
+        create_header(show_back=show_back),
         Div(*c, id="main-content"),
         cls="p-0"
     )
@@ -184,7 +186,7 @@ async def get():
 
 @rt("/chat")
 async def get_chat():
-    return layout(render_chat_page())
+    return layout(render_chat_page(), show_back=True)
 
 @rt("/chat/message")
 async def post(content: str, active_tab: str = "classification"):
