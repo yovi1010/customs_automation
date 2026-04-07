@@ -438,7 +438,7 @@ def get():
         )
     else:
         prompt_content.append(
-            P("Describe a product or provide a TARIC code to check origin eligibility.", cls="text-sm text-slate-500 fst-italic")
+            P("Use the chat on the left to describe your product. The origin eligibility results will appear here.", cls="text-sm text-slate-500 fst-italic")
         )
 
     return Div(
@@ -515,7 +515,7 @@ def get():
         )
     else:
         prompt_content.append(
-            P("Describe a product or provide a TARIC code to calculate customs value.", cls="text-sm text-slate-500 fst-italic")
+            P("Use the chat on the left to describe your product. The customs value results will appear here.", cls="text-sm text-slate-500 fst-italic")
         )
 
     return Div(

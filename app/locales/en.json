@@ -124,7 +124,7 @@
         "placeholder": "Describe the product to classify...",
         "send": "Send",
         "press_enter": "Press Enter to send",
-        "describe_product": "Describe a product to classify it.",
+        "describe_product": "Use the chat on the left to describe your product. The classification results will appear here.",
         "click_example": "Click an example to try:",
         "welcome": "👋 **Welcome to Customs Assistant!**",
         "help_with": "I'll help you with:",

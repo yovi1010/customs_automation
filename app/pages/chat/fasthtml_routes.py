@@ -751,7 +751,7 @@ def ClassificationContent():
     return Div(
         # Empty state by default
         Div(
-            P("Describe a product to classify it.", cls="text-slate-600 mb-4"),
+            P("Use the chat on the left to describe your product. The classification results will appear here.", cls="text-slate-600 mb-4"),
             P("Click an example to try:", cls="text-sm text-slate-500 mb-3"),
             Div(
                 A("Wooden Pallets", cls="vibe-example-btn", hx_post="/chat/message?content=Дървени палети за транспорт, плоски", hx_target="#chat-area", hx_swap="beforeend"),
