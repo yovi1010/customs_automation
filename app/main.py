@@ -276,9 +276,9 @@ async def get(msg_id: int):
                     # Tabs Bar
                     Div(
                         Div(
-                            TabButton("Classification", "bi-box", active=not response.valuation, hx_get="/chat/tabs/classification", hx_target="#results-panel", hx_swap="innerHTML"),
-                            TabButton("Origin", "bi-globe", hx_get="/chat/tabs/origin", hx_target="#results-panel", hx_swap="innerHTML"),
-                            TabButton("Customs Value", "bi-currency-euro", active=bool(response.valuation), hx_get="/chat/tabs/valuation", hx_target="#results-panel", hx_swap="innerHTML"),
+                            TabButton("Classification", "bi-box", active=not response.valuation, url="/chat/tabs/classification", target="#results-panel", swap="innerHTML"),
+                            TabButton("Origin", "bi-globe", url="/chat/tabs/origin", target="#results-panel", swap="innerHTML"),
+                            TabButton("Customs Value", "bi-currency-euro", active=bool(response.valuation), url="/chat/tabs/valuation", target="#results-panel", swap="innerHTML"),
                             cls="vibe-tabs-list",
                             id="tabs-container"
                         ),
@@ -377,11 +377,11 @@ def _build_panel_inner(tab_content, active_tab="classification"):
         Div(
             Div(
                 TabButton("Classification", "bi-box", active=(active_tab == "classification"),
-                         hx_get="/chat/tabs/classification", hx_target="#results-panel", hx_swap="innerHTML"),
+                         url="/chat/tabs/classification", target="#results-panel", swap="innerHTML"),
                 TabButton("Origin", "bi-globe", active=(active_tab == "origin"),
-                         hx_get="/chat/tabs/origin", hx_target="#results-panel", hx_swap="innerHTML"),
+                         url="/chat/tabs/origin", target="#results-panel", swap="innerHTML"),
                 TabButton("Customs Value", "bi-currency-euro", active=(active_tab == "valuation"),
-                         hx_get="/chat/tabs/valuation", hx_target="#results-panel", hx_swap="innerHTML"),
+                         url="/chat/tabs/valuation", target="#results-panel", swap="innerHTML"),
                 cls="vibe-tabs-list",
                 id="tabs-container"
             ),
@@ -443,22 +443,22 @@ def get():
     # Standalone Origin tab — prompt to start fresh or reuse classification
     prompt_content = []
     prompt_content.append(
-        P("Determine if your product qualifies for reduced or zero customs duties based on its origin and applicable trade agreements.", cls="text-slate-600 mb-4")
+        P("Let's determine the preferential origin for your product to see if it qualifies for reduced duties.", cls="text-slate-600 mb-4")
     )
 
     if has_classification:
         prompt_content.append(
             Div(
-                P("You have an active classification:", cls="text-sm text-slate-500 mb-2"),
+                P("Use current product data:", cls="text-sm text-slate-500 mb-2"),
                 Div(
                     Span(taric_code, cls="font-monospace fw-bold text-indigo-600 me-2"),
                     Span(taric_desc, cls="text-sm text-slate-600"),
-                    cls="mb-3 p-3 bg-indigo-50 rounded-lg border border-indigo-100"
+                    cls="mb-3 vibe-context-card"
                 ),
                 Div(
                     Button(
                         "Use this TARIC code for Origin check",
-                        cls="btn btn-sm btn-primary me-2",
+                        cls="btn btn-sm vibe-btn-primary me-2",
                         hx_post=f"/chat/message?content=Check preferential origin for TARIC code {taric_code}",
                         hx_target="#chat-area",
                         hx_swap="beforeend"
@@ -519,22 +519,22 @@ def get():
     # Standalone Valuation tab
     prompt_content = []
     prompt_content.append(
-        P("Calculate the customs value and duty amount for your shipment using the EU Customs Valuation methods (Article 70-74 UCC).", cls="text-slate-600 mb-4")
+        P("Let's calculate the customs value and duty amount for your shipment.", cls="text-slate-600 mb-4")
     )
 
     if has_classification:
         prompt_content.append(
             Div(
-                P("You have an active classification:", cls="text-sm text-slate-500 mb-2"),
+                P("Use current product data:", cls="text-sm text-slate-500 mb-2"),
                 Div(
                     Span(taric_code, cls="font-monospace fw-bold text-indigo-600 me-2"),
                     Span(taric_desc, cls="text-sm text-slate-600"),
-                    cls="mb-3 p-3 bg-indigo-50 rounded-lg border border-indigo-100"
+                    cls="mb-3 vibe-context-card"
                 ),
                 Div(
                     Button(
                         "Use this TARIC code for Valuation",
-                        cls="btn btn-sm btn-primary me-2",
+                        cls="btn btn-sm vibe-btn-primary me-2",
                         hx_post=f"/chat/message?content=Calculate customs value for TARIC code {taric_code}",
                         hx_target="#chat-area",
                         hx_swap="beforeend"

@@ -394,6 +394,14 @@ a.navbar-brand-custom {
     min-height: 0 !important;
 }
 
+/* Context Card - displays active TARIC code for reuse */
+.vibe-context-card {
+    background-color: var(--vibe-indigo-50) !important;
+    border-radius: 6px !important;
+    padding: 0.75rem 1rem !important;
+    border: none !important;
+}
+
 .vibe-panel-header {
     padding: 1rem 1.5rem !important;
     border-bottom: 1px solid var(--vibe-slate-200) !important;
@@ -725,17 +733,30 @@ a.navbar-brand-custom {
     align-items: center !important;
     gap: 0.5rem !important;
     transition: all 0.2s ease !important;
+    text-decoration: none !important;
 }
 
 .vibe-taric-pill:hover {
     background-color: #EEEDFF !important;
+    text-decoration: none !important;
+}
+
+.vibe-taric-pill,
+.vibe-taric-pill:visited,
+.vibe-taric-pill:active {
+    color: var(--vibe-indigo-700) !important;
 }
 
 .vibe-taric-pill .vibe-taric-text {
-    color: #4C1D95 !important;
+    color: var(--vibe-indigo-700) !important;
     font-weight: 800 !important;
     font-size: 1.5rem !important;
     font-family: var(--font-mono) !important;
+    text-decoration: none !important;
+}
+
+.vibe-taric-pill i {
+    color: var(--vibe-indigo-700) !important;
 }
 
 /* Ticket 5.3: Primary Result Header - TARIC description styling */
@@ -743,8 +764,23 @@ a.navbar-brand-custom {
     font-size: 1rem !important;
     font-weight: 500 !important;
     color: var(--vibe-slate-700) !important;
-    margin-top: 0.5rem !important;
+    margin-top: 0 !important;
     line-height: 1.5 !important;
+}
+
+/* Tight grouping for primary result elements (pill + description + confidence) */
+.vibe-provisional-banner + .vibe-taric-pill-wrapper,
+.vibe-taric-pill-wrapper {
+    margin-bottom: 0.5rem !important;
+}
+
+.vibe-taric-description + div .vibe-conf-pill {
+    margin-top: 0.25rem !important;
+}
+
+/* Reduce provisional banner bottom margin for tighter grouping */
+.vibe-provisional-banner {
+    margin-bottom: 0.75rem !important;
 }
 
 .vibe-details-btn {
@@ -948,12 +984,12 @@ a.navbar-brand-custom {
 }
 
 .vibe-section-header {
-    background-color: var(--vibe-slate-50) !important;
+    background-color: transparent !important;
     padding: 0.875rem 1.25rem !important;
-    border-bottom: 1px solid var(--vibe-slate-200) !important;
+    border-bottom: none !important;
     font-size: 0.875rem !important;
-    font-weight: 600 !important;
-    color: var(--vibe-slate-700) !important;
+    font-weight: 700 !important;
+    color: var(--vibe-slate-900) !important;
 }
 
 /* Empty State Styles */

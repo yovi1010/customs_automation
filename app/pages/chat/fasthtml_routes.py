@@ -190,10 +190,8 @@ _TAB_WELCOME_COPY = {
 def WelcomeCard(tab: str = "classification", oob: bool = False):
     """Tab-aware welcome message rendered in the left chat panel."""
     title, body, prompt = _TAB_WELCOME_COPY.get(tab, _TAB_WELCOME_COPY["classification"])
-    attrs = {"id": "welcome-card"}
-    if oob:
-        attrs["hx_swap_oob"] = "true"
-    return Div(
+
+    card = Div(
         Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
         Div(
             P(f"👋 {title}", cls="font-semibold text-slate-900 mb-2"),
@@ -203,8 +201,13 @@ def WelcomeCard(tab: str = "classification", oob: bool = False):
             cls="vibe-welcome-card"
         ),
         cls="vibe-msg animate-in",
-        **attrs
+        id="welcome-card"
     )
+
+    if oob:
+        # Wrap in a container with OOB swap to prevent duplicate rendering
+        return Div(card, hx_swap_oob="true", style="display:none;")
+    return card
 
 def ChatMessage(msg):
     """Component to render a single message bubble following Vibe UI."""
@@ -249,11 +252,7 @@ def ChatMessage(msg):
                     Div(taric, cls="vibe-taric-text"),
                     Div(desc, cls="text-xs text-indigo-600 mt-1"),
                     Button("View Details →", cls="vibe-details-btn",
-                           hx_get=f"/chat/tabs/classification",
-                           hx_target="#results-panel",
-                           hx_swap="innerHTML",
-                           onclick="""document.querySelectorAll('.vibe-tab-btn').forEach(b => b.classList.remove('active'));
-                                     document.querySelector('[hx-get=\"/chat/tabs/classification\"]').classList.add('active');"""),
+                           onclick="event.preventDefault(); htmx.ajax('GET', '/chat/tabs/classification', {target: '#results-panel', swap: 'innerHTML'}); document.querySelectorAll('.vibe-tab-btn').forEach(b => b.classList.remove('active')); document.querySelector('[onclick*=\\'/chat/tabs/classification\\']').classList.add('active');"),
                     cls="vibe-taric-pill"
                 ),
             ),
@@ -283,16 +282,14 @@ def ChatMessage(msg):
 
 def ChatLoading(msg_id):
     """Component to render a loading state for the assistant."""
-    loading_right = Div(LoadingState(), id="result-content", cls="vibe-panel-content", hx_swap_oob="true")
-    
-    return Div(
+    # Return tuple: main bubble + OOB panel update (not nested!)
+    bubble = Div(
         Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
         Div(
             I(cls="bi bi-arrow-repeat animate-spin"),
             "Analyzing request...",
             cls="vibe-analyzing-bubble"
         ),
-        loading_right,
         cls="vibe-msg animate-in",
         id=f"msg-{msg_id}",
         hx_get=f"/chat/process/{msg_id}",
@@ -300,24 +297,32 @@ def ChatLoading(msg_id):
         hx_swap="outerHTML"
     )
 
+    oob_panel = Div(LoadingState(), id="result-content", cls="vibe-panel-content", hx_swap_oob="true")
+
+    return bubble, oob_panel
+
 _TAB_PLACEHOLDERS = {
     "classification": "Describe the product to classify or drop a file...",
     "origin": "Describe the product or provide a TARIC code to check its origin...",
     "valuation": "Describe the product or provide an invoice value to calculate duties...",
 }
 
-def TabButton(label, icon_cls, active=False, hx_get=None, hx_target=None, hx_swap=None):
+def TabButton(label, icon_cls, active=False, url=None, target=None, swap=None):
+    """
+    Tab button with onclick handler for carryover prompt logic.
+    Note: url/target/swap are used by JS via onclick, NOT as HTMX attributes.
+    Using non-hx_ parameter names to prevent FastHTML from adding them as hx-* attributes.
+    """
     cls = "vibe-tab-btn"
     if active: cls += " active"
-    # Derive tab key from hx_get URL (e.g. "/chat/tabs/classification" → "classification")
-    tab_key = hx_get.split("/")[-1] if hx_get else "classification"
+    # Derive tab key from url (e.g. "/chat/tabs/classification" → "classification")
+    tab_key = url.split("/")[-1] if url else "classification"
     placeholder = _TAB_PLACEHOLDERS.get(tab_key, _TAB_PLACEHOLDERS["classification"])
-    # All HTMX handling is done via vibeTabClick so we can intercept for the carryover prompt
     return Button(
         I(cls=f"bi {icon_cls}"),
         label,
         cls=cls,
-        onclick=f"vibeTabClick(event, this, '{tab_key}', '{hx_get}', '{hx_target}', '{hx_swap}', '{placeholder}')"
+        onclick=f"vibeTabClick(event, this, '{tab_key}', '{url}', '{target}', '{swap}', '{placeholder}')"
     )
 
 
@@ -633,7 +638,7 @@ def ClassificationState(data):
                     cls="vibe-taric-pill",
                     title="View on EU TARIC database"
                 ),
-                cls="mb-4"
+                cls="vibe-taric-pill-wrapper mb-2"
             ),
             # Description + confidence
             Div(
@@ -643,7 +648,7 @@ def ClassificationState(data):
                     f"{confidence_label} CONFIDENCE",
                     cls=f"vibe-conf-pill {conf_cls}"
                 ),
-                cls="mb-4"
+                cls="mb-2"
             ),
 
             # Collapsible: Classification Reasoning
@@ -873,9 +878,9 @@ def render_chat_page():
                     # Tabs Bar
                     Div(
                         Div(
-                            TabButton("Classification", "bi-box", active=True, hx_get="/chat/tabs/classification", hx_target="#result-content"),
-                            TabButton("Origin", "bi-globe", hx_get="/chat/tabs/origin", hx_target="#result-content"),
-                            TabButton("Customs Value", "bi-currency-euro", hx_get="/chat/tabs/valuation", hx_target="#result-content"),
+                            TabButton("Classification", "bi-box", active=True, url="/chat/tabs/classification", target="#result-content"),
+                            TabButton("Origin", "bi-globe", url="/chat/tabs/origin", target="#result-content"),
+                            TabButton("Customs Value", "bi-currency-euro", url="/chat/tabs/valuation", target="#result-content"),
                             cls="vibe-tabs-list",
                             id="tabs-container"
                         ),
