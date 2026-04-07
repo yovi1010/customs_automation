@@ -47,8 +47,8 @@ hdrs = (
     Script(src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"),
     Link(rel="stylesheet", href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css"),
     Link(rel="stylesheet", href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"),
-    Link(rel="stylesheet", href="/assets/styles.css?v=1.1"),
-    Link(rel="stylesheet", href="/assets/custom.css?v=1.1"),
+    Link(rel="stylesheet", href="/assets/styles.css?v=1.3"),
+    Link(rel="stylesheet", href="/assets/custom.css?v=1.3"),
     Title("Customs Assistant")
 )
 
@@ -277,7 +277,7 @@ async def get(msg_id: int):
                         ),
                         A(
                             I(cls="bi bi-download me-1"),
-                            "Export Audit Trail", 
+                            "Export Audit Trail",
                             cls="vibe-export-btn",
                             href="/chat/export",
                             download="customs_audit_trail.json"
@@ -289,6 +289,7 @@ async def get(msg_id: int):
                     cls="vibe-panel-inner"
                 ),
                 id="results-panel",
+                cls="vibe-panel",
                 hx_swap_oob="true"
             )
             updates.append(results_panel_oob)
@@ -432,9 +433,10 @@ def get():
         P("Preferential Origin Assessment", cls="vibe-section-header"),
         Div(
             *prompt_content,
-            cls="p-8 animate-in slide-in-from-right-4"
+            cls="p-6 animate-in slide-in-from-right-4"
         ),
-        id="result-content"
+        id="result-content",
+        cls="vibe-panel-content"
     )
 
 @rt("/chat/tabs/valuation")

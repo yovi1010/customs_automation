@@ -384,9 +384,18 @@ a.navbar-brand-custom {
     height: 100% !important;
 }
 
+.vibe-panel-inner {
+    display: flex !important;
+    flex-direction: column !important;
+    flex: 1 !important;
+    min-height: 0 !important;
+    overflow: hidden !important;
+}
+
 .vibe-panel-content {
     flex: 1 !important;
     overflow-y: auto !important;
+    min-height: 0 !important;
 }
 
 .vibe-panel-header {
@@ -633,6 +642,7 @@ a.navbar-brand-custom {
     display: flex !important;
     justify-content: space-between !important;
     align-items: center !important;
+    flex-shrink: 0 !important;
 }
 
 .vibe-tabs-list {
@@ -1231,8 +1241,35 @@ a.navbar-brand-custom {
 }
 
 /* ============================================
-   Auto-scroll chat area  
+   Auto-scroll chat area
    ============================================ */
 .vibe-chat-area {
     scroll-behavior: smooth;
+}
+
+/* ============================================
+   COLLAPSIBLE SECTION CONSISTENCY
+   ============================================ */
+/* Ensure the last collapsible section in ClassificationState has no bottom margin */
+#result-content > div > div > .border.rounded-2xl:last-of-type {
+    margin-bottom: 0 !important;
+}
+
+/* Consistent paragraph spacing inside result panels */
+.vibe-panel-content p {
+    margin-bottom: 0.5rem;
+}
+
+.vibe-panel-content p:last-child {
+    margin-bottom: 0;
+}
+
+/* Ensure chat panel left side matches right panel height exactly */
+.vibe-split-view > .vibe-panel {
+    min-height: 0 !important;
+}
+
+/* Export button sizing */
+.vibe-export-btn {
+    flex-shrink: 0 !important;
 }

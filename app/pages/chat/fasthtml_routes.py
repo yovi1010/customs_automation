@@ -1,5 +1,8 @@
 from fasthtml.common import *
 from app.i18n import t
+import json
+import re
+from pathlib import Path
 
 
 def get_taric_url(taric_code, lang="en"):
@@ -10,10 +13,8 @@ def get_taric_url(taric_code, lang="en"):
 
 def _render_markdown(text):
     """Convert markdown text to HTML for display in assistant bubbles."""
-    import re
     if not text:
         return ""
-    # Simple markdown-to-html: bold, italic, lists, line breaks
     html = text
     html = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', html)
     html = re.sub(r'\*(.+?)\*', r'<em>\1</em>', html)
@@ -23,6 +24,124 @@ def _render_markdown(text):
     html = html.replace('\n', '<br>')
     html = f'<p>{html}</p>' if not html.startswith('<') else html
     return html
+
+
+# --- Customs Hierarchy JSON Lookup ---
+_hierarchy_data = None
+
+def _find_hierarchy_json() -> Path | None:
+    """
+    Locate customs_hierarchy.json robustly across three scenarios:
+      1. Normal project run   — file is under src/customs_assistant/data/
+      2. Git worktree run     — worktree has a .git *file* pointing at the
+                                common .git dir in the main project root
+      3. Installed package    — data is bundled inside the installed package
+    """
+    _rel = Path("src") / "customs_assistant" / "data" / "hs_notes" / "customs_hierarchy.json"
+
+    # Walk up the directory tree from this source file
+    cursor = Path(__file__).resolve().parent
+    for _ in range(10):
+        candidate = cursor / _rel
+        if candidate.exists():
+            return candidate
+
+        # If there's a .git FILE (not dir) here, this is a git worktree.
+        # Parse the gitdir to reach the main project root.
+        git_entry = cursor / ".git"
+        if git_entry.is_file():
+            try:
+                content = git_entry.read_text(encoding="utf-8").strip()
+                if content.startswith("gitdir:"):
+                    gitdir_str = content[len("gitdir:"):].strip()
+                    gitdir = Path(gitdir_str)
+                    if not gitdir.is_absolute():
+                        gitdir = (cursor / gitdir).resolve()
+                    # gitdir is  <main>/.git/worktrees/<branch-name>
+                    # parents[2] is the main project root
+                    if len(gitdir.parents) >= 3:
+                        main_root = gitdir.parents[2]
+                        candidate = main_root / _rel
+                        if candidate.exists():
+                            return candidate
+            except Exception:
+                pass
+
+        cursor = cursor.parent
+
+    return None
+
+
+def _load_hierarchy():
+    global _hierarchy_data
+    if _hierarchy_data is not None:
+        return _hierarchy_data
+    try:
+        hier_path = _find_hierarchy_json()
+        if hier_path:
+            with open(hier_path, encoding='utf-8') as f:
+                _hierarchy_data = json.load(f)
+        else:
+            _hierarchy_data = []
+    except Exception:
+        _hierarchy_data = []
+    return _hierarchy_data
+
+
+def _get_hierarchy_descriptions(clean_taric):
+    """
+    Look up human-readable descriptions for each level of a TARIC code.
+    Returns dict with keys: 'chapter', 'heading', 'subheading'.
+
+    The JSON contains duplicate chapter entries (one with notes, one without)
+    and some entries have 0 headings.  We scan ALL matches and prefer the one
+    that actually contains heading data.
+    """
+    descs = {}
+    try:
+        data = _load_hierarchy()
+        chapter_int   = str(int(clean_taric[:2]))           # "04" -> "4", "44" -> "44"
+        chapter_padded = clean_taric[:2]                    # "44"
+        heading_code  = clean_taric[:4]                     # e.g. "4415"
+        sub_code      = f"{clean_taric[:4]}.{clean_taric[4:6]}"  # e.g. "4415.20"
+
+        # Collect all chapter candidates (may be duplicated with different completeness)
+        candidates = []
+        for section in data:
+            for chapter in section.get('chapters', []):
+                ch_num = str(chapter.get('number', ''))
+                if ch_num in (chapter_int, chapter_padded):
+                    candidates.append(chapter)
+
+        # Prefer the candidate that has the most headings (richest data)
+        candidates.sort(key=lambda c: len(c.get('headings', [])), reverse=True)
+
+        for chapter in candidates:
+            raw_title = chapter.get('title', '').strip()
+            # Strip appended legal notes: everything from " Notes." / " Note." onwards
+            for _sep in (' Notes.', ' Note.', '\n'):
+                if _sep in raw_title:
+                    raw_title = raw_title.split(_sep)[0].strip()
+                    break
+            if raw_title and 'chapter' not in descs:
+                descs['chapter'] = raw_title
+
+            for heading in chapter.get('headings', []):
+                if heading.get('code', '') == heading_code:
+                    descs['heading'] = heading.get('description', '').rstrip('.')
+                    for sub in heading.get('subheadings', []):
+                        if sub.get('code', '') == sub_code:
+                            descs['subheading'] = (
+                                sub.get('description', '').strip().lstrip('- ').rstrip('.')
+                            )
+                            break
+                    break  # found the heading we need
+
+            if 'heading' in descs:
+                break  # no need to check further candidates
+    except Exception:
+        pass
+    return descs
 
 # Phase 1: Simple Database for Session-based chat history
 db = database('data/chat_history.db')
@@ -52,7 +171,6 @@ if not list(messages()):
 
 def ChatMessage(msg):
     """Component to render a single message bubble following Vibe UI."""
-    import json
     is_user = msg['role'] == "user"
     is_welcome = msg['content'] == "welcome"
     data = None
@@ -113,9 +231,10 @@ def ChatMessage(msg):
                         Div(desc, cls="text-xs text-indigo-600 mt-0.5"),
                     ),
                     Button("View Details →", cls="vibe-details-btn",
-                           hx_get=f"/chat/tabs/classification", 
+                           hx_get=f"/chat/tabs/classification",
                            hx_target="#result-content",
-                           onclick="""document.querySelectorAll('.vibe-tab-btn').forEach(b => b.classList.remove('active')); 
+                           hx_swap="outerHTML",
+                           onclick="""document.querySelectorAll('.vibe-tab-btn').forEach(b => b.classList.remove('active'));
                                      document.querySelector('[hx-get=\"/chat/tabs/classification\"]').classList.add('active');"""),
                     cls="vibe-taric-pill"
                 ),
@@ -147,7 +266,7 @@ def ChatMessage(msg):
 
 def ChatLoading(msg_id):
     """Component to render a loading state for the assistant."""
-    loading_right = Div(LoadingState(), id="result-content", hx_swap_oob="true")
+    loading_right = Div(LoadingState(), id="result-content", cls="vibe-panel-content", hx_swap_oob="true")
     
     return Div(
         Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
@@ -173,7 +292,7 @@ def TabButton(label, icon_cls, active=False, hx_get=None, hx_target=None):
         cls=cls,
         hx_get=hx_get,
         hx_target=hx_target,
-        hx_swap="innerHTML",
+        hx_swap="outerHTML",
         onclick="""
             document.querySelectorAll('.vibe-tab-btn').forEach(b => b.classList.remove('active'));
             this.classList.add('active');
@@ -181,35 +300,31 @@ def TabButton(label, icon_cls, active=False, hx_get=None, hx_target=None):
     )
 
 def LoadingState():
+    """Loading steps content — intentionally has no id/cls; the caller provides the wrapper."""
     return Div(
         Div(
-            # Status Received
             Div(
                 Div(I(cls="bi bi-check"), cls="vibe-step-icon vibe-step-completed"),
                 Span("Status Received", cls="vibe-step-text-completed text-sm"),
                 cls="vibe-step"
             ),
-            # Status Analyzing
             Div(
                 I(cls="bi bi-arrow-repeat animate-spin vibe-step-active"),
                 Span("Status Analyzing", cls="vibe-step-text-active text-sm"),
                 cls="vibe-step"
             ),
-            # Status Classifying
             Div(
                 Div(cls="vibe-step-icon vibe-step-pending"),
                 Span("Status Classifying", cls="vibe-step-text-pending text-sm"),
                 cls="vibe-step"
             ),
-            # Status Searching
             Div(
                 Div(cls="vibe-step-icon vibe-step-pending"),
                 Span("Status Searching", cls="vibe-step-text-pending text-sm"),
                 cls="vibe-step"
             ),
             cls="p-8 m-6 border border-slate-200 rounded-2xl bg-white shadow-sm animate-in fade-in"
-        ),
-        id="result-content"
+        )
     )
 
 def Accordion(title, content, id):
@@ -227,22 +342,58 @@ def Accordion(title, content, id):
         cls="vibe-accordion-item"
     )
 
-def HierarchyItem(level, is_last=False):
+def HierarchyItem(label, description=None, is_last=False):
     """Component to render a level in the classification hierarchy."""
-    line_style = "width: 1.5rem; height: 1px; margin-top: 0.625rem; flex-shrink: 0;"
-    line_style += "background-color: #a5b4fc;" if is_last else "background-color: #e2e8f0;"
-    
-    text_cls = "text-sm py-1 px-2 rounded "
+    line_color = "#a5b4fc" if is_last else "#e2e8f0"
+    line_style = f"width: 1.5rem; height: 1px; margin-top: 0.6rem; flex-shrink: 0; background-color: {line_color};"
+
+    label_cls = "text-sm font-semibold "
+    label_cls += "text-indigo-700" if is_last else "text-slate-700"
+
+    desc_el = (
+        Span(f" — {description}", style="color: var(--vibe-slate-500); font-weight: 400;")
+        if description else None
+    )
+
+    box_cls = "py-1 px-2 rounded text-sm "
     if is_last:
-        text_cls += "bg-indigo-50 text-indigo-700 font-medium border border-indigo-100"
-    else:
-        text_cls += "text-slate-600"
-        
+        box_cls += "bg-indigo-50 border border-indigo-100"
+
     return Div(
         Div(style=line_style),
-        Div(level, cls=text_cls),
-        cls="flex items-start gap-4 relative",
-        style="display: flex; align-items: flex-start; gap: 1rem; position: relative;"
+        Div(
+            Span(label, cls=label_cls),
+            desc_el,
+            cls=box_cls
+        ),
+        style="display: flex; align-items: flex-start; gap: 1rem;"
+    )
+
+
+def CollapsibleSection(title, content_id, content, initially_open=True):
+    """A collapsible card section with a header toggle."""
+    chevron = "bi-chevron-up" if initially_open else "bi-chevron-down"
+    body_style = "" if initially_open else "display:none;"
+    toggle_js = (
+        f"var b=document.getElementById('{content_id}');"
+        f"var i=this.querySelector('i');"
+        f"if(b.style.display==='none'){{b.style.display='';i.classList.replace('bi-chevron-down','bi-chevron-up');}}"
+        f"else{{b.style.display='none';i.classList.replace('bi-chevron-up','bi-chevron-down');}}"
+    )
+    return Div(
+        Button(
+            Span(title, cls="fw-bold text-sm text-slate-800"),
+            I(cls=f"bi {chevron}", style="font-size:0.8rem; color:var(--vibe-slate-400);"),
+            type="button",
+            onclick=toggle_js,
+            style=(
+                "width:100%; display:flex; justify-content:space-between; align-items:center;"
+                "padding:0.75rem 1rem; background:var(--vibe-slate-50);"
+                "border:none; border-bottom:1px solid var(--vibe-slate-200); cursor:pointer;"
+            )
+        ),
+        Div(content, id=content_id, style=body_style),
+        cls="border border-slate-200 rounded-2xl overflow-hidden mb-4 bg-white shadow-sm"
     )
 
 def ErrorState(error_message):
@@ -261,19 +412,19 @@ def ErrorState(error_message):
             cls="d-flex flex-column align-items-center text-center p-5 bg-white rounded-4 border border-slate-200 shadow-sm"
         ),
         id="result-content",
-        cls="p-8 animate-in fade-in"
+        cls="vibe-panel-content p-8 animate-in fade-in"
     )
 
 def ClassificationState(data):
     c = data.get('classification', {})
     ecj_rulings = data.get('ecj_rulings', [])
     bti_refs = c.get('bti_references', [])
-    
+
     taric = c.get('taric_code_formatted') or c.get('taric_code', 'N/A')
     desc = c.get('description', 'N/A')
     reasoning = c.get('reasoning', '')
     confidence = c.get('confidence', 'low')
-    
+
     # Standardize confidence label (handle Enum or string)
     conf_val = getattr(confidence, 'value', str(confidence)).lower()
     confidence_label = conf_val.upper()
@@ -287,37 +438,53 @@ def ClassificationState(data):
         conf_icon = "bi-x-circle-fill"
 
     alternatives = c.get('alternatives', [])
-    
-    # Hierarchy logic - Use clean numeric string for slicing, with description context
+
+    # Build hierarchy with descriptions from JSON
     clean_taric = "".join(filter(str.isdigit, taric))
     if len(clean_taric) >= 8:
-        hierarchy = [
-            f"Chapter {clean_taric[:2]}",
-            f"Heading {clean_taric[:2]}.{clean_taric[2:4]}",
-            f"Subheading {clean_taric[:4]}.{clean_taric[4:6]}",
-            f"CN Code {clean_taric[:4]}.{clean_taric[4:6]}.{clean_taric[6:8]}",
+        hier_descs = _get_hierarchy_descriptions(clean_taric)
+        hierarchy_items = [
+            HierarchyItem(
+                f"Chapter {clean_taric[:2]}",
+                description=hier_descs.get('chapter'),
+                is_last=False
+            ),
+            HierarchyItem(
+                f"Heading {clean_taric[:2]}.{clean_taric[2:4]}",
+                description=hier_descs.get('heading'),
+                is_last=False
+            ),
+            HierarchyItem(
+                f"Subheading {clean_taric[:4]}.{clean_taric[4:6]}",
+                description=hier_descs.get('subheading'),
+                is_last=False
+            ),
+            HierarchyItem(
+                f"CN Code {clean_taric[:4]}.{clean_taric[4:6]}.{clean_taric[6:8]}",
+                description=desc,
+                is_last=len(clean_taric) < 10
+            ),
         ]
-        # Add full TARIC level if 10 digits
         if len(clean_taric) >= 10:
-            hierarchy.append(f"TARIC {taric} — {desc}")
+            hierarchy_items.append(
+                HierarchyItem(f"TARIC {taric}", description=desc, is_last=True)
+            )
     else:
-        hierarchy = ["Awaiting full code..."]
+        hierarchy_items = [HierarchyItem("Awaiting full code...", is_last=True)]
 
-    # Build TARIC URL for EU database link
     taric_url = get_taric_url(taric)
 
-    # Accordions (ECJ + BTI inside Classification tab)
+    # Accordions (ECJ + BTI)
     accordions = []
     if ecj_rulings:
-        ecj_items = ecj_rulings[:5]  # Cap at 5
         ecj_content = Div(
             *[Div(
                 A(f"{r.get('case_number')} — {r.get('title')}", href=r.get('url', '#'), target="_blank", cls="text-indigo-600 font-bold d-block mb-1"),
                 P(r.get('summary'), cls="text-sm text-slate-600 mb-2"),
                 Div(f"Relevance: {r.get('relevance')}", cls="text-xs font-semibold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-md inline-block"),
                 cls="mb-4 pb-3 border-bottom last:border-0"
-            ) for r in ecj_items],
-            cls="pt-2"
+            ) for r in ecj_rulings[:5]],
+            cls="p-4"
         )
         accordions.append(Accordion(f"⚖️ Legal Precedents (ECJ) — {len(ecj_rulings)} Available", ecj_content, "acc-ecj"))
 
@@ -327,7 +494,7 @@ def ClassificationState(data):
                 A(r.get('bti_reference'), href="#", cls="text-indigo-600 font-bold d-block mb-1"),
                 Div(
                     Span(f"🏳 {r.get('issuing_country', 'N/A')}", cls="text-xs text-slate-500 me-3") if r.get('issuing_country') else None,
-                    Span(f"Code: ", cls="text-xs text-slate-500"),
+                    Span("Code: ", cls="text-xs text-slate-500"),
                     Span(r.get('nomenclature_code', ''), cls="text-xs font-monospace fw-bold text-slate-700"),
                     cls="mb-2"
                 ),
@@ -338,25 +505,50 @@ def ClassificationState(data):
                 ) if r.get('classification_justification') else None,
                 cls="mb-4 pb-3 border-bottom last:border-0"
             ) for r in bti_refs],
-            cls="pt-2"
+            cls="p-4"
         )
         accordions.append(Accordion(f"📋 BTI Decisions — {len(bti_refs)} Found", bti_content, "acc-bti"))
 
+    # Reasoning body
+    reasoning_body = Div(
+        NotStr(_render_markdown(reasoning)) if reasoning else P("No reasoning provided.", cls="text-muted fst-italic"),
+        cls="p-4 text-sm text-slate-700 leading-relaxed"
+    )
+
+    # Hierarchy body
+    hierarchy_body = Div(
+        *hierarchy_items,
+        style="padding: 1.25rem 1rem; border-left: 2px solid #e2e8f0; margin-left: 1.75rem; display: flex; flex-direction: column; gap: 0.75rem;"
+    )
+
+    # Alternatives body
+    alternatives_body = Div(
+        *[Div(
+            Span(alt.get('code'), cls="font-monospace fw-bold d-block mb-1", style="color:var(--vibe-slate-700);"),
+            P(alt.get('description'), cls="text-sm text-slate-700 mb-1"),
+            P(
+                I(cls="bi bi-x-lg me-1"),
+                alt.get('reason_rejected'),
+                cls="text-xs text-slate-500 bg-slate-50 p-2 rounded-lg fst-italic d-flex align-items-start"
+            ),
+            cls="p-4 border-bottom border-slate-100 last:border-0"
+        ) for alt in alternatives] if alternatives else P("No alternatives recorded.", cls="p-4 text-sm text-muted fst-italic")
+    )
+
     return Div(
         Div(
-            # Header — TARIC code as clickable link to EU database
+            # TARIC code hero
             Div(
                 Div(
-                    A(taric, href=taric_url, target="_blank", cls="vibe-hero-text", 
+                    A(taric, href=taric_url, target="_blank", cls="vibe-hero-text",
                       title="View on EU TARIC database", style="text-decoration: none; color: inherit;"),
-                    Div(
-                        I(cls="bi bi-box-arrow-up-right", style="font-size: 0.75rem;"),
-                        cls="text-indigo-400 ms-2", style="font-size: 0.7rem;"
-                    ),
+                    Div(I(cls="bi bi-box-arrow-up-right", style="font-size: 0.75rem;"),
+                        cls="text-indigo-400 ms-2", style="font-size: 0.7rem;"),
                     cls="vibe-hero-box", style="cursor: pointer;"
                 ),
                 cls="mb-4"
             ),
+            # Description + confidence
             Div(
                 P(desc, cls="text-slate-700 fw-bold fs-4 mb-2"),
                 Div(
@@ -366,56 +558,20 @@ def ClassificationState(data):
                 ),
                 cls="mb-4"
             ),
-            
-            # Reasoning Section
-            Div(
-                Div(Span("Classification Reasoning", cls="fw-bold text-sm text-slate-800"), cls="bg-slate-50 px-4 py-3 border-bottom"),
-                Div(
-                    NotStr(_render_markdown(reasoning)) if reasoning else P("No reasoning provided.", cls="text-muted fst-italic"),
-                    cls="p-4 text-sm text-slate-700 leading-relaxed"
-                ),
-                cls="border border-slate-200 rounded-2xl overflow-hidden mb-6 bg-white shadow-sm"
-            ) if reasoning else None,
-            
-            # Hierarchy
-            Div(
-                Div(Span("Classification Hierarchy", cls="fw-bold text-sm text-slate-800"), cls="bg-slate-50 px-4 py-3 border-bottom"),
-                Div(
-                    *[HierarchyItem(h, is_last=(i == len(hierarchy)-1)) for i, h in enumerate(hierarchy)],
-                    cls="p-5 space-y-3 relative ml-2",
-                    style="border-left: 2px solid #e2e8f0; margin-left: 1.5rem;"
-                ),
-                cls="border border-slate-200 rounded-2xl overflow-hidden mb-6 bg-white shadow-sm"
-            ),
-            
-            # Alternatives
-            Div(
-                Div(Span("Alternatives Considered", cls="fw-bold text-sm text-slate-800"), cls="bg-slate-50 px-4 py-3 border-bottom"),
-                Div(
-                    *[Div(
-                        Div(
-                            Div(
-                                Span(alt.get('code'), cls="font-monospace text-rose-600 fw-bold d-block mb-1"),
-                                P(alt.get('description'), cls="text-sm text-slate-700 mb-1"),
-                                P(
-                                    I(cls="bi bi-x-lg me-1.5 shrink-0 mt-0.5"), 
-                                    alt.get('reason_rejected'), 
-                                    cls="text-xs text-rose-700 bg-rose-50 p-2 rounded-lg fst-italic d-flex align-items-start"
-                                ),
-                                cls="p-4 border-bottom border-rose-100 last:border-0"
-                            ),
-                            cls="bg-rose-50 bg-opacity-30"
-                        )
-                    ) for alt in alternatives] if alternatives else P("No alternatives recorded.", cls="p-4 text-sm text-muted fst-italic"),
-                    cls="bg-rose-50 bg-opacity-30"
-                ),
-                cls="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-sm mb-6"
-            ) if alternatives else None,
 
-            # Accordions for ECJ/BTI (collapsible inside Classification tab)
+            # Collapsible: Classification Reasoning
+            CollapsibleSection("Classification Reasoning", "sec-reasoning", reasoning_body) if reasoning else None,
+
+            # Collapsible: Classification Hierarchy
+            CollapsibleSection("Classification Hierarchy", "sec-hierarchy", hierarchy_body),
+
+            # Collapsible: Alternatives Considered
+            CollapsibleSection("Alternatives Considered", "sec-alternatives", alternatives_body) if alternatives else None,
+
+            # ECJ / BTI accordions
             Div(*accordions, cls="vibe-accordion") if accordions else None,
-            
-            cls="p-8 animate-in slide-in-from-right-4"
+
+            cls="p-6 animate-in slide-in-from-right-4"
         ),
         cls="vibe-panel-content",
         id="result-content"
@@ -442,7 +598,6 @@ def OriginState(data):
         Div(
             P("Preferential Origin Analysis", cls="vibe-section-header"),
             Div(
-                # Prominent status badge
                 Div(
                     Div(qual_text, cls=f"vibe-origin-badge {qual_cls}"),
                     cls="mb-4"
@@ -457,10 +612,11 @@ def OriginState(data):
                     ) for r in o.get('applicable_rules', [])],
                     cls="mb-4"
                 ) if o.get('applicable_rules') else None,
-                cls="p-8 animate-in slide-in-from-right-4"
+                cls="p-6 animate-in slide-in-from-right-4"
             )
         ),
-        id="result-content"
+        id="result-content",
+        cls="vibe-panel-content"
     )
 
 def ValuationState(data):
@@ -504,16 +660,16 @@ def ValuationState(data):
                     ),
                     cls="table table-sm"
                 ) if steps else P("No calculation steps recorded.", cls="text-muted small italic"),
-                
                 Div(
                     Div(f"Duty Rate: {v.get('duty_rate', 0)}%", cls="text-sm font-semibold text-slate-700"),
                     Div(f"Estimated Duty: €{v.get('duty_amount', 0):,.2f}", cls="text-sm font-bold text-emerald-600"),
                     cls="mt-6 p-4 bg-emerald-50 border border-emerald-100 rounded-xl flex justify-between items-center"
                 ),
-                cls="p-8 animate-in slide-in-from-right-4"
+                cls="p-6 animate-in slide-in-from-right-4"
             )
         ),
-        id="result-content"
+        id="result-content",
+        cls="vibe-panel-content"
     )
 
 def ClassificationContent():
