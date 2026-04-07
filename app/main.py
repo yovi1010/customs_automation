@@ -1,0 +1,789 @@
+
+import os
+import sys
+import logging
+from pathlib import Path
+
+# Add project root and src to sys.path to ensure imports work correctly
+ROOT_DIR = Path(__file__).parent.parent
+SRC_DIR = ROOT_DIR / "src"
+
+paths_to_add = [str(ROOT_DIR), str(SRC_DIR)]
+for p in paths_to_add:
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from fasthtml.common import *
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.staticfiles import StaticFiles
+from customs_assistant.core.logging_config import setup_logging
+from app.i18n import t, set_lang, get_lang
+from app.state import assistant, batch_processor
+from customs_assistant.batch.models import UploadedInvoice
+from app.pages.landing.routes import render_landing
+from app.pages.chat.fasthtml_routes import render_chat_page, ChatMessage, ChatLoading, messages, ClassificationState, LoadingState, ValuationState, OriginState, ErrorState
+from app.pages.batch.fasthtml_routes import render_batch_page, FileQueueList, batch_files, UploadProgressContainer, ReviewTable, OcrVerificationPanel, OcrLoadingContainer
+import datetime
+import asyncio
+import json
+from starlette.datastructures import UploadFile
+from starlette.responses import PlainTextResponse, Response, RedirectResponse
+
+# -- Language Detection Hook --
+async def set_lang_hook(session):
+    """FastHTML before-ware to set language from session."""
+    lang = session.get('lang', 'bg')
+    set_lang(lang)
+
+# Initialize logging
+log_file = setup_logging()
+logger = logging.getLogger(__name__)
+logger.info(f"Customs Assistant FastHTML starting - logs: {log_file}")
+
+# -- Header and Styling --
+# Include standard Bootstrap 5, Icons, and our custom styles
+hdrs = (
+    Link(rel="stylesheet", href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css"),
+    Script(src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"),
+    Link(rel="stylesheet", href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css"),
+    Link(rel="stylesheet", href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"),
+    Link(rel="stylesheet", href="/assets/styles.css?v=1.3"),
+    Link(rel="stylesheet", href="/assets/custom.css?v=1.3"),
+    Title("Customs Assistant")
+)
+
+# Initialize FastHTML app
+# live=False prevents the common Starlette/Uvicorn WebSocket disconnect RuntimeError on Windows.
+app, rt = fast_app(
+    hdrs=hdrs, 
+    live=False, 
+    static_path="app", 
+    before=Beforeware(set_lang_hook),
+    secret_key=os.environ.get("SESSION_SECRET", "customs-assistant-dev-secret")
+)
+
+def create_header():
+    """Recreate the application header to match the premium design."""
+    current_lang = get_lang()
+    lang_label = "English" if current_lang == "en" else "Български"
+    
+    # PackageSearch Lucide-like icon as SVG for brand identity
+    package_search_svg = NotStr('''<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;"><path d="M21 10V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l2-1.14"/><path d="m7.5 4.27 9 5.15"/><polyline points="3.29 7 12 12 20.71 7"/><line x1="12" y1="22" x2="12" y2="12"/><circle cx="18.5" cy="15.5" r="2.5"/><path d="M20.27 17.27 22 19"/></svg>''')
+    
+    return Header(
+        Nav(
+            Div(
+                # Navbar Brand
+                A(
+                    Div(package_search_svg, cls="brand-icon"),
+                    t('header.title'),
+                    cls="navbar-brand-custom", 
+                    href="/"
+                ),
+                
+                # App navigation items
+                Div(
+                    Ul(
+                        # Language Switcher
+                        Li(
+                            A(
+                                I(cls="bi bi-globe me-2"),
+                                Span(lang_label),
+                                cls="btn-language dropdown-toggle", 
+                                href="#", 
+                                role="button", 
+                                data_bs_toggle="dropdown"
+                            ),
+                            Ul(
+                                Li(A("English", 
+                                     cls=f"dropdown-item {'active' if current_lang == 'en' else ''}", 
+                                     hx_post="/i18n/switch/en", hx_target="body")),
+                                Li(A("Български", 
+                                     cls=f"dropdown-item {'active' if current_lang == 'bg' else ''}", 
+                                     hx_post="/i18n/switch/bg", hx_target="body")),
+                                cls="dropdown-menu dropdown-menu-end"
+                            ),
+                            cls="nav-item dropdown me-2 d-flex align-items-center"
+                        ),
+                        # Location/Origin Badge
+                        Li(
+                            Div(
+                                I(cls="bi bi-geo-alt-fill"), 
+                                cls="btn-origin-badge me-2", 
+                                title="Origin configured", 
+                                id="session-stage",
+                                style="height: 28px; width: 28px; display: flex; align-items: center; justify-content: center;"
+                            ),
+                            cls="nav-item d-flex align-items-center"
+                        ),
+                        # New Session Button
+                        Li(
+                            Button(
+                                I(cls="bi bi-plus-lg me-1"), 
+                                t("header.new_session"), 
+                                cls="btn-new-session", 
+                                hx_post="/session/clear", 
+                                hx_target="body",
+                                hx_confirm="Are you sure you want to clear your current progress and start a new session?"
+                            ),
+                            cls="nav-item d-flex align-items-center"
+                        ),
+                        cls="navbar-nav flex-row align-items-center"
+                    ),
+                    cls="ms-auto"
+                ),
+                cls="container-fluid d-flex align-items-center nav-container-refreshed"
+            ),
+            cls="navbar navbar-expand navbar-custom"
+        ),
+        cls="vibe-header"
+    )
+
+def layout(*c):
+    """Base layout function that wraps all page content."""
+    return Main(
+        create_header(),
+        Div(*c, id="main-content"),
+        cls="p-0"
+    )
+
+# -- Routes --
+
+@rt("/i18n/switch/{lang}")
+async def post(request, lang: str, session):
+    session['lang'] = lang
+    set_lang(lang)
+    # Redirect back to where we came from, or home
+    referer = request.headers.get('referer', '/')
+    return RedirectResponse(url=referer, status_code=303)
+
+@rt("/session/clear")
+async def post():
+    # Clear Chat History DB
+    messages.delete_where()
+    # Insert welcome message
+    import datetime
+    messages.insert(role="assistant", content="welcome", timestamp=datetime.datetime.now().strftime("%H:%M:%S"))
+    
+    # Clear Batch Files DB
+    batch_files.delete_where()
+    
+    # Clear memory-based batch jobs
+    batch_processor.clear_jobs()
+    
+    # Reset Assistant/Chat Session if specific to this instance
+    if hasattr(app, "chat_session_id"):
+        del app.chat_session_id
+        
+    # Redirect back to home
+    return RedirectResponse(url="/", status_code=303)
+
+@rt("/")
+async def get():
+    return layout(render_landing())
+
+@rt("/chat")
+async def get_chat():
+    return layout(render_chat_page())
+
+@rt("/chat/message")
+async def post(content: str):
+    if not content or not content.strip():
+        return ""
+    
+    # Store user message in DB
+    user_msg = messages.insert(
+        role="user", 
+        content=content, 
+        timestamp=datetime.datetime.now().strftime("%H:%M:%S")
+    )
+    user_bubble = ChatMessage(user_msg)
+    
+    # Store a placeholder for the assistant message
+    assistant_placeholder = messages.insert(
+        role="assistant",
+        content="...", # Placeholder text
+        timestamp=datetime.datetime.now().strftime("%H:%M:%S")
+    )
+    
+    # Return user bubble and a loading state for the assistant
+    return user_bubble, ChatLoading(assistant_placeholder['id'])
+
+@rt("/chat/process/{msg_id}")
+async def get(msg_id: int):
+    try:
+        # Find the placeholder message
+        placeholder_msg = messages.get(msg_id)
+        if not placeholder_msg:
+            return "Message not found"
+            
+        # Get the preceding user message to process it
+        # We look for the latest 'user' message in the DB
+        all_msgs = list(messages())
+        user_msg = None
+        for m in reversed(all_msgs):
+            if m['role'] == 'user':
+                user_msg = m
+                break
+                
+        if not user_msg:
+            return ChatMessage({"role": "assistant", "content": "Error: No user message found to process."})
+
+        # Ensure a session exists
+        session_id = getattr(app, "chat_session_id", None)
+        if not session_id:
+            session_id = assistant.create_session()
+            app.chat_session_id = session_id
+            
+        # Process message via Assistant LLM
+        response = await assistant.process_message(
+            session_id=session_id,
+            message=user_msg['content'],
+            image_base64=user_msg.get('image_base64'),
+            language=get_lang()
+        )
+        assistant_text = response.message
+        if response.input_prompt and not response.message:
+            assistant_text = response.input_prompt
+            
+        # Update the assistant message in DB
+        # Serialize AssistantResponse correctly
+        resp_data = response.model_dump() if hasattr(response, "model_dump") else response.dict()
+        # Handle non-serializable objects (like Decimal or datetime) if any
+        resp_json = json.dumps(resp_data, default=str)
+        
+        messages.update({'content': assistant_text, 'data': resp_json}, msg_id)
+        final_msg = messages.get(msg_id)
+        
+        # Return both the final message bubble AND an OOB update for the right panel if it was a classification/valuation
+        final_bubble = ChatMessage(final_msg)
+        
+        updates = [final_bubble]
+        
+        if response.classification or response.valuation:
+            # Refresh the entire results panel to ensure tabs and content are in sync
+            from app.pages.chat.fasthtml_routes import TabButton
+            
+            results_panel_oob = Div(
+                Div(
+                    # Tabs Bar
+                    Div(
+                        Div(
+                            TabButton("Classification", "bi-box", active=not response.valuation, hx_get="/chat/tabs/classification", hx_target="#result-content"),
+                            TabButton("Origin", "bi-globe", hx_get="/chat/tabs/origin", hx_target="#result-content"),
+                            TabButton("Customs Value", "bi-currency-euro", active=bool(response.valuation), hx_get="/chat/tabs/valuation", hx_target="#result-content"),
+                            cls="vibe-tabs-list",
+                            id="tabs-container"
+                        ),
+                        A(
+                            I(cls="bi bi-download me-1"),
+                            "Export Audit Trail",
+                            cls="vibe-export-btn",
+                            href="/chat/export",
+                            download="customs_audit_trail.json"
+                        ),
+                        cls="vibe-tabs-bar"
+                    ),
+                    # Show Valuation tab content if it's a valuation response, else Classification
+                    ValuationState(resp_data) if response.valuation else ClassificationState(resp_data),
+                    cls="vibe-panel-inner"
+                ),
+                id="results-panel",
+                cls="vibe-panel",
+                hx_swap_oob="true"
+            )
+            updates.append(results_panel_oob)
+            
+        return tuple(updates)
+    except Exception as e:
+        logger.error(f"Error in /chat/process/{msg_id}: {str(e)}", exc_info=True)
+        error_msg = f"Sorry, I encountered an error while processing your request: {str(e)}"
+        messages.update({'content': error_msg}, msg_id)
+        return ChatMessage(messages.get(msg_id)), ErrorState(str(e))
+
+@rt("/chat/details/{msg_id}")
+async def get(msg_id: int):
+    msg = messages.get(msg_id)
+    if not msg or not msg.get('data'):
+        return "No details found for this message."
+    
+    data = json.loads(msg['data'])
+    return ClassificationState(data)
+
+@rt("/chat/upload")
+async def post(file: UploadFile):
+    if not file or not file.filename:
+        return ""
+        
+    # Read file content for processing (simulated as base64 if it's an image)
+    content = await file.read()
+    filename = file.filename
+    ext = filename.split('.')[-1].lower()
+    
+    image_base64 = None
+    if ext in ('png', 'jpg', 'jpeg', 'webp', 'gif'):
+        import base64
+        image_base64 = base64.b64encode(content).decode('utf-8')
+    
+    # Create a user message with the file info
+    user_text = f"Uploaded file: {filename}"
+    user_msg = messages.insert(
+        role="user",
+        content=user_text,
+        image_base64=image_base64, # Assistant.process_message can handle this
+        timestamp=datetime.datetime.now().strftime("%H:%M:%S")
+    )
+    user_bubble = ChatMessage(user_msg)
+    
+    # Store a placeholder for the assistant message
+    assistant_placeholder = messages.insert(
+        role="assistant",
+        content="...",
+        timestamp=datetime.datetime.now().strftime("%H:%M:%S")
+    )
+    
+    return user_bubble, ChatLoading(assistant_placeholder['id'])
+
+@rt("/chat/loading")
+def get():
+    return LoadingState()
+
+# -- Vibe Chat Tabs --
+
+@rt("/chat/tabs/classification")
+def get():
+    from app.pages.chat.fasthtml_routes import ClassificationContent, ClassificationState
+    # Check for the latest classification in messages
+    all_msgs = list(messages())
+    for m in reversed(all_msgs):
+        if m.get('data') and m['role'] == 'assistant':
+            data = json.loads(m['data'])
+            if data.get('classification'):
+                return ClassificationState(data)
+    return ClassificationContent()
+
+@rt("/chat/tabs/origin")
+def get():
+    from app.pages.chat.fasthtml_routes import OriginState
+    all_msgs = list(messages())
+    
+    # Check if we have origin data
+    for m in reversed(all_msgs):
+        if m.get('data') and m['role'] == 'assistant':
+            data = json.loads(m['data'])
+            if data.get('origin'):
+                return OriginState(data)
+    
+    # Check if we have a classification to offer reuse
+    has_classification = False
+    taric_code = None
+    taric_desc = None
+    for m in reversed(all_msgs):
+        if m.get('data') and m['role'] == 'assistant':
+            data = json.loads(m['data'])
+            if data.get('classification'):
+                has_classification = True
+                taric_code = data['classification'].get('taric_code_formatted') or data['classification'].get('taric_code')
+                taric_desc = data['classification'].get('description', '')
+                break
+    
+    # Standalone Origin tab — prompt to start fresh or reuse classification
+    prompt_content = []
+    prompt_content.append(
+        P("Determine if your product qualifies for reduced or zero customs duties based on its origin and applicable trade agreements.", cls="text-slate-600 mb-4")
+    )
+    
+    if has_classification:
+        prompt_content.append(
+            Div(
+                P("You have an active classification:", cls="text-sm text-slate-500 mb-2"),
+                Div(
+                    Span(taric_code, cls="font-monospace fw-bold text-indigo-600 me-2"),
+                    Span(taric_desc, cls="text-sm text-slate-600"),
+                    cls="mb-3 p-3 bg-indigo-50 rounded-lg border border-indigo-100"
+                ),
+                Div(
+                    Button(
+                        I(cls="bi bi-arrow-right-circle me-1"),
+                        "Use this TARIC code for Origin check",
+                        cls="btn btn-sm btn-outline-primary me-2",
+                        hx_post=f"/chat/message?content=Check preferential origin for TARIC code {taric_code}",
+                        hx_target="#chat-area",
+                        hx_swap="beforeend"
+                    ),
+                    Button(
+                        I(cls="bi bi-plus-circle me-1"),
+                        "Start fresh Origin analysis",
+                        cls="btn btn-sm btn-outline-secondary",
+                        hx_post="/chat/message?content=I want to check preferential origin for a new product",
+                        hx_target="#chat-area",
+                        hx_swap="beforeend"
+                    ),
+                    cls="d-flex flex-wrap gap-2"
+                ),
+                cls="mb-4"
+            )
+        )
+    else:
+        prompt_content.append(
+            P("Describe a product or provide a TARIC code to check origin eligibility.", cls="text-sm text-slate-500 fst-italic")
+        )
+    
+    return Div(
+        P("Preferential Origin Assessment", cls="vibe-section-header"),
+        Div(
+            *prompt_content,
+            cls="p-6 animate-in slide-in-from-right-4"
+        ),
+        id="result-content",
+        cls="vibe-panel-content"
+    )
+
+@rt("/chat/tabs/valuation")
+def get():
+    from app.pages.chat.fasthtml_routes import ValuationState
+    all_msgs = list(messages())
+    
+    for m in reversed(all_msgs):
+        if m.get('data') and m['role'] == 'assistant':
+            data = json.loads(m['data'])
+            if data.get('valuation'):
+                return ValuationState(data)
+    
+    # Check if we have a classification to offer reuse
+    has_classification = False
+    taric_code = None
+    taric_desc = None
+    for m in reversed(all_msgs):
+        if m.get('data') and m['role'] == 'assistant':
+            data = json.loads(m['data'])
+            if data.get('classification'):
+                has_classification = True
+                taric_code = data['classification'].get('taric_code_formatted') or data['classification'].get('taric_code')
+                taric_desc = data['classification'].get('description', '')
+                break
+    
+    # Standalone Valuation tab
+    prompt_content = []
+    prompt_content.append(
+        P("Calculate the customs value and duty amount for your shipment using the EU Customs Valuation methods (Article 70-74 UCC).", cls="text-slate-600 mb-4")
+    )
+    
+    if has_classification:
+        prompt_content.append(
+            Div(
+                P("You have an active classification:", cls="text-sm text-slate-500 mb-2"),
+                Div(
+                    Span(taric_code, cls="font-monospace fw-bold text-indigo-600 me-2"),
+                    Span(taric_desc, cls="text-sm text-slate-600"),
+                    cls="mb-3 p-3 bg-indigo-50 rounded-lg border border-indigo-100"
+                ),
+                Div(
+                    Button(
+                        I(cls="bi bi-arrow-right-circle me-1"),
+                        "Use this TARIC code for Valuation",
+                        cls="btn btn-sm btn-outline-primary me-2",
+                        hx_post=f"/chat/message?content=Calculate customs value for TARIC code {taric_code}",
+                        hx_target="#chat-area",
+                        hx_swap="beforeend"
+                    ),
+                    Button(
+                        I(cls="bi bi-plus-circle me-1"),
+                        "Start fresh Valuation",
+                        cls="btn btn-sm btn-outline-secondary",
+                        hx_post="/chat/message?content=I want to calculate customs value for a new shipment",
+                        hx_target="#chat-area",
+                        hx_swap="beforeend"
+                    ),
+                    cls="d-flex flex-wrap gap-2"
+                ),
+                cls="mb-4"
+            )
+        )
+    else:
+        prompt_content.append(
+            P("Describe a product or provide a TARIC code to calculate customs value.", cls="text-sm text-slate-500 fst-italic")
+        )
+    
+    return Div(
+        P("Customs Value Assessment", cls="vibe-section-header"),
+        Div(
+            *prompt_content,
+            cls="p-8 animate-in slide-in-from-right-4"
+        ),
+        id="result-content"
+    )
+
+@rt("/chat/export")
+def get():
+    """Export audit trail as JSON download."""
+    all_msgs = list(messages())
+    
+    # Find the latest response with classification data
+    resp_data = None
+    for m in reversed(all_msgs):
+        if m.get('data') and m['role'] == 'assistant':
+            data = json.loads(m['data'])
+            if data.get('classification'):
+                resp_data = data
+                break
+    
+    if not resp_data:
+        return PlainTextResponse(
+            content=json.dumps({"error": "No classification data to export"}, indent=2),
+            media_type="application/json",
+            headers={'Content-Disposition': 'attachment; filename="audit_trail.json"'}
+        )
+    
+    c = resp_data.get('classification', {})
+    ecj = resp_data.get('ecj_rulings', [])
+    origin = resp_data.get('origin')
+    valuation = resp_data.get('valuation')
+    
+    import datetime as _dt
+    audit = {
+        "metadata": {
+            "timestamp": _dt.datetime.now().isoformat(),
+            "version": "1.0",
+            "system": "Customs Assistant (FastHTML)"
+        },
+        "classification": {
+            "taric_code": c.get('taric_code', ''),
+            "taric_code_formatted": c.get('taric_code_formatted', ''),
+            "description": c.get('description', ''),
+            "confidence": c.get('confidence', ''),
+            "reasoning": c.get('reasoning', ''),
+            "alternatives": c.get('alternatives', []),
+            "legal_notes_used": c.get('legal_notes_used', [])
+        },
+        "legal_references": {
+            "bti_decisions": c.get('bti_references', []),
+            "ecj_rulings": ecj
+        }
+    }
+    if origin:
+        audit["origin"] = origin
+    if valuation:
+        audit["valuation"] = valuation
+    
+    return PlainTextResponse(
+        content=json.dumps(audit, indent=2, default=str, ensure_ascii=False),
+        media_type="application/json",
+        headers={'Content-Disposition': 'attachment; filename="customs_audit_trail.json"'}
+    )
+
+@rt("/batch")
+async def get_batch():
+    return layout(render_batch_page())
+
+@rt("/batch/upload")
+async def post(files: list[UploadFile]):
+    for f in files:
+        if f.filename:
+            content = await f.read()
+            # Make it primary if it's the first file
+            is_first = len(list(batch_files())) == 0
+            batch_files.insert(
+                filename=f.filename,
+                content=content,
+                is_primary=is_first
+            )
+    return FileQueueList()
+
+@rt("/batch/file/{id}/delete")
+def delete(id: int):
+    batch_files.delete(id)
+    # Check if primary was deleted, and if so, make the next first file primary
+    remaining = list(batch_files())
+    if remaining and not any(f['is_primary'] for f in remaining):
+        batch_files.update({'is_primary': True}, remaining[0]['id'])
+    return FileQueueList()
+
+@rt("/batch/file/{id}/primary")
+def post(id: int):
+    # Set all files to False
+    for f in batch_files():
+        batch_files.update({'is_primary': False}, f['id'])
+    # Set chosen file to True
+    batch_files.update({'is_primary': True}, id)
+    return FileQueueList()
+
+@rt("/batch/process")
+async def post():
+    files = list(batch_files())
+    if not files:
+        return "No files in queue"
+        
+    primary_file = next((f for f in files if f['is_primary']), files[0])
+    
+    ext = primary_file['filename'].split('.')[-1].lower()
+    needs_ocr = ext in ('pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp')
+    if needs_ocr:
+        # Show elegant pulsing loading container which auto triggers /batch/ocr/run
+        return OcrLoadingContainer()
+    
+    invoice = UploadedInvoice(
+        filename=primary_file['filename'],
+        file_type=ext,
+        raw_content=primary_file['content'],
+        additional_context="Processed via FastHTML Batch"
+    )
+    
+    job_id = batch_processor.submit_job(invoice, origin_config={"check_origin": False}, language=get_lang())
+    
+    # Replace the batch view content with the progress container
+    return UploadProgressContainer(job_id)
+
+@rt("/batch/ocr/run")
+async def get():
+    files = list(batch_files())
+    if not files: return "No files in queue"
+    primary_file = next((f for f in files if f['is_primary']), files[0])
+    
+    # Extract text using actual Mistral Vision/OCR API
+    try:
+        from customs_assistant.valuation.ingestion import DocumentIngestion
+        import tempfile, os
+        ext = primary_file['filename'].split('.')[-1].lower()
+        with tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}") as tmp:
+            tmp.write(primary_file['content'])
+            tmp_name = tmp.name
+        
+        ingestion = DocumentIngestion()
+        text_data, _, _ = await ingestion.ocr_document(tmp_name)
+        os.unlink(tmp_name)
+    except Exception as e:
+        text_data = f"Failed extracting text natively: {e}\n\n[You may still edit this manually based on the PDF view to the left.]"
+        
+    return OcrVerificationPanel(primary_file, extracted_text=text_data)
+
+@rt("/batch/process/confirmed")
+async def post(ocr_text: str = ""):
+    # After user hits "Confirm & Process" on OCR screen
+    files = list(batch_files())
+    primary_file = next((f for f in files if f['is_primary']), files[0])
+    ext = primary_file['filename'].split('.')[-1].lower()
+    
+    # Ensure ocr_text from <textarea> overriding is included when simulating extraction downstream
+    # We prefix it with === Verified Docs === to simulate callbacks_ocr behavior.
+    context_text = f"=== Verified Docs ===\n--- {primary_file['filename']} ---\n{ocr_text}"
+    
+    invoice = UploadedInvoice(
+        filename=primary_file['filename'],
+        file_type=ext,
+        raw_content=primary_file['content'],
+        additional_context=context_text,
+        ocr_verified=True
+    )
+    
+    job_id = batch_processor.submit_job(invoice, origin_config={"check_origin": False}, language=get_lang())
+    return UploadProgressContainer(job_id)
+
+@rt("/batch/file/{id}/stream")
+def get(id: int):
+    # stream raw bytes into the PDF iframe
+    f = batch_files.get(id)
+    if not f: return "Not found"
+    mime = "application/pdf" if f['filename'].endswith(".pdf") else "image/png"
+    return Response(content=f['content'], media_type=mime)
+
+@rt("/batch/status/{job_id}")
+def get(job_id: str):
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return UploadProgressContainer(job_id, status_text="Job not found...", completed=True)
+        
+    if job.status == "complete":
+        items = job.items
+        return Div(
+            UploadProgressContainer(job_id, progress=100, status_text="Complete!", completed=True),
+            ReviewTable(job_id, items)
+        )
+    elif job.status == "error":
+        return UploadProgressContainer(job_id, status_text=f"Error: {job.error}", completed=True)
+        
+    progress = int((job.processed_items / max(job.total_items, 1)) * 100)
+    status_text = f"Processing item {job.processed_items} of {job.total_items}..."
+    return UploadProgressContainer(job_id, progress=progress, status_text=status_text)
+
+from starlette.responses import PlainTextResponse
+
+@rt("/batch/export/{job_id}/csv")
+def get(job_id: str):
+    job = batch_processor.get_job(job_id)
+    if not job: return "Job not found"
+    csv_data = "line_number,description,taric_code,confidence,origin_country,invoice_value\n"
+    for item in job.items:
+        d = item.model_dump() if hasattr(item, "model_dump") else item.dict()
+        conf = d.get('classification_confidence', 'N/A')
+        if hasattr(conf, 'value'): conf = conf.value
+        csv_data += f"{d.get('line_number','')},{d.get('description','')},{d.get('taric_code','')},{conf},{d.get('origin_country','')},{d.get('invoice_value', '')}\n"
+    return PlainTextResponse(content=csv_data, media_type="text/csv", headers={'Content-Disposition': f'attachment; filename="results_{job_id}.csv"'})
+
+@rt("/batch/export/{job_id}/xml")
+def get(job_id: str):
+    # Stub for XML
+    return PlainTextResponse(content="<results>Coming Soon</results>", media_type="application/xml", headers={'Content-Disposition': f'attachment; filename="results_{job_id}.xml"'})
+
+@rt("/batch/item/clear-detail")
+def get():
+    """Returns empty content to clear the detail panel container."""
+    return ""
+
+@rt("/batch/item/{job_id}/{idx}/detail")
+def get(job_id: str, idx: int):
+    job = batch_processor.get_job(job_id)
+    if not job or idx >= len(job.items): return ""
+    item = job.items[idx]
+    d = item.model_dump() if hasattr(item, "model_dump") else item.dict()
+    
+    return Div(
+        Div(
+            Div(
+                H5(f"Item Details: {d.get('description', '')}", cls="offcanvas-title"),
+                Button(type="button", cls="btn-close", 
+                       hx_get="/batch/item/clear-detail", 
+                       hx_target="#detail-panel-container"),
+                cls="offcanvas-header"
+            ),
+            Div(
+                # Alert for low conf
+                Div(
+                    H6(I(cls="bi bi-exclamation-triangle me-2"), "Needs Clarification"),
+                    P(d.get('clarification_needed', 'Low confidence item requires human review.'), cls="small mb-0"),
+                    cls="alert alert-warning mb-3"
+                ) if str(getattr(d.get('classification_confidence', ''), 'value', d.get('classification_confidence', ''))) in ('low', 'medium') else None,
+                
+                H6("Classification Logic"),
+                P(d.get('confidence_reasoning', 'No reasoning provided.'), cls="small"),
+                Hr(),
+                H6("Valuation & Duty"),
+                Ul(
+                    Li(f"Invoice Value: {d.get('invoice_value', '0')}"),
+                    Li(f"Duty Rate: {d.get('duty_rate', '0')}%"),
+                    Li(f"Duty Amount: {d.get('duty_amount', '0')}"),
+                    cls="small"
+                ),
+                Button("Mark Reviewed", cls="btn btn-success w-100 mt-4", 
+                       hx_get="/batch/item/clear-detail", 
+                       hx_target="#detail-panel-container"),
+                cls="offcanvas-body"
+            ),
+            cls="offcanvas offcanvas-end show", style="visibility: visible;", tabindex="-1"
+        ),
+        # Required backdrop div - also clear on click
+        Div(cls="offcanvas-backdrop fade show", 
+            hx_get="/batch/item/clear-detail", 
+            hx_target="#detail-panel-container"),
+        id="detail-panel-wrapper"
+    )
+
+
+# -- Server Entry Point --
+
+
+if __name__ == "__main__":
+    import uvicorn
+    port = int(os.environ.get("PORT", 5001))
+    print(f"Starting FastHTML server on port {port}...")
+    uvicorn.run(app, host="0.0.0.0", port=port)

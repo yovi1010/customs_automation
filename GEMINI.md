@@ -92,9 +92,10 @@ This repository is an AI-powered customs automation platform. It handles TARIC c
 - Rate limiting and chunking to respect LLM API quotas.
 - Results exported as Excel with per-item classification details.
 
-### Dash UI Conventions
+### FastHTML UI Conventions
 
-- Callbacks follow the pattern: `@callback(Output(...), Input(...), State(...))`.
-- Use `dcc.Store` for client-side session state; never store state in global Python variables.
-- Component IDs use kebab-case with module prefix (e.g., `chat-input`, `batch-upload`).
-- Long-running operations use `dcc.Interval` for polling, not blocking callbacks.
+- **Routing**: Use `@rt` decorator for defining endpoints. Follow a REST-like structure for batch and chat actions.
+- **State Management**: Prefer server-side state (FastLite/SQLite) or standard FastHTML/Starlette sessions. Avoid `dcc.Store`.
+- **Interactivity**: Use HTMX for partial DOM updates. Key attributes: `hx-post`, `hx-target`, `hx-swap`, and `hx-trigger`.
+- **Polling**: Implement background status checks via HTMX polling (`hx-trigger="every 1s"`).
+- **Styling**: Standard Bootstrap 5 classes, supplemented by `assets/styles.css`. Use FastHTML Python tags (e.g., `Div`, `Section`, `H1`) directly.

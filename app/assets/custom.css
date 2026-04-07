@@ -1,0 +1,1275 @@
+/* ============================================
+   MODERN CSS RESET & BASE STYLES
+   ============================================ */
+*, *::before, *::after {
+    box-sizing: border-box !important;
+}
+
+* {
+    margin: 0;
+}
+
+body {
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+}
+
+img, picture, video, canvas, svg {
+    display: block;
+    max-width: 100%;
+}
+
+input, button, textarea, select {
+    font: inherit;
+}
+
+p, h1, h2, h3, h4, h5, h6 {
+    overflow-wrap: break-word;
+}
+
+#root, #__next {
+    isolation: isolate;
+}
+
+:root {
+    --vibe-slate-50: #f8fafc;
+    --vibe-slate-100: #f1f5f9;
+    --vibe-slate-200: #e2e8f0;
+    --vibe-slate-300: #cbd5e1;
+    --vibe-slate-400: #94a3b8;
+    --vibe-slate-500: #64748b;
+    --vibe-slate-600: #475569;
+    --vibe-slate-700: #334155;
+    --vibe-slate-800: #1e293b;
+    --vibe-slate-900: #0f172a;
+    --vibe-indigo-50: #eef2ff;
+    --vibe-indigo-100: #e0e7ff;
+    --vibe-indigo-500: #6366f1;
+    --vibe-indigo-600: #4f46e5;
+    --vibe-indigo-700: #4338ca;
+    --vibe-emerald-50: #ecfdf5;
+    --vibe-emerald-100: #d1fae5;
+    --vibe-emerald-500: #10b981;
+    --vibe-emerald-600: #059669;
+    --vibe-rose-50: #fff1f2;
+    --vibe-rose-100: #ffe4e6;
+    --vibe-rose-600: #e11d48;
+    --vibe-rose-700: #be123c;
+    
+    /* Font Stacks */
+    --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Base Body Styles */
+html, body {
+    background-color: var(--vibe-slate-100) !important;
+    background: var(--vibe-slate-100) !important;
+    font-family: 'Inter', system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif, Apple Color Emoji, Segoe UI Emoji !important;
+    color: var(--vibe-slate-900) !important;
+    margin: 0 !important;
+    min-height: 100% !important;
+}
+
+/* ============================================
+   GLOBAL UTILITIES
+   ============================================ */
+#main-content {
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+}
+
+.animate-in {
+    animation: vibe-fade-in 0.4s cubic-bezier(0.4, 0, 0.2, 1) forwards !important;
+}
+
+@keyframes vibe-fade-in {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
+.animate-spin {
+    animation: spin 1s linear infinite !important;
+}
+
+/* ============================================
+   SCROLLBAR NORMALIZATION
+   ============================================ */
+::-webkit-scrollbar {
+    width: 8px !important;
+    height: 8px !important;
+}
+
+::-webkit-scrollbar-track {
+    background: var(--vibe-slate-50) !important;
+}
+
+::-webkit-scrollbar-thumb {
+    background: var(--vibe-slate-300) !important;
+    border-radius: 10px !important;
+    border: 2px solid var(--vibe-slate-50) !important;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: var(--vibe-slate-400) !important;
+}
+
+/* Firefox scrollbar */
+* {
+    scrollbar-width: thin !important;
+    scrollbar-color: var(--vibe-slate-300) var(--vibe-slate-50) !important;
+}
+
+/* Global Dropdown Item Spacing Fix */
+.dropdown-item {
+    display: block !important;
+    width: 100% !important;
+    padding: 0.625rem 1.25rem !important;
+    line-height: 1.2 !important;
+    color: var(--vibe-slate-700) !important;
+    font-size: 0.875rem !important;
+    font-weight: 500 !important;
+    transition: all 0.2s ease !important;
+    border: none !important;
+}
+
+.dropdown-item:hover {
+    background-color: var(--vibe-slate-100) !important;
+    color: var(--vibe-indigo-600) !important;
+}
+
+.dropdown-menu {
+    background-color: white !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    border-radius: 0.75rem !important;
+    padding: 0.25rem 0 !important;
+    min-width: 140px !important;
+    margin-top: 0.5rem !important;
+    box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05) !important;
+}
+
+.dropdown-item.active {
+    background-color: var(--vibe-indigo-50) !important;
+    color: var(--vibe-indigo-600) !important;
+    font-weight: 600 !important;
+}
+
+.dropdown-menu li {
+    margin: 0 !important;
+    padding: 0 !important;
+    list-style: none !important;
+}
+
+/* ============================================
+   HEADER & NAVIGATION (DARK MODE)
+   ============================================ */
+/* ============================================
+   HEADER & NAVIGATION (UI REINFORCED)
+   ============================================ */
+header.vibe-header, 
+.navbar-custom, 
+nav.navbar.navbar-custom {
+    background-color: var(--vibe-slate-900) !important;
+    background: var(--vibe-slate-900) !important;
+    height: 56px !important;
+    padding: 0 1.5rem !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
+    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1) !important;
+    width: 100% !important;
+    display: flex !important;
+    align-items: center !important;
+}
+
+.navbar-brand-custom, 
+a.navbar-brand-custom {
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.5rem !important;
+    font-weight: 600 !important;
+    color: white !important;
+    text-decoration: none !important;
+    font-size: 1.125rem !important;
+    letter-spacing: -0.025em !important;
+}
+
+.brand-icon {
+    background-color: var(--vibe-indigo-600) !important;
+    width: 28px !important;
+    height: 28px !important;
+    border-radius: 6px !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    color: white !important;
+    font-size: 1rem !important;
+}
+
+.nav-link-custom {
+    color: rgba(255, 255, 255, 0.8) !important;
+    font-size: 0.875rem !important;
+    font-weight: 500 !important;
+    padding: 0.5rem 1rem !important;
+    border-radius: 0.5rem !important;
+    transition: all 0.2s ease !important;
+    text-decoration: none !important;
+}
+
+.nav-link-custom:hover {
+    color: white !important;
+    background-color: rgba(255, 255, 255, 0.05) !important;
+}
+
+.btn-language {
+    background-color: transparent !important;
+    color: var(--vibe-slate-300) !important;
+    height: 34px !important;
+    padding: 0 0.625rem !important;
+    border-radius: 0.5rem !important;
+    font-size: 0.875rem !important;
+    font-weight: 500 !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.5rem !important;
+    border: none !important;
+    transition: all 0.2s ease !important;
+    text-decoration: none !important;
+}
+
+.btn-language:hover {
+    background-color: rgba(255, 255, 255, 0.05) !important;
+    color: white !important;
+}
+
+.btn-language.show,
+.btn-language.show:hover {
+    color: white !important;
+    background-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+.btn-language.dropdown-toggle::after {
+    margin-left: 0.5rem !important;
+    vertical-align: middle !important;
+    margin-top: 2px !important;
+}
+
+.btn-new-session {
+    background-color: var(--vibe-slate-700) !important;
+    color: white !important;
+    border: none !important;
+    height: 34px !important;
+    padding: 0 0.875rem !important;
+    border-radius: 0.5rem !important;
+    font-size: 0.875rem !important;
+    font-weight: 600 !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.5rem !important;
+    transition: all 0.2s ease !important;
+}
+
+.btn-new-session:hover {
+    background-color: var(--vibe-slate-600) !important;
+    transform: none !important;
+}
+
+.btn-origin-badge {
+    background-color: #06b6d4 !important; /* Cyan-500 equivalent */
+    color: var(--vibe-slate-900) !important;
+    width: 34px !important; 
+    height: 34px !important;
+    border-radius: 6px !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    border: none !important;
+    padding: 0 !important;
+    transition: all 0.2s ease !important;
+}
+
+.btn-origin-badge:hover {
+    background-color: #22d3ee !important; /* Cyan-400 equivalent */
+    transform: none !important;
+}
+
+/* ============================================
+   WORKSPACE LAYOUT (INVESTIGATION)
+   ============================================ */
+.vibe-container {
+    display: flex !important;
+    flex-direction: column !important;
+    height: calc(100vh - 4.25rem) !important;
+    background-color: var(--vibe-slate-50) !important;
+    overflow: hidden !important;
+    width: 100% !important;
+    min-height: 0 !important; /* Fix for Firefox flex behavior */
+}
+
+.vibe-top-bar {
+    background-color: white !important;
+    border-bottom: 1px solid var(--vibe-slate-200) !important;
+    padding: 0.75rem 1.5rem !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    flex-shrink: 0 !important;
+}
+
+.vibe-back-btn {
+    color: var(--vibe-slate-500) !important;
+    font-size: 0.875rem !important;
+    font-weight: 500 !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.5rem !important;
+    text-decoration: none !important;
+    transition: color 0.2s ease !important;
+}
+
+.vibe-back-btn:hover {
+    color: var(--vibe-slate-900) !important;
+}
+
+.vibe-session-status {
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.5rem !important;
+    font-size: 0.875rem !important;
+    font-weight: 500 !important;
+    color: var(--vibe-slate-500) !important;
+}
+
+.vibe-status-dot {
+    width: 8px !important;
+    height: 8px !important;
+    border-radius: 50% !important;
+    background-color: var(--vibe-emerald-500) !important;
+    box-shadow: 0 0 8px var(--vibe-emerald-500) !important;
+}
+
+.vibe-split-view {
+    display: flex !important;
+    flex: 1 !important;
+    min-height: 0 !important;
+    padding: 1.5rem !important;
+    gap: 1.5rem !important;
+    max-width: 1400px !important;
+    margin: 0 auto !important;
+    width: 100% !important;
+    overflow: hidden !important; /* Prevent double scrollbars */
+}
+
+@media (max-width: 1024px) {
+    .vibe-split-view {
+        padding: 1rem !important;
+        gap: 1rem !important;
+    }
+}
+
+.vibe-panel {
+    flex: 1 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    background-color: white !important;
+    border-radius: 1.25rem !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03) !important;
+    overflow: hidden !important;
+    min-width: 0 !important;
+    height: 100% !important;
+}
+
+.vibe-panel-inner {
+    display: flex !important;
+    flex-direction: column !important;
+    flex: 1 !important;
+    min-height: 0 !important;
+    overflow: hidden !important;
+}
+
+.vibe-panel-content {
+    flex: 1 !important;
+    overflow-y: auto !important;
+    min-height: 0 !important;
+}
+
+.vibe-panel-header {
+    padding: 1rem 1.5rem !important;
+    border-bottom: 1px solid var(--vibe-slate-200) !important;
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: center !important;
+    background-color: rgba(248, 250, 252, 0.8) !important;
+    backdrop-filter: blur(8px) !important;
+    -webkit-backdrop-filter: blur(8px) !important;
+    flex-shrink: 0 !important;
+}
+
+.vibe-panel-title {
+    font-size: 1rem !important;
+    font-weight: 700 !important;
+    color: var(--vibe-slate-900) !important;
+    margin: 0 !important;
+}
+
+.vibe-new-btn {
+    color: var(--vibe-slate-400) !important;
+    font-size: 0.75rem !important;
+    font-weight: 600 !important;
+    background: none !important;
+    border: none !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.25rem !important;
+    transition: color 0.2s ease !important;
+}
+
+.vibe-new-btn:hover {
+    color: var(--vibe-slate-700) !important;
+}
+
+/* ============================================
+   CHAT AREA & BUBBLES
+   ============================================ */
+.vibe-chat-area {
+    flex: 1 !important;
+    overflow-y: auto !important;
+    padding: 1.5rem !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 1.5rem !important;
+}
+
+.vibe-msg {
+    display: flex !important;
+    gap: 1rem !important;
+    max-width: 85% !important;
+}
+
+.vibe-msg-user {
+    align-self: flex-end !important;
+    flex-direction: row-reverse !important;
+}
+
+.vibe-avatar {
+    width: 32px !important;
+    height: 32px !important;
+    border-radius: 50% !important;
+    background-color: var(--vibe-indigo-50) !important;
+    color: var(--vibe-indigo-600) !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    flex-shrink: 0 !important;
+    font-size: 1.125rem !important;
+}
+
+.vibe-bubble {
+    padding: 1rem !important;
+    border-radius: 1.25rem !important;
+    font-size: 0.9375rem !important;
+    line-height: 1.6 !important;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
+}
+
+.vibe-assistant-bubble {
+    background-color: var(--vibe-slate-50) !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    border-top-left-radius: 0 !important;
+    color: var(--vibe-slate-700) !important;
+}
+
+.vibe-user-bubble {
+    background-color: var(--vibe-indigo-600) !important;
+    color: white !important;
+    border-top-right-radius: 0 !important;
+}
+
+/* Chat Input Container */
+.vibe-input-container {
+    padding: 1.25rem 1.5rem !important;
+    border-top: 1px solid var(--vibe-slate-200) !important;
+    background-color: white !important;
+}
+
+.vibe-input-wrapper {
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.75rem !important;
+    background-color: var(--vibe-slate-50) !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    border-radius: 1rem !important;
+    padding: 0.625rem 0.875rem !important;
+    transition: all 0.2s ease !important;
+}
+
+.vibe-input-wrapper:focus-within {
+    border-color: var(--vibe-indigo-500) !important;
+    background-color: white !important;
+    box-shadow: 0 0 0 1px var(--vibe-indigo-500) !important;
+}
+
+.vibe-input {
+    flex: 1 !important;
+    background: transparent !important;
+    border: none !important;
+    outline: none !important;
+    font-size: 0.9375rem !important;
+    color: var(--vibe-slate-800) !important;
+    padding: 0.25rem 0 !important;
+}
+
+.vibe-input-action {
+    color: var(--vibe-slate-400) !important;
+    transition: color 0.2s ease !important;
+    background: none !important;
+    border: none !important;
+    padding: 0 !important;
+}
+
+.vibe-input-action:hover {
+    color: var(--vibe-indigo-600) !important;
+}
+
+.vibe-send-btn {
+    width: 36px !important;
+    height: 36px !important;
+    border-radius: 0.75rem !important;
+    background-color: var(--vibe-indigo-600) !important;
+    color: white !important;
+    border: none !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    transition: transform 0.2s ease, background-color 0.2s ease !important;
+}
+
+.vibe-send-btn:hover {
+    background-color: var(--vibe-indigo-700) !important;
+    transform: scale(1.05) !important;
+}
+
+.vibe-send-btn:disabled {
+    background-color: var(--vibe-slate-300) !important;
+    transform: none !important;
+    cursor: not-allowed !important;
+}
+
+.vibe-input-hint {
+    font-size: 0.6875rem !important;
+    text-align: center !important;
+    color: var(--vibe-slate-400) !important;
+    margin-top: 0.75rem !important;
+}
+
+/* ============================================
+   CHAT LOADING & TYPING INDICATOR
+   ============================================ */
+.vibe-typing-indicator {
+    display: flex !important;
+    gap: 4px !important;
+    padding: 4px 0 !important;
+}
+
+.vibe-typing-dot {
+    width: 6px !important;
+    height: 6px !important;
+    background-color: var(--vibe-slate-400) !important;
+    border-radius: 50% !important;
+    animation: vibe-typing 1.4s infinite ease-in-out !important;
+}
+
+.vibe-typing-dot:nth-child(1) { animation-delay: 0s !important; }
+.vibe-typing-dot:nth-child(2) { animation-delay: 0.2s !important; }
+.vibe-typing-dot:nth-child(3) { animation-delay: 0.4s !important; }
+
+@keyframes vibe-typing {
+    0%, 60%, 100% { transform: translateY(0); }
+    30% { transform: translateY(-4px); }
+}
+
+.vibe-loading-text-container {
+    height: 1.25rem !important;
+    overflow: hidden !important;
+    position: relative !important;
+    margin-top: 0.5rem !important;
+}
+
+.vibe-loading-msg {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    font-size: 0.8125rem !important;
+    font-weight: 500 !important;
+    color: var(--vibe-slate-500) !important;
+    font-style: italic !important;
+    opacity: 0 !important;
+    animation: vibe-msg-rotate 8s infinite !important;
+}
+
+.vibe-loading-msg:nth-child(1) { animation-delay: 0s !important; }
+.vibe-loading-msg:nth-child(2) { animation-delay: 2s !important; }
+.vibe-loading-msg:nth-child(3) { animation-delay: 4s !important; }
+.vibe-loading-msg:nth-child(4) { animation-delay: 6s !important; }
+
+@keyframes vibe-msg-rotate {
+    0%, 20% { opacity: 0; transform: translateY(10px); }
+    25%, 45% { opacity: 1; transform: translateY(0); }
+    50%, 100% { opacity: 0; transform: translateY(-10px); }
+}
+
+/* Drag & Drop Styles */
+.vibe-input-wrapper.dragover {
+    border-color: var(--vibe-indigo-500) !important;
+    background-color: var(--vibe-indigo-50) !important;
+    box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.1) !important;
+    transform: scale(1.01) !important;
+}
+
+/* ============================================
+   RESULT PANEL TABS & CONTENT
+   ============================================ */
+.vibe-tabs-bar {
+    padding: 0.75rem 1.25rem !important;
+    background-color: var(--vibe-slate-50) !important;
+    border-bottom: 1px solid var(--vibe-slate-200) !important;
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: center !important;
+    flex-shrink: 0 !important;
+}
+
+.vibe-tabs-list {
+    display: flex !important;
+    background-color: rgba(226, 232, 240, 0.6) !important;
+    padding: 0.25rem !important;
+    border-radius: 0.625rem !important;
+    gap: 0.125rem !important;
+}
+
+.vibe-tab-btn {
+    padding: 0.4375rem 1rem !important;
+    border-radius: 0.5rem !important;
+    font-size: 0.8125rem !important;
+    font-weight: 600 !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.5rem !important;
+    border: none !important;
+    background: transparent !important;
+    color: var(--vibe-slate-600) !important;
+    transition: all 0.2s ease !important;
+}
+
+.vibe-tab-btn:hover {
+    color: var(--vibe-slate-900) !important;
+}
+
+.vibe-tab-btn.active {
+    background-color: white !important;
+    color: var(--vibe-indigo-600) !important;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1) !important;
+}
+
+/* Welcome Card Fixes */
+.vibe-welcome-card {
+    background-color: var(--vibe-slate-100) !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    border-radius: 1.25rem !important;
+    border-top-left-radius: 0 !important;
+    padding: 1.5rem !important;
+    max-width: 85% !important;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
+}
+
+.vibe-welcome-card ul li {
+    margin-bottom: 0.5rem !important;
+    list-style-type: disc !important;
+}
+
+/* Analyzing State Fixes */
+.vibe-analyzing-bubble {
+    background-color: white !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    border-radius: 1rem !important;
+    border-top-left-radius: 0 !important;
+    padding: 0.75rem 1rem !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.75rem !important;
+    color: var(--vibe-slate-500) !important;
+    font-size: 0.875rem !important;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
+}
+
+/* Classification Card Fixes */
+.vibe-classification-card {
+    background-color: white !important;
+    border: 1px solid var(--vibe-indigo-100) !important;
+    border-radius: 1.25rem !important;
+    border-top-left-radius: 0 !important;
+    padding: 1.5rem !important;
+    max-width: 85% !important;
+    box-shadow: 0 4px 6px -1px rgba(79, 70, 229, 0.05) !important;
+}
+
+.vibe-taric-pill {
+    background-color: var(--vibe-indigo-50) !important;
+    border: 1px solid var(--vibe-indigo-100) !important;
+    padding: 0.75rem 1rem !important;
+    border-radius: 0.75rem !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+}
+
+.vibe-taric-text {
+    color: var(--vibe-indigo-600) !important;
+    font-weight: 800 !important;
+    font-size: 1.25rem !important;
+    font-family: var(--font-mono) !important;
+}
+
+.vibe-details-btn {
+    color: var(--vibe-indigo-600) !important;
+    font-weight: 700 !important;
+    font-size: 0.8125rem !important;
+    background: white !important;
+    border: 1px solid var(--vibe-indigo-100) !important;
+    padding: 0.375rem 0.75rem !important;
+    border-radius: 0.5rem !important;
+    transition: all 0.2s ease !important;
+    text-decoration: none !important;
+}
+
+.vibe-details-btn:hover {
+    background-color: var(--vibe-indigo-50) !important;
+}
+
+/* Right Panel Elements */
+.vibe-hero-box {
+    border: 2px solid var(--vibe-indigo-600) !important;
+    background-color: var(--vibe-indigo-50) !important;
+    border-radius: 1rem !important;
+    padding: 1rem 1.5rem !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+}
+
+.vibe-hero-text {
+    font-size: 2rem !important;
+    font-weight: 800 !important;
+    color: var(--vibe-indigo-700) !important;
+    letter-spacing: 0.025em !important;
+}
+
+.vibe-conf-pill {
+    padding: 0.375rem 0.75rem !important;
+    border-radius: 999px !important;
+    font-size: 0.75rem !important;
+    font-weight: 700 !important;
+    text-transform: uppercase !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.375rem !important;
+}
+
+.vibe-conf-high {
+    background-color: #ecfdf5 !important;
+    color: #065f46 !important;
+}
+
+.vibe-conf-medium {
+    background-color: #fffbeb !important;
+    color: #92400e !important;
+}
+
+.vibe-conf-low {
+    background-color: #fef2f2 !important;
+    color: #991b1b !important;
+}
+
+/* Stepper Fixes */
+.vibe-step {
+    display: flex !important;
+    align-items: center !important;
+    gap: 1rem !important;
+    margin-bottom: 1.5rem !important;
+}
+
+.vibe-step-icon {
+    width: 24px !important;
+    height: 24px !important;
+    border-radius: 50% !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    font-size: 0.75rem !important;
+}
+
+.vibe-step-completed {
+    background-color: var(--vibe-emerald-500) !important;
+    color: white !important;
+}
+
+.vibe-step-active {
+    color: var(--vibe-indigo-600) !important;
+    font-size: 1.25rem !important;
+}
+
+.vibe-step-pending {
+    border: 2px solid var(--vibe-slate-300) !important;
+    background-color: white !important;
+    width: 20px !important;
+    height: 20px !important;
+}
+
+.vibe-step-text-completed { color: var(--vibe-emerald-500) !important; font-weight: 600 !important; }
+.vibe-step-text-active { color: var(--vibe-indigo-600) !important; font-weight: 600 !important; }
+.vibe-step-text-pending { color: var(--vibe-slate-400) !important; }
+
+/* Rose/Danger utility classes - Neutralized for Alternatives */
+.text-rose-600 { color: var(--vibe-slate-600) !important; }
+.text-rose-700 { color: var(--vibe-slate-700) !important; }
+.bg-rose-50 { background-color: var(--vibe-slate-50) !important; }
+.bg-rose-100 { background-color: var(--vibe-slate-100) !important; }
+.border-rose-100 { border-color: var(--vibe-slate-200) !important; }
+.border-rose-200 { border-color: var(--vibe-slate-300) !important; }
+
+/* Accordion Styles */
+.vibe-accordion {
+    border: 1px solid var(--vibe-slate-200);
+    border-radius: 0.75rem;
+    overflow: hidden;
+    margin-top: 1rem;
+    background: white;
+}
+
+.vibe-accordion-item {
+    border-bottom: 1px solid var(--vibe-slate-100);
+}
+
+.vibe-accordion-item:last-child {
+    border-bottom: none;
+}
+
+.vibe-accordion-header {
+    width: 100%;
+    padding: 1rem 1.25rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: white;
+    border: none;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--vibe-slate-700);
+    transition: background 0.2s;
+}
+
+.vibe-accordion-header:hover {
+    background: var(--vibe-slate-50);
+}
+
+.vibe-accordion-content {
+    padding: 0 1.25rem 1.25rem 1.25rem;
+}
+
+/* Valuation Tab Styles */
+.vibe-valuation-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 1rem;
+    margin-bottom: 1.5rem;
+}
+
+.vibe-valuation-card {
+    background: var(--vibe-slate-50);
+    border: 1px solid var(--vibe-slate-200);
+    border-radius: 1rem;
+    padding: 1.25rem;
+}
+
+.vibe-valuation-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--vibe-slate-500);
+    text-transform: uppercase;
+    margin-bottom: 0.5rem;
+}
+
+.vibe-valuation-value {
+    font-size: 1.25rem;
+    font-weight: 800;
+    color: var(--vibe-slate-900);
+    font-family: var(--font-mono);
+}
+
+.vibe-section-header {
+    background-color: var(--vibe-slate-50) !important;
+    padding: 0.875rem 1.25rem !important;
+    border-bottom: 1px solid var(--vibe-slate-200) !important;
+    font-size: 0.875rem !important;
+    font-weight: 700 !important;
+    color: var(--vibe-slate-700) !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.05em !important;
+}
+
+/* Empty State Styles */
+.vibe-empty-state {
+    padding: 3rem !important;
+}
+
+.vibe-example-list {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 0.75rem !important;
+    margin-top: 1rem !important;
+}
+
+.vibe-example-btn {
+    text-decoration: none !important;
+    color: var(--vibe-indigo-600) !important;
+    background-color: var(--vibe-indigo-50) !important;
+    padding: 0.5rem 1rem !important;
+    border-radius: 0.625rem !important;
+    font-size: 0.875rem !important;
+    font-weight: 600 !important;
+    border: 1px solid transparent !important;
+    transition: all 0.2s ease !important;
+}
+
+.vibe-example-btn:hover {
+    background-color: var(--vibe-indigo-100) !important;
+    border-color: var(--vibe-indigo-500) !important;
+    transform: translateY(-1px) !important;
+}
+
+/* ============================================
+   LANDING PAGE (REINFORCED)
+   ============================================ */
+.landing-container {
+    max-width: 1200px !important;
+    margin: 6rem auto !important;
+    padding: 0 2rem !important;
+    text-align: center !important;
+}
+
+.landing-title {
+    font-size: 4rem !important;
+    font-weight: 900 !important;
+    color: var(--vibe-slate-900) !important;
+    margin-bottom: 1.5rem !important;
+    letter-spacing: -0.04em !important;
+}
+
+.landing-subtitle {
+    font-size: 1.375rem !important;
+    color: var(--vibe-slate-500) !important;
+    max-width: 800px !important;
+    margin: 0 auto 5rem auto !important;
+    line-height: 1.6 !important;
+}
+
+.mode-card {
+    background: white !important;
+    border-radius: 2rem !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    padding: 2.5rem 2rem !important;
+    aspect-ratio: 1 / 1 !important;
+    width: 100% !important;
+    height: auto !important;
+    max-width: 380px !important;
+    transition: all 0.5s cubic-bezier(0.4, 0, 0.2, 1) !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.05) !important;
+    overflow: hidden !important;
+}
+
+.mode-card:hover {
+    transform: translateY(-12px) !important;
+    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.15) !important;
+    border-color: var(--vibe-indigo-500) !important;
+}
+
+.icon-wrapper {
+    width: 96px !important;
+    height: 96px !important;
+    border-radius: 2rem !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    margin-bottom: 2.5rem !important;
+    font-size: 3rem !important;
+    transition: transform 0.5s ease-out !important;
+}
+
+.mode-card:hover .icon-wrapper {
+    transform: scale(1.15) rotate(5deg) !important;
+}
+
+.investigate-icon { background-color: var(--vibe-indigo-50) !important; color: var(--vibe-indigo-600) !important; }
+.batch-icon { background-color: #ecfdf5 !important; color: #059669 !important; }
+
+.mode-card h2 {
+    font-size: 1.75rem !important;
+    font-weight: 800 !important;
+    color: var(--vibe-slate-900) !important;
+    margin-bottom: 1rem !important;
+}
+
+/* Landing Page Feature List Fix */
+.mode-feature-list {
+    list-style: none !important;
+    padding-left: 0 !important;
+    margin-bottom: 1.5rem !important;
+    flex-grow: 1 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: center !important;
+    font-size: 0.95rem !important;
+    line-height: normal !important;
+}
+
+.mode-feature-list li {
+    list-style-type: none !important;
+    padding-left: 0 !important;
+    position: relative;
+}
+
+/* Ensure no bullet markers are added by Bootstrap */
+.mode-feature-list li::before {
+    display: none !important;
+    content: none !important;
+}
+
+.mode-btn {
+    width: 100% !important;
+    padding: 1.25rem 2rem !important;
+    border-radius: 1.25rem !important;
+    font-weight: 700 !important;
+    font-size: 1.125rem !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 1rem !important;
+    transition: all 0.3s ease !important;
+    text-decoration: none !important;
+    margin-top: auto !important;
+}
+
+.investigate-btn { background-color: var(--vibe-indigo-600) !important; color: white !important; }
+.investigate-btn:hover { background-color: var(--vibe-indigo-700) !important; transform: scale(1.02) !important; }
+
+.batch-btn { background-color: var(--vibe-slate-900) !important; color: white !important; }
+.batch-btn:hover { background-color: #000 !important; transform: scale(1.02) !important; }
+
+/* New Vibe Components */
+.vibe-btn-primary {
+    background-color: var(--vibe-indigo-600) !important;
+    color: white !important;
+    font-weight: 700 !important;
+    border-radius: 0.875rem !important;
+    border: none !important;
+    transition: all 0.2s ease !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    text-decoration: none !important;
+    cursor: pointer !important;
+}
+
+.vibe-btn-primary:hover {
+    background-color: var(--vibe-indigo-700) !important;
+    transform: translateY(-1px) !important;
+}
+
+.vibe-btn-primary:disabled {
+    background-color: var(--vibe-slate-300) !important;
+    cursor: not-allowed !important;
+    transform: none !important;
+}
+
+.vibe-back-link {
+    text-decoration: none !important;
+    color: var(--vibe-slate-500) !important;
+    font-size: 0.875rem !important;
+    font-weight: 600 !important;
+    display: flex !important;
+    align-items: center !important;
+    transition: color 0.2s !important;
+}
+
+.vibe-back-link:hover {
+    color: var(--vibe-indigo-600) !important;
+}
+
+/* Stepper */
+.vibe-stepper {
+    display: flex !important;
+    align-items: center !important;
+}
+
+.vibe-step-num {
+    width: 24px !important;
+    height: 24px !important;
+    border-radius: 50% !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    font-size: 0.75rem !important;
+    font-weight: 700 !important;
+    margin-right: 0.5rem !important;
+}
+
+.vibe-step-dot-active {
+    background-color: var(--vibe-indigo-600) !important;
+    color: white !important;
+}
+
+.vibe-step-dot-pending {
+    background-color: var(--vibe-slate-100) !important;
+    color: var(--vibe-slate-400) !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+}
+
+.vibe-step-label {
+    font-size: 0.875rem !important;
+    font-weight: 600 !important;
+}
+
+.vibe-step-text-active {
+    color: var(--vibe-indigo-600) !important;
+}
+
+.vibe-step-text-pending {
+    color: var(--vibe-slate-400) !important;
+}
+
+.vibe-step-line {
+    width: 32px !important;
+    height: 2px !important;
+    background-color: var(--vibe-slate-200) !important;
+    margin: 0 1rem !important;
+}
+
+
+/* ============================================
+   Origin Status Badges
+   ============================================ */
+.vibe-origin-badge {
+    display: inline-block;
+    padding: 0.75rem 1.5rem;
+    border-radius: 12px;
+    font-weight: 700;
+    font-size: 1rem;
+    letter-spacing: 0.025em;
+}
+
+.vibe-origin-qualifies {
+    background: linear-gradient(135deg, #d1fae5, #a7f3d0);
+    color: #065f46;
+    border: 1px solid #6ee7b7;
+}
+
+.vibe-origin-not-qualifies {
+    background: linear-gradient(135deg, #fee2e2, #fecaca);
+    color: #991b1b;
+    border: 1px solid #fca5a5;
+}
+
+.vibe-origin-unknown {
+    background: linear-gradient(135deg, #fef3c7, #fde68a);
+    color: #92400e;
+    border: 1px solid #fcd34d;
+}
+
+/* ============================================
+   Export Button Styling
+   ============================================ */
+.vibe-export-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.4rem 1rem;
+    border-radius: 8px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--vibe-slate-600, #475569);
+    background: white;
+    border: 1px solid var(--vibe-slate-200, #e2e8f0);
+    cursor: pointer;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+}
+
+.vibe-export-btn:hover {
+    background: var(--vibe-slate-50, #f8fafc);
+    border-color: var(--vibe-indigo-300, #a5b4fc);
+    color: var(--vibe-indigo-600, #4f46e5);
+}
+
+/* ============================================
+   Reasoning Section
+   ============================================ */
+.vibe-panel-content .leading-relaxed {
+    line-height: 1.75;
+}
+
+.vibe-panel-content .leading-relaxed p {
+    margin-bottom: 0.5rem;
+}
+
+.vibe-panel-content .leading-relaxed ul {
+    padding-left: 1.25rem;
+    margin-bottom: 0.5rem;
+}
+
+.vibe-panel-content .leading-relaxed li {
+    margin-bottom: 0.25rem;
+}
+
+/* ============================================
+   Auto-scroll chat area
+   ============================================ */
+.vibe-chat-area {
+    scroll-behavior: smooth;
+}
+
+/* ============================================
+   COLLAPSIBLE SECTION CONSISTENCY
+   ============================================ */
+/* Ensure the last collapsible section in ClassificationState has no bottom margin */
+#result-content > div > div > .border.rounded-2xl:last-of-type {
+    margin-bottom: 0 !important;
+}
+
+/* Consistent paragraph spacing inside result panels */
+.vibe-panel-content p {
+    margin-bottom: 0.5rem;
+}
+
+.vibe-panel-content p:last-child {
+    margin-bottom: 0;
+}
+
+/* Ensure chat panel left side matches right panel height exactly */
+.vibe-split-view > .vibe-panel {
+    min-height: 0 !important;
+}
+
+/* Export button sizing */
+.vibe-export-btn {
+    flex-shrink: 0 !important;
+}

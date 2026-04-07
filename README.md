@@ -41,8 +41,8 @@ export OPENAI_API_KEY=...
 export ANTHROPIC_API_KEY=...
 export GOOGLE_API_KEY=...
 
-# Run App
-python -m customs_assistant.app.main
+# Run App (FastHTML UI)
+python app/main.py
 
 # Setup BTI Database (One-time)
 python setup_bti_database.py --csv-dir data/bti_csvs
@@ -147,7 +147,7 @@ python config_tool.py --show-models # List all available models
 ### Recommended Models
 
 | Task | Provider | Model | Why |
-|------|----------|-------|-----|
+| --- | --- | --- | --- |
 | Classification | OpenAI | gpt-5-mini | Fast, accurate, cost-effective |
 | ECJ Search | Google | gemini-2.0-flash | Only provider with web search |
 | Origin | OpenAI | gpt-5-mini | Good balance of speed/accuracy |
@@ -155,7 +155,7 @@ python config_tool.py --show-models # List all available models
 
 ### Where Models Are Used
 
-```
+```text
 src/customs_assistant/
 ├── core/
 │   ├── config.py           ← 🎯 CENTRALIZED CONFIG (start here!)
@@ -190,7 +190,7 @@ The **ECJ Local Search** module provides a free alternative using:
 ### Cost Comparison
 
 | Method | Per-Query Cost | Notes |
-|--------|---------------|-------|
+| --- | --- | --- | --- |
 | LLM Web Search (GPT) | $0.01-0.10 | Uses `web_search` tool |
 | LLM Web Search (Gemini) | $0.005-0.02 | Google Search Grounding |
 | **Local Search** | **~$0.00002** | Just one embedding call |

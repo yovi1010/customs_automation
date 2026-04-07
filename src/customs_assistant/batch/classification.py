@@ -8,7 +8,7 @@ from customs_assistant.core.session import CustomsAssistant
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.utils import retry_async
-from customs_assistant.app.i18n import t
+from app.i18n import t
 
 logger = logging.getLogger(__name__)
 
