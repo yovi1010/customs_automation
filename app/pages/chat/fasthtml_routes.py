@@ -415,7 +415,7 @@ def Accordion(title, content, id):
 
 def HierarchyItem(label, description=None, is_last=False):
     """Component to render a level in the classification hierarchy."""
-    line_color = "#a5b4fc" if is_last else "#e2e8f0"
+    line_color = "#a5b4fc" if is_last else "#E5E7EB"
     line_style = f"width: 1.5rem; height: 1px; margin-top: 0.6rem; flex-shrink: 0; background-color: {line_color};"
 
     label_cls = "text-sm font-semibold "
@@ -426,9 +426,10 @@ def HierarchyItem(label, description=None, is_last=False):
         if description else None
     )
 
-    box_cls = "py-1 px-2 rounded text-sm "
+    # Final node: highlight background instead of box
+    box_cls = "py-1 px-2 text-sm "
     if is_last:
-        box_cls += "bg-indigo-50 border border-indigo-100"
+        box_cls += "bg-indigo-50 rounded"
 
     return Div(
         Div(style=line_style),
@@ -453,14 +454,15 @@ def CollapsibleSection(title, content_id, content, initially_open=True):
     )
     return Div(
         Button(
-            Span(title, cls="fw-bold text-sm text-slate-800"),
-            I(cls=f"bi {chevron}", style="font-size:0.8rem; color:var(--vibe-slate-400);"),
+            Span(title, cls="fw-bold text-sm"),
+            I(cls=f"bi {chevron}", style="font-size:0.8rem; color:var(--vibe-slate-500);"),
             type="button",
             onclick=toggle_js,
             style=(
                 "width:100%; display:flex; justify-content:space-between; align-items:center;"
-                "padding:0.75rem 1rem; background:var(--vibe-slate-50);"
+                "padding:0.75rem 1rem; background:var(--vibe-slate-100);"
                 "border:none; border-bottom:1px solid var(--vibe-slate-200); cursor:pointer;"
+                "color:var(--vibe-slate-900); font-weight:600;"
             )
         ),
         Div(content, id=content_id, style=body_style),
@@ -589,39 +591,53 @@ def ClassificationState(data):
     # Hierarchy body
     hierarchy_body = Div(
         *hierarchy_items,
-        style="padding: 1.25rem 1rem; border-left: 2px solid #e2e8f0; margin-left: 1.75rem; display: flex; flex-direction: column; gap: 0.75rem;"
+        style="padding: 1.25rem 1rem; border-left: 2px solid #E5E7EB; margin-left: 1.75rem; display: flex; flex-direction: column; gap: 0.75rem;"
     )
 
     # Alternatives body
     alternatives_body = Div(
         *[Div(
-            Span(alt.get('code'), cls="font-monospace fw-bold d-block mb-1", style="color:var(--vibe-slate-700);"),
-            P(alt.get('description'), cls="text-sm text-slate-700 mb-1"),
-            P(
-                I(cls="bi bi-x-lg me-1"),
-                alt.get('reason_rejected'),
-                cls="text-xs text-slate-500 bg-slate-50 p-2 rounded-lg fst-italic d-flex align-items-start"
+            Span(alt.get('code'), cls="font-monospace fw-bold d-block mb-1", style="color:var(--vibe-slate-900);"),
+            P(alt.get('description'), cls="text-sm text-slate-600 mb-2"),
+            Div(
+                I(cls="bi bi-x-circle-fill me-2", style="color: #dc2626; font-size: 0.875rem;"),
+                Span(alt.get('reason_rejected'), cls="text-xs text-slate-500 fst-italic"),
+                cls="d-flex align-items-start"
             ),
-            cls="p-4 border-bottom border-slate-100 last:border-0"
+            cls="p-5 border-b border-slate-100 last:border-0"
         ) for alt in alternatives] if alternatives else P("No alternatives recorded.", cls="p-4 text-sm text-muted fst-italic")
     )
 
+    # Show provisional banner when confidence is not High
+    provisional_banner = None
+    if confidence_label != "HIGH":
+        provisional_banner = Div(
+            I(cls="bi bi-exclamation-triangle-fill me-2"),
+            Span("Provisional Match — ", cls="fw-bold"),
+            Span("Answer chat questions to refine classification", cls="fst-italic"),
+            cls="vibe-provisional-banner"
+        )
+
     return Div(
         Div(
+            provisional_banner,
             # TARIC code hero
             Div(
-                Div(
-                    A(taric, href=taric_url, target="_blank", cls="vibe-hero-text",
-                      title="View on EU TARIC database", style="text-decoration: none; color: inherit;"),
-                    Div(I(cls="bi bi-box-arrow-up-right", style="font-size: 0.75rem;"),
-                        cls="text-indigo-400 ms-2", style="font-size: 0.7rem;"),
-                    cls="vibe-hero-box", style="cursor: pointer;"
+                A(
+                    Div(
+                        taric,
+                        I(cls="bi bi-box-arrow-up-right", style="font-size: 0.65rem; vertical-align: middle; margin-left: 0.5rem;"),
+                        style="display: inline-flex; align-items: center;"
+                    ),
+                    href=taric_url, target="_blank",
+                    cls="vibe-taric-pill",
+                    title="View on EU TARIC database"
                 ),
                 cls="mb-4"
             ),
             # Description + confidence
             Div(
-                P(desc, cls="text-slate-700 fw-bold fs-4 mb-2"),
+                P(desc, cls="text-slate-700 fs-sm mb-3", style="font-weight: 400; line-height: 1.6;"),
                 Div(
                     I(cls=f"bi {conf_icon}"),
                     f"{confidence_label} CONFIDENCE",
