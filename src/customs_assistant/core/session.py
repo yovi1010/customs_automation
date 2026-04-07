@@ -94,16 +94,18 @@ class CustomsAssistant:
         message: str,
         image_base64: Optional[str] = None,
         language: str = "en",
+        active_tab: str = "classification",
     ) -> AssistantResponse:
         """
         Process a user message and advance the workflow.
-        
+
         Args:
             session_id: Session identifier
             message: User's text message
             image_base64: Optional product image
             language: Language code ('en' or 'bg')
-            
+            active_tab: Which UI tab is active ('classification', 'origin', 'valuation')
+
         Returns:
             AssistantResponse with results and next steps
         """
@@ -111,23 +113,41 @@ class CustomsAssistant:
         if not session:
             session_id = self.create_session()
             session = self.get_session(session_id)
-            
+
         with self._lock:
             if session_id not in self._session_locks:
                 self._session_locks[session_id] = threading.Lock()
             session_lock = self._session_locks[session_id]
-        
+
         with session_lock:
             # Add message to history
             session.messages.append({"role": "user", "content": message})
-            
+
             # Update session language
             session.language = language
-            
+
             # Extract context from message (countries, agreements, etc.)
             self.context_extractor.extract_context(session, message)
-            
-            match session.stage:
+
+            # Override the effective stage based on the active UI tab so that
+            # the AI stays scoped to the tab the user is looking at.
+            _tab_stage = {
+                "classification": SessionStage.CLASSIFICATION,
+                "origin": SessionStage.ORIGIN,
+                "valuation": SessionStage.VALUATION,
+            }
+            tab_stage = _tab_stage.get(active_tab, SessionStage.CLASSIFICATION)
+
+            # For GREETING sessions, honour the active tab directly.
+            # For non-GREETING sessions, only override forward (do not jump
+            # backwards from ORIGIN/VALUATION to CLASSIFICATION if the user
+            # switched tabs, as that would discard their progress).
+            if session.stage == SessionStage.GREETING:
+                session.stage = tab_stage
+
+            effective_stage = session.stage
+
+            match effective_stage:
                 case SessionStage.GREETING:
                     return await self.conversation_handler.handle_greeting(session, message, image_base64)
                 case SessionStage.CLASSIFICATION:

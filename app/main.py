@@ -47,8 +47,8 @@ hdrs = (
     Script(src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"),
     Link(rel="stylesheet", href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css"),
     Link(rel="stylesheet", href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"),
-    Link(rel="stylesheet", href="/assets/styles.css?v=1.3"),
-    Link(rel="stylesheet", href="/assets/custom.css?v=1.3"),
+    Link(rel="stylesheet", href="/assets/styles.css?v=1.4"),
+    Link(rel="stylesheet", href="/assets/custom.css?v=1.4"),
     Title("Customs Assistant")
 )
 
@@ -187,25 +187,28 @@ async def get_chat():
     return layout(render_chat_page())
 
 @rt("/chat/message")
-async def post(content: str):
+async def post(content: str, active_tab: str = "classification"):
     if not content or not content.strip():
         return ""
-    
+
+    # Remember which tab is active for /chat/process
+    app.active_tab = active_tab
+
     # Store user message in DB
     user_msg = messages.insert(
-        role="user", 
-        content=content, 
+        role="user",
+        content=content,
         timestamp=datetime.datetime.now().strftime("%H:%M:%S")
     )
     user_bubble = ChatMessage(user_msg)
-    
+
     # Store a placeholder for the assistant message
     assistant_placeholder = messages.insert(
         role="assistant",
         content="...", # Placeholder text
         timestamp=datetime.datetime.now().strftime("%H:%M:%S")
     )
-    
+
     # Return user bubble and a loading state for the assistant
     return user_bubble, ChatLoading(assistant_placeholder['id'])
 
@@ -236,11 +239,13 @@ async def get(msg_id: int):
             app.chat_session_id = session_id
             
         # Process message via Assistant LLM
+        active_tab = getattr(app, "active_tab", "classification")
         response = await assistant.process_message(
             session_id=session_id,
             message=user_msg['content'],
             image_base64=user_msg.get('image_base64'),
-            language=get_lang()
+            language=get_lang(),
+            active_tab=active_tab,
         )
         assistant_text = response.message
         if response.input_prompt and not response.message:
@@ -263,7 +268,7 @@ async def get(msg_id: int):
         if response.classification or response.valuation:
             # Refresh the entire results panel to ensure tabs and content are in sync
             from app.pages.chat.fasthtml_routes import TabButton
-            
+
             results_panel_oob = Div(
                 Div(
                     # Tabs Bar
@@ -288,6 +293,11 @@ async def get(msg_id: int):
                     ValuationState(resp_data) if response.valuation else ClassificationState(resp_data),
                     cls="vibe-panel-inner"
                 ),
+                # Signal to JS that a fresh classification result is now live.
+                # This flag (window._vibeClassificationReady) is the sole gate for the
+                # carryover modal — it is NOT set when the user merely clicks the
+                # Classification tab to reload historical data.
+                Script(NotStr("window._vibeClassificationReady = true;")),
                 id="results-panel",
                 cls="vibe-panel",
                 hx_swap_oob="true"
@@ -352,28 +362,30 @@ def get():
 
 @rt("/chat/tabs/classification")
 def get():
-    from app.pages.chat.fasthtml_routes import ClassificationContent, ClassificationState
+    from app.pages.chat.fasthtml_routes import ClassificationContent, ClassificationState, WelcomeCard
     # Check for the latest classification in messages
     all_msgs = list(messages())
     for m in reversed(all_msgs):
         if m.get('data') and m['role'] == 'assistant':
             data = json.loads(m['data'])
             if data.get('classification'):
-                return ClassificationState(data)
-    return ClassificationContent()
+                return ClassificationState(data), WelcomeCard("classification", oob=True)
+    return ClassificationContent(), WelcomeCard("classification", oob=True)
 
 @rt("/chat/tabs/origin")
 def get():
-    from app.pages.chat.fasthtml_routes import OriginState
+    from app.pages.chat.fasthtml_routes import OriginState, WelcomeCard
     all_msgs = list(messages())
     
+    welcome_oob = WelcomeCard("origin", oob=True)
+
     # Check if we have origin data
     for m in reversed(all_msgs):
         if m.get('data') and m['role'] == 'assistant':
             data = json.loads(m['data'])
             if data.get('origin'):
-                return OriginState(data)
-    
+                return OriginState(data), welcome_oob
+
     # Check if we have a classification to offer reuse
     has_classification = False
     taric_code = None
@@ -386,13 +398,13 @@ def get():
                 taric_code = data['classification'].get('taric_code_formatted') or data['classification'].get('taric_code')
                 taric_desc = data['classification'].get('description', '')
                 break
-    
+
     # Standalone Origin tab — prompt to start fresh or reuse classification
     prompt_content = []
     prompt_content.append(
         P("Determine if your product qualifies for reduced or zero customs duties based on its origin and applicable trade agreements.", cls="text-slate-600 mb-4")
     )
-    
+
     if has_classification:
         prompt_content.append(
             Div(
@@ -428,7 +440,7 @@ def get():
         prompt_content.append(
             P("Describe a product or provide a TARIC code to check origin eligibility.", cls="text-sm text-slate-500 fst-italic")
         )
-    
+
     return Div(
         P("Preferential Origin Assessment", cls="vibe-section-header"),
         Div(
@@ -437,19 +449,20 @@ def get():
         ),
         id="result-content",
         cls="vibe-panel-content"
-    )
+    ), welcome_oob
 
 @rt("/chat/tabs/valuation")
 def get():
-    from app.pages.chat.fasthtml_routes import ValuationState
+    from app.pages.chat.fasthtml_routes import ValuationState, WelcomeCard
     all_msgs = list(messages())
-    
+    welcome_oob = WelcomeCard("valuation", oob=True)
+
     for m in reversed(all_msgs):
         if m.get('data') and m['role'] == 'assistant':
             data = json.loads(m['data'])
             if data.get('valuation'):
-                return ValuationState(data)
-    
+                return ValuationState(data), welcome_oob
+
     # Check if we have a classification to offer reuse
     has_classification = False
     taric_code = None
@@ -462,13 +475,13 @@ def get():
                 taric_code = data['classification'].get('taric_code_formatted') or data['classification'].get('taric_code')
                 taric_desc = data['classification'].get('description', '')
                 break
-    
+
     # Standalone Valuation tab
     prompt_content = []
     prompt_content.append(
         P("Calculate the customs value and duty amount for your shipment using the EU Customs Valuation methods (Article 70-74 UCC).", cls="text-slate-600 mb-4")
     )
-    
+
     if has_classification:
         prompt_content.append(
             Div(
@@ -504,7 +517,7 @@ def get():
         prompt_content.append(
             P("Describe a product or provide a TARIC code to calculate customs value.", cls="text-sm text-slate-500 fst-italic")
         )
-    
+
     return Div(
         P("Customs Value Assessment", cls="vibe-section-header"),
         Div(
@@ -512,7 +525,7 @@ def get():
             cls="p-8 animate-in slide-in-from-right-4"
         ),
         id="result-content"
-    )
+    ), welcome_oob
 
 @rt("/chat/export")
 def get():

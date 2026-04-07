@@ -169,6 +169,43 @@ else:
 if not list(messages()):
     messages.insert(role="assistant", content="welcome", timestamp="19:00:00")
 
+_TAB_WELCOME_COPY = {
+    "classification": (
+        "Let's classify your product.",
+        "I'll find the correct TARIC / CN code based on your description.",
+        "What are you looking to classify?",
+    ),
+    "origin": (
+        "Let's determine the preferential origin.",
+        "I'll check if your product qualifies for reduced or zero duties under applicable trade agreements.",
+        "What product would you like to check origin for?",
+    ),
+    "valuation": (
+        "Let's calculate the customs value and duties.",
+        "I'll compute the customs value using EU UCC methods (Articles 70-74).",
+        "Please describe your product or provide a TARIC code and invoice value.",
+    ),
+}
+
+def WelcomeCard(tab: str = "classification", oob: bool = False):
+    """Tab-aware welcome message rendered in the left chat panel."""
+    title, body, prompt = _TAB_WELCOME_COPY.get(tab, _TAB_WELCOME_COPY["classification"])
+    attrs = {"id": "welcome-card"}
+    if oob:
+        attrs["hx_swap_oob"] = "true"
+    return Div(
+        Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
+        Div(
+            P(f"👋 {title}", cls="font-semibold text-slate-900 mb-2"),
+            P(body, cls="text-slate-600 mb-3"),
+            P(prompt, cls="font-medium text-slate-900"),
+            P("Describe it in detail (material, function, intended use) or upload an image.", cls="text-xs text-slate-500 mt-1 italic"),
+            cls="vibe-welcome-card"
+        ),
+        cls="vibe-msg animate-in",
+        **attrs
+    )
+
 def ChatMessage(msg):
     """Component to render a single message bubble following Vibe UI."""
     is_user = msg['role'] == "user"
@@ -183,24 +220,7 @@ def ChatMessage(msg):
     avatar_icon = "bi-person" if is_user else "bi-box-seam"
     
     if is_welcome:
-        return Div(
-            Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
-            Div(
-                P("👋 Welcome to Customs Assistant!", cls="font-semibold text-slate-900 mb-2 flex items-center gap-2"),
-                P("I'll help you with:", cls="mb-2"),
-                Ul(
-                    Li(Strong("Classification"), " - Find the correct TARIC code"),
-                    Li(Strong("Origin"), " - Check preferential treatment"),
-                    Li(Strong("Valuation"), " - Calculate customs value"),
-                    cls="space-y-1 mb-4 text-slate-600 ml-5"
-                ),
-                P("What product would you like to classify?", cls="font-medium text-slate-900"),
-                P("Describe it in detail (material, function, intended use) or upload an image.", cls="text-xs text-slate-500 mt-1 italic"),
-                cls="vibe-welcome-card"
-            ),
-            cls="vibe-msg animate-in",
-            id=f"msg-{msg['id']}"
-        )
+        return WelcomeCard()
 
     if is_user:
         return Div(
@@ -283,20 +303,71 @@ def ChatLoading(msg_id):
         hx_swap="outerHTML"
     )
 
+_TAB_PLACEHOLDERS = {
+    "classification": "Describe the product to classify or drop a file...",
+    "origin": "Describe the product or provide a TARIC code to check its origin...",
+    "valuation": "Describe the product or provide an invoice value to calculate duties...",
+}
+
 def TabButton(label, icon_cls, active=False, hx_get=None, hx_target=None):
     cls = "vibe-tab-btn"
     if active: cls += " active"
+    # Derive tab key from hx_get URL (e.g. "/chat/tabs/classification" → "classification")
+    tab_key = hx_get.split("/")[-1] if hx_get else "classification"
+    placeholder = _TAB_PLACEHOLDERS.get(tab_key, _TAB_PLACEHOLDERS["classification"])
+    # All HTMX handling is done via vibeTabClick so we can intercept for the carryover modal
     return Button(
         I(cls=f"bi {icon_cls}"),
         label,
         cls=cls,
-        hx_get=hx_get,
-        hx_target=hx_target,
-        hx_swap="outerHTML",
-        onclick="""
-            document.querySelectorAll('.vibe-tab-btn').forEach(b => b.classList.remove('active'));
-            this.classList.add('active');
-        """
+        onclick=f"vibeTabClick(event, this, '{tab_key}', '{hx_get}', '{hx_target}', '{placeholder}')"
+    )
+
+
+def CarryoverModal():
+    """Lightweight modal shown when switching from a completed tab to another tab."""
+    return Div(
+        Div(
+            Button("×", cls="vibe-modal-close", onclick="vibeModalClose()", type="button"),
+            Div(
+                Div(I(cls="bi bi-arrow-left-right"), cls="vibe-modal-icon mb-3"),
+                P("Carry over existing data?", cls="vibe-modal-title"),
+                Div(
+                    "Active classification: ",
+                    Span(id="modal-taric-pill", cls="vibe-modal-taric-pill"),
+                    Span(id="modal-taric-desc", cls="text-slate-500"),
+                    cls="vibe-modal-meta"
+                ),
+                P(
+                    "Do you want to use this classification for the ",
+                    Strong(id="modal-tab-label"),
+                    " assessment, or start a fresh one?",
+                    cls="vibe-modal-body"
+                ),
+                Div(
+                    Button(
+                        I(cls="bi bi-arrow-right-circle me-2"),
+                        "Use Existing Data",
+                        cls="vibe-modal-btn vibe-modal-btn-primary",
+                        onclick="vibeModalUseExisting()",
+                        type="button"
+                    ),
+                    Button(
+                        I(cls="bi bi-plus-circle me-2"),
+                        "Start Fresh",
+                        cls="vibe-modal-btn vibe-modal-btn-secondary",
+                        onclick="vibeModalStartFresh()",
+                        type="button"
+                    ),
+                    cls="vibe-modal-actions"
+                ),
+                cls="vibe-modal-content"
+            ),
+            cls="vibe-modal-box"
+        ),
+        id="carryover-modal",
+        cls="vibe-modal-backdrop",
+        onclick="if(event.target===this) vibeModalClose()"
     )
 
 def LoadingState():
@@ -574,7 +645,10 @@ def ClassificationState(data):
             cls="p-6 animate-in slide-in-from-right-4"
         ),
         cls="vibe-panel-content",
-        id="result-content"
+        id="result-content",
+        # Store classification identifiers so the carryover modal can read them via JS dataset
+        data_taric_code=taric,
+        data_taric_desc=desc,
     )
 
 def OriginState(data):
@@ -736,6 +810,9 @@ def render_chat_page():
                                onclick="document.getElementById('chat-file-input').click()",
                                type="button"),
                         
+                        # Active tab tracker (hidden — submitted with each message)
+                        Input(type="hidden", id="active-tab", name="active_tab", value="classification"),
+
                         # Text Input
                         Input(
                             id="user-input",
@@ -744,7 +821,7 @@ def render_chat_page():
                             cls="vibe-input",
                             hx_on_keydown="if(event.key=='Enter'){ document.getElementById('send-trigger').click(); event.preventDefault(); }"
                         ),
-                        
+
                         # Send Button
                         Button(
                             I(cls="bi bi-send-fill"),
@@ -753,7 +830,7 @@ def render_chat_page():
                             hx_post="/chat/message",
                             hx_target="#chat-area",
                             hx_swap="beforeend",
-                            hx_include="#user-input",
+                            hx_include="#user-input,#active-tab",
                             onclick="setTimeout(() => { document.getElementById('user-input').value = '' }, 10)"
                         ),
                         cls="vibe-input-wrapper",
@@ -807,7 +884,10 @@ def render_chat_page():
             ),
             cls="vibe-split-view"
         ),
-        # Auto-scroll script
+        # Carryover modal — lives outside the split-view so it's never clipped
+        CarryoverModal(),
+
+        # Auto-scroll + carryover modal JS
         Script(NotStr("""
             document.addEventListener('htmx:afterSwap', function(evt) {
                 if (evt.detail.target.id === 'chat-area' || evt.detail.target.closest && evt.detail.target.closest('#chat-area')) {
@@ -820,6 +900,85 @@ def render_chat_page():
                 var chatArea = document.getElementById('chat-area');
                 if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;
             })();
+
+            // ---- Carryover Modal ----
+            function vibeTabClick(event, btn, tabKey, hxGet, hxTarget, placeholder) {
+                // Update active state immediately
+                document.querySelectorAll('.vibe-tab-btn').forEach(function(b) { b.classList.remove('active'); });
+                btn.classList.add('active');
+
+                var inp = document.getElementById('active-tab');
+                if (inp) inp.value = tabKey;
+                var userInp = document.getElementById('user-input');
+                if (userInp) userInp.placeholder = placeholder;
+
+                // Read classification data from the result panel's data attributes
+                var taricCode = null, taricDesc = '';
+                var rc = document.getElementById('result-content');
+                if (rc && rc.dataset.taricCode) {
+                    taricCode = rc.dataset.taricCode;
+                    taricDesc = rc.dataset.taricDesc || '';
+                }
+
+                // Only intercept if a live classification was produced in this page session.
+                // window._vibeClassificationReady is set exclusively by the OOB response from
+                // /chat/process — never by clicking the Classification tab to reload DB history.
+                var needsModal = window._vibeClassificationReady && taricCode && tabKey !== 'classification';
+                if (needsModal) {
+                    var modal = document.getElementById('carryover-modal');
+                    modal.dataset.destinationTab = tabKey;
+                    modal.dataset.hxGet = hxGet;
+                    modal.dataset.hxTarget = hxTarget;
+                    modal.dataset.taricCode = taricCode;
+
+                    var tabLabels = { origin: 'Origin', valuation: 'Customs Value' };
+                    document.getElementById('modal-tab-label').textContent = tabLabels[tabKey] || tabKey;
+                    document.getElementById('modal-taric-pill').textContent = taricCode;
+                    document.getElementById('modal-taric-desc').textContent = taricDesc ? ' \u2014 ' + taricDesc : '';
+
+                    modal.classList.add('is-open');
+                } else {
+                    htmx.ajax('GET', hxGet, { target: hxTarget, swap: 'outerHTML' });
+                }
+            }
+
+            function vibeModalUseExisting() {
+                var modal = document.getElementById('carryover-modal');
+                var tabKey = modal.dataset.destinationTab;
+                var taricCode = modal.dataset.taricCode;
+
+                // Update hidden input so the AI is scoped to the destination tab
+                var inp = document.getElementById('active-tab');
+                if (inp) inp.value = tabKey;
+
+                var contentMap = {
+                    origin: 'Check preferential origin for TARIC code ' + taricCode,
+                    valuation: 'Calculate customs value for TARIC code ' + taricCode
+                };
+                var content = contentMap[tabKey];
+                if (content) {
+                    // Post the carry-over message; the assistant response will OOB-update the results panel
+                    htmx.ajax('POST', '/chat/message?content=' + encodeURIComponent(content) + '&active_tab=' + tabKey, {
+                        target: '#chat-area',
+                        swap: 'beforeend'
+                    });
+                }
+                vibeModalClose();
+            }
+
+            function vibeModalStartFresh() {
+                var modal = document.getElementById('carryover-modal');
+                htmx.ajax('GET', modal.dataset.hxGet, { target: modal.dataset.hxTarget, swap: 'outerHTML' });
+                vibeModalClose();
+            }
+
+            function vibeModalClose() {
+                document.getElementById('carryover-modal').classList.remove('is-open');
+            }
+
+            document.addEventListener('keydown', function(e) {
+                if (e.key === 'Escape') vibeModalClose();
+            });
         """)),
         cls="vibe-container",
         id="chat-view"
