@@ -165,6 +165,8 @@ else:
         db.execute('ALTER TABLE messages ADD COLUMN data TEXT')
     if 'image_base64' not in cols:
         db.execute('ALTER TABLE messages ADD COLUMN image_base64 TEXT')
+    if 'module' not in cols:
+        db.execute("ALTER TABLE messages ADD COLUMN module TEXT DEFAULT 'classification'")
 # Mock some data if the table is empty
 if not list(messages()):
     messages.insert(role="assistant", content="welcome", timestamp="19:00:00")
@@ -208,6 +210,20 @@ def WelcomeCard(tab: str = "classification", oob: bool = False):
         # Wrap in a container with OOB swap to prevent duplicate rendering
         return Div(card, hx_swap_oob="true", style="display:none;")
     return card
+
+def ChatHistoryContent(module: str = "classification"):
+    """Render full chat area content (welcome card + messages) for a given module."""
+    module_msgs = [
+        m for m in messages()
+        if (m.get('module') or 'classification') == module and m.get('content') != 'welcome'
+    ]
+    return Div(
+        WelcomeCard(module),
+        *[ChatMessage(m) for m in module_msgs],
+        id="chat-area",
+        cls="vibe-chat-area"
+    )
+
 
 def ChatMessage(msg):
     """Component to render a single message bubble following Vibe UI."""
@@ -420,28 +436,30 @@ def Accordion(title, content, id):
 
 def HierarchyItem(label, description=None, is_last=False):
     """Component to render a level in the classification hierarchy."""
-    line_color = "#a5b4fc" if is_last else "#E5E7EB"
+    line_color = "#a5b4fc" if is_last else "#CBD5E1"
     line_style = f"width: 1.5rem; height: 1px; margin-top: 0.6rem; flex-shrink: 0; background-color: {line_color};"
 
-    label_cls = "text-sm font-semibold "
-    label_cls += "text-indigo-700" if is_last else "text-slate-700"
+    # Ticket 6: Explicit inline styles — Tailwind classes aren't loaded, only Bootstrap 5
+    if is_last:
+        label_style = "font-size:0.875rem; font-weight:600; color:#4338CA;"
+    else:
+        label_style = "font-size:0.875rem; font-weight:600; color:#1E293B;"
 
     desc_el = (
-        Span(f" — {description}", style="color: var(--vibe-slate-500); font-weight: 400;")
+        Span(f" — {description}", style="color:#64748B; font-weight:400; font-size:0.875rem;")
         if description else None
     )
 
-    # Final node: highlight background instead of box
-    box_cls = "py-1 px-2 text-sm "
+    box_style = "padding:0.125rem 0.375rem;"
     if is_last:
-        box_cls += "bg-indigo-50 rounded"
+        box_style += " background:#EEF2FF; border-radius:4px;"
 
     return Div(
         Div(style=line_style),
         Div(
-            Span(label, cls=label_cls),
+            Span(label, style=label_style),
             desc_el,
-            cls=box_cls
+            style=box_style
         ),
         style="display: flex; align-items: flex-start; gap: 1rem;"
     )
@@ -459,19 +477,18 @@ def CollapsibleSection(title, content_id, content, initially_open=True):
     )
     return Div(
         Button(
-            Span(title, cls="fw-bold text-sm"),
-            I(cls=f"bi {chevron}", style="font-size:0.8rem; color:var(--vibe-slate-500);"),
+            Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;"),
+            I(cls=f"bi {chevron}", style="font-size:0.75rem; color:#94A3B8;"),
             type="button",
             onclick=toggle_js,
             style=(
                 "width:100%; display:flex; justify-content:space-between; align-items:center;"
-                "padding:0.75rem 1rem; background:var(--vibe-slate-100);"
-                "border:none; border-bottom:1px solid var(--vibe-slate-200); cursor:pointer;"
-                "color:var(--vibe-slate-900); font-weight:600;"
+                "padding:0.75rem 1rem; background:transparent;"
+                "border:none; border-bottom:1px solid #E2E8F0; cursor:pointer;"
             )
         ),
         Div(content, id=content_id, style=body_style),
-        cls="border border-slate-200 rounded-2xl overflow-hidden mb-4 bg-white shadow-sm"
+        style="background:#F8F9FA; border-radius:10px; overflow:hidden; margin-bottom:1rem;"
     )
 
 def ErrorState(error_message):
@@ -596,21 +613,26 @@ def ClassificationState(data):
     # Hierarchy body
     hierarchy_body = Div(
         *hierarchy_items,
-        style="padding: 1.25rem 1rem; border-left: 2px solid #E5E7EB; margin-left: 1.75rem; display: flex; flex-direction: column; gap: 0.75rem;"
+        style="padding: 1rem 1rem 1.25rem 1.25rem; border-left: 2px solid #E2E8F0; margin-left: 1rem; display: flex; flex-direction: column; gap: 0.75rem;"
     )
 
     # Alternatives body
-    alternatives_body = Div(
-        *[Div(
-            Span(alt.get('code'), cls="font-monospace fw-bold d-block mb-1", style="color:var(--vibe-slate-900);"),
-            P(alt.get('description'), cls="text-sm text-slate-600 mb-2"),
+    def _alt_item(alt, is_last):
+        border = "" if is_last else "border-bottom:1px solid #E2E8F0;"
+        return Div(
+            Span(alt.get('code'), style="font-family:monospace; font-weight:700; display:block; margin-bottom:0.25rem; color:#1E293B;"),
+            P(alt.get('description'), style="font-size:0.875rem; color:#475569; margin-bottom:0.5rem;"),
             Div(
-                I(cls="bi bi-x-circle-fill me-2", style="color: #dc2626; font-size: 0.875rem;"),
-                Span(alt.get('reason_rejected'), cls="text-xs text-slate-500 fst-italic"),
-                cls="d-flex align-items-start"
+                I(cls="bi bi-x-circle-fill me-2", style="color:#DC2626; font-size:0.875rem; flex-shrink:0;"),
+                Span(alt.get('reason_rejected'), style="font-size:0.75rem; color:#64748B; font-style:italic;"),
+                style="display:flex; align-items:flex-start;"
             ),
-            cls="p-5 border-b border-slate-100 last:border-0"
-        ) for alt in alternatives] if alternatives else P("No alternatives recorded.", cls="p-4 text-sm text-muted fst-italic")
+            style=f"padding:1rem 1.25rem; {border}"
+        )
+
+    alternatives_body = Div(
+        *[_alt_item(alt, i == len(alternatives) - 1) for i, alt in enumerate(alternatives)]
+        if alternatives else [P("No alternatives recorded.", style="padding:1rem 1.25rem; font-size:0.875rem; color:#94A3B8; font-style:italic;")]
     )
 
     # Show provisional banner when confidence is not High
@@ -788,7 +810,10 @@ def ClassificationContent():
 
 def render_chat_page():
     """Complete Chat View Layout using Vibe UI."""
-    history = messages()
+    history = [
+        m for m in messages()
+        if (m.get('module') or 'classification') == 'classification' and m.get('content') != 'welcome'
+    ]
     
     return Div(
         # Split View
@@ -810,6 +835,7 @@ def render_chat_page():
                 ),
                 # Messages Area
                 Div(
+                    WelcomeCard("classification"),
                     *[ChatMessage(m) for m in history],
                     id="chat-area",
                     cls="vibe-chat-area"
@@ -878,9 +904,9 @@ def render_chat_page():
                     # Tabs Bar
                     Div(
                         Div(
-                            TabButton("Classification", "bi-box", active=True, url="/chat/tabs/classification", target="#result-content"),
-                            TabButton("Origin", "bi-globe", url="/chat/tabs/origin", target="#result-content"),
-                            TabButton("Customs Value", "bi-currency-euro", url="/chat/tabs/valuation", target="#result-content"),
+                            TabButton("Classification", "bi-box", active=True, url="/chat/tabs/classification", target="#results-panel", swap="innerHTML"),
+                            TabButton("Origin", "bi-globe", url="/chat/tabs/origin", target="#results-panel", swap="innerHTML"),
+                            TabButton("Customs Value", "bi-currency-euro", url="/chat/tabs/valuation", target="#results-panel", swap="innerHTML"),
                             cls="vibe-tabs-list",
                             id="tabs-container"
                         ),
@@ -978,6 +1004,9 @@ def render_chat_page():
                     console.log('[vibeTabClick] Loading tab content via HTMX:', hxGet);
                     htmx.ajax('GET', hxGet, { target: hxTarget, swap: hxSwap || 'innerHTML' });
                 }
+
+                // Always refresh left chat area with this module's stored history
+                htmx.ajax('GET', '/chat/history?module=' + tabKey, { target: '#chat-area', swap: 'innerHTML' });
             }
 
             function vibeInlineUseExisting() {
@@ -1020,6 +1049,10 @@ def render_chat_page():
             function vibeInlineStartFresh() {
                 var data = window._vibeCarryoverData;
                 if (!data) return;
+                var tabKey = data.destinationTab;
+                // Clear this module's history in DB and refresh left chat area with welcome card
+                htmx.ajax('POST', '/chat/start-fresh?module=' + tabKey, { target: '#chat-area', swap: 'innerHTML' });
+                // Load fresh tab content in right panel
                 htmx.ajax('GET', data.hxGet, { target: data.hxTarget, swap: data.hxSwap || 'innerHTML' });
                 vibeInlinePromptClose();
             }

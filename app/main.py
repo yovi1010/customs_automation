@@ -21,7 +21,7 @@ from app.i18n import t, set_lang, get_lang
 from app.state import assistant, batch_processor
 from customs_assistant.batch.models import UploadedInvoice
 from app.pages.landing.routes import render_landing
-from app.pages.chat.fasthtml_routes import render_chat_page, ChatMessage, ChatLoading, messages, ClassificationState, LoadingState, ValuationState, OriginState, ErrorState, CarryoverInlinePrompt
+from app.pages.chat.fasthtml_routes import render_chat_page, ChatMessage, ChatLoading, messages, ClassificationState, LoadingState, ValuationState, OriginState, ErrorState, CarryoverInlinePrompt, ChatHistoryContent
 from app.pages.batch.fasthtml_routes import render_batch_page, FileQueueList, batch_files, UploadProgressContainer, ReviewTable, OcrVerificationPanel, OcrLoadingContainer
 import datetime
 import asyncio
@@ -200,7 +200,8 @@ async def post(content: str, active_tab: str = "classification"):
     user_msg = messages.insert(
         role="user",
         content=content,
-        timestamp=datetime.datetime.now().strftime("%H:%M:%S")
+        timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
+        module=active_tab,
     )
     user_bubble = ChatMessage(user_msg)
 
@@ -208,7 +209,8 @@ async def post(content: str, active_tab: str = "classification"):
     assistant_placeholder = messages.insert(
         role="assistant",
         content="...", # Placeholder text
-        timestamp=datetime.datetime.now().strftime("%H:%M:%S")
+        timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
+        module=active_tab,
     )
 
     # Return user bubble and a loading state for the assistant
@@ -341,19 +343,22 @@ async def post(file: UploadFile):
     
     # Create a user message with the file info
     user_text = f"Uploaded file: {filename}"
+    upload_module = getattr(app, "active_tab", "classification")
     user_msg = messages.insert(
         role="user",
         content=user_text,
-        image_base64=image_base64, # Assistant.process_message can handle this
-        timestamp=datetime.datetime.now().strftime("%H:%M:%S")
+        image_base64=image_base64,
+        timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
+        module=upload_module,
     )
     user_bubble = ChatMessage(user_msg)
-    
+
     # Store a placeholder for the assistant message
     assistant_placeholder = messages.insert(
         role="assistant",
         content="...",
-        timestamp=datetime.datetime.now().strftime("%H:%M:%S")
+        timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
+        module=upload_module,
     )
     
     return user_bubble, ChatLoading(assistant_placeholder['id'])
@@ -366,6 +371,23 @@ def get():
 @rt("/chat/carryover-prompt")
 def get(tab: str, taric: str, desc: str = ""):
     return CarryoverInlinePrompt(tab=tab, taric=taric, desc=desc)
+
+_VALID_MODULES = {"classification", "origin", "valuation"}
+
+@rt("/chat/history")
+def get(module: str = "classification"):
+    """Return the chat area content for a given module (used by tab-switch JS)."""
+    if module not in _VALID_MODULES:
+        module = "classification"
+    return ChatHistoryContent(module)
+
+@rt("/chat/start-fresh")
+async def post(module: str = "classification"):
+    """Clear messages for a module and return a fresh chat area (welcome card only)."""
+    if module not in _VALID_MODULES:
+        module = "classification"
+    messages.delete_where(f"module = '{module}'")
+    return ChatHistoryContent(module)
 
 # -- Vibe Chat Tabs --
 
@@ -403,29 +425,27 @@ def _build_panel_inner(tab_content, active_tab="classification"):
 
 @rt("/chat/tabs/classification")
 def get():
-    from app.pages.chat.fasthtml_routes import ClassificationContent, ClassificationState, WelcomeCard
+    from app.pages.chat.fasthtml_routes import ClassificationContent, ClassificationState
     # Check for the latest classification in messages
     all_msgs = list(messages())
     for m in reversed(all_msgs):
         if m.get('data') and m['role'] == 'assistant':
             data = json.loads(m['data'])
             if data.get('classification'):
-                return _build_panel_inner(ClassificationState(data), "classification"), WelcomeCard("classification", oob=True)
-    return _build_panel_inner(ClassificationContent(), "classification"), WelcomeCard("classification", oob=True)
+                return _build_panel_inner(ClassificationState(data), "classification")
+    return _build_panel_inner(ClassificationContent(), "classification")
 
 @rt("/chat/tabs/origin")
 def get():
-    from app.pages.chat.fasthtml_routes import OriginState, WelcomeCard
+    from app.pages.chat.fasthtml_routes import OriginState
     all_msgs = list(messages())
-
-    welcome_oob = WelcomeCard("origin", oob=True)
 
     # Check if we have origin data
     for m in reversed(all_msgs):
         if m.get('data') and m['role'] == 'assistant':
             data = json.loads(m['data'])
             if data.get('origin'):
-                return _build_panel_inner(OriginState(data), "origin"), welcome_oob
+                return _build_panel_inner(OriginState(data), "origin")
 
     # Check if we have a classification to offer reuse
     has_classification = False
@@ -489,19 +509,18 @@ def get():
         id="result-content",
         cls="vibe-panel-content"
     )
-    return _build_panel_inner(origin_content, "origin"), welcome_oob
+    return _build_panel_inner(origin_content, "origin")
 
 @rt("/chat/tabs/valuation")
 def get():
-    from app.pages.chat.fasthtml_routes import ValuationState, WelcomeCard
+    from app.pages.chat.fasthtml_routes import ValuationState
     all_msgs = list(messages())
-    welcome_oob = WelcomeCard("valuation", oob=True)
 
     for m in reversed(all_msgs):
         if m.get('data') and m['role'] == 'assistant':
             data = json.loads(m['data'])
             if data.get('valuation'):
-                return _build_panel_inner(ValuationState(data), "valuation"), welcome_oob
+                return _build_panel_inner(ValuationState(data), "valuation")
 
     # Check if we have a classification to offer reuse
     has_classification = False
@@ -565,7 +584,7 @@ def get():
         id="result-content",
         cls="vibe-panel-content"
     )
-    return _build_panel_inner(valuation_content, "valuation"), welcome_oob
+    return _build_panel_inner(valuation_content, "valuation")
 
 @rt("/chat/export")
 def get():

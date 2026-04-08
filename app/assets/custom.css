@@ -59,6 +59,11 @@ p, h1, h2, h3, h4, h5, h6 {
     /* Font Stacks */
     --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+    /* Border Radius Scale */
+    --radius-lg: 12px; /* outer main panels / large cards */
+    --radius-md: 8px;  /* inner cards / accordions */
+    --radius-sm: 6px;  /* buttons / inputs / small elements */
 }
 
 /* Base Body Styles */
@@ -69,6 +74,46 @@ html, body {
     color: var(--vibe-slate-900) !important;
     margin: 0 !important;
     min-height: 100% !important;
+}
+
+/* ============================================
+   GLOBAL RADIUS TOKEN APPLICATION
+   ============================================ */
+/* Outer panels & large containers */
+.card,
+.modal-content,
+.offcanvas,
+.upload-zone,
+.file-list-card,
+.processing-card,
+.review-table-card,
+.verification-container {
+    border-radius: var(--radius-lg) !important;
+}
+
+/* Inner cards, accordions, form groups */
+.accordion-item,
+.accordion-button,
+.list-group,
+.reasoning-card,
+.bti-decision-card,
+.ecj-ruling-card,
+.ocr-verification-panel,
+#ocr-text-editor {
+    border-radius: var(--radius-md) !important;
+}
+
+/* Buttons, inputs, badges, pills */
+.btn,
+.form-control,
+.form-select,
+.input-group-text,
+.badge,
+.nav-link,
+.dropdown-item,
+.file-icon,
+.summary-badge {
+    border-radius: var(--radius-sm) !important;
 }
 
 /* ============================================
@@ -102,56 +147,69 @@ html, body {
    SCROLLBAR NORMALIZATION
    ============================================ */
 ::-webkit-scrollbar {
-    width: 8px !important;
-    height: 8px !important;
+    width: 6px !important;
+    height: 6px !important;
+}
+
+::-webkit-scrollbar-button {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
 }
 
 ::-webkit-scrollbar-track {
-    background: var(--vibe-slate-50) !important;
+    background: transparent !important;
 }
 
 ::-webkit-scrollbar-thumb {
-    background: var(--vibe-slate-300) !important;
-    border-radius: 10px !important;
-    border: 2px solid var(--vibe-slate-50) !important;
+    background: #CBD5E1 !important;
+    border-radius: 9999px !important;
+    transition: background 0.2s ease !important;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-    background: var(--vibe-slate-400) !important;
+    background: #94A3B8 !important;
 }
 
 /* Firefox scrollbar */
 * {
     scrollbar-width: thin !important;
-    scrollbar-color: var(--vibe-slate-300) var(--vibe-slate-50) !important;
+    scrollbar-color: #CBD5E1 transparent !important;
 }
 
-/* Global Dropdown Item Spacing Fix */
+/* Language Dropdown Layout Fix */
+.dropdown-menu {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 2px !important;
+    background-color: #FFFFFF !important;
+    border: none !important;
+    border-radius: 8px !important;
+    padding: 8px !important;
+    min-width: 140px !important;
+    margin-top: 0.5rem !important;
+    box-shadow: 0 8px 24px -4px rgba(0, 0, 0, 0.12), 0 4px 8px -2px rgba(0, 0, 0, 0.06) !important;
+}
+
 .dropdown-item {
     display: block !important;
     width: 100% !important;
-    padding: 0.625rem 1.25rem !important;
+    box-sizing: border-box !important;
+    padding: 8px 12px !important;
+    text-align: left !important;
     line-height: 1.2 !important;
     color: var(--vibe-slate-700) !important;
     font-size: 0.875rem !important;
     font-weight: 500 !important;
-    transition: all 0.2s ease !important;
+    border-radius: 4px !important;
+    transition: all 0.15s ease !important;
     border: none !important;
+    background-color: transparent !important;
 }
 
 .dropdown-item:hover {
     background-color: var(--vibe-slate-100) !important;
     color: var(--vibe-indigo-600) !important;
-}
-
-.dropdown-menu {
-    background-color: white !important;
-    border: 1px solid var(--vibe-slate-200) !important;
-    border-radius: 0.75rem !important;
-    padding: 0.25rem 0 !important;
-    min-width: 140px !important;
-    margin-top: 0.5rem !important;
-    box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05) !important;
 }
 
 .dropdown-item.active {
@@ -335,9 +393,11 @@ a.navbar-brand-custom {
     display: flex !important;
     align-items: center !important;
     gap: 0.5rem !important;
-    font-size: 0.875rem !important;
+    font-size: 0.75rem !important;
     font-weight: 500 !important;
     color: var(--vibe-slate-500) !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.05em !important;
 }
 
 .vibe-status-dot {
@@ -474,10 +534,10 @@ a.navbar-brand-custom {
 }
 
 .vibe-bubble {
-    padding: 1rem !important;
+    padding: 0.75rem 1rem !important;
     border-radius: 1.25rem !important;
     font-size: 0.9375rem !important;
-    line-height: 1.6 !important;
+    line-height: 1.5 !important;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
 }
 
@@ -492,6 +552,7 @@ a.navbar-brand-custom {
     background-color: var(--vibe-indigo-600) !important;
     color: white !important;
     border-top-right-radius: 0 !important;
+    max-width: 75% !important;
 }
 
 /* Chat Input Container */
@@ -504,10 +565,11 @@ a.navbar-brand-custom {
     display: flex !important;
     align-items: center !important;
     gap: 0.75rem !important;
-    background-color: #F3F4F6 !important;
-    border: 1px solid transparent !important;
+    background-color: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
     border-radius: 1rem !important;
     padding: 0.625rem 0.875rem !important;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
     transition: all 0.2s ease !important;
 }
 
@@ -663,10 +725,10 @@ a.navbar-brand-custom {
     font-weight: 500 !important;
     display: flex !important;
     align-items: center !important;
-    gap: 0.5rem !important;
+    gap: 0.375rem !important;
     border: none !important;
     background: transparent !important;
-    color: var(--vibe-slate-400) !important;
+    color: var(--vibe-slate-600) !important;
     transition: all 0.2s ease !important;
 }
 
