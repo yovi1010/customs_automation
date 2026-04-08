@@ -179,9 +179,6 @@ html, body {
 
 /* Language Dropdown Layout Fix */
 .dropdown-menu {
-    display: flex !important;
-    flex-direction: column !important;
-    gap: 2px !important;
     background-color: #FFFFFF !important;
     border: none !important;
     border-radius: 8px !important;
@@ -189,6 +186,13 @@ html, body {
     min-width: 140px !important;
     margin-top: 0.5rem !important;
     box-shadow: 0 8px 24px -4px rgba(0, 0, 0, 0.12), 0 4px 8px -2px rgba(0, 0, 0, 0.06) !important;
+}
+
+/* Only override display when Bootstrap makes the menu visible */
+.dropdown-menu.show {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 2px !important;
 }
 
 .dropdown-item {
@@ -222,6 +226,7 @@ html, body {
     margin: 0 !important;
     padding: 0 !important;
     list-style: none !important;
+    width: 100% !important;
 }
 
 /* ============================================
@@ -821,23 +826,20 @@ a.navbar-brand-custom {
     color: var(--vibe-indigo-700) !important;
 }
 
-/* Ticket 5.3: Primary Result Header - TARIC description styling */
+/* Ticket 5.3 / Ticket 9: Primary Result Header - TARIC description styling */
 .vibe-taric-description {
     font-size: 1rem !important;
     font-weight: 500 !important;
-    color: var(--vibe-slate-700) !important;
+    color: #334155 !important;
     margin-top: 0 !important;
-    line-height: 1.5 !important;
+    margin-bottom: 1rem !important;
+    line-height: 1.6 !important;
 }
 
-/* Tight grouping for primary result elements (pill + description + confidence) */
+/* Ticket 9: Consistent 16px vertical rhythm between TARIC pill → description → confidence */
 .vibe-provisional-banner + .vibe-taric-pill-wrapper,
 .vibe-taric-pill-wrapper {
-    margin-bottom: 0.5rem !important;
-}
-
-.vibe-taric-description + div .vibe-conf-pill {
-    margin-top: 0.25rem !important;
+    margin-bottom: 1rem !important;
 }
 
 /* Reduce provisional banner bottom margin for tighter grouping */
@@ -899,7 +901,7 @@ a.navbar-brand-custom {
     align-items: center !important;
     gap: 0.375rem !important;
     letter-spacing: 0.025em !important;
-    margin-top: 1.25rem !important;
+    margin-top: 0 !important;
 }
 
 .vibe-conf-high {
@@ -967,36 +969,36 @@ a.navbar-brand-custom {
 .border-rose-100 { border-color: var(--vibe-slate-200) !important; }
 .border-rose-200 { border-color: var(--vibe-slate-300) !important; }
 
-/* Accordion Styles - Ticket 5.2: Modernize with horizontal dividers only */
+/* Accordion Styles - Ticket 10: Unified card style matching CollapsibleSection */
 .vibe-accordion {
     margin-top: 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
     background: transparent;
 }
 
+/* Legacy class kept for any residual references — card style now applied inline */
 .vibe-accordion-item {
+    background: #F8F9FA;
+    border-radius: 8px;
+    overflow: hidden;
     border: none;
-    border-top: 1px solid #E5E7EB;
-}
-
-.vibe-accordion-item:first-child {
-    border-top: none;
-}
-
-.vibe-accordion-item:last-child {
-    border-bottom: 1px solid #E5E7EB;
 }
 
 .vibe-accordion-header {
     width: 100%;
-    padding: 1rem 0;
+    padding: 0.75rem 1rem;
     display: flex;
     justify-content: space-between;
     align-items: center;
     background: transparent !important;
     border: none !important;
-    font-size: 0.875rem !important;
-    font-weight: 700 !important;
-    color: var(--vibe-slate-900) !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+    font-size: 0.8125rem !important;
+    font-weight: 600 !important;
+    color: #1E293B !important;
+    cursor: pointer;
     transition: background 0.2s;
 }
 
@@ -1004,15 +1006,12 @@ a.navbar-brand-custom {
     background: transparent !important;
 }
 
-/* Ensure nested elements inherit the header color */
-.vibe-accordion-header h2,
-.vibe-accordion-header button,
 .vibe-accordion-header span {
     color: inherit !important;
 }
 
 .vibe-accordion-content {
-    padding: 0 0 1.25rem 0;
+    padding: 0;
 }
 
 /* Valuation Tab Styles */

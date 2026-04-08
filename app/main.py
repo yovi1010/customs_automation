@@ -48,7 +48,7 @@ hdrs = (
     Link(rel="stylesheet", href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css"),
     Link(rel="stylesheet", href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"),
     Link(rel="stylesheet", href="/assets/styles.css?v=1.4"),
-    Link(rel="stylesheet", href="/assets/custom.css?v=1.4"),
+    Link(rel="stylesheet", href="/assets/custom.css?v=1.5"),
     Title("Customs Assistant")
 )
 

@@ -420,18 +420,27 @@ def LoadingState():
     )
 
 def Accordion(title, content, id):
+    # Ticket 10: unified card style matching CollapsibleSection
+    toggle_js = (
+        f"var b=document.getElementById('{id}');"
+        f"var i=this.querySelector('i');"
+        f"if(b.style.display==='none'){{b.style.display='';i.classList.replace('bi-chevron-down','bi-chevron-up');}}"
+        f"else{{b.style.display='none';i.classList.replace('bi-chevron-up','bi-chevron-down');}}"
+    )
     return Div(
-        H2(
-            Button(
-                Span(title),
-                I(cls="bi bi-chevron-down"),
-                cls="vibe-accordion-header",
-                type="button",
-                onclick=f"document.getElementById('{id}').classList.toggle('d-none'); this.querySelector('i').classList.toggle('bi-chevron-down'); this.querySelector('i').classList.toggle('bi-chevron-up');"
+        Button(
+            Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;"),
+            I(cls="bi bi-chevron-down", style="font-size:0.75rem; color:#94A3B8; flex-shrink:0;"),
+            type="button",
+            onclick=toggle_js,
+            style=(
+                "width:100%; display:flex; justify-content:space-between; align-items:center;"
+                "padding:0.75rem 1rem; background:transparent;"
+                "border:none; border-bottom:1px solid #E2E8F0; cursor:pointer;"
             )
         ),
-        Div(content, id=id, cls="vibe-accordion-content d-none"),
-        cls="vibe-accordion-item"
+        Div(content, id=id, style="display:none;"),
+        style="background:#F8F9FA; border-radius:8px; overflow:hidden;"
     )
 
 def HierarchyItem(label, description=None, is_last=False):
@@ -660,17 +669,15 @@ def ClassificationState(data):
                     cls="vibe-taric-pill",
                     title="View on EU TARIC database"
                 ),
-                cls="vibe-taric-pill-wrapper mb-2"
+                cls="vibe-taric-pill-wrapper"
             ),
-            # Description + confidence
+            # Description text — Ticket 9: own block, aligns to container left edge
+            P(desc, cls="vibe-taric-description"),
+            # Confidence badge — Ticket 9: own block, 16px below description via CSS
             Div(
-                P(desc, cls="vibe-taric-description"),
-                Div(
-                    I(cls=f"bi {conf_icon}"),
-                    f"{confidence_label} CONFIDENCE",
-                    cls=f"vibe-conf-pill {conf_cls}"
-                ),
-                cls="mb-2"
+                I(cls=f"bi {conf_icon}"),
+                f"{confidence_label} CONFIDENCE",
+                cls=f"vibe-conf-pill {conf_cls}"
             ),
 
             # Collapsible: Classification Reasoning
