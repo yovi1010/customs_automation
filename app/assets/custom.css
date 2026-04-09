@@ -645,6 +645,78 @@ a.navbar-brand-custom {
 }
 
 /* ============================================
+   ATTACHMENT PREVIEW BAR
+   ============================================ */
+.vibe-attachment-preview {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 0.5rem !important;
+    padding: 0.5rem 1.25rem 0 1.25rem !important;
+}
+
+.vibe-attachment-thumb {
+    position: relative !important;
+    display: inline-flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    gap: 0.25rem !important;
+}
+
+.vibe-attachment-img {
+    width: 64px !important;
+    height: 64px !important;
+    object-fit: cover !important;
+    border-radius: 0.5rem !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+}
+
+.vibe-attachment-remove {
+    position: absolute !important;
+    top: -6px !important;
+    right: -6px !important;
+    width: 20px !important;
+    height: 20px !important;
+    border-radius: 50% !important;
+    background-color: var(--vibe-rose-600) !important;
+    color: white !important;
+    border: 2px solid white !important;
+    font-size: 0.75rem !important;
+    line-height: 1 !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    cursor: pointer !important;
+    padding: 0 !important;
+    transition: background-color 0.15s ease !important;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2) !important;
+}
+
+.vibe-attachment-remove:hover {
+    background-color: var(--vibe-rose-700) !important;
+}
+
+.vibe-attachment-name {
+    font-size: 0.625rem !important;
+    color: var(--vibe-slate-500) !important;
+    max-width: 64px !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+    text-align: center !important;
+}
+
+.vibe-attachment-error {
+    margin: 0.375rem 1.25rem 0 1.25rem !important;
+    padding: 0.5rem 0.75rem !important;
+    background-color: var(--vibe-rose-50) !important;
+    border: 1px solid var(--vibe-rose-100) !important;
+    border-radius: 0.5rem !important;
+    color: var(--vibe-rose-700) !important;
+    font-size: 0.8125rem !important;
+    font-weight: 500 !important;
+}
+
+/* ============================================
    CHAT LOADING & TYPING INDICATOR
    ============================================ */
 .vibe-typing-indicator {

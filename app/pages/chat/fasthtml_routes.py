@@ -870,17 +870,21 @@ def render_chat_page():
                 ),
                 # Input Area
                 Div(
+                    # Attachment preview bar (hidden when empty)
+                    Div(id="attachment-preview", cls="vibe-attachment-preview", style="display:none;"),
+                    # Max-attachment error toast (hidden by default)
+                    Div(id="attachment-error", cls="vibe-attachment-error", style="display:none;"),
                     Div(
-                        # Hidden File Input for Drag & Drop / Image Button
-                        Input(type="file", id="chat-file-input", name="file", style="display: none;", 
-                              hx_post="/chat/upload", hx_target="#chat-area", hx_swap="beforeend",
-                              hx_on_change="this.form.requestSubmit()"),
-                        
+                        # Hidden File Input — accepts images only, multiple, no auto-upload
+                        Input(type="file", id="chat-file-input", name="files", accept="image/*", multiple=True,
+                              style="display: none;",
+                              onchange="vibeAddFiles(this.files)"),
+
                         # Image Upload Button
-                        Button(I(cls="bi bi-image"), cls="vibe-input-action", 
+                        Button(I(cls="bi bi-image"), cls="vibe-input-action",
                                onclick="document.getElementById('chat-file-input').click()",
                                type="button"),
-                        
+
                         # Active tab tracker (hidden — submitted with each message)
                         Input(type="hidden", id="active-tab", name="active_tab", value="classification"),
 
@@ -893,32 +897,23 @@ def render_chat_page():
                             hx_on_keydown="if(event.key=='Enter'){ document.getElementById('send-trigger').click(); event.preventDefault(); }"
                         ),
 
-                        # Send Button
+                        # Send Button — JS handles multipart submission
                         Button(
                             I(cls="bi bi-send-fill"),
                             id="send-trigger",
                             cls="vibe-send-btn",
-                            hx_post="/chat/message",
-                            hx_target="#chat-area",
-                            hx_swap="beforeend",
-                            hx_include="#user-input,#active-tab",
-                            onclick="setTimeout(() => { document.getElementById('user-input').value = '' }, 10)"
+                            type="button",
+                            onclick="vibeSendMessage()"
                         ),
                         cls="vibe-input-wrapper",
                         id="chat-input-wrapper",
-                        # Drag & Drop Events
+                        # Drag & Drop Events — attach instead of auto-upload
                         hx_on_dragover="event.preventDefault(); this.classList.add('dragover')",
                         hx_on_dragleave="this.classList.remove('dragover')",
                         hx_on_drop="""
-                            event.preventDefault(); 
+                            event.preventDefault();
                             this.classList.remove('dragover');
-                            const files = event.dataTransfer.files;
-                            if(files.length > 0) {
-                                const fileInput = document.getElementById('chat-file-input');
-                                fileInput.files = files;
-                                // Trigger formal htmx request via the hidden input
-                                htmx.trigger(fileInput, 'change');
-                            }
+                            vibeAddFiles(event.dataTransfer.files);
                         """
                     ),
                     cls="vibe-input-container"
@@ -959,15 +954,107 @@ def render_chat_page():
         ),
         # Carryover inline prompt — rendered inside results panel
 
-        # Auto-scroll + inline prompt JS
+        # Auto-scroll + attachment management + inline prompt JS
         Script(NotStr("""
+            // ---- Attachment State ----
+            window._vibeAttachments = [];
+
+            function vibeAddFiles(fileList) {
+                var maxCount = 5;
+                var errEl = document.getElementById('attachment-error');
+                for (var i = 0; i < fileList.length; i++) {
+                    if (!fileList[i].type.startsWith('image/')) continue;
+                    if (window._vibeAttachments.length >= maxCount) {
+                        errEl.textContent = 'Maximum number of images is ' + maxCount + '.';
+                        errEl.style.display = '';
+                        break;
+                    }
+                    window._vibeAttachments.push(fileList[i]);
+                }
+                var fileInput = document.getElementById('chat-file-input');
+                if (fileInput) fileInput.value = '';
+                vibeRenderAttachments();
+            }
+
+            function vibeRemoveFile(index) {
+                window._vibeAttachments.splice(index, 1);
+                var errEl = document.getElementById('attachment-error');
+                if (errEl && window._vibeAttachments.length <= 5) errEl.style.display = 'none';
+                vibeRenderAttachments();
+            }
+
+            function vibeRenderAttachments() {
+                var container = document.getElementById('attachment-preview');
+                if (!container) return;
+                container.innerHTML = '';
+                if (window._vibeAttachments.length === 0) {
+                    container.style.display = 'none';
+                    return;
+                }
+                container.style.display = '';
+                window._vibeAttachments.forEach(function(file, idx) {
+                    var thumb = document.createElement('div');
+                    thumb.className = 'vibe-attachment-thumb';
+                    var img = document.createElement('img');
+                    img.src = URL.createObjectURL(file);
+                    img.className = 'vibe-attachment-img';
+                    img.onload = function() { URL.revokeObjectURL(img.src); };
+                    var close = document.createElement('button');
+                    close.className = 'vibe-attachment-remove';
+                    close.innerHTML = '&times;';
+                    close.type = 'button';
+                    close.onclick = (function(i) { return function() { vibeRemoveFile(i); }; })(idx);
+                    var label = document.createElement('span');
+                    label.className = 'vibe-attachment-name';
+                    label.textContent = file.name.length > 18 ? file.name.substring(0, 15) + '...' : file.name;
+                    thumb.appendChild(img);
+                    thumb.appendChild(close);
+                    thumb.appendChild(label);
+                    container.appendChild(thumb);
+                });
+            }
+
+            function vibeSendMessage() {
+                var input = document.getElementById('user-input');
+                var activeTab = document.getElementById('active-tab');
+                var content = (input ? input.value : '').trim();
+                var hasFiles = window._vibeAttachments && window._vibeAttachments.length > 0;
+                if (!content && !hasFiles) return;
+
+                var tab = activeTab ? activeTab.value : 'classification';
+                var formData = new FormData();
+                formData.append('content', content || ' ');
+                formData.append('active_tab', tab);
+                window._vibeAttachments.forEach(function(file) {
+                    formData.append('images', file, file.name);
+                });
+
+                // Clear input and attachments immediately
+                if (input) input.value = '';
+                window._vibeAttachments = [];
+                vibeRenderAttachments();
+
+                fetch('/chat/message', { method: 'POST', body: formData })
+                    .then(function(r) { return r.text(); })
+                    .then(function(html) {
+                        var chatArea = document.getElementById('chat-area');
+                        var tmp = document.createElement('div');
+                        tmp.innerHTML = html;
+                        while (tmp.firstChild) {
+                            chatArea.appendChild(tmp.firstChild);
+                        }
+                        chatArea.scrollTop = chatArea.scrollHeight;
+                        htmx.process(chatArea);
+                    });
+            }
+
+            // ---- Auto-scroll ----
             document.addEventListener('htmx:afterSwap', function(evt) {
                 if (evt.detail.target.id === 'chat-area' || evt.detail.target.closest && evt.detail.target.closest('#chat-area')) {
                     var chatArea = document.getElementById('chat-area');
                     if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;
                 }
             });
-            // Also scroll on load
             (function() {
                 var chatArea = document.getElementById('chat-area');
                 if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;

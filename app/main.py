@@ -26,6 +26,7 @@ from app.pages.batch.fasthtml_routes import render_batch_page, FileQueueList, ba
 import datetime
 import asyncio
 import json
+import base64
 from starlette.datastructures import UploadFile
 from starlette.responses import PlainTextResponse, Response, RedirectResponse
 
@@ -189,31 +190,58 @@ async def get_chat():
     return layout(render_chat_page(), show_back=True)
 
 @rt("/chat/message")
-async def post(content: str, active_tab: str = "classification"):
-    if not content or not content.strip():
+async def post(request):
+    content_type = request.headers.get("content-type", "")
+    
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        content = form.get("content", "")
+        active_tab = form.get("active_tab", "classification") or "classification"
+        images = form.getlist("images")
+    else:
+        # URL-encoded form or query params (used by example buttons & carryover JS)
+        form = await request.form()
+        content = form.get("content", "") or request.query_params.get("content", "")
+        active_tab = form.get("active_tab", "") or request.query_params.get("active_tab", "classification") or "classification"
+        images = []
+
+    if isinstance(content, str):
+        content = content.strip()
+    if not content and not images:
         return ""
 
-    # Remember which tab is active for /chat/process
     app.active_tab = active_tab
 
-    # Store user message in DB
+    image_base64_list = []
+    for img in images:
+        if isinstance(img, UploadFile) and img.filename:
+            raw = await img.read()
+            ext = img.filename.rsplit('.', 1)[-1].lower()
+            if ext in ('png', 'jpg', 'jpeg', 'webp', 'gif'):
+                b64 = base64.b64encode(raw).decode('utf-8')
+                image_base64_list.append(b64)
+            if not content:
+                content = f"Uploaded file: {img.filename}"
+
+    if not content:
+        content = " "
+
     user_msg = messages.insert(
         role="user",
         content=content,
+        image_base64=image_base64_list[0] if image_base64_list else None,
         timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
         module=active_tab,
     )
     user_bubble = ChatMessage(user_msg)
 
-    # Store a placeholder for the assistant message
     assistant_placeholder = messages.insert(
         role="assistant",
-        content="...", # Placeholder text
+        content="...",
         timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
         module=active_tab,
     )
 
-    # Return user bubble and a loading state for the assistant
     return user_bubble, ChatLoading(assistant_placeholder['id'])
 
 @rt("/chat/process/{msg_id}")
@@ -325,43 +353,6 @@ async def get(msg_id: int):
     
     data = json.loads(msg['data'])
     return ClassificationState(data)
-
-@rt("/chat/upload")
-async def post(file: UploadFile):
-    if not file or not file.filename:
-        return ""
-        
-    # Read file content for processing (simulated as base64 if it's an image)
-    content = await file.read()
-    filename = file.filename
-    ext = filename.split('.')[-1].lower()
-    
-    image_base64 = None
-    if ext in ('png', 'jpg', 'jpeg', 'webp', 'gif'):
-        import base64
-        image_base64 = base64.b64encode(content).decode('utf-8')
-    
-    # Create a user message with the file info
-    user_text = f"Uploaded file: {filename}"
-    upload_module = getattr(app, "active_tab", "classification")
-    user_msg = messages.insert(
-        role="user",
-        content=user_text,
-        image_base64=image_base64,
-        timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
-        module=upload_module,
-    )
-    user_bubble = ChatMessage(user_msg)
-
-    # Store a placeholder for the assistant message
-    assistant_placeholder = messages.insert(
-        role="assistant",
-        content="...",
-        timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
-        module=upload_module,
-    )
-    
-    return user_bubble, ChatLoading(assistant_placeholder['id'])
 
 @rt("/chat/loading")
 def get():
