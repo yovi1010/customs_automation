@@ -463,7 +463,10 @@ def get():
     # Standalone Origin tab — prompt to start fresh or reuse classification
     prompt_content = []
     prompt_content.append(
-        P("Let's determine the preferential origin for your product to see if it qualifies for reduced duties.", cls="text-slate-600 mb-4")
+        Div(
+            P("Let's determine the preferential origin for your product to see if it qualifies for reduced duties.", cls="text-slate-600 mb-4"),
+            style="max-width: 600px;"
+        )
     )
 
     if has_classification:
@@ -497,14 +500,15 @@ def get():
         )
     else:
         prompt_content.append(
-            P("Use the chat on the left to describe your product. The origin eligibility results will appear here.", cls="text-sm text-slate-500 fst-italic")
+            P("Use the chat on the left to describe your product. The origin eligibility results will appear here.", cls="text-sm", style="color: #64748B; max-width: 600px;")
         )
 
     origin_content = Div(
         P("Preferential Origin Assessment", cls="vibe-section-header"),
         Div(
             *prompt_content,
-            cls="p-6 animate-in slide-in-from-right-4"
+            cls="animate-in slide-in-from-right-4",
+            style="padding: 1.5rem;"
         ),
         id="result-content",
         cls="vibe-panel-content"
@@ -538,7 +542,10 @@ def get():
     # Standalone Valuation tab
     prompt_content = []
     prompt_content.append(
-        P("Let's calculate the customs value and duty amount for your shipment.", cls="text-slate-600 mb-4")
+        Div(
+            P("Let's calculate the customs value and duty amount for your shipment.", cls="text-slate-600 mb-4"),
+            style="max-width: 600px;"
+        )
     )
 
     if has_classification:
@@ -572,14 +579,15 @@ def get():
         )
     else:
         prompt_content.append(
-            P("Use the chat on the left to describe your product. The customs value results will appear here.", cls="text-sm text-slate-500 fst-italic")
+            P("Use the chat on the left to describe your product. The customs value results will appear here.", cls="text-sm", style="color: #64748B; max-width: 600px;")
         )
 
     valuation_content = Div(
         P("Customs Value Assessment", cls="vibe-section-header"),
         Div(
             *prompt_content,
-            cls="p-8 animate-in slide-in-from-right-4"
+            cls="animate-in slide-in-from-right-4",
+            style="padding: 1.5rem;"
         ),
         id="result-content",
         cls="vibe-panel-content"

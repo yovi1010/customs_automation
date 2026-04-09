@@ -266,7 +266,7 @@ def ChatMessage(msg):
                 P("Based on your description, here is the suggested classification:", cls="vibe-classification-intro mb-3"),
                 Div(
                     Div(taric, cls="vibe-taric-text"),
-                    Div(desc, cls="text-xs text-indigo-600 mt-1"),
+                    Div(desc, cls="vibe-taric-pill-desc"),
                     Button("View Details →", cls="vibe-details-btn",
                            onclick="event.preventDefault(); htmx.ajax('GET', '/chat/tabs/classification', {target: '#results-panel', swap: 'innerHTML'}); document.querySelectorAll('.vibe-tab-btn').forEach(b => b.classList.remove('active')); document.querySelector('[onclick*=\\'/chat/tabs/classification\\']').classList.add('active');"),
                     cls="vibe-taric-pill"
@@ -415,21 +415,30 @@ def LoadingState():
                 Span("Status Searching", cls="vibe-step-text-pending text-sm"),
                 cls="vibe-step"
             ),
-            cls="p-8 m-6 border border-slate-200 rounded-2xl bg-white shadow-sm animate-in fade-in"
+            cls="bg-white shadow-sm animate-in",
+            style="padding: 1.5rem; margin: 1.5rem; border-radius: 1rem;"
         )
     )
 
-def Accordion(title, content, id):
+def Accordion(title, content, id, icon=None):
     # Ticket 10: unified card style matching CollapsibleSection
+    # Ticket 12: optional SVG icon replaces native emoji; outline/box-shadow reset removes blue focus border
     toggle_js = (
         f"var b=document.getElementById('{id}');"
         f"var i=this.querySelector('i');"
         f"if(b.style.display==='none'){{b.style.display='';i.classList.replace('bi-chevron-down','bi-chevron-up');}}"
         f"else{{b.style.display='none';i.classList.replace('bi-chevron-up','bi-chevron-down');}}"
     )
+    title_el = (
+        Div(
+            icon,
+            Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;"),
+            style="display:flex; align-items:center; gap:0.5rem;"
+        ) if icon else Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;")
+    )
     return Div(
         Button(
-            Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;"),
+            title_el,
             I(cls="bi bi-chevron-down", style="font-size:0.75rem; color:#94A3B8; flex-shrink:0;"),
             type="button",
             onclick=toggle_js,
@@ -437,6 +446,7 @@ def Accordion(title, content, id):
                 "width:100%; display:flex; justify-content:space-between; align-items:center;"
                 "padding:0.75rem 1rem; background:transparent;"
                 "border:none; border-bottom:1px solid #E2E8F0; cursor:pointer;"
+                "outline:none; box-shadow:none;"
             )
         ),
         Div(content, id=id, style="display:none;"),
@@ -494,6 +504,7 @@ def CollapsibleSection(title, content_id, content, initially_open=True):
                 "width:100%; display:flex; justify-content:space-between; align-items:center;"
                 "padding:0.75rem 1rem; background:transparent;"
                 "border:none; border-bottom:1px solid #E2E8F0; cursor:pointer;"
+                "outline:none; box-shadow:none;"
             )
         ),
         Div(content, id=content_id, style=body_style),
@@ -590,7 +601,12 @@ def ClassificationState(data):
             ) for r in ecj_rulings[:5]],
             cls="p-4"
         )
-        accordions.append(Accordion(f"⚖️ Legal Precedents (ECJ) — {len(ecj_rulings)} Available", ecj_content, "acc-ecj"))
+        accordions.append(Accordion(
+            f"Legal Precedents (ECJ) — {len(ecj_rulings)} Available",
+            ecj_content,
+            "acc-ecj",
+            icon=NotStr('<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21H17"/><path d="M12 3v18"/><path d="M3 7h2c2 0 4-1 4-1s2 1 4 1h2"/></svg>')
+        ))
 
     if bti_refs:
         bti_content = Div(
@@ -611,7 +627,12 @@ def ClassificationState(data):
             ) for r in bti_refs],
             cls="p-4"
         )
-        accordions.append(Accordion(f"📋 BTI Decisions — {len(bti_refs)} Found", bti_content, "acc-bti"))
+        accordions.append(Accordion(
+            f"BTI Decisions — {len(bti_refs)} Found",
+            bti_content,
+            "acc-bti",
+            icon=NotStr('<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg>')
+        ))
 
     # Reasoning body
     reasoning_body = Div(
@@ -692,7 +713,7 @@ def ClassificationState(data):
             # ECJ / BTI accordions
             Div(*accordions, cls="vibe-accordion") if accordions else None,
 
-            cls="p-6 animate-in slide-in-from-right-4"
+            cls="vibe-result-inner animate-in"
         ),
         cls="vibe-panel-content",
         id="result-content",
@@ -736,7 +757,7 @@ def OriginState(data):
                     ) for r in o.get('applicable_rules', [])],
                     cls="mb-4"
                 ) if o.get('applicable_rules') else None,
-                cls="p-6 animate-in slide-in-from-right-4"
+                cls="vibe-result-inner animate-in"
             )
         ),
         id="result-content",
@@ -789,7 +810,7 @@ def ValuationState(data):
                     Div(f"Estimated Duty: €{v.get('duty_amount', 0):,.2f}", cls="text-sm font-bold text-emerald-600"),
                     cls="mt-6 p-4 bg-emerald-50 border border-emerald-100 rounded-xl flex justify-between items-center"
                 ),
-                cls="p-6 animate-in slide-in-from-right-4"
+                cls="vibe-result-inner animate-in"
             )
         ),
         id="result-content",

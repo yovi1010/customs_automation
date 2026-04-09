@@ -459,6 +459,13 @@ a.navbar-brand-custom {
     min-height: 0 !important;
 }
 
+/* Ticket 11: Unified 2rem gutter for all right-panel result states — establishes the
+   single vertical axis that the TARIC badge, description, confidence badge, and
+   accordion cards must align to. */
+.vibe-result-inner {
+    padding: 2rem;
+}
+
 /* Context Card - displays active TARIC code for reuse */
 .vibe-context-card {
     background-color: var(--vibe-indigo-50) !important;
@@ -796,8 +803,9 @@ a.navbar-brand-custom {
     border: none !important;
     padding: 0.875rem 1.25rem !important;
     border-radius: 0.75rem !important;
-    display: inline-flex !important;
-    align-items: center !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: flex-start !important;
     gap: 0.5rem !important;
     transition: all 0.2s ease !important;
     text-decoration: none !important;
@@ -824,6 +832,17 @@ a.navbar-brand-custom {
 
 .vibe-taric-pill i {
     color: var(--vibe-indigo-700) !important;
+}
+
+.vibe-taric-pill-desc {
+    display: -webkit-box !important;
+    -webkit-line-clamp: 3 !important;
+    -webkit-box-orient: vertical !important;
+    overflow: hidden !important;
+    font-size: 0.75rem !important;
+    color: #4F46E5 !important;
+    line-height: 1.5 !important;
+    margin-top: 0.125rem !important;
 }
 
 /* Ticket 5.3 / Ticket 9: Primary Result Header - TARIC description styling */
@@ -857,6 +876,8 @@ a.navbar-brand-custom {
     border-radius: 0.5rem !important;
     transition: all 0.2s ease !important;
     text-decoration: none !important;
+    align-self: flex-start !important;
+    margin-top: 0.25rem !important;
 }
 
 .vibe-details-btn:hover {
@@ -922,12 +943,12 @@ a.navbar-brand-custom {
     border: 1px solid #fecaca !important;
 }
 
-/* Stepper Fixes */
+/* Stepper Fixes — Ticket 13: tighter vertical rhythm */
 .vibe-step {
     display: flex !important;
     align-items: center !important;
     gap: 1rem !important;
-    margin-bottom: 1.5rem !important;
+    margin-bottom: 0.75rem !important;
 }
 
 .vibe-step-icon {
@@ -957,9 +978,10 @@ a.navbar-brand-custom {
     height: 20px !important;
 }
 
-.vibe-step-text-completed { color: var(--vibe-emerald-500) !important; font-weight: 600 !important; }
+/* Ticket 13: completed = regular/green, active = bold/indigo, pending = regular/muted */
+.vibe-step-text-completed { color: var(--vibe-emerald-500) !important; font-weight: 400 !important; }
 .vibe-step-text-active { color: var(--vibe-indigo-600) !important; font-weight: 600 !important; }
-.vibe-step-text-pending { color: var(--vibe-slate-400) !important; }
+.vibe-step-text-pending { color: var(--vibe-slate-400) !important; font-weight: 400 !important; }
 
 /* Rose/Danger utility classes - Neutralized for Alternatives */
 .text-rose-600 { color: var(--vibe-slate-600) !important; }
