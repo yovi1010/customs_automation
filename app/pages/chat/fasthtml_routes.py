@@ -876,9 +876,9 @@ def ClassificationContent():
             P("Use the chat on the left to describe your product. The classification results will appear here.", cls="text-slate-600 mb-4"),
             P("Click an example to try:", cls="text-sm text-slate-500 mb-3"),
             Div(
-                A("Wooden Pallets", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", hx_post="/chat/message?content=Дървени палети за транспорт, плоски", hx_target="#chat-area", hx_swap="beforeend", onclick="vibeShowSkeleton()"),
-                A("T-shirt", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", hx_post="/chat/message?content=Cotton T-shirt", hx_target="#chat-area", hx_swap="beforeend", onclick="vibeShowSkeleton()"),
-                A("Battery", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", hx_post="/chat/message?content=Lithium-ion battery for laptop", hx_target="#chat-area", hx_swap="beforeend", onclick="vibeShowSkeleton()"),
+                A("Wooden Pallets", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", href="#", onclick="event.preventDefault(); vibeSubmitSuggestion('Дървени палети за транспорт, плоски');"),
+                A("T-shirt", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", href="#", onclick="event.preventDefault(); vibeSubmitSuggestion('Cotton T-shirt');"),
+                A("Battery", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", href="#", onclick="event.preventDefault(); vibeSubmitSuggestion('Lithium-ion battery for laptop');"),
                 cls="vibe-example-list"
             ),
             cls="vibe-empty-state animate-in fade-in"
@@ -986,10 +986,11 @@ def render_chat_page():
                         ),
                         A(
                             I(cls="bi bi-download me-1"),
-                            "Export Audit Trail", 
+                            "Export",
                             cls="vibe-export-btn",
                             href="/chat/export",
-                            download="customs_audit_trail.json"
+                            download="customs_audit_trail.json",
+                            title="Export Audit Trail"
                         ),
                         cls="vibe-tabs-bar"
                     ),
@@ -1095,12 +1096,11 @@ def render_chat_page():
                         var tmp = document.createElement('div');
                         tmp.innerHTML = html;
 
-                        // Separate OOB elements (those with hx_swap_oob) from inline content
-                        var oobElements = tmp.querySelectorAll('[hx_swap_oob]');
+                        // Separate OOB elements (hx-swap-oob is the HTML attr FastHTML emits)
                         var inlineContent = [];
                         for (var i = 0; i < tmp.childNodes.length; i++) {
                             var node = tmp.childNodes[i];
-                            if (node.nodeType === 1 && node.hasAttribute && node.hasAttribute('hx_swap_oob')) {
+                            if (node.nodeType === 1 && node.hasAttribute && node.hasAttribute('hx-swap-oob')) {
                                 // OOB element — swap directly into its target
                                 var targetId = node.getAttribute('id');
                                 if (targetId) {
@@ -1135,6 +1135,13 @@ def render_chat_page():
                     + '<div class="vibe-skeleton-bar vibe-skeleton-bar-xs" style="width: 65%;"></div>'
                     + '</div>'
                     + '</div>';
+            }
+
+            // Submit a suggestion pill exactly as if the user typed it and hit send.
+            function vibeSubmitSuggestion(content) {
+                var input = document.getElementById('user-input');
+                if (input) input.value = content;
+                vibeSendMessage();
             }
 
             // ---- Auto-scroll ----

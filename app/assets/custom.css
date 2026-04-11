@@ -802,6 +802,14 @@ a.navbar-brand-custom {
     justify-content: space-between !important;
     align-items: center !important;
     flex-shrink: 0 !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    min-width: 0 !important;
+    /* Hide scrollbar while keeping scroll behaviour */
+    scrollbar-width: none !important;
+}
+.vibe-tabs-bar::-webkit-scrollbar {
+    display: none !important;
 }
 
 .vibe-tabs-list {
@@ -810,10 +818,12 @@ a.navbar-brand-custom {
     padding: 0.25rem !important;
     border-radius: var(--radius-sm) !important;
     gap: 0.125rem !important;
+    flex-shrink: 1 !important;
+    min-width: 0 !important;
 }
 
 .vibe-tab-btn {
-    padding: 0.4375rem 1rem !important;
+    padding: 0.4375rem 0.75rem !important;
     border-radius: 0.5rem !important;
     font-size: 0.8125rem !important;
     font-weight: 500 !important;
@@ -824,6 +834,8 @@ a.navbar-brand-custom {
     background: transparent !important;
     color: var(--vibe-slate-600) !important;
     transition: all 0.2s ease !important;
+    white-space: nowrap !important;
+    flex-shrink: 0 !important;
 }
 
 .vibe-tab-btn:hover {
@@ -1067,6 +1079,8 @@ a.navbar-brand-custom {
    ============================================ */
 .vibe-skeleton-container {
     padding: 1.25rem 1.5rem;
+    width: 100%;
+    box-sizing: border-box;
 }
 
 .vibe-skeleton-bar {
@@ -1596,7 +1610,7 @@ a.navbar-brand-custom {
     display: inline-flex;
     align-items: center;
     gap: 0.25rem;
-    padding: 0.4rem 1rem;
+    padding: 0.4rem 0.65rem;
     border-radius: 8px;
     font-size: 0.8rem;
     font-weight: 600;
@@ -1606,6 +1620,7 @@ a.navbar-brand-custom {
     cursor: pointer;
     transition: all 0.15s ease;
     white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .vibe-export-btn:hover {
@@ -1726,13 +1741,13 @@ a.navbar-brand-custom {
     min-height: 0 !important;
 }
 
-/* Right panel: fixed 420px width */
+/* Right panel: fixed 500px width — wide enough for the full tab ribbon + Export button */
 .vibe-split-view > .vibe-panel:last-child {
-    flex: 0 0 420px !important;
-    max-width: 420px !important;
+    flex: 0 0 500px !important;
+    max-width: 500px !important;
 }
 
-/* Export button sizing */
+/* Export button sizing — icon-only square; text lives in title tooltip */
 .vibe-export-btn {
     flex-shrink: 0 !important;
     align-self: center !important;

@@ -340,10 +340,11 @@ async def get(msg_id: int):
                         ),
                         A(
                             I(cls="bi bi-download me-1"),
-                            "Export Audit Trail",
+                            "Export",
                             cls="vibe-export-btn",
                             href="/chat/export",
-                            download="customs_audit_trail.json"
+                            download="customs_audit_trail.json",
+                            title="Export Audit Trail"
                         ),
                         cls="vibe-tabs-bar"
                     ),
@@ -424,10 +425,11 @@ def _build_panel_inner(tab_content, active_tab="classification"):
             ),
             A(
                 I(cls="bi bi-download me-1"),
-                "Export Audit Trail",
+                "Export",
                 cls="vibe-export-btn",
                 href="/chat/export",
-                download="customs_audit_trail.json"
+                download="customs_audit_trail.json",
+                title="Export Audit Trail"
             ),
             cls="vibe-tabs-bar"
         ),
