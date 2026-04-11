@@ -61,9 +61,9 @@ def get_file_icon(filename: str) -> str:
 def ReviewTable(job_id, items, filter_mode="all"):
     """HTML table version of the Dash AG Grid review table."""
     def ConfidenceClass(conf):
-        if conf == "high": return "bg-success text-white"
-        if conf == "medium": return "bg-warning text-dark"
-        if conf == "low": return "bg-danger text-white"
+        if conf == "high": return "bg-green-100 text-green-800"
+        if conf == "medium": return "bg-yellow-100 text-yellow-800"
+        if conf == "low": return "bg-red-100 text-red-800"
         return "bg-secondary text-white"
 
     if not items:
@@ -122,7 +122,7 @@ def ReviewTable(job_id, items, filter_mode="all"):
             Div(
                 Div(
                     H3(f"{len(items)} docs processed", cls="h5 font-semibold mb-1"),
-                    Div(Span(I(cls="bi bi-check-circle me-1"), "Processing Complete!", cls="text-emerald-600 fw-medium small")),
+                    Div(Span(I(cls="bi bi-check-circle me-1"), "Processing Complete!", cls="text-green-800 fw-medium small")),
                     cls="mb-3 d-flex justify-content-between align-items-center"
                 ),
                 Div(Div(cls="progress-bar-fill w-100", style="height: 8px;"), cls="progress-bar-container w-100 mb-0"),
@@ -206,7 +206,7 @@ def OcrVerificationPanel(file, extracted_text=""):
             Div(
                 Div(
                     H3("Verify Documents", cls="h5 font-semibold mb-0"),
-                    Span("1/1", cls="badge bg-indigo-100 text-primary ms-2 fw-bold"),
+                    Span("1/1", cls="badge bg-blue-100 text-primary ms-2 fw-bold"),
                     cls="d-flex align-items-center"
                 ),
                 Button(
@@ -231,7 +231,7 @@ def OcrVerificationPanel(file, extracted_text=""):
                     cls="d-flex align-items-center small fw-medium text-slate-700"
                 ),
                 Div(
-                    Span(I(cls="bi bi-check-circle-fill me-1"), "OCR Complete", cls="badge bg-emerald-100 text-emerald-700"),
+                    Span(I(cls="bi bi-check-circle-fill me-1"), "OCR Complete", cls="badge bg-green-100 text-green-800"),
                     cls="ms-auto"
                 ),
                 cls="verification-toolbar"
@@ -242,7 +242,7 @@ def OcrVerificationPanel(file, extracted_text=""):
                 Div(
                     Div(
                         Span(I(cls="bi bi-file-text me-2"), "EXTRACTED TEXT", cls="fw-bold small text-slate-500"),
-                        Span("EDITABLE", cls="badge bg-indigo-100 text-primary small"),
+                        Span("EDITABLE", cls="badge bg-blue-100 text-primary small"),
                         cls="extracted-text-header"
                     ),
                     Textarea(extracted_text or "Loading extracted text...", name="ocr_text", cls="extracted-text-area"),
@@ -284,7 +284,7 @@ def UploadProgressContainer(job_id, progress=0, status_text="Starting...", compl
                 cls="d-flex align-items-center mb-2"
             ),
             Div(
-                Div(cls=f"progress-bar {'progress-bar-striped progress-bar-animated' if not completed else 'bg-success'}", 
+                Div(cls=f"progress-bar {'progress-bar-striped progress-bar-animated' if not completed else 'bg-green-600'}",
                     role="progressbar", style=f"width: {progress}%"),
                 cls="progress mb-2"
             ),
@@ -319,7 +319,7 @@ def FileQueueItem(f):
         Div(
             Button(
                 t('upload.set_primary'),
-                cls="btn btn-sm text-indigo-600 bg-indigo-50 border-0 fw-medium px-3 py-1 me-2",
+                cls="btn btn-sm text-blue-600 bg-blue-50 border-0 fw-medium px-3 py-1 me-2",
                 disabled=is_primary,
                 style="display: none;" if is_primary else "",
                 hx_post=f"/batch/file/{f['id']}/primary",
@@ -327,7 +327,7 @@ def FileQueueItem(f):
             ),
             Button(
                 "✕",
-                cls="btn btn-link text-slate-400 p-1 hover-rose",
+                cls="btn btn-link text-slate-400 p-1 hover-red",
                 hx_delete=f"/batch/file/{f['id']}/delete",
                 hx_target="#file-queue-container"
             ),

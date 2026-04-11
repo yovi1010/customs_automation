@@ -26,6 +26,70 @@ def _render_markdown(text):
     return html
 
 
+def _parse_reasoning(reasoning_text):
+    """Parse reasoning text that may be JSON into structured FastHTML elements.
+
+    If the text is valid JSON with known keys (taric_code, description,
+    reasoning, confidence), render each field with appropriate styling.
+    Otherwise fall back to styled body-text rendering.
+    """
+    if not reasoning_text:
+        return P("No reasoning provided.", cls="text-muted fst-italic")
+
+    # Attempt JSON parse
+    try:
+        data = json.loads(reasoning_text)
+        if not isinstance(data, dict):
+            raise ValueError("Expected a JSON object")
+    except (json.JSONDecodeError, ValueError):
+        # Not JSON — render as styled body text
+        return Div(NotStr(_render_markdown(reasoning_text)), cls="vibe-reasoning-text")
+
+    # Build structured view from known JSON keys
+    elements = []
+
+    # taric_code → monospace styled
+    taric_code = data.get("taric_code") or data.get("taric_code_formatted")
+    if taric_code:
+        elements.append(Div(Span(str(taric_code), cls="vibe-reasoning-code"), cls="vibe-reasoning-field"))
+
+    # description → body text
+    description = data.get("description")
+    if description:
+        elements.append(Div(Span(str(description), cls="vibe-reasoning-body"), cls="vibe-reasoning-field"))
+
+    # reasoning → body text
+    reasoning_body = data.get("reasoning") or data.get("reasoning_text") or data.get("explanation")
+    if reasoning_body:
+        elements.append(Div(NotStr(_render_markdown(str(reasoning_body))), cls="vibe-reasoning-body"), cls="vibe-reasoning-field")
+
+    # confidence → semantic badge
+    confidence = data.get("confidence")
+    if confidence:
+        conf_val = str(confidence).lower()
+        conf_cls = "vibe-conf-low"
+        if conf_val == "high":
+            conf_cls = "vibe-conf-high"
+        elif conf_val == "medium":
+            conf_cls = "vibe-conf-medium"
+        elements.append(Div(Span(str(confidence).upper(), cls=f"vibe-reasoning-badge {conf_cls}"), cls="vibe-reasoning-field"))
+
+    # Any remaining unknown keys → key/value rows
+    known_keys = {"taric_code", "taric_code_formatted", "description", "reasoning", "reasoning_text", "explanation", "confidence"}
+    for key, value in data.items():
+        if key not in known_keys and value:
+            elements.append(Div(
+                Span(f"{key}: ", cls="vibe-reasoning-label"),
+                Span(str(value), cls="vibe-reasoning-body"),
+                cls="vibe-reasoning-field"
+            ))
+
+    if not elements:
+        return Div(NotStr(_render_markdown(reasoning_text)), cls="vibe-reasoning-text")
+
+    return Div(*elements, cls="vibe-reasoning-structured")
+
+
 # --- Customs Hierarchy JSON Lookup ---
 _hierarchy_data = None
 
@@ -302,8 +366,8 @@ def ChatLoading(msg_id):
     bubble = Div(
         Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
         Div(
-            I(cls="bi bi-arrow-repeat animate-spin"),
-            "Analyzing request...",
+            Span(Span(cls="vibe-analyzing-dot"), Span(cls="vibe-analyzing-dot"), Span(cls="vibe-analyzing-dot"), cls="vibe-analyzing-dots"),
+            "Analyzing...",
             cls="vibe-analyzing-bubble"
         ),
         cls="vibe-msg animate-in",
@@ -351,7 +415,7 @@ def CarryoverInlinePrompt(tab: str, taric: str, desc: str = ""):
         Div(
             Div(
                 Div(
-                    I(cls="bi bi-arrow-left-right", style="font-size: 1.25rem; color: var(--vibe-indigo-600);"),
+                    I(cls="bi bi-arrow-left-right", style="font-size: 1.25rem; color: var(--vibe-blue-600);"),
                     Div(
                         P("Carry over existing data?", cls="vibe-inline-prompt-title mb-1"),
                         Div(
@@ -392,32 +456,19 @@ def CarryoverInlinePrompt(tab: str, taric: str, desc: str = ""):
     )
 
 def LoadingState():
-    """Loading steps content — intentionally has no id/cls; the caller provides the wrapper."""
+    """Skeleton loader that mimics the shape of the final classification result card."""
     return Div(
+        # Header line — mimics "Classification Complete"
+        Div(cls="vibe-skeleton-bar vibe-skeleton-bar-sm", style="width: 55%; margin-bottom: 0.75rem;"),
+        # Intro text line
+        Div(cls="vibe-skeleton-bar vibe-skeleton-bar-xs", style="width: 80%; margin-bottom: 1.25rem;"),
+        # TARIC code pill placeholder
         Div(
-            Div(
-                Div(I(cls="bi bi-check"), cls="vibe-step-icon vibe-step-completed"),
-                Span("Status Received", cls="vibe-step-text-completed text-sm"),
-                cls="vibe-step"
-            ),
-            Div(
-                I(cls="bi bi-arrow-repeat animate-spin vibe-step-active"),
-                Span("Status Analyzing", cls="vibe-step-text-active text-sm"),
-                cls="vibe-step"
-            ),
-            Div(
-                Div(cls="vibe-step-icon vibe-step-pending"),
-                Span("Status Classifying", cls="vibe-step-text-pending text-sm"),
-                cls="vibe-step"
-            ),
-            Div(
-                Div(cls="vibe-step-icon vibe-step-pending"),
-                Span("Status Searching", cls="vibe-step-text-pending text-sm"),
-                cls="vibe-step"
-            ),
-            cls="bg-white shadow-sm animate-in",
-            style="padding: 1.5rem; margin: 1.5rem; border-radius: 1rem;"
-        )
+            Div(cls="vibe-skeleton-bar vibe-skeleton-bar-lg", style="width: 40%; margin-bottom: 0.5rem;"),
+            Div(cls="vibe-skeleton-bar vibe-skeleton-bar-xs", style="width: 65%;"),
+            cls="vibe-skeleton-pill"
+        ),
+        cls="vibe-skeleton-container"
     )
 
 def Accordion(title, content, id, icon=None):
@@ -455,12 +506,12 @@ def Accordion(title, content, id, icon=None):
 
 def HierarchyItem(label, description=None, is_last=False):
     """Component to render a level in the classification hierarchy."""
-    line_color = "#a5b4fc" if is_last else "#CBD5E1"
+    line_color = "#93c5fd" if is_last else "#CBD5E1"
     line_style = f"width: 1.5rem; height: 1px; margin-top: 0.6rem; flex-shrink: 0; background-color: {line_color};"
 
     # Ticket 6: Explicit inline styles — Tailwind classes aren't loaded, only Bootstrap 5
     if is_last:
-        label_style = "font-size:0.875rem; font-weight:600; color:#4338CA;"
+        label_style = "font-size:0.875rem; font-weight:600; color:#1d4ed8;"
     else:
         label_style = "font-size:0.875rem; font-weight:600; color:#1E293B;"
 
@@ -471,7 +522,7 @@ def HierarchyItem(label, description=None, is_last=False):
 
     box_style = "padding:0.125rem 0.375rem;"
     if is_last:
-        box_style += " background:#EEF2FF; border-radius:4px;"
+        box_style += " background:#eff6ff; border-radius:4px;"
 
     return Div(
         Div(style=line_style),
@@ -515,12 +566,12 @@ def ErrorState(error_message):
     """Component to show a friendly error state in the results panel."""
     return Div(
         Div(
-            I(cls="bi bi-exclamation-triangle-fill text-rose-500 mb-4", style="font-size: 3rem;"),
+            I(cls="bi bi-exclamation-triangle-fill text-red-500 mb-4", style="font-size: 3rem;"),
             H3("Something went wrong", cls="fw-bold text-slate-900 mb-2"),
             P("We encountered an error while processing your request.", cls="text-slate-600 mb-4"),
             Div(
-                P(Strong("Technical Details:"), cls="text-xs text-rose-700 uppercase mb-1 text-start"),
-                Div(error_message, cls="p-3 bg-rose-50 border border-rose-100 rounded-lg text-xs text-rose-800 font-monospace text-start"),
+                P(Strong("Technical Details:"), cls="text-xs text-red-800 uppercase mb-1 text-start"),
+                Div(error_message, cls="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900 font-monospace text-start"),
                 cls="mb-6 w-100"
             ),
             Button("Try Again", cls="vibe-details-btn", onclick="window.location.reload()"),
@@ -594,7 +645,7 @@ def ClassificationState(data):
     if ecj_rulings:
         ecj_content = Div(
             *[Div(
-                A(f"{r.get('case_number')} — {r.get('title')}", href=r.get('url', '#'), target="_blank", cls="text-indigo-600 font-bold d-block mb-1"),
+                A(f"{r.get('case_number')} — {r.get('title')}", href=r.get('url', '#'), target="_blank", cls="text-blue-600 font-bold d-block mb-1"),
                 P(r.get('summary'), cls="text-sm text-slate-600 mb-2"),
                 Div(f"Relevance: {r.get('relevance')}", cls="text-xs font-semibold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-md inline-block"),
                 cls="mb-4 pb-3 border-bottom last:border-0"
@@ -611,7 +662,7 @@ def ClassificationState(data):
     if bti_refs:
         bti_content = Div(
             *[Div(
-                A(r.get('bti_reference'), href="#", cls="text-indigo-600 font-bold d-block mb-1"),
+                A(r.get('bti_reference'), href="#", cls="text-blue-600 font-bold d-block mb-1"),
                 Div(
                     Span(f"🏳 {r.get('issuing_country', 'N/A')}", cls="text-xs text-slate-500 me-3") if r.get('issuing_country') else None,
                     Span("Code: ", cls="text-xs text-slate-500"),
@@ -634,10 +685,10 @@ def ClassificationState(data):
             icon=NotStr('<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg>')
         ))
 
-    # Reasoning body
+    # Reasoning body — uses structured parser for JSON, styled body text otherwise
     reasoning_body = Div(
-        NotStr(_render_markdown(reasoning)) if reasoning else P("No reasoning provided.", cls="text-muted fst-italic"),
-        cls="p-4 text-sm text-slate-700 leading-relaxed"
+        _parse_reasoning(reasoning),
+        cls="p-4"
     )
 
     # Hierarchy body
@@ -670,8 +721,8 @@ def ClassificationState(data):
     if confidence_label != "HIGH":
         provisional_banner = Div(
             I(cls="bi bi-exclamation-triangle-fill me-2"),
-            Span("Provisional Match — ", cls="fw-bold"),
-            Span("Answer chat questions to refine classification", cls="fst-italic"),
+            Span("Provisional Match", cls="vibe-provisional-banner-title"),
+            Span("— Answer chat questions to refine classification", cls="vibe-provisional-banner-text"),
             cls="vibe-provisional-banner"
         )
 
@@ -753,7 +804,7 @@ def OriginState(data):
                     *[Div(
                         P(f"Agreement: {r.get('agreement')}", cls="small fw-bold mb-1"),
                         P(r.get('rule_text'), cls="small text-muted"),
-                        cls="border-start border-3 border-indigo-400 ps-3 mb-3"
+                        cls="border-start border-3 border-blue-400 ps-3 mb-3"
                     ) for r in o.get('applicable_rules', [])],
                     cls="mb-4"
                 ) if o.get('applicable_rules') else None,
@@ -787,7 +838,7 @@ def ValuationState(data):
                     ),
                     Div(
                         Div("Final Customs Value (EUR)", cls="vibe-valuation-label"),
-                        Div(f"€{v.get('customs_value', 0):,.2f}", cls="vibe-valuation-value text-indigo-600"),
+                        Div(f"€{v.get('customs_value', 0):,.2f}", cls="vibe-valuation-value text-blue-600"),
                         cls="vibe-valuation-card"
                     ),
                     cls="vibe-valuation-grid"
@@ -799,7 +850,7 @@ def ValuationState(data):
                     Tbody(
                         *[Tr(
                             Td(s.get('label'), cls="small"),
-                            Td(Badge(s.get('category'), cls=f"bg-{ 'indigo-100 text-indigo-700' if s.get('category') == 'addition' else 'slate-100 text-slate-700' }")),
+                            Td(Badge(s.get('category'), cls=f"bg-{ 'blue-100 text-blue-700' if s.get('category') == 'addition' else 'slate-100 text-slate-700' }")),
                             Td(f"€{s.get('eur_amount', 0):,.2f}", cls="text-end font-monospace")
                         ) for s in steps]
                     ),
@@ -807,8 +858,8 @@ def ValuationState(data):
                 ) if steps else P("No calculation steps recorded.", cls="text-muted small italic"),
                 Div(
                     Div(f"Duty Rate: {v.get('duty_rate', 0)}%", cls="text-sm font-semibold text-slate-700"),
-                    Div(f"Estimated Duty: €{v.get('duty_amount', 0):,.2f}", cls="text-sm font-bold text-emerald-600"),
-                    cls="mt-6 p-4 bg-emerald-50 border border-emerald-100 rounded-xl flex justify-between items-center"
+                    Div(f"Estimated Duty: €{v.get('duty_amount', 0):,.2f}", cls="text-sm font-bold text-green-800"),
+                    cls="mt-6 p-4 bg-green-50 border border-green-200 rounded-lg flex justify-between items-center"
                 ),
                 cls="vibe-result-inner animate-in"
             )
@@ -825,9 +876,9 @@ def ClassificationContent():
             P("Use the chat on the left to describe your product. The classification results will appear here.", cls="text-slate-600 mb-4"),
             P("Click an example to try:", cls="text-sm text-slate-500 mb-3"),
             Div(
-                A("Wooden Pallets", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", hx_post="/chat/message?content=Дървени палети за транспорт, плоски", hx_target="#chat-area", hx_swap="beforeend"),
-                A("T-shirt", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", hx_post="/chat/message?content=Cotton T-shirt", hx_target="#chat-area", hx_swap="beforeend"),
-                A("Battery", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", hx_post="/chat/message?content=Lithium-ion battery for laptop", hx_target="#chat-area", hx_swap="beforeend"),
+                A("Wooden Pallets", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", hx_post="/chat/message?content=Дървени палети за транспорт, плоски", hx_target="#chat-area", hx_swap="beforeend", onclick="vibeShowSkeleton()"),
+                A("T-shirt", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", hx_post="/chat/message?content=Cotton T-shirt", hx_target="#chat-area", hx_swap="beforeend", onclick="vibeShowSkeleton()"),
+                A("Battery", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", hx_post="/chat/message?content=Lithium-ion battery for laptop", hx_target="#chat-area", hx_swap="beforeend", onclick="vibeShowSkeleton()"),
                 cls="vibe-example-list"
             ),
             cls="vibe-empty-state animate-in fade-in"
@@ -1034,18 +1085,56 @@ def render_chat_page():
                 window._vibeAttachments = [];
                 vibeRenderAttachments();
 
+                // Immediately show skeleton loader in the right panel
+                vibeShowSkeleton();
+
                 fetch('/chat/message', { method: 'POST', body: formData })
                     .then(function(r) { return r.text(); })
                     .then(function(html) {
                         var chatArea = document.getElementById('chat-area');
                         var tmp = document.createElement('div');
                         tmp.innerHTML = html;
-                        while (tmp.firstChild) {
-                            chatArea.appendChild(tmp.firstChild);
+
+                        // Separate OOB elements (those with hx_swap_oob) from inline content
+                        var oobElements = tmp.querySelectorAll('[hx_swap_oob]');
+                        var inlineContent = [];
+                        for (var i = 0; i < tmp.childNodes.length; i++) {
+                            var node = tmp.childNodes[i];
+                            if (node.nodeType === 1 && node.hasAttribute && node.hasAttribute('hx_swap_oob')) {
+                                // OOB element — swap directly into its target
+                                var targetId = node.getAttribute('id');
+                                if (targetId) {
+                                    var target = document.getElementById(targetId);
+                                    if (target) {
+                                        target.outerHTML = node.outerHTML;
+                                    }
+                                }
+                            } else {
+                                inlineContent.push(node);
+                            }
                         }
+
+                        // Append inline content (chat bubbles) to chat area
+                        inlineContent.forEach(function(node) {
+                            chatArea.appendChild(node);
+                        });
                         chatArea.scrollTop = chatArea.scrollHeight;
                         htmx.process(chatArea);
                     });
+            }
+
+            // Show skeleton loader in the right panel immediately
+            function vibeShowSkeleton() {
+                var panel = document.getElementById('result-content');
+                if (!panel) return;
+                panel.innerHTML = '<div class="vibe-skeleton-container">'
+                    + '<div class="vibe-skeleton-bar vibe-skeleton-bar-sm" style="width: 55%; margin-bottom: 0.75rem;"></div>'
+                    + '<div class="vibe-skeleton-bar vibe-skeleton-bar-xs" style="width: 80%; margin-bottom: 1.25rem;"></div>'
+                    + '<div class="vibe-skeleton-pill">'
+                    + '<div class="vibe-skeleton-bar vibe-skeleton-bar-lg" style="width: 40%; margin-bottom: 0.5rem;"></div>'
+                    + '<div class="vibe-skeleton-bar vibe-skeleton-bar-xs" style="width: 65%;"></div>'
+                    + '</div>'
+                    + '</div>';
             }
 
             // ---- Auto-scroll ----
@@ -1140,6 +1229,9 @@ def render_chat_page():
                 };
                 var content = contentMap[tabKey];
                 if (content) {
+                    // Show skeleton loader in right panel immediately
+                    vibeShowSkeleton();
+
                     // Post the carry-over message
                     htmx.ajax('POST', '/chat/message?content=' + encodeURIComponent(content) + '&active_tab=' + tabKey, {
                         target: '#chat-area',
