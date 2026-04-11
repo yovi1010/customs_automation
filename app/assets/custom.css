@@ -42,15 +42,25 @@ p, h1, h2, h3, h4, h5, h6 {
     --vibe-slate-700: #334155;
     --vibe-slate-800: #1e293b;
     --vibe-slate-900: #0f172a;
-    --vibe-indigo-50: #eef2ff;
-    --vibe-indigo-100: #e0e7ff;
-    --vibe-indigo-500: #6366f1;
-    --vibe-indigo-600: #4f46e5;
-    --vibe-indigo-700: #4338ca;
-    --vibe-emerald-50: #ecfdf5;
-    --vibe-emerald-100: #d1fae5;
-    --vibe-emerald-500: #10b981;
-    --vibe-emerald-600: #059669;
+    /* Action Blue (Primary) */
+    --vibe-blue-50: #eff6ff;
+    --vibe-blue-100: #dbeafe;
+    --vibe-blue-500: #3b82f6;
+    --vibe-blue-600: #2563eb;
+    --vibe-blue-700: #1d4ed8;
+    /* Semantic Success */
+    --vibe-success-surface: #DCFCE7;
+    --vibe-success-text: #166534;
+    --vibe-success-border: #bbf7d0;
+    /* Semantic Warning */
+    --vibe-warning-surface: #FEF9C3;
+    --vibe-warning-text: #854D0E;
+    --vibe-warning-border: #fde68a;
+    /* Semantic Error */
+    --vibe-error-surface: #FEE2E2;
+    --vibe-error-text: #991B1B;
+    --vibe-error-border: #fecaca;
+    /* Semantic Neutral (slate preserved) */
     --vibe-rose-50: #fff1f2;
     --vibe-rose-100: #ffe4e6;
     --vibe-rose-600: #e11d48;
@@ -60,8 +70,8 @@ p, h1, h2, h3, h4, h5, h6 {
     --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
-    /* Border Radius Scale */
-    --radius-lg: 12px; /* outer main panels / large cards */
+    /* Border Radius Scale — per DESIGN.md */
+    --radius-lg: 8px;  /* cards, modals, chat bubbles */
     --radius-md: 8px;  /* inner cards / accordions */
     --radius-sm: 6px;  /* buttons / inputs / small elements */
 }
@@ -147,8 +157,8 @@ html, body {
    SCROLLBAR NORMALIZATION
    ============================================ */
 ::-webkit-scrollbar {
-    width: 6px !important;
-    height: 6px !important;
+    width: 4px !important;
+    height: 4px !important;
 }
 
 ::-webkit-scrollbar-button {
@@ -213,12 +223,12 @@ html, body {
 
 .dropdown-item:hover {
     background-color: var(--vibe-slate-100) !important;
-    color: var(--vibe-indigo-600) !important;
+    color: var(--vibe-blue-600) !important;
 }
 
 .dropdown-item.active {
-    background-color: var(--vibe-indigo-50) !important;
-    color: var(--vibe-indigo-600) !important;
+    background-color: var(--vibe-blue-50) !important;
+    color: var(--vibe-blue-600) !important;
     font-weight: 600 !important;
 }
 
@@ -262,7 +272,7 @@ a.navbar-brand-custom {
 }
 
 .brand-icon {
-    background-color: var(--vibe-indigo-600) !important;
+    background-color: var(--vibe-blue-600) !important;
     width: 28px !important;
     height: 28px !important;
     border-radius: 6px !important;
@@ -409,8 +419,8 @@ a.navbar-brand-custom {
     width: 8px !important;
     height: 8px !important;
     border-radius: 50% !important;
-    background-color: var(--vibe-emerald-500) !important;
-    box-shadow: 0 0 8px var(--vibe-emerald-500) !important;
+    background-color: var(--vibe-success-text) !important;
+    box-shadow: 0 0 8px var(--vibe-success-text) !important;
 }
 
 .vibe-split-view {
@@ -437,7 +447,7 @@ a.navbar-brand-custom {
     display: flex !important;
     flex-direction: column !important;
     background-color: white !important;
-    border-radius: 1.25rem !important;
+    border-radius: var(--radius-lg) !important;
     border: 1px solid var(--vibe-slate-200) !important;
     box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03) !important;
     overflow: hidden !important;
@@ -468,7 +478,7 @@ a.navbar-brand-custom {
 
 /* Context Card - displays active TARIC code for reuse */
 .vibe-context-card {
-    background-color: var(--vibe-indigo-50) !important;
+    background-color: var(--vibe-blue-50) !important;
     border-radius: 6px !important;
     padding: 0.75rem 1rem !important;
     border: none !important;
@@ -536,8 +546,8 @@ a.navbar-brand-custom {
     width: 32px !important;
     height: 32px !important;
     border-radius: 50% !important;
-    background-color: var(--vibe-indigo-50) !important;
-    color: var(--vibe-indigo-600) !important;
+    background-color: var(--vibe-blue-50) !important;
+    color: var(--vibe-blue-600) !important;
     display: flex !important;
     align-items: center !important;
     justify-content: center !important;
@@ -547,23 +557,23 @@ a.navbar-brand-custom {
 
 .vibe-bubble {
     padding: 0.75rem 1rem !important;
-    border-radius: 1.25rem !important;
+    border-radius: var(--radius-lg) !important;
     font-size: 0.9375rem !important;
     line-height: 1.5 !important;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
 }
 
 .vibe-assistant-bubble {
-    background-color: var(--vibe-indigo-50) !important;
-    border: 1px solid var(--vibe-indigo-100) !important;
-    border-top-left-radius: 0 !important;
+    background-color: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
     color: var(--vibe-slate-700) !important;
 }
 
 .vibe-user-bubble {
-    background-color: var(--vibe-indigo-600) !important;
+    background-color: #2563EB !important;
     color: white !important;
-    border-top-right-radius: 0 !important;
+    border-radius: 8px !important;
     max-width: 75% !important;
 }
 
@@ -579,16 +589,16 @@ a.navbar-brand-custom {
     gap: 0.75rem !important;
     background-color: #FFFFFF !important;
     border: 1px solid #E2E8F0 !important;
-    border-radius: 1rem !important;
+    border-radius: var(--radius-sm) !important;
     padding: 0.625rem 0.875rem !important;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
     transition: all 0.2s ease !important;
 }
 
 .vibe-input-wrapper:focus-within {
-    border-color: var(--vibe-indigo-500) !important;
+    border-color: var(--vibe-blue-500) !important;
     background-color: white !important;
-    box-shadow: 0 0 0 1px var(--vibe-indigo-500) !important;
+    box-shadow: 0 0 0 1px var(--vibe-blue-500) !important;
 }
 
 .vibe-input {
@@ -610,14 +620,14 @@ a.navbar-brand-custom {
 }
 
 .vibe-input-action:hover {
-    color: var(--vibe-indigo-600) !important;
+    color: var(--vibe-blue-600) !important;
 }
 
 .vibe-send-btn {
     width: 36px !important;
     height: 36px !important;
-    border-radius: 0.75rem !important;
-    background-color: var(--vibe-indigo-600) !important;
+    border-radius: var(--radius-sm) !important;
+    background-color: var(--vibe-blue-600) !important;
     color: white !important;
     border: none !important;
     display: flex !important;
@@ -627,7 +637,7 @@ a.navbar-brand-custom {
 }
 
 .vibe-send-btn:hover {
-    background-color: var(--vibe-indigo-700) !important;
+    background-color: var(--vibe-blue-700) !important;
     transform: scale(1.05) !important;
 }
 
@@ -642,6 +652,78 @@ a.navbar-brand-custom {
     text-align: center !important;
     color: var(--vibe-slate-400) !important;
     margin-top: 0.75rem !important;
+}
+
+/* ============================================
+   ATTACHMENT PREVIEW BAR
+   ============================================ */
+.vibe-attachment-preview {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 0.5rem !important;
+    padding: 0.5rem 1.25rem 0 1.25rem !important;
+}
+
+.vibe-attachment-thumb {
+    position: relative !important;
+    display: inline-flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    gap: 0.25rem !important;
+}
+
+.vibe-attachment-img {
+    width: 64px !important;
+    height: 64px !important;
+    object-fit: cover !important;
+    border-radius: 0.5rem !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+}
+
+.vibe-attachment-remove {
+    position: absolute !important;
+    top: -6px !important;
+    right: -6px !important;
+    width: 20px !important;
+    height: 20px !important;
+    border-radius: 50% !important;
+    background-color: var(--vibe-rose-600) !important;
+    color: white !important;
+    border: 2px solid white !important;
+    font-size: 0.75rem !important;
+    line-height: 1 !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    cursor: pointer !important;
+    padding: 0 !important;
+    transition: background-color 0.15s ease !important;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2) !important;
+}
+
+.vibe-attachment-remove:hover {
+    background-color: var(--vibe-rose-700) !important;
+}
+
+.vibe-attachment-name {
+    font-size: 0.625rem !important;
+    color: var(--vibe-slate-500) !important;
+    max-width: 64px !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+    text-align: center !important;
+}
+
+.vibe-attachment-error {
+    margin: 0.375rem 1.25rem 0 1.25rem !important;
+    padding: 0.5rem 0.75rem !important;
+    background-color: var(--vibe-rose-50) !important;
+    border: 1px solid var(--vibe-rose-100) !important;
+    border-radius: 0.5rem !important;
+    color: var(--vibe-rose-700) !important;
+    font-size: 0.8125rem !important;
+    font-weight: 500 !important;
 }
 
 /* ============================================
@@ -703,9 +785,9 @@ a.navbar-brand-custom {
 
 /* Drag & Drop Styles */
 .vibe-input-wrapper.dragover {
-    border-color: var(--vibe-indigo-500) !important;
-    background-color: var(--vibe-indigo-50) !important;
-    box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.1) !important;
+    border-color: var(--vibe-blue-500) !important;
+    background-color: var(--vibe-blue-50) !important;
+    box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.1) !important;
     transform: scale(1.01) !important;
 }
 
@@ -720,18 +802,28 @@ a.navbar-brand-custom {
     justify-content: space-between !important;
     align-items: center !important;
     flex-shrink: 0 !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    min-width: 0 !important;
+    /* Hide scrollbar while keeping scroll behaviour */
+    scrollbar-width: none !important;
+}
+.vibe-tabs-bar::-webkit-scrollbar {
+    display: none !important;
 }
 
 .vibe-tabs-list {
     display: flex !important;
     background-color: rgba(226, 232, 240, 0.3) !important;
     padding: 0.25rem !important;
-    border-radius: 0.625rem !important;
+    border-radius: var(--radius-sm) !important;
     gap: 0.125rem !important;
+    flex-shrink: 1 !important;
+    min-width: 0 !important;
 }
 
 .vibe-tab-btn {
-    padding: 0.4375rem 1rem !important;
+    padding: 0.4375rem 0.75rem !important;
     border-radius: 0.5rem !important;
     font-size: 0.8125rem !important;
     font-weight: 500 !important;
@@ -742,6 +834,8 @@ a.navbar-brand-custom {
     background: transparent !important;
     color: var(--vibe-slate-600) !important;
     transition: all 0.2s ease !important;
+    white-space: nowrap !important;
+    flex-shrink: 0 !important;
 }
 
 .vibe-tab-btn:hover {
@@ -750,7 +844,7 @@ a.navbar-brand-custom {
 
 .vibe-tab-btn.active {
     background-color: white !important;
-    color: var(--vibe-indigo-600) !important;
+    color: var(--vibe-blue-600) !important;
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1) !important;
 }
 
@@ -758,7 +852,7 @@ a.navbar-brand-custom {
 .vibe-welcome-card {
     background-color: var(--vibe-slate-100) !important;
     border: 1px solid var(--vibe-slate-200) !important;
-    border-radius: 1.25rem !important;
+    border-radius: var(--radius-lg) !important;
     border-top-left-radius: 0 !important;
     padding: 1.5rem !important;
     max-width: 85% !important;
@@ -772,17 +866,54 @@ a.navbar-brand-custom {
 
 /* Analyzing State Fixes */
 .vibe-analyzing-bubble {
-    background-color: white !important;
-    border: 1px solid var(--vibe-slate-200) !important;
-    border-radius: 1rem !important;
-    border-top-left-radius: 0 !important;
+    background-color: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
     padding: 0.75rem 1rem !important;
     display: flex !important;
     align-items: center !important;
-    gap: 0.75rem !important;
+    gap: 0.5rem !important;
     color: var(--vibe-slate-500) !important;
     font-size: 0.875rem !important;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
+}
+
+.vibe-analyzing-dots {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 4px !important;
+}
+
+.vibe-analyzing-dot {
+    width: 6px !important;
+    height: 6px !important;
+    background-color: var(--vibe-slate-400) !important;
+    border-radius: 50% !important;
+    display: inline-block !important;
+    animation: vibe-pulse-dot 1.4s infinite ease-in-out both !important;
+}
+
+.vibe-analyzing-dot:nth-child(1) {
+    animation-delay: -0.32s !important;
+}
+
+.vibe-analyzing-dot:nth-child(2) {
+    animation-delay: -0.16s !important;
+}
+
+.vibe-analyzing-dot:nth-child(3) {
+    animation-delay: 0s !important;
+}
+
+@keyframes vibe-pulse-dot {
+    0%, 80%, 100% {
+        transform: scale(0.6);
+        opacity: 0.4;
+    }
+    40% {
+        transform: scale(1);
+        opacity: 1;
+    }
 }
 
 /* Classification Card Fixes - Ticket 5.1: Remove box-in-box styling */
@@ -799,10 +930,10 @@ a.navbar-brand-custom {
 }
 
 .vibe-taric-pill {
-    background-color: #F5F3FF !important;
+    background-color: var(--vibe-blue-50) !important;
     border: none !important;
     padding: 0.875rem 1.25rem !important;
-    border-radius: 0.75rem !important;
+    border-radius: 6px !important;
     display: flex !important;
     flex-direction: column !important;
     align-items: flex-start !important;
@@ -812,26 +943,26 @@ a.navbar-brand-custom {
 }
 
 .vibe-taric-pill:hover {
-    background-color: #EEEDFF !important;
+    background-color: var(--vibe-blue-100) !important;
     text-decoration: none !important;
 }
 
 .vibe-taric-pill,
 .vibe-taric-pill:visited,
 .vibe-taric-pill:active {
-    color: var(--vibe-indigo-700) !important;
+    color: var(--vibe-blue-700) !important;
 }
 
 .vibe-taric-pill .vibe-taric-text {
-    color: var(--vibe-indigo-700) !important;
-    font-weight: 800 !important;
-    font-size: 1.5rem !important;
+    color: #0F172A !important;
+    font-weight: 500 !important;
+    font-size: 16px !important;
     font-family: var(--font-mono) !important;
     text-decoration: none !important;
 }
 
 .vibe-taric-pill i {
-    color: var(--vibe-indigo-700) !important;
+    color: var(--vibe-blue-700) !important;
 }
 
 .vibe-taric-pill-desc {
@@ -840,7 +971,7 @@ a.navbar-brand-custom {
     -webkit-box-orient: vertical !important;
     overflow: hidden !important;
     font-size: 0.75rem !important;
-    color: #4F46E5 !important;
+    color: #2563EB !important;
     line-height: 1.5 !important;
     margin-top: 0.125rem !important;
 }
@@ -867,11 +998,11 @@ a.navbar-brand-custom {
 }
 
 .vibe-details-btn {
-    color: var(--vibe-indigo-600) !important;
+    color: var(--vibe-blue-600) !important;
     font-weight: 700 !important;
     font-size: 0.8125rem !important;
     background: white !important;
-    border: 1px solid var(--vibe-indigo-100) !important;
+    border: 1px solid var(--vibe-blue-100) !important;
     padding: 0.375rem 0.75rem !important;
     border-radius: 0.5rem !important;
     transition: all 0.2s ease !important;
@@ -881,7 +1012,7 @@ a.navbar-brand-custom {
 }
 
 .vibe-details-btn:hover {
-    background-color: var(--vibe-indigo-50) !important;
+    background-color: var(--vibe-blue-50) !important;
 }
 
 /* Ticket 5.1: Assistant text styling for Classification Complete */
@@ -896,9 +1027,9 @@ a.navbar-brand-custom {
 
 /* Right Panel Elements */
 .vibe-hero-box {
-    border: 2px solid var(--vibe-indigo-600) !important;
-    background-color: var(--vibe-indigo-50) !important;
-    border-radius: 1rem !important;
+    border: 2px solid var(--vibe-blue-600) !important;
+    background-color: var(--vibe-blue-50) !important;
+    border-radius: var(--radius-lg) !important;
     padding: 1rem 1.5rem !important;
     display: inline-flex !important;
     align-items: center !important;
@@ -908,13 +1039,13 @@ a.navbar-brand-custom {
 .vibe-hero-text {
     font-size: 2rem !important;
     font-weight: 800 !important;
-    color: var(--vibe-indigo-700) !important;
+    color: var(--vibe-blue-700) !important;
     letter-spacing: 0.025em !important;
 }
 
 .vibe-conf-pill {
     padding: 0.25rem 0.875rem !important;
-    border-radius: 9999px !important;
+    border-radius: 6px !important;
     font-size: 0.7rem !important;
     font-weight: 700 !important;
     text-transform: uppercase !important;
@@ -926,21 +1057,63 @@ a.navbar-brand-custom {
 }
 
 .vibe-conf-high {
-    background: linear-gradient(135deg, #ecfdf5, #d1fae5) !important;
-    color: #047857 !important;
-    border: 1px solid #a7f3d0 !important;
+    background: var(--vibe-success-surface) !important;
+    color: var(--vibe-success-text) !important;
+    border: 1px solid var(--vibe-success-border) !important;
 }
 
 .vibe-conf-medium {
-    background: linear-gradient(135deg, #fffbeb, #fef3c7) !important;
-    color: #b45309 !important;
-    border: 1px solid #fde68a !important;
+    background: var(--vibe-warning-surface) !important;
+    color: var(--vibe-warning-text) !important;
+    border: 1px solid var(--vibe-warning-border) !important;
 }
 
 .vibe-conf-low {
-    background: linear-gradient(135deg, #fef2f2, #fee2e2) !important;
-    color: #b91c1c !important;
-    border: 1px solid #fecaca !important;
+    background: var(--vibe-error-surface) !important;
+    color: var(--vibe-error-text) !important;
+    border: 1px solid var(--vibe-error-border) !important;
+}
+
+/* ============================================
+   Skeleton Loader (Right Panel)
+   ============================================ */
+.vibe-skeleton-container {
+    padding: 1.25rem 1.5rem;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.vibe-skeleton-bar {
+    background: linear-gradient(90deg, #E2E8F0 25%, #F1F5F9 50%, #E2E8F0 75%);
+    background-size: 200% 100%;
+    border-radius: 4px;
+    animation: vibe-skeleton-shimmer 1.5s ease-in-out infinite;
+}
+
+.vibe-skeleton-bar-sm {
+    height: 1rem;
+}
+
+.vibe-skeleton-bar-xs {
+    height: 0.75rem;
+}
+
+.vibe-skeleton-bar-lg {
+    height: 1.75rem;
+}
+
+.vibe-skeleton-pill {
+    background-color: var(--vibe-blue-50, #EFF6FF);
+    border-radius: 6px;
+    padding: 0.875rem 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+@keyframes vibe-skeleton-shimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
 }
 
 /* Stepper Fixes — Ticket 13: tighter vertical rhythm */
@@ -962,12 +1135,12 @@ a.navbar-brand-custom {
 }
 
 .vibe-step-completed {
-    background-color: var(--vibe-emerald-500) !important;
+    background-color: var(--vibe-success-text) !important;
     color: white !important;
 }
 
 .vibe-step-active {
-    color: var(--vibe-indigo-600) !important;
+    color: var(--vibe-blue-600) !important;
     font-size: 1.25rem !important;
 }
 
@@ -978,9 +1151,9 @@ a.navbar-brand-custom {
     height: 20px !important;
 }
 
-/* Ticket 13: completed = regular/green, active = bold/indigo, pending = regular/muted */
-.vibe-step-text-completed { color: var(--vibe-emerald-500) !important; font-weight: 400 !important; }
-.vibe-step-text-active { color: var(--vibe-indigo-600) !important; font-weight: 600 !important; }
+/* Ticket 13: completed = regular/green, active = bold/blue, pending = regular/muted */
+.vibe-step-text-completed { color: var(--vibe-success-text) !important; font-weight: 400 !important; }
+.vibe-step-text-active { color: var(--vibe-blue-600) !important; font-weight: 600 !important; }
 .vibe-step-text-pending { color: var(--vibe-slate-400) !important; font-weight: 400 !important; }
 
 /* Rose/Danger utility classes - Neutralized for Alternatives */
@@ -990,6 +1163,78 @@ a.navbar-brand-custom {
 .bg-rose-100 { background-color: var(--vibe-slate-100) !important; }
 .border-rose-100 { border-color: var(--vibe-slate-200) !important; }
 .border-rose-200 { border-color: var(--vibe-slate-300) !important; }
+
+/* ============================================
+   Reasoning Parser Styles — Ticket 4
+   ============================================ */
+.vibe-reasoning-text {
+    font-size: 14px;
+    font-weight: 400;
+    color: #334155;
+    line-height: 1.5;
+}
+
+.vibe-reasoning-structured {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.vibe-reasoning-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.vibe-reasoning-code {
+    font-family: 'JetBrains Mono', 'SF Mono', monospace;
+    font-size: 14px;
+    font-weight: 600;
+    color: #0F172A;
+    background: #F1F5F9;
+    padding: 0.25rem 0.5rem;
+    border-radius: 4px;
+}
+
+.vibe-reasoning-body {
+    font-size: 14px;
+    font-weight: 400;
+    color: #334155;
+    line-height: 1.5;
+}
+
+.vibe-reasoning-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #64748B;
+}
+
+.vibe-reasoning-badge {
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    padding: 0.25rem 0.625rem;
+    border-radius: 4px;
+}
+
+.vibe-reasoning-badge.vibe-conf-high {
+    background-color: #DCFCE7;
+    color: #166534;
+}
+
+.vibe-reasoning-badge.vibe-conf-medium {
+    background-color: #FEF9C3;
+    color: #854D0E;
+}
+
+.vibe-reasoning-badge.vibe-conf-low {
+    background-color: #FEE2E2;
+    color: #991B1B;
+}
 
 /* Accordion Styles - Ticket 10: Unified card style matching CollapsibleSection */
 .vibe-accordion {
@@ -1047,7 +1292,7 @@ a.navbar-brand-custom {
 .vibe-valuation-card {
     background: var(--vibe-slate-50);
     border: 1px solid var(--vibe-slate-200);
-    border-radius: 1rem;
+    border-radius: var(--radius-lg);
     padding: 1.25rem;
 }
 
@@ -1092,23 +1337,23 @@ a.navbar-brand-custom {
     align-items: center !important;
     gap: 0.375rem !important;
     text-decoration: none !important;
-    color: var(--vibe-indigo-600) !important;
-    background-color: var(--vibe-indigo-50) !important;
+    color: var(--vibe-blue-600) !important;
+    background-color: var(--vibe-blue-50) !important;
     padding: 0.4375rem 0.875rem !important;
-    border-radius: 0.625rem !important;
+    border-radius: var(--radius-sm) !important;
     font-size: 0.8125rem !important;
     font-weight: 500 !important;
-    border: 1px solid var(--vibe-indigo-100) !important;
+    border: 1px solid var(--vibe-blue-100) !important;
     transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease !important;
     cursor: pointer !important;
 }
 
 .vibe-example-btn:hover {
-    background-color: var(--vibe-indigo-100) !important;
-    border-color: var(--vibe-indigo-300) !important;
-    box-shadow: 0 2px 6px rgba(99, 102, 241, 0.18) !important;
+    background-color: var(--vibe-blue-100) !important;
+    border-color: var(--vibe-blue-100) !important;
+    box-shadow: 0 2px 6px rgba(37, 99, 235, 0.18) !important;
     transform: translateY(-1px) !important;
-    color: var(--vibe-indigo-700) !important;
+    color: var(--vibe-blue-700) !important;
 }
 
 .vibe-example-btn:active {
@@ -1144,7 +1389,7 @@ a.navbar-brand-custom {
 
 .mode-card {
     background: white !important;
-    border-radius: 2rem !important;
+    border-radius: var(--radius-lg) !important;
     border: 1px solid var(--vibe-slate-200) !important;
     padding: 2.5rem 2rem !important;
     aspect-ratio: 1 / 1 !important;
@@ -1163,13 +1408,13 @@ a.navbar-brand-custom {
 .mode-card:hover {
     transform: translateY(-12px) !important;
     box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.15) !important;
-    border-color: var(--vibe-indigo-500) !important;
+    border-color: var(--vibe-blue-500) !important;
 }
 
 .icon-wrapper {
     width: 96px !important;
     height: 96px !important;
-    border-radius: 2rem !important;
+    border-radius: var(--radius-lg) !important;
     display: flex !important;
     align-items: center !important;
     justify-content: center !important;
@@ -1182,8 +1427,8 @@ a.navbar-brand-custom {
     transform: scale(1.15) rotate(5deg) !important;
 }
 
-.investigate-icon { background-color: var(--vibe-indigo-50) !important; color: var(--vibe-indigo-600) !important; }
-.batch-icon { background-color: #ecfdf5 !important; color: #059669 !important; }
+.investigate-icon { background-color: var(--vibe-blue-50) !important; color: var(--vibe-blue-600) !important; }
+.batch-icon { background-color: var(--vibe-success-surface) !important; color: var(--vibe-success-text) !important; }
 
 .mode-card h2 {
     font-size: 1.75rem !important;
@@ -1220,7 +1465,7 @@ a.navbar-brand-custom {
 .mode-btn {
     width: 100% !important;
     padding: 1.25rem 2rem !important;
-    border-radius: 1.25rem !important;
+    border-radius: var(--radius-sm) !important;
     font-weight: 700 !important;
     font-size: 1.125rem !important;
     display: flex !important;
@@ -1232,18 +1477,18 @@ a.navbar-brand-custom {
     margin-top: auto !important;
 }
 
-.investigate-btn { background-color: var(--vibe-indigo-600) !important; color: white !important; }
-.investigate-btn:hover { background-color: var(--vibe-indigo-700) !important; transform: scale(1.02) !important; }
+.investigate-btn { background-color: var(--vibe-blue-600) !important; color: white !important; }
+.investigate-btn:hover { background-color: var(--vibe-blue-700) !important; transform: scale(1.02) !important; }
 
 .batch-btn { background-color: var(--vibe-slate-900) !important; color: white !important; }
 .batch-btn:hover { background-color: #000 !important; transform: scale(1.02) !important; }
 
 /* New Vibe Components */
 .vibe-btn-primary {
-    background-color: var(--vibe-indigo-600) !important;
+    background-color: var(--vibe-blue-600) !important;
     color: white !important;
     font-weight: 700 !important;
-    border-radius: 0.875rem !important;
+    border-radius: var(--radius-sm) !important;
     border: none !important;
     transition: all 0.2s ease !important;
     display: inline-flex !important;
@@ -1254,7 +1499,7 @@ a.navbar-brand-custom {
 }
 
 .vibe-btn-primary:hover {
-    background-color: var(--vibe-indigo-700) !important;
+    background-color: var(--vibe-blue-700) !important;
     transform: translateY(-1px) !important;
 }
 
@@ -1275,7 +1520,7 @@ a.navbar-brand-custom {
 }
 
 .vibe-back-link:hover {
-    color: var(--vibe-indigo-600) !important;
+    color: var(--vibe-blue-600) !important;
 }
 
 /* Stepper */
@@ -1297,7 +1542,7 @@ a.navbar-brand-custom {
 }
 
 .vibe-step-dot-active {
-    background-color: var(--vibe-indigo-600) !important;
+    background-color: var(--vibe-blue-600) !important;
     color: white !important;
 }
 
@@ -1313,7 +1558,7 @@ a.navbar-brand-custom {
 }
 
 .vibe-step-text-active {
-    color: var(--vibe-indigo-600) !important;
+    color: var(--vibe-blue-600) !important;
 }
 
 .vibe-step-text-pending {
@@ -1334,28 +1579,28 @@ a.navbar-brand-custom {
 .vibe-origin-badge {
     display: inline-block;
     padding: 0.75rem 1.5rem;
-    border-radius: 12px;
+    border-radius: 6px;
     font-weight: 700;
     font-size: 1rem;
     letter-spacing: 0.025em;
 }
 
 .vibe-origin-qualifies {
-    background: linear-gradient(135deg, #d1fae5, #a7f3d0);
-    color: #065f46;
-    border: 1px solid #6ee7b7;
+    background: var(--vibe-success-surface);
+    color: var(--vibe-success-text);
+    border: 1px solid var(--vibe-success-border);
 }
 
 .vibe-origin-not-qualifies {
-    background: linear-gradient(135deg, #fee2e2, #fecaca);
-    color: #991b1b;
-    border: 1px solid #fca5a5;
+    background: var(--vibe-error-surface);
+    color: var(--vibe-error-text);
+    border: 1px solid var(--vibe-error-border);
 }
 
 .vibe-origin-unknown {
-    background: linear-gradient(135deg, #fef3c7, #fde68a);
-    color: #92400e;
-    border: 1px solid #fcd34d;
+    background: var(--vibe-warning-surface);
+    color: var(--vibe-warning-text);
+    border: 1px solid var(--vibe-warning-border);
 }
 
 /* ============================================
@@ -1365,7 +1610,7 @@ a.navbar-brand-custom {
     display: inline-flex;
     align-items: center;
     gap: 0.25rem;
-    padding: 0.4rem 1rem;
+    padding: 0.4rem 0.65rem;
     border-radius: 8px;
     font-size: 0.8rem;
     font-weight: 600;
@@ -1375,12 +1620,13 @@ a.navbar-brand-custom {
     cursor: pointer;
     transition: all 0.15s ease;
     white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .vibe-export-btn:hover {
     background: var(--vibe-slate-50, #f8fafc);
-    border-color: var(--vibe-indigo-300, #a5b4fc);
-    color: var(--vibe-indigo-600, #4f46e5);
+    border-color: var(--vibe-blue-100, #dbeafe);
+    color: var(--vibe-blue-600, #2563eb);
 }
 
 /* ============================================
@@ -1430,8 +1676,21 @@ a.navbar-brand-custom {
     border-radius: 0.5rem !important;
     padding: 0.625rem 1rem !important;
     margin-bottom: 1rem !important;
-    font-size: 0.8125rem !important;
-    color: #92400e !important;
+    font-size: 14px !important;
+    color: #854D0E !important;
+    line-height: 1.5 !important;
+}
+
+.vibe-provisional-banner-title {
+    font-weight: 600 !important;
+    font-size: 14px !important;
+    color: #854D0E !important;
+}
+
+.vibe-provisional-banner-text {
+    font-weight: 400 !important;
+    font-size: 14px !important;
+    color: #854D0E !important;
 }
 
 /* ============================================
@@ -1482,7 +1741,13 @@ a.navbar-brand-custom {
     min-height: 0 !important;
 }
 
-/* Export button sizing */
+/* Right panel: fixed 500px width — wide enough for the full tab ribbon + Export button */
+.vibe-split-view > .vibe-panel:last-child {
+    flex: 0 0 500px !important;
+    max-width: 500px !important;
+}
+
+/* Export button sizing — icon-only square; text lives in title tooltip */
 .vibe-export-btn {
     flex-shrink: 0 !important;
     align-self: center !important;
@@ -1498,7 +1763,7 @@ a.navbar-brand-custom {
 .vibe-inline-prompt-box {
     background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%) !important;
     border: 1px solid var(--vibe-slate-200) !important;
-    border-radius: 1rem !important;
+    border-radius: var(--radius-lg) !important;
     padding: 1.25rem !important;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04) !important;
 }
@@ -1522,13 +1787,13 @@ a.navbar-brand-custom {
 }
 
 .vibe-inline-taric-pill {
-    background: var(--vibe-indigo-50) !important;
-    border: 1px solid rgba(99, 102, 241, 0.2) !important;
+    background: var(--vibe-blue-50) !important;
+    border: 1px solid rgba(37, 99, 235, 0.2) !important;
     border-radius: 0.375rem !important;
     padding: 0.125rem 0.5rem !important;
     font-size: 0.8125rem !important;
     font-weight: 700 !important;
-    color: var(--vibe-indigo-600) !important;
+    color: var(--vibe-blue-600) !important;
     font-family: monospace !important;
 }
 
@@ -1549,7 +1814,7 @@ a.navbar-brand-custom {
     align-items: center !important;
     justify-content: center !important;
     padding: 0.625rem 1rem !important;
-    border-radius: 0.625rem !important;
+    border-radius: var(--radius-sm) !important;
     font-size: 0.9375rem !important;
     font-weight: 600 !important;
     cursor: pointer !important;
@@ -1559,14 +1824,14 @@ a.navbar-brand-custom {
 }
 
 .vibe-inline-btn-primary {
-    background: var(--vibe-indigo-600) !important;
+    background: var(--vibe-blue-600) !important;
     color: white !important;
 }
 
 .vibe-inline-btn-primary:hover {
-    background: var(--vibe-indigo-700) !important;
+    background: var(--vibe-blue-700) !important;
     transform: translateY(-1px) !important;
-    box-shadow: 0 4px 12px rgba(79, 70, 229, 0.3) !important;
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3) !important;
 }
 
 .vibe-inline-btn-secondary {

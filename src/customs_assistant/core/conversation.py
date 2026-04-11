@@ -65,49 +65,53 @@ class ConversationHandler:
             product_description=session.item.description,
         )
         session.ecj_rulings = ecj_rulings
-        
-        session.stage = SessionStage.ORIGIN
-        session.origin_substage = OriginSubStage.ASK_TARGET_MARKET
-        
+
         msg = self.response_formatter.format_classification_result(result, ecj_rulings)
-        
+
+        # Offer next steps as part of the message (not a forced prompt bubble)
         ctx = session.conversation_context
+        next_steps = ""
         if session.language == "bg":
             if ctx.detected_countries:
                 countries_str = ", ".join(ctx.detected_countries).upper()
-                prompt = (
-                    f"Забелязах, че споменахте {countries_str}. "
-                    f"Искате ли да проверим дали този продукт отговаря на условията за преференциален произход?\n\n"
-                    f"**За къде внасяте стоката?** (напр. ЕС, Великобритания, САЩ)"
+                next_steps = (
+                    f"\n\n---\n\n📍 **Следващи стъпки:** Забелязах, че споменахте {countries_str}. "
+                    f"Можете да продължите с:\n"
+                    f"- **Проверка на преференциален произход** → Кажете \"провери произхода\" или преминете към раздел \"Произход\"\n"
+                    f"- **Изчисляване на митническа стойност** → Преминете към раздел \"Стойност\"\n"
+                    f"- **Добавете повече контекст за класификацията** → Просто продължете да описвате продукта"
                 )
             else:
-                prompt = (
-                    "Сега, след като имаме класификацията, искате ли да проверим за преференциален произход? "
-                    "За къде внасяте стоката? (напр. Европа, Великобритания, САЩ)\n\n"
-                    "Напишете 'skip', за да преминете направо към стойността."
+                next_steps = (
+                    "\n\n---\n\n📍 **Следващи стъпки:** Сега, когато имаме класификацията, можете да:\n"
+                    "- **Проверите преференциален произход** → Кажете \"провери произхода\" или преминете към раздел \"Произход\"\n"
+                    "- **Изчислите митническа стойност** → Преминете към раздел \"Стойност\"\n"
+                    "- **Добавите повече контекст** → Просто продължете да описвате продукта"
                 )
         else:
             if ctx.detected_countries:
                 countries_str = ", ".join(ctx.detected_countries).upper()
-                prompt = (
-                    f"I noticed you mentioned {countries_str}. "
-                    f"Would you like to check if this product qualifies for preferential origin treatment?\n\n"
-                    f"**Where are you importing this to?** (e.g., EU, UK, USA)"
+                next_steps = (
+                    f"\n\n---\n\n📍 **Next steps:** I noticed you mentioned {countries_str}. You can:\n"
+                    f"- **Check preferential origin** → Say \"check origin\" or switch to the Origin tab\n"
+                    f"- **Calculate customs value** → Switch to the Valuation tab\n"
+                    f"- **Add more classification context** → Just keep describing the product"
                 )
             else:
-                prompt = (
-                    "Now that we have the classification, would you like to check preferential origin eligibility? "
-                    "Where are you importing this to? for instance Europe, UK, USA\n\n"
-                    "Type skip to go straight to valuation"
+                next_steps = (
+                    "\n\n---\n\n📍 **Next steps:** Now that we have the classification, you can:\n"
+                    "- **Check preferential origin** → Say \"check origin\" or switch to the Origin tab\n"
+                    "- **Calculate customs value** → Switch to the Valuation tab\n"
+                    "- **Add more classification context** → Just keep describing the product"
                 )
-        
+
         return AssistantResponse(
-            stage=SessionStage.ORIGIN,
-            message=msg,
+            stage=SessionStage.CLASSIFICATION,  # Stay in classification - don't transition
+            message=msg + next_steps,
             classification=result,
             ecj_rulings=ecj_rulings,
             needs_input=True,
-            input_prompt=prompt,
+            input_prompt=None,  # No forced prompt bubble - stay in conversation
         )
 
     async def handle_origin(
@@ -117,9 +121,49 @@ class ConversationHandler:
     ) -> AssistantResponse:
         if message.lower() in ["skip", "no", "n"]:
             return self._transition_to_valuation(session)
-        
+
+        # Detect "fresh start" intent messages — these are triggers from UI
+        # buttons (e.g. "I want to check preferential origin for a new product")
+        # that should initialize the origin flow rather than being treated as
+        # answers to origin substage questions.
+        _fresh_intent_phrases = [
+            "i want to check preferential origin",
+            "check preferential origin for a new product",
+            "check preferential origin for taric code",
+            "start fresh origin",
+            "check origin",
+            "check the origin",
+            "провери произхода",
+        ]
+        is_fresh_intent = any(phrase in message.lower() for phrase in _fresh_intent_phrases)
+
         ctx = session.conversation_context
         substage = session.origin_substage or OriginSubStage.ASK_TARGET_MARKET
+
+        # If this is a fresh-start intent and we haven't begun the origin
+        # substage flow yet, respond with the origin welcome prompt instead
+        # of misinterpreting the intent as a target-market answer.
+        if is_fresh_intent and substage == OriginSubStage.ASK_TARGET_MARKET:
+            if session.language == "bg":
+                prompt = (
+                    "Нека определим преференциалния произход на вашия продукт.\n\n"
+                    "**В коя държава се внася продуктът?** (напр. България, Германия)\n\n"
+                    "_Това помага да идентифицираме съответното търговско споразумение._"
+                )
+            else:
+                prompt = (
+                    "Let's determine the preferential origin for your product.\n\n"
+                    "**Which country are you importing into?** (e.g., Bulgaria, Germany)\n\n"
+                    "_This helps me identify the relevant trade agreement._"
+                )
+            return AssistantResponse(
+                stage=SessionStage.ORIGIN,
+                message="",
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                needs_input=True,
+                input_prompt=prompt,
+            )
         
         match substage:
             case OriginSubStage.ASK_TARGET_MARKET:

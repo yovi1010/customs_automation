@@ -136,13 +136,32 @@ class CustomsAssistant:
                 "origin": SessionStage.ORIGIN,
                 "valuation": SessionStage.VALUATION,
             }
+            _stage_order = {
+                SessionStage.GREETING: 0,
+                SessionStage.CLASSIFICATION: 1,
+                SessionStage.ECJ_SEARCH: 1,
+                SessionStage.ORIGIN: 2,
+                SessionStage.VALUATION: 3,
+                SessionStage.COMPLETE: 4,
+            }
             tab_stage = _tab_stage.get(active_tab, SessionStage.CLASSIFICATION)
 
-            # For GREETING sessions, honour the active tab directly.
-            # For non-GREETING sessions, only override forward (do not jump
-            # backwards from ORIGIN/VALUATION to CLASSIFICATION if the user
-            # switched tabs, as that would discard their progress).
-            if session.stage == SessionStage.GREETING:
+            # Allow the tab to override the session stage when:
+            #  1. Session is still in GREETING (honour the tab directly), OR
+            #  2. The target tab is forward from the current stage (forward
+            #     transition, e.g. classification → origin → valuation), OR
+            #  3. The session is COMPLETE and the user is starting fresh on
+            #     any tab.
+            # This prevents accidental backward jumps (e.g. origin →
+            # classification) that would discard progress, while still
+            # allowing explicit "start fresh" actions to work.
+            current_order = _stage_order.get(session.stage, 0)
+            target_order = _stage_order.get(tab_stage, 0)
+            if (
+                session.stage == SessionStage.GREETING
+                or target_order > current_order
+                or session.stage == SessionStage.COMPLETE
+            ):
                 session.stage = tab_stage
 
             effective_stage = session.stage

@@ -26,6 +26,7 @@ from app.pages.batch.fasthtml_routes import render_batch_page, FileQueueList, ba
 import datetime
 import asyncio
 import json
+import base64
 from starlette.datastructures import UploadFile
 from starlette.responses import PlainTextResponse, Response, RedirectResponse
 
@@ -189,31 +190,58 @@ async def get_chat():
     return layout(render_chat_page(), show_back=True)
 
 @rt("/chat/message")
-async def post(content: str, active_tab: str = "classification"):
-    if not content or not content.strip():
+async def post(request):
+    content_type = request.headers.get("content-type", "")
+    
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        content = form.get("content", "")
+        active_tab = form.get("active_tab", "classification") or "classification"
+        images = form.getlist("images")
+    else:
+        # URL-encoded form or query params (used by example buttons & carryover JS)
+        form = await request.form()
+        content = form.get("content", "") or request.query_params.get("content", "")
+        active_tab = form.get("active_tab", "") or request.query_params.get("active_tab", "classification") or "classification"
+        images = []
+
+    if isinstance(content, str):
+        content = content.strip()
+    if not content and not images:
         return ""
 
-    # Remember which tab is active for /chat/process
     app.active_tab = active_tab
 
-    # Store user message in DB
+    image_base64_list = []
+    for img in images:
+        if isinstance(img, UploadFile) and img.filename:
+            raw = await img.read()
+            ext = img.filename.rsplit('.', 1)[-1].lower()
+            if ext in ('png', 'jpg', 'jpeg', 'webp', 'gif'):
+                b64 = base64.b64encode(raw).decode('utf-8')
+                image_base64_list.append(b64)
+            if not content:
+                content = f"Uploaded file: {img.filename}"
+
+    if not content:
+        content = " "
+
     user_msg = messages.insert(
         role="user",
         content=content,
+        image_base64=image_base64_list[0] if image_base64_list else None,
         timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
         module=active_tab,
     )
     user_bubble = ChatMessage(user_msg)
 
-    # Store a placeholder for the assistant message
     assistant_placeholder = messages.insert(
         role="assistant",
-        content="...", # Placeholder text
+        content="...",
         timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
         module=active_tab,
     )
 
-    # Return user bubble and a loading state for the assistant
     return user_bubble, ChatLoading(assistant_placeholder['id'])
 
 @rt("/chat/process/{msg_id}")
@@ -264,52 +292,77 @@ async def get(msg_id: int):
         messages.update({'content': assistant_text, 'data': resp_json}, msg_id)
         final_msg = messages.get(msg_id)
         
-        # Return both the final message bubble AND an OOB update for the right panel if it was a classification/valuation
+        # Return both the final message bubble AND an OOB update for the right panel
+        # whenever we have structured data (classification, origin, or valuation).
         final_bubble = ChatMessage(final_msg)
-        
+
         updates = [final_bubble]
-        
-        if response.classification or response.valuation:
+
+        # Only swap the right panel when we have a NEW result for the active tab.
+        # This avoids flashing classification data when the user is mid-way through
+        # an origin or valuation conversation (where response.classification is still
+        # populated from a previous step but shouldn't trigger a panel swap).
+        has_new_result = False
+        effective_tab = active_tab
+
+        if response.valuation:
+            has_new_result = True
+            effective_tab = "valuation"
+        elif response.origin:
+            has_new_result = True
+            effective_tab = "origin"
+        elif response.classification and active_tab == "classification":
+            has_new_result = True
+            effective_tab = "classification"
+
+        if has_new_result:
             # Refresh the entire results panel to ensure tabs and content are in sync
             from app.pages.chat.fasthtml_routes import TabButton
+
+            # Pick the right panel content for the effective tab
+            if effective_tab == "valuation":
+                panel_content = ValuationState(resp_data)
+            elif effective_tab == "origin":
+                panel_content = OriginState(resp_data)
+            else:
+                panel_content = ClassificationState(resp_data)
 
             results_panel_oob = Div(
                 Div(
                     # Tabs Bar
                     Div(
                         Div(
-                            TabButton("Classification", "bi-box", active=not response.valuation, url="/chat/tabs/classification", target="#results-panel", swap="innerHTML"),
-                            TabButton("Origin", "bi-globe", url="/chat/tabs/origin", target="#results-panel", swap="innerHTML"),
-                            TabButton("Customs Value", "bi-currency-euro", active=bool(response.valuation), url="/chat/tabs/valuation", target="#results-panel", swap="innerHTML"),
+                            TabButton("Classification", "bi-box", active=(effective_tab == "classification"), url="/chat/tabs/classification", target="#results-panel", swap="innerHTML"),
+                            TabButton("Origin", "bi-globe", active=(effective_tab == "origin"), url="/chat/tabs/origin", target="#results-panel", swap="innerHTML"),
+                            TabButton("Customs Value", "bi-currency-euro", active=(effective_tab == "valuation"), url="/chat/tabs/valuation", target="#results-panel", swap="innerHTML"),
                             cls="vibe-tabs-list",
                             id="tabs-container"
                         ),
                         A(
                             I(cls="bi bi-download me-1"),
-                            "Export Audit Trail",
+                            "Export",
                             cls="vibe-export-btn",
                             href="/chat/export",
-                            download="customs_audit_trail.json"
+                            download="customs_audit_trail.json",
+                            title="Export Audit Trail"
                         ),
                         cls="vibe-tabs-bar"
                     ),
                     # Inline carryover prompt container - must persist across swaps
                     Div(id="inline-prompt-container"),
-                    # Show Valuation tab content if it's a valuation response, else Classification
-                    ValuationState(resp_data) if response.valuation else ClassificationState(resp_data),
+                    panel_content,
                     cls="vibe-panel-inner"
                 ),
-                # Signal to JS that a fresh classification result is now live.
-                # This flag (window._vibeClassificationReady) is the sole gate for the
-                # carryover inline prompt — it is NOT set when the user merely clicks the
-                # Classification tab to reload historical data.
-                Script(NotStr("window._vibeClassificationReady = true;")),
+                # Signal to JS that a fresh result is live (for carryover prompt gating)
+                # and sync the hidden active-tab input so subsequent messages are
+                # routed to the correct handler.
+                Script(NotStr(f"window._vibeClassificationReady = true; var _at = document.getElementById('active-tab'); if(_at) _at.value = '{effective_tab}';")),
                 id="results-panel",
                 cls="vibe-panel",
                 hx_swap_oob="true"
             )
             updates.append(results_panel_oob)
-            
+
         return tuple(updates)
     except Exception as e:
         logger.error(f"Error in /chat/process/{msg_id}: {str(e)}", exc_info=True)
@@ -325,43 +378,6 @@ async def get(msg_id: int):
     
     data = json.loads(msg['data'])
     return ClassificationState(data)
-
-@rt("/chat/upload")
-async def post(file: UploadFile):
-    if not file or not file.filename:
-        return ""
-        
-    # Read file content for processing (simulated as base64 if it's an image)
-    content = await file.read()
-    filename = file.filename
-    ext = filename.split('.')[-1].lower()
-    
-    image_base64 = None
-    if ext in ('png', 'jpg', 'jpeg', 'webp', 'gif'):
-        import base64
-        image_base64 = base64.b64encode(content).decode('utf-8')
-    
-    # Create a user message with the file info
-    user_text = f"Uploaded file: {filename}"
-    upload_module = getattr(app, "active_tab", "classification")
-    user_msg = messages.insert(
-        role="user",
-        content=user_text,
-        image_base64=image_base64,
-        timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
-        module=upload_module,
-    )
-    user_bubble = ChatMessage(user_msg)
-
-    # Store a placeholder for the assistant message
-    assistant_placeholder = messages.insert(
-        role="assistant",
-        content="...",
-        timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
-        module=upload_module,
-    )
-    
-    return user_bubble, ChatLoading(assistant_placeholder['id'])
 
 @rt("/chat/loading")
 def get():
@@ -409,10 +425,11 @@ def _build_panel_inner(tab_content, active_tab="classification"):
             ),
             A(
                 I(cls="bi bi-download me-1"),
-                "Export Audit Trail",
+                "Export",
                 cls="vibe-export-btn",
                 href="/chat/export",
-                download="customs_audit_trail.json"
+                download="customs_audit_trail.json",
+                title="Export Audit Trail"
             ),
             cls="vibe-tabs-bar"
         ),
@@ -474,7 +491,7 @@ def get():
             Div(
                 P("Use current product data:", cls="text-sm text-slate-500 mb-2"),
                 Div(
-                    Span(taric_code, cls="font-monospace fw-bold text-indigo-600 me-2"),
+                    Span(taric_code, cls="font-monospace fw-bold text-blue-600 me-2"),
                     Span(taric_desc, cls="text-sm text-slate-600"),
                     cls="mb-3 vibe-context-card"
                 ),
@@ -482,16 +499,18 @@ def get():
                     Button(
                         "Use this TARIC code for Origin check",
                         cls="btn btn-sm vibe-btn-primary me-2",
-                        hx_post=f"/chat/message?content=Check preferential origin for TARIC code {taric_code}",
+                        hx_post=f"/chat/message?content=Check preferential origin for TARIC code {taric_code}&active_tab=origin",
                         hx_target="#chat-area",
-                        hx_swap="beforeend"
+                        hx_swap="beforeend",
+                        onclick="vibeShowSkeleton(); document.getElementById('active-tab').value='origin'; document.getElementById('user-input').placeholder='Describe the product or provide a TARIC code to check its origin...';"
                     ),
                     Button(
                         "Start fresh Origin analysis",
                         cls="btn btn-sm btn-outline-secondary",
-                        hx_post="/chat/message?content=I want to check preferential origin for a new product",
+                        hx_post="/chat/message?content=I want to check preferential origin for a new product&active_tab=origin",
                         hx_target="#chat-area",
-                        hx_swap="beforeend"
+                        hx_swap="beforeend",
+                        onclick="vibeShowSkeleton(); document.getElementById('active-tab').value='origin'; document.getElementById('user-input').placeholder='Describe the product or provide a TARIC code to check its origin...';"
                     ),
                     cls="d-flex flex-wrap gap-2"
                 ),
@@ -553,7 +572,7 @@ def get():
             Div(
                 P("Use current product data:", cls="text-sm text-slate-500 mb-2"),
                 Div(
-                    Span(taric_code, cls="font-monospace fw-bold text-indigo-600 me-2"),
+                    Span(taric_code, cls="font-monospace fw-bold text-blue-600 me-2"),
                     Span(taric_desc, cls="text-sm text-slate-600"),
                     cls="mb-3 vibe-context-card"
                 ),
@@ -561,16 +580,18 @@ def get():
                     Button(
                         "Use this TARIC code for Valuation",
                         cls="btn btn-sm vibe-btn-primary me-2",
-                        hx_post=f"/chat/message?content=Calculate customs value for TARIC code {taric_code}",
+                        hx_post=f"/chat/message?content=Calculate customs value for TARIC code {taric_code}&active_tab=valuation",
                         hx_target="#chat-area",
-                        hx_swap="beforeend"
+                        hx_swap="beforeend",
+                        onclick="vibeShowSkeleton(); document.getElementById('active-tab').value='valuation'; document.getElementById('user-input').placeholder='Describe the product or provide an invoice value to calculate duties...';"
                     ),
                     Button(
                         "Start fresh Valuation",
                         cls="btn btn-sm btn-outline-secondary",
-                        hx_post="/chat/message?content=I want to calculate customs value for a new shipment",
+                        hx_post="/chat/message?content=I want to calculate customs value for a new shipment&active_tab=valuation",
                         hx_target="#chat-area",
-                        hx_swap="beforeend"
+                        hx_swap="beforeend",
+                        onclick="vibeShowSkeleton(); document.getElementById('active-tab').value='valuation'; document.getElementById('user-input').placeholder='Describe the product or provide an invoice value to calculate duties...';"
                     ),
                     cls="d-flex flex-wrap gap-2"
                 ),
