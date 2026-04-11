@@ -798,6 +798,29 @@ a.navbar-brand-custom {
     color: var(--vibe-rose-600) !important;
 }
 
+/* Set as Primary button on file rows */
+.file-set-primary-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.375rem 0.75rem;
+    border-radius: 6px;
+    border: 1px solid var(--vibe-indigo-200);
+    background: white;
+    color: var(--vibe-indigo-700);
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    margin-right: 0.5rem;
+}
+
+.file-set-primary-btn:hover {
+    background: var(--vibe-indigo-600);
+    border-color: var(--vibe-indigo-600);
+    color: white;
+}
+
 .file-badge {
     font-size: 0.625rem;
     font-weight: 700;

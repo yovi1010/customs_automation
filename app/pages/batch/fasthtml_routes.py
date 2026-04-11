@@ -1314,18 +1314,21 @@ def FileQueueItem(f):
             cls="file-info",
         ),
         Div(
-            Button(
-                t("upload.set_primary"),
-                cls="btn btn-sm text-indigo-600 bg-indigo-50 border-0 fw-medium px-3 py-1 me-2",
-                disabled=is_primary,
-                style="display: none;" if is_primary else "",
-                hx_post=f"/batch/file/{f['id']}/primary",
-                hx_target="#file-queue-container",
-                hx_swap="outerHTML",
-            ),
+            Div(
+                Button(
+                    t("upload.set_primary"),
+                    cls="file-set-primary-btn",
+                    type="button",
+                    hx_post=f"/batch/file/{f['id']}/primary",
+                    hx_target="#file-queue-container",
+                    hx_swap="outerHTML",
+                ),
+                cls="d-flex align-items-center",
+            ) if not is_primary else None,
             Button(
                 I(cls="bi bi-x", style="font-size: 1rem;"),
                 cls="file-delete-btn",
+                type="button",
                 hx_delete=f"/batch/file/{f['id']}/delete",
                 hx_target="#file-queue-container",
                 hx_swap="outerHTML",

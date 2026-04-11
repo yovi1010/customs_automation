@@ -92,7 +92,7 @@ hdrs = (
         src="https://cdn.jsdelivr.net/npm/ag-grid-community@32.2.0/dist/ag-grid-community.min.js"
     ),
     Link(rel="stylesheet", href="/assets/styles.css?v=1.4"),
-    Link(rel="stylesheet", href="/assets/custom.css?v=1.7"),
+    Link(rel="stylesheet", href="/assets/custom.css?v=1.9"),
     Script(src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"),
     Title("Customs Assistant"),
 )
@@ -856,6 +856,8 @@ def post(id: int):
         batch_files.update({"is_primary": False}, f["id"])
     # Set chosen file to True
     batch_files.update({"is_primary": True}, id)
+    # Return the entire file queue list to re-render all items
+    # (since all badges need to update when primary changes)
     return FileQueueList()
 
 
@@ -1176,3 +1178,4 @@ if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5001))
     print(f"Starting FastHTML server on port {port}...")
     uvicorn.run(app, host="0.0.0.0", port=port)
+
