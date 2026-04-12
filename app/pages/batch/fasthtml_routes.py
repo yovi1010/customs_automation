@@ -530,7 +530,7 @@ def ConfidenceSummary(items):
     )
 
 
-def ItemDetailPanel(job_id, idx, item):
+def ItemDetailPanel(job_id: str, idx: int, item) -> object:
     """Inline side panel for batch item details (replaces Bootstrap offcanvas)."""
     d = (
         item
@@ -728,7 +728,7 @@ def ItemDetailPanel(job_id, idx, item):
     )
 
 
-def ReviewTable(job_id, items, filter_mode="all"):
+def ReviewTable(job_id: str, items: list, filter_mode: str = "all") -> object:
     """Modern version of the review table with inline side panel layout."""
 
     def ConfidencePill(conf):
@@ -773,10 +773,10 @@ def ReviewTable(job_id, items, filter_mode="all"):
                     style="max-width: 300px; color: #d97706; font-size: 0.75rem;",
                 ),
                 Td(ConfidencePill(conf)),
-                Td(d.get("origin_country", "CA")),
-                Td(str(d.get("invoice_value", "2,100.00")), cls="text-end"),
+                Td(d.get("origin_country") or "—"),
+                Td(str(d.get("invoice_value") or "—"), cls="text-end"),
                 Td(
-                    str(d.get("duty_amount", "140.45")),
+                    str(d.get("duty_amount") or "—"),
                     cls="text-end",
                     style="font-weight: 600;",
                 ),
@@ -877,7 +877,7 @@ def ReviewTable(job_id, items, filter_mode="all"):
     )
 
 
-def OcrVerificationPanel(active_file_id, extracted_text=""):
+def OcrVerificationPanel(active_file_id: int, extracted_text: str = "") -> object:
     """Modern version of the side-by-side verification panel with file tabs."""
     files = list(batch_files())
     if not files:
@@ -1042,10 +1042,13 @@ document.addEventListener('click', function(e) {{
     if (btn.getAttribute('data-action') === 'zoom-in') viewer.zoomIn(); else viewer.zoomOut();
 }}, false);
 
-// Drag-to-pan — lives outside the closure so it works after HTMX swaps too
+// Drag-to-pan — lives outside the first closure so it works after HTMX swaps too
 (function() {{
     var fid = {file_id};
     var innerId = 'pdf-canvas-inner-' + fid;
+    var isDragging = false;
+    var dragStartX = 0, dragStartY = 0;
+    var scrollLeftStart = 0, scrollTopStart = 0;
 
     document.addEventListener('mousedown', function(e) {{
         var el = e.target.closest('#' + innerId);

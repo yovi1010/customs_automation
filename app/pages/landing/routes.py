@@ -32,11 +32,11 @@ def render_landing():
                 line-height: 1.6 !important;
                 text-align: center;
             }
-            .mode-card { 
+            .mode-card {
                 position: relative;
                 background: white;
                 border: 1px solid #e2e8f0;
-                border-radius: 1rem;
+                border-radius: 8px;
                 padding: 2rem !important;
                 transition: all 0.3s ease;
                 display: flex;
@@ -52,8 +52,8 @@ def render_landing():
                 transform: translateY(-4px);
                 box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
             }
-            .investigate-card:hover { border-color: #a5b4fc; }
-            .batch-card:hover { border-color: #6ee7b7; }
+            .investigate-card:hover { border-color: #93c5fd; }
+            .batch-card:hover { border-color: #bbf7d0; }
             
             .hover-gradient {
                 position: absolute;
@@ -62,19 +62,19 @@ def render_landing():
                 transition: opacity 0.3s;
                 pointer-events: none;
             }
-            .investigate-card:hover .hover-gradient { 
-                background: linear-gradient(to bottom, rgba(238, 242, 255, 0.5), transparent);
+            .investigate-card:hover .hover-gradient {
+                background: linear-gradient(to bottom, rgba(239, 246, 255, 0.5), transparent);
                 opacity: 1;
             }
-            .batch-card:hover .hover-gradient { 
-                background: linear-gradient(to bottom, rgba(236, 253, 245, 0.5), transparent);
+            .batch-card:hover .hover-gradient {
+                background: linear-gradient(to bottom, rgba(220, 252, 231, 0.5), transparent);
                 opacity: 1;
             }
             
-            .icon-box { 
-                width: 4rem; 
-                height: 4rem; 
-                border-radius: 1rem; 
+            .icon-box {
+                width: 4rem;
+                height: 4rem;
+                border-radius: 8px;
                 display: flex; 
                 align-items: center; 
                 justify-content: center; 
@@ -83,11 +83,11 @@ def render_landing():
                 transition: all 0.3s;
                 z-index: 10;
             }
-            .investigate-card:hover .icon-box { transform: scale(1.1); background-color: #e0e7ff; }
-            .batch-card:hover .icon-box { transform: scale(1.1); background-color: #d1fae5; }
+            .investigate-card:hover .icon-box { transform: scale(1.1); background-color: #dbeafe; }
+            .batch-card:hover .icon-box { transform: scale(1.1); background-color: #bbf7d0; }
             
-            .investigate-icon { background-color: #eff6ff; color: #4f46e5; }
-            .batch-icon { background-color: #ecfdf5; color: #059669; }
+            .investigate-icon { background-color: #eff6ff; color: #2563EB; }
+            .batch-icon { background-color: #DCFCE7; color: #166534; }
             
             .mode-card h2 { font-size: 1.5rem; font-weight: 600; color: #0f172a; margin-bottom: 0.75rem; z-index: 10; }
             
@@ -106,7 +106,7 @@ def render_landing():
                 padding: 0.75rem 0 !important;
                 background-color: #0f172a !important;
                 color: white !important;
-                border-radius: 0.75rem !important;
+                border-radius: 6px !important;
                 font-weight: 500 !important;
                 transition: background-color 0.3s ease !important;
                 display: flex !important;
@@ -116,8 +116,8 @@ def render_landing():
                 z-index: 10;
                 border: none;
             }
-            .investigate-card:hover .mode-btn { background-color: #4f46e5 !important; }
-            .batch-card:hover .mode-btn { background-color: #10b981 !important; }
+            .investigate-card:hover .mode-btn { background-color: #2563EB !important; }
+            .batch-card:hover .mode-btn { background-color: #166534 !important; }
             
             .mode-btn i { transition: transform 0.2s ease; }
             .mode-btn:hover i { transform: translateX(4px); }
