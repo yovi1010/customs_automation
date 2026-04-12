@@ -791,6 +791,142 @@ a.navbar-brand-custom {
     transform: scale(1.01) !important;
 }
 
+.upload-zone {
+    border: 1px dashed #E2E8F0 !important;
+    border-radius: 0.75rem;
+    background-color: var(--vibe-slate-50);
+    transition: all 0.2s ease;
+}
+
+.upload-zone.dragover {
+    border-color: var(--vibe-indigo-500) !important;
+    border-style: dashed !important;
+    background-color: var(--vibe-indigo-50) !important;
+    box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.1) !important;
+}
+
+/* Upload icon circular container */
+.upload-icon-wrapper {
+    width: 64px !important;
+    height: 64px !important;
+    border-radius: 50% !important;
+    background-color: var(--vibe-indigo-50) !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    margin: 0 auto 1.25rem auto !important;
+    color: var(--vibe-indigo-500) !important;
+    font-size: 1.75rem !important;
+    flex-shrink: 0 !important;
+}
+
+/* File Queue Styles */
+.file-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--vibe-slate-200);
+    border-radius: 0.5rem;
+    margin-bottom: 0.5rem;
+    background-color: white;
+    transition: all 0.2s ease;
+}
+
+.file-item:hover {
+    border-color: var(--vibe-indigo-300);
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05);
+}
+
+.file-info {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.file-icon {
+    font-size: 1.125rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    background-color: var(--vibe-slate-50);
+    border-radius: 0.5rem;
+    color: var(--vibe-slate-400);
+    border: 1px solid var(--vibe-slate-200);
+    flex-shrink: 0;
+}
+
+/* Delete button on file rows */
+.file-delete-btn {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: 28px !important;
+    height: 28px !important;
+    border-radius: 6px !important;
+    border: none !important;
+    background: transparent !important;
+    color: var(--vibe-slate-400) !important;
+    cursor: pointer !important;
+    transition: all 0.15s ease !important;
+    padding: 0 !important;
+    margin-right: 16px !important;
+}
+
+.file-delete-btn:hover {
+    background-color: var(--vibe-rose-50) !important;
+    color: var(--vibe-rose-600) !important;
+}
+
+/* Set as Primary button on file rows */
+.file-set-primary-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.375rem 0.75rem;
+    border-radius: 6px;
+    border: 1px solid var(--vibe-indigo-200);
+    background: white;
+    color: var(--vibe-indigo-700);
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    margin-right: 0.5rem;
+}
+
+.file-set-primary-btn:hover {
+    background: var(--vibe-indigo-600);
+    border-color: var(--vibe-indigo-600);
+    color: white;
+}
+
+.file-badge {
+    font-size: 0.625rem;
+    font-weight: 700;
+    padding: 0.25rem 0.5rem;
+    border-radius: 0.25rem;
+    text-transform: uppercase;
+    letter-spacing: 0.025em;
+}
+
+.file-badge-primary {
+    background-color: var(--vibe-indigo-100);
+    color: var(--vibe-indigo-700);
+}
+
+.file-badge-supporting {
+    background-color: var(--vibe-slate-100);
+    color: var(--vibe-slate-600);
+}
+
+.btn-sm {
+    padding: 0.25rem 0.5rem !important;
+    font-size: 0.875rem !important;
+}
+
 /* ============================================
    RESULT PANEL TABS & CONTENT
    ============================================ */
@@ -1490,6 +1626,7 @@ a.navbar-brand-custom {
     font-weight: 700 !important;
     border-radius: var(--radius-sm) !important;
     border: none !important;
+    padding: 0.5rem 1rem;
     transition: all 0.2s ease !important;
     display: inline-flex !important;
     align-items: center !important;
@@ -1507,6 +1644,110 @@ a.navbar-brand-custom {
     background-color: var(--vibe-slate-300) !important;
     cursor: not-allowed !important;
     transform: none !important;
+}
+
+/* Action Blue button — for primary CTA buttons (Confirm & Process, etc.) */
+.vibe-btn-action {
+    background-color: #2563EB !important;
+    color: white !important;
+    font-weight: 600 !important;
+    border-radius: var(--radius-sm) !important;
+    border: none !important;
+    padding: 0.5rem 1rem !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    cursor: pointer !important;
+    transition: background-color 0.2s ease !important;
+}
+
+.vibe-btn-action:hover {
+    background-color: #1d4ed8 !important;
+}
+
+.vibe-btn-action:disabled {
+    opacity: 0.5 !important;
+    cursor: not-allowed !important;
+}
+
+/* Override Bootstrap btn-success in this app with Action Blue */
+.btn.btn-success,
+.btn-success {
+    background-color: #2563EB !important;
+    border-color: #2563EB !important;
+    color: white !important;
+    border-radius: var(--radius-sm) !important;
+}
+
+.btn.btn-success:hover,
+.btn-success:hover {
+    background-color: #1d4ed8 !important;
+    border-color: #1d4ed8 !important;
+}
+
+/* Upload context label — 12px / Medium / Slate-500 / Uppercase */
+.upload-context-label {
+    font-size: 0.75rem !important;
+    font-weight: 500 !important;
+    color: #64748B !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.05em !important;
+    display: block !important;
+    margin-bottom: 0.5rem !important;
+}
+
+/* Additional Context textarea */
+.upload-context-textarea {
+    width: 100% !important;
+    min-height: 100px !important;
+    padding: 0.625rem 0.875rem !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: var(--radius-sm) !important;
+    font-size: 0.875rem !important;
+    font-family: var(--font-sans) !important;
+    color: var(--vibe-slate-800) !important;
+    background-color: white !important;
+    resize: vertical !important;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease !important;
+    outline: none !important;
+}
+
+.upload-context-textarea:focus {
+    border-color: #2563EB !important;
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2) !important;
+    outline: none !important;
+}
+
+/* Extracted Text panel custom scrollbar */
+.extracted-text-area {
+    width: 100% !important;
+    flex: 1 !important;
+    resize: none !important;
+    border: none !important;
+    outline: none !important;
+    padding: 1rem !important;
+    font-size: 0.8125rem !important;
+    font-family: var(--font-sans) !important;
+    color: var(--vibe-slate-700) !important;
+    line-height: 1.6 !important;
+    overflow-y: auto !important;
+}
+
+.extracted-text-area::-webkit-scrollbar {
+    width: 4px !important;
+}
+
+.extracted-text-area::-webkit-scrollbar-track {
+    background: transparent !important;
+}
+
+.extracted-text-area::-webkit-scrollbar-thumb {
+    background: #CBD5E1 !important;
+    border-radius: 9999px !important;
+}
+
+.extracted-text-area::-webkit-scrollbar-thumb:hover {
+    background: #94A3B8 !important;
 }
 
 .vibe-back-link {
@@ -1538,7 +1779,7 @@ a.navbar-brand-custom {
     justify-content: center !important;
     font-size: 0.75rem !important;
     font-weight: 700 !important;
-    margin-right: 0.5rem !important;
+    flex-shrink: 0 !important;
 }
 
 .vibe-step-dot-active {
@@ -1562,14 +1803,16 @@ a.navbar-brand-custom {
 }
 
 .vibe-step-text-pending {
-    color: var(--vibe-slate-400) !important;
+    color: var(--vibe-slate-500) !important;
 }
 
 .vibe-step-line {
     width: 32px !important;
     height: 2px !important;
     background-color: var(--vibe-slate-200) !important;
-    margin: 0 1rem !important;
+    margin: 0 0.75rem !important;
+    align-self: center !important;
+    flex-shrink: 0 !important;
 }
 
 
@@ -1855,4 +2098,812 @@ a.navbar-brand-custom {
     margin: 0.5rem 0 !important;
     border-top: 1px dashed var(--vibe-slate-200) !important;
     border-bottom: 1px dashed var(--vibe-slate-200) !important;
+}
+
+/* ============================================
+   BATCH REVIEW — INLINE DETAIL PANEL
+   ============================================ */
+.vibe-batch-review-layout {
+    display: flex !important;
+    gap: 1.5rem !important;
+    flex: 1 !important;
+    min-height: 0 !important;
+    overflow: hidden !important;
+}
+
+.vibe-batch-table-col {
+    flex: 2 !important;
+    min-width: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+}
+
+.vibe-batch-detail-col {
+    flex: 1 !important;
+    min-width: 0 !important;
+    max-width: 420px !important;
+    display: flex !important;
+    flex-direction: column !important;
+}
+
+.vibe-batch-detail-panel {
+    background: white !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    border-radius: var(--radius-lg) !important;
+    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03) !important;
+    display: flex !important;
+    flex-direction: column !important;
+    height: 100% !important;
+    overflow: hidden !important;
+    animation: vibe-slide-in-right 0.3s cubic-bezier(0.4, 0, 0.2, 1) forwards !important;
+}
+
+@keyframes vibe-slide-in-right {
+    from { opacity: 0; transform: translateX(16px); }
+    to { opacity: 1; transform: translateX(0); }
+}
+
+.vibe-batch-detail-header {
+    padding: 1rem 1.25rem !important;
+    border-bottom: 1px solid var(--vibe-slate-200) !important;
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: center !important;
+    flex-shrink: 0 !important;
+    background-color: rgba(248, 250, 252, 0.8) !important;
+}
+
+.vibe-batch-detail-title {
+    font-size: 0.875rem !important;
+    font-weight: 700 !important;
+    color: var(--vibe-slate-900) !important;
+    margin: 0 !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+    max-width: 280px !important;
+}
+
+.vibe-batch-detail-close {
+    width: 28px !important;
+    height: 28px !important;
+    border-radius: 6px !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    border: none !important;
+    background: transparent !important;
+    color: var(--vibe-slate-400) !important;
+    cursor: pointer !important;
+    transition: all 0.15s ease !important;
+    flex-shrink: 0 !important;
+}
+
+.vibe-batch-detail-close:hover {
+    background-color: var(--vibe-slate-100) !important;
+    color: var(--vibe-slate-700) !important;
+}
+
+.vibe-batch-detail-body {
+    flex: 1 !important;
+    overflow-y: auto !important;
+    padding: 1.25rem !important;
+}
+
+.vibe-batch-detail-section {
+    margin-bottom: 1.25rem !important;
+}
+
+.vibe-batch-detail-section-title {
+    font-size: 0.75rem !important;
+    font-weight: 700 !important;
+    color: var(--vibe-slate-500) !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.05em !important;
+    margin-bottom: 0.75rem !important;
+}
+
+.vibe-batch-clarification-alert {
+    background: linear-gradient(135deg, #fffbeb, #fef3c7) !important;
+    border: 1px solid #fde68a !important;
+    border-radius: var(--radius-md) !important;
+    padding: 0.875rem 1rem !important;
+    margin-bottom: 1rem !important;
+}
+
+.vibe-batch-clarification-alert p {
+    font-size: 0.8125rem !important;
+    color: #92400e !important;
+    margin: 0 0 0.75rem 0 !important;
+    line-height: 1.5 !important;
+}
+
+.vibe-batch-clarification-actions {
+    display: flex !important;
+    gap: 0.5rem !important;
+}
+
+.vibe-batch-action-btn {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 0.375rem !important;
+    padding: 0.5rem 1rem !important;
+    border-radius: var(--radius-sm) !important;
+    font-size: 0.8125rem !important;
+    font-weight: 600 !important;
+    cursor: pointer !important;
+    transition: all 0.15s ease !important;
+    border: none !important;
+}
+
+.vibe-batch-action-primary {
+    background: var(--vibe-indigo-600) !important;
+    color: white !important;
+}
+
+.vibe-batch-action-primary:hover {
+    background: var(--vibe-indigo-700) !important;
+}
+
+.vibe-batch-action-secondary {
+    background: white !important;
+    color: var(--vibe-slate-700) !important;
+    border: 1px solid var(--vibe-slate-300) !important;
+}
+
+.vibe-batch-action-secondary:hover {
+    background: var(--vibe-slate-50) !important;
+    border-color: var(--vibe-slate-400) !important;
+}
+
+.vibe-batch-hierarchy {
+    padding: 0.75rem 0 0.75rem 0.5rem !important;
+    border-left: 2px solid var(--vibe-slate-200) !important;
+    margin-left: 0.5rem !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 0.5rem !important;
+}
+
+.vibe-batch-val-row {
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: center !important;
+    padding: 0.5rem 0 !important;
+    border-bottom: 1px solid var(--vibe-slate-100) !important;
+}
+
+.vibe-batch-val-row:last-child {
+    border-bottom: none !important;
+}
+
+.vibe-batch-val-label {
+    font-size: 0.8125rem !important;
+    color: var(--vibe-slate-500) !important;
+}
+
+.vibe-batch-val-value {
+    font-size: 0.875rem !important;
+    font-weight: 600 !important;
+    color: var(--vibe-slate-900) !important;
+    font-family: var(--font-mono) !important;
+}
+
+.vibe-batch-reviewed-badge {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 0.375rem !important;
+    padding: 0.25rem 0.75rem !important;
+    border-radius: 9999px !important;
+    font-size: 0.6875rem !important;
+    font-weight: 700 !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.025em !important;
+    background: linear-gradient(135deg, #ecfdf5, #d1fae5) !important;
+    color: #047857 !important;
+    border: 1px solid #a7f3d0 !important;
+}
+
+/* ============================================
+   BATCH PROCESSING — UNIFIED SPINNER
+   ============================================ */
+.vibe-batch-processing-card {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: center !important;
+    padding: 4rem 2rem !important;
+    text-align: center !important;
+    background: white !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    border-radius: var(--radius-lg) !important;
+    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05) !important;
+    max-width: 480px !important;
+    margin: 2rem auto !important;
+    /* Fixed height prevents layout shifts when status text changes */
+    min-height: 280px !important;
+}
+
+.vibe-batch-spinner {
+    width: 48px !important;
+    height: 48px !important;
+    border: 3px solid var(--vibe-slate-200) !important;
+    border-top-color: var(--vibe-indigo-600) !important;
+    border-radius: 50% !important;
+    animation: spin 0.8s linear infinite !important;
+    margin-bottom: 1.5rem !important;
+}
+
+.vibe-batch-progress-track {
+    width: 100% !important;
+    height: 4px !important;
+    background: #E2E8F0 !important;
+    border-radius: 9999px !important;
+    overflow: hidden !important;
+    margin-top: 1.5rem !important;
+}
+
+.vibe-batch-progress-fill {
+    height: 100% !important;
+    background: #2563EB !important;
+    border-radius: 9999px !important;
+    transition: width 0.5s ease !important;
+}
+
+/* Progress bar used in ReviewTable completion header */
+.progress-bar-container {
+    height: 4px !important;
+    background: #E2E8F0 !important;
+    border-radius: 9999px !important;
+    overflow: hidden !important;
+}
+
+.progress-bar-fill {
+    height: 100% !important;
+    background: #2563EB !important;
+    border-radius: 9999px !important;
+}
+
+.vibe-batch-progress-fill.animated {
+    animation: vibe-progress-pulse 2s ease-in-out infinite !important;
+}
+
+.vibe-batch-progress-fill.success {
+    background: #166534 !important;
+    width: 100% !important;
+    transition: none !important;
+}
+
+@keyframes vibe-progress-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.6; }
+}
+
+.vibe-batch-success-icon {
+    font-size: 3rem !important;
+    color: #166534 !important;
+    margin-bottom: 1.5rem !important;
+    line-height: 1 !important;
+}
+
+/* ============================================
+   BATCH VERIFY — FILE TABS
+   ============================================ */
+.vibe-verify-tabs {
+    display: flex !important;
+    gap: 0 !important;
+    padding: 0 1rem !important;
+    border-bottom: 1px solid var(--vibe-slate-200) !important;
+    background: rgba(248, 250, 252, 0.5) !important;
+    overflow-x: auto !important;
+}
+
+.vibe-verify-tab {
+    padding: 0.625rem 1rem !important;
+    font-size: 0.8125rem !important;
+    font-weight: 500 !important;
+    color: var(--vibe-slate-500) !important;
+    border: none !important;
+    background: transparent !important;
+    border-bottom: 2px solid transparent !important;
+    cursor: pointer !important;
+    transition: all 0.15s ease !important;
+    white-space: nowrap !important;
+}
+
+.vibe-verify-tab:hover {
+    color: var(--vibe-slate-700) !important;
+}
+
+.vibe-verify-tab.active {
+    color: var(--vibe-indigo-600) !important;
+    border-bottom-color: var(--vibe-indigo-600) !important;
+    font-weight: 600 !important;
+}
+
+.vibe-verify-tab-badge {
+    display: inline-flex !important;
+    align-items: center !important;
+    padding: 0.0625rem 0.375rem !important;
+    border-radius: 9999px !important;
+    font-size: 0.625rem !important;
+    font-weight: 700 !important;
+    margin-left: 0.375rem !important;
+    text-transform: uppercase !important;
+}
+
+.vibe-verify-tab-badge.primary {
+    background: var(--vibe-indigo-50) !important;
+    color: var(--vibe-indigo-600) !important;
+}
+
+.vibe-verify-tab-badge.supporting {
+    background: var(--vibe-slate-100) !important;
+    color: var(--vibe-slate-500) !important;
+}
+
+/* ============================================
+   BATCH EXPORT BUTTONS
+   ============================================ */
+.vibe-batch-export-btn {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 0.375rem !important;
+    padding: 0.375rem 0.75rem !important;
+    border-radius: var(--radius-sm) !important;
+    font-size: 0.8125rem !important;
+    font-weight: 500 !important;
+    color: var(--vibe-slate-600) !important;
+    background: white !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    text-decoration: none !important;
+    transition: all 0.15s ease !important;
+    cursor: pointer !important;
+}
+
+.vibe-batch-export-btn:hover {
+    background: var(--vibe-slate-50) !important;
+    border-color: var(--vibe-indigo-300) !important;
+    color: var(--vibe-indigo-600) !important;
+}
+
+/* Reclassify textarea */
+.vibe-batch-reclassify-area {
+    width: 100% !important;
+    min-height: 80px !important;
+    padding: 0.625rem 0.875rem !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    border-radius: var(--radius-sm) !important;
+    font-size: 0.8125rem !important;
+    font-family: var(--font-sans) !important;
+    color: var(--vibe-slate-800) !important;
+    resize: vertical !important;
+    transition: border-color 0.15s ease !important;
+}
+
+.vibe-batch-reclassify-area:focus {
+    outline: none !important;
+    border-color: var(--vibe-indigo-500) !important;
+    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.1) !important;
+}
+
+/* ============================================
+   BATCH VERIFY — SPLIT PANEL LAYOUT
+   ============================================ */
+.verification-container {
+    background: white !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: var(--radius-lg) !important;
+    overflow: hidden !important;
+    display: flex !important;
+    flex-direction: column !important;
+    height: calc(100vh - 140px) !important;
+}
+
+.verification-header {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    padding: 1rem 1.5rem !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+    background: white !important;
+}
+
+.verification-toolbar {
+    display: flex !important;
+    align-items: center !important;
+    padding: 0.5rem 1.5rem !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+    background: #F8FAFC !important;
+    font-size: 0.8125rem !important;
+    gap: 1rem !important;
+}
+
+.verification-split {
+    display: flex !important;
+    flex: 1 !important;
+    overflow: hidden !important;
+    min-height: 0 !important;
+}
+
+.verification-left {
+    flex: 1 !important;
+    min-width: 0 !important;
+    overflow: hidden !important;
+    position: relative !important;
+}
+
+.verification-right {
+    flex: 1 !important;
+    min-width: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    border-left: 1px solid #E2E8F0 !important;
+    overflow-y: auto !important;
+}
+
+/* ============================================
+   BATCH VERIFY — EXTRACTED TEXT PANEL
+   ============================================ */
+.extracted-text-header {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    padding: 0.625rem 1rem !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+    background: #F8FAFC !important;
+    font-size: 0.75rem !important;
+}
+
+.extracted-text-area {
+    flex: 1 !important;
+    width: 100% !important;
+    height: 100% !important;
+    padding: 1rem !important;
+    border: none !important;
+    outline: none !important;
+    resize: none !important;
+    font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace !important;
+    font-size: 13px !important;
+    line-height: 1.5 !important;
+    color: #334155 !important;
+    background: white !important;
+    transition: box-shadow 0.15s ease !important;
+}
+
+.extracted-text-area:focus {
+    box-shadow: inset 0 0 0 2px #2563EB !important;
+    outline: none !important;
+}
+
+/* ============================================
+   BATCH VERIFY — DOCUMENT SUMMARY SECTION
+   ============================================ */
+.ocr-summary-section {
+    flex-shrink: 0 !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+    background: #FAFBFC !important;
+}
+
+.ocr-summary-header {
+    display: flex !important;
+    align-items: center !important;
+    padding: 0.5rem 0.875rem !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+    background: #F8FAFC !important;
+    font-size: 0.7rem !important;
+    letter-spacing: 0.04em !important;
+}
+
+.ocr-summary-grid {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 0.5rem !important;
+    padding: 0.75rem !important;
+}
+
+.ocr-summary-field {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 2px !important;
+}
+
+.ocr-summary-label {
+    font-size: 10px !important;
+    font-weight: 600 !important;
+    letter-spacing: 0.06em !important;
+    color: #64748B !important;
+    text-transform: uppercase !important;
+}
+
+.ocr-summary-input {
+    width: 100% !important;
+    padding: 0.3rem 0.5rem !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 6px !important;
+    font-size: 12px !important;
+    color: #334155 !important;
+    background: #fff !important;
+    outline: none !important;
+    transition: border-color 0.15s, box-shadow 0.15s !important;
+}
+
+.ocr-summary-input:focus {
+    border-color: #2563EB !important;
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12) !important;
+}
+
+.ocr-summary-field-full {
+    padding: 0 0.75rem 0.75rem 0.75rem !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 2px !important;
+}
+
+.ocr-summary-textarea {
+    width: 100% !important;
+    padding: 0.5rem !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 6px !important;
+    font-size: 12px !important;
+    color: #334155 !important;
+    background: #fff !important;
+    outline: none !important;
+    resize: vertical !important;
+    min-height: 60px !important;
+    font-family: var(--font-sans) !important;
+    transition: border-color 0.15s, box-shadow 0.15s !important;
+}
+
+.ocr-summary-textarea:focus {
+    border-color: #2563EB !important;
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12) !important;
+}
+
+/* ============================================
+   BATCH VERIFY — LINE ITEMS GRID SECTION
+   ============================================ */
+.ocr-grid-section {
+    flex: 1 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    min-height: 0 !important;
+    overflow: hidden !important;
+}
+
+.ocr-grid-subheader {
+    display: flex !important;
+    align-items: center !important;
+    padding: 0.5rem 0.875rem !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+    background: #F8FAFC !important;
+    font-size: 0.7rem !important;
+    letter-spacing: 0.04em !important;
+    flex-shrink: 0 !important;
+}
+
+/* ============================================
+   BATCH VERIFY — AG GRID OCR TABLE
+   ============================================ */
+.ocr-ag-grid-wrapper {
+    flex: 1 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    padding: 0.75rem !important;
+    overflow: hidden !important;
+    background: white !important;
+    overflow-x: hidden !important;
+}
+
+.ocr-ag-grid-wrapper .ag-theme-alpine {
+    flex: 1 !important;
+    min-height: 0 !important;
+    overflow-x: hidden !important;
+    --ag-header-background-color: #F8FAFC !important;
+    --ag-header-foreground-color: #0F172A !important;
+    --ag-header-column-separator-color: #E2E8F0 !important;
+    --ag-row-hover-color: #EFF6FF !important;
+    --ag-selected-row-background-color: #EFF6FF !important;
+    --ag-font-size: 13px !important;
+    --ag-row-height: 40px !important;
+    --ag-header-height: 40px !important;
+    --ag-border-color: #E2E8F0 !important;
+    --ag-checkbox-checked-color: #2563EB !important;
+}
+
+.ocr-ag-grid-wrapper .ag-theme-alpine .ag-header-cell-text {
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    letter-spacing: 0.01em !important;
+}
+
+/* ============================================
+   BATCH — UPLOAD ZONE & BATCH CONTAINER
+   ============================================ */
+.batch-container {
+    max-width: 1600px !important;
+    margin: 2rem auto !important;
+    padding: 0 2rem !important;
+}
+
+/* Keep upload/file-queue steps narrow & centered inside the wide container */
+#upload-section,
+#file-queue-container {
+    max-width: 720px !important;
+    margin-left: auto !important;
+    margin-right: auto !important;
+}
+
+/* ============================================
+   BATCH VERIFY — PDF.JS VIEWER
+   ============================================ */
+.pdf-viewer-wrapper {
+    display: flex !important;
+    flex-direction: column !important;
+    background: #F8FAFC !important;
+    overflow: hidden !important;
+    height: 100% !important;
+}
+
+.pdf-viewer-toolbar {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    padding: 0.5rem 1rem !important;
+    background: #FFFFFF !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+    flex-shrink: 0 !important;
+    gap: 0.5rem !important;
+}
+
+.pdf-viewer-filename {
+    font-size: 0.8125rem !important;
+    font-weight: 500 !important;
+    color: #334155 !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    max-width: 200px !important;
+}
+
+.pdf-viewer-pagination {
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.25rem !important;
+    font-size: 0.8125rem !important;
+    color: #475569 !important;
+}
+
+.pdf-zoom-controls {
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.5rem !important;
+}
+
+.pdf-zoom-btn {
+    width: 28px !important;
+    height: 28px !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 6px !important;
+    background: #FFFFFF !important;
+    color: #334155 !important;
+    font-size: 1rem !important;
+    font-weight: 600 !important;
+    cursor: pointer !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    padding: 0 !important;
+    line-height: 1 !important;
+    transition: background 0.15s, border-color 0.15s !important;
+}
+
+.pdf-zoom-btn:hover {
+    background: #F1F5F9 !important;
+    border-color: #CBD5E1 !important;
+}
+
+.pdf-zoom-level {
+    font-size: 0.8125rem !important;
+    color: #475569 !important;
+    min-width: 42px !important;
+    text-align: center !important;
+}
+
+.pdf-canvas-container {
+    flex: 1 !important;
+    overflow: auto !important;
+    display: flex !important;
+    justify-content: center !important;
+    align-items: flex-start !important;
+    padding: 1rem !important;
+    background: #CBD5E1 !important;
+}
+
+.pdf-canvas-inner {
+    cursor: grab !important;
+    display: inline-block !important;
+}
+
+.pdf-canvas-inner:active {
+    cursor: grabbing !important;
+}
+
+.pdf-canvas-inner canvas {
+    display: block !important;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15) !important;
+    /* Renders at 2x resolution; transform: scale() zooms visually without blurriness */
+}
+
+/* PDF mock viewer */
+.pdf-viewer-bar {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    padding: 0.5rem 1rem !important;
+    background: var(--vibe-slate-800) !important;
+    color: rgba(255, 255, 255, 0.8) !important;
+    font-size: 0.75rem !important;
+    flex-shrink: 0 !important;
+}
+
+.pdf-mock-page {
+    background: white !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    border-radius: 4px !important;
+    padding: 2rem !important;
+    min-height: 400px !important;
+    position: relative !important;
+    overflow: hidden !important;
+}
+
+.watermark {
+    position: absolute !important;
+    top: 50% !important;
+    left: 50% !important;
+    transform: translate(-50%, -50%) rotate(-30deg) !important;
+    font-size: 2rem !important;
+    font-weight: 700 !important;
+    color: rgba(0, 0, 0, 0.04) !important;
+    white-space: nowrap !important;
+    pointer-events: none !important;
+    user-select: none !important;
+}
+
+/* ============================================
+   SEGMENTED CONTROL (replaces radio buttons)
+   ============================================ */
+.segmented-control {
+    display: inline-flex !important;
+    background: var(--vibe-slate-100) !important;
+    border-radius: 8px !important;
+    padding: 3px !important;
+    gap: 2px !important;
+}
+
+.seg-btn {
+    padding: 0.3125rem 0.875rem !important;
+    border-radius: 6px !important;
+    border: none !important;
+    background: transparent !important;
+    color: var(--vibe-slate-600) !important;
+    font-size: 0.8125rem !important;
+    font-weight: 500 !important;
+    cursor: pointer !important;
+    transition: all 0.15s ease !important;
+    white-space: nowrap !important;
+    line-height: 1.4 !important;
+}
+
+.seg-btn:hover {
+    color: var(--vibe-slate-900) !important;
+    background: rgba(255, 255, 255, 0.5) !important;
+}
+
+.seg-btn.active {
+    background: white !important;
+    color: var(--vibe-indigo-600) !important;
+    font-weight: 600 !important;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06) !important;
 }
