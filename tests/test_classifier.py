@@ -3,11 +3,13 @@ Tests for TARIC classifier.
 """
 
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, patch, AsyncMock
 from customs_assistant.core.models import Item, ConfidenceLevel
 from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.classification.context import ContextEngine
 
+
+import asyncio
 
 class TestContextEngine:
     """Test context retrieval."""
@@ -29,6 +31,62 @@ class TestContextEngine:
         engine = ContextEngine()
         chapters = engine.identify_likely_chapters("cotton t-shirt")
         assert "61" in chapters or "62" in chapters
+
+    @pytest.mark.asyncio
+    async def test_identify_chapters_via_llm_vacuum_flask(self):
+        mock_llm = MagicMock()
+        mock_llm.generate = AsyncMock(return_value='["96"]')
+        engine = ContextEngine(llm_provider=mock_llm)
+        chapters = await engine.identify_chapters_via_llm("stainless steel vacuum flask")
+        assert "96" in chapters
+
+    @pytest.mark.asyncio
+    async def test_identify_chapters_via_llm_beef(self):
+        mock_llm = MagicMock()
+        mock_llm.generate = AsyncMock(return_value='["02"]')
+        engine = ContextEngine(llm_provider=mock_llm)
+        chapters = await engine.identify_chapters_via_llm("fresh frozen beef cuts for retail")
+        assert "02" in chapters
+        assert "84" not in chapters
+        assert "85" not in chapters
+
+    @pytest.mark.asyncio
+    async def test_identify_chapters_via_llm_clothing(self):
+        mock_llm = MagicMock()
+        mock_llm.generate = AsyncMock(return_value='["61", "62"]')
+        engine = ContextEngine(llm_provider=mock_llm)
+        chapters = await engine.identify_chapters_via_llm("cotton t-shirt printed")
+        assert "61" in chapters or "62" in chapters
+        assert "84" not in chapters
+        assert "85" not in chapters
+
+    @pytest.mark.asyncio
+    async def test_identify_chapters_via_llm_battery(self):
+        mock_llm = MagicMock()
+        mock_llm.generate = AsyncMock(return_value='["85"]')
+        engine = ContextEngine(llm_provider=mock_llm)
+        chapters = await engine.identify_chapters_via_llm("lithium-ion battery pack for EV")
+        assert "85" in chapters
+
+    @pytest.mark.asyncio
+    async def test_identify_chapters_via_llm_invalid_json(self):
+        mock_llm = MagicMock()
+        mock_llm.generate = AsyncMock(return_value="This is not JSON")
+        engine = ContextEngine(llm_provider=mock_llm)
+        # Should fallback to identify_likely_chapters which defaults to ["84", "85", "39", "73"] for unknown
+        chapters = await engine.identify_chapters_via_llm("unknown product")
+        assert "84" in chapters or len(chapters) > 0
+
+    @pytest.mark.asyncio
+    async def test_identify_chapters_via_llm_timeout(self):
+        mock_llm = MagicMock()
+        async def slow_generate(*args, **kwargs):
+            await asyncio.sleep(4.0)
+            return '["96"]'
+        mock_llm.generate.side_effect = slow_generate
+        engine = ContextEngine(llm_provider=mock_llm)
+        chapters = await engine.identify_chapters_via_llm("unknown product")
+        assert len(chapters) > 0
 
 
 class TestClassifierParsing:

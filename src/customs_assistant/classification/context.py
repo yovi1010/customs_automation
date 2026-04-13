@@ -7,7 +7,8 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Optional
+import asyncio
+from typing import Optional, Any
 
 logger = logging.getLogger(__name__)
 
@@ -18,8 +19,8 @@ class ContextEngine:
     Uses hierarchical retrieval - only loads notes for relevant chapters.
     """
     
-    def __init__(self, data_path: str = None):
-        """Initialize with path to data directory."""
+    def __init__(self, data_path: str = None, llm_provider: Optional[Any] = None):
+        """Initialize with path to data directory and optional LLM provider."""
         if data_path:
             self.data_path = Path(data_path)
         else:
@@ -28,6 +29,7 @@ class ContextEngine:
         
         self.hs_data: dict = {}
         self.cn_data: dict = {}
+        self.llm_provider = llm_provider
         self._load_data()
     
     def _find_data_path(self) -> Path:
@@ -314,19 +316,73 @@ class ContextEngine:
         
         return matched_chapters[:5]  # Limit to 5 chapters max
     
-    def get_classification_context(self, description: str) -> str:
+    async def identify_chapters_via_llm(self, description: str, material: Optional[str] = None, intended_use: Optional[str] = None) -> list[str]:
+        """
+        Identify likely chapters using a cheap LLM call.
+        Uses keyword matching as fallback if LLM is unavailable or fails.
+        """
+        if not hasattr(self, 'llm_provider') or not self.llm_provider:
+            return self.identify_likely_chapters(description)
+
+        prompt = f"""You are a customs classification expert. Given this product description,
+return ONLY a JSON array of the 3-5 most likely HS chapters (2-digit codes).
+Do not explain. Example: ["39", "73", "84"]
+
+Product: {description}
+Material: {material or 'Unknown'}
+Use: {intended_use or 'Unknown'}
+"""
+        try:
+            # Set a 3-second timeout for the LLM call to ensure we fall back quickly
+            coroutine = self.llm_provider.generate(
+                prompt=prompt,
+                system="You are a customs classification expert. Output only JSON arrays.",
+                temperature=0.0,
+                max_tokens=50,
+                json_mode=True
+            )
+            response = await asyncio.wait_for(coroutine, timeout=3.0)
+
+            # Clean and parse response
+            json_match = re.search(r'\[.*\]', response, re.DOTALL)
+            if json_match:
+                json_str = json_match.group(0)
+            else:
+                json_str = response
+
+            chapters = json.loads(json_str)
+            if isinstance(chapters, list):
+                # Ensure they are valid 2-digit strings
+                valid_chapters = []
+                for c in chapters:
+                    if isinstance(c, (str, int)):
+                        c_str = str(c).zfill(2)
+                        valid_chapters.append(c_str[:2])
+
+                if valid_chapters:
+                    return valid_chapters[:5]
+
+        except Exception as e:
+            logger.warning(f"LLM chapter identification failed, falling back to keywords: {e}")
+
+        # Fallback
+        return self.identify_likely_chapters(description)
+
+    async def get_classification_context(self, description: str, material: Optional[str] = None, intended_use: Optional[str] = None) -> str:
         """
         Get complete context for classification.
         Combines section notes + relevant chapter HS notes + CN notes.
         
         Args:
             description: Item description
+            material: Optional material description
+            intended_use: Optional intended use description
             
         Returns:
             Complete context string for LLM classification
         """
         # Identify likely chapters
-        chapters = self.identify_likely_chapters(description)
+        chapters = await self.identify_chapters_via_llm(description, material, intended_use)
         logger.info(f"Identified likely chapters: {chapters}")
         
         # Build context

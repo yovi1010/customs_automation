@@ -123,9 +123,9 @@ class TARICClassifier:
             data_path: Path to HS/CN data files
             llm_provider: LLM provider instance (default: from config.py)
         """
-        self.context_engine = ContextEngine(data_path=data_path)
         config = get_classification_config()
         self.llm = llm_provider or get_llm_provider(config=config)
+        self.context_engine = ContextEngine(data_path=data_path, llm_provider=self.llm)
         self.bti_search = BTISearchEngine()
         self.ecj_search = ECJSearchEngine()
         self.duty_service = TaricDutyService()
@@ -142,7 +142,11 @@ class TARICClassifier:
             ClassificationResult with code, reasoning, and confidence
         """
         # Get relevant context based on item description
-        context = self.context_engine.get_classification_context(item.description)
+        context = await self.context_engine.get_classification_context(
+            description=item.description,
+            material=item.material,
+            intended_use=item.intended_use
+        )
         
         # Build prompt
         supporting_context_line = f"\nAdditional context from supporting documents: {item.additional_context}" if item.additional_context else ""
