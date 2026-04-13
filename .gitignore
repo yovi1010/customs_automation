@@ -48,8 +48,8 @@ logs/
 *.log
 
 # Data files (large files that shouldn't be in git)
-src/customs_assistant/data/hs_notes/*.json
-src/customs_assistant/data/cn_notes/*.json
+src/customs_assistant/data/hs_notes
+src/customs_assistant/data/cn_notes
 src/customs_assistant/data/taric_cache/
 src/customs_assistant/data/origin_rules/*.db
 src/customs_assistant/data/origin_rules/chroma_db/

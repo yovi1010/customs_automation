@@ -20,14 +20,15 @@ TARIC_API_URL = "https://ec.europa.eu/taxation_customs/dds2/taric/services/goods
 # Path to cached TARIC data - try multiple locations
 def _find_taric_cache():
     """Find the TARIC cache directory, checking multiple possible locations."""
+    _taric_root = Path(__file__).parent.parent.parent.parent.parent
     candidates = [
         # Relative to this file (e2e structure)
-        Path(__file__).parent.parent.parent.parent.parent
-        / "harmonized-customs"
-        / "taric_cache",
+        _taric_root / "harmonized-customs" / "taric_cache",
+        _taric_root / "Other" / "harmonized-customs" / "taric_cache",
         # Relative to cwd
         Path.cwd() / "harmonized-customs" / "taric_cache",
         Path.cwd().parent / "harmonized-customs" / "taric_cache",
+        Path.cwd().parent / "Other" / "harmonized-customs" / "taric_cache",
         # Absolute fallback for common dev setup
         Path.home() / "customs_automation" / "harmonized-customs" / "taric_cache",
     ]
