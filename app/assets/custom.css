@@ -2498,7 +2498,9 @@ a.navbar-brand-custom {
     overflow: hidden !important;
     display: flex !important;
     flex-direction: column !important;
-    height: calc(100vh - 140px) !important;
+    /* fill all space left by #batch-view in the flex chain */
+    flex: 1 !important;
+    min-height: 0 !important;
 }
 
 .verification-header {
@@ -2719,12 +2721,131 @@ a.navbar-brand-custom {
 }
 
 /* ============================================
+   BATCH VERIFY — FORMATTED MARKDOWN PREVIEW
+   ============================================ */
+.ocr-markdown-preview {
+    flex: 1 !important;
+    overflow-y: auto !important;
+    padding: 1.25rem 1.5rem !important;
+    font-family: 'Inter', sans-serif !important;
+    font-size: 0.875rem !important;
+    line-height: 1.7 !important;
+    color: #1E293B !important;
+    background: #FAFBFC !important;
+    outline: none !important;
+    cursor: text !important;
+    caret-color: #2563EB !important;
+}
+
+.ocr-markdown-preview:focus {
+    box-shadow: inset 0 0 0 2px rgba(37, 99, 235, 0.15) !important;
+}
+
+.ocr-markdown-preview h1,
+.ocr-markdown-preview h2,
+.ocr-markdown-preview h3,
+.ocr-markdown-preview h4 {
+    font-weight: 600 !important;
+    color: #0F172A !important;
+    margin-top: 1.25rem !important;
+    margin-bottom: 0.4rem !important;
+}
+
+.ocr-markdown-preview h1 { font-size: 1.1rem !important; border-bottom: 1px solid #E2E8F0 !important; padding-bottom: 0.3rem !important; }
+.ocr-markdown-preview h2 { font-size: 1rem !important; }
+.ocr-markdown-preview h3 { font-size: 0.9rem !important; }
+
+.ocr-markdown-preview p {
+    margin: 0.4rem 0 !important;
+}
+
+.ocr-markdown-preview table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    font-size: 0.8125rem !important;
+    margin: 0.75rem 0 !important;
+}
+
+.ocr-markdown-preview th {
+    background: #F1F5F9 !important;
+    font-weight: 600 !important;
+    text-align: left !important;
+    padding: 0.4rem 0.6rem !important;
+    border: 1px solid #E2E8F0 !important;
+    font-size: 0.75rem !important;
+    letter-spacing: 0.03em !important;
+}
+
+.ocr-markdown-preview td {
+    padding: 0.35rem 0.6rem !important;
+    border: 1px solid #E2E8F0 !important;
+    vertical-align: top !important;
+}
+
+.ocr-markdown-preview tr:nth-child(even) td {
+    background: #F8FAFC !important;
+}
+
+.ocr-markdown-preview code {
+    font-family: 'JetBrains Mono', monospace !important;
+    font-size: 0.8rem !important;
+    background: #F1F5F9 !important;
+    padding: 0.1em 0.35em !important;
+    border-radius: 4px !important;
+}
+
+.ocr-markdown-preview pre {
+    background: #F1F5F9 !important;
+    border-radius: 6px !important;
+    padding: 0.75rem 1rem !important;
+    overflow-x: auto !important;
+    font-size: 0.8rem !important;
+}
+
+.ocr-markdown-preview ul,
+.ocr-markdown-preview ol {
+    padding-left: 1.5rem !important;
+    margin: 0.4rem 0 !important;
+}
+
+.ocr-markdown-preview::-webkit-scrollbar { width: 4px !important; }
+.ocr-markdown-preview::-webkit-scrollbar-track { background: transparent !important; }
+.ocr-markdown-preview::-webkit-scrollbar-thumb { background: #CBD5E1 !important; border-radius: 9999px !important; }
+
+/* ============================================
    BATCH — UPLOAD ZONE & BATCH CONTAINER
    ============================================ */
 .batch-container {
     max-width: 1600px !important;
-    margin: 2rem auto !important;
+    margin: 1.5rem auto !important;
     padding: 0 2rem !important;
+}
+
+/* ── Verify mode only ────────────────────────────────────────────────────────
+   Activate a full-viewport flex layout only when the verification panel is
+   present. Using :has() keeps the upload / review screens completely unaffected.
+   ────────────────────────────────────────────────────────────────────────── */
+.batch-container:has(.verification-container) {
+    margin: 0 auto !important;
+    padding: 0.5rem 1.5rem 0 !important;
+    min-height: calc(100dvh - 56px) !important;
+    display: flex !important;
+    flex-direction: column !important;
+}
+
+/* workflow-header never grows — takes natural height, leaves rest for #batch-view */
+.batch-container:has(.verification-container) #workflow-header {
+    flex-shrink: 0 !important;
+}
+
+/* #batch-view fills all remaining space (works for both direct child and the
+   HTMX double-nest where two #batch-view divs are stacked) */
+.batch-container:has(.verification-container) #batch-view {
+    flex: 1 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    min-height: 0 !important;
+    overflow: hidden !important;
 }
 
 /* Keep upload/file-queue steps narrow & centered inside the wide container */
@@ -2833,7 +2954,6 @@ a.navbar-brand-custom {
 .pdf-canvas-inner canvas {
     display: block !important;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15) !important;
-    /* Renders at 2x resolution; transform: scale() zooms visually without blurriness */
 }
 
 /* PDF mock viewer */

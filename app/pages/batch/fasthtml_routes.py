@@ -6,406 +6,6 @@ from customs_assistant.batch.models import (
     ItemStatus,
     ConfidenceLevel,
 )
-import json
-import re
-from html.parser import HTMLParser as _HTMLParser
-
-
-# ── OCR table helpers ──────────────────────────────────────────────────────────
-
-class _TableParser(_HTMLParser):
-    """Minimal HTML table parser that extracts headers + rows."""
-
-    def __init__(self):
-        super().__init__()
-        self.tables: list[dict] = []
-        self._table: dict | None = None
-        self._row: list[str] | None = None
-        self._cell: list[str] = []
-        self._in_cell = False
-        self._in_thead = False
-        self._row_has_th = False
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "table":
-            self._table = {"headers": [], "rows": []}
-        elif tag == "thead":
-            self._in_thead = True
-        elif tag == "tbody":
-            self._in_thead = False
-        elif tag == "tr":
-            self._row = []
-            self._row_has_th = False
-        elif tag in ("th", "td"):
-            self._in_cell = True
-            self._cell = []
-            if tag == "th":
-                self._row_has_th = True
-
-    def handle_endtag(self, tag):
-        if tag == "table":
-            if self._table is not None:
-                self.tables.append(self._table)
-            self._table = None
-        elif tag == "thead":
-            self._in_thead = False
-        elif tag == "tr":
-            if self._table is not None and self._row is not None:
-                if self._in_thead or self._row_has_th:
-                    self._table["headers"] = self._row
-                else:
-                    self._table["rows"].append(self._row)
-            self._row = None
-        elif tag in ("th", "td"):
-            if self._row is not None:
-                self._row.append("".join(self._cell).strip())
-            self._in_cell = False
-
-    def handle_data(self, data):
-        if self._in_cell:
-            self._cell.append(data)
-
-
-def _has_html_table(text: str) -> bool:
-    return "<table" in text.lower()
-
-
-def _parse_html_tables(text: str) -> list[dict]:
-    parser = _TableParser()
-    parser.feed(text)
-    return parser.tables
-
-
-def _split_text_by_table(text: str) -> tuple[str, str, str]:
-    """
-    Split text into Header (before first table), 
-    Tables (all tables and content between them), 
-    and Footer (after last table).
-    """
-    if not text:
-        return "", "", ""
-        
-    # Find the first table start (either HTML tag or comment marker)
-    first_table_match = re.search(r"(?:<!--\s*TABLE[\s\S]*?-->|<table)", text, flags=re.IGNORECASE)
-    if not first_table_match:
-        return text, "", ""
-    
-    header = text[:first_table_match.start()].strip()
-    
-    # Find the last table end
-    last_table_end_match = list(re.finditer(r"(?:<!--\s*END TABLE\s*-->|</table>)", text, flags=re.IGNORECASE))
-    if not last_table_end_match:
-        # If no end tag, everything after start is "tables"
-        return header, text[first_table_match.start():], ""
-    
-    last_end = last_table_end_match[-1].end()
-    tables = text[first_table_match.start():last_end].strip()
-    footer = text[last_end:].strip()
-    
-    return header, tables, footer
-
-
-def _strip_html_tables(text: str) -> str:
-    """Remove all <table>…</table> blocks and table comment markers, leaving only non-table text."""
-    # 1. Remove HTML comments marking tables (e.g., <!-- TABLE: tbl-0 -->) and their content
-    text = re.sub(r"<!--\s*TABLE[\s\S]*?END TABLE\s*-->", "", text, flags=re.IGNORECASE)
-    text = re.sub(r"<!--\s*TABLE[\s\S]*?-->", "", text, flags=re.IGNORECASE)
-    # 2. Remove the HTML table elements themselves
-    text = re.sub(r"<table[\s\S]*?</table>", "", text, flags=re.IGNORECASE)
-    return text.strip()
-
-
-def _parse_header_fields(text: str) -> list[tuple[str, str]]:
-    """
-    Extract header fields from the header portion of extracted text.
-    Groups contact/address fields under SELLER and BUYER sections and
-    captures company names and addresses that appear without colons.
-    """
-    lines = text.splitlines()
-
-    # Detect SELLER / BUYER sections
-    in_seller = False
-    in_buyer = False
-    current_block: list[str] = []
-    fields: list[tuple[str, str]] = []
-    
-    # Store text that doesn't fit into any specific category
-    unmatched_lines: list[str] = []
-
-    # Accumulators for entity name + address
-    seller_name_parts: list[str] = []
-    seller_addr_parts: list[str] = []
-    buyer_name_parts: list[str] = []
-    buyer_addr_parts: list[str] = []
-
-    def flush_block(is_seller: bool, is_general: bool = False):
-        nonlocal current_block, seller_name_parts, seller_addr_parts, buyer_name_parts, buyer_addr_parts, unmatched_lines
-        if not current_block:
-            return
-        
-        if is_general:
-            # Lines before any section detected, or between sections
-            for line in current_block:
-                line_stripped = line.strip()
-                if not line_stripped:
-                    continue
-                if ":" in line_stripped:
-                    key, _, value = line_stripped.partition(":")
-                    fields.append((key.strip(), value.strip()))
-                else:
-                    unmatched_lines.append(line_stripped)
-            current_block = []
-            return
-
-        name_parts = seller_name_parts if is_seller else buyer_name_parts
-        addr_parts = seller_addr_parts if is_seller else buyer_addr_parts
-
-        # First non-empty non-key:value line = company name
-        for line in current_block:
-            line_stripped = line.strip()
-            if not line_stripped:
-                continue
-            if ":" in line_stripped:
-                break  # contact info follows
-            if not name_parts:
-                name_parts.append(line_stripped)
-            elif not addr_parts:
-                addr_parts.append(line_stripped)
-            else:
-                addr_parts.append(line_stripped)
-
-        # Remaining lines: Key: Value = contact metadata, others = unmatched
-        for line in current_block:
-            line_stripped = line.strip()
-            if not line_stripped:
-                continue
-            if ":" in line_stripped:
-                key, _, value = line_stripped.partition(":")
-                key = key.strip()
-                value = value.strip()
-                if key and value and len(key) < 50:
-                    prefix = "Seller" if is_seller else "Buyer"
-                    # Label ambiguous fields with prefix
-                    ambiguous = {"Contact", "Tel", "Telefon", "Fax", "Email", "E-mail",
-                                 "Bulstat", "EIK", "VAT", "ID", "Address"}
-                    label = f"{prefix} {key}" if key in ambiguous else key
-                    fields.append((label, value))
-                else:
-                    unmatched_lines.append(line_stripped)
-            elif line_stripped not in name_parts and line_stripped not in addr_parts:
-                unmatched_lines.append(line_stripped)
-
-        current_block = []
-
-    for raw_line in lines:
-        line = raw_line.strip()
-        if not line:
-            continue
-        upper = line.upper()
-        
-        # Section transitions
-        is_seller_start = (upper.startswith("SELLER") and (not upper.endswith(":") or ":" in upper))
-        is_buyer_start = (upper.startswith("BUYER") and (not upper.endswith(":") or ":" in upper))
-        
-        if is_seller_start:
-            flush_block(False, is_general=(not in_seller and not in_buyer))
-            in_seller = True
-            in_buyer = False
-            continue
-        if is_buyer_start:
-            flush_block(True, is_general=(not in_seller and not in_buyer))
-            in_seller = False
-            in_buyer = True
-            continue
-            
-        # Generic key:value pairs (only if not currently inside a block)
-        if ":" in line and not in_seller and not in_buyer:
-            key, _, value = line.partition(":")
-            key = key.strip()
-            value = value.strip()
-            if key and value and len(key) < 50:
-                fields.append((key, value))
-            else:
-                current_block.append(line)
-        else:
-            # Collect lines for the current seller/buyer block
-            current_block.append(line)
-
-    # Flush the last block
-    if in_seller:
-        flush_block(True)
-    elif in_buyer:
-        flush_block(False)
-    else:
-        flush_block(False, is_general=True)
-
-    # Add collected names and addresses as explicit fields
-    if seller_name_parts:
-        fields.insert(0, ("Seller Name", " ".join(seller_name_parts)))
-    if seller_addr_parts:
-        fields.insert(1, ("Seller Address", ", ".join(seller_addr_parts)))
-    if buyer_name_parts:
-        # Insert after any existing buyer fields or at the end
-        fields.append(("Buyer Name", " ".join(buyer_name_parts)))
-    if buyer_addr_parts:
-        fields.append(("Buyer Address", ", ".join(buyer_addr_parts)))
-        
-    # Append any unmatched text as a final field
-    if unmatched_lines:
-        fields.append(("Additional Info", "\n".join(unmatched_lines)))
-
-    return fields
-
-
-def _render_document_footer(text: str) -> FT | None:
-    """Render footer portion of the document (totals, notes)."""
-    if not text:
-        return None
-        
-    return Div(
-        Div(
-            Span(
-                I(cls="bi bi-info-circle me-2"),
-                "DOCUMENT FOOTER & TOTALS",
-                cls="fw-bold small text-slate-500",
-            ),
-            cls="ocr-summary-header",
-        ),
-        Div(
-            Textarea(
-                text,
-                name="field_footer_text",
-                cls="ocr-summary-textarea",
-                rows=max(4, text.count("\n") + 1),
-            ),
-            cls="ocr-summary-field-full mt-2",
-        ),
-        cls="ocr-summary-section border-top",
-    )
-
-
-def _render_document_summary(fields: list[tuple[str, str]]) -> FT | None:
-    """Render document-level key-value pairs as an editable 2-column CSS grid."""
-    if not fields:
-        return None
-
-    summary_fields = []
-    additional_text_field = None
-
-    for key, value in fields:
-        input_name = f"field_{re.sub(r'[^a-z0-9]', '_', key.lower())}"
-        if key == "Additional Text" or "\n" in value or len(value) > 100:
-            additional_text_field = Div(
-                Label(key.upper(), cls="ocr-summary-label"),
-                Textarea(
-                    value,
-                    name=input_name,
-                    cls="ocr-summary-textarea",
-                    rows=max(3, value.count("\n") + 1),
-                ),
-                cls="ocr-summary-field-full",
-            )
-        else:
-            summary_fields.append(
-                Div(
-                    Label(key.upper(), cls="ocr-summary-label"),
-                    Input(
-                        value=value,
-                        name=input_name,
-                        cls="ocr-summary-input",
-                    ),
-                    cls="ocr-summary-field",
-                )
-            )
-
-    return Div(
-        Div(
-            Span(
-                I(cls="bi bi-card-text me-2"),
-                "DOCUMENT SUMMARY",
-                cls="fw-bold small text-slate-500",
-            ),
-            cls="ocr-summary-header",
-        ),
-        Div(*summary_fields, cls="ocr-summary-grid"),
-        additional_text_field if additional_text_field else None,
-        cls="ocr-summary-section",
-    )
-
-
-def _render_ag_grid(tables: list[dict], raw_text: str) -> FT:
-    """Render a single AG Grid for all OCR tabular data, filling the parent container."""
-    # Merge all tables into one grid: collect the superset of column headers
-    all_headers: list[str] = []
-    for table in tables:
-        headers = table.get("headers", [])
-        if not headers and table.get("rows"):
-            headers = [f"Col {j + 1}" for j in range(len(table["rows"][0]))]
-        for h in headers:
-            if h not in all_headers:
-                all_headers.append(h)
-
-    all_rows: list[dict] = []
-    for table in tables:
-        headers = table.get("headers", [])
-        if not headers and table.get("rows"):
-            headers = [f"Col {j + 1}" for j in range(len(table["rows"][0]))]
-        for row in table.get("rows", []):
-            padded = row + [""] * max(0, len(headers) - len(row))
-            all_rows.append(dict(zip(headers, padded)))
-
-    col_defs = [
-        {"field": h, "editable": True, "resizable": True, "sortable": True, "flex": 1}
-        for h in all_headers
-    ]
-
-    grid_id = "ocr-ag-grid"
-
-    return Div(
-        Div(id=grid_id, cls="ag-theme-alpine", style="width:100%;"),
-        Textarea(
-            raw_text,
-            name="ocr_text",
-            style="display:none;",
-            aria_hidden="true",
-        ),
-        Script(f"""
-(function(){{
-    var colDefs={json.dumps(col_defs)};
-    var rowData={json.dumps(all_rows)};
-    var hiddenTA=document.querySelector('textarea[name="ocr_text"]');
-    var gridApi=null;
-    var gridOptions={{
-        columnDefs:colDefs,
-        rowData:rowData,
-        domLayout: 'autoHeight',
-        rowHeight:40,
-        headerHeight:40,
-        defaultColDef:{{editable:true,resizable:true,sortable:true,flex:1}},
-
-        onGridReady:function(params){{
-            gridApi=params.api;
-            params.api.sizeColumnsToFit();
-        }},
-        onCellValueChanged:function(params){{
-            var allRows=[];
-            params.api.forEachNode(function(node){{allRows.push(node.data);}});
-            if(hiddenTA)hiddenTA.value=JSON.stringify(allRows);
-        }}
-    }};
-    var el=document.getElementById('{grid_id}');
-    if(el&&typeof agGrid!=='undefined'){{
-        agGrid.createGrid(el,gridOptions);
-        window.addEventListener('resize',function(){{
-            if(gridApi)gridApi.sizeColumnsToFit();
-        }});
-    }}
-}})();
-"""),
-        cls="ocr-ag-grid-wrapper",
-    )
-
-
 # Bootstrap Helper Components
 Card = lambda *c, **kwargs: Div(
     *c,
@@ -916,9 +516,25 @@ def OcrVerificationPanel(active_file_id: int, extracted_text: str = "") -> objec
             Div(
                 Span(active_file["filename"], cls="pdf-viewer-filename"),
                 Div(
+                    Button(
+                        "‹",
+                        cls="pdf-zoom-btn",
+                        type="button",
+                        data_file_id=str(file_id),
+                        data_action="prev-page",
+                        title="Previous page",
+                    ),
                     Span("1", id=f"pdf-page-num-{file_id}"),
                     Span(" / ", cls="text-slate-400 mx-1"),
                     Span("—", id=f"pdf-page-count-{file_id}"),
+                    Button(
+                        "›",
+                        cls="pdf-zoom-btn",
+                        type="button",
+                        data_file_id=str(file_id),
+                        data_action="next-page",
+                        title="Next page",
+                    ),
                     cls="pdf-viewer-pagination",
                 ),
                 Div(
@@ -957,30 +573,20 @@ window.__pdfViewers = window.__pdfViewers || {{}};
 (function() {{
     var fid = {file_id};
     var pdfUrl = '{pdf_url}';
-    var displayScale = 1.0;   // CSS scale applied to canvas inner wrapper
-    var renderScale = 2.0;     // Fixed high-res pdf.js render scale
     var currentPage = 1;
     var pdfDoc = null;
     var rendering = false;
+    var dpr = window.devicePixelRatio || 1;
+    // fitScale: scale that fits the full page in the viewer at 100% zoom
+    var fitScale = 1.0;
+    // zoomFactor: user zoom multiplier (1.0 = fit-to-screen)
+    var zoomFactor = 1.0;
 
-    // Drag-to-pan state
-    var isDragging = false;
-    var dragStartX = 0, dragStartY = 0;
-    var scrollLeftStart = 0, scrollTopStart = 0;
-
-    var inner = null;   // set after first render
+    function getScale() {{ return fitScale * zoomFactor; }}
 
     function updateZoomLabel() {{
         var el = document.getElementById('pdf-zoom-level-' + fid);
-        if (el) el.textContent = Math.round(displayScale * 100) + '%';
-    }}
-
-    function applyCssZoom() {{
-        if (!inner) return;
-        inner.style.transform = 'scale(' + displayScale + ')';
-        inner.style.transformOrigin = 'top center';
-        inner.style.whiteSpace = 'nowrap';
-        updateZoomLabel();
+        if (el) el.textContent = Math.round(zoomFactor * 100) + '%';
     }}
 
     function renderPage(num) {{
@@ -991,16 +597,19 @@ window.__pdfViewers = window.__pdfViewers || {{}};
             var canvas = document.getElementById('pdf-canvas-' + fid);
             if (!canvas) {{ rendering = false; return; }}
             var ctx = canvas.getContext('2d');
-            var viewport = page.getViewport({{ scale: renderScale }});
-            canvas.height = viewport.height;
+            // Render at display scale × dpr for crisp HiDPI output
+            var scale = getScale() * dpr;
+            var viewport = page.getViewport({{ scale: scale }});
             canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            // CSS size = visual size (without dpr factor)
+            canvas.style.width  = Math.round(viewport.width  / dpr) + 'px';
+            canvas.style.height = Math.round(viewport.height / dpr) + 'px';
             page.render({{ canvasContext: ctx, viewport: viewport }}).promise.then(function() {{
                 rendering = false;
                 var numEl = document.getElementById('pdf-page-num-' + fid);
                 if (numEl) numEl.textContent = num;
-                // Cache inner ref and apply initial zoom after first render
-                inner = document.getElementById('pdf-canvas-inner-' + fid);
-                applyCssZoom();
+                updateZoomLabel();
             }}).catch(function() {{ rendering = false; }});
         }}).catch(function() {{ rendering = false; }});
     }}
@@ -1015,9 +624,12 @@ window.__pdfViewers = window.__pdfViewers || {{}};
             if (pageCountEl) pageCountEl.textContent = pdf.numPages;
             pdf.getPage(1).then(function(page) {{
                 var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
-                var containerWidth = (wrapper && wrapper.clientWidth > 0) ? wrapper.clientWidth - 32 : 600;
-                var naturalViewport = page.getViewport({{ scale: 1.0 }});
-                displayScale = Math.max(containerWidth / naturalViewport.width, 0.5);
+                var cw = (wrapper && wrapper.clientWidth  > 0) ? wrapper.clientWidth  - 32 : 600;
+                var ch = (wrapper && wrapper.clientHeight > 0) ? wrapper.clientHeight - 32 : 800;
+                var natural = page.getViewport({{ scale: 1.0 }});
+                // Fit the full page (both dimensions) in the visible pane
+                fitScale = Math.min(cw / natural.width, ch / natural.height);
+                fitScale = Math.max(fitScale, 0.1);
                 renderPage(1);
             }}).catch(function() {{ renderPage(1); }});
         }}).catch(function(err) {{ console.error('PDF.js error:', err); }});
@@ -1025,8 +637,10 @@ window.__pdfViewers = window.__pdfViewers || {{}};
 
     // Register this viewer instance
     window.__pdfViewers[fid] = {{
-        zoomIn: function() {{ displayScale = Math.min(displayScale + 0.25, 4.0); applyCssZoom(); }},
-        zoomOut: function() {{ displayScale = Math.max(displayScale - 0.25, 0.25); applyCssZoom(); }}
+        zoomIn:   function() {{ zoomFactor = Math.min(zoomFactor + 0.25, 5.0); renderPage(currentPage); }},
+        zoomOut:  function() {{ zoomFactor = Math.max(zoomFactor - 0.25, 0.25); renderPage(currentPage); }},
+        prevPage: function() {{ if (currentPage > 1) {{ currentPage--; renderPage(currentPage); }} }},
+        nextPage: function() {{ if (pdfDoc && currentPage < pdfDoc.numPages) {{ currentPage++; renderPage(currentPage); }} }}
     }};
 
     initViewer();
@@ -1034,12 +648,16 @@ window.__pdfViewers = window.__pdfViewers || {{}};
 
 // Single persistent delegation handler — attached once on document, survives HTMX swaps
 document.addEventListener('click', function(e) {{
-    var btn = e.target.closest('[data-action="zoom-in"],[data-action="zoom-out"]');
+    var btn = e.target.closest('[data-action="zoom-in"],[data-action="zoom-out"],[data-action="prev-page"],[data-action="next-page"]');
     if (!btn) return;
     var fid = parseInt(btn.getAttribute('data-file-id'));
     var viewer = window.__pdfViewers && window.__pdfViewers[fid];
     if (!viewer) return;
-    if (btn.getAttribute('data-action') === 'zoom-in') viewer.zoomIn(); else viewer.zoomOut();
+    var action = btn.getAttribute('data-action');
+    if (action === 'zoom-in') viewer.zoomIn();
+    else if (action === 'zoom-out') viewer.zoomOut();
+    else if (action === 'prev-page') viewer.prevPage();
+    else if (action === 'next-page') viewer.nextPage();
 }}, false);
 
 // Drag-to-pan — lives outside the first closure so it works after HTMX swaps too
@@ -1086,9 +704,7 @@ document.addEventListener('click', function(e) {{
             cls="d-flex justify-content-center align-items-center h-100",
         )
 
-    # Split text into segments for structured view
-    header_text, table_text, footer_text = _split_text_by_table(extracted_text or "")
-    has_tables = bool(table_text)
+    ocr_text = extracted_text or ""
 
     return Div(
         WorkflowHeader("verify"),
@@ -1107,7 +723,7 @@ document.addEventListener('click', function(e) {{
                     "Confirm & Process",
                     hx_post=f"/batch/process/confirmed",
                     hx_target="#batch-view",
-                    hx_include="[name='ocr_text'], [name^='field_']",
+                    hx_include="[name='ocr_text']",
                     cls="vibe-btn-action fw-semibold",
                 ),
                 cls="verification-header",
@@ -1136,13 +752,13 @@ document.addEventListener('click', function(e) {{
                 ),
                 Div(
                     Button(
-                        "Structured View",
-                        cls=f"seg-btn{' active' if has_tables else ''}",
+                        "Formatted",
+                        cls="seg-btn active",
                         onclick="(function(btn){document.getElementById('structured-view').style.display='';document.getElementById('raw-view').style.display='none';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
                     ),
                     Button(
-                        "Raw Markdown",
-                        cls=f"seg-btn{' active' if not has_tables else ''}",
+                        "Raw",
+                        cls="seg-btn",
                         onclick="(function(btn){document.getElementById('structured-view').style.display='none';document.getElementById('raw-view').style.display='';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
                     ),
                     cls="segmented-control ms-4",
@@ -1170,40 +786,76 @@ document.addEventListener('click', function(e) {{
                         Span("EDITABLE", cls="badge bg-indigo-100 text-primary small"),
                         cls="extracted-text-header",
                     ),
-                    # Structured View
+                    # Formatted Markdown View — rendered but contenteditable
                     Div(
-                        _render_document_summary(
-                            _parse_header_fields(header_text)
-                        ),
                         Div(
-                            Div(
-                                Span(
-                                    I(cls="bi bi-table me-2"),
-                                    "LINE ITEMS",
-                                    cls="fw-bold small text-slate-500",
-                                ),
-                                cls="ocr-grid-subheader",
-                            ),
-                            _render_ag_grid(
-                                _parse_html_tables(table_text),
-                                extracted_text or "",
-                            ),
-                            cls="ocr-grid-section",
+                            id="ocr-markdown-preview",
+                            cls="ocr-markdown-preview",
+                            contenteditable="true",
+                            spellcheck="false",
                         ),
-                        _render_document_footer(footer_text),
+                        # Hidden textarea carries the canonical text for form submission
+                        Textarea(
+                            ocr_text,
+                            name="ocr_text",
+                            id="ocr-text-hidden",
+                            style="display:none;",
+                            aria_hidden="true",
+                        ),
+                        Script("""
+(function() {
+    var preview = document.getElementById('ocr-markdown-preview');
+    var hidden  = document.getElementById('ocr-text-hidden');
+
+    function renderMd(source) {
+        if (!preview) return;
+        if (typeof marked !== 'undefined') {
+            preview.innerHTML = marked.parse(source || '');
+        } else {
+            preview.style.whiteSpace = 'pre-wrap';
+            preview.textContent = source || '';
+        }
+    }
+
+    // Initial render from hidden textarea
+    function init() {
+        if (typeof marked !== 'undefined') {
+            renderMd(hidden ? hidden.value : '');
+        } else {
+            window.addEventListener('load', function() { renderMd(hidden ? hidden.value : ''); });
+        }
+    }
+    init();
+
+    // Sync edits in the contenteditable back to hidden textarea
+    if (preview) {
+        preview.addEventListener('input', function() {
+            if (hidden) hidden.value = preview.innerText;
+        });
+    }
+
+    // When raw textarea is edited: sync to hidden + re-render the formatted view
+    document.addEventListener('input', function(e) {
+        if (e.target && e.target.id === 'ocr-text-raw') {
+            if (hidden) hidden.value = e.target.value;
+            renderMd(e.target.value);
+        }
+    });
+})();
+"""),
                         id="structured-view",
-                        style="display: flex; flex-direction: column; flex: 1;" if has_tables else "display: none; flex-direction: column; flex: 1;",
+                        style="display: flex; flex-direction: column; flex: 1;",
                     ),
-                    # Raw View
+                    # Raw View (editable textarea — full markdown source)
                     Div(
                         Textarea(
-                            extracted_text or "Loading extracted text...",
+                            ocr_text or "Loading extracted text...",
+                            id="ocr-text-raw",
                             name="ocr_text_raw",
                             cls="extracted-text-area",
-                            oninput="document.querySelector('textarea[name=\"ocr_text\"]').value = this.value"
                         ),
                         id="raw-view",
-                        style="display: flex; flex-direction: column; flex: 1;" if not has_tables else "display: none; flex-direction: column; flex: 1;",
+                        style="display: none; flex-direction: column; flex: 1;",
                     ),
                     cls="verification-right",
                     id="verification-right",
