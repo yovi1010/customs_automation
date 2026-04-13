@@ -6,6 +6,7 @@ from customs_assistant.batch.models import (
     ItemStatus,
     ConfidenceLevel,
 )
+
 # Bootstrap Helper Components
 Card = lambda *c, **kwargs: Div(
     *c,
@@ -477,15 +478,111 @@ def ReviewTable(job_id: str, items: list, filter_mode: str = "all") -> object:
     )
 
 
+def OcrTextPanel(ocr_text: str) -> object:
+    """Right-panel OCR text content.
+
+    Returned standalone by the tab-switch route so only this panel is swapped
+    (no full-page blink).  Also used inline by OcrVerificationPanel on initial render.
+    """
+    return Div(
+        Div(
+            Span(
+                I(cls="bi bi-file-text me-2"),
+                "EXTRACTED TEXT",
+                cls="fw-bold small text-slate-500",
+            ),
+            Span("EDITABLE", cls="badge bg-indigo-100 text-primary small"),
+            cls="extracted-text-header",
+        ),
+        # Formatted Markdown View — rendered but contenteditable
+        Div(
+            Div(
+                id="ocr-markdown-preview",
+                cls="ocr-markdown-preview",
+                contenteditable="true",
+                spellcheck="false",
+            ),
+            # Hidden textarea carries the canonical text for form submission
+            Textarea(
+                ocr_text,
+                name="ocr_text",
+                id="ocr-text-hidden",
+                style="display:none;",
+                aria_hidden="true",
+            ),
+            Script("""
+(function() {
+    var preview = document.getElementById('ocr-markdown-preview');
+    var hidden  = document.getElementById('ocr-text-hidden');
+
+    function renderMd(source) {
+        if (!preview) return;
+        if (typeof marked !== 'undefined') {
+            preview.innerHTML = marked.parse(source || '');
+        } else {
+            preview.style.whiteSpace = 'pre-wrap';
+            preview.textContent = source || '';
+        }
+    }
+
+    function init() {
+        if (typeof marked !== 'undefined') {
+            renderMd(hidden ? hidden.value : '');
+        } else {
+            window.addEventListener('load', function() { renderMd(hidden ? hidden.value : ''); });
+        }
+    }
+    init();
+
+    if (preview) {
+        preview.addEventListener('input', function() {
+            if (hidden) hidden.value = preview.innerText;
+        });
+    }
+
+    document.addEventListener('input', function(e) {
+        if (e.target && e.target.id === 'ocr-text-raw') {
+            if (hidden) hidden.value = e.target.value;
+            renderMd(e.target.value);
+        }
+    });
+})();
+"""),
+            id="structured-view",
+            style="display: flex; flex-direction: column; flex: 1;",
+        ),
+        # Raw View (editable textarea — full markdown source)
+        Div(
+            Textarea(
+                ocr_text or "Loading extracted text...",
+                id="ocr-text-raw",
+                name="ocr_text_raw",
+                cls="extracted-text-area",
+            ),
+            id="raw-view",
+            style="display: none; flex-direction: column; flex: 1;",
+        ),
+        cls="verification-right",
+        id="verification-right",
+    )
+
+
 def OcrVerificationPanel(active_file_id: int, extracted_text: str = "") -> object:
-    """Modern version of the side-by-side verification panel with file tabs."""
+    """Side-by-side verification panel with file tabs.
+
+    PDF viewers for ALL files are pre-rendered (hidden) so tab switches are
+    instant client-side show/hide — no full panel re-render, no blink.
+    OCR text for non-active files is pre-warmed in the background so the
+    right-panel HTMX swap is served from cache.
+    """
     files = list(batch_files())
     if not files:
         return Div("No files to verify")
 
-    # Build file tabs
+    # Build file tabs — onclick handles instant PDF switch in JS;
+    # HTMX swaps only the right (OCR text) panel, not the whole page.
     tabs = []
-    for f in files:
+    for idx, f in enumerate(files):
         is_active = f["id"] == active_file_id
         badge_cls = (
             "vibe-verify-tab-badge primary"
@@ -498,80 +595,92 @@ def OcrVerificationPanel(active_file_id: int, extracted_text: str = "") -> objec
             Button(
                 Span(f["filename"]),
                 Span(badge_text, cls=badge_cls),
-                cls=f"vibe-verify-tab{' active' if is_active else ''}",
+                onclick=f"switchVerifyTab({f['id']},{idx + 1},{len(files)})",
+                # HTMX fires in parallel: swaps only the OCR text panel
                 hx_get=f"/batch/verify/{f['id']}",
-                hx_target="#batch-view",
+                hx_target="#verification-right",
+                hx_swap="outerHTML",
+                hx_trigger="click",
+                cls=f"vibe-verify-tab{' active' if is_active else ''}",
+                data_fid=str(f["id"]),
             )
         )
 
     # Get the active file
     active_file = next((f for f in files if f["id"] == active_file_id), files[0])
-    ext = active_file["filename"].split(".")[-1].lower()
 
-    # Document view
-    if ext == "pdf":
-        pdf_url = f"/batch/file/{active_file['id']}/stream"
-        file_id = active_file["id"]
-        document_view = Div(
-            Div(
-                Span(active_file["filename"], cls="pdf-viewer-filename"),
+    # Build one PDF pane per file.  All are rendered into the DOM; non-active panes
+    # are hidden via display:none and their PDF.js viewer is lazily initialised on
+    # first show, avoiding any network round-trips when the user switches tabs.
+    pdf_panes = []
+    for f in files:
+        is_active_pane = f["id"] == active_file_id
+        fid = f["id"]
+        ext = f["filename"].split(".")[-1].lower()
+        pane_style = "" if is_active_pane else "display:none;"
+
+        if ext == "pdf":
+            pdf_url = f"/batch/file/{fid}/stream"
+            pane = Div(
                 Div(
-                    Button(
-                        "‹",
-                        cls="pdf-zoom-btn",
-                        type="button",
-                        data_file_id=str(file_id),
-                        data_action="prev-page",
-                        title="Previous page",
+                    Span(f["filename"], cls="pdf-viewer-filename"),
+                    Div(
+                        Button(
+                            "‹",
+                            cls="pdf-zoom-btn",
+                            type="button",
+                            data_file_id=str(fid),
+                            data_action="prev-page",
+                            title="Previous page",
+                        ),
+                        Span("1", id=f"pdf-page-num-{fid}"),
+                        Span(" / ", cls="text-slate-400 mx-1"),
+                        Span("—", id=f"pdf-page-count-{fid}"),
+                        Button(
+                            "›",
+                            cls="pdf-zoom-btn",
+                            type="button",
+                            data_file_id=str(fid),
+                            data_action="next-page",
+                            title="Next page",
+                        ),
+                        cls="pdf-viewer-pagination",
                     ),
-                    Span("1", id=f"pdf-page-num-{file_id}"),
-                    Span(" / ", cls="text-slate-400 mx-1"),
-                    Span("—", id=f"pdf-page-count-{file_id}"),
-                    Button(
-                        "›",
-                        cls="pdf-zoom-btn",
-                        type="button",
-                        data_file_id=str(file_id),
-                        data_action="next-page",
-                        title="Next page",
+                    Div(
+                        Button(
+                            "−",
+                            cls="pdf-zoom-btn",
+                            type="button",
+                            data_file_id=str(fid),
+                            data_action="zoom-out",
+                        ),
+                        Span("100%", id=f"pdf-zoom-level-{fid}", cls="pdf-zoom-level"),
+                        Button(
+                            "+",
+                            cls="pdf-zoom-btn",
+                            type="button",
+                            data_file_id=str(fid),
+                            data_action="zoom-in",
+                        ),
+                        cls="pdf-zoom-controls",
                     ),
-                    cls="pdf-viewer-pagination",
+                    cls="pdf-viewer-toolbar",
                 ),
                 Div(
-                    Button(
-                        "−",
-                        cls="pdf-zoom-btn",
-                        type="button",
-                        data_file_id=str(file_id),
-                        data_action="zoom-out",
+                    Div(
+                        Canvas(id=f"pdf-canvas-{fid}"),
+                        id=f"pdf-canvas-inner-{fid}",
                     ),
-                    Span("100%", id=f"pdf-zoom-level-{file_id}", cls="pdf-zoom-level"),
-                    Button(
-                        "+",
-                        cls="pdf-zoom-btn",
-                        type="button",
-                        data_file_id=str(file_id),
-                        data_action="zoom-in",
-                    ),
-                    cls="pdf-zoom-controls",
+                    cls="pdf-canvas-container",
+                    id=f"pdf-canvas-wrapper-{fid}",
+                    data_pdf_zoom="1",
                 ),
-                cls="pdf-viewer-toolbar",
-            ),
-            Div(
-                Div(
-                    Canvas(id=f"pdf-canvas-{file_id}"),
-                    id=f"pdf-canvas-inner-{file_id}",
-                ),
-                cls="pdf-canvas-container",
-                id=f"pdf-canvas-wrapper-{file_id}",
-                data_pdf_zoom="1",
-            ),
-            Script(f"""
+                Script(f"""
 // Global viewer registry — survives HTMX swaps, one entry per file_id
 window.__pdfViewers = window.__pdfViewers || {{}};
 
 (function() {{
-    var fid = {file_id};
+    var fid = {fid};
     var pdfUrl = '{pdf_url}';
     var currentPage = 1;
     var pdfDoc = null;
@@ -643,11 +752,18 @@ window.__pdfViewers = window.__pdfViewers || {{}};
         nextPage: function() {{ if (pdfDoc && currentPage < pdfDoc.numPages) {{ currentPage++; renderPage(currentPage); }} }}
     }};
 
-    initViewer();
+    // Active pane: defer via setTimeout(0) so the DOM is fully laid out before
+    // PDF.js measures clientWidth/clientHeight and loads the document.
+    // Inactive panes: lazy-init on first tab click (avoid sizing a display:none canvas).
+    if ({"true" if is_active_pane else "false"}) {{
+        setTimeout(function() {{ initViewer(); }}, 0);
+    }} else {{
+        window.__pdfLazyInits = window.__pdfLazyInits || {{}};
+        window.__pdfLazyInits[{fid}] = function() {{ initViewer(); }};
+    }}
 }})();
 
-// Single persistent delegation handler — registered once globally, survives HTMX swaps.
-// Guard prevents duplicate registration when the panel re-renders on tab switches.
+// Single persistent delegation handler — registered once globally.
 if (!window.__pdfClickHandlerRegistered) {{
     window.__pdfClickHandlerRegistered = true;
     document.addEventListener('click', function(e) {{
@@ -664,12 +780,12 @@ if (!window.__pdfClickHandlerRegistered) {{
     }}, false);
 }}
 
-// Drag-to-pan — registered once per file-id to avoid duplicate handlers on tab switches.
+// Drag-to-pan — registered once per file-id.
 window.__pdfDragHandlers = window.__pdfDragHandlers || {{}};
-if (!window.__pdfDragHandlers[{file_id}]) {{
-    window.__pdfDragHandlers[{file_id}] = true;
+if (!window.__pdfDragHandlers[{fid}]) {{
+    window.__pdfDragHandlers[{fid}] = true;
     (function() {{
-        var fid = {file_id};
+        var fid = {fid};
         var innerId = 'pdf-canvas-inner-' + fid;
         var isDragging = false;
         var dragStartX = 0, dragStartY = 0;
@@ -701,16 +817,21 @@ if (!window.__pdfDragHandlers[{file_id}]) {{
     }})();
 }}
 """),
-            cls="pdf-viewer-wrapper",
-        )
-    else:
-        document_view = Div(
-            Img(
-                src=f"/batch/file/{active_file['id']}/stream",
-                style="max-width: 100%; max-height: 100%; object-fit: contain;",
-            ),
-            cls="d-flex justify-content-center align-items-center h-100",
-        )
+                cls="pdf-viewer-wrapper verify-pdf-pane",
+                id=f"verify-pdf-pane-{fid}",
+                style=pane_style,
+            )
+        else:
+            pane = Div(
+                Img(
+                    src=f"/batch/file/{fid}/stream",
+                    style="max-width: 100%; max-height: 100%; object-fit: contain;",
+                ),
+                cls="d-flex justify-content-center align-items-center h-100 verify-pdf-pane",
+                id=f"verify-pdf-pane-{fid}",
+                style=pane_style,
+            )
+        pdf_panes.append(pane)
 
     ocr_text = extracted_text or ""
 
@@ -723,6 +844,7 @@ if (!window.__pdfDragHandlers[{file_id}]) {{
                     Span(
                         f"{files.index(active_file) + 1}/{len(files)}",
                         cls="badge bg-indigo-100 text-primary ms-2 fw-bold",
+                        id="verify-doc-counter",
                     ),
                     cls="d-flex align-items-center",
                 ),
@@ -781,96 +903,21 @@ if (!window.__pdfDragHandlers[{file_id}]) {{
                 ),
                 cls="verification-toolbar",
             ),
-            # Split View
+            # Split View — left holds all pre-rendered PDF panes; JS shows/hides them
+            # instantly on tab click. Only the right (OCR text) panel is swapped via HTMX.
             Div(
-                Div(document_view, cls="verification-left", id="verification-left"),
-                Div(
-                    Div(
-                        Span(
-                            I(cls="bi bi-file-text me-2"),
-                            "EXTRACTED TEXT",
-                            cls="fw-bold small text-slate-500",
-                        ),
-                        Span("EDITABLE", cls="badge bg-indigo-100 text-primary small"),
-                        cls="extracted-text-header",
-                    ),
-                    # Formatted Markdown View — rendered but contenteditable
-                    Div(
-                        Div(
-                            id="ocr-markdown-preview",
-                            cls="ocr-markdown-preview",
-                            contenteditable="true",
-                            spellcheck="false",
-                        ),
-                        # Hidden textarea carries the canonical text for form submission
-                        Textarea(
-                            ocr_text,
-                            name="ocr_text",
-                            id="ocr-text-hidden",
-                            style="display:none;",
-                            aria_hidden="true",
-                        ),
-                        Script("""
-(function() {
-    var preview = document.getElementById('ocr-markdown-preview');
-    var hidden  = document.getElementById('ocr-text-hidden');
-
-    function renderMd(source) {
-        if (!preview) return;
-        if (typeof marked !== 'undefined') {
-            preview.innerHTML = marked.parse(source || '');
-        } else {
-            preview.style.whiteSpace = 'pre-wrap';
-            preview.textContent = source || '';
-        }
-    }
-
-    // Initial render from hidden textarea
-    function init() {
-        if (typeof marked !== 'undefined') {
-            renderMd(hidden ? hidden.value : '');
-        } else {
-            window.addEventListener('load', function() { renderMd(hidden ? hidden.value : ''); });
-        }
-    }
-    init();
-
-    // Sync edits in the contenteditable back to hidden textarea
-    if (preview) {
-        preview.addEventListener('input', function() {
-            if (hidden) hidden.value = preview.innerText;
-        });
-    }
-
-    // When raw textarea is edited: sync to hidden + re-render the formatted view
-    document.addEventListener('input', function(e) {
-        if (e.target && e.target.id === 'ocr-text-raw') {
-            if (hidden) hidden.value = e.target.value;
-            renderMd(e.target.value);
-        }
-    });
-})();
-"""),
-                        id="structured-view",
-                        style="display: flex; flex-direction: column; flex: 1;",
-                    ),
-                    # Raw View (editable textarea — full markdown source)
-                    Div(
-                        Textarea(
-                            ocr_text or "Loading extracted text...",
-                            id="ocr-text-raw",
-                            name="ocr_text_raw",
-                            cls="extracted-text-area",
-                        ),
-                        id="raw-view",
-                        style="display: none; flex-direction: column; flex: 1;",
-                    ),
-                    cls="verification-right",
-                    id="verification-right",
-                ),
+                Div(*pdf_panes, cls="verification-left", id="verification-left"),
+                OcrTextPanel(ocr_text),
                 cls="verification-split",
             ),
             cls="verification-container animate-in",
+            id="verification-container",
+        ),
+        # Pre-warm the server-side OCR cache for non-active files in the background.
+        Script(
+            "(function(){var ids=["
+            + ",".join(str(f["id"]) for f in files if f["id"] != active_file_id)
+            + "];ids.forEach(function(id){fetch('/batch/verify/'+id,{priority:'low'}).catch(function(){})});})();"
         ),
         id="batch-view",
     )
@@ -933,7 +980,11 @@ def UploadProgressContainer(
         icon = Div(cls="vibe-batch-spinner")
         title = "Processing documents..."
         title_style = ""
-        fill_cls = "vibe-batch-progress-fill animated" if not completed else "vibe-batch-progress-fill"
+        fill_cls = (
+            "vibe-batch-progress-fill animated"
+            if not completed
+            else "vibe-batch-progress-fill"
+        )
 
     return Div(
         Div(
@@ -987,7 +1038,9 @@ def FileQueueItem(f):
                     hx_swap="outerHTML",
                 ),
                 cls="d-flex align-items-center",
-            ) if not is_primary else None,
+            )
+            if not is_primary
+            else None,
             Button(
                 I(cls="bi bi-x", style="font-size: 1rem;"),
                 cls="file-delete-btn",
@@ -1027,9 +1080,7 @@ def FileQueueList():
                 Div(*[FileQueueItem(f) for f in files], id="file-queue-list"),
                 # Additional context
                 Div(
-                    Label(
-                        t("upload.add_context"), cls="upload-context-label"
-                    ),
+                    Label(t("upload.add_context"), cls="upload-context-label"),
                     Textarea(
                         id="batch-context-input",
                         name="context",

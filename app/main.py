@@ -41,6 +41,7 @@ from app.pages.batch.fasthtml_routes import (
     OcrLoadingContainer,
     ReviewTable,
     OcrVerificationPanel,
+    OcrTextPanel,
     ItemDetailPanel,
 )
 import datetime
@@ -96,6 +97,38 @@ hdrs = (
     Link(rel="stylesheet", href="/assets/custom.css?v=2.3"),
     Script(src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"),
     Script(src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"),
+    # Global tab-switcher for the OCR verify screen.  Defined here (in <head>) so
+    # it is ALWAYS available when an onclick fires, regardless of which HTMX swap
+    # path rendered the verification panel.
+    Script("""
+window.switchVerifyTab = function(fileId, idx, total) {
+    console.log('Switching to file:', fileId);
+    document.querySelectorAll('.vibe-verify-tab').forEach(function(t) { t.classList.remove('active'); });
+    var activeTab = document.querySelector('[data-fid="' + fileId + '"]');
+    if (activeTab) activeTab.classList.add('active');
+    
+    var panes = document.querySelectorAll('.verify-pdf-pane');
+    panes.forEach(function(p) { 
+        p.style.setProperty('display', 'none', 'important'); 
+    });
+    
+    var pane = document.getElementById('verify-pdf-pane-' + fileId);
+    if (pane) {
+        console.log('Showing pane:', pane.id);
+        pane.style.setProperty('display', '', 'important');
+        void pane.offsetHeight;
+    } else {
+        console.error('Pane not found for ID:', fileId);
+    }
+    
+    var counter = document.getElementById('verify-doc-counter');
+    if (counter) counter.textContent = idx + '/' + total;
+    if (window.__pdfLazyInits && window.__pdfLazyInits[fileId]) {
+        window.__pdfLazyInits[fileId]();
+        delete window.__pdfLazyInits[fileId];
+    }
+};
+"""),
     Title("Customs Assistant"),
 )
 
@@ -273,7 +306,7 @@ async def get_chat():
 @rt("/chat/message")
 async def post(request):
     content_type = request.headers.get("content-type", "")
-    
+
     if "multipart/form-data" in content_type:
         form = await request.form()
         content = form.get("content", "")
@@ -283,7 +316,11 @@ async def post(request):
         # URL-encoded form or query params (used by example buttons & carryover JS)
         form = await request.form()
         content = form.get("content", "") or request.query_params.get("content", "")
-        active_tab = form.get("active_tab", "") or request.query_params.get("active_tab", "classification") or "classification"
+        active_tab = (
+            form.get("active_tab", "")
+            or request.query_params.get("active_tab", "classification")
+            or "classification"
+        )
         images = []
 
     if isinstance(content, str):
@@ -297,9 +334,9 @@ async def post(request):
     for img in images:
         if isinstance(img, UploadFile) and img.filename:
             raw = await img.read()
-            ext = img.filename.rsplit('.', 1)[-1].lower()
-            if ext in ('png', 'jpg', 'jpeg', 'webp', 'gif'):
-                b64 = base64.b64encode(raw).decode('utf-8')
+            ext = img.filename.rsplit(".", 1)[-1].lower()
+            if ext in ("png", "jpg", "jpeg", "webp", "gif"):
+                b64 = base64.b64encode(raw).decode("utf-8")
                 image_base64_list.append(b64)
             if not content:
                 content = f"Uploaded file: {img.filename}"
@@ -325,6 +362,7 @@ async def post(request):
 
     # Return user bubble and a loading state for the assistant
     return user_bubble, ChatLoading(assistant_placeholder["id"])
+
 
 @rt("/chat/process/{msg_id}")
 async def get(msg_id: int):
@@ -468,7 +506,11 @@ async def get(msg_id: int):
                 # Signal to JS that a fresh result is live (for carryover prompt gating)
                 # and sync the hidden active-tab input so subsequent messages are
                 # routed to the correct handler.
-                Script(NotStr(f"window._vibeClassificationReady = true; var _at = document.getElementById('active-tab'); if(_at) _at.value = '{effective_tab}';")),
+                Script(
+                    NotStr(
+                        f"window._vibeClassificationReady = true; var _at = document.getElementById('active-tab'); if(_at) _at.value = '{effective_tab}';"
+                    )
+                ),
                 id="results-panel",
                 cls="vibe-panel",
                 hx_swap_oob="true",
@@ -493,7 +535,6 @@ async def get(msg_id: int):
 
     data = json.loads(msg["data"])
     return ClassificationState(data)
-
 
 
 @rt("/chat/upload")
@@ -980,7 +1021,7 @@ async def get():
     except Exception as e:
         text_data = f"Failed extracting text natively: {e}\n\n[You may still edit this manually based on the PDF view to the left.]"
 
-    return OcrVerificationPanel(primary_file, extracted_text=text_data)
+    return OcrVerificationPanel(primary_file["id"], extracted_text=text_data)
 
 
 @rt("/batch/process/confirmed")
@@ -988,7 +1029,7 @@ async def post(request):
     # After user hits "Confirm & Process" on OCR screen
     form = await request.form()
     ocr_text = form.get("ocr_text", "")
-    
+
     # Collect all summary fields (field_...) to ensure user edits are preserved
     summary_parts = []
     # Sort keys to maintain some order (Header fields first, then footer)
@@ -998,9 +1039,9 @@ async def post(request):
             # Try to restore a readable label
             label = k[6:].replace("_", " ").upper()
             summary_parts.append(f"{label}: {v}")
-    
+
     summary_text = "\n".join(summary_parts)
-    
+
     files = list(batch_files())
     primary_file = next((f for f in files if f["is_primary"]), files[0])
     ext = primary_file["filename"].split(".")[-1].lower()
@@ -1030,7 +1071,11 @@ async def post(request):
 
 @rt("/batch/verify/{file_id}")
 async def get(file_id: int):
-    """Switch to a different file in the verification panel."""
+    """Tab-switch: return only the OCR text panel for the requested file.
+
+    The PDF viewer is already in the DOM (pre-rendered on initial load) and is
+    shown/hidden instantly by client-side JS — no full panel re-render, no blink.
+    """
     files = list(batch_files())
     active_file = next((f for f in files if f["id"] == file_id), None)
     if not active_file:
@@ -1059,7 +1104,7 @@ async def get(file_id: int):
         else:
             text_data = "No preview available for this file type."
 
-    return OcrVerificationPanel(file_id, extracted_text=text_data)
+    return OcrTextPanel(text_data)
 
 
 @rt("/batch/file/{id}/stream")
@@ -1194,7 +1239,6 @@ def post(job_id: str, idx: int):
     return ItemDetailPanel(job_id, idx, item)
 
 
-
 @rt("/batch/export/{job_id}/excel")
 def get(job_id: str):
     """Excel export - uses CSV with Excel MIME type as simple implementation."""
@@ -1229,4 +1273,3 @@ if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5001))
     print(f"Starting FastHTML server on port {port}...")
     uvicorn.run(app, host="0.0.0.0", port=port)
-
