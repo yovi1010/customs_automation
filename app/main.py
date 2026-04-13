@@ -99,6 +99,9 @@ hdrs = (
     Title("Customs Assistant"),
 )
 
+# OCR text cache: file_id → extracted text, cleared on file delete or session reset
+_ocr_cache: dict[int, str] = {}
+
 # Initialize FastHTML app
 # live=False prevents the common Starlette/Uvicorn WebSocket disconnect RuntimeError on Windows.
 app, rt = fast_app(
@@ -242,6 +245,9 @@ async def post():
 
     # Clear Batch Files DB
     batch_files.delete_where()
+
+    # Clear OCR cache
+    _ocr_cache.clear()
 
     # Clear memory-based batch jobs
     batch_processor.clear_jobs()
@@ -900,6 +906,7 @@ async def post(files: list[UploadFile]):
 
 @rt("/batch/file/{id}/delete")
 def delete(id: int):
+    _ocr_cache.pop(id, None)
     batch_files.delete(id)
     # Check if primary was deleted, and if so, make the next first file primary
     remaining = list(batch_files())
@@ -969,6 +976,7 @@ async def get():
         ingestion = DocumentIngestion()
         text_data, _, _ = await ingestion.ocr_document(tmp_name)
         os.unlink(tmp_name)
+        _ocr_cache[primary_file["id"]] = text_data
     except Exception as e:
         text_data = f"Failed extracting text natively: {e}\n\n[You may still edit this manually based on the PDF view to the left.]"
 
@@ -1028,24 +1036,28 @@ async def get(file_id: int):
     if not active_file:
         return "File not found"
 
-    # Extract text for the new active file
-    ext = active_file["filename"].split(".")[-1].lower()
-    if ext in ("pdf", "png", "jpg", "jpeg", "gif", "webp"):
-        try:
-            from customs_assistant.valuation.ingestion import DocumentIngestion
-            import tempfile, os
-
-            with tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}") as tmp:
-                tmp.write(active_file["content"])
-                tmp_name = tmp.name
-
-            ingestion = DocumentIngestion()
-            text_data, _, _ = await ingestion.ocr_document(tmp_name)
-            os.unlink(tmp_name)
-        except Exception as e:
-            text_data = f"Failed extracting text natively: {e}"
+    # Use cached OCR text when available to avoid re-running OCR on every tab switch
+    if file_id in _ocr_cache:
+        text_data = _ocr_cache[file_id]
     else:
-        text_data = "No preview available for this file type."
+        ext = active_file["filename"].split(".")[-1].lower()
+        if ext in ("pdf", "png", "jpg", "jpeg", "gif", "webp"):
+            try:
+                from customs_assistant.valuation.ingestion import DocumentIngestion
+                import tempfile, os
+
+                with tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}") as tmp:
+                    tmp.write(active_file["content"])
+                    tmp_name = tmp.name
+
+                ingestion = DocumentIngestion()
+                text_data, _, _ = await ingestion.ocr_document(tmp_name)
+                os.unlink(tmp_name)
+                _ocr_cache[file_id] = text_data
+            except Exception as e:
+                text_data = f"Failed extracting text natively: {e}"
+        else:
+            text_data = "No preview available for this file type."
 
     return OcrVerificationPanel(file_id, extracted_text=text_data)
 

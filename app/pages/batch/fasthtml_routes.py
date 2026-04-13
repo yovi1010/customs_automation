@@ -637,8 +637,8 @@ window.__pdfViewers = window.__pdfViewers || {{}};
 
     // Register this viewer instance
     window.__pdfViewers[fid] = {{
-        zoomIn:   function() {{ zoomFactor = Math.min(zoomFactor + 0.25, 5.0); renderPage(currentPage); }},
-        zoomOut:  function() {{ zoomFactor = Math.max(zoomFactor - 0.25, 0.25); renderPage(currentPage); }},
+        zoomIn:   function() {{ zoomFactor = Math.min(+(zoomFactor + 0.05).toFixed(2), 5.0); renderPage(currentPage); }},
+        zoomOut:  function() {{ zoomFactor = Math.max(+(zoomFactor - 0.05).toFixed(2), 0.05); renderPage(currentPage); }},
         prevPage: function() {{ if (currentPage > 1) {{ currentPage--; renderPage(currentPage); }} }},
         nextPage: function() {{ if (pdfDoc && currentPage < pdfDoc.numPages) {{ currentPage++; renderPage(currentPage); }} }}
     }};
@@ -646,52 +646,60 @@ window.__pdfViewers = window.__pdfViewers || {{}};
     initViewer();
 }})();
 
-// Single persistent delegation handler — attached once on document, survives HTMX swaps
-document.addEventListener('click', function(e) {{
-    var btn = e.target.closest('[data-action="zoom-in"],[data-action="zoom-out"],[data-action="prev-page"],[data-action="next-page"]');
-    if (!btn) return;
-    var fid = parseInt(btn.getAttribute('data-file-id'));
-    var viewer = window.__pdfViewers && window.__pdfViewers[fid];
-    if (!viewer) return;
-    var action = btn.getAttribute('data-action');
-    if (action === 'zoom-in') viewer.zoomIn();
-    else if (action === 'zoom-out') viewer.zoomOut();
-    else if (action === 'prev-page') viewer.prevPage();
-    else if (action === 'next-page') viewer.nextPage();
-}}, false);
-
-// Drag-to-pan — lives outside the first closure so it works after HTMX swaps too
-(function() {{
-    var fid = {file_id};
-    var innerId = 'pdf-canvas-inner-' + fid;
-    var isDragging = false;
-    var dragStartX = 0, dragStartY = 0;
-    var scrollLeftStart = 0, scrollTopStart = 0;
-
-    document.addEventListener('mousedown', function(e) {{
-        var el = e.target.closest('#' + innerId);
-        if (!el) return;
-        var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
-        if (!wrapper) return;
-        isDragging = true;
-        dragStartX = e.clientX;
-        dragStartY = e.clientY;
-        scrollLeftStart = wrapper.scrollLeft;
-        scrollTopStart = wrapper.scrollTop;
-        e.preventDefault();
+// Single persistent delegation handler — registered once globally, survives HTMX swaps.
+// Guard prevents duplicate registration when the panel re-renders on tab switches.
+if (!window.__pdfClickHandlerRegistered) {{
+    window.__pdfClickHandlerRegistered = true;
+    document.addEventListener('click', function(e) {{
+        var btn = e.target.closest('[data-action="zoom-in"],[data-action="zoom-out"],[data-action="prev-page"],[data-action="next-page"]');
+        if (!btn) return;
+        var fid = parseInt(btn.getAttribute('data-file-id'));
+        var viewer = window.__pdfViewers && window.__pdfViewers[fid];
+        if (!viewer) return;
+        var action = btn.getAttribute('data-action');
+        if (action === 'zoom-in') viewer.zoomIn();
+        else if (action === 'zoom-out') viewer.zoomOut();
+        else if (action === 'prev-page') viewer.prevPage();
+        else if (action === 'next-page') viewer.nextPage();
     }}, false);
+}}
 
-    document.addEventListener('mousemove', function(e) {{
-        if (!isDragging) return;
-        var dx = dragStartX - e.clientX;
-        var dy = dragStartY - e.clientY;
-        var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
-        if (wrapper) {{ wrapper.scrollLeft = scrollLeftStart + dx; wrapper.scrollTop = scrollTopStart + dy; }}
-    }}, false);
+// Drag-to-pan — registered once per file-id to avoid duplicate handlers on tab switches.
+window.__pdfDragHandlers = window.__pdfDragHandlers || {{}};
+if (!window.__pdfDragHandlers[{file_id}]) {{
+    window.__pdfDragHandlers[{file_id}] = true;
+    (function() {{
+        var fid = {file_id};
+        var innerId = 'pdf-canvas-inner-' + fid;
+        var isDragging = false;
+        var dragStartX = 0, dragStartY = 0;
+        var scrollLeftStart = 0, scrollTopStart = 0;
 
-    document.addEventListener('mouseup', function() {{ isDragging = false; }}, false);
-    document.addEventListener('mouseleave', function() {{ isDragging = false; }}, false);
-}})();
+        document.addEventListener('mousedown', function(e) {{
+            var el = e.target.closest('#' + innerId);
+            if (!el) return;
+            var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
+            if (!wrapper) return;
+            isDragging = true;
+            dragStartX = e.clientX;
+            dragStartY = e.clientY;
+            scrollLeftStart = wrapper.scrollLeft;
+            scrollTopStart = wrapper.scrollTop;
+            e.preventDefault();
+        }}, false);
+
+        document.addEventListener('mousemove', function(e) {{
+            if (!isDragging) return;
+            var dx = dragStartX - e.clientX;
+            var dy = dragStartY - e.clientY;
+            var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
+            if (wrapper) {{ wrapper.scrollLeft = scrollLeftStart + dx; wrapper.scrollTop = scrollTopStart + dy; }}
+        }}, false);
+
+        document.addEventListener('mouseup', function() {{ isDragging = false; }}, false);
+        document.addEventListener('mouseleave', function() {{ isDragging = false; }}, false);
+    }})();
+}}
 """),
             cls="pdf-viewer-wrapper",
         )
@@ -736,17 +744,17 @@ document.addEventListener('click', function(e) {{
                     Button(
                         "Side by Side",
                         cls="seg-btn active",
-                        onclick="(function(btn){document.querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');document.getElementById('verification-left').style.display='';document.getElementById('verification-right').style.display=''})(this)",
+                        onclick="(function(btn){document.querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.removeProperty('display');r.style.removeProperty('display')})(this)",
                     ),
                     Button(
                         "Document Only",
                         cls="seg-btn",
-                        onclick="(function(btn){document.querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');document.getElementById('verification-left').style.display='';document.getElementById('verification-right').style.display='none'})(this)",
+                        onclick="(function(btn){document.querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.removeProperty('display');r.style.setProperty('display','none','important')})(this)",
                     ),
                     Button(
                         "Text Only",
                         cls="seg-btn",
-                        onclick="(function(btn){document.querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');document.getElementById('verification-left').style.display='none';document.getElementById('verification-right').style.display=''})(this)",
+                        onclick="(function(btn){document.querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.setProperty('display','none','important');r.style.removeProperty('display')})(this)",
                     ),
                     cls="segmented-control",
                 ),
