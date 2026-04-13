@@ -335,7 +335,33 @@ class ContextEngine:
         # Section-level notes (brief)
         section_notes = self.get_section_notes()
         if section_notes:
-            parts.append("# Section Legal Notes (Exclusions)\n" + section_notes[:3000])
+            if len(section_notes) > 8000:
+                affected_sections = []
+                for item in self.hs_data:
+                    if not isinstance(item, dict):
+                        continue
+                    roman_id = item.get("roman_id")
+                    if not roman_id:
+                        continue
+
+                    chapters_to_check = []
+                    if "chapters" in item:
+                        chapters_to_check = item.get("chapters", [])
+                    elif "number" in item:
+                        chapters_to_check = [item]
+
+                    for chapter in chapters_to_check:
+                        if not isinstance(chapter, dict):
+                            continue
+                        chapter_num = str(chapter.get("number", "")).zfill(2)
+                        if chapter_num in chapters:
+                            if roman_id not in affected_sections:
+                                affected_sections.append(roman_id)
+
+                logger.warning("Section notes truncated. Affected section ID(s): %s", ", ".join(affected_sections))
+                parts.append("# Section Legal Notes (Exclusions)\n" + section_notes[:8000] + "\n\n⚠️ LEGAL NOTES TRUNCATED — not all section notes could be included. Verify exclusions manually.")
+            else:
+                parts.append("# Section Legal Notes (Exclusions)\n" + section_notes)
         
         # Chapter-specific HS notes
         chapter_context = self.get_chapter_context(chapters)
