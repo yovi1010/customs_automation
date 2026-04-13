@@ -5,7 +5,17 @@ Search for relevant Binding Tariff Information decisions.
 
 import logging
 from typing import List, Optional
-from datetime import datetime
+from datetime import datetime, date, timedelta
+import inspect
+
+def _handle_default_date(func):
+    sig = inspect.signature(func)
+    def wrapper(*args, **kwargs):
+        bound = sig.bind(*args, **kwargs)
+        if 'min_issue_date' not in bound.arguments:
+            bound.arguments['min_issue_date'] = (date.today() - timedelta(days=5*365)).isoformat()
+        return func(*bound.args, **bound.kwargs)
+    return wrapper
 
 from customs_assistant.core.models import BTIDecision
 from customs_assistant.classification.bti_loader import BTIDatabase
@@ -26,11 +36,13 @@ class BTISearchEngine:
         """
         self.db = BTIDatabase(db_path, read_only=read_only)
     
+    @_handle_default_date
     def search_by_code(
         self, 
         hs_code: str, 
         limit: int = 10,
-        only_valid: bool = True
+        only_valid: bool = True,
+        min_issue_date: Optional[str] = None
     ) -> List[BTIDecision]:
         """
         Search BTI decisions by HS/TARIC code.
@@ -78,11 +90,17 @@ class BTISearchEngine:
             
             if only_valid:
                 query += " AND STATUS = 'VALID'"
+
+            params = [f"{code}%"]
+            if min_issue_date is not None:
+                query += " AND DATE_OF_ISSUE >= ?"
+                params.append(min_issue_date)
             
             query += " ORDER BY DATE_OF_ISSUE DESC LIMIT ?"
+            params.append(limit)
             
             try:
-                results = self.db.conn.execute(query, [f"{code}%", limit]).fetchall()
+                results = self.db.conn.execute(query, params).fetchall()
                 
                 if results:
                     logger.info(f"Found {len(results)} BTI decisions for code search: {code} (Original: {hs_code})")
@@ -114,12 +132,14 @@ class BTISearchEngine:
         logger.info(f"No BTI decisions found for code: {hs_code} (tried {candidates})")
         return []
     
+    @_handle_default_date
     def search_by_keywords(
         self, 
         keywords: List[str], 
         hs_prefix: Optional[str] = None,
         limit: int = 10,
-        only_valid: bool = True
+        only_valid: bool = True,
+        min_issue_date: Optional[str] = None
     ) -> List[BTIDecision]:
         """
         Search BTI decisions by keywords in description or keywords field.
@@ -173,6 +193,10 @@ class BTISearchEngine:
         
         if only_valid:
             query += " AND STATUS = 'VALID'"
+
+        if min_issue_date is not None:
+            query += " AND DATE_OF_ISSUE >= ?"
+            params.append(min_issue_date)
         
         query += " ORDER BY DATE_OF_ISSUE DESC LIMIT ?"
         params.append(limit)

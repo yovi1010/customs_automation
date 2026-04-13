@@ -30,7 +30,7 @@ class TestBTILogic:
             # Keyword match item
             ["FR456", "FR", "2024-02-01", "", "02023050", "Justification 2", "VALID", "", "", "fr", "Paris", "2024-02-01", "", "Frozen beef", "meat"],
             # Invalid item
-            ["IT789", "IT", "2020-01-01", "2021-01-01", "85171300", "Expired", "INVALID", "", "", "it", "Rome", "2020-01-01", "", "Old phone", "phone"]
+            ["IT789", "IT", "2010-01-01", "2021-01-01", "85171300", "Expired", "INVALID", "", "", "it", "Rome", "2010-01-01", "", "Old phone", "phone"]
         ]
         
         with open(csv_file, 'w', newline='', encoding='utf-8') as f:
@@ -114,9 +114,40 @@ class TestBTILogic:
             
             # Multiple results checks (if we had more data)
             # Check including invalid
-            results = engine.search_by_keywords(["phone"], only_valid=False)
+            results = engine.search_by_keywords(["phone"], only_valid=False, min_issue_date=None)
             assert len(results) == 2 # DE123 and IT789
+        finally:
+            engine.close()
+
+    def test_search_engine_date_filter(self, bti_data_dir, db_path):
+        """Test searching with date filters."""
+        db = BTIDatabase(db_path)
+        db.load_csvs(str(bti_data_dir))
+        db.close()
+
+        engine = BTISearchEngine(db_path)
+        try:
+            # 1. Default filter (should be ~5 years ago, excluding 2010 item)
+            results = engine.search_by_code("85171300", only_valid=False)
+            assert len(results) == 1
+            assert results[0].bti_reference == "DE123"
+
+            # 2. Specific date
+            results = engine.search_by_code("85171300", only_valid=False, min_issue_date="2015-01-01")
+            assert len(results) == 1
+            assert results[0].bti_reference == "DE123"
+
+            # 3. None explicit (should include 2010 item)
+            results = engine.search_by_code("85171300", only_valid=False, min_issue_date=None)
+            assert len(results) == 2
+
+            # Similar test for keywords
+            results = engine.search_by_keywords(["phone"], only_valid=False)
+            assert len(results) == 1
+            assert results[0].bti_reference == "DE123"
             
+            results = engine.search_by_keywords(["phone"], only_valid=False, min_issue_date=None)
+            assert len(results) == 2
         finally:
             engine.close()
 
