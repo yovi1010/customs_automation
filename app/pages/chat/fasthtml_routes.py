@@ -16,52 +16,100 @@ def _render_markdown(text):
     if not text:
         return ""
     html = text
-    html = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', html)
-    html = re.sub(r'\*(.+?)\*', r'<em>\1</em>', html)
-    html = re.sub(r'^- (.+)$', r'<li>\1</li>', html, flags=re.MULTILINE)
-    html = re.sub(r'(<li>.*?</li>(\s*<li>.*?</li>)*)', r'<ul>\1</ul>', html, flags=re.DOTALL)
-    html = re.sub(r'\n{2,}', '</p><p>', html)
-    html = html.replace('\n', '<br>')
-    html = f'<p>{html}</p>' if not html.startswith('<') else html
+    html = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", html)
+    html = re.sub(r"\*(.+?)\*", r"<em>\1</em>", html)
+    html = re.sub(r"^- (.+)$", r"<li>\1</li>", html, flags=re.MULTILINE)
+    html = re.sub(
+        r"(<li>.*?</li>(\s*<li>.*?</li>)*)", r"<ul>\1</ul>", html, flags=re.DOTALL
+    )
+    html = re.sub(r"\n{2,}", "</p><p>", html)
+    html = html.replace("\n", "<br>")
+    html = f"<p>{html}</p>" if not html.startswith("<") else html
     return html
 
 
-def _parse_reasoning(reasoning_text):
-    """Parse reasoning text that may be JSON into structured FastHTML elements.
+def _parse_reasoning(reasoning_data):
+    """Parse reasoning data into structured FastHTML elements.
 
-    If the text is valid JSON with known keys (taric_code, description,
-    reasoning, confidence), render each field with appropriate styling.
-    Otherwise fall back to styled body-text rendering.
+    Accepts either:
+    - A dict (full classification data) — preferred, can access confidence_reasoning
+    - A string (legacy JSON string) — backward compatibility
+
+    Priority:
+    1. Extract confidence_reasoning and render as human-readable body text (Ideal State)
+    2. Fall back to reasoning/reasoning_text/explanation fields
+    3. If data cannot be parsed, display formatted key-value list (Fallback UI)
+       - Keys: Slate-900 Bold (#0F172A, 600 weight)
+       - Values: Slate-700 Regular (#334155, 400 weight)
     """
-    if not reasoning_text:
+    # Handle dict input (preferred path)
+    if isinstance(reasoning_data, dict):
+        data = reasoning_data
+    # Handle string input (legacy — attempt JSON parse)
+    elif isinstance(reasoning_data, str):
+        if not reasoning_data:
+            return P("No reasoning provided.", cls="text-muted fst-italic")
+        try:
+            data = json.loads(reasoning_data)
+            if not isinstance(data, dict):
+                raise ValueError("Expected a JSON object")
+        except (json.JSONDecodeError, ValueError):
+            # Not JSON — render as styled body text
+            return Div(
+                NotStr(_render_markdown(reasoning_data)), cls="vibe-reasoning-text"
+            )
+    else:
         return P("No reasoning provided.", cls="text-muted fst-italic")
 
-    # Attempt JSON parse
-    try:
-        data = json.loads(reasoning_text)
-        if not isinstance(data, dict):
-            raise ValueError("Expected a JSON object")
-    except (json.JSONDecodeError, ValueError):
-        # Not JSON — render as styled body text
-        return Div(NotStr(_render_markdown(reasoning_text)), cls="vibe-reasoning-text")
+    # At this point, data is a dict
 
     # Build structured view from known JSON keys
     elements = []
 
-    # taric_code → monospace styled
+    # PRIORITY 1: confidence_reasoning → render as primary body text (Ideal State per Ticket 3)
+    confidence_reasoning = data.get("confidence_reasoning")
+    if confidence_reasoning:
+        elements.append(
+            Div(
+                NotStr(_render_markdown(str(confidence_reasoning))),
+                cls="vibe-reasoning-body",
+            ),
+        )
+
+    # PRIORITY 2: Fallback to reasoning/reasoning_text/explanation if no confidence_reasoning
+    if not confidence_reasoning:
+        reasoning_body = (
+            data.get("reasoning")
+            or data.get("reasoning_text")
+            or data.get("explanation")
+        )
+        if reasoning_body:
+            elements.append(
+                Div(
+                    NotStr(_render_markdown(str(reasoning_body))),
+                    cls="vibe-reasoning-body",
+                )
+            )
+
+    # Secondary fields: taric_code → monospace styled
     taric_code = data.get("taric_code") or data.get("taric_code_formatted")
     if taric_code:
-        elements.append(Div(Span(str(taric_code), cls="vibe-reasoning-code"), cls="vibe-reasoning-field"))
+        elements.append(
+            Div(
+                Span(str(taric_code), cls="vibe-reasoning-code"),
+                cls="vibe-reasoning-field",
+            )
+        )
 
     # description → body text
     description = data.get("description")
     if description:
-        elements.append(Div(Span(str(description), cls="vibe-reasoning-body"), cls="vibe-reasoning-field"))
-
-    # reasoning → body text
-    reasoning_body = data.get("reasoning") or data.get("reasoning_text") or data.get("explanation")
-    if reasoning_body:
-        elements.append(Div(NotStr(_render_markdown(str(reasoning_body))), cls="vibe-reasoning-body"), cls="vibe-reasoning-field")
+        elements.append(
+            Div(
+                Span(str(description), cls="vibe-reasoning-body"),
+                cls="vibe-reasoning-field",
+            )
+        )
 
     # confidence → semantic badge
     confidence = data.get("confidence")
@@ -72,26 +120,58 @@ def _parse_reasoning(reasoning_text):
             conf_cls = "vibe-conf-high"
         elif conf_val == "medium":
             conf_cls = "vibe-conf-medium"
-        elements.append(Div(Span(str(confidence).upper(), cls=f"vibe-reasoning-badge {conf_cls}"), cls="vibe-reasoning-field"))
+        elements.append(
+            Div(
+                Span(str(confidence).upper(), cls=f"vibe-reasoning-badge {conf_cls}"),
+                cls="vibe-reasoning-field",
+            )
+        )
 
-    # Any remaining unknown keys → key/value rows
-    known_keys = {"taric_code", "taric_code_formatted", "description", "reasoning", "reasoning_text", "explanation", "confidence"}
+    # Fallback UI: Any remaining unknown keys → key/value rows
+    # Keys in Slate-900 Bold, Values in Slate-700 Regular
+    # Exclude fields that have their own accordions or are complex structures
+    known_keys = {
+        "taric_code",
+        "taric_code_formatted",
+        "description",
+        "reasoning",
+        "reasoning_text",
+        "explanation",
+        "confidence",
+        "confidence_reasoning",
+        # Fields with their own accordions/sections
+        "alternatives",
+        "bti_references",
+        "ecj_rulings",
+        "legal_notes_used",  # Has its own accordion
+        # Complex nested structures not suitable for simple key-value display
+        "needs_clarification",
+        "clarification_question",
+        "clarification_reason",
+        "best_guess_code",
+        "best_guess_description",
+    }
     for key, value in data.items():
         if key not in known_keys and value:
-            elements.append(Div(
-                Span(f"{key}: ", cls="vibe-reasoning-label"),
-                Span(str(value), cls="vibe-reasoning-body"),
-                cls="vibe-reasoning-field"
-            ))
+            elements.append(
+                Div(
+                    Span(f"{key}: ", cls="vibe-reasoning-fallback-label"),
+                    Span(str(value), cls="vibe-reasoning-fallback-value"),
+                    cls="vibe-reasoning-fallback-row",
+                )
+            )
 
     if not elements:
-        return Div(NotStr(_render_markdown(reasoning_text)), cls="vibe-reasoning-text")
+        # No structured content found — render raw data as fallback
+        raw_str = str(reasoning_data)
+        return Div(NotStr(_render_markdown(raw_str)), cls="vibe-reasoning-text")
 
     return Div(*elements, cls="vibe-reasoning-structured")
 
 
 # --- Customs Hierarchy JSON Lookup ---
 _hierarchy_data = None
+
 
 def _find_hierarchy_json() -> Path | None:
     """
@@ -101,7 +181,13 @@ def _find_hierarchy_json() -> Path | None:
                                 common .git dir in the main project root
       3. Installed package    — data is bundled inside the installed package
     """
-    _rel = Path("src") / "customs_assistant" / "data" / "hs_notes" / "customs_hierarchy.json"
+    _rel = (
+        Path("src")
+        / "customs_assistant"
+        / "data"
+        / "hs_notes"
+        / "customs_hierarchy.json"
+    )
 
     # Walk up the directory tree from this source file
     cursor = Path(__file__).resolve().parent
@@ -117,7 +203,7 @@ def _find_hierarchy_json() -> Path | None:
             try:
                 content = git_entry.read_text(encoding="utf-8").strip()
                 if content.startswith("gitdir:"):
-                    gitdir_str = content[len("gitdir:"):].strip()
+                    gitdir_str = content[len("gitdir:") :].strip()
                     gitdir = Path(gitdir_str)
                     if not gitdir.is_absolute():
                         gitdir = (cursor / gitdir).resolve()
@@ -143,7 +229,7 @@ def _load_hierarchy():
     try:
         hier_path = _find_hierarchy_json()
         if hier_path:
-            with open(hier_path, encoding='utf-8') as f:
+            with open(hier_path, encoding="utf-8") as f:
                 _hierarchy_data = json.load(f)
         else:
             _hierarchy_data = []
@@ -164,73 +250,79 @@ def _get_hierarchy_descriptions(clean_taric):
     descs = {}
     try:
         data = _load_hierarchy()
-        chapter_int   = str(int(clean_taric[:2]))           # "04" -> "4", "44" -> "44"
-        chapter_padded = clean_taric[:2]                    # "44"
-        heading_code  = clean_taric[:4]                     # e.g. "4415"
-        sub_code      = f"{clean_taric[:4]}.{clean_taric[4:6]}"  # e.g. "4415.20"
+        chapter_int = str(int(clean_taric[:2]))  # "04" -> "4", "44" -> "44"
+        chapter_padded = clean_taric[:2]  # "44"
+        heading_code = clean_taric[:4]  # e.g. "4415"
+        sub_code = f"{clean_taric[:4]}.{clean_taric[4:6]}"  # e.g. "4415.20"
 
         # Collect all chapter candidates (may be duplicated with different completeness)
         candidates = []
         for section in data:
-            for chapter in section.get('chapters', []):
-                ch_num = str(chapter.get('number', ''))
+            for chapter in section.get("chapters", []):
+                ch_num = str(chapter.get("number", ""))
                 if ch_num in (chapter_int, chapter_padded):
                     candidates.append(chapter)
 
         # Prefer the candidate that has the most headings (richest data)
-        candidates.sort(key=lambda c: len(c.get('headings', [])), reverse=True)
+        candidates.sort(key=lambda c: len(c.get("headings", [])), reverse=True)
 
         for chapter in candidates:
-            raw_title = chapter.get('title', '').strip()
+            raw_title = chapter.get("title", "").strip()
             # Strip appended legal notes: everything from " Notes." / " Note." onwards
-            for _sep in (' Notes.', ' Note.', '\n'):
+            for _sep in (" Notes.", " Note.", "\n"):
                 if _sep in raw_title:
                     raw_title = raw_title.split(_sep)[0].strip()
                     break
-            if raw_title and 'chapter' not in descs:
-                descs['chapter'] = raw_title
+            if raw_title and "chapter" not in descs:
+                descs["chapter"] = raw_title
 
-            for heading in chapter.get('headings', []):
-                if heading.get('code', '') == heading_code:
-                    descs['heading'] = heading.get('description', '').rstrip('.')
-                    for sub in heading.get('subheadings', []):
-                        if sub.get('code', '') == sub_code:
-                            descs['subheading'] = (
-                                sub.get('description', '').strip().lstrip('- ').rstrip('.')
+            for heading in chapter.get("headings", []):
+                if heading.get("code", "") == heading_code:
+                    descs["heading"] = heading.get("description", "").rstrip(".")
+                    for sub in heading.get("subheadings", []):
+                        if sub.get("code", "") == sub_code:
+                            descs["subheading"] = (
+                                sub.get("description", "")
+                                .strip()
+                                .lstrip("- ")
+                                .rstrip(".")
                             )
                             break
                     break  # found the heading we need
 
-            if 'heading' in descs:
+            if "heading" in descs:
                 break  # no need to check further candidates
     except Exception:
         pass
     return descs
 
+
 # Phase 1: Simple Database for Session-based chat history
-db = database('data/chat_history.db')
+db = database("data/chat_history.db")
 messages = db.t.messages
-    
+
 # Ensure table exists and has all columns
 if messages not in db.t:
     messages.create(
-        id=int, 
-        role=str, 
-        content=str, 
+        id=int,
+        role=str,
+        content=str,
         timestamp=str,
-        data=str,         # JSON string for structured data
-        image_base64=str, # For multi-modal input processing
-        pk='id'
+        data=str,  # JSON string for structured data
+        image_base64=str,  # For multi-modal input processing
+        pk="id",
     )
 else:
     # Manual migration for existing database
     cols = [c.name for c in messages.columns]
-    if 'data' not in cols:
-        db.execute('ALTER TABLE messages ADD COLUMN data TEXT')
-    if 'image_base64' not in cols:
-        db.execute('ALTER TABLE messages ADD COLUMN image_base64 TEXT')
-    if 'module' not in cols:
-        db.execute("ALTER TABLE messages ADD COLUMN module TEXT DEFAULT 'classification'")
+    if "data" not in cols:
+        db.execute("ALTER TABLE messages ADD COLUMN data TEXT")
+    if "image_base64" not in cols:
+        db.execute("ALTER TABLE messages ADD COLUMN image_base64 TEXT")
+    if "module" not in cols:
+        db.execute(
+            "ALTER TABLE messages ADD COLUMN module TEXT DEFAULT 'classification'"
+        )
 # Mock some data if the table is empty
 if not list(messages()):
     messages.insert(role="assistant", content="welcome", timestamp="19:00:00")
@@ -253,9 +345,12 @@ _TAB_WELCOME_COPY = {
     ),
 }
 
+
 def WelcomeCard(tab: str = "classification", oob: bool = False):
     """Tab-aware welcome message rendered in the left chat panel."""
-    title, body, prompt = _TAB_WELCOME_COPY.get(tab, _TAB_WELCOME_COPY["classification"])
+    title, body, prompt = _TAB_WELCOME_COPY.get(
+        tab, _TAB_WELCOME_COPY["classification"]
+    )
 
     card = Div(
         Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
@@ -263,11 +358,14 @@ def WelcomeCard(tab: str = "classification", oob: bool = False):
             P(f"👋 {title}", cls="font-semibold text-slate-900 mb-2"),
             P(body, cls="text-slate-600 mb-3"),
             P(prompt, cls="font-medium text-slate-900"),
-            P("Describe it in detail (material, function, intended use) or upload an image.", cls="text-xs text-slate-500 mt-1 italic"),
-            cls="vibe-welcome-card"
+            P(
+                "Describe it in detail (material, function, intended use) or upload an image.",
+                cls="text-xs text-slate-500 mt-1 italic",
+            ),
+            cls="vibe-welcome-card",
         ),
         cls="vibe-msg animate-in",
-        id="welcome-card"
+        id="welcome-card",
     )
 
     if oob:
@@ -275,49 +373,53 @@ def WelcomeCard(tab: str = "classification", oob: bool = False):
         return Div(card, hx_swap_oob="true", style="display:none;")
     return card
 
+
 def ChatHistoryContent(module: str = "classification"):
     """Render full chat area content (welcome card + messages) for a given module."""
     module_msgs = [
-        m for m in messages()
-        if (m.get('module') or 'classification') == module and m.get('content') != 'welcome'
+        m
+        for m in messages()
+        if (m.get("module") or "classification") == module
+        and m.get("content") != "welcome"
     ]
     return Div(
         WelcomeCard(module),
         *[ChatMessage(m) for m in module_msgs],
         id="chat-area",
-        cls="vibe-chat-area"
+        cls="vibe-chat-area",
     )
 
 
 def ChatMessage(msg):
     """Component to render a single message bubble following Vibe UI."""
-    is_user = msg['role'] == "user"
-    is_welcome = msg['content'] == "welcome"
+    is_user = msg["role"] == "user"
+    is_welcome = msg["content"] == "welcome"
     data = None
-    if msg.get('data'):
+    if msg.get("data"):
         try:
-            data = json.loads(msg['data'])
+            data = json.loads(msg["data"])
         except:
             pass
-    
+
     avatar_icon = "bi-person" if is_user else "bi-box-seam"
-    
+
     if is_welcome:
         return WelcomeCard()
 
     if is_user:
         return Div(
-            Div(msg['content'], cls="vibe-bubble vibe-user-bubble animate-in"),
+            Div(msg["content"], cls="vibe-bubble vibe-user-bubble animate-in"),
+            Div(I(cls="bi bi-person"), cls="vibe-avatar"),
             cls="vibe-msg vibe-msg-user animate-in slide-in-from-right-4",
-            id=f"msg-{msg['id']}"
+            id=f"msg-{msg['id']}",
         )
 
     # Bot Message - Check if it's a classification result
-    if data and data.get('classification'):
-        c = data['classification']
-        taric = c.get('taric_code_formatted') or c.get('taric_code')
-        desc = c.get('description')
-        
+    if data and data.get("classification"):
+        c = data["classification"]
+        taric = c.get("taric_code_formatted") or c.get("taric_code")
+        desc = c.get("description")
+
         # Classification Card - Ticket 5.1: Flattened structure
         card = Div(
             Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
@@ -325,23 +427,29 @@ def ChatMessage(msg):
                 Div(
                     I(cls="bi bi-check-circle-fill text-success me-2"),
                     Span("Classification Complete", cls="font-medium text-slate-900"),
-                    cls="flex items-center gap-2 mb-2"
+                    cls="flex items-center gap-2 mb-2",
                 ),
-                P("Based on your description, here is the suggested classification:", cls="vibe-classification-intro mb-3"),
+                P(
+                    "Based on your description, here is the suggested classification:",
+                    cls="vibe-classification-intro mb-3",
+                ),
                 Div(
-                    Div(taric, cls="vibe-taric-text"),
-                    Div(desc, cls="vibe-taric-pill-desc"),
-                    Button("View Details →", cls="vibe-details-btn",
-                           onclick="event.preventDefault(); htmx.ajax('GET', '/chat/tabs/classification', {target: '#results-panel', swap: 'innerHTML'}); document.querySelectorAll('.vibe-tab-btn').forEach(b => b.classList.remove('active')); document.querySelector('[onclick*=\\'/chat/tabs/classification\\']').classList.add('active');"),
-                    cls="vibe-taric-pill"
+                    Span(taric, cls="vibe-taric-code-text"),
+                    Div(desc, cls="vibe-taric-chat-desc"),
+                    Button(
+                        "View Details →",
+                        cls="vibe-details-btn",
+                        onclick="event.preventDefault(); htmx.ajax('GET', '/chat/tabs/classification', {target: '#results-panel', swap: 'innerHTML'}); document.querySelectorAll('.vibe-tab-btn').forEach(b => b.classList.remove('active')); document.querySelector('[onclick*=\\'/chat/tabs/classification\\']').classList.add('active');",
+                    ),
+                    cls="vibe-taric-chat-card",
                 ),
             ),
             cls="vibe-msg animate-in slide-in-from-left-4 mb-2",
-            id=f"msg-{msg['id']}"
+            id=f"msg-{msg['id']}",
         )
-        
+
         # Follow-up prompt bubble if present
-        prompt = data.get('input_prompt')
+        prompt = data.get("input_prompt")
         if prompt:
             prompt_bubble = Div(
                 Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
@@ -349,16 +457,20 @@ def ChatMessage(msg):
                 cls="vibe-msg animate-in slide-in-from-left-4",
             )
             return card, prompt_bubble
-            
+
         return card
 
     # Default Bot Message — render markdown for rich formatting
     return Div(
         Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
-        Div(NotStr(_render_markdown(msg['content'])), cls="vibe-bubble vibe-assistant-bubble animate-in"),
+        Div(
+            NotStr(_render_markdown(msg["content"])),
+            cls="vibe-bubble vibe-assistant-bubble animate-in",
+        ),
         cls="vibe-msg animate-in slide-in-from-left-4",
-        id=f"msg-{msg['id']}"
+        id=f"msg-{msg['id']}",
     )
+
 
 def ChatLoading(msg_id):
     """Component to render a loading state for the assistant."""
@@ -366,26 +478,38 @@ def ChatLoading(msg_id):
     bubble = Div(
         Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
         Div(
-            Span(Span(cls="vibe-analyzing-dot"), Span(cls="vibe-analyzing-dot"), Span(cls="vibe-analyzing-dot"), cls="vibe-analyzing-dots"),
+            Span(
+                Span(cls="vibe-analyzing-dot"),
+                Span(cls="vibe-analyzing-dot"),
+                Span(cls="vibe-analyzing-dot"),
+                cls="vibe-analyzing-dots",
+            ),
             "Analyzing...",
-            cls="vibe-analyzing-bubble"
+            cls="vibe-analyzing-bubble",
         ),
         cls="vibe-msg animate-in",
         id=f"msg-{msg_id}",
         hx_get=f"/chat/process/{msg_id}",
         hx_trigger="load",
-        hx_swap="outerHTML"
+        hx_swap="outerHTML",
     )
 
-    oob_panel = Div(LoadingState(), id="result-content", cls="vibe-panel-content", hx_swap_oob="true")
+    oob_panel = Div(
+        LoadingState(),
+        id="result-content",
+        cls="vibe-panel-content",
+        hx_swap_oob="true",
+    )
 
     return bubble, oob_panel
+
 
 _TAB_PLACEHOLDERS = {
     "classification": "Describe the product to classify or drop a file...",
     "origin": "Describe the product or provide a TARIC code to check its origin...",
     "valuation": "Describe the product or provide an invoice value to calculate duties...",
 }
+
 
 def TabButton(label, icon_cls, active=False, url=None, target=None, swap=None):
     """
@@ -394,7 +518,8 @@ def TabButton(label, icon_cls, active=False, url=None, target=None, swap=None):
     Using non-hx_ parameter names to prevent FastHTML from adding them as hx-* attributes.
     """
     cls = "vibe-tab-btn"
-    if active: cls += " active"
+    if active:
+        cls += " active"
     # Derive tab key from url (e.g. "/chat/tabs/classification" → "classification")
     tab_key = url.split("/")[-1] if url else "classification"
     placeholder = _TAB_PLACEHOLDERS.get(tab_key, _TAB_PLACEHOLDERS["classification"])
@@ -402,7 +527,7 @@ def TabButton(label, icon_cls, active=False, url=None, target=None, swap=None):
         I(cls=f"bi {icon_cls}"),
         label,
         cls=cls,
-        onclick=f"vibeTabClick(event, this, '{tab_key}', '{url}', '{target}', '{swap}', '{placeholder}')"
+        onclick=f"vibeTabClick(event, this, '{tab_key}', '{url}', '{target}', '{swap}', '{placeholder}')",
     )
 
 
@@ -415,61 +540,78 @@ def CarryoverInlinePrompt(tab: str, taric: str, desc: str = ""):
         Div(
             Div(
                 Div(
-                    I(cls="bi bi-arrow-left-right", style="font-size: 1.25rem; color: var(--vibe-blue-600);"),
+                    I(
+                        cls="bi bi-arrow-left-right",
+                        style="font-size: 1.25rem; color: var(--vibe-blue-600);",
+                    ),
                     Div(
-                        P("Carry over existing data?", cls="vibe-inline-prompt-title mb-1"),
+                        P(
+                            "Carry over existing data?",
+                            cls="vibe-inline-prompt-title mb-1",
+                        ),
                         Div(
                             "Active classification: ",
                             Span(taric, cls="vibe-inline-taric-pill"),
                             Span(f" — {desc}" if desc else "", cls="text-slate-500"),
-                            cls="vibe-inline-meta"
+                            cls="vibe-inline-meta",
                         ),
                         P(
                             f"Do you want to use this classification for the {tab_label} assessment, or start a fresh one?",
-                            cls="vibe-inline-body mb-4"
+                            cls="vibe-inline-body mb-4",
                         ),
                     ),
-                    style="display: flex; gap: 0.75rem; align-items: flex-start;"
+                    style="display: flex; gap: 0.75rem; align-items: flex-start;",
                 ),
                 Div(
                     Button(
                         "Use this TARIC code",
                         cls="vibe-inline-btn vibe-inline-btn-primary",
                         onclick="vibeInlineUseExisting()",
-                        type="button"
+                        type="button",
                     ),
                     Button(
                         "Start fresh",
                         cls="vibe-inline-btn vibe-inline-btn-secondary",
                         onclick="vibeInlineStartFresh()",
-                        type="button"
+                        type="button",
                     ),
-                    cls="vibe-inline-actions"
+                    cls="vibe-inline-actions",
                 ),
-                cls="vibe-inline-prompt"
+                cls="vibe-inline-prompt",
             ),
             id="carryover-prompt-box",
-            cls="vibe-inline-prompt-box"
+            cls="vibe-inline-prompt-box",
         ),
         id="carryover-prompt",
-        cls="vibe-inline-prompt-container"
+        cls="vibe-inline-prompt-container",
     )
+
 
 def LoadingState():
     """Skeleton loader that mimics the shape of the final classification result card."""
     return Div(
         # Header line — mimics "Classification Complete"
-        Div(cls="vibe-skeleton-bar vibe-skeleton-bar-sm", style="width: 55%; margin-bottom: 0.75rem;"),
+        Div(
+            cls="vibe-skeleton-bar vibe-skeleton-bar-sm",
+            style="width: 55%; margin-bottom: 0.75rem;",
+        ),
         # Intro text line
-        Div(cls="vibe-skeleton-bar vibe-skeleton-bar-xs", style="width: 80%; margin-bottom: 1.25rem;"),
+        Div(
+            cls="vibe-skeleton-bar vibe-skeleton-bar-xs",
+            style="width: 80%; margin-bottom: 1.25rem;",
+        ),
         # TARIC code pill placeholder
         Div(
-            Div(cls="vibe-skeleton-bar vibe-skeleton-bar-lg", style="width: 40%; margin-bottom: 0.5rem;"),
+            Div(
+                cls="vibe-skeleton-bar vibe-skeleton-bar-lg",
+                style="width: 40%; margin-bottom: 0.5rem;",
+            ),
             Div(cls="vibe-skeleton-bar vibe-skeleton-bar-xs", style="width: 65%;"),
-            cls="vibe-skeleton-pill"
+            cls="vibe-skeleton-pill",
         ),
-        cls="vibe-skeleton-container"
+        cls="vibe-skeleton-container",
     )
+
 
 def Accordion(title, content, id, icon=None):
     # Ticket 10: unified card style matching CollapsibleSection
@@ -484,13 +626,18 @@ def Accordion(title, content, id, icon=None):
         Div(
             icon,
             Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;"),
-            style="display:flex; align-items:center; gap:0.5rem;"
-        ) if icon else Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;")
+            style="display:flex; align-items:center; gap:0.5rem;",
+        )
+        if icon
+        else Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;")
     )
     return Div(
         Button(
             title_el,
-            I(cls="bi bi-chevron-down", style="font-size:0.75rem; color:#94A3B8; flex-shrink:0;"),
+            I(
+                cls="bi bi-chevron-down",
+                style="font-size:0.75rem; color:#94A3B8; flex-shrink:0;",
+            ),
             type="button",
             onclick=toggle_js,
             style=(
@@ -498,11 +645,12 @@ def Accordion(title, content, id, icon=None):
                 "padding:0.75rem 1rem; background:transparent;"
                 "border:none; border-bottom:1px solid #E2E8F0; cursor:pointer;"
                 "outline:none; box-shadow:none;"
-            )
+            ),
         ),
         Div(content, id=id, style="display:none;"),
-        style="background:#F8F9FA; border-radius:8px; overflow:hidden;"
+        style="background:#F8F9FA; border-radius:8px; overflow:hidden;",
     )
+
 
 def HierarchyItem(label, description=None, is_last=False):
     """Component to render a level in the classification hierarchy."""
@@ -516,8 +664,12 @@ def HierarchyItem(label, description=None, is_last=False):
         label_style = "font-size:0.875rem; font-weight:600; color:#1E293B;"
 
     desc_el = (
-        Span(f" — {description}", style="color:#64748B; font-weight:400; font-size:0.875rem;")
-        if description else None
+        Span(
+            f" — {description}",
+            style="color:#64748B; font-weight:400; font-size:0.875rem;",
+        )
+        if description
+        else None
     )
 
     box_style = "padding:0.125rem 0.375rem;"
@@ -526,12 +678,8 @@ def HierarchyItem(label, description=None, is_last=False):
 
     return Div(
         Div(style=line_style),
-        Div(
-            Span(label, style=label_style),
-            desc_el,
-            style=box_style
-        ),
-        style="display: flex; align-items: flex-start; gap: 1rem;"
+        Div(Span(label, style=label_style), desc_el, style=box_style),
+        style="display: flex; align-items: flex-start; gap: 1rem;",
     )
 
 
@@ -553,46 +701,62 @@ def CollapsibleSection(title, content_id, content, initially_open=True):
             onclick=toggle_js,
             style=(
                 "width:100%; display:flex; justify-content:space-between; align-items:center;"
-                "padding:0.75rem 1rem; background:transparent;"
+                "padding:0.75rem 1rem; background:#FFFFFF;"
                 "border:none; border-bottom:1px solid #E2E8F0; cursor:pointer;"
                 "outline:none; box-shadow:none;"
-            )
+            ),
         ),
         Div(content, id=content_id, style=body_style),
-        style="background:#F8F9FA; border-radius:10px; overflow:hidden; margin-bottom:1rem;"
+        style="background:#FFFFFF; border:1px solid #E2E8F0; border-radius:8px; overflow:hidden; margin-bottom:1rem;",
     )
+
 
 def ErrorState(error_message):
     """Component to show a friendly error state in the results panel."""
     return Div(
         Div(
-            I(cls="bi bi-exclamation-triangle-fill text-red-500 mb-4", style="font-size: 3rem;"),
-            H3("Something went wrong", cls="fw-bold text-slate-900 mb-2"),
-            P("We encountered an error while processing your request.", cls="text-slate-600 mb-4"),
-            Div(
-                P(Strong("Technical Details:"), cls="text-xs text-red-800 uppercase mb-1 text-start"),
-                Div(error_message, cls="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900 font-monospace text-start"),
-                cls="mb-6 w-100"
+            I(
+                cls="bi bi-exclamation-triangle-fill text-red-500 mb-4",
+                style="font-size: 3rem;",
             ),
-            Button("Try Again", cls="vibe-details-btn", onclick="window.location.reload()"),
-            cls="d-flex flex-column align-items-center text-center p-5 bg-white rounded-4 border border-slate-200 shadow-sm"
+            H3("Something went wrong", cls="fw-bold text-slate-900 mb-2"),
+            P(
+                "We encountered an error while processing your request.",
+                cls="text-slate-600 mb-4",
+            ),
+            Div(
+                P(
+                    Strong("Technical Details:"),
+                    cls="text-xs text-red-800 uppercase mb-1 text-start",
+                ),
+                Div(
+                    error_message,
+                    cls="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900 font-monospace text-start",
+                ),
+                cls="mb-6 w-100",
+            ),
+            Button(
+                "Try Again", cls="vibe-details-btn", onclick="window.location.reload()"
+            ),
+            cls="d-flex flex-column align-items-center text-center p-5 bg-white rounded-4 border border-slate-200 shadow-sm",
         ),
         id="result-content",
-        cls="vibe-panel-content p-8 animate-in fade-in"
+        cls="vibe-panel-content p-8 animate-in fade-in",
     )
 
-def ClassificationState(data):
-    c = data.get('classification', {})
-    ecj_rulings = data.get('ecj_rulings', [])
-    bti_refs = c.get('bti_references', [])
 
-    taric = c.get('taric_code_formatted') or c.get('taric_code', 'N/A')
-    desc = c.get('description', 'N/A')
-    reasoning = c.get('reasoning', '')
-    confidence = c.get('confidence', 'low')
+def ClassificationState(data):
+    c = data.get("classification", {})
+    ecj_rulings = data.get("ecj_rulings", [])
+    bti_refs = c.get("bti_references", [])
+
+    taric = c.get("taric_code_formatted") or c.get("taric_code", "N/A")
+    desc = c.get("description", "N/A")
+    reasoning = c.get("reasoning", "")
+    confidence = c.get("confidence", "low")
 
     # Standardize confidence label (handle Enum or string)
-    conf_val = getattr(confidence, 'value', str(confidence)).lower()
+    conf_val = getattr(confidence, "value", str(confidence)).lower()
     confidence_label = conf_val.upper()
     conf_cls = "vibe-conf-high"
     conf_icon = "bi-check-circle-fill"
@@ -603,7 +767,7 @@ def ClassificationState(data):
         conf_cls = "vibe-conf-low"
         conf_icon = "bi-x-circle-fill"
 
-    alternatives = c.get('alternatives', [])
+    alternatives = c.get("alternatives", [])
 
     # Build hierarchy with descriptions from JSON
     clean_taric = "".join(filter(str.isdigit, taric))
@@ -612,23 +776,23 @@ def ClassificationState(data):
         hierarchy_items = [
             HierarchyItem(
                 f"Chapter {clean_taric[:2]}",
-                description=hier_descs.get('chapter'),
-                is_last=False
+                description=hier_descs.get("chapter"),
+                is_last=False,
             ),
             HierarchyItem(
                 f"Heading {clean_taric[:2]}.{clean_taric[2:4]}",
-                description=hier_descs.get('heading'),
-                is_last=False
+                description=hier_descs.get("heading"),
+                is_last=False,
             ),
             HierarchyItem(
                 f"Subheading {clean_taric[:4]}.{clean_taric[4:6]}",
-                description=hier_descs.get('subheading'),
-                is_last=False
+                description=hier_descs.get("subheading"),
+                is_last=False,
             ),
             HierarchyItem(
                 f"CN Code {clean_taric[:4]}.{clean_taric[4:6]}.{clean_taric[6:8]}",
                 description=desc,
-                is_last=len(clean_taric) < 10
+                is_last=len(clean_taric) < 10,
             ),
         ]
         if len(clean_taric) >= 10:
@@ -644,127 +808,208 @@ def ClassificationState(data):
     accordions = []
     if ecj_rulings:
         ecj_content = Div(
-            *[Div(
-                A(f"{r.get('case_number')} — {r.get('title')}", href=r.get('url', '#'), target="_blank", cls="text-blue-600 font-bold d-block mb-1"),
-                P(r.get('summary'), cls="text-sm text-slate-600 mb-2"),
-                Div(f"Relevance: {r.get('relevance')}", cls="text-xs font-semibold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-md inline-block"),
-                cls="mb-4 pb-3 border-bottom last:border-0"
-            ) for r in ecj_rulings[:5]],
-            cls="p-4"
+            *[
+                Div(
+                    A(
+                        f"{r.get('case_number')} — {r.get('title')}",
+                        href=r.get("url", "#"),
+                        target="_blank",
+                        cls="text-blue-600 font-bold d-block mb-1",
+                    ),
+                    P(r.get("summary"), cls="text-sm text-slate-600 mb-2"),
+                    Div(
+                        f"Relevance: {r.get('relevance')}",
+                        cls="text-xs font-semibold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-md inline-block",
+                    ),
+                    cls="mb-4 pb-3 border-bottom last:border-0",
+                )
+                for r in ecj_rulings[:5]
+            ],
+            cls="p-4",
         )
-        accordions.append(Accordion(
-            f"Legal Precedents (ECJ) — {len(ecj_rulings)} Available",
-            ecj_content,
-            "acc-ecj",
-            icon=NotStr('<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21H17"/><path d="M12 3v18"/><path d="M3 7h2c2 0 4-1 4-1s2 1 4 1h2"/></svg>')
-        ))
+        accordions.append(
+            Accordion(
+                f"Legal Precedents (ECJ) — {len(ecj_rulings)} Available",
+                ecj_content,
+                "acc-ecj",
+                icon=NotStr(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21H17"/><path d="M12 3v18"/><path d="M3 7h2c2 0 4-1 4-1s2 1 4 1h2"/></svg>'
+                ),
+            )
+        )
 
     if bti_refs:
         bti_content = Div(
-            *[Div(
-                A(r.get('bti_reference'), href="#", cls="text-blue-600 font-bold d-block mb-1"),
+            *[
                 Div(
-                    Span(f"🏳 {r.get('issuing_country', 'N/A')}", cls="text-xs text-slate-500 me-3") if r.get('issuing_country') else None,
-                    Span("Code: ", cls="text-xs text-slate-500"),
-                    Span(r.get('nomenclature_code', ''), cls="text-xs font-monospace fw-bold text-slate-700"),
-                    cls="mb-2"
-                ),
-                P(r.get('description_of_goods', '')[:200], cls="text-sm text-slate-600 mb-2"),
-                P(
-                    Strong("Justification: "), r.get('classification_justification', 'N/A')[:300],
-                    cls="text-xs text-slate-500 fst-italic mb-2"
-                ) if r.get('classification_justification') else None,
-                cls="mb-4 pb-3 border-bottom last:border-0"
-            ) for r in bti_refs],
-            cls="p-4"
+                    A(
+                        r.get("bti_reference"),
+                        href="#",
+                        cls="text-blue-600 font-bold d-block mb-1",
+                    ),
+                    Div(
+                        Span(
+                            f"🏳 {r.get('issuing_country', 'N/A')}",
+                            cls="text-xs text-slate-500 me-3",
+                        )
+                        if r.get("issuing_country")
+                        else None,
+                        Span("Code: ", cls="text-xs text-slate-500"),
+                        Span(
+                            r.get("nomenclature_code", ""),
+                            cls="text-xs font-monospace fw-bold text-slate-700",
+                        ),
+                        cls="mb-2",
+                    ),
+                    P(
+                        r.get("description_of_goods", "")[:200],
+                        cls="text-sm text-slate-600 mb-2",
+                    ),
+                    P(
+                        Strong("Justification: "),
+                        r.get("classification_justification", "N/A")[:300],
+                        cls="text-xs text-slate-500 fst-italic mb-2",
+                    )
+                    if r.get("classification_justification")
+                    else None,
+                    cls="mb-4 pb-3 border-bottom last:border-0",
+                )
+                for r in bti_refs
+            ],
+            cls="p-4",
         )
-        accordions.append(Accordion(
-            f"BTI Decisions — {len(bti_refs)} Found",
-            bti_content,
-            "acc-bti",
-            icon=NotStr('<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg>')
-        ))
+        accordions.append(
+            Accordion(
+                f"BTI Decisions — {len(bti_refs)} Found",
+                bti_content,
+                "acc-bti",
+                icon=NotStr(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg>'
+                ),
+            )
+        )
 
     # Reasoning body — uses structured parser for JSON, styled body text otherwise
-    reasoning_body = Div(
-        _parse_reasoning(reasoning),
-        cls="p-4"
-    )
+    # Pass full classification dict so parser can extract confidence_reasoning (Ticket 3)
+    reasoning_body = Div(_parse_reasoning(c), cls="p-4")
 
     # Hierarchy body
     hierarchy_body = Div(
         *hierarchy_items,
-        style="padding: 1rem 1rem 1.25rem 1.25rem; border-left: 2px solid #E2E8F0; margin-left: 1rem; display: flex; flex-direction: column; gap: 0.75rem;"
+        style="padding: 1rem 1rem 1.25rem 1.25rem; border-left: 2px solid #E2E8F0; margin-left: 1rem; display: flex; flex-direction: column; gap: 0.75rem;",
     )
 
     # Alternatives body
     def _alt_item(alt, is_last):
         border = "" if is_last else "border-bottom:1px solid #E2E8F0;"
         return Div(
-            Span(alt.get('code'), style="font-family:monospace; font-weight:700; display:block; margin-bottom:0.25rem; color:#1E293B;"),
-            P(alt.get('description'), style="font-size:0.875rem; color:#475569; margin-bottom:0.5rem;"),
-            Div(
-                I(cls="bi bi-x-circle-fill me-2", style="color:#DC2626; font-size:0.875rem; flex-shrink:0;"),
-                Span(alt.get('reason_rejected'), style="font-size:0.75rem; color:#64748B; font-style:italic;"),
-                style="display:flex; align-items:flex-start;"
+            Span(
+                alt.get("code"),
+                style="font-family:monospace; font-weight:700; display:block; margin-bottom:0.25rem; color:#1E293B;",
             ),
-            style=f"padding:1rem 1.25rem; {border}"
+            P(
+                alt.get("description"),
+                style="font-size:0.875rem; color:#475569; margin-bottom:0.5rem;",
+            ),
+            Div(
+                I(
+                    cls="bi bi-x-circle-fill me-2",
+                    style="color:#DC2626; font-size:0.875rem; flex-shrink:0;",
+                ),
+                Span(
+                    alt.get("reason_rejected"),
+                    style="font-size:0.75rem; color:#64748B; font-style:italic;",
+                ),
+                style="display:flex; align-items:flex-start;",
+            ),
+            style=f"padding:1rem 1.25rem; {border}",
         )
 
     alternatives_body = Div(
-        *[_alt_item(alt, i == len(alternatives) - 1) for i, alt in enumerate(alternatives)]
-        if alternatives else [P("No alternatives recorded.", style="padding:1rem 1.25rem; font-size:0.875rem; color:#94A3B8; font-style:italic;")]
+        *[
+            _alt_item(alt, i == len(alternatives) - 1)
+            for i, alt in enumerate(alternatives)
+        ]
+        if alternatives
+        else [
+            P(
+                "No alternatives recorded.",
+                style="padding:1rem 1.25rem; font-size:0.875rem; color:#94A3B8; font-style:italic;",
+            )
+        ]
     )
 
     # Show provisional banner when confidence is not High
     provisional_banner = None
     if confidence_label != "HIGH":
+        needs_clarification = c.get("needs_clarification", False)
+        if needs_clarification:
+            banner_suffix = "— Answer chat questions to refine classification"
+        else:
+            banner_suffix = "Classification confidence is low"
         provisional_banner = Div(
             I(cls="bi bi-exclamation-triangle-fill me-2"),
             Span("Provisional Match", cls="vibe-provisional-banner-title"),
-            Span("— Answer chat questions to refine classification", cls="vibe-provisional-banner-text"),
-            cls="vibe-provisional-banner"
+            Span(
+                banner_suffix,
+                cls="vibe-provisional-banner-text",
+            ),
+            cls="vibe-provisional-banner",
         )
 
     return Div(
         Div(
-            provisional_banner,
-            # TARIC code hero
+            # TARIC code card
             Div(
-                A(
-                    Div(
-                        taric,
-                        I(cls="bi bi-box-arrow-up-right", style="font-size: 0.65rem; vertical-align: middle; margin-left: 0.5rem;"),
-                        style="display: inline-flex; align-items: center;"
+                Span(taric, cls="vibe-taric-code-text"),
+                Div(
+                    A(
+                        I(cls="bi bi-box-arrow-up-right"),
+                        href=taric_url,
+                        target="_blank",
+                        cls="vibe-taric-ext-link",
+                        title="View on EU TARIC database",
                     ),
-                    href=taric_url, target="_blank",
-                    cls="vibe-taric-pill",
-                    title="View on EU TARIC database"
+                    Button(
+                        I(cls="bi bi-clipboard"),
+                        type="button",
+                        cls="vibe-taric-copy-btn",
+                        title="Copy TARIC code",
+                        onclick=f"vibeCopyTaric(this, '{taric}')",
+                    ),
+                    cls="vibe-taric-actions",
                 ),
-                cls="vibe-taric-pill-wrapper"
+                cls="vibe-taric-card",
             ),
+            # Provisional banner — positioned below TARIC code, above description
+            provisional_banner,
             # Description text — Ticket 9: own block, aligns to container left edge
             P(desc, cls="vibe-taric-description"),
             # Confidence badge — Ticket 9: own block, 16px below description via CSS
             Div(
                 I(cls=f"bi {conf_icon}"),
                 f"{confidence_label} CONFIDENCE",
-                cls=f"vibe-conf-pill {conf_cls}"
+                cls=f"vibe-conf-pill {conf_cls}",
             ),
-
             # Collapsible: Classification Reasoning
-            CollapsibleSection("Classification Reasoning", "sec-reasoning", reasoning_body) if reasoning else None,
-
+            CollapsibleSection(
+                "Classification Reasoning", "sec-reasoning", reasoning_body
+            )
+            if reasoning
+            else None,
             # Collapsible: Classification Hierarchy
-            CollapsibleSection("Classification Hierarchy", "sec-hierarchy", hierarchy_body),
-
+            CollapsibleSection(
+                "Classification Hierarchy", "sec-hierarchy", hierarchy_body
+            ),
             # Collapsible: Alternatives Considered
-            CollapsibleSection("Alternatives Considered", "sec-alternatives", alternatives_body) if alternatives else None,
-
+            CollapsibleSection(
+                "Alternatives Considered", "sec-alternatives", alternatives_body
+            )
+            if alternatives
+            else None,
             # ECJ / BTI accordions
             Div(*accordions, cls="vibe-accordion") if accordions else None,
-
-            cls="vibe-result-inner animate-in"
+            cls="vibe-result-inner animate-in",
         ),
         cls="vibe-panel-content",
         id="result-content",
@@ -773,14 +1018,15 @@ def ClassificationState(data):
         data_taric_desc=desc,
     )
 
+
 def OriginState(data):
-    o = data.get('origin')
+    o = data.get("origin")
     if not o:
         return Div(
             P("Origin analysis not yet performed.", cls="text-muted p-8"),
-            id="result-content"
+            id="result-content",
         )
-    
+
     # ORIG-002: Render tri-state status badge.
     # "status" is the canonical field; fall back to legacy qualifies_preferential for
     # any serialized results that predate the schema change.
@@ -800,42 +1046,51 @@ def OriginState(data):
             qual_text, qual_cls = "✗ DOES NOT QUALIFY", "vibe-origin-not-qualifies"
         else:
             qual_text, qual_cls = "? UNKNOWN — Insufficient data", "vibe-origin-unknown"
-    
+
     return Div(
         Div(
             P("Preferential Origin Analysis", cls="vibe-section-header"),
             Div(
-                Div(
-                    Div(qual_text, cls=f"vibe-origin-badge {qual_cls}"),
-                    cls="mb-4"
+                Div(Div(qual_text, cls=f"vibe-origin-badge {qual_cls}"), cls="mb-4"),
+                P(
+                    o.get("explanation", "No explanation provided."),
+                    cls="text-slate-700 mb-4",
                 ),
-                P(o.get('explanation', 'No explanation provided.'), cls="text-slate-700 mb-4"),
                 Div(
                     H6("Applicable Rules", cls="font-semibold text-sm mb-2"),
-                    *[Div(
-                        P(f"Agreement: {r.get('agreement')}", cls="small fw-bold mb-1"),
-                        P(r.get('rule_text'), cls="small text-muted"),
-                        cls="border-start border-3 border-blue-400 ps-3 mb-3"
-                    ) for r in o.get('applicable_rules', [])],
-                    cls="mb-4"
-                ) if o.get('applicable_rules') else None,
-                cls="vibe-result-inner animate-in"
-            )
+                    *[
+                        Div(
+                            P(
+                                f"Agreement: {r.get('agreement')}",
+                                cls="small fw-bold mb-1",
+                            ),
+                            P(r.get("rule_text"), cls="small text-muted"),
+                            cls="border-start border-3 border-blue-400 ps-3 mb-3",
+                        )
+                        for r in o.get("applicable_rules", [])
+                    ],
+                    cls="mb-4",
+                )
+                if o.get("applicable_rules")
+                else None,
+                cls="vibe-result-inner animate-in",
+            ),
         ),
         id="result-content",
-        cls="vibe-panel-content"
+        cls="vibe-panel-content",
     )
 
+
 def ValuationState(data):
-    v = data.get('valuation')
+    v = data.get("valuation")
     if not v:
         return Div(
             P("Valuation result not yet available.", cls="text-muted p-8"),
-            id="result-content"
+            id="result-content",
         )
-    
-    breakdown = v.get('breakdown', {})
-    steps = breakdown.get('steps', [])
+
+    breakdown = v.get("breakdown", {})
+    steps = breakdown.get("steps", [])
 
     return Div(
         Div(
@@ -844,79 +1099,134 @@ def ValuationState(data):
                 Div(
                     Div(
                         Div("Valuation Method", cls="vibe-valuation-label"),
-                        Div(v.get('valuation_method', 'N/A'), cls="vibe-valuation-value"),
-                        cls="vibe-valuation-card"
+                        Div(
+                            v.get("valuation_method", "N/A"), cls="vibe-valuation-value"
+                        ),
+                        cls="vibe-valuation-card",
                     ),
                     Div(
                         Div("Final Customs Value (EUR)", cls="vibe-valuation-label"),
-                        Div(f"€{v.get('customs_value', 0):,.2f}", cls="vibe-valuation-value text-blue-600"),
-                        cls="vibe-valuation-card"
+                        Div(
+                            f"€{v.get('customs_value', 0):,.2f}",
+                            cls="vibe-valuation-value text-blue-600",
+                        ),
+                        cls="vibe-valuation-card",
                     ),
-                    cls="vibe-valuation-grid"
+                    cls="vibe-valuation-grid",
                 ),
                 Hr(),
-                H6("Audit Trail: Calculation Steps", cls="font-semibold text-slate-800 mb-3"),
+                H6(
+                    "Audit Trail: Calculation Steps",
+                    cls="font-semibold text-slate-800 mb-3",
+                ),
                 Table(
-                    Thead(Tr(Th("Description"), Th("Type"), Th("Amount (EUR)"), cls="text-slate-500 small uppercase")),
-                    Tbody(
-                        *[Tr(
-                            Td(s.get('label'), cls="small"),
-                            Td(Badge(s.get('category'), cls=f"bg-{ 'blue-100 text-blue-700' if s.get('category') == 'addition' else 'slate-100 text-slate-700' }")),
-                            Td(f"€{s.get('eur_amount', 0):,.2f}", cls="text-end font-monospace")
-                        ) for s in steps]
+                    Thead(
+                        Tr(
+                            Th("Description"),
+                            Th("Type"),
+                            Th("Amount (EUR)"),
+                            cls="text-slate-500 small uppercase",
+                        )
                     ),
-                    cls="table table-sm"
-                ) if steps else P("No calculation steps recorded.", cls="text-muted small italic"),
+                    Tbody(
+                        *[
+                            Tr(
+                                Td(s.get("label"), cls="small"),
+                                Td(
+                                    Badge(
+                                        s.get("category"),
+                                        cls=f"bg-{'blue-100 text-blue-700' if s.get('category') == 'addition' else 'slate-100 text-slate-700'}",
+                                    )
+                                ),
+                                Td(
+                                    f"€{s.get('eur_amount', 0):,.2f}",
+                                    cls="text-end font-monospace",
+                                ),
+                            )
+                            for s in steps
+                        ]
+                    ),
+                    cls="table table-sm",
+                )
+                if steps
+                else P("No calculation steps recorded.", cls="text-muted small italic"),
                 Div(
                     Div(
                         (f"Duty Rate: {v.get('duty_rate'):.2f}%"
                          if v.get('duty_rate') is not None
                          else "⚠️ Duty Rate: Pending — Duty Rate Unavailable"),
-                        cls="text-sm font-semibold text-slate-700"
+                        cls="text-sm font-semibold text-slate-700",
                     ),
                     Div(
                         (f"Estimated Duty: €{v.get('duty_amount'):,.2f}"
                          if v.get('duty_amount') is not None
                          else "⚠️ Duty Amount: Pending — Duty Rate Unavailable"),
-                        cls="text-sm font-bold text-green-800" if v.get('duty_amount') is not None else "text-sm font-bold text-amber-700"
+                        cls="text-sm font-bold text-green-800" if v.get('duty_amount') is not None else "text-sm font-bold text-amber-700",
                     ),
-                    cls="mt-6 p-4 bg-green-50 border border-green-200 rounded-lg flex justify-between items-center"
-                    if v.get('duty_rate') is not None
-                    else "mt-6 p-4 bg-amber-50 border border-amber-200 rounded-lg flex justify-between items-center"
+                    cls=(
+                        "mt-6 p-4 bg-green-50 border border-green-200 rounded-lg flex justify-between items-center"
+                        if v.get('duty_rate') is not None
+                        else "mt-6 p-4 bg-amber-50 border border-amber-200 rounded-lg flex justify-between items-center"
+                    ),
                 ),
-                cls="vibe-result-inner animate-in"
-            )
+                cls="vibe-result-inner animate-in",
+            ),
         ),
         id="result-content",
-        cls="vibe-panel-content"
+        cls="vibe-panel-content",
     )
+
 
 def ClassificationContent():
     """Default content for Classification tab."""
     return Div(
         # Empty state by default
         Div(
-            P("Use the chat on the left to describe your product. The classification results will appear here.", cls="text-slate-600 mb-4"),
+            P(
+                "Use the chat on the left to describe your product. The classification results will appear here.",
+                cls="text-slate-600 mb-4",
+            ),
             P("Click an example to try:", cls="text-sm text-slate-500 mb-3"),
             Div(
-                A("Wooden Pallets", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", href="#", onclick="event.preventDefault(); vibeSubmitSuggestion('Дървени палети за транспорт, плоски');"),
-                A("T-shirt", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", href="#", onclick="event.preventDefault(); vibeSubmitSuggestion('Cotton T-shirt');"),
-                A("Battery", I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"), cls="vibe-example-btn", href="#", onclick="event.preventDefault(); vibeSubmitSuggestion('Lithium-ion battery for laptop');"),
-                cls="vibe-example-list"
+                A(
+                    "Wooden Pallets",
+                    I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"),
+                    cls="vibe-example-btn",
+                    href="#",
+                    onclick="event.preventDefault(); vibeSubmitSuggestion('Дървени палети за транспорт, плоски');",
+                ),
+                A(
+                    "T-shirt",
+                    I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"),
+                    cls="vibe-example-btn",
+                    href="#",
+                    onclick="event.preventDefault(); vibeSubmitSuggestion('Cotton T-shirt');",
+                ),
+                A(
+                    "Battery",
+                    I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"),
+                    cls="vibe-example-btn",
+                    href="#",
+                    onclick="event.preventDefault(); vibeSubmitSuggestion('Lithium-ion battery for laptop');",
+                ),
+                cls="vibe-example-list",
             ),
-            cls="vibe-empty-state animate-in fade-in"
+            cls="vibe-empty-state animate-in fade-in",
         ),
         cls="vibe-panel-content",
-        id="result-content"
+        id="result-content",
     )
+
 
 def render_chat_page():
     """Complete Chat View Layout using Vibe UI."""
     history = [
-        m for m in messages()
-        if (m.get('module') or 'classification') == 'classification' and m.get('content') != 'welcome'
+        m
+        for m in messages()
+        if (m.get("module") or "classification") == "classification"
+        and m.get("content") != "welcome"
     ]
-    
+
     return Div(
         # Split View
         Div(
@@ -929,55 +1239,73 @@ def render_chat_page():
                         Div(
                             Span(cls="vibe-status-dot"),
                             "Session Active",
-                            cls="vibe-session-status"
+                            cls="vibe-session-status",
                         ),
-                        cls="d-flex align-items-center gap-3"
+                        cls="d-flex align-items-center gap-3",
                     ),
-                    cls="vibe-panel-header"
+                    cls="vibe-panel-header",
                 ),
                 # Messages Area
                 Div(
                     WelcomeCard("classification"),
                     *[ChatMessage(m) for m in history],
                     id="chat-area",
-                    cls="vibe-chat-area"
+                    cls="vibe-chat-area",
                 ),
                 # Input Area
                 Div(
                     # Attachment preview bar (hidden when empty)
-                    Div(id="attachment-preview", cls="vibe-attachment-preview", style="display:none;"),
+                    Div(
+                        id="attachment-preview",
+                        cls="vibe-attachment-preview",
+                        style="display:none;",
+                    ),
                     # Max-attachment error toast (hidden by default)
-                    Div(id="attachment-error", cls="vibe-attachment-error", style="display:none;"),
+                    Div(
+                        id="attachment-error",
+                        cls="vibe-attachment-error",
+                        style="display:none;",
+                    ),
                     Div(
                         # Hidden File Input — accepts images only, multiple, no auto-upload
-                        Input(type="file", id="chat-file-input", name="files", accept="image/*", multiple=True,
-                              style="display: none;",
-                              onchange="vibeAddFiles(this.files)"),
-
+                        Input(
+                            type="file",
+                            id="chat-file-input",
+                            name="files",
+                            accept="image/*",
+                            multiple=True,
+                            style="display: none;",
+                            onchange="vibeAddFiles(this.files)",
+                        ),
                         # Image Upload Button
-                        Button(I(cls="bi bi-image"), cls="vibe-input-action",
-                               onclick="document.getElementById('chat-file-input').click()",
-                               type="button"),
-
+                        Button(
+                            I(cls="bi bi-image"),
+                            cls="vibe-input-action",
+                            onclick="document.getElementById('chat-file-input').click()",
+                            type="button",
+                        ),
                         # Active tab tracker (hidden — submitted with each message)
-                        Input(type="hidden", id="active-tab", name="active_tab", value="classification"),
-
+                        Input(
+                            type="hidden",
+                            id="active-tab",
+                            name="active_tab",
+                            value="classification",
+                        ),
                         # Text Input
                         Input(
                             id="user-input",
                             name="content",
                             placeholder="Describe the product to classify or drop a file...",
                             cls="vibe-input",
-                            hx_on_keydown="if(event.key=='Enter'){ document.getElementById('send-trigger').click(); event.preventDefault(); }"
+                            hx_on_keydown="if(event.key=='Enter'){ document.getElementById('send-trigger').click(); event.preventDefault(); }",
                         ),
-
                         # Send Button — JS handles multipart submission
                         Button(
                             I(cls="bi bi-send-fill"),
                             id="send-trigger",
                             cls="vibe-send-btn",
                             type="button",
-                            onclick="vibeSendMessage()"
+                            onclick="vibeSendMessage()",
                         ),
                         cls="vibe-input-wrapper",
                         id="chat-input-wrapper",
@@ -988,24 +1316,42 @@ def render_chat_page():
                             event.preventDefault();
                             this.classList.remove('dragover');
                             vibeAddFiles(event.dataTransfer.files);
-                        """
+                        """,
                     ),
-                    cls="vibe-input-container"
+                    cls="vibe-input-container",
                 ),
-                cls="vibe-panel"
+                cls="vibe-panel",
             ),
-            
             # Right: Results Panel
             Div(
                 Div(
                     # Tabs Bar
                     Div(
                         Div(
-                            TabButton("Classification", "bi-box", active=True, url="/chat/tabs/classification", target="#results-panel", swap="innerHTML"),
-                            TabButton("Origin", "bi-globe", url="/chat/tabs/origin", target="#results-panel", swap="innerHTML"),
-                            TabButton("Customs Value", "bi-currency-euro", url="/chat/tabs/valuation", target="#results-panel", swap="innerHTML"),
+                            TabButton(
+                                "Classification",
+                                "bi-box",
+                                active=True,
+                                url="/chat/tabs/classification",
+                                target="#results-panel",
+                                swap="innerHTML",
+                            ),
+                            TabButton(
+                                "Origin",
+                                "bi-globe",
+                                url="/chat/tabs/origin",
+                                target="#results-panel",
+                                swap="innerHTML",
+                            ),
+                            TabButton(
+                                "Customs Value",
+                                "bi-currency-euro",
+                                url="/chat/tabs/valuation",
+                                target="#results-panel",
+                                swap="innerHTML",
+                            ),
                             cls="vibe-tabs-list",
-                            id="tabs-container"
+                            id="tabs-container",
                         ),
                         A(
                             I(cls="bi bi-download me-1"),
@@ -1013,24 +1359,24 @@ def render_chat_page():
                             cls="vibe-export-btn",
                             href="/chat/export",
                             download="customs_audit_trail.json",
-                            title="Export Audit Trail"
+                            title="Export Audit Trail",
                         ),
-                        cls="vibe-tabs-bar"
+                        cls="vibe-tabs-bar",
                     ),
                     # Inline carryover prompt (shown when switching tabs with existing classification)
                     Div(id="inline-prompt-container"),
                     ClassificationContent(),
-                    cls="vibe-panel-inner"
+                    cls="vibe-panel-inner",
                 ),
                 id="results-panel",
-                cls="vibe-panel"
+                cls="vibe-panel",
             ),
-            cls="vibe-split-view"
+            cls="vibe-split-view",
         ),
         # Carryover inline prompt — rendered inside results panel
-
         # Auto-scroll + attachment management + inline prompt JS
-        Script(NotStr("""
+        Script(
+            NotStr("""
             // ---- Attachment State ----
             window._vibeAttachments = [];
 
@@ -1295,9 +1641,7 @@ def render_chat_page():
             }
 
             function vibeInlinePromptClose() {
-                // Hide prompt
                 document.getElementById('inline-prompt-container').innerHTML = '';
-                // Re-enable chat input
                 var chatInput = document.getElementById('user-input');
                 var sendBtn = document.getElementById('send-trigger');
                 if (chatInput) {
@@ -1312,8 +1656,20 @@ def render_chat_page():
                 }
                 if (sendBtn) sendBtn.disabled = false;
             }
-        """)),
-        cls="vibe-container",
-        id="chat-view"
-    )
 
+            function vibeCopyTaric(btn, text) {
+                navigator.clipboard.writeText(text).then(function() {
+                    var icon = btn.querySelector('i');
+                    icon.className = 'bi bi-check2';
+                    btn.classList.add('copied');
+                    setTimeout(function() {
+                        icon.className = 'bi bi-clipboard';
+                        btn.classList.remove('copied');
+                    }, 1500);
+                });
+            }
+        """)
+        ),
+        cls="vibe-container",
+        id="chat-view",
+    )

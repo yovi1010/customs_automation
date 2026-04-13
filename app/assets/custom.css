@@ -540,6 +540,12 @@ a.navbar-brand-custom {
 .vibe-msg-user {
     align-self: flex-end !important;
     flex-direction: row-reverse !important;
+    max-width: 75% !important;
+}
+
+.vibe-msg-user .vibe-bubble {
+    display: inline-block !important;
+    min-width: auto !important;
 }
 
 .vibe-avatar {
@@ -556,11 +562,13 @@ a.navbar-brand-custom {
 }
 
 .vibe-bubble {
-    padding: 0.75rem 1rem !important;
+    padding: 12px 16px !important;
     border-radius: var(--radius-lg) !important;
     font-size: 0.9375rem !important;
     line-height: 1.5 !important;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
+    word-wrap: break-word !important;
+    overflow-wrap: break-word !important;
 }
 
 .vibe-assistant-bubble {
@@ -572,9 +580,8 @@ a.navbar-brand-custom {
 
 .vibe-user-bubble {
     background-color: #2563EB !important;
-    color: white !important;
+    color: #FFFFFF !important;
     border-radius: 8px !important;
-    max-width: 75% !important;
 }
 
 /* Chat Input Container */
@@ -590,7 +597,7 @@ a.navbar-brand-custom {
     background-color: #FFFFFF !important;
     border: 1px solid #E2E8F0 !important;
     border-radius: var(--radius-sm) !important;
-    padding: 0.625rem 0.875rem !important;
+    padding: 0.5rem 0.75rem !important;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
     transition: all 0.2s ease !important;
 }
@@ -598,7 +605,7 @@ a.navbar-brand-custom {
 .vibe-input-wrapper:focus-within {
     border-color: var(--vibe-blue-500) !important;
     background-color: white !important;
-    box-shadow: 0 0 0 1px var(--vibe-blue-500) !important;
+    box-shadow: 0 0 0 2px var(--vibe-blue-500) !important;
 }
 
 .vibe-input {
@@ -608,7 +615,7 @@ a.navbar-brand-custom {
     outline: none !important;
     font-size: 0.9375rem !important;
     color: var(--vibe-slate-800) !important;
-    padding: 0.25rem 0 !important;
+    padding: 0.375rem 0.25rem !important;
 }
 
 .vibe-input-action {
@@ -1065,53 +1072,115 @@ a.navbar-brand-custom {
     gap: 0.75rem !important;
 }
 
-.vibe-taric-pill {
-    background-color: var(--vibe-blue-50) !important;
-    border: none !important;
-    padding: 0.875rem 1.25rem !important;
+/* Ticket 4: TARIC Code Display Card */
+.vibe-taric-card {
+    background: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    padding: 16px 24px !important;
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: center !important;
+    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05) !important;
+    margin-bottom: 1rem !important;
+}
+
+.vibe-taric-code-text {
+    font-family: 'JetBrains Mono', 'SF Mono', 'Consolas', monospace !important;
+    font-size: 24px !important;
+    font-weight: 600 !important;
+    color: #0F172A !important;
+    letter-spacing: 1px !important;
+    line-height: 1.3 !important;
+}
+
+.vibe-taric-actions {
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    flex-shrink: 0 !important;
+}
+
+.vibe-taric-ext-link,
+.vibe-taric-ext-link:visited,
+.vibe-taric-ext-link:active {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: 32px !important;
+    height: 32px !important;
     border-radius: 6px !important;
+    border: 1px solid #E2E8F0 !important;
+    background: #FFFFFF !important;
+    color: #64748B !important;
+    text-decoration: none !important;
+    transition: all 0.15s ease !important;
+    cursor: pointer !important;
+}
+
+.vibe-taric-ext-link:hover {
+    background: #F8FAFC !important;
+    color: #2563EB !important;
+    border-color: #2563EB !important;
+}
+
+.vibe-taric-copy-btn {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: 32px !important;
+    height: 32px !important;
+    border-radius: 6px !important;
+    border: 1px solid #E2E8F0 !important;
+    background: #FFFFFF !important;
+    color: #64748B !important;
+    cursor: pointer !important;
+    transition: all 0.15s ease !important;
+    padding: 0 !important;
+    opacity: 0 !important;
+}
+
+.vibe-taric-card:hover .vibe-taric-copy-btn {
+    opacity: 1 !important;
+}
+
+.vibe-taric-copy-btn:hover {
+    background: #F8FAFC !important;
+    color: #2563EB !important;
+    border-color: #2563EB !important;
+}
+
+.vibe-taric-copy-btn.copied {
+    color: #166534 !important;
+    border-color: #166534 !important;
+    opacity: 1 !important;
+}
+
+/* Compact TARIC card inside chat bubble */
+.vibe-taric-chat-card {
+    background: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 6px !important;
+    padding: 0.75rem 1rem !important;
     display: flex !important;
     flex-direction: column !important;
-    align-items: flex-start !important;
-    gap: 0.5rem !important;
-    transition: all 0.2s ease !important;
-    text-decoration: none !important;
+    gap: 0.375rem !important;
+    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05) !important;
 }
 
-.vibe-taric-pill:hover {
-    background-color: var(--vibe-blue-100) !important;
-    text-decoration: none !important;
+.vibe-taric-chat-card .vibe-taric-code-text {
+    font-size: 18px !important;
 }
 
-.vibe-taric-pill,
-.vibe-taric-pill:visited,
-.vibe-taric-pill:active {
-    color: var(--vibe-blue-700) !important;
-}
-
-.vibe-taric-pill .vibe-taric-text {
-    color: #0F172A !important;
-    font-weight: 500 !important;
-    font-size: 16px !important;
-    font-family: var(--font-mono) !important;
-    text-decoration: none !important;
-}
-
-.vibe-taric-pill i {
-    color: var(--vibe-blue-700) !important;
-}
-
-.vibe-taric-pill-desc {
+.vibe-taric-chat-desc {
+    font-size: 0.8125rem !important;
+    color: #334155 !important;
+    line-height: 1.5 !important;
     display: -webkit-box !important;
-    -webkit-line-clamp: 3 !important;
+    -webkit-line-clamp: 2 !important;
     -webkit-box-orient: vertical !important;
     overflow: hidden !important;
-    font-size: 0.75rem !important;
-    color: #2563EB !important;
-    line-height: 1.5 !important;
-    margin-top: 0.125rem !important;
 }
-
 /* Ticket 5.3 / Ticket 9: Primary Result Header - TARIC description styling */
 .vibe-taric-description {
     font-size: 1rem !important;
@@ -1122,15 +1191,9 @@ a.navbar-brand-custom {
     line-height: 1.6 !important;
 }
 
-/* Ticket 9: Consistent 16px vertical rhythm between TARIC pill → description → confidence */
-.vibe-provisional-banner + .vibe-taric-pill-wrapper,
-.vibe-taric-pill-wrapper {
-    margin-bottom: 1rem !important;
-}
-
-/* Reduce provisional banner bottom margin for tighter grouping */
+/* Ticket 9: Consistent 16px vertical rhythm between TARIC card → provisional banner → description */
 .vibe-provisional-banner {
-    margin-bottom: 0.75rem !important;
+    margin-bottom: 1rem !important;
 }
 
 .vibe-details-btn {
@@ -1182,8 +1245,8 @@ a.navbar-brand-custom {
 .vibe-conf-pill {
     padding: 0.25rem 0.875rem !important;
     border-radius: 6px !important;
-    font-size: 0.7rem !important;
-    font-weight: 700 !important;
+    font-size: 0.75rem !important;
+    font-weight: 600 !important;
     text-transform: uppercase !important;
     display: inline-flex !important;
     align-items: center !important;
@@ -1205,9 +1268,9 @@ a.navbar-brand-custom {
 }
 
 .vibe-conf-low {
-    background: var(--vibe-error-surface) !important;
-    color: var(--vibe-error-text) !important;
-    border: 1px solid var(--vibe-error-border) !important;
+    background: #FEE2E2 !important;
+    color: #991B1B !important;
+    border: 1px solid #FECACA !important;
 }
 
 /* ============================================
@@ -1372,6 +1435,27 @@ a.navbar-brand-custom {
     color: #991B1B;
 }
 
+/* Fallback Key-Value Styles — Ticket 3: unparsable JSON fallback */
+.vibe-reasoning-fallback-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 0.5rem 0;
+}
+
+.vibe-reasoning-fallback-label {
+    font-size: 14px;
+    font-weight: 700;
+    color: #0F172A; /* Slate-900 Bold */
+}
+
+.vibe-reasoning-fallback-value {
+    font-size: 14px;
+    font-weight: 400;
+    color: #334155; /* Slate-700 Regular */
+    line-height: 1.5;
+}
+
 /* Accordion Styles - Ticket 10: Unified card style matching CollapsibleSection */
 .vibe-accordion {
     margin-top: 1rem;
@@ -1381,12 +1465,12 @@ a.navbar-brand-custom {
     background: transparent;
 }
 
-/* Legacy class kept for any residual references — card style now applied inline */
+/* Legacy class kept for any residual references — flush style */
 .vibe-accordion-item {
-    background: #F8F9FA;
+    background: #FFFFFF;
     border-radius: 8px;
     overflow: hidden;
-    border: none;
+    border: 1px solid #E2E8F0;
 }
 
 .vibe-accordion-header {
@@ -1914,14 +1998,15 @@ a.navbar-brand-custom {
     display: flex !important;
     align-items: center !important;
     gap: 0.5rem !important;
-    background: linear-gradient(135deg, #fffbeb, #fef3c7) !important;
-    border: 1px solid #fde68a !important;
-    border-radius: 0.5rem !important;
+    background: #FEF9C3 !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
     padding: 0.625rem 1rem !important;
     margin-bottom: 1rem !important;
     font-size: 14px !important;
     color: #854D0E !important;
     line-height: 1.5 !important;
+    box-shadow: none !important;
 }
 
 .vibe-provisional-banner-title {
@@ -1941,7 +2026,7 @@ a.navbar-brand-custom {
    ============================================ */
 /* Collapsible section header - accessible contrast */
 .collapsible-header-btn {
-    background-color: var(--vibe-slate-100) !important;
+    background-color: #FFFFFF !important;
     color: var(--vibe-slate-900) !important;
     font-weight: 600 !important;
     padding: 0.75rem 1rem !important;
@@ -1956,7 +2041,7 @@ a.navbar-brand-custom {
 }
 
 .collapsible-header-btn:hover {
-    background-color: var(--vibe-slate-200) !important;
+    background-color: #F8FAFC !important;
 }
 
 .collapsible-header-btn span {
