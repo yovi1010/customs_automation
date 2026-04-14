@@ -57,32 +57,62 @@ async def test_identify_chapters_via_llm_battery():
 
         assert "85" in chapters
 
+_MINIMAL_HS_DATA = [
+    {
+        "roman_id": "XV",
+        "title": "Base Metals",
+        "legal_notes": "Base metals section notes.",
+        "chapters": [
+            {
+                "number": "72",
+                "title": "Iron and steel",
+                "legal_notes": "Iron and steel chapter notes.",
+                "explanatory_notes": "",
+                "headings": []
+            },
+            {
+                "number": "73",
+                "title": "Articles of iron or steel",
+                "legal_notes": "",
+                "explanatory_notes": "",
+                "headings": []
+            }
+        ]
+    }
+]
+
+
 @pytest.mark.asyncio
 async def test_identify_chapters_fallback_invalid_json():
-    # Simulate LLM returning invalid data (not a list)
+    # Simulate LLM returning invalid data (not a list) — must fall back to keyword method.
     with patch('customs_assistant.classification.context.get_llm_provider') as mock_get_provider:
         mock_provider = AsyncMock()
         mock_provider.generate_json.return_value = "not a list"
         mock_get_provider.return_value = mock_provider
 
         engine = ContextEngine()
-        # We use get_classification_context which implements the fallback
+        # Inject minimal HS data so chapter context is non-empty on keyword fallback.
+        # "stainless steel vacuum flask" contains "steel" → keyword fallback picks Ch 72/73.
+        engine.hs_data = _MINIMAL_HS_DATA
+
         context = await engine.get_classification_context("stainless steel vacuum flask")
 
-        # Since identify_chapters_via_llm returns None for invalid JSON,
-        # get_classification_context should fall back to identify_likely_chapters.
-        # "stainless steel vacuum flask" contains "steel", so it matches "72" and "73".
+        # Keyword fallback identified steel chapters → context contains their notes.
         assert context != ""
+        assert "iron and steel" in context.lower() or "Iron and steel" in context
+
 
 @pytest.mark.asyncio
 async def test_identify_chapters_fallback_timeout():
-    # Simulate LLM timeout/exception
+    # Simulate LLM timeout — must fall back to keyword method without crashing.
     with patch('customs_assistant.classification.context.get_llm_provider') as mock_get_provider:
         mock_provider = AsyncMock()
         mock_provider.generate_json.side_effect = Exception("Timeout")
         mock_get_provider.return_value = mock_provider
 
         engine = ContextEngine()
+        engine.hs_data = _MINIMAL_HS_DATA
+
         context = await engine.get_classification_context("stainless steel vacuum flask")
 
         assert context != ""

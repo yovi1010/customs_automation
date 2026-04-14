@@ -141,11 +141,9 @@ class TARICClassifier:
         Returns:
             ClassificationResult with code, reasoning, and confidence
         """
-        # Get relevant context based on item description
+        # Get relevant context based on item description (async — uses LLM pre-pass)
         context = await self.context_engine.get_classification_context(
-            item.description,
-            material=item.material,
-            intended_use=item.intended_use
+            item.description, item.material, item.intended_use
         )
         
         # Build prompt
