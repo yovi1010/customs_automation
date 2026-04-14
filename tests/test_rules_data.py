@@ -43,7 +43,7 @@ def test_agreement_rules_data():
         assert len(rules.proof_requirements.accepted_proofs) > 0, f"Missing proof types for {slug}"
         assert len(rules.insufficient_operations) > 0, f"Missing insufficient ops for {slug}"
         print(f"  ✓ {slug}: cumulation={rules.cumulation.cumulation_type.value}, "
-              f"tolerance={rules.tolerance.general_percent}%, "
+              f"tolerance={len(rules.tolerance.rules)} chapter rules, "
               f"proofs={len(rules.proof_requirements.accepted_proofs)}")
     
     print("\n✓ All agreements have complete data")
@@ -74,20 +74,27 @@ def test_cumulation_types():
 
 
 def test_tolerance_textile_rules():
-    """Test textile-specific tolerance rules."""
+    """Test chapter-specific tolerance rules."""
     print("\n" + "=" * 60)
     print("TEST 3: Tolerance / De Minimis Rules")
     print("=" * 60)
-    
+
     for slug, rules in AGREEMENT_RULES.items():
         tol = rules.tolerance
-        textile_note = f", textile={tol.textile_percent}%" if tol.textile_percent else ""
-        print(f"  ✓ {slug}: general={tol.general_percent}%{textile_note}")
-        
-        if tol.textile_percent:
-            assert tol.textile_percent <= tol.general_percent, \
-                f"{slug}: textile tolerance should be <= general"
-    
+        assert len(tol.rules) > 0, f"{slug}: must have at least one chapter tolerance rule"
+
+        for rule in tol.rules:
+            assert rule.type in ("value_exw", "weight"), \
+                f"{slug}: invalid tolerance type '{rule.type}'"
+            assert rule.value >= 0, f"{slug}: tolerance value must be non-negative"
+
+        # Every agreement must cover chapter 85 (electronics — common query)
+        rule_85 = tol.get_rule_for_chapter(85)
+        assert rule_85 is not None, f"{slug}: must have a rule covering Ch. 85"
+
+        basis = "by weight" if tol.get_rule_for_chapter(55) and tol.get_rule_for_chapter(55).type == "weight" else "by value"
+        print(f"  ✓ {slug}: {len(tol.rules)} rule(s), Ch.85={rule_85.value}%, textiles={basis}")
+
     print("\n✓ All tolerance rules valid")
 
 
@@ -174,7 +181,7 @@ def test_model_instantiation():
         applies_to_product=True,
         notes="Standard de minimis"
     )
-    print(f"  ✓ ToleranceInfo: {tol.general_percent}% general, {tol.textile_percent}% textile")
+    print(f"  ✓ ToleranceInfo: {len(tol.rules)} chapter rules, notes='{tol.notes}'")
     
     # Test ProofOfOriginInfo
     proof = ProofOfOriginInfo(
@@ -201,7 +208,7 @@ def test_model_instantiation():
     )
     print(f"  ✓ OriginResult: {result.hs_code}, {result.agreement}")
     print(f"    - cumulation: {result.cumulation.type if result.cumulation else 'N/A'}")
-    print(f"    - tolerance: {result.tolerance.general_percent}%")
+    print(f"    - tolerance: {len(result.tolerance.rules)} chapter rules")
     print(f"    - proof_of_origin: {len(result.proof_of_origin.accepted_proofs)} types")
     print(f"    - insufficient_operations: {len(result.insufficient_operations)} items")
     print(f"    - warnings: {len(result.warnings)} items")
