@@ -114,7 +114,7 @@ class TestBTILogic:
             
             # Multiple results checks (if we had more data)
             # Check including invalid
-            results = engine.search_by_keywords(["phone"], only_valid=False)
+            results = engine.search_by_keywords(["phone"], only_valid=False, min_issue_date=None)
             assert len(results) == 2 # DE123 and IT789
             
         finally:
