@@ -121,9 +121,9 @@ def assistant(mock_llm_provider):
     # Also patch anything that might make HTTP/API calls directly
     # Mock ECB fetcher and Tariff API
     with patch('customs_assistant.valuation.currency_service.CurrencyService._fetch_from_ecb', new_callable=AsyncMock) as mock_ecb, \
-         patch('customs_assistant.valuation.duty_service.TaricDutyService.get_duty_rate', new_callable=AsyncMock) as mock_get_duty, \
-         patch('customs_assistant.valuation.duty_service.TaricDutyService.check_declarable', new_callable=AsyncMock) as mock_check_decl, \
-         patch('customs_assistant.valuation.duty_service.TaricDutyService.check_exists', new_callable=AsyncMock) as mock_check_exists, \
+         patch('customs_assistant.core.duty_service.TaricDutyService.get_duty_rate', new_callable=AsyncMock) as mock_get_duty, \
+         patch('customs_assistant.core.duty_service.TaricDutyService.check_declarable', new_callable=AsyncMock) as mock_check_decl, \
+         patch('customs_assistant.core.duty_service.TaricDutyService.check_exists', new_callable=AsyncMock) as mock_check_exists, \
          patch('customs_assistant.classification.bti_search.BTISearchEngine.search_by_code') as mock_bti, \
          patch('customs_assistant.classification.classifier.get_llm_provider', return_value=mock_llm_provider):
         

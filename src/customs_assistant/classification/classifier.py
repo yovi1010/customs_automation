@@ -10,7 +10,7 @@ from typing import Optional
 from customs_assistant.classification.context import ContextEngine
 from customs_assistant.classification.bti_search import BTISearchEngine
 from customs_assistant.classification.ecj_search import ECJSearchEngine
-from customs_assistant.valuation.duty_service import TaricDutyService
+from customs_assistant.core.duty_service import TaricDutyService
 from customs_assistant.core.models import (
     Item, ClassificationResult, Alternative, ConfidenceLevel, ClarificationRequest, ECJRuling
 )
