@@ -24,6 +24,47 @@ from customs_assistant.origin.core_article_store import CoreArticleStore
 
 logger = logging.getLogger(__name__)
 
+# ============================================================================
+# EU-Turkey Customs Union domain logic (ORIG-003)
+# ============================================================================
+
+# ECSC (European Coal and Steel Community) steel products are excluded from
+# the EU-Turkey Customs Union. These are covered by a separate FTA with PEM rules.
+ECSC_STEEL_CHAPTER = 72  # Iron and steel (primary forms)
+
+
+def is_eu_turkey_customs_union(hs_code: str) -> bool:
+    """
+    Determine if an HS code falls under the EU-Turkey Customs Union regime.
+
+    The Customs Union covers industrial goods in Chapters 25-97 of the
+    Combined Nomenclature, excluding ECSC steel products (Chapter 72).
+
+    Returns False for:
+    - Chapters 1-24 (agricultural products — covered by separate FTA/PEM rules)
+    - Chapter 72 (ECSC steel products — covered by separate ECSC agreement)
+    - Invalid/empty HS codes
+
+    Args:
+        hs_code: HS code (2-10 digits, dots ignored)
+
+    Returns:
+        True if the product falls under the Customs Union (A.TR regime).
+    """
+    if not hs_code:
+        return False
+    chapter_str = hs_code.replace('.', '')[:2]
+    try:
+        chapter = int(chapter_str)
+    except ValueError:
+        return False
+    if chapter < 25 or chapter > 97:
+        return False
+    if chapter == ECSC_STEEL_CHAPTER:
+        return False
+    return True
+
+
 # Default agreement name mapping (sync with rules_data.py)
 AGREEMENT_NAMES = {
     'pem_2023': 'PEM Convention (2023 Transitional Rules)',
@@ -116,11 +157,11 @@ class OriginEngine:
         # check_same_thread=False needed as this db connection is shared
         db = sqlite3.connect(':memory:', check_same_thread=False)
         db.execute('''CREATE TABLE hs_rules (
-            agreement_slug TEXT, code TEXT, desc TEXT, rule TEXT,
+            agreement_slug TEXT, code TEXT, desc TEXT, rule TEXT, is_ex_rule INTEGER DEFAULT 0,
             PRIMARY KEY (agreement_slug, code)
         )''')
         db.execute('''CREATE TABLE articles (
-            id INTEGER PRIMARY KEY, agreement_slug TEXT, 
+            id INTEGER PRIMARY KEY, agreement_slug TEXT,
             article TEXT, subtitle TEXT, text TEXT
         )''')
         return db
@@ -147,7 +188,16 @@ class OriginEngine:
         
         # Extract agreement from question
         agreement = self._extract_agreement(question)
-        
+
+        # ORIG-003: EU-Turkey Customs Union routing
+        # Industrial goods (Ch 25-97, excl. ECSC steel) under the Customs Union
+        # do NOT use origin rules — they use A.TR certificates instead.
+        if agreement == 'eu_turkey':
+            if is_eu_turkey_customs_union(hs_code):
+                return self._build_customs_union_result(hs_code)
+            # Agricultural (Ch 1-24) and ECSC steel products: route to PEM flow
+            agreement = 'pem_2023'
+
         # Query HS rules
         hs_rules = self._query_hs_rules(hs_heading, agreement)
         
@@ -244,7 +294,55 @@ class OriginEngine:
             warnings=warnings,
             is_preliminary=True,
         )
-    
+
+    def _build_customs_union_result(self, hs_code: str) -> OriginResult:
+        """
+        Build a deterministic OriginResult for EU-Turkey Customs Union goods.
+
+        Industrial goods in free circulation do not use preferential origin
+        rules — they enter the EU duty-free with an A.TR certificate.
+        This bypasses the LLM entirely.
+        """
+        return OriginResult(
+            hs_code=hs_code,
+            agreement=AGREEMENT_NAMES['eu_turkey'],
+            qualifies_preferential=True,
+            confidence=ConfidenceLevel.HIGH,
+            explanation=(
+                "EU-Turkey Customs Union applies. Preferential origin rules "
+                "do not apply. Goods in free circulation in Turkey enter EU "
+                "duty-free with A.TR certificate."
+            ),
+            applicable_rules=[],
+            relevant_articles=[],
+            conditions=[
+                "Goods must be in free circulation in Turkey",
+                "A.TR movement certificate must accompany the shipment",
+                "A.TR must be stamped by Turkish customs authority",
+            ],
+            cumulation=CumulationInfo(
+                type="none",
+                notes="Cumulation not applicable — Customs Union goods are not subject to origin rules.",
+            ),
+            tolerance=ToleranceInfo(
+                general_percent=0.0,
+                applies_to_product=False,
+                notes="Tolerance rules do not apply to Customs Union goods in free circulation.",
+            ),
+            proof_of_origin=ProofOfOriginInfo(
+                accepted_proofs=["A.TR"],
+                recommended_proof="A.TR Movement Certificate",
+                notes="A.TR certificate required for Customs Union goods in free circulation.",
+            ),
+            insufficient_operations=[],
+            warnings=[
+                "This determination applies only to industrial goods (Chapters 25-97) "
+                "under the EU-Turkey Customs Union. Agricultural products and ECSC steel "
+                "are covered by separate preferential origin rules.",
+            ],
+            is_preliminary=False,
+        )
+
     def _extract_agreement(self, text: str) -> Optional[str]:
         """Extract agreement reference from text."""
         text_lower = text.lower()
@@ -262,37 +360,93 @@ class OriginEngine:
         hs_code: str,
         agreement: str = None,
     ) -> list[HSRuleSource]:
-        """Query HS rules from database."""
+        """Query HS rules from database.
+
+        Handles 'ex' rules (specific exceptions) by:
+        1. Detecting if the product matches an 'ex' rule specifically
+        2. If yes, returning ONLY the 'ex' rule + the general rule for that code
+        3. Tagging each rule explicitly as 'ex' or 'general'
+        """
         if not hs_code:
             return []
-        
+
         rules = []
+        ex_rules = []
+        general_rules = []
+
         try:
             with self._lock:
                 if agreement:
                     cursor = self.db.execute(
-                        "SELECT agreement_slug, code, desc, rule FROM hs_rules WHERE agreement_slug = ?",
+                        "SELECT agreement_slug, code, desc, rule, is_ex_rule FROM hs_rules WHERE agreement_slug = ?",
                         (agreement,)
                     )
                 else:
                     cursor = self.db.execute(
-                        "SELECT agreement_slug, code, desc, rule FROM hs_rules"
+                        "SELECT agreement_slug, code, desc, rule, is_ex_rule FROM hs_rules"
                     )
 
                 rows = cursor.fetchall()
-            
+
+            hs_norm = hs_code.replace('.', '')
+
             for row in rows:
-                slug, code, desc, rule = row
+                slug, code, desc, rule, is_ex_raw = row
+                is_ex_rule = bool(is_ex_raw)
+
                 if self._code_matches(hs_code, code):
-                    rules.append(HSRuleSource(
+                    rule_source = HSRuleSource(
                         agreement=AGREEMENT_NAMES.get(slug, slug),
                         hs_range=code,
                         rule_text=rule,
-                    ))
+                        is_ex_rule=is_ex_rule,
+                    )
+                    if is_ex_rule:
+                        ex_rules.append(rule_source)
+                    else:
+                        general_rules.append(rule_source)
+
+            # ORIG-004: If we have ex rules matching this HS code specifically,
+            # return only ex rules + the general rule for the same base code
+            if ex_rules:
+                # Find the general rule that matches the same code prefix as the ex rules
+                relevant_general = []
+                for ex_rule in ex_rules:
+                    # Extract the base code from the ex rule (e.g., "8501" from "ex 8501 10")
+                    base_code_match = self._extract_base_code(ex_rule.hs_range)
+                    if base_code_match:
+                        for general in general_rules:
+                            if self._code_matches(base_code_match, general.hs_range):
+                                relevant_general.append(general)
+                                break
+
+                # Return ex rules + their relevant general rules
+                rules = ex_rules + relevant_general
+            else:
+                # No ex rules, return all matching general rules
+                rules = general_rules
+
         except Exception as e:
             logger.error(f"Error querying HS rules: {e}")
-        
+
         return rules[:10]  # Limit results
+
+    def _extract_base_code(self, code: str) -> Optional[str]:
+        """Extract the base HS code from an 'ex' rule code.
+
+        Examples:
+        - "ex 8501 10" -> "8501" (heading level)
+        - "ex 850110" -> "8501" (heading level)
+        - "8501" -> "8501"
+        """
+        # Remove 'ex' prefix and normalize
+        cleaned = re.sub(r'^ex\s*', '', code.lower()).strip()
+        # Extract just the digits
+        digits = re.sub(r'[^0-9]', '', cleaned)
+        # Return first 4 digits (heading level) if we have enough
+        if len(digits) >= 4:
+            return digits[:4]
+        return digits if digits else None
     
     def _code_matches(self, hs_code: str, db_code: str) -> bool:
         """Check if hs_code matches db_code (exact, prefix, or range)."""
@@ -411,8 +565,24 @@ class OriginEngine:
         # ------------------------------------------------------------------
         if hs_rules:
             parts.append("## Applicable Product-Specific Rules (PSR)\n")
+
+            # ORIG-004: Add guidance about 'ex' rules
+            has_ex_rules = any(r.is_ex_rule for r in hs_rules)
+            if has_ex_rules:
+                parts.append(
+                    "**IMPORTANT: 'ex' Rule Guidance**\n"
+                    "'ex' rules are SPECIFIC EXCEPTIONS to general rules. They apply ONLY to the "
+                    "specific product description attached to the 'ex' rule.\n\n"
+                    "Rule Selection Logic:\n"
+                    "- If the product description matches the 'ex' rule's specific description, "
+                    "  apply ONLY the 'ex' rule (ignore the general rule for that code).\n"
+                    "- If the product does NOT match the 'ex' description, apply the general rule.\n"
+                    "- 'ex' rules take precedence over general rules when the specific description matches.\n\n"
+                )
+
             for rule in hs_rules:
-                parts.append(f"**{rule.agreement}** ({rule.hs_range}):\n{rule.rule_text}\n")
+                rule_type = " [EX RULE - SPECIFIC]" if rule.is_ex_rule else " [GENERAL RULE]"
+                parts.append(f"**{rule.agreement}** ({rule.hs_range}){rule_type}:\n{rule.rule_text}\n")
 
         # ------------------------------------------------------------------
         # Section 4 & 5: Tolerance and Proof of Origin (from agreement_rules)
@@ -478,6 +648,7 @@ Based on the rules above, provide a thorough origin determination analysis:
 
 1. **Qualification assessment**: Does the product qualify for preferential origin? Consider:
    - Product-specific rules (PSR) - tariff shift, value-added, specific process
+   - If 'ex' rules are present: Apply the 'ex' rule ONLY if the product description matches the specific 'ex' description. Otherwise apply the general rule.
    - Whether the manufacturing operations are sufficient (not on the "insufficient operations" list)
    - Whether tolerance/de minimis rules could apply to any non-originating materials
 
@@ -499,8 +670,9 @@ Respond in JSON:
 }}
 ```
 
-IMPORTANT: 
+IMPORTANT:
 - If operations are on the insufficient operations list, the product CANNOT qualify regardless of other rules.
+- 'ex' rules apply ONLY to the specific product description attached. If product matches 'ex' description, ignore general rule.
 - If you cannot determine eligibility, set qualifies to null and explain what information is needed (e.g., bill of materials, supplier declarations, production process details)."""
 
         response = await self.llm.generate(
