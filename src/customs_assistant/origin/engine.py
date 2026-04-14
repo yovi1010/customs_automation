@@ -13,16 +13,57 @@ from typing import Optional
 
 from customs_assistant.core.models import (
     OriginResult, HSRuleSource, ArticleSource, ConfidenceLevel,
-    CumulationInfo, ToleranceInfo, ProofOfOriginInfo
+    CumulationInfo, ToleranceInfo, ProofOfOriginInfo, ChapterToleranceInfo
 )
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_origin_config
 from customs_assistant.origin.rules_data import (
-    get_agreement_rules, CumulationType, ProofOfOriginType
+    get_agreement_rules, CumulationType, ProofOfOriginType, ChapterToleranceRule, ToleranceRules
 )
 from customs_assistant.origin.core_article_store import CoreArticleStore
 
 logger = logging.getLogger(__name__)
+
+# ============================================================================
+# EU-Turkey Customs Union domain logic (ORIG-003)
+# ============================================================================
+
+# ECSC (European Coal and Steel Community) steel products are excluded from
+# the EU-Turkey Customs Union. These are covered by a separate FTA with PEM rules.
+ECSC_STEEL_CHAPTER = 72  # Iron and steel (primary forms)
+
+
+def is_eu_turkey_customs_union(hs_code: str) -> bool:
+    """
+    Determine if an HS code falls under the EU-Turkey Customs Union regime.
+
+    The Customs Union covers industrial goods in Chapters 25-97 of the
+    Combined Nomenclature, excluding ECSC steel products (Chapter 72).
+
+    Returns False for:
+    - Chapters 1-24 (agricultural products — covered by separate FTA/PEM rules)
+    - Chapter 72 (ECSC steel products — covered by separate ECSC agreement)
+    - Invalid/empty HS codes
+
+    Args:
+        hs_code: HS code (2-10 digits, dots ignored)
+
+    Returns:
+        True if the product falls under the Customs Union (A.TR regime).
+    """
+    if not hs_code:
+        return False
+    chapter_str = hs_code.replace('.', '')[:2]
+    try:
+        chapter = int(chapter_str)
+    except ValueError:
+        return False
+    if chapter < 25 or chapter > 97:
+        return False
+    if chapter == ECSC_STEEL_CHAPTER:
+        return False
+    return True
+
 
 # Default agreement name mapping (sync with rules_data.py)
 AGREEMENT_NAMES = {
@@ -147,7 +188,16 @@ class OriginEngine:
         
         # Extract agreement from question
         agreement = self._extract_agreement(question)
-        
+
+        # ORIG-003: EU-Turkey Customs Union routing
+        # Industrial goods (Ch 25-97, excl. ECSC steel) under the Customs Union
+        # do NOT use origin rules — they use A.TR certificates instead.
+        if agreement == 'eu_turkey':
+            if is_eu_turkey_customs_union(hs_code):
+                return self._build_customs_union_result(hs_code)
+            # Agricultural (Ch 1-24) and ECSC steel products: route to PEM flow
+            agreement = 'pem_2023'
+
         # Query HS rules
         hs_rules = self._query_hs_rules(hs_heading, agreement)
         
@@ -186,14 +236,47 @@ class OriginEngine:
                 notes=cum.notes
             )
             
-            # Tolerance info
+            # Tolerance info with chapter-specific rules
             tol = agreement_rules.tolerance
+            hs_chapter = self._get_hs_chapter(hs_code)
             is_textile = self._is_textile_product(hs_code)
+
+            # Get chapter-specific rule if HS code is available
+            applicable_rule = None
+            rules_list = []
+            if hs_chapter is not None:
+                chapter_rule = tol.get_rule_for_chapter(hs_chapter)
+                if chapter_rule:
+                    applicable_rule = ChapterToleranceInfo(
+                        chapters=chapter_rule.chapters,
+                        type=chapter_rule.type,
+                        value=chapter_rule.value,
+                        notes=chapter_rule.notes
+                    )
+
+            # Convert all rules to ChapterToleranceInfo
+            for rule in tol.rules:
+                rules_list.append(ChapterToleranceInfo(
+                    chapters=rule.chapters,
+                    type=rule.type,
+                    value=rule.value,
+                    notes=rule.notes
+                ))
+
+            # Build notes based on applicable rule
+            if applicable_rule:
+                basis = "weight-based" if applicable_rule.type == "weight" else "value-based"
+                notes_text = f"Chapter {hs_chapter}: {applicable_rule.value}% {basis} tolerance. {tol.notes}"
+            else:
+                notes_text = f"{'Textile rules apply (weight-based)' if is_textile else 'Value-based tolerance'}. {tol.notes}"
+
             tolerance_info = ToleranceInfo(
-                general_percent=tol.general_percent,
-                textile_percent=tol.textile_percent,
+                general_percent=0.0,  # Deprecated
+                textile_percent=None,  # Deprecated
                 applies_to_product=True,
-                notes=f"{'Textile rules apply (weight-based)' if is_textile and tol.weight_based else 'Value-based tolerance'}. {tol.notes}"
+                notes=notes_text,
+                rules=rules_list,
+                applicable_rule=applicable_rule
             )
             
             # Proof of origin info
@@ -332,7 +415,17 @@ class OriginEngine:
             return 50 <= chapter <= 63
         except ValueError:
             return False
-    
+
+    def _get_hs_chapter(self, hs_code: str) -> Optional[int]:
+        """Extract 2-digit HS chapter from HS code."""
+        if not hs_code:
+            return None
+        heading = hs_code.replace('.', '')[:2]
+        try:
+            return int(heading)
+        except ValueError:
+            return None
+
     def _recommend_proof(self, proof_req, is_textile: bool, agreement: str) -> str:
         """Recommend the most appropriate proof of origin."""
         proofs = proof_req.accepted_proofs
@@ -421,18 +514,28 @@ class OriginEngine:
         if agreement_rules:
             parts.append("## Tolerance (De Minimis) Rules\n")
             tol = agreement_rules.tolerance
-            is_textile = self._is_textile_product(hs_code)
-            if is_textile and tol.textile_percent:
-                basis = "weight-based" if tol.weight_based else "value-based"
-                parts.append(
-                    f"**Applicable tolerance:** {tol.textile_percent}% "
-                    f"(textile product, {basis})\n"
-                )
+            hs_chapter = self._get_hs_chapter(hs_code)
+
+            # Get chapter-specific rule
+            if hs_chapter is not None:
+                chapter_rule = tol.get_rule_for_chapter(hs_chapter)
+                if chapter_rule:
+                    basis = "by weight" if chapter_rule.type == "weight" else "of ex-works price"
+                    parts.append(
+                        f"**Applicable tolerance for Chapter {hs_chapter}:** {chapter_rule.value}% {basis}\n"
+                    )
+                    if chapter_rule.notes:
+                        parts.append(f"**Note:** {chapter_rule.notes}\n")
+                else:
+                    parts.append(f"No specific tolerance rule found for Chapter {hs_chapter}.\n")
+                    parts.append(f"**General note:** {tol.notes}\n")
             else:
-                parts.append(
-                    f"**Applicable tolerance:** {tol.general_percent}% of ex-works price\n"
-                )
-            parts.append(f"**Note:** {tol.notes}\n")
+                # Show all tolerance rules
+                for rule in tol.rules:
+                    for ch_range in rule.chapters:
+                        basis = "by weight" if rule.type == "weight" else "of ex-works price"
+                        parts.append(f"- Ch. {ch_range}: {rule.value}% {basis}\n")
+                parts.append(f"**General note:** {tol.notes}\n")
 
             parts.append("## Proof of Origin Requirements\n")
             proof = agreement_rules.proof_requirements
