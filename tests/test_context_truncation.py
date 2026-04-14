@@ -5,7 +5,7 @@ Tests the section notes truncation limit and warning mechanism.
 """
 
 import pytest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from customs_assistant.classification.context import ContextEngine
 
 
@@ -54,7 +54,8 @@ class TestSectionNotesTruncation:
         assert len(notes_text) <= 8000, "Notes should be truncated to max_length"
         assert "XVI" in warnings, "Section XVI should be in truncation warnings"
 
-    def test_truncation_warning_message_in_context(self):
+    @pytest.mark.asyncio
+    async def test_truncation_warning_message_in_context(self):
         """Test that truncation warning is appended to classification context."""
         # Create mock data that will trigger truncation
         long_notes = "A" * 9000
@@ -71,14 +72,19 @@ class TestSectionNotesTruncation:
             }
         ]
 
-        with patch.object(engine := ContextEngine(), '_get_section_notes_with_truncation_check') as mock_check:
-            mock_check.return_value = ("# Section Legal Notes", ["XVI"])
-            engine.hs_data = mock_hs_data
+        with patch('customs_assistant.classification.context.get_llm_provider') as mock_get_provider:
+            mock_provider = AsyncMock()
+            mock_provider.generate_json.return_value = ["84", "85"]
+            mock_get_provider.return_value = mock_provider
 
-            context = engine.get_classification_context("electrical equipment")
+            with patch.object(engine := ContextEngine(), '_get_section_notes_with_truncation_check') as mock_check:
+                mock_check.return_value = ("# Section Legal Notes", ["XVI"])
+                engine.hs_data = mock_hs_data
 
-            assert "LEGAL NOTES TRUNCATED" in context
-            assert "Verify exclusions manually" in context
+                context = await engine.get_classification_context("electrical equipment")
+
+                assert "LEGAL NOTES TRUNCATED" in context
+                assert "Verify exclusions manually" in context
 
     def test_multiple_sections_partial_truncation(self):
         """Test that multiple sections are handled correctly when truncation occurs."""
@@ -102,7 +108,8 @@ class TestSectionNotesTruncation:
         # Some later sections should be truncated
         assert len(warnings) > 0
 
-    def test_chapter_85_context_includes_section_xvi(self):
+    @pytest.mark.asyncio
+    async def test_chapter_85_context_includes_section_xvi(self):
         """Test that requesting context for Chapter 85 includes Section XVI notes."""
         # Section XVI covers Chapters 84-85
         mock_hs_data = [
@@ -129,14 +136,19 @@ class TestSectionNotesTruncation:
             }
         ]
 
-        engine = ContextEngine()
-        engine.hs_data = mock_hs_data
+        with patch('customs_assistant.classification.context.get_llm_provider') as mock_get_provider:
+            mock_provider = AsyncMock()
+            mock_provider.generate_json.return_value = ["85"]
+            mock_get_provider.return_value = mock_provider
 
-        context = engine.get_classification_context("electrical phone")
+            engine = ContextEngine()
+            engine.hs_data = mock_hs_data
 
-        assert "Section XVI" in context
-        assert "Chapter 85" in context
-        assert "Electrical machinery" in context
+            context = await engine.get_classification_context("electrical phone")
+
+            assert "Section XVI" in context
+            assert "Chapter 85" in context
+            assert "Electrical machinery" in context
 
 
 class TestLoggingBehavior:

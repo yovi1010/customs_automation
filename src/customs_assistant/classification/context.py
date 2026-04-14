@@ -9,6 +9,9 @@ import re
 from pathlib import Path
 from typing import Optional
 
+from customs_assistant.core.llm_providers import get_llm_provider
+from customs_assistant.core.config import get_classification_config
+
 logger = logging.getLogger(__name__)
 
 
@@ -240,6 +243,49 @@ class ContextEngine:
         
         return "\n".join(notes)
     
+    async def identify_chapters_via_llm(self, description: str, material: Optional[str] = None, intended_use: Optional[str] = None) -> Optional[list[str]]:
+        """
+        Use LLM to identify the most likely HS chapters for a product.
+
+        Args:
+            description: Product description
+            material: Material of the product
+            intended_use: Intended use of the product
+
+        Returns:
+            List of 2-digit chapter codes, or None if the call fails.
+        """
+        config = get_classification_config()
+        provider = get_llm_provider(config)
+
+        prompt = f"""You are a customs classification expert. Given this product description,
+return ONLY a JSON array of the 3-5 most likely HS chapters (2-digit codes).
+Do not explain. Example: ["39", "73", "84"]
+
+Product: {description}
+Material: {material or "Not specified"}
+Use: {intended_use or "Not specified"}"""
+
+        try:
+            # Using generate_json for minimal tokens and strict format
+            # Set temperature=0.0 and max_tokens=50 as requested
+            result = await provider.generate_json(
+                prompt=prompt,
+                system="You are a customs classification expert. Return only a JSON array of 2-digit HS chapters.",
+                temperature=0.0,
+                max_tokens=50
+            )
+
+            if isinstance(result, list):
+                # Ensure all elements are 2-digit strings
+                chapters = [str(c).zfill(2) for c in result if str(c).isdigit()]
+                return chapters[:5] if chapters else None
+
+            return None
+        except Exception as e:
+            logger.error(f"Error in identify_chapters_via_llm: {e}")
+            return None
+
     def identify_likely_chapters(self, description: str) -> list[str]:
         """
         Quick heuristic to identify likely chapters from item description.
@@ -366,20 +412,28 @@ class ContextEngine:
         
         return matched_chapters[:5]  # Limit to 5 chapters max
     
-    def get_classification_context(self, description: str) -> str:
+    async def get_classification_context(self, description: str, material: Optional[str] = None, intended_use: Optional[str] = None) -> str:
         """
         Get complete context for classification.
         Combines section notes + relevant chapter HS notes + CN notes.
 
         Args:
             description: Item description
+            material: Material of the product
+            intended_use: Intended use of the product
 
         Returns:
             Complete context string for LLM classification
         """
-        # Identify likely chapters
-        chapters = self.identify_likely_chapters(description)
-        logger.info(f"Identified likely chapters: {chapters}")
+        # 1. Try LLM-based identification first
+        chapters = await self.identify_chapters_via_llm(description, material, intended_use)
+
+        # 2. Fallback to keyword-based identification if LLM fails
+        if chapters is None:
+            chapters = self.identify_likely_chapters(description)
+            logger.info(f"LLM chapter identification failed, fell back to keywords. Chapters: {chapters}")
+        else:
+            logger.info(f"LLM identified likely chapters: {chapters}")
 
         # Build context
         parts = []
@@ -395,7 +449,6 @@ class ContextEngine:
                 "\n\n⚠️ LEGAL NOTES TRUNCATED — not all section notes could be included. "
                 "Verify exclusions manually."
             )
-            # Append to the last part (section notes) or add as separate part
             if parts:
                 parts[-1] += warning_msg
             else:
