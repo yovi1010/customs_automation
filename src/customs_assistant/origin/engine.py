@@ -20,6 +20,7 @@ from customs_assistant.core.config import get_origin_config
 from customs_assistant.origin.rules_data import (
     get_agreement_rules, CumulationType, ProofOfOriginType
 )
+from customs_assistant.origin.core_article_store import CoreArticleStore
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,7 @@ class OriginEngine:
         self._db = None
         self._chroma = None
         self._collection = None
+        self._core_store: Optional[CoreArticleStore] = None
         config = get_origin_config()
         self.llm = get_llm_provider(config=config)
         logger.info(f"Initialized origin engine with {config.provider.value}/{config.model}")
@@ -98,6 +100,17 @@ class OriginEngine:
                         self._db = self._create_empty_db()
         return self._db
     
+    @property
+    def core_store(self) -> CoreArticleStore:
+        """Lazy-load CoreArticleStore, seeding it on first access."""
+        if self._core_store is None:
+            with self._lock:
+                if self._core_store is None:
+                    self._core_store = CoreArticleStore(self.db, self._lock)
+                    if not self._core_store.is_seeded():
+                        self._core_store.seed_from_rules_data()
+        return self._core_store
+
     def _create_empty_db(self):
         """Create an empty in-memory database if no data exists."""
         # check_same_thread=False needed as this db connection is shared
@@ -144,8 +157,8 @@ class OriginEngine:
         # Get agreement-specific rules data
         agreement_rules = get_agreement_rules(agreement) if agreement else None
         
-        # Build context for LLM (now includes cumulation, tolerance, etc.)
-        context = self._build_context(hs_rules, articles, agreement_rules, hs_code)
+        # Build context for LLM (core articles from SQLite + situational from ChromaDB)
+        context = self._build_context(hs_rules, articles, agreement_rules, hs_code, agreement)
         
         # Generate answer with LLM
         response = await self._generate_answer(
@@ -345,53 +358,93 @@ class OriginEngine:
         articles: list[ArticleSource],
         agreement_rules=None,
         hs_code: str = None,
+        agreement: Optional[str] = None,
     ) -> str:
-        """Build context string for LLM, including cumulation, tolerance, and insufficient operations."""
-        parts = []
-        
+        """
+        Build context string for LLM.
+
+        Structure (in order):
+        1. Core Legal Articles (SQLite) — always injected for the agreement:
+           - Insufficient Operations
+           - Cumulation Provisions
+        2. Situational Articles (ChromaDB) — retrieved per user question
+        3. Applicable Product-Specific Rules (PSR) — from SQLite hs_rules
+        4. Tolerance (De Minimis) Rules — from agreement_rules
+        5. Proof of Origin Requirements — from agreement_rules
+        """
+        parts: list[str] = []
+
+        # ------------------------------------------------------------------
+        # Section 1: Core Legal Articles (SQLite — always injected)
+        # ------------------------------------------------------------------
+        if agreement:
+            try:
+                core_articles = self.core_store.get_core_articles(agreement)
+            except Exception as exc:
+                logger.warning("Could not retrieve core articles for %s: %s", agreement, exc)
+                core_articles = {}
+
+            if core_articles:
+                parts.append("## Core Legal Articles\n")
+
+                insuff_text = core_articles.get("insufficient_operations")
+                if insuff_text:
+                    parts.append(f"### Insufficient Operations\n\n{insuff_text}\n")
+
+                cum_text = core_articles.get("cumulation")
+                if cum_text:
+                    parts.append(f"### Cumulation Provisions\n\n{cum_text}\n")
+
+        # ------------------------------------------------------------------
+        # Section 2: Situational Articles (ChromaDB — retrieved per query)
+        # ------------------------------------------------------------------
+        if articles:
+            parts.append("## Situational Agreement Articles\n")
+            for art in articles:
+                parts.append(
+                    f"**{art.agreement} - Article {art.article_number}** ({art.title}):\n"
+                    f"{art.excerpt}\n"
+                )
+
+        # ------------------------------------------------------------------
+        # Section 3: Applicable Product-Specific Rules (PSR)
+        # ------------------------------------------------------------------
         if hs_rules:
             parts.append("## Applicable Product-Specific Rules (PSR)\n")
             for rule in hs_rules:
                 parts.append(f"**{rule.agreement}** ({rule.hs_range}):\n{rule.rule_text}\n")
-        
-        if articles:
-            parts.append("\n## Relevant Agreement Articles\n")
-            for art in articles:
-                parts.append(f"**{art.agreement} - Article {art.article_number}** ({art.title}):\n{art.excerpt}\n")
-        
-        # Add agreement-specific rules context
+
+        # ------------------------------------------------------------------
+        # Section 4 & 5: Tolerance and Proof of Origin (from agreement_rules)
+        # Cumulation and insufficient ops are covered by core articles above.
+        # ------------------------------------------------------------------
         if agreement_rules:
-            parts.append("\n## Cumulation Rules\n")
-            cum = agreement_rules.cumulation
-            parts.append(f"**Type:** {cum.cumulation_type.value.title()}\n")
-            if cum.diagonal_zone:
-                parts.append(f"**Zone:** {cum.diagonal_zone}\n")
-            parts.append(f"**Partner countries:** {', '.join(cum.partner_countries[:10])}")
-            if len(cum.partner_countries) > 10:
-                parts.append(f" (and {len(cum.partner_countries) - 10} more)")
-            parts.append(f"\n**Note:** {cum.notes}\n")
-            
-            parts.append("\n## Tolerance (De Minimis) Rules\n")
+            parts.append("## Tolerance (De Minimis) Rules\n")
             tol = agreement_rules.tolerance
             is_textile = self._is_textile_product(hs_code)
             if is_textile and tol.textile_percent:
-                parts.append(f"**Applicable tolerance:** {tol.textile_percent}% (textile product, {'weight-based' if tol.weight_based else 'value-based'})\n")
+                basis = "weight-based" if tol.weight_based else "value-based"
+                parts.append(
+                    f"**Applicable tolerance:** {tol.textile_percent}% "
+                    f"(textile product, {basis})\n"
+                )
             else:
-                parts.append(f"**Applicable tolerance:** {tol.general_percent}% of ex-works price\n")
+                parts.append(
+                    f"**Applicable tolerance:** {tol.general_percent}% of ex-works price\n"
+                )
             parts.append(f"**Note:** {tol.notes}\n")
-            
-            parts.append("\n## Insufficient Operations (NEVER confer origin)\n")
-            for i, op in enumerate(agreement_rules.insufficient_operations[:6], 1):
-                parts.append(f"{i}. {op}\n")
-            
-            parts.append("\n## Proof of Origin Requirements\n")
+
+            parts.append("## Proof of Origin Requirements\n")
             proof = agreement_rules.proof_requirements
             proofs_str = ", ".join([p.value for p in proof.accepted_proofs])
             parts.append(f"**Accepted proofs:** {proofs_str}\n")
             if proof.approved_exporter_threshold_eur:
-                parts.append(f"**Threshold for approved exporter:** EUR {proof.approved_exporter_threshold_eur}\n")
+                parts.append(
+                    f"**Threshold for approved exporter:** "
+                    f"EUR {proof.approved_exporter_threshold_eur}\n"
+                )
             parts.append(f"**Note:** {proof.notes}\n")
-        
+
         return "\n".join(parts) if parts else "No specific rules found in database."
     
     async def _generate_answer(
