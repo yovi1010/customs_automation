@@ -1,6 +1,6 @@
 """Origin determination components."""
 
-from customs_assistant.origin.engine import OriginEngine
+from customs_assistant.origin.engine import OriginEngine, is_eu_turkey_customs_union
 from customs_assistant.origin.rules_data import (
     get_agreement_rules,
     get_all_agreement_slugs,
@@ -15,6 +15,7 @@ from customs_assistant.origin.rules_data import (
 
 __all__ = [
     "OriginEngine",
+    "is_eu_turkey_customs_union",
     "get_agreement_rules",
     "get_all_agreement_slugs", 
     "get_cumulation_summary",
