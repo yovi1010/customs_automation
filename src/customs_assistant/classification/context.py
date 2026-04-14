@@ -75,7 +75,7 @@ class ContextEngine:
         """Get all section-level legal notes (always relevant)."""
         if not self.hs_data:
             return ""
-        
+
         notes = []
         for section in self.hs_data:
             if isinstance(section, dict) and "roman_id" in section:
@@ -84,8 +84,60 @@ class ContextEngine:
                 legal = section.get("legal_notes", "")
                 if legal:
                     notes.append(f"Section {roman_id} ({title}):\n{legal}")
-        
+
         return "\n\n".join(notes)
+
+    def _get_section_notes_with_truncation_check(self, max_length: int = 8000) -> tuple[str, list[str]]:
+        """
+        Get section notes with truncation handling.
+
+        Args:
+            max_length: Maximum character limit for section notes
+
+        Returns:
+            Tuple of (formatted notes string, list of truncation warnings)
+        """
+        if not self.hs_data:
+            return "", []
+
+        notes = []
+        truncation_warnings = []
+        total_length = 0
+
+        for section in self.hs_data:
+            if not isinstance(section, dict) or "roman_id" not in section:
+                continue
+
+            roman_id = section.get("roman_id", "")
+            title = section.get("title", "")
+            legal = section.get("legal_notes", "")
+
+            if not legal:
+                continue
+
+            section_text = f"Section {roman_id} ({title}):\n{legal}"
+
+            # Check if adding this section would exceed the limit
+            potential_total = total_length + len(section_text) + 2  # +2 for \n\n separator
+
+            if potential_total > max_length:
+                # Truncate this section's notes
+                remaining_chars = max_length - total_length
+                if remaining_chars > 50:  # Only include if we have meaningful content
+                    truncated_text = section_text[:remaining_chars]
+                    notes.append(truncated_text)
+                    truncation_warnings.append(roman_id)
+                    logger.warning(
+                        f"Section {roman_id} legal notes truncated due to {max_length} char limit. "
+                        f"Original length: {len(section_text)} chars"
+                    )
+                break  # Stop adding more sections
+            else:
+                notes.append(section_text)
+                total_length += len(section_text) + 2
+
+        result = "\n\n".join(notes)
+        return result, truncation_warnings
     
     def get_chapter_context(self, chapter_numbers: list[str]) -> str:
         """
@@ -318,33 +370,45 @@ class ContextEngine:
         """
         Get complete context for classification.
         Combines section notes + relevant chapter HS notes + CN notes.
-        
+
         Args:
             description: Item description
-            
+
         Returns:
             Complete context string for LLM classification
         """
         # Identify likely chapters
         chapters = self.identify_likely_chapters(description)
         logger.info(f"Identified likely chapters: {chapters}")
-        
+
         # Build context
         parts = []
-        
-        # Section-level notes (brief)
-        section_notes = self.get_section_notes()
-        if section_notes:
-            parts.append("# Section Legal Notes (Exclusions)\n" + section_notes[:3000])
-        
+
+        # Section-level notes with truncation handling
+        section_notes_text, truncation_warnings = self._get_section_notes_with_truncation_check()
+        if section_notes_text:
+            parts.append("# Section Legal Notes (Exclusions)\n" + section_notes_text)
+
+        # Append truncation warning if any sections were truncated
+        if truncation_warnings:
+            warning_msg = (
+                "\n\n⚠️ LEGAL NOTES TRUNCATED — not all section notes could be included. "
+                "Verify exclusions manually."
+            )
+            # Append to the last part (section notes) or add as separate part
+            if parts:
+                parts[-1] += warning_msg
+            else:
+                parts.append(warning_msg)
+
         # Chapter-specific HS notes
         chapter_context = self.get_chapter_context(chapters)
         if chapter_context:
             parts.append("# HS Explanatory Notes\n" + chapter_context)
-        
+
         # CN notes for refinement (6→8 digits)
         # We'll add these after initial classification when we know the heading
-        
+
         return "\n\n---\n\n".join(parts)
     
     def get_cn_refinement_context(self, hs_code_6: str) -> str:
