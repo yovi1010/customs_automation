@@ -193,12 +193,22 @@ class CumulationInfo(BaseModel):
     notes: str = ""
 
 
+class ChapterToleranceInfo(BaseModel):
+    """Chapter-specific tolerance rule information."""
+    chapters: list[str] = Field(description="List of chapter ranges (e.g., ['01-24'], ['50-63'])")
+    type: str = Field(description="Calculation basis: 'value_exw' (ex-works price) or 'weight'")
+    value: float = Field(description="Tolerance percentage")
+    notes: str = Field(default="", description="Regulatory reference or additional notes")
+
+
 class ToleranceInfo(BaseModel):
-    """De minimis / tolerance information."""
-    general_percent: float
-    textile_percent: Optional[float] = None
+    """De minimis / tolerance information with chapter-specific rules."""
+    general_percent: float = Field(default=0.0, description="Deprecated: use rules instead")
+    textile_percent: Optional[float] = Field(default=None, description="Deprecated: use rules instead")
     applies_to_product: bool = Field(default=True, description="Whether tolerance is applicable to this product")
     notes: str = ""
+    rules: list[ChapterToleranceInfo] = Field(default_factory=list, description="Chapter-specific tolerance rules")
+    applicable_rule: Optional[ChapterToleranceInfo] = Field(default=None, description="The specific rule applicable to this product's HS chapter")
 
 
 class ProofOfOriginInfo(BaseModel):
