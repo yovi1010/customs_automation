@@ -16,7 +16,9 @@ class TestCust007Agreements(unittest.TestCase):
         self.assertIsNotNone(rules)
         self.assertEqual(rules.agreement_slug, "evfta")
         self.assertEqual(rules.agreement_name, "EU-Vietnam Free Trade Agreement")
-        self.assertEqual(rules.tolerance.textile_percent, 10.0)
+        textile_rule = rules.tolerance.get_rule_for_chapter(55)
+        self.assertIsNotNone(textile_rule)
+        self.assertEqual(textile_rule.value, 10.0)
         self.assertTrue(ProofOfOriginType.EUR1 in rules.proof_requirements.accepted_proofs)
 
     def test_eu_korea_exists(self):
@@ -41,7 +43,9 @@ class TestCust007Agreements(unittest.TestCase):
         rules = get_agreement_rules("gsp")
         self.assertIsNotNone(rules)
         self.assertEqual(rules.agreement_name, "Generalised Scheme of Preferences (GSP)")
-        self.assertEqual(rules.tolerance.general_percent, 15.0)
+        general_rule = rules.tolerance.get_rule_for_chapter(85)
+        self.assertIsNotNone(general_rule)
+        self.assertEqual(general_rule.value, 15.0)
 
     def test_aliases_resolution(self):
         # Mock dependencies for OriginEngine initialization

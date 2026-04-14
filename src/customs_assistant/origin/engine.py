@@ -13,7 +13,7 @@ from typing import Optional
 
 from customs_assistant.core.models import (
     OriginResult, HSRuleSource, ArticleSource, ConfidenceLevel,
-    CumulationInfo, ToleranceInfo, ProofOfOriginInfo
+    CumulationInfo, ToleranceInfo, ProofOfOriginInfo, ChapterToleranceInfo
 )
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_origin_config
@@ -23,6 +23,35 @@ from customs_assistant.origin.rules_data import (
 from customs_assistant.origin.core_article_store import CoreArticleStore
 
 logger = logging.getLogger(__name__)
+
+# ============================================================================
+# EU-Turkey Customs Union domain logic (ORIG-003)
+# ============================================================================
+
+# ECSC (European Coal and Steel Community) steel products are excluded from
+# the EU-Turkey Customs Union. These are covered by a separate FTA with PEM rules.
+ECSC_STEEL_CHAPTER = 72  # Iron and steel (primary forms)
+
+
+def is_eu_turkey_customs_union(hs_code: str) -> bool:
+    """Determine if an HS code falls under the EU-Turkey Customs Union regime.
+
+    Returns True for Chapters 25-97 (excl. Ch 72 ECSC steel).
+    Returns False for Chapters 1-24 (agriculture) and Ch 72 (ECSC steel).
+    """
+    if not hs_code:
+        return False
+    chapter_str = hs_code.replace('.', '')[:2]
+    try:
+        chapter = int(chapter_str)
+    except ValueError:
+        return False
+    if chapter < 25 or chapter > 97:
+        return False
+    if chapter == ECSC_STEEL_CHAPTER:
+        return False
+    return True
+
 
 # Default agreement name mapping (sync with rules_data.py)
 AGREEMENT_NAMES = {
@@ -147,7 +176,15 @@ class OriginEngine:
         
         # Extract agreement from question
         agreement = self._extract_agreement(question)
-        
+
+        # ORIG-003: EU-Turkey Customs Union routing
+        # Industrial goods (Ch 25-97, excl. ECSC steel) under the Customs Union
+        # do NOT use origin rules — they use A.TR certificates instead.
+        if agreement == 'eu_turkey':
+            if is_eu_turkey_customs_union(hs_code):
+                return self._build_customs_union_result(hs_code)
+            # Agricultural (Ch 1-24) and ECSC steel products: route to PEM flow
+            agreement = 'pem_2023'
         # Query HS rules
         hs_rules = self._query_hs_rules(hs_heading, agreement)
         
@@ -277,7 +314,54 @@ class OriginEngine:
             warnings=warnings,
             is_preliminary=True,
         )
-    
+
+    def _build_customs_union_result(self, hs_code: str) -> OriginResult:
+        """Build deterministic OriginResult for EU-Turkey Customs Union goods.
+
+        Industrial goods in free circulation do not use preferential origin
+        rules — they enter the EU duty-free with an A.TR certificate.
+        This bypasses the LLM entirely.
+        """
+        return OriginResult(
+            hs_code=hs_code,
+            agreement=AGREEMENT_NAMES['eu_turkey'],
+            qualifies_preferential=True,
+            confidence=ConfidenceLevel.HIGH,
+            explanation=(
+                "EU-Turkey Customs Union applies. Preferential origin rules "
+                "do not apply. Goods in free circulation in Turkey enter EU "
+                "duty-free with A.TR certificate."
+            ),
+            applicable_rules=[],
+            relevant_articles=[],
+            conditions=[
+                "Goods must be in free circulation in Turkey",
+                "A.TR movement certificate must accompany the shipment",
+                "A.TR must be stamped by Turkish customs authority",
+            ],
+            cumulation=CumulationInfo(
+                type="none",
+                notes="Cumulation not applicable — Customs Union goods are not subject to origin rules.",
+            ),
+            tolerance=ToleranceInfo(
+                general_percent=0.0,
+                applies_to_product=False,
+                notes="Tolerance rules do not apply to Customs Union goods in free circulation.",
+            ),
+            proof_of_origin=ProofOfOriginInfo(
+                accepted_proofs=["A.TR"],
+                recommended_proof="A.TR Movement Certificate",
+                notes="A.TR certificate required for Customs Union goods in free circulation.",
+            ),
+            insufficient_operations=[],
+            warnings=[
+                "This determination applies only to industrial goods (Chapters 25-97) "
+                "under the EU-Turkey Customs Union. Agricultural products and ECSC steel "
+                "are covered by separate preferential origin rules.",
+            ],
+            is_preliminary=False,
+        )
+
     def _extract_agreement(self, text: str) -> Optional[str]:
         """Extract agreement reference from text."""
         text_lower = text.lower()
@@ -355,6 +439,16 @@ class OriginEngine:
         # Placeholder - implement with actual ChromaDB if available
         return []
     
+    def _get_hs_chapter(self, hs_code: str) -> Optional[int]:
+        """Extract the 2-digit HS chapter from an HS code."""
+        if not hs_code:
+            return None
+        chapter_str = hs_code.replace('.', '')[:2]
+        try:
+            return int(chapter_str)
+        except ValueError:
+            return None
+
     def _is_textile_product(self, hs_code: str) -> bool:
         """Check if HS code is in textile chapters (50-63)."""
         if not hs_code:

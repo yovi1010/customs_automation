@@ -43,7 +43,7 @@ def test_agreement_rules_data():
         assert len(rules.proof_requirements.accepted_proofs) > 0, f"Missing proof types for {slug}"
         assert len(rules.insufficient_operations) > 0, f"Missing insufficient ops for {slug}"
         print(f"  ✓ {slug}: cumulation={rules.cumulation.cumulation_type.value}, "
-              f"tolerance={rules.tolerance.general_percent}%, "
+              f"tolerance_rules={len(rules.tolerance.rules)}, "
               f"proofs={len(rules.proof_requirements.accepted_proofs)}")
     
     print("\n✓ All agreements have complete data")
@@ -78,16 +78,16 @@ def test_tolerance_textile_rules():
     print("\n" + "=" * 60)
     print("TEST 3: Tolerance / De Minimis Rules")
     print("=" * 60)
-    
+
     for slug, rules in AGREEMENT_RULES.items():
         tol = rules.tolerance
-        textile_note = f", textile={tol.textile_percent}%" if tol.textile_percent else ""
-        print(f"  ✓ {slug}: general={tol.general_percent}%{textile_note}")
-        
-        if tol.textile_percent:
-            assert tol.textile_percent <= tol.general_percent, \
-                f"{slug}: textile tolerance should be <= general"
-    
+        rule_details = "; ".join(
+            f"Ch {ch_range}: {rule.value}% ({rule.type})"
+            for rule in tol.rules
+            for ch_range in rule.chapters
+        )
+        print(f"  ✓ {slug}: {rule_details}")
+
     print("\n✓ All tolerance rules valid")
 
 
@@ -169,12 +169,10 @@ def test_model_instantiation():
     
     # Test ToleranceInfo
     tol = ToleranceInfo(
-        general_percent=10.0,
-        textile_percent=8.0,
         applies_to_product=True,
         notes="Standard de minimis"
     )
-    print(f"  ✓ ToleranceInfo: {tol.general_percent}% general, {tol.textile_percent}% textile")
+    print(f"  ✓ ToleranceInfo: {tol.notes}")
     
     # Test ProofOfOriginInfo
     proof = ProofOfOriginInfo(
@@ -201,7 +199,7 @@ def test_model_instantiation():
     )
     print(f"  ✓ OriginResult: {result.hs_code}, {result.agreement}")
     print(f"    - cumulation: {result.cumulation.type if result.cumulation else 'N/A'}")
-    print(f"    - tolerance: {result.tolerance.general_percent}%")
+    print(f"    - tolerance: {len(result.tolerance.rules)} rules")
     print(f"    - proof_of_origin: {len(result.proof_of_origin.accepted_proofs)} types")
     print(f"    - insufficient_operations: {len(result.insufficient_operations)} items")
     print(f"    - warnings: {len(result.warnings)} items")

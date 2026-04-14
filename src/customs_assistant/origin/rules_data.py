@@ -454,11 +454,10 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ),
         tolerance=ToleranceRules(
             rules=[
-                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=0.0, notes="Agricultural products — PEM rules apply"),
-                ChapterToleranceRule(chapters=["50-63"], type="weight", value=0.0, notes="Textile products — PEM rules apply"),
-                ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=0.0, notes="Industrial goods — free circulation, no tolerance needed"),
+                ChapterToleranceRule(chapters=["72"], type="value_exw", value=0.0, notes="ECSC steel — not covered by Customs Union, routed to PEM origin rules"),
+                ChapterToleranceRule(chapters=["25-71", "73-97"], type="value_exw", value=0.0, notes="Customs Union goods — tolerance not applicable (free circulation with A.TR)"),
             ],
-            notes="Customs Union: 0% for industrial goods (free circulation). PEM rules apply for agricultural/ECSC products."
+            notes="Tolerance rules do not apply to Customs Union goods (free circulation). For preferential origin products (Ch 1-24, Ch 72), PEM tolerance rules apply."
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
@@ -472,8 +471,8 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ),
         insufficient_operations=STANDARD_INSUFFICIENT_OPERATIONS,
         special_provisions=[
-            "Customs Union covers industrial goods and processed agricultural products",
-            "Does not cover primary agricultural products, coal, and steel (covered by separate FTA)",
+            "Customs Union covers industrial goods (Chapters 25-97, excl. ECSC steel Ch 72) — A.TR certificate, no origin rules",
+            "Agricultural products (Ch 1-24) and ECSC steel (Ch 72) use PEM origin rules with EUR.1/EUR-MED",
         ]
     ),
 
@@ -546,12 +545,14 @@ def get_tolerance_summary(agreement_slug: str) -> str:
     rules = AGREEMENT_RULES.get(agreement_slug)
     if not rules:
         return "Agreement not found."
-    
+
     tol = rules.tolerance
-    summary = f"General tolerance: {tol.general_percent}% of ex-works price."
-    if tol.textile_percent and tol.textile_percent != tol.general_percent:
-        basis = "by weight" if tol.weight_based else "by value"
-        summary += f" Textiles: {tol.textile_percent}% {basis}."
+    parts: list[str] = []
+    for rule in tol.rules:
+        for ch_range in rule.chapters:
+            basis = "by weight" if rule.type == "weight" else "of ex-works price"
+            parts.append(f"Ch. {ch_range}: {rule.value}% {basis}")
+    summary = "Tolerance rules: " + "; ".join(parts) + "."
     if tol.notes:
         summary += f" Note: {tol.notes}"
     return summary
