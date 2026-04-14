@@ -186,14 +186,47 @@ class OriginEngine:
                 notes=cum.notes
             )
             
-            # Tolerance info
+            # Tolerance info with chapter-specific rules
             tol = agreement_rules.tolerance
+            hs_chapter = self._get_hs_chapter(hs_code)
             is_textile = self._is_textile_product(hs_code)
+
+            # Get chapter-specific rule if HS code is available
+            applicable_rule = None
+            rules_list = []
+            if hs_chapter is not None:
+                chapter_rule = tol.get_rule_for_chapter(hs_chapter)
+                if chapter_rule:
+                    applicable_rule = ChapterToleranceInfo(
+                        chapters=chapter_rule.chapters,
+                        type=chapter_rule.type,
+                        value=chapter_rule.value,
+                        notes=chapter_rule.notes
+                    )
+
+            # Convert all rules to ChapterToleranceInfo
+            for rule in tol.rules:
+                rules_list.append(ChapterToleranceInfo(
+                    chapters=rule.chapters,
+                    type=rule.type,
+                    value=rule.value,
+                    notes=rule.notes
+                ))
+
+            # Build notes based on applicable rule
+            if applicable_rule:
+                basis = "weight-based" if applicable_rule.type == "weight" else "value-based"
+                notes_text = f"Chapter {hs_chapter}: {applicable_rule.value}% {basis} tolerance. {tol.notes}"
+            else:
+                notes_text = f"{'Textile rules apply (weight-based)' if is_textile else 'Value-based tolerance'}. {tol.notes}"
+
             tolerance_info = ToleranceInfo(
-                general_percent=tol.general_percent,
-                textile_percent=tol.textile_percent,
+                general_percent=0.0,  # Deprecated
+                textile_percent=None,  # Deprecated
                 applies_to_product=True,
-                notes=f"{'Textile rules apply (weight-based)' if is_textile and tol.weight_based else 'Value-based tolerance'}. {tol.notes}"
+                notes=notes_text,
+                rules=rules_list,
+                applicable_rule=applicable_rule
             )
             
             # Proof of origin info
@@ -421,18 +454,28 @@ class OriginEngine:
         if agreement_rules:
             parts.append("## Tolerance (De Minimis) Rules\n")
             tol = agreement_rules.tolerance
-            is_textile = self._is_textile_product(hs_code)
-            if is_textile and tol.textile_percent:
-                basis = "weight-based" if tol.weight_based else "value-based"
-                parts.append(
-                    f"**Applicable tolerance:** {tol.textile_percent}% "
-                    f"(textile product, {basis})\n"
-                )
+            hs_chapter = self._get_hs_chapter(hs_code)
+
+            # Get chapter-specific rule
+            if hs_chapter is not None:
+                chapter_rule = tol.get_rule_for_chapter(hs_chapter)
+                if chapter_rule:
+                    basis = "by weight" if chapter_rule.type == "weight" else "of ex-works price"
+                    parts.append(
+                        f"**Applicable tolerance for Chapter {hs_chapter}:** {chapter_rule.value}% {basis}\n"
+                    )
+                    if chapter_rule.notes:
+                        parts.append(f"**Note:** {chapter_rule.notes}\n")
+                else:
+                    parts.append(f"No specific tolerance rule found for Chapter {hs_chapter}.\n")
+                    parts.append(f"**General note:** {tol.notes}\n")
             else:
-                parts.append(
-                    f"**Applicable tolerance:** {tol.general_percent}% of ex-works price\n"
-                )
-            parts.append(f"**Note:** {tol.notes}\n")
+                # Show all tolerance rules
+                for rule in tol.rules:
+                    for ch_range in rule.chapters:
+                        basis = "by weight" if rule.type == "weight" else "of ex-works price"
+                        parts.append(f"- Ch. {ch_range}: {rule.value}% {basis}\n")
+                parts.append(f"**General note:** {tol.notes}\n")
 
             parts.append("## Proof of Origin Requirements\n")
             proof = agreement_rules.proof_requirements

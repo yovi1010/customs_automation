@@ -44,11 +44,60 @@ class ProofOfOriginType(str, Enum):
 # ============================================================================
 
 class ToleranceRule(BaseModel):
-    """De minimis / tolerance thresholds."""
+    """De minimis / tolerance thresholds.
+
+    Deprecated: Use ToleranceRules with chapter-specific rules instead.
+    """
     general_percent: float = Field(description="General tolerance % of ex-works price")
     textile_percent: Optional[float] = Field(default=None, description="Textile-specific tolerance %")
     weight_based: bool = Field(default=False, description="Whether tolerance can be weight-based")
     notes: str = Field(default="")
+
+
+class ChapterToleranceRule(BaseModel):
+    """A single tolerance rule for specific HS chapters."""
+    chapters: list[str] = Field(
+        description="List of chapter ranges (e.g., ['01-24'], ['50-63'])"
+    )
+    type: str = Field(
+        description="Calculation basis: 'value_exw' (ex-works price) or 'weight'"
+    )
+    value: float = Field(description="Tolerance percentage")
+    notes: str = Field(default="", description="Regulatory reference or additional notes")
+
+
+class ToleranceRules(BaseModel):
+    """Complete tolerance rules for an agreement with chapter-specific rules."""
+    rules: list[ChapterToleranceRule] = Field(
+        description="List of chapter-specific tolerance rules"
+    )
+    notes: str = Field(default="", description="General notes applicable to all rules")
+
+    def get_rule_for_chapter(self, chapter: int) -> Optional[ChapterToleranceRule]:
+        """Get the applicable tolerance rule for a given HS chapter (2-digit)."""
+        for rule in self.rules:
+            for chapter_range in rule.chapters:
+                if self._chapter_in_range(chapter, chapter_range):
+                    return rule
+        return None
+
+    def _chapter_in_range(self, chapter: int, range_str: str) -> bool:
+        """Check if chapter number falls within a range string like '01-24' or '50-63'."""
+        if '-' in range_str:
+            parts = range_str.split('-')
+            if len(parts) == 2:
+                try:
+                    start = int(parts[0])
+                    end = int(parts[1])
+                    return start <= chapter <= end
+                except ValueError:
+                    return False
+        else:
+            try:
+                return chapter == int(range_str)
+            except ValueError:
+                return False
+        return False
 
 
 class CumulationRule(BaseModel):
@@ -76,7 +125,9 @@ class AgreementRules(BaseModel):
     agreement_slug: str
     agreement_name: str
     cumulation: CumulationRule
-    tolerance: ToleranceRule
+    tolerance: ToleranceRules = Field(
+        description="Chapter-specific tolerance rules"
+    )
     proof_requirements: ProofRequirements
     insufficient_operations: list[str] = Field(default_factory=list)
     special_provisions: list[str] = Field(default_factory=list)
@@ -120,11 +171,13 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
             requires_supplier_declaration=True,
             notes="Transitional rules allow bilateral cumulation with diagonal possible when all parties apply same rules. Full cumulation available for EEA."
         ),
-        tolerance=ToleranceRule(
-            general_percent=10.0,
-            textile_percent=8.0,  # Weight-based for textiles
-            weight_based=True,
-            notes="10% of ex-works price for non-textile products. For textiles (Chapters 50-63), 8% of weight of the product."
+        tolerance=ToleranceRules(
+            rules=[
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=15.0, notes="GSP/EBA — Reg. 2015/2446 Art. 44"),
+                ChapterToleranceRule(chapters=["50-63"], type="weight", value=8.0, notes="Textile materials"),
+                ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=10.0, notes="General manufactured goods"),
+            ],
+            notes="PEM Convention transitional rules"
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
@@ -158,11 +211,13 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
             requires_supplier_declaration=True,
             notes="Bilateral cumulation only. Extended cumulation possible for certain products if both parties have FTAs with same third country (not yet implemented)."
         ),
-        tolerance=ToleranceRule(
-            general_percent=10.0,
-            textile_percent=8.0,
-            weight_based=True,
-            notes="10% of ex-works price. For textiles, 8% of weight. For fishery products (Chapter 03), based on weight."
+        tolerance=ToleranceRules(
+            rules=[
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=10.0, notes="Agricultural and fishery products"),
+                ChapterToleranceRule(chapters=["50-63"], type="weight", value=8.0, notes="Textile materials"),
+                ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=10.0, notes="General manufactured goods"),
+            ],
+            notes="UK-EU TCA tolerance rules"
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
@@ -192,11 +247,11 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
             requires_supplier_declaration=True,
             notes="Bilateral cumulation. Materials originating in one Party used in production in other Party treated as originating."
         ),
-        tolerance=ToleranceRule(
-            general_percent=10.0,
-            textile_percent=10.0,  # CETA uses value for textiles too
-            weight_based=False,
-            notes="10% of transaction value of the product. Special rules apply for agricultural and fishery products."
+        tolerance=ToleranceRules(
+            rules=[
+                ChapterToleranceRule(chapters=["01-97"], type="value_exw", value=10.0, notes="All products — value-based tolerance"),
+            ],
+            notes="CETA tolerance rules — uniform 10% value-based"
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
@@ -226,11 +281,13 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
             requires_supplier_declaration=True,
             notes="Bilateral cumulation. Extended cumulation may be negotiated in future."
         ),
-        tolerance=ToleranceRule(
-            general_percent=10.0,
-            textile_percent=8.0,
-            weight_based=True,
-            notes="10% of ex-works price. For textiles (Chapter 50-63), 8% by weight."
+        tolerance=ToleranceRules(
+            rules=[
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=10.0, notes="Agricultural products"),
+                ChapterToleranceRule(chapters=["50-63"], type="weight", value=8.0, notes="Textile materials"),
+                ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=10.0, notes="General manufactured goods"),
+            ],
+            notes="EU-Japan EPA tolerance rules"
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
@@ -261,11 +318,13 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
             requires_supplier_declaration=True,
             notes="Full PEM diagonal cumulation. Switzerland applies PEM Convention rules."
         ),
-        tolerance=ToleranceRule(
-            general_percent=10.0,
-            textile_percent=8.0,
-            weight_based=True,
-            notes="Standard PEM tolerance rules apply."
+        tolerance=ToleranceRules(
+            rules=[
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=15.0, notes="GSP/EBA — Reg. 2015/2446 Art. 44"),
+                ChapterToleranceRule(chapters=["50-63"], type="weight", value=8.0, notes="Textile materials"),
+                ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=10.0, notes="General manufactured goods"),
+            ],
+            notes="PEM Convention rules (same as PEM 2023)"
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
@@ -296,11 +355,13 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
             requires_supplier_declaration=True,
             notes="Bilateral cumulation. Extended cumulation with South Korea for fabrics. Regional cumulation with ASEAN for certain fishery products (squid, octopus)."
         ),
-        tolerance=ToleranceRule(
-            general_percent=10.0,
-            textile_percent=10.0,
-            weight_based=True,
-            notes="10% of ex-works price. For textiles, specific tolerances apply (usually by weight)."
+        tolerance=ToleranceRules(
+            rules=[
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=10.0, notes="Agricultural products"),
+                ChapterToleranceRule(chapters=["50-63"], type="weight", value=10.0, notes="Textile materials"),
+                ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=10.0, notes="General manufactured goods"),
+            ],
+            notes="EVFTA tolerance rules"
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
@@ -329,11 +390,13 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
             requires_supplier_declaration=True,
             notes="Bilateral cumulation."
         ),
-        tolerance=ToleranceRule(
-            general_percent=10.0,
-            textile_percent=10.0,
-            weight_based=False,
-            notes="10% of ex-works price. For textiles, see product specific rules (often weight based)."
+        tolerance=ToleranceRules(
+            rules=[
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=10.0, notes="Agricultural products"),
+                ChapterToleranceRule(chapters=["50-63"], type="value_exw", value=10.0, notes="Textile materials — value-based"),
+                ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=10.0, notes="General manufactured goods"),
+            ],
+            notes="EU-Korea FTA tolerance rules"
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
@@ -359,11 +422,11 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
             requires_supplier_declaration=True,
             notes="Bilateral cumulation. ASEAN cumulation for certain materials."
         ),
-        tolerance=ToleranceRule(
-            general_percent=10.0,
-            textile_percent=10.0,
-            weight_based=False,
-            notes="10% of ex-works price."
+        tolerance=ToleranceRules(
+            rules=[
+                ChapterToleranceRule(chapters=["01-97"], type="value_exw", value=10.0, notes="All products — uniform tolerance"),
+            ],
+            notes="EU-Singapore FTA tolerance rules"
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
@@ -389,11 +452,13 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
             requires_supplier_declaration=True,
             notes="Customs Union for industrial goods (free circulation). Diagonal cumulation under PEM for agri/coal/steel products."
         ),
-        tolerance=ToleranceRule(
-            general_percent=0.0,
-            textile_percent=0.0,
-            weight_based=False,
-            notes="Not applicable for Customs Union goods (free circulation). For preferential origin products, PEM rules apply."
+        tolerance=ToleranceRules(
+            rules=[
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=0.0, notes="Agricultural products — PEM rules apply"),
+                ChapterToleranceRule(chapters=["50-63"], type="weight", value=0.0, notes="Textile products — PEM rules apply"),
+                ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=0.0, notes="Industrial goods — free circulation, no tolerance needed"),
+            ],
+            notes="Customs Union: 0% for industrial goods (free circulation). PEM rules apply for agricultural/ECSC products."
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
@@ -422,11 +487,11 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
             requires_supplier_declaration=True,
             notes="Bilateral, Regional, Extended cumulation available. Cumulation with Norway, Switzerland, Turkey."
         ),
-        tolerance=ToleranceRule(
-            general_percent=15.0,
-            textile_percent=15.0,
-            weight_based=True,
-            notes="15% of ex-works price for industrial products (except textiles). 15% by weight for agricultural products."
+        tolerance=ToleranceRules(
+            rules=[
+                ChapterToleranceRule(chapters=["01-97"], type="value_exw", value=15.0, notes="All products — uniform 15% tolerance"),
+            ],
+            notes="GSP tolerance rules — Reg. 2015/2446 Art. 44"
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
