@@ -32,7 +32,7 @@ from customs_assistant.valuation.historical_goods_models import (
     MethodBResult,
     MethodCResult
 )
-from customs_assistant.valuation.duty_service import TaricDutyService
+from customs_assistant.core.duty_service import TaricDutyService
 from customs_assistant.valuation.incoterm_preprocessor import IncotermPreprocessor
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_valuation_config

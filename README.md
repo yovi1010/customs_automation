@@ -16,15 +16,14 @@ End-to-end AI-powered customs classification, origin determination, and valuatio
 ## Architecture
 
 src/customs_assistant/
-├── core/           # LLM providers, models, session management
+├── core/           # LLM providers, models, session management, duty service
+│   └── duty_service.py # Live EU TARIC SOAP API client (shared)
 ├── classification/ # TARIC code classification + ECJ search
 │   ├── bti_search.py       # BTI database search
 │   ├── ecj_search.py       # ECJ ruling search (LLM-based, expensive)
 │   └── ecj_local_search.py # ECJ ruling search (local embeddings, cheap) ⭐
 ├── origin/         # Origin determination (RAG)
-├── valuation/      # Customs value calculation & live duty rates
-│   ├── calculator.py   # UCC valuation methods
-│   └── duty_service.py # Live EU TARIC SOAP API client
+├── valuation/      # Customs value calculation
 ├── export/         # Audit trail export (JSON/Markdown)
 ├── data/           # HS/CN notes, origin rules, ECJ index
 │   └── ecj_index/  # Local ECJ embeddings index
@@ -76,7 +75,7 @@ origin = await assistant.determine_origin(
 ### Live Duty Rate & Valuation
 
 ```python
-from customs_assistant.valuation.duty_service import TaricDutyService
+from customs_assistant.core.duty_service import TaricDutyService
 
 # Fetch live duty rate (validates if code is declarable)
 service = TaricDutyService()
