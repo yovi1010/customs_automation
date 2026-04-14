@@ -173,6 +173,7 @@ class HSRuleSource(BaseModel):
     hs_range: str
     rule_text: str
     article_ref: Optional[str] = None
+    is_ex_rule: bool = Field(default=False, description="Whether this is an 'ex' rule - specific exception to general rule")
 
 
 class ArticleSource(BaseModel):
