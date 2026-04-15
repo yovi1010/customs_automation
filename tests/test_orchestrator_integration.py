@@ -15,9 +15,8 @@ def mock_currency_service():
 
 @pytest.fixture
 def mock_calculator(mock_currency_service):
-    # We use a real calculator instance or a mock?
-    # Using a MagicMock for calculator to verify strict interaction
     calc = MagicMock()
+    calc.calculate = AsyncMock()
     return calc
 
 @pytest.fixture

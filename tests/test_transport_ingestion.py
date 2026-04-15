@@ -8,7 +8,7 @@ LLM calls are mocked — these test the processing logic, not the LLM itself.
 import pytest
 import json
 from decimal import Decimal
-from unittest.mock import MagicMock, patch, PropertyMock
+from unittest.mock import MagicMock, AsyncMock, patch, PropertyMock
 
 from customs_assistant.valuation.ingestion import (
     DocumentIngestion,
@@ -252,14 +252,15 @@ class TestTransportValidation:
 class TestTransportIngestion:
     """Test the full ingest_transport pipeline."""
 
-    def test_ingest_transport_split_invoice(self, ingestion):
+    @pytest.mark.asyncio
+    async def test_ingest_transport_split_invoice(self, ingestion):
         """End-to-end: split transport invoice → TransportIngestionResult."""
         # Mock OCR
-        ingestion.ocr_document = MagicMock(
+        ingestion.ocr_document = AsyncMock(
             return_value=("mocked markdown for freight invoice", 1, ["mocked markdown for freight invoice"])
         )
 
-        # Mock LLM extraction
+        # Mock LLM extraction (extract_transport_data uses get_llm_provider, not self.client)
         llm_response = {
             "transportInvoiceNumber": "FRT-2024-100",
             "transportInvoiceDate": "2024-03-15",
@@ -289,9 +290,9 @@ class TestTransportIngestion:
                 },
             ],
         }
-        ingestion.client.chat.complete.return_value = _mock_chat_response(llm_response)
+        ingestion.extract_transport_data = AsyncMock(return_value=llm_response)
 
-        result = ingestion.ingest_transport("fake_path.pdf")
+        result = await ingestion.ingest_transport("fake_path.pdf")
 
         assert isinstance(result, TransportIngestionResult)
         assert result.pages_processed == 1
@@ -312,9 +313,10 @@ class TestTransportIngestion:
         assert len(result.validation_issues) == 0
         assert result.requires_human_review is False
 
-    def test_ingest_transport_lump_sum(self, ingestion):
+    @pytest.mark.asyncio
+    async def test_ingest_transport_lump_sum(self, ingestion):
         """Lump-sum freight invoice → warns about conservative approach."""
-        ingestion.ocr_document = MagicMock(return_value=("markdown", 1, ["markdown"]))
+        ingestion.ocr_document = AsyncMock(return_value=("markdown", 1, ["markdown"]))
 
         llm_response = {
             "transportInvoiceNumber": "FRT-2024-200",
@@ -330,9 +332,9 @@ class TestTransportIngestion:
             "finalDestination": "Warsaw",
             "legs": [],
         }
-        ingestion.client.chat.complete.return_value = _mock_chat_response(llm_response)
+        ingestion.extract_transport_data = AsyncMock(return_value=llm_response)
 
-        result = ingestion.ingest_transport("fake.pdf")
+        result = await ingestion.ingest_transport("fake.pdf")
 
         assert result.extracted_data.freight_split_detected is False
         assert result.extracted_data.total_amount == Decimal("3000.0")

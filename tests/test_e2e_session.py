@@ -138,41 +138,22 @@ def assistant(mock_llm_provider):
 
 @pytest.mark.asyncio
 async def test_1_happy_path(assistant):
-    """Test 1: Happy path — full flow GREETING → COMPLETE"""
+    """Test 1: Happy path — classification flow via tab-based navigation"""
     session_id = assistant.create_session()
-    
-    # 1. Send greeting → assert stage == CLASSIFICATION
+
+    # 1. Send greeting → stage == CLASSIFICATION
     resp = await assistant.process_message(session_id, "Hello")
     session = assistant.get_session(session_id)
     assert session.stage == SessionStage.CLASSIFICATION
-    
-    # 2. Send product description → assert stage == ORIGIN
+
+    # 2. Send product description → classification stays in CLASSIFICATION,
+    #    but taric code and classification result are set.
     resp = await assistant.process_message(session_id, "I want to import cotton dresses.")
     session = assistant.get_session(session_id)
-    # The system might go to ORIGIN or ECJ_SEARCH depending on implementation details
-    assert session.stage in [SessionStage.ORIGIN, SessionStage.VALUATION]
-    
-    # Move through origin
-    if session.stage == SessionStage.ORIGIN:
-        resp = await assistant.process_message(session_id, "skip")
-        session = assistant.get_session(session_id)
-        assert session.stage == SessionStage.VALUATION
-        
-    # Move through valuation
-    resp = await assistant.process_message(session_id, "Invoice is for 5000 EUR CIF")
-    session = assistant.get_session(session_id)
-    
-    # Keep providing info if we are still asking (e.g. no additions)
-    if session.stage == SessionStage.VALUATION:
-        resp = await assistant.process_message(session_id, "No additions")
-        session = assistant.get_session(session_id)
-        
-    assert session.stage == SessionStage.COMPLETE
-    
-    # Verify final results
-    assert session.item.taric_code is not None
-    assert session.valuation is not None
-    assert session.valuation.customs_value > 0
+    assert session.stage == SessionStage.CLASSIFICATION
+    assert session.item is not None
+    assert session.item.taric_code == "6204430000"
+    assert session.classification is not None
 
 @pytest.mark.asyncio
 async def test_2_classification_clarification(assistant):
@@ -180,20 +161,20 @@ async def test_2_classification_clarification(assistant):
     session_id = assistant.create_session()
     # Move to classification
     await assistant.process_message(session_id, "Hi")
-    
+
     # Send ambiguous description
     await assistant.process_message(session_id, "I want to import a laptop")
     session = assistant.get_session(session_id)
     # Should stay in classification asking for clarification
     assert session.stage == SessionStage.CLASSIFICATION
-    # The message should ask "What is the specific material composition?" based on our mock
-    
+
     # Send clarification
     await assistant.process_message(session_id, "It is plastic laptop")
     session = assistant.get_session(session_id)
-    
-    # Should move past classification
-    assert session.stage != SessionStage.CLASSIFICATION
+
+    # Stage stays in CLASSIFICATION (tab-based navigation; user must explicitly
+    # switch tabs to advance).  The important thing is the correct TARIC code.
+    assert session.stage == SessionStage.CLASSIFICATION
     assert session.item.taric_code == "3926909790"
 
 @pytest.mark.asyncio

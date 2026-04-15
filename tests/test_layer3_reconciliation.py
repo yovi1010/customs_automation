@@ -30,9 +30,12 @@ def orchestrator():
         historical_repo=MagicMock(),
         duty_service=MagicMock(),
     )
-    orc.calculator.calculate = MagicMock(return_value=MagicMock(
+    orc.calculator.calculate = AsyncMock(return_value=MagicMock(
         valuation_method="Method A", notes=[], customs_value=Decimal("1000")
     ))
+    orc.historical_repo.find_identical = AsyncMock(return_value=None)
+    orc.historical_repo.find_similar = AsyncMock(return_value=None)
+    orc.historical_repo.add_record = AsyncMock(return_value=None)
     orc.duty_service.get_duty_rate = AsyncMock(return_value=None)
     orc.duty_service.check_declarable = AsyncMock(return_value=True)
     return orc
@@ -53,7 +56,7 @@ def split_transport():
     return TransportInvoiceExtraction(
         freight_to_eu_border=Decimal("800.00"),
         freight_internal_eu=Decimal("200.00"),
-        freight_total=Decimal("1000.00"),
+        total_amount=Decimal("1000.00"),
         freight_split_detected=True,
         currency="EUR",
     )
@@ -64,7 +67,7 @@ def unsplit_transport():
     return TransportInvoiceExtraction(
         freight_to_eu_border=None,
         freight_internal_eu=None,
-        freight_total=Decimal("1000.00"),
+        total_amount=Decimal("1000.00"),
         freight_split_detected=False,
         currency="EUR",
     )

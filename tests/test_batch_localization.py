@@ -141,7 +141,8 @@ async def test_generate_duty_breakdown_localized():
         notes=[],
         currency="EUR",
         duty_rate=0.0,
-        duty_amount=0.0
+        duty_amount=0.0,
+        breakdown=None,
     )
     item = ProcessedLineItem(line_number=1, description="Test")
 

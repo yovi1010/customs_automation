@@ -1,13 +1,5 @@
 import pytest
 from unittest.mock import MagicMock, patch
-import sys
-
-# Mocking modules that might fail to import due to missing dependencies
-# This is a workaround for the current environment state
-mock_pydantic = MagicMock()
-sys.modules["pydantic"] = mock_pydantic
-mock_pydantic.BaseModel = MagicMock
-mock_pydantic.Field = MagicMock
 
 from customs_assistant.classification.ecj_search import ECJSearchEngine
 

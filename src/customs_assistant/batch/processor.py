@@ -81,6 +81,7 @@ class BatchProcessor:
             job.target_market = origin_config.get("target_market")
             job.trade_agreement = origin_config.get("trade_agreement")
             job.manufacturing_location = origin_config.get("manufacturing_location")
+            job.trade_direction = origin_config.get("trade_direction")
         if invoice.transport_data:
             job.transport_data = invoice.transport_data
             

@@ -3,11 +3,13 @@ import logging
 from typing import List, Optional
 
 from customs_assistant.batch.models import ProcessedLineItem, BatchJob, ConfidenceLevel
+from customs_assistant.batch.origin import OriginBatchProcessor, OcrDocumentFields, build_ocr_fields_from_context
 from customs_assistant.core.models import Item
 from customs_assistant.core.session import CustomsAssistant
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.utils import retry_async
+from customs_assistant.origin.engine import OriginEngine
 from app.i18n import t
 
 logger = logging.getLogger(__name__)
@@ -97,6 +99,16 @@ class BatchClassifier:
 
     def __init__(self, assistant: Optional[CustomsAssistant] = None):
         self.assistant = assistant or CustomsAssistant()
+
+    def _get_origin_processor(self) -> OriginBatchProcessor:
+        """Create an OriginBatchProcessor with a fresh OriginEngine."""
+        from customs_assistant.core.config import get_origin_config
+        origin_config = get_origin_config()
+        engine = OriginEngine(
+            db_path=origin_config.db_path,
+            chroma_path=origin_config.chroma_path,
+        )
+        return OriginBatchProcessor(engine)
 
     def _get_required_documents(self, preference_eligible: bool, agreement: str) -> List[str]:
         """
@@ -209,13 +221,16 @@ class BatchClassifier:
             )
             item.origin_confidence = ConfidenceLevel.LOW
             item.origin_reasoning = "Origin could not be determined: HS code classification failed. Please provide more details and reclassify."
+        elif job and job.trade_direction:
+            # ORIG-013: Use the new document-driven batch flow when trade_direction is set
+            item = await self._process_origin_batch(item, job, hs_code, lang)
         else:
             if not item.origin_country:
                 item.origin_country = "UNKNOWN"
                 item.origin_confidence = ConfidenceLevel.LOW
                 item.clarification_needed = (item.clarification_needed or "") + "; Origin country not found in invoice - must be provided for accurate duty calculation"
                 logger.warning(f"Item {item.line_number}: Origin country not extracted, flagged for review")
-            
+
             target = (job.target_market if job else None) or "EU"
             agreement = (job.trade_agreement if job else None) or "auto-detect"
             manufacturing = (job.manufacturing_location if job else None) or "unknown"
@@ -226,7 +241,7 @@ class BatchClassifier:
                 agreement=agreement,
                 manufacturing=manufacturing
             )
-            
+
             if sup:
                 origin_extras = []
                 for cert in (sup.origin_certificates or []):
@@ -237,7 +252,7 @@ class BatchClassifier:
                     origin_extras.append(f"Shipping route: {sup.shipping_route}")
                 if origin_extras:
                     origin_q += "\n\nEvidence from supporting documents:\n" + "\n".join(origin_extras)
-            
+
             logger.debug(f"Item {item.line_number} -> Origin input: "
                         f"hs_code={hs_code}, origin_country={item.origin_country}, "
                         f"target={target}, agreement={agreement}, "
@@ -266,5 +281,119 @@ class BatchClassifier:
             item.preference_eligible or False,
             item.preference_agreement or ""
         )
-        
+
+        return item
+
+    async def _process_origin_batch(
+        self,
+        item: ProcessedLineItem,
+        job: BatchJob,
+        hs_code: str,
+        lang: str,
+    ) -> ProcessedLineItem:
+        """Process origin using the ORIG-013 document-driven batch flow.
+
+        Builds OcrDocumentFields from the job's supporting context and
+        item data, then runs through the OriginBatchProcessor auto-resolve
+        loop. Maps the resulting OriginFlowResult back to ProcessedLineItem
+        fields.
+        """
+        processor = self._get_origin_processor()
+
+        # Build OCR fields from existing batch context
+        sup = job.supporting_context
+        sup_dict = sup.model_dump() if sup else None
+
+        ocr_fields = build_ocr_fields_from_context(
+            origin_country=item.origin_country,
+            invoice_header=None,  # Not directly available per-item
+            supporting_context=sup_dict,
+            description=item.description,
+            hs_code=hs_code,
+            incoterm=item.incoterm,
+            invoice_value=item.invoice_value,
+        )
+
+        # Determine agreement slug from job config
+        agreement_slug = job.trade_agreement or None
+
+        logger.debug(
+            f"Item {item.line_number} -> Batch origin: "
+            f"trade_direction={job.trade_direction}, hs_code={hs_code}, "
+            f"partner_country={ocr_fields.country_of_dispatch or ocr_fields.seller_country}, "
+            f"proof_type={ocr_fields.proof_type_detected}"
+        )
+
+        try:
+            batch_result = await processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction=job.trade_direction,
+                hs_code=hs_code,
+                agreement_slug=agreement_slug,
+            )
+        except Exception as e:
+            logger.error(f"Item {item.line_number}: Origin batch processing failed: {e}")
+            item.origin_confidence = ConfidenceLevel.LOW
+            item.origin_reasoning = f"Origin determination failed: {e}"
+            item.origin_flow_status = "error"
+            return item
+
+        flow_result = batch_result.flow_result
+
+        # Map OriginFlowResult to ProcessedLineItem fields
+        item.origin_flow_status = flow_result.status
+        item.origin_country = item.origin_country or (
+            ocr_fields.country_of_dispatch or ocr_fields.seller_country or ""
+        )
+        item.missing_information = batch_result.missing_information
+
+        # Map status to preference eligibility
+        if flow_result.status == "preferential":
+            item.preference_eligible = True
+            item.origin_confidence = ConfidenceLevel.HIGH
+        elif flow_result.status == "non_preferential":
+            item.preference_eligible = False
+            item.origin_confidence = ConfidenceLevel.HIGH
+        elif flow_result.status == "no_agreement":
+            item.preference_eligible = False
+            item.origin_confidence = ConfidenceLevel.HIGH
+        elif flow_result.status == "conditions_not_met":
+            item.preference_eligible = False
+            item.origin_confidence = ConfidenceLevel.MEDIUM
+        elif flow_result.status == "requires_more_info":
+            item.preference_eligible = None  # Cannot determine yet
+            item.origin_confidence = ConfidenceLevel.LOW
+            if batch_result.missing_information:
+                item.clarification_needed = (
+                    (item.clarification_needed + "; " if item.clarification_needed else "")
+                    + f"Missing origin data: {', '.join(batch_result.missing_information)}"
+                )
+        else:
+            # Intermediate statuses (proof_required, consult_offered, conditions_met_need_proof)
+            item.preference_eligible = None
+            item.origin_confidence = ConfidenceLevel.MEDIUM
+
+        # Map agreement name
+        if flow_result.agreement:
+            item.preference_agreement = flow_result.agreement
+
+        # Map explanation
+        item.origin_reasoning = flow_result.explanation
+
+        # Map origin_result details if available
+        if flow_result.origin_result:
+            item.origin_rule = ", ".join(flow_result.origin_result.conditions) if flow_result.origin_result.conditions else None
+            if flow_result.origin_result.confidence:
+                item.origin_confidence = flow_result.origin_result.confidence
+
+        logger.debug(
+            f"Item {item.line_number} <- Batch origin result: "
+            f"status={flow_result.status}, "
+            f"preferential={item.preference_eligible}, "
+            f"agreement={flow_result.agreement}, "
+            f"auto_resolved={batch_result.auto_resolved}, "
+            f"iterations={batch_result.iterations}, "
+            f"missing={batch_result.missing_information}"
+        )
+
         return item

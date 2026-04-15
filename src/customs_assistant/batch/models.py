@@ -2,7 +2,7 @@
 Pydantic models for batch processing.
 """
 
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Literal
 from datetime import datetime, date
 from enum import Enum
 from pydantic import BaseModel, Field
@@ -135,6 +135,8 @@ class ProcessedLineItem(BaseModel):
     origin_reasoning: Optional[str] = None
     required_documents: List[str] = Field(default_factory=list)
     origin_confidence: Optional[ConfidenceLevel] = None
+    origin_flow_status: Optional[str] = None  # OriginFlowResult.status from batch adapter (ORIG-013)
+    missing_information: List[str] = Field(default_factory=list)  # Fields needing human review
     
     # Valuation
     invoice_value: Optional[float] = None
@@ -190,3 +192,4 @@ class BatchJob(BaseModel):
     target_market: Optional[str] = None
     trade_agreement: Optional[str] = None
     manufacturing_location: Optional[str] = None
+    trade_direction: Optional[Literal["import", "export"]] = None  # ORIG-013: per-batch trade direction

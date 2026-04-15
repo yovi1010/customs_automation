@@ -52,7 +52,7 @@ _Започнете нова сесия за анализ на друг прод
 - **Customs Value:** {float(val.customs_value):,.2f} {val.currency}
 - **Duty Rate:** {float(duty_rate):.2f}%
 - **Duty Amount:** {float(duty_details['duty_amount']):,.2f} {duty_details['currency']}
-
+{f"- **Source:** {origin_country}" if origin_country and origin_country != "Unknown" else ""}
 ### 💰 Total Landed Cost
 **{float(val.customs_value) + float(duty_details['duty_amount']):,.2f} {val.currency}**
 

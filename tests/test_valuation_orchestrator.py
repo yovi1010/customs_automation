@@ -16,7 +16,9 @@ from customs_assistant.valuation.historical_goods_models import (
 
 @pytest.fixture
 def mock_calculator():
-    return MagicMock()
+    calc = MagicMock()
+    calc.calculate = AsyncMock()
+    return calc
 
 @pytest.fixture
 def mock_historical_repo():
