@@ -12,15 +12,27 @@ import logging
 from typing import Optional, Tuple, List
 
 from customs_assistant.core.models import (
-    OriginResult, HSRuleSource, ArticleSource, ConfidenceLevel,
-    CumulationInfo, ToleranceInfo, ProofOfOriginInfo, ChapterToleranceInfo,
-    OriginRequest, OriginFlowResult,
+    OriginResult,
+    HSRuleSource,
+    ArticleSource,
+    ConfidenceLevel,
+    CumulationInfo,
+    ToleranceInfo,
+    ProofOfOriginInfo,
+    ChapterToleranceInfo,
+    OriginRequest,
+    OriginFlowResult,
 )
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_origin_config
 from customs_assistant.origin.rules_data import (
-    get_agreement_rules, CumulationType, ProofOfOriginType, ChapterToleranceRule, ToleranceRules,
-    PEM_PARALLEL_SLUGS, PEM_PARALLEL_WARNING,
+    get_agreement_rules,
+    CumulationType,
+    ProofOfOriginType,
+    ChapterToleranceRule,
+    ToleranceRules,
+    PEM_PARALLEL_SLUGS,
+    PEM_PARALLEL_WARNING,
 )
 from customs_assistant.origin.core_article_store import CoreArticleStore
 
@@ -55,7 +67,7 @@ def is_eu_turkey_customs_union(hs_code: str) -> bool:
     """
     if not hs_code:
         return False
-    chapter_str = hs_code.replace('.', '')[:2]
+    chapter_str = hs_code.replace(".", "")[:2]
     try:
         chapter = int(chapter_str)
     except ValueError:
@@ -69,57 +81,94 @@ def is_eu_turkey_customs_union(hs_code: str) -> bool:
 
 # Default agreement name mapping (sync with rules_data.py)
 AGREEMENT_NAMES = {
-    'pem_2023': 'PEM Convention (2023 Transitional Rules)',
-    'pem_original': 'PEM Convention (Original)',
-    'eu_switzerland': 'EU-Switzerland Free Trade Agreement',
-    'uk_eu': 'EU-UK Trade and Cooperation Agreement',
-    'eu_japan': 'EU-Japan Economic Partnership Agreement',
-    'ceta': 'CETA (EU-Canada)',
-    'evfta': 'EU-Vietnam Free Trade Agreement',
-    'eu_korea': 'EU-South Korea Free Trade Agreement',
-    'eusfta': 'EU-Singapore Free Trade Agreement',
-    'eu_turkey': 'EU-Turkey Customs Union',
-    'gsp_standard': 'Generalised Scheme of Preferences (GSP) - Standard',
-    'gsp_plus': 'Generalised Scheme of Preferences (GSP+) - Special Incentive Arrangement',
-    'gsp_eba': 'Everything But Arms (EBA) - Least Developed Countries',
+    "pem_2023": "PEM Convention (2023 Transitional Rules)",
+    "pem_original": "PEM Convention (Original)",
+    "eu_switzerland": "EU-Switzerland Free Trade Agreement",
+    "uk_eu": "EU-UK Trade and Cooperation Agreement",
+    "eu_japan": "EU-Japan Economic Partnership Agreement",
+    "ceta": "CETA (EU-Canada)",
+    "evfta": "EU-Vietnam Free Trade Agreement",
+    "eu_korea": "EU-South Korea Free Trade Agreement",
+    "eusfta": "EU-Singapore Free Trade Agreement",
+    "eu_turkey": "EU-Turkey Customs Union",
+    "gsp_standard": "Generalised Scheme of Preferences (GSP) - Standard",
+    "gsp_plus": "Generalised Scheme of Preferences (GSP+) - Special Incentive Arrangement",
+    "gsp_eba": "Everything But Arms (EBA) - Least Developed Countries",
 }
 
 # Agreement aliases for extraction from text
 # ORIG-007: 'pem original' / 'original pem' resolve to pem_original;
 # bare 'pem' / 'pem convention' default to pem_2023 (with warning).
 AGREEMENT_ALIASES = [
-    ('pem original', 'pem_original'), ('original pem', 'pem_original'),
-    ('original pem convention', 'pem_original'), ('pem convention original', 'pem_original'),
-    ('pem original rules', 'pem_original'),
-    ('pan-euro-med', 'pem_2023'), ('pem convention', 'pem_2023'), ('pem', 'pem_2023'),
-    ('pem 2023', 'pem_2023'), ('pem transitional', 'pem_2023'),
-    ('pem 2023 transitional', 'pem_2023'), ('transitional pem', 'pem_2023'),
-    ('euro-mediterranean', 'pem_2023'),
-    ('eu-uk', 'uk_eu'), ('uk tca', 'uk_eu'), ('uk-eu', 'uk_eu'),
-    ('united kingdom', 'uk_eu'), ('britain', 'uk_eu'), ('brexit', 'uk_eu'),
-    ('eu-canada', 'ceta'), ('canada', 'ceta'), ('ceta', 'ceta'),
-    ('eu-japan', 'eu_japan'), ('japan', 'eu_japan'), ('jefta', 'eu_japan'), ('epa japan', 'eu_japan'),
-    ('switzerland', 'eu_switzerland'), ('swiss', 'eu_switzerland'), ('efta', 'eu_switzerland'),
-    ('evfta', 'evfta'), ('eu-vietnam', 'evfta'), ('vietnam', 'evfta'), ('eu-vn', 'evfta'),
-    ('eu-korea', 'eu_korea'), ('korea', 'eu_korea'), ('eu-kr', 'eu_korea'), ('korea fta', 'eu_korea'), ('south korea', 'eu_korea'),
-    ('eusfta', 'eusfta'), ('eu-singapore', 'eusfta'), ('singapore', 'eusfta'), ('eu-sg', 'eusfta'),
-    ('eu-turkey', 'eu_turkey'), ('turkey', 'eu_turkey'), ('customs union', 'eu_turkey'), ('atr', 'eu_turkey'),
+    ("pem original", "pem_original"),
+    ("original pem", "pem_original"),
+    ("original pem convention", "pem_original"),
+    ("pem convention original", "pem_original"),
+    ("pem original rules", "pem_original"),
+    ("pan-euro-med", "pem_2023"),
+    ("pem convention", "pem_2023"),
+    ("pem", "pem_2023"),
+    ("pem 2023", "pem_2023"),
+    ("pem transitional", "pem_2023"),
+    ("pem 2023 transitional", "pem_2023"),
+    ("transitional pem", "pem_2023"),
+    ("euro-mediterranean", "pem_2023"),
+    ("eu-uk", "uk_eu"),
+    ("uk tca", "uk_eu"),
+    ("uk-eu", "uk_eu"),
+    ("united kingdom", "uk_eu"),
+    ("britain", "uk_eu"),
+    ("brexit", "uk_eu"),
+    ("eu-canada", "ceta"),
+    ("canada", "ceta"),
+    ("ceta", "ceta"),
+    ("eu-japan", "eu_japan"),
+    ("japan", "eu_japan"),
+    ("jefta", "eu_japan"),
+    ("epa japan", "eu_japan"),
+    ("switzerland", "eu_switzerland"),
+    ("swiss", "eu_switzerland"),
+    ("efta", "eu_switzerland"),
+    ("evfta", "evfta"),
+    ("eu-vietnam", "evfta"),
+    ("vietnam", "evfta"),
+    ("eu-vn", "evfta"),
+    ("eu-korea", "eu_korea"),
+    ("korea", "eu_korea"),
+    ("eu-kr", "eu_korea"),
+    ("korea fta", "eu_korea"),
+    ("south korea", "eu_korea"),
+    ("eusfta", "eusfta"),
+    ("eu-singapore", "eusfta"),
+    ("singapore", "eusfta"),
+    ("eu-sg", "eusfta"),
+    ("eu-turkey", "eu_turkey"),
+    ("turkey", "eu_turkey"),
+    ("customs union", "eu_turkey"),
+    ("atr", "eu_turkey"),
     # GSP Scheme Differentiation (ORIG-006)
     # Standard GSP aliases
-    ('gsp standard', 'gsp_standard'), ('standard gsp', 'gsp_standard'),
-    ('gsp', 'gsp_standard'),  # Default to standard with clarification prompt
-    ('generalized system of preferences', 'gsp_standard'),
-    ('generalised system of preferences', 'gsp_standard'),
-    ('generalized scheme of preferences', 'gsp_standard'),
-    ('generalised scheme of preferences', 'gsp_standard'),
+    ("gsp standard", "gsp_standard"),
+    ("standard gsp", "gsp_standard"),
+    ("gsp", "gsp_standard"),  # Default to standard with clarification prompt
+    ("generalized system of preferences", "gsp_standard"),
+    ("generalised system of preferences", "gsp_standard"),
+    ("generalized scheme of preferences", "gsp_standard"),
+    ("generalised scheme of preferences", "gsp_standard"),
     # GSP+ aliases
-    ('gsp+', 'gsp_plus'), ('gsp-plus', 'gsp_plus'), ('gsp plus', 'gsp_plus'),
-    ('special incentive arrangement', 'gsp_plus'),
-    ('gsp special incentive', 'gsp_plus'),
-    ('vulnerable developing country', 'gsp_plus'), ('vulnerable developing countries', 'gsp_plus'),
+    ("gsp+", "gsp_plus"),
+    ("gsp-plus", "gsp_plus"),
+    ("gsp plus", "gsp_plus"),
+    ("special incentive arrangement", "gsp_plus"),
+    ("gsp special incentive", "gsp_plus"),
+    ("vulnerable developing country", "gsp_plus"),
+    ("vulnerable developing countries", "gsp_plus"),
     # EBA aliases
-    ('eba', 'gsp_eba'), ('everything but arms', 'gsp_eba'),
-    ('ldc', 'gsp_eba'), ('least developed country', 'gsp_eba'), ('least developed countries', 'gsp_eba'),
+    ("eba", "gsp_eba"),
+    ("everything but arms", "gsp_eba"),
+    ("ldc", "gsp_eba"),
+    ("least developed country", "gsp_eba"),
+    ("least developed countries", "gsp_eba"),
 ]
 
 
@@ -128,7 +177,7 @@ class OriginEngine:
     Engine for origin determination queries.
     Uses RAG with SQLite (rules) + ChromaDB (articles) + LLM.
     """
-    
+
     def __init__(
         self,
         db_path: str = None,
@@ -136,13 +185,13 @@ class OriginEngine:
     ):
         """
         Initialize the origin engine.
-        
+
         Args:
             db_path: Path to SQLite database with origin rules
             chroma_path: Path to ChromaDB for article embeddings
         """
-        self.db_path = db_path or os.environ.get('ORIGIN_DB', 'origin.db')
-        self.chroma_path = chroma_path or './chroma_db'
+        self.db_path = db_path or os.environ.get("ORIGIN_DB", "origin.db")
+        self.chroma_path = chroma_path or "./chroma_db"
         self._lock = threading.RLock()
         self._db = None
         self._chroma = None
@@ -150,8 +199,10 @@ class OriginEngine:
         self._core_store: Optional[CoreArticleStore] = None
         config = get_origin_config()
         self.llm = get_llm_provider(config=config)
-        logger.info(f"Initialized origin engine with {config.provider.value}/{config.model}")
-    
+        logger.info(
+            f"Initialized origin engine with {config.provider.value}/{config.model}"
+        )
+
     @property
     def db(self):
         """Lazy load database connection (thread-safe)."""
@@ -160,13 +211,15 @@ class OriginEngine:
                 if self._db is None:
                     if os.path.exists(self.db_path):
                         # check_same_thread=False allows use across threads
-                        self._db = sqlite3.connect(self.db_path, check_same_thread=False)
+                        self._db = sqlite3.connect(
+                            self.db_path, check_same_thread=False
+                        )
                         logger.info(f"Connected to origin database: {self.db_path}")
                     else:
                         logger.warning(f"Origin database not found: {self.db_path}")
                         self._db = self._create_empty_db()
         return self._db
-    
+
     @property
     def core_store(self) -> CoreArticleStore:
         """Lazy-load CoreArticleStore, seeding it on first access."""
@@ -181,17 +234,17 @@ class OriginEngine:
     def _create_empty_db(self):
         """Create an empty in-memory database if no data exists."""
         # check_same_thread=False needed as this db connection is shared
-        db = sqlite3.connect(':memory:', check_same_thread=False)
-        db.execute('''CREATE TABLE hs_rules (
+        db = sqlite3.connect(":memory:", check_same_thread=False)
+        db.execute("""CREATE TABLE hs_rules (
             agreement_slug TEXT, code TEXT, desc TEXT, rule TEXT, is_ex_rule INTEGER DEFAULT 0,
             PRIMARY KEY (agreement_slug, code)
-        )''')
-        db.execute('''CREATE TABLE articles (
+        )""")
+        db.execute("""CREATE TABLE articles (
             id INTEGER PRIMARY KEY, agreement_slug TEXT,
             article TEXT, subtitle TEXT, text TEXT
-        )''')
+        )""")
         return db
-    
+
     async def query(
         self,
         hs_code: str,
@@ -200,42 +253,44 @@ class OriginEngine:
     ) -> OriginResult:
         """
         Query origin determination.
-        
+
         Args:
             hs_code: HS code (4-6 digits) or full TARIC code
             question: User's question about origin
             language: Language code ('en' or 'bg')
-            
+
         Returns:
             OriginResult with determination and sources
         """
         # Normalize HS code to 4 digits (heading level)
-        hs_heading = hs_code.replace('.', '')[:4] if hs_code else None
-        
+        hs_heading = hs_code.replace(".", "")[:4] if hs_code else None
+
         # Extract agreement from question (returns tuple: primary_agreement, warnings)
         agreement, disambiguation_warnings = self._extract_agreement(question)
 
         # ORIG-003: EU-Turkey Customs Union routing
         # Industrial goods (Ch 25-97, excl. ECSC steel) under the Customs Union
         # do NOT use origin rules — they use A.TR certificates instead.
-        if agreement == 'eu_turkey':
+        if agreement == "eu_turkey":
             if is_eu_turkey_customs_union(hs_code):
                 return self._build_customs_union_result(hs_code)
             # Agricultural (Ch 1-24) and ECSC steel products: route to PEM flow
-            agreement = 'pem_2023'
+            agreement = "pem_2023"
 
         # Query HS rules
         hs_rules = self._query_hs_rules(hs_heading, agreement)
-        
+
         # Query relevant articles (if ChromaDB available)
         articles = await self._query_articles(question, agreement)
-        
+
         # Get agreement-specific rules data
         agreement_rules = get_agreement_rules(agreement) if agreement else None
-        
+
         # Build context for LLM (core articles from SQLite + situational from ChromaDB)
-        context = self._build_context(hs_rules, articles, agreement_rules, hs_code, agreement)
-        
+        context = self._build_context(
+            hs_rules, articles, agreement_rules, hs_code, agreement
+        )
+
         # Generate answer with LLM
         response = await self._generate_answer(
             hs_code=hs_code,
@@ -244,7 +299,7 @@ class OriginEngine:
             context=context,
             language=language,
         )
-        
+
         # Build enriched result with cumulation, tolerance, proof info
         cumulation_info = None
         tolerance_info = None
@@ -263,9 +318,9 @@ class OriginEngine:
                 type=cum.cumulation_type.value,
                 partner_countries=cum.partner_countries,
                 zone=cum.diagonal_zone,
-                notes=cum.notes
+                notes=cum.notes,
             )
-            
+
             # Tolerance info with chapter-specific rules
             tol = agreement_rules.tolerance
             hs_chapter = self._get_hs_chapter(hs_code)
@@ -281,21 +336,27 @@ class OriginEngine:
                         chapters=chapter_rule.chapters,
                         type=chapter_rule.type,
                         value=chapter_rule.value,
-                        notes=chapter_rule.notes
+                        notes=chapter_rule.notes,
                     )
 
             # Convert all rules to ChapterToleranceInfo
             for rule in tol.rules:
-                rules_list.append(ChapterToleranceInfo(
-                    chapters=rule.chapters,
-                    type=rule.type,
-                    value=rule.value,
-                    notes=rule.notes
-                ))
+                rules_list.append(
+                    ChapterToleranceInfo(
+                        chapters=rule.chapters,
+                        type=rule.type,
+                        value=rule.value,
+                        notes=rule.notes,
+                    )
+                )
 
             # Build notes based on applicable rule
             if applicable_rule:
-                basis = "weight-based" if applicable_rule.type == "weight" else "value-based"
+                basis = (
+                    "weight-based"
+                    if applicable_rule.type == "weight"
+                    else "value-based"
+                )
                 notes_text = f"Chapter {hs_chapter}: {applicable_rule.value}% {basis} tolerance. {tol.notes}"
             else:
                 notes_text = f"{'Textile rules apply (weight-based)' if is_textile else 'Value-based tolerance'}. {tol.notes}"
@@ -306,22 +367,23 @@ class OriginEngine:
                 applies_to_product=True,
                 notes=notes_text,
                 rules=rules_list,
-                applicable_rule=applicable_rule
+                applicable_rule=applicable_rule,
             )
-            
+
             # Proof of origin info
             proof = agreement_rules.proof_requirements
             proof_info = ProofOfOriginInfo(
                 accepted_proofs=[p.value for p in proof.accepted_proofs],
                 recommended_proof=self._recommend_proof(proof, is_textile, agreement),
-                requires_approved_exporter=proof.approved_exporter_threshold_eur is not None,
+                requires_approved_exporter=proof.approved_exporter_threshold_eur
+                is not None,
                 threshold_eur=proof.approved_exporter_threshold_eur,
-                notes=proof.notes
+                notes=proof.notes,
             )
-            
+
             # Insufficient operations
             insufficient_ops = agreement_rules.insufficient_operations
-            
+
             # Add warnings
             if cum.cumulation_type == CumulationType.DIAGONAL:
                 warnings.append(
@@ -336,10 +398,8 @@ class OriginEngine:
         # ORIG-007: PEM parallel rule warning
         if agreement and agreement in PEM_PARALLEL_SLUGS:
             requested_rule = AGREEMENT_NAMES.get(agreement, agreement)
-            warnings.append(
-                PEM_PARALLEL_WARNING.format(requested_rule=requested_rule)
-            )
-        
+            warnings.append(PEM_PARALLEL_WARNING.format(requested_rule=requested_rule))
+
         # Always add the preliminary assessment warning
         warnings.append(
             "This is a preliminary assessment. Final origin determination requires: "
@@ -347,14 +407,18 @@ class OriginEngine:
             "(2) production process description, and "
             "(3) supplier declarations for cumulation claims."
         )
-        
+
         # ORIG-002: Map LLM response fields to the new tri-state schema.
         # The LLM now returns "status" directly; fall back to the legacy
         # "qualifies" bool for any cached/older responses still in flight.
-        raw_status = response.get('status')
-        if raw_status not in ("requires_more_info", "likely_qualifies", "likely_does_not_qualify"):
+        raw_status = response.get("status")
+        if raw_status not in (
+            "requires_more_info",
+            "likely_qualifies",
+            "likely_does_not_qualify",
+        ):
             # Legacy mapping from old bool "qualifies" field
-            legacy_qualifies = response.get('qualifies')
+            legacy_qualifies = response.get("qualifies")
             if legacy_qualifies is True:
                 raw_status = "likely_qualifies"
             elif legacy_qualifies is False:
@@ -362,25 +426,29 @@ class OriginEngine:
             else:
                 raw_status = "requires_more_info"
 
-        raw_steps = response.get('analysis_steps') or {}
+        raw_steps = response.get("analysis_steps") or {}
         analysis_steps = {
             "wholly_obtained_check": raw_steps.get("wholly_obtained_check", ""),
-            "insufficient_operations_check": raw_steps.get("insufficient_operations_check", ""),
+            "insufficient_operations_check": raw_steps.get(
+                "insufficient_operations_check", ""
+            ),
             "psr_check": raw_steps.get("psr_check", ""),
             "tolerance_check": raw_steps.get("tolerance_check", ""),
         }
 
         return OriginResult(
             hs_code=hs_code,
-            agreement=AGREEMENT_NAMES.get(agreement, agreement) if agreement else "Multiple/Unspecified",
+            agreement=AGREEMENT_NAMES.get(agreement, agreement)
+            if agreement
+            else "Multiple/Unspecified",
             status=raw_status,
             analysis_steps=analysis_steps,
-            missing_information=response.get('missing_information', []),
-            confidence=ConfidenceLevel(response.get('confidence', 'medium')),
-            explanation=response.get('explanation', ''),
+            missing_information=response.get("missing_information", []),
+            confidence=ConfidenceLevel(response.get("confidence", "medium")),
+            explanation=response.get("explanation", ""),
             applicable_rules=hs_rules,
             relevant_articles=articles,
-            conditions=response.get('conditions', []),
+            conditions=response.get("conditions", []),
             cumulation=cumulation_info,
             tolerance=tolerance_info,
             proof_of_origin=proof_info,
@@ -399,7 +467,7 @@ class OriginEngine:
         """
         return OriginResult(
             hs_code=hs_code,
-            agreement=AGREEMENT_NAMES['eu_turkey'],
+            agreement=AGREEMENT_NAMES["eu_turkey"],
             status="likely_qualifies",
             analysis_steps={
                 "wholly_obtained_check": "Not applicable — Customs Union goods bypass origin rules entirely.",
@@ -467,7 +535,11 @@ class OriginEngine:
         matches: List[str] = []
 
         # Special case 1: North Korea / DPRK - no FTA exists
-        if 'north korea' in text_lower or 'dprk' in text_lower or 'democratic people\'s republic of korea' in text_lower:
+        if (
+            "north korea" in text_lower
+            or "dprk" in text_lower
+            or "democratic people's republic of korea" in text_lower
+        ):
             logger.warning("North Korea (DPRK) reference detected - no EU FTA exists")
             warnings.append(
                 "North Korea (DPRK) has no Free Trade Agreement with the EU. "
@@ -480,10 +552,10 @@ class OriginEngine:
         # EFTA members have different agreements with EU:
         # - Switzerland: EU-Switzerland FTA (via PEM)
         # - Norway, Iceland, Liechtenstein: EEA Agreement (not FTAs)
-        efta_match = 'efta' in text_lower
+        efta_match = "efta" in text_lower
         if efta_match:
             # Default to Switzerland (the only EFTA member with a standalone FTA)
-            matches.append('eu_switzerland')
+            matches.append("eu_switzerland")
             warnings.append(
                 "EFTA members have separate agreements with the EU. "
                 "Switzerland is covered by the EU-Switzerland FTA (PEM rules). "
@@ -495,7 +567,9 @@ class OriginEngine:
         seen_slugs = set(matches)  # Track already-added slugs from special cases
 
         # Sort by length (longest first) for more specific matches
-        sorted_aliases = sorted(AGREEMENT_ALIASES, key=lambda x: len(x[0]), reverse=True)
+        sorted_aliases = sorted(
+            AGREEMENT_ALIASES, key=lambda x: len(x[0]), reverse=True
+        )
 
         for alias, slug in sorted_aliases:
             if alias in text_lower and slug not in seen_slugs:
@@ -507,7 +581,7 @@ class OriginEngine:
         # Return primary match (first one) or None if no matches
         primary = matches[0] if matches else None
         return (primary, warnings)
-    
+
     def _query_hs_rules(
         self,
         hs_code: str,
@@ -532,7 +606,7 @@ class OriginEngine:
                 if agreement:
                     cursor = self.db.execute(
                         "SELECT agreement_slug, code, desc, rule, is_ex_rule FROM hs_rules WHERE agreement_slug = ?",
-                        (agreement,)
+                        (agreement,),
                     )
                 else:
                     cursor = self.db.execute(
@@ -541,7 +615,7 @@ class OriginEngine:
 
                 rows = cursor.fetchall()
 
-            hs_norm = hs_code.replace('.', '')
+            hs_norm = hs_code.replace(".", "")
 
             for row in rows:
                 slug, code, desc, rule, is_ex_raw = row
@@ -593,33 +667,33 @@ class OriginEngine:
         - "8501" -> "8501"
         """
         # Remove 'ex' prefix and normalize
-        cleaned = re.sub(r'^ex\s*', '', code.lower()).strip()
+        cleaned = re.sub(r"^ex\s*", "", code.lower()).strip()
         # Extract just the digits
-        digits = re.sub(r'[^0-9]', '', cleaned)
+        digits = re.sub(r"[^0-9]", "", cleaned)
         # Return first 4 digits (heading level) if we have enough
         if len(digits) >= 4:
             return digits[:4]
         return digits if digits else None
-    
+
     def _code_matches(self, hs_code: str, db_code: str) -> bool:
         """Check if hs_code matches db_code (exact, prefix, or range)."""
-        hs_norm = hs_code.replace('.', '')
-        db_norm = re.sub(r'[^0-9\-]', '', db_code.split('(')[0])
-        
+        hs_norm = hs_code.replace(".", "")
+        db_norm = re.sub(r"[^0-9\-]", "", db_code.split("(")[0])
+
         # Fix for "Chapter X" entries: zero-pad single-digit chapter codes to 2 digits
         # HS chapters are always 2 digits (e.g., Chapter 8 = "08", not "8")
-        if 'chapter' in db_code.lower() and db_norm and len(db_norm) == 1:
+        if "chapter" in db_code.lower() and db_norm and len(db_norm) == 1:
             db_norm = db_norm.zfill(2)
-        
-        if '-' in db_norm:
-            parts = db_norm.split('-')
+
+        if "-" in db_norm:
+            parts = db_norm.split("-")
             if len(parts) == 2 and parts[0] and parts[1]:
-                start = parts[0].ljust(len(hs_norm), '0')
-                end = parts[1].ljust(len(hs_norm), '9')
+                start = parts[0].ljust(len(hs_norm), "0")
+                end = parts[1].ljust(len(hs_norm), "9")
                 return start <= hs_norm <= end
-        
+
         return hs_norm.startswith(db_norm) or db_norm.startswith(hs_norm)
-    
+
     async def _query_articles(
         self,
         question: str,
@@ -628,12 +702,12 @@ class OriginEngine:
         """Query relevant articles using ChromaDB embeddings."""
         # Placeholder - implement with actual ChromaDB if available
         return []
-    
+
     def _is_textile_product(self, hs_code: str) -> bool:
         """Check if HS code is in textile chapters (50-63)."""
         if not hs_code:
             return False
-        heading = hs_code.replace('.', '')[:2]
+        heading = hs_code.replace(".", "")[:2]
         try:
             chapter = int(heading)
             return 50 <= chapter <= 63
@@ -644,7 +718,7 @@ class OriginEngine:
         """Extract 2-digit HS chapter from HS code."""
         if not hs_code:
             return None
-        heading = hs_code.replace('.', '')[:2]
+        heading = hs_code.replace(".", "")[:2]
         try:
             return int(heading)
         except ValueError:
@@ -653,12 +727,12 @@ class OriginEngine:
     def _recommend_proof(self, proof_req, is_textile: bool, agreement: str) -> str:
         """Recommend the most appropriate proof of origin."""
         proofs = proof_req.accepted_proofs
-        
+
         # For PEM with diagonal cumulation potential, recommend EUR-MED
-        if agreement in ('pem_2023', 'eu_switzerland'):
+        if agreement in ("pem_2023", "eu_switzerland"):
             if ProofOfOriginType.EUR_MED in proofs:
                 return "EUR-MED (recommended for potential diagonal cumulation)"
-        
+
         # For self-certification agreements, recommend statement
         if ProofOfOriginType.STATEMENT_ON_INVOICE in proofs:
             return "Statement on Invoice (self-certification)"
@@ -666,9 +740,9 @@ class OriginEngine:
             return "Origin Declaration (self-certification)"
         if ProofOfOriginType.EUR1 in proofs:
             return "EUR.1 Movement Certificate"
-        
+
         return proofs[0].value if proofs else "Consult customs authority"
-    
+
     def _build_context(
         self,
         hs_rules: list[HSRuleSource],
@@ -728,7 +802,9 @@ class OriginEngine:
             try:
                 core_articles = self.core_store.get_core_articles(agreement)
             except Exception as exc:
-                logger.warning("Could not retrieve core articles for %s: %s", agreement, exc)
+                logger.warning(
+                    "Could not retrieve core articles for %s: %s", agreement, exc
+                )
                 core_articles = {}
 
             if core_articles:
@@ -774,8 +850,12 @@ class OriginEngine:
                 )
 
             for rule in hs_rules:
-                rule_type = " [EX RULE - SPECIFIC]" if rule.is_ex_rule else " [GENERAL RULE]"
-                parts.append(f"**{rule.agreement}** ({rule.hs_range}){rule_type}:\n{rule.rule_text}\n")
+                rule_type = (
+                    " [EX RULE - SPECIFIC]" if rule.is_ex_rule else " [GENERAL RULE]"
+                )
+                parts.append(
+                    f"**{rule.agreement}** ({rule.hs_range}){rule_type}:\n{rule.rule_text}\n"
+                )
 
         # ------------------------------------------------------------------
         # Section 4 & 5: Tolerance and Proof of Origin (from agreement_rules)
@@ -790,20 +870,30 @@ class OriginEngine:
             if hs_chapter is not None:
                 chapter_rule = tol.get_rule_for_chapter(hs_chapter)
                 if chapter_rule:
-                    basis = "by weight" if chapter_rule.type == "weight" else "of ex-works price"
+                    basis = (
+                        "by weight"
+                        if chapter_rule.type == "weight"
+                        else "of ex-works price"
+                    )
                     parts.append(
                         f"**Applicable tolerance for Chapter {hs_chapter}:** {chapter_rule.value}% {basis}\n"
                     )
                     if chapter_rule.notes:
                         parts.append(f"**Note:** {chapter_rule.notes}\n")
                 else:
-                    parts.append(f"No specific tolerance rule found for Chapter {hs_chapter}.\n")
+                    parts.append(
+                        f"No specific tolerance rule found for Chapter {hs_chapter}.\n"
+                    )
                     parts.append(f"**General note:** {tol.notes}\n")
             else:
                 # Show all tolerance rules
                 for rule in tol.rules:
                     for ch_range in rule.chapters:
-                        basis = "by weight" if rule.type == "weight" else "of ex-works price"
+                        basis = (
+                            "by weight"
+                            if rule.type == "weight"
+                            else "of ex-works price"
+                        )
                         parts.append(f"- Ch. {ch_range}: {rule.value}% {basis}\n")
                 parts.append(f"**General note:** {tol.notes}\n")
 
@@ -819,7 +909,7 @@ class OriginEngine:
             parts.append(f"**Note:** {proof.notes}\n")
 
         return "\n".join(parts) if parts else "No specific rules found in database."
-    
+
     async def _generate_answer(
         self,
         hs_code: str,
@@ -829,7 +919,7 @@ class OriginEngine:
         language: str = "en",
     ) -> dict:
         """Generate answer using LLM."""
-        
+
         lang_name = "Bulgarian" if language == "bg" else "English"
         agreement_display = (
             AGREEMENT_NAMES.get(agreement, agreement)
@@ -933,7 +1023,7 @@ RULES:
         # --- Parse JSON response ---
 
         # Try 1: Look for ```json fenced block
-        json_match = re.search(r'```(?:json)?\s*(.*?)\s*```', response, re.DOTALL)
+        json_match = re.search(r"```(?:json)?\s*(.*?)\s*```", response, re.DOTALL)
         if json_match:
             try:
                 return json.loads(json_match.group(1))
@@ -943,11 +1033,11 @@ RULES:
         # Try 2: Iteratively try parsing from each '{' found
         idx = 0
         while idx < len(response):
-            start_idx = response.find('{', idx)
+            start_idx = response.find("{", idx)
             if start_idx == -1:
                 break
             for end_idx in range(len(response) - 1, start_idx, -1):
-                if response[end_idx] == '}':
+                if response[end_idx] == "}":
                     try:
                         return json.loads(response[start_idx : end_idx + 1])
                     except json.JSONDecodeError:
@@ -957,17 +1047,17 @@ RULES:
         # Fallback: return raw response
         logger.warning("No valid JSON found in LLM response, returning raw text")
         return {
-            'status': 'requires_more_info',
-            'missing_information': [],
-            'analysis_steps': {
-                'wholly_obtained_check': '',
-                'insufficient_operations_check': '',
-                'psr_check': '',
-                'tolerance_check': '',
+            "status": "requires_more_info",
+            "missing_information": [],
+            "analysis_steps": {
+                "wholly_obtained_check": "",
+                "insufficient_operations_check": "",
+                "psr_check": "",
+                "tolerance_check": "",
             },
-            'confidence': 'low',
-            'explanation': response,
-            'conditions': [],
+            "confidence": "low",
+            "explanation": response,
+            "conditions": [],
         }
 
     # =========================================================================
@@ -1022,7 +1112,9 @@ RULES:
         agreement_rules = get_agreement_rules(agreement_slug)
         accepted_proofs: list[str] = []
         if agreement_rules:
-            accepted_proofs = [p.value for p in agreement_rules.proof_requirements.accepted_proofs]
+            accepted_proofs = [
+                p.value for p in agreement_rules.proof_requirements.accepted_proofs
+            ]
 
         if request.proof_of_origin_available is None:
             proofs_hint = f" ({', '.join(accepted_proofs)})" if accepted_proofs else ""
@@ -1072,9 +1164,21 @@ RULES:
         question = (
             f"Does HS {request.hs_code} qualify for preferential origin under {agreement_name}? "
             f"Proof of origin type: {request.proof_of_origin_type or 'not specified'}. "
-            + (f"Manufacturing: {request.manufacturing_description}. " if request.manufacturing_description else "")
-            + (f"Input HS codes: {', '.join(request.input_hs_codes)}. " if request.input_hs_codes else "")
-            + (f"EXW price: {request.exw_price}. " if request.exw_price is not None else "")
+            + (
+                f"Manufacturing: {request.manufacturing_description}. "
+                if request.manufacturing_description
+                else ""
+            )
+            + (
+                f"Input HS codes: {', '.join(request.input_hs_codes)}. "
+                if request.input_hs_codes
+                else ""
+            )
+            + (
+                f"EXW price: {request.exw_price}. "
+                if request.exw_price is not None
+                else ""
+            )
         )
         origin_result = await self.query(
             hs_code=request.hs_code,
@@ -1105,12 +1209,16 @@ RULES:
         1. No partner_country → ask for it.
         2. Resolve agreement slug.
         3. No agreement found → no_agreement (final).
-        4. No manufacturing_description → ask for it.
-        5. Run PSR via query() →
-           - likely_qualifies   → conditions_met_need_proof
-           - likely_does_not_qualify → conditions_not_met
-           - requires_more_info → requires_more_info (propagate)
+        4. Run PSR via query() (ORIG-002 four-step methodology) →
+           - requires_more_info → requires_more_info (propagate with next_field)
+           - likely_does_not_qualify → conditions_not_met (final)
+           - likely_qualifies → continue to proof check
+        5. Conditions met, proof_of_origin_available is None → conditions_met_need_proof,
+           next_field="proof_of_origin_available", list accepted proofs.
+        6. Has proof (proof_of_origin_available=True) → preferential (final).
+        7. No proof (proof_of_origin_available=False) → non_preferential (final) with explanation.
         """
+        # Step 1: Check for partner_country
         if not request.partner_country:
             return OriginFlowResult(
                 status="requires_more_info",
@@ -1120,6 +1228,7 @@ RULES:
                 explanation="Destination country is required to determine the applicable agreement.",
             )
 
+        # Step 1: Agreement check
         agreement_slug, warnings = self._resolve_agreement(request)
         if agreement_slug is None:
             return OriginFlowResult(
@@ -1127,8 +1236,8 @@ RULES:
                 trade_direction="export",
                 warnings=warnings,
                 explanation=(
-                    f"No preferential trade agreement found for '{request.partner_country}'. "
-                    "Standard MFN tariff rates apply."
+                    f"No preferential agreement with {request.partner_country}. "
+                    "Preferential origin cannot be granted."
                 ),
             )
 
@@ -1136,8 +1245,12 @@ RULES:
         agreement_rules = get_agreement_rules(agreement_slug)
         accepted_proofs: list[str] = []
         if agreement_rules:
-            accepted_proofs = [p.value for p in agreement_rules.proof_requirements.accepted_proofs]
+            accepted_proofs = [
+                p.value for p in agreement_rules.proof_requirements.accepted_proofs
+            ]
 
+        # Early check: manufacturing description is typically required for PSR analysis
+        # This provides a fast path before running the full PSR analysis
         if not request.manufacturing_description:
             return OriginFlowResult(
                 status="requires_more_info",
@@ -1146,7 +1259,7 @@ RULES:
                 next_field="manufacturing_description",
                 next_question=(
                     "Please describe the manufacturing or processing steps applied to the product "
-                    "in the exporting country (e.g., 'assembled from imported components', "
+                    f"for export under {agreement_name} (e.g., 'assembled from imported components', "
                     "'wholly manufactured')."
                 ),
                 accepted_proofs=accepted_proofs,
@@ -1154,45 +1267,176 @@ RULES:
                 explanation="Manufacturing description is required to assess product-specific rules (PSR).",
             )
 
-        # Run PSR analysis
+        # Step 2: PSR analysis (ORIG-002 four-step methodology)
         question = (
             f"Does HS {request.hs_code} qualify for preferential origin under {agreement_name} "
             f"for export to {request.partner_country}? "
-            f"Manufacturing: {request.manufacturing_description}. "
-            + (f"Input HS codes: {', '.join(request.input_hs_codes)}. " if request.input_hs_codes else "")
-            + (f"EXW price: {request.exw_price}. " if request.exw_price is not None else "")
+            + (
+                f"Manufacturing: {request.manufacturing_description}. "
+                if request.manufacturing_description
+                else ""
+            )
+            + (
+                f"Input HS codes: {', '.join(request.input_hs_codes)}. "
+                if request.input_hs_codes
+                else ""
+            )
+            + (
+                f"EXW price: {request.exw_price}. "
+                if request.exw_price is not None
+                else ""
+            )
         )
         origin_result = await self.query(
             hs_code=request.hs_code,
             question=question,
         )
 
-        if origin_result.status == "likely_qualifies":
-            flow_status = "conditions_met_need_proof"
-            explanation = (
-                f"Product-specific rules (PSR) are met under {agreement_name}. "
-                "To claim preference on export, you must issue the appropriate proof of origin "
-                f"({', '.join(accepted_proofs) if accepted_proofs else 'see agreement'})."
+        # Step 2: requires_more_info - propagate with next_field if available
+        if origin_result.status == "requires_more_info":
+            # Determine next_field from missing_information or use a sensible default
+            next_field = self._determine_next_field_from_missing(
+                origin_result.missing_information
             )
-        elif origin_result.status == "likely_does_not_qualify":
-            flow_status = "conditions_not_met"
-            explanation = origin_result.explanation
-        else:
-            flow_status = "requires_more_info"
-            explanation = origin_result.explanation
+            all_warnings = list(warnings) + list(origin_result.warnings)
+            return OriginFlowResult(
+                status="requires_more_info",
+                trade_direction="export",
+                agreement=agreement_name,
+                next_field=next_field,
+                next_question=self._build_next_question(next_field, agreement_name),
+                accepted_proofs=accepted_proofs,
+                origin_result=origin_result,
+                warnings=all_warnings,
+                explanation=origin_result.explanation
+                or f"Additional information required to complete PSR analysis under {agreement_name}.",
+            )
 
+        # Step 3a: Conditions not met
+        if origin_result.status == "likely_does_not_qualify":
+            all_warnings = list(warnings) + list(origin_result.warnings)
+            return OriginFlowResult(
+                status="conditions_not_met",
+                trade_direction="export",
+                agreement=agreement_name,
+                accepted_proofs=accepted_proofs,
+                origin_result=origin_result,
+                warnings=all_warnings,
+                explanation=origin_result.explanation,
+            )
+
+        # At this point: origin_result.status == "likely_qualifies"
+        # Step 3b & 4: Proof check
+
+        # Step 3b: Conditions met, need to check proof
+        if request.proof_of_origin_available is None:
+            proofs_hint = f" ({', '.join(accepted_proofs)})" if accepted_proofs else ""
+            return OriginFlowResult(
+                status="conditions_met_need_proof",
+                trade_direction="export",
+                agreement=agreement_name,
+                next_field="proof_of_origin_available",
+                next_question=(
+                    f"Product-specific rules are met under {agreement_name}. "
+                    f"Do you have proof of origin available to claim preferential treatment?"
+                    f"{proofs_hint}"
+                ),
+                accepted_proofs=accepted_proofs,
+                origin_result=origin_result,
+                warnings=warnings,
+                explanation=(
+                    f"Product-specific rules (PSR) are met under {agreement_name}. "
+                    "To claim preference on export, you must have the appropriate proof of origin "
+                    f"({', '.join(accepted_proofs) if accepted_proofs else 'see agreement'})."
+                ),
+            )
+
+        # Step 4a: Has proof → preferential
+        if request.proof_of_origin_available:
+            all_warnings = list(warnings) + list(origin_result.warnings)
+            return OriginFlowResult(
+                status="preferential",
+                trade_direction="export",
+                agreement=agreement_name,
+                accepted_proofs=accepted_proofs,
+                origin_result=origin_result,
+                warnings=all_warnings,
+                explanation=(
+                    f"Goods qualify for preferential origin under {agreement_name} "
+                    "and proof of origin is available. Preferential treatment can be claimed at destination."
+                ),
+            )
+
+        # Step 4b: No proof → non_preferential
         all_warnings = list(warnings) + list(origin_result.warnings)
         return OriginFlowResult(
-            status=flow_status,
+            status="non_preferential",
             trade_direction="export",
             agreement=agreement_name,
             accepted_proofs=accepted_proofs,
             origin_result=origin_result,
             warnings=all_warnings,
-            explanation=explanation,
+            explanation=(
+                "Goods meet origin rules but no proof available. "
+                "Preferential treatment cannot be claimed at destination."
+            ),
         )
 
-    def _resolve_agreement(self, request: OriginRequest) -> Tuple[Optional[str], List[str]]:
+    def _determine_next_field_from_missing(self, missing_information: list[str]) -> str:
+        """Determine the next_field to request based on missing information."""
+        if not missing_information:
+            return "manufacturing_description"
+
+        # Map common missing information to field names
+        missing_text = " ".join(missing_information).lower()
+
+        if "bom" in missing_text or "bill of materials" in missing_text:
+            return "bom_provided"
+        if (
+            "manufacturing" in missing_text
+            or "production" in missing_text
+            or "process" in missing_text
+        ):
+            return "manufacturing_description"
+        if (
+            "hs code" in missing_text
+            or "input" in missing_text
+            or "tariff" in missing_text
+        ):
+            return "input_hs_codes"
+        if "price" in missing_text or "exw" in missing_text or "value" in missing_text:
+            return "exw_price"
+
+        # Default to manufacturing_description
+        return "manufacturing_description"
+
+    def _build_next_question(self, next_field: str, agreement_name: str) -> str:
+        """Build a human-readable question for the next required field."""
+        questions = {
+            "bom_provided": (
+                "Please provide the bill of materials (BOM) with origin and value breakdown "
+                "for all components and materials used in production."
+            ),
+            "manufacturing_description": (
+                "Please describe the manufacturing or processing steps applied to the product "
+                f"for export under {agreement_name} (e.g., 'assembled from imported components', "
+                "'wholly manufactured')."
+            ),
+            "input_hs_codes": (
+                "Please provide the HS codes of all non-originating input materials/components "
+                "used in the production of this product."
+            ),
+            "exw_price": (
+                "Please provide the EXW (ex-works) price of the finished product in EUR."
+            ),
+        }
+        return questions.get(
+            next_field, "Please provide the additional information required."
+        )
+
+    def _resolve_agreement(
+        self, request: OriginRequest
+    ) -> Tuple[Optional[str], List[str]]:
         """Resolve the agreement slug for a request.
 
         Uses ``request.agreement_slug`` if explicitly set; otherwise extracts
