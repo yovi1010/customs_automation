@@ -13,7 +13,8 @@ from typing import Optional, Tuple, List
 
 from customs_assistant.core.models import (
     OriginResult, HSRuleSource, ArticleSource, ConfidenceLevel,
-    CumulationInfo, ToleranceInfo, ProofOfOriginInfo, ChapterToleranceInfo
+    CumulationInfo, ToleranceInfo, ProofOfOriginInfo, ChapterToleranceInfo,
+    OriginRequest, OriginFlowResult,
 )
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_origin_config
@@ -968,3 +969,235 @@ RULES:
             'explanation': response,
             'conditions': [],
         }
+
+    # =========================================================================
+    # ORIG-009: Trade-direction-aware entry point
+    # =========================================================================
+
+    async def determine_origin(self, request: OriginRequest) -> OriginFlowResult:
+        """Top-level entry point for structured origin determination.
+
+        Delegates to ``_import_flow`` or ``_export_flow`` based on
+        ``request.trade_direction``.  Both Chat and Batch callers should use
+        this method rather than ``query()`` directly.
+        """
+        if request.trade_direction == "import":
+            return await self._import_flow(request)
+        return await self._export_flow(request)
+
+    async def _import_flow(self, request: OriginRequest) -> OriginFlowResult:
+        """Handle the import trade direction.
+
+        Decision tree:
+        1. No partner_country → ask for it.
+        2. Resolve agreement slug (explicit or extracted from partner_country).
+        3. No agreement found → no_agreement (final).
+        4. No proof_of_origin_available answer → ask (proof_required).
+        5. Proof unavailable & consult not yet answered → consult_offered.
+        6. Proof unavailable & consult declined → non_preferential (final).
+        7. Proof available → run PSR via query() → preferential / non_preferential.
+        """
+        if not request.partner_country:
+            return OriginFlowResult(
+                status="requires_more_info",
+                trade_direction="import",
+                next_field="partner_country",
+                next_question="Which country are the goods originating from?",
+                explanation="Partner country (origin) is required to determine the applicable agreement.",
+            )
+
+        agreement_slug, warnings = self._resolve_agreement(request)
+        if agreement_slug is None:
+            return OriginFlowResult(
+                status="no_agreement",
+                trade_direction="import",
+                warnings=warnings,
+                explanation=(
+                    f"No preferential trade agreement found for '{request.partner_country}'. "
+                    "Standard MFN tariff rates apply."
+                ),
+            )
+
+        agreement_name = AGREEMENT_NAMES.get(agreement_slug, agreement_slug)
+        agreement_rules = get_agreement_rules(agreement_slug)
+        accepted_proofs: list[str] = []
+        if agreement_rules:
+            accepted_proofs = [p.value for p in agreement_rules.proof_requirements.accepted_proofs]
+
+        if request.proof_of_origin_available is None:
+            proofs_hint = f" ({', '.join(accepted_proofs)})" if accepted_proofs else ""
+            return OriginFlowResult(
+                status="proof_required",
+                trade_direction="import",
+                agreement=agreement_name,
+                next_field="proof_of_origin_available",
+                next_question=(
+                    f"Do you have proof of origin for this shipment under {agreement_name}?"
+                    f"{proofs_hint}"
+                ),
+                accepted_proofs=accepted_proofs,
+                warnings=warnings,
+                explanation=f"Agreement found: {agreement_name}. Preferential treatment requires valid proof of origin.",
+            )
+
+        if not request.proof_of_origin_available:
+            if request.consult_if_no_proof is None:
+                return OriginFlowResult(
+                    status="consult_offered",
+                    trade_direction="import",
+                    agreement=agreement_name,
+                    next_field="consult_if_no_proof",
+                    next_question=(
+                        "No proof of origin is available. Standard (MFN) rates will apply unless "
+                        "an alternative arrangement can be found. Would you like to explore options "
+                        "(e.g., retrospective proof, supplier declaration)?"
+                    ),
+                    accepted_proofs=accepted_proofs,
+                    warnings=warnings,
+                    explanation="Without proof of origin, preferential rates cannot be claimed.",
+                )
+            return OriginFlowResult(
+                status="non_preferential",
+                trade_direction="import",
+                agreement=agreement_name,
+                accepted_proofs=accepted_proofs,
+                warnings=warnings,
+                explanation=(
+                    "No proof of origin available and no consultation requested. "
+                    "Standard (MFN) tariff rates apply."
+                ),
+            )
+
+        # Proof available — run PSR analysis
+        question = (
+            f"Does HS {request.hs_code} qualify for preferential origin under {agreement_name}? "
+            f"Proof of origin type: {request.proof_of_origin_type or 'not specified'}. "
+            + (f"Manufacturing: {request.manufacturing_description}. " if request.manufacturing_description else "")
+            + (f"Input HS codes: {', '.join(request.input_hs_codes)}. " if request.input_hs_codes else "")
+            + (f"EXW price: {request.exw_price}. " if request.exw_price is not None else "")
+        )
+        origin_result = await self.query(
+            hs_code=request.hs_code,
+            question=question,
+        )
+        if origin_result.status == "likely_qualifies":
+            flow_status = "preferential"
+        elif origin_result.status == "likely_does_not_qualify":
+            flow_status = "non_preferential"
+        else:
+            flow_status = "requires_more_info"
+
+        all_warnings = list(warnings) + list(origin_result.warnings)
+        return OriginFlowResult(
+            status=flow_status,
+            trade_direction="import",
+            agreement=agreement_name,
+            accepted_proofs=accepted_proofs,
+            origin_result=origin_result,
+            warnings=all_warnings,
+            explanation=origin_result.explanation,
+        )
+
+    async def _export_flow(self, request: OriginRequest) -> OriginFlowResult:
+        """Handle the export trade direction.
+
+        Decision tree:
+        1. No partner_country → ask for it.
+        2. Resolve agreement slug.
+        3. No agreement found → no_agreement (final).
+        4. No manufacturing_description → ask for it.
+        5. Run PSR via query() →
+           - likely_qualifies   → conditions_met_need_proof
+           - likely_does_not_qualify → conditions_not_met
+           - requires_more_info → requires_more_info (propagate)
+        """
+        if not request.partner_country:
+            return OriginFlowResult(
+                status="requires_more_info",
+                trade_direction="export",
+                next_field="partner_country",
+                next_question="Which country are the goods being exported to?",
+                explanation="Destination country is required to determine the applicable agreement.",
+            )
+
+        agreement_slug, warnings = self._resolve_agreement(request)
+        if agreement_slug is None:
+            return OriginFlowResult(
+                status="no_agreement",
+                trade_direction="export",
+                warnings=warnings,
+                explanation=(
+                    f"No preferential trade agreement found for '{request.partner_country}'. "
+                    "Standard MFN tariff rates apply."
+                ),
+            )
+
+        agreement_name = AGREEMENT_NAMES.get(agreement_slug, agreement_slug)
+        agreement_rules = get_agreement_rules(agreement_slug)
+        accepted_proofs: list[str] = []
+        if agreement_rules:
+            accepted_proofs = [p.value for p in agreement_rules.proof_requirements.accepted_proofs]
+
+        if not request.manufacturing_description:
+            return OriginFlowResult(
+                status="requires_more_info",
+                trade_direction="export",
+                agreement=agreement_name,
+                next_field="manufacturing_description",
+                next_question=(
+                    "Please describe the manufacturing or processing steps applied to the product "
+                    "in the exporting country (e.g., 'assembled from imported components', "
+                    "'wholly manufactured')."
+                ),
+                accepted_proofs=accepted_proofs,
+                warnings=warnings,
+                explanation="Manufacturing description is required to assess product-specific rules (PSR).",
+            )
+
+        # Run PSR analysis
+        question = (
+            f"Does HS {request.hs_code} qualify for preferential origin under {agreement_name} "
+            f"for export to {request.partner_country}? "
+            f"Manufacturing: {request.manufacturing_description}. "
+            + (f"Input HS codes: {', '.join(request.input_hs_codes)}. " if request.input_hs_codes else "")
+            + (f"EXW price: {request.exw_price}. " if request.exw_price is not None else "")
+        )
+        origin_result = await self.query(
+            hs_code=request.hs_code,
+            question=question,
+        )
+
+        if origin_result.status == "likely_qualifies":
+            flow_status = "conditions_met_need_proof"
+            explanation = (
+                f"Product-specific rules (PSR) are met under {agreement_name}. "
+                "To claim preference on export, you must issue the appropriate proof of origin "
+                f"({', '.join(accepted_proofs) if accepted_proofs else 'see agreement'})."
+            )
+        elif origin_result.status == "likely_does_not_qualify":
+            flow_status = "conditions_not_met"
+            explanation = origin_result.explanation
+        else:
+            flow_status = "requires_more_info"
+            explanation = origin_result.explanation
+
+        all_warnings = list(warnings) + list(origin_result.warnings)
+        return OriginFlowResult(
+            status=flow_status,
+            trade_direction="export",
+            agreement=agreement_name,
+            accepted_proofs=accepted_proofs,
+            origin_result=origin_result,
+            warnings=all_warnings,
+            explanation=explanation,
+        )
+
+    def _resolve_agreement(self, request: OriginRequest) -> Tuple[Optional[str], List[str]]:
+        """Resolve the agreement slug for a request.
+
+        Uses ``request.agreement_slug`` if explicitly set; otherwise extracts
+        it from ``request.partner_country`` via ``_extract_agreement()``.
+        """
+        if request.agreement_slug:
+            return (request.agreement_slug, [])
+        return self._extract_agreement(request.partner_country)

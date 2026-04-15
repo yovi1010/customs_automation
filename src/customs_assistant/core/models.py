@@ -287,6 +287,58 @@ class OriginResult(BaseModel):
 
 
 # ============================================================================
+# ORIG-009: Trade Direction Models
+# ============================================================================
+
+class OriginRequest(BaseModel):
+    """Flat, serialisable input model for origin determination.
+
+    Both Chat and Batch flows populate this model and call
+    ``OriginEngine.determine_origin()``.  Fields are optional so the engine
+    can ask for them incrementally (``next_field`` / ``next_question``).
+    """
+
+    trade_direction: Literal["import", "export"]
+    hs_code: str
+    partner_country: str = ""           # Origin country (import) or destination (export)
+    agreement_slug: Optional[str] = None        # Auto-resolved from partner_country if None
+    proof_of_origin_available: Optional[bool] = None
+    proof_of_origin_type: Optional[str] = None
+    manufacturing_description: Optional[str] = None
+    bom_provided: Optional[dict] = None         # Bill of Materials
+    input_hs_codes: Optional[list[str]] = None
+    exw_price: Optional[Decimal] = None
+    consult_if_no_proof: Optional[bool] = None  # Import only: user chose "Consult"
+
+
+class OriginFlowResult(BaseModel):
+    """Result of a trade-direction-aware origin determination.
+
+    Statuses are split into *intermediate* (more data needed) and *final*
+    (a determination has been reached or is not possible).
+    """
+
+    status: Literal[
+        "no_agreement",             # No FTA/preference scheme covers this country pair
+        "proof_required",           # Import: agreement found, need to know if proof exists
+        "non_preferential",         # Final: no preferential treatment available/chosen
+        "preferential",             # Final: preferential origin confirmed
+        "consult_offered",          # Import: no proof — user can opt in to consult
+        "conditions_met_need_proof",# Export: PSR passed, physical proof still required
+        "conditions_not_met",       # Export: PSR analysis failed
+        "requires_more_info",       # Incomplete data (partner_country, BOM, inputs …)
+    ]
+    trade_direction: Literal["import", "export"]
+    agreement: Optional[str] = None
+    next_question: Optional[str] = None   # Human-readable question (Chat renders this)
+    next_field: Optional[str] = None      # Field name to populate next (Batch OCR lookup)
+    origin_result: Optional[OriginResult] = None  # Full result when PSR analysis is done
+    accepted_proofs: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    explanation: str = ""
+
+
+# ============================================================================
 # Valuation Models
 # ============================================================================
 
