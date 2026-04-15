@@ -128,6 +128,9 @@ AGREEMENT_ALIASES = [
     ("epa japan", "eu_japan"),
     ("switzerland", "eu_switzerland"),
     ("swiss", "eu_switzerland"),
+    ("norway", "eu_switzerland"),
+    ("iceland", "eu_switzerland"),
+    ("liechtenstein", "eu_switzerland"),
     ("efta", "eu_switzerland"),
     ("evfta", "evfta"),
     ("eu-vietnam", "evfta"),
@@ -1076,16 +1079,16 @@ RULES:
         return await self._export_flow(request)
 
     async def _import_flow(self, request: OriginRequest) -> OriginFlowResult:
-        """Handle the import trade direction.
+        """Handle the import trade direction (ORIG-010).
 
         Decision tree:
-        1. No partner_country → ask for it.
-        2. Resolve agreement slug (explicit or extracted from partner_country).
-        3. No agreement found → no_agreement (final).
-        4. No proof_of_origin_available answer → ask (proof_required).
-        5. Proof unavailable & consult not yet answered → consult_offered.
-        6. Proof unavailable & consult declined → non_preferential (final).
-        7. Proof available → run PSR via query() → preferential / non_preferential.
+        Step 1 — Agreement check: Resolve partner_country → agreement slug.
+                 No agreement → no_agreement (final).
+        Step 2 — Proof check: proof_of_origin_available is None → proof_required.
+        Step 3a — Proof exists: proof_of_origin_available=True → preferential (final).
+        Step 3b — No proof & consult not answered: consult_if_no_proof is None → consult_offered.
+        Step 4a — User declines consult: consult_if_no_proof=False → non_preferential (final).
+        Step 4b — User accepts consult: consult_if_no_proof=True → run PSR analysis → return origin_result.
         """
         if not request.partner_country:
             return OriginFlowResult(
@@ -1103,8 +1106,8 @@ RULES:
                 trade_direction="import",
                 warnings=warnings,
                 explanation=(
-                    f"No preferential trade agreement found for '{request.partner_country}'. "
-                    "Standard MFN tariff rates apply."
+                    f"No preferential agreement with {request.partner_country}. "
+                    "Non-preferential origin applies."
                 ),
             )
 
@@ -1116,38 +1119,56 @@ RULES:
                 p.value for p in agreement_rules.proof_requirements.accepted_proofs
             ]
 
+        # Step 2 — Proof check
         if request.proof_of_origin_available is None:
-            proofs_hint = f" ({', '.join(accepted_proofs)})" if accepted_proofs else ""
+            proofs_list = ", ".join(accepted_proofs) if accepted_proofs else "proof of origin"
             return OriginFlowResult(
                 status="proof_required",
                 trade_direction="import",
                 agreement=agreement_name,
                 next_field="proof_of_origin_available",
                 next_question=(
-                    f"Do you have proof of origin for this shipment under {agreement_name}?"
-                    f"{proofs_hint}"
+                    f"Accepted proofs under {agreement_name}: {proofs_list}. "
+                    "Do you hold any of these?"
                 ),
                 accepted_proofs=accepted_proofs,
                 warnings=warnings,
                 explanation=f"Agreement found: {agreement_name}. Preferential treatment requires valid proof of origin.",
             )
 
-        if not request.proof_of_origin_available:
-            if request.consult_if_no_proof is None:
-                return OriginFlowResult(
-                    status="consult_offered",
-                    trade_direction="import",
-                    agreement=agreement_name,
-                    next_field="consult_if_no_proof",
-                    next_question=(
-                        "No proof of origin is available. Standard (MFN) rates will apply unless "
-                        "an alternative arrangement can be found. Would you like to explore options "
-                        "(e.g., retrospective proof, supplier declaration)?"
-                    ),
-                    accepted_proofs=accepted_proofs,
-                    warnings=warnings,
-                    explanation="Without proof of origin, preferential rates cannot be claimed.",
-                )
+        # Step 3a — Proof exists → preferential immediately (no PSR needed)
+        if request.proof_of_origin_available:
+            return OriginFlowResult(
+                status="preferential",
+                trade_direction="import",
+                agreement=agreement_name,
+                accepted_proofs=accepted_proofs,
+                warnings=warnings,
+                explanation=(
+                    f"Proof of origin is available under {agreement_name}. "
+                    "Preferential tariff treatment applies."
+                ),
+            )
+
+        # Step 3b — No proof, consult not yet answered
+        if request.consult_if_no_proof is None:
+            return OriginFlowResult(
+                status="consult_offered",
+                trade_direction="import",
+                agreement=agreement_name,
+                next_field="consult_if_no_proof",
+                next_question=(
+                    "No proof of origin is available. Standard (MFN) rates will apply unless "
+                    "an alternative arrangement can be found. Would you like to explore options "
+                    "(e.g., retrospective proof, supplier declaration)?"
+                ),
+                accepted_proofs=accepted_proofs,
+                warnings=warnings,
+                explanation="Without proof of origin, preferential rates cannot be claimed.",
+            )
+
+        # Step 4a — User declines consult → non_preferential
+        if not request.consult_if_no_proof:
             return OriginFlowResult(
                 status="non_preferential",
                 trade_direction="import",
@@ -1160,10 +1181,9 @@ RULES:
                 ),
             )
 
-        # Proof available — run PSR analysis
+        # Step 4b — User accepts consult → delegate to ORIG-002 four-step PSR analysis
         question = (
             f"Does HS {request.hs_code} qualify for preferential origin under {agreement_name}? "
-            f"Proof of origin type: {request.proof_of_origin_type or 'not specified'}. "
             + (
                 f"Manufacturing: {request.manufacturing_description}. "
                 if request.manufacturing_description

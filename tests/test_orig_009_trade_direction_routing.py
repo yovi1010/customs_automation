@@ -37,6 +37,15 @@ from customs_assistant.origin.engine import OriginEngine
 # Helpers
 # ---------------------------------------------------------------------------
 
+def _run(coro):
+    """Run an async coroutine with a fresh event loop (isolated from other tests)."""
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
 def _make_engine() -> OriginEngine:
     with (
         patch("customs_assistant.origin.engine.get_origin_config") as mock_config,
@@ -180,7 +189,7 @@ class TestDetermineOriginDelegation:
         engine._import_flow = fake_import
         engine._export_flow = fake_export
 
-        asyncio.get_event_loop().run_until_complete(engine.determine_origin(req))
+        _run(engine.determine_origin(req))
         assert called.get("import") is True
         assert "export" not in called
 
@@ -200,7 +209,7 @@ class TestDetermineOriginDelegation:
         engine._import_flow = fake_import
         engine._export_flow = fake_export
 
-        asyncio.get_event_loop().run_until_complete(engine.determine_origin(req))
+        _run(engine.determine_origin(req))
         assert called.get("export") is True
         assert "import" not in called
 
@@ -215,25 +224,25 @@ class TestImportFlowMissingCountry:
     def test_status_requires_more_info(self):
         engine = _make_engine()
         req = OriginRequest(trade_direction="import", hs_code="8471.30")
-        result = asyncio.get_event_loop().run_until_complete(engine._import_flow(req))
+        result = _run(engine._import_flow(req))
         assert result.status == "requires_more_info"
 
     def test_next_field_is_partner_country(self):
         engine = _make_engine()
         req = OriginRequest(trade_direction="import", hs_code="8471.30")
-        result = asyncio.get_event_loop().run_until_complete(engine._import_flow(req))
+        result = _run(engine._import_flow(req))
         assert result.next_field == "partner_country"
 
     def test_next_question_present(self):
         engine = _make_engine()
         req = OriginRequest(trade_direction="import", hs_code="8471.30")
-        result = asyncio.get_event_loop().run_until_complete(engine._import_flow(req))
+        result = _run(engine._import_flow(req))
         assert result.next_question and len(result.next_question) > 0
 
     def test_trade_direction_preserved(self):
         engine = _make_engine()
         req = OriginRequest(trade_direction="import", hs_code="8471.30")
-        result = asyncio.get_event_loop().run_until_complete(engine._import_flow(req))
+        result = _run(engine._import_flow(req))
         assert result.trade_direction == "import"
 
 
@@ -252,7 +261,7 @@ class TestExportFlowNoAgreement:
             hs_code="8471.30",
             partner_country="North Korea",
         )
-        result = asyncio.get_event_loop().run_until_complete(engine._export_flow(req))
+        result = _run(engine._export_flow(req))
         assert result.status == "no_agreement"
 
     def test_no_agreement_for_unknown_country(self):
@@ -262,7 +271,7 @@ class TestExportFlowNoAgreement:
             hs_code="8471.30",
             partner_country="Atlantis",  # fictional, no alias
         )
-        result = asyncio.get_event_loop().run_until_complete(engine._export_flow(req))
+        result = _run(engine._export_flow(req))
         assert result.status == "no_agreement"
 
     def test_trade_direction_preserved(self):
@@ -272,7 +281,7 @@ class TestExportFlowNoAgreement:
             hs_code="8471.30",
             partner_country="Atlantis",
         )
-        result = asyncio.get_event_loop().run_until_complete(engine._export_flow(req))
+        result = _run(engine._export_flow(req))
         assert result.trade_direction == "export"
 
     def test_explanation_present(self):
@@ -282,7 +291,7 @@ class TestExportFlowNoAgreement:
             hs_code="8471.30",
             partner_country="Atlantis",
         )
-        result = asyncio.get_event_loop().run_until_complete(engine._export_flow(req))
+        result = _run(engine._export_flow(req))
         assert result.explanation and len(result.explanation) > 0
 
 
@@ -291,11 +300,10 @@ class TestExportFlowNoAgreement:
 # ---------------------------------------------------------------------------
 
 class TestImportFlowWithProof:
-    """Ticket test #3: Full import request with proof → status='preferential'."""
+    """ORIG-010: proof=True → preferential immediately (no PSR analysis needed)."""
 
-    def test_preferential_when_qualifies(self):
+    def test_preferential_when_proof_available(self):
         engine = _make_engine()
-        engine.query = AsyncMock(return_value=_make_origin_result("likely_qualifies"))
         req = OriginRequest(
             trade_direction="import",
             hs_code="8471.30",
@@ -303,37 +311,11 @@ class TestImportFlowWithProof:
             proof_of_origin_available=True,
             proof_of_origin_type="REX",
         )
-        result = asyncio.get_event_loop().run_until_complete(engine._import_flow(req))
+        result = _run(engine._import_flow(req))
         assert result.status == "preferential"
 
-    def test_non_preferential_when_does_not_qualify(self):
-        engine = _make_engine()
-        engine.query = AsyncMock(return_value=_make_origin_result("likely_does_not_qualify"))
-        req = OriginRequest(
-            trade_direction="import",
-            hs_code="8471.30",
-            partner_country="United Kingdom",
-            proof_of_origin_available=True,
-            proof_of_origin_type="EUR.1",
-        )
-        result = asyncio.get_event_loop().run_until_complete(engine._import_flow(req))
-        assert result.status == "non_preferential"
-
-    def test_origin_result_populated(self):
-        engine = _make_engine()
-        mock_result = _make_origin_result("likely_qualifies")
-        engine.query = AsyncMock(return_value=mock_result)
-        req = OriginRequest(
-            trade_direction="import",
-            hs_code="8471.30",
-            partner_country="United Kingdom",
-            proof_of_origin_available=True,
-        )
-        result = asyncio.get_event_loop().run_until_complete(engine._import_flow(req))
-        assert result.origin_result is not None
-        assert result.origin_result.hs_code == "8471.30"
-
-    def test_agreement_populated(self):
+    def test_no_psr_when_proof_available(self):
+        """PSR analysis should NOT run when proof is already available."""
         engine = _make_engine()
         engine.query = AsyncMock(return_value=_make_origin_result("likely_qualifies"))
         req = OriginRequest(
@@ -342,7 +324,31 @@ class TestImportFlowWithProof:
             partner_country="United Kingdom",
             proof_of_origin_available=True,
         )
-        result = asyncio.get_event_loop().run_until_complete(engine._import_flow(req))
+        result = _run(engine._import_flow(req))
+        assert result.status == "preferential"
+        engine.query.assert_not_called()
+
+    def test_no_origin_result_when_proof_available(self):
+        """origin_result should be None when proof is available (no PSR needed)."""
+        engine = _make_engine()
+        req = OriginRequest(
+            trade_direction="import",
+            hs_code="8471.30",
+            partner_country="United Kingdom",
+            proof_of_origin_available=True,
+        )
+        result = _run(engine._import_flow(req))
+        assert result.origin_result is None
+
+    def test_agreement_populated(self):
+        engine = _make_engine()
+        req = OriginRequest(
+            trade_direction="import",
+            hs_code="8471.30",
+            partner_country="United Kingdom",
+            proof_of_origin_available=True,
+        )
+        result = _run(engine._import_flow(req))
         assert result.agreement is not None
 
 
@@ -359,7 +365,7 @@ class TestImportFlowProofRequired:
             partner_country="United Kingdom",
             proof_of_origin_available=None,
         )
-        result = asyncio.get_event_loop().run_until_complete(engine._import_flow(req))
+        result = _run(engine._import_flow(req))
         assert result.status == "proof_required"
         assert result.next_field == "proof_of_origin_available"
 
@@ -372,7 +378,7 @@ class TestImportFlowProofRequired:
             proof_of_origin_available=False,
             consult_if_no_proof=None,
         )
-        result = asyncio.get_event_loop().run_until_complete(engine._import_flow(req))
+        result = _run(engine._import_flow(req))
         assert result.status == "consult_offered"
         assert result.next_field == "consult_if_no_proof"
 
@@ -385,7 +391,7 @@ class TestImportFlowProofRequired:
             proof_of_origin_available=False,
             consult_if_no_proof=False,
         )
-        result = asyncio.get_event_loop().run_until_complete(engine._import_flow(req))
+        result = _run(engine._import_flow(req))
         assert result.status == "non_preferential"
 
 
@@ -397,7 +403,7 @@ class TestExportFlow:
     def test_missing_country(self):
         engine = _make_engine()
         req = OriginRequest(trade_direction="export", hs_code="6203.42")
-        result = asyncio.get_event_loop().run_until_complete(engine._export_flow(req))
+        result = _run(engine._export_flow(req))
         assert result.status == "requires_more_info"
         assert result.next_field == "partner_country"
 
@@ -408,7 +414,7 @@ class TestExportFlow:
             hs_code="6203.42",
             partner_country="Japan",
         )
-        result = asyncio.get_event_loop().run_until_complete(engine._export_flow(req))
+        result = _run(engine._export_flow(req))
         assert result.status == "requires_more_info"
         assert result.next_field == "manufacturing_description"
 
@@ -421,7 +427,7 @@ class TestExportFlow:
             partner_country="Japan",
             manufacturing_description="Cut and sewn entirely in the EU from EU-origin fabric.",
         )
-        result = asyncio.get_event_loop().run_until_complete(engine._export_flow(req))
+        result = _run(engine._export_flow(req))
         assert result.status == "conditions_met_need_proof"
 
     def test_conditions_not_met(self):
@@ -433,7 +439,7 @@ class TestExportFlow:
             partner_country="Japan",
             manufacturing_description="Simple labelling and repackaging.",
         )
-        result = asyncio.get_event_loop().run_until_complete(engine._export_flow(req))
+        result = _run(engine._export_flow(req))
         assert result.status == "conditions_not_met"
 
     def test_requires_more_info_propagated(self):
@@ -445,7 +451,7 @@ class TestExportFlow:
             partner_country="Japan",
             manufacturing_description="Complex assembly from various inputs.",
         )
-        result = asyncio.get_event_loop().run_until_complete(engine._export_flow(req))
+        result = _run(engine._export_flow(req))
         assert result.status == "requires_more_info"
 
 
@@ -463,7 +469,7 @@ class TestAgreementSlugOverride:
             agreement_slug="uk_eu",
             proof_of_origin_available=None,
         )
-        result = asyncio.get_event_loop().run_until_complete(engine._import_flow(req))
+        result = _run(engine._import_flow(req))
         # Should find the explicit agreement and proceed to proof_required
         assert result.status == "proof_required"
         assert "EU-UK" in (result.agreement or "") or "uk" in (result.agreement or "").lower()
