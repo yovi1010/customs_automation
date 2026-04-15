@@ -11,13 +11,15 @@ from customs_assistant.origin.rules_data import (
     CumulationType,
     ProofOfOriginType,
     AgreementRules,
+    PEM_PARALLEL_SLUGS,
+    PEM_PARALLEL_WARNING,
 )
 
 __all__ = [
     "OriginEngine",
     "is_eu_turkey_customs_union",
     "get_agreement_rules",
-    "get_all_agreement_slugs", 
+    "get_all_agreement_slugs",
     "get_cumulation_summary",
     "get_tolerance_summary",
     "get_proof_summary",
@@ -25,4 +27,6 @@ __all__ = [
     "CumulationType",
     "ProofOfOriginType",
     "AgreementRules",
+    "PEM_PARALLEL_SLUGS",
+    "PEM_PARALLEL_WARNING",
 ]
