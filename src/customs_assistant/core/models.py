@@ -26,6 +26,7 @@ from datetime import datetime
 # Enums
 # ============================================================================
 
+
 class ConfidenceLevel(str, Enum):
     HIGH = "high"
     MEDIUM = "medium"
@@ -43,8 +44,11 @@ class SessionStage(str, Enum):
 
 class OriginSubStage(str, Enum):
     """Sub-stages for conversational origin determination."""
+
     ASK_TARGET_MARKET = "ask_target_market"
     ASK_AGREEMENT = "ask_agreement"
+    ASK_PROOF = "ask_proof"  # ORIG-012: Proof check sub-stage
+    ASK_CONSULT = "ask_consult"  # ORIG-012: Consult prompt for import
     ASK_MANUFACTURING = "ask_manufacturing"
     ASK_BOM = "ask_bom"
     DETERMINE = "determine"
@@ -52,6 +56,7 @@ class OriginSubStage(str, Enum):
 
 class ValuationSubStage(str, Enum):
     """Sub-stages for conversational valuation."""
+
     ASK_VALUE = "ask_value"
     ASK_INCOTERM = "ask_incoterm"
     ASK_ADDITIONS = "ask_additions"
@@ -70,8 +75,10 @@ class LLMProvider(str, Enum):
 # Classification Models
 # ============================================================================
 
+
 class Item(BaseModel):
     """Product to be classified."""
+
     description: str
     material: Optional[str] = None
     intended_use: Optional[str] = None
@@ -79,11 +86,14 @@ class Item(BaseModel):
     taric_code: Optional[str] = None  # Expected for valuation
     image_base64: Optional[str] = None  # Optional product image
     language: Optional[str] = None  # Language for response (e.g., "en", "bg")
-    additional_context: Optional[str] = None  # Supporting doc context (material specs, intended use, etc.)
+    additional_context: Optional[str] = (
+        None  # Supporting doc context (material specs, intended use, etc.)
+    )
 
 
 class Alternative(BaseModel):
     """Alternative classification considered."""
+
     code: str
     description: str
     reason_rejected: str
@@ -91,11 +101,14 @@ class Alternative(BaseModel):
 
 class ClassificationResult(BaseModel):
     """Result of TARIC classification."""
+
     taric_code: str = Field(..., description="10-digit TARIC code")
     taric_code_formatted: str = Field(..., description="Formatted: XXXX.XX.XX.XX")
     description: str = Field(..., description="Official code description")
     confidence: ConfidenceLevel
-    confidence_reasoning: Optional[str] = Field(default=None, description="Why this confidence level was chosen")
+    confidence_reasoning: Optional[str] = Field(
+        default=None, description="Why this confidence level was chosen"
+    )
     reasoning: str = Field(..., description="Step-by-step reasoning citing legal notes")
     alternatives: list[Alternative] = Field(default_factory=list)
     legal_notes_used: list[str] = Field(default_factory=list)
@@ -105,9 +118,9 @@ class ClassificationResult(BaseModel):
     clarification_question: Optional[str] = None
 
 
-
 class LegalContext(BaseModel):
     """Complete legal backing for a classification decision."""
+
     bti_decisions: list["BTIDecision"] = Field(default_factory=list)
     ecj_rulings: list["ECJRuling"] = Field(default_factory=list)
     gir_rules_applied: list[str] = Field(default_factory=list)
@@ -117,6 +130,7 @@ class LegalContext(BaseModel):
 
 class ClarificationRequest(BaseModel):
     """Request for additional information from user."""
+
     question: str
     options: list[str] = Field(default_factory=list)  # Suggested answers
     reason: str  # Why this info is needed
@@ -130,54 +144,70 @@ class ClarificationRequest(BaseModel):
 # BTI Models
 # ============================================================================
 
+
 class BTIDecision(BaseModel):
     """EU Binding Tariff Information decision."""
-    bti_reference: str              # BTI_REFERENCE
-    issuing_country: str            # ISSUING_COUNTRY
-    nomenclature_code: str          # NOMENCLATURE_CODE
-    description_of_goods: str       # DESCRIPTION_OF_GOODS
+
+    bti_reference: str  # BTI_REFERENCE
+    issuing_country: str  # ISSUING_COUNTRY
+    nomenclature_code: str  # NOMENCLATURE_CODE
+    description_of_goods: str  # DESCRIPTION_OF_GOODS
     classification_justification: str  # CLASSIFICATION_JUSTIFICATION
     keywords: Optional[str] = None  # KEYWORDS
-    start_date: Optional[str] = None   # START_DATE_OF_VALIDITY
-    end_date: Optional[str] = None     # END_DATE_OF_VALIDITY
-    status: Optional[str] = None       # STATUS
-    language: Optional[str] = None     # LANGUAGE
+    start_date: Optional[str] = None  # START_DATE_OF_VALIDITY
+    end_date: Optional[str] = None  # END_DATE_OF_VALIDITY
+    status: Optional[str] = None  # STATUS
+    language: Optional[str] = None  # LANGUAGE
     place_of_issue: Optional[str] = None  # PLACE_OF_ISSUE
-    date_of_issue: Optional[str] = None   # DATE_OF_ISSUE
+    date_of_issue: Optional[str] = None  # DATE_OF_ISSUE
 
 
 # ============================================================================
 # ECJ Ruling Models
 # ============================================================================
 
+
 class ECJRuling(BaseModel):
     """European Court of Justice ruling relevant to classification."""
+
     case_number: str  # e.g., "C-123/20"
     title: str
     date: Optional[str] = None
     taric_codes_discussed: list[str] = Field(default_factory=list)
     summary: str
-    relevance: str = Field(description="Why this ruling is relevant (supports/contradicts)")
-    legal_principle: Optional[str] = Field(default=None, description="Legal principle or OPI rule applied")
+    relevance: str = Field(
+        description="Why this ruling is relevant (supports/contradicts)"
+    )
+    legal_principle: Optional[str] = Field(
+        default=None, description="Legal principle or OPI rule applied"
+    )
     url: Optional[str] = None
-    confidence_score: float = Field(default=0.0, description="Relevance score (0.0-1.0)")
+    confidence_score: float = Field(
+        default=0.0, description="Relevance score (0.0-1.0)"
+    )
 
 
 # ============================================================================
 # Origin Models
 # ============================================================================
 
+
 class HSRuleSource(BaseModel):
     """Source reference for an HS rule of origin."""
+
     agreement: str
     hs_range: str
     rule_text: str
     article_ref: Optional[str] = None
-    is_ex_rule: bool = Field(default=False, description="Whether this is an 'ex' rule - specific exception to general rule")
+    is_ex_rule: bool = Field(
+        default=False,
+        description="Whether this is an 'ex' rule - specific exception to general rule",
+    )
 
 
 class ArticleSource(BaseModel):
     """Source reference for a trade agreement article."""
+
     agreement: str
     article_number: str
     title: str
@@ -187,6 +217,7 @@ class ArticleSource(BaseModel):
 
 class CumulationInfo(BaseModel):
     """Cumulation information for origin determination."""
+
     type: str = Field(description="bilateral, diagonal, full, or none")
     partner_countries: list[str] = Field(default_factory=list)
     zone: Optional[str] = Field(default=None, description="E.g., 'PEM zone'")
@@ -195,24 +226,44 @@ class CumulationInfo(BaseModel):
 
 class ChapterToleranceInfo(BaseModel):
     """Chapter-specific tolerance rule information."""
-    chapters: list[str] = Field(description="List of chapter ranges (e.g., ['01-24'], ['50-63'])")
-    type: str = Field(description="Calculation basis: 'value_exw' (ex-works price) or 'weight'")
+
+    chapters: list[str] = Field(
+        description="List of chapter ranges (e.g., ['01-24'], ['50-63'])"
+    )
+    type: str = Field(
+        description="Calculation basis: 'value_exw' (ex-works price) or 'weight'"
+    )
     value: float = Field(description="Tolerance percentage")
-    notes: str = Field(default="", description="Regulatory reference or additional notes")
+    notes: str = Field(
+        default="", description="Regulatory reference or additional notes"
+    )
 
 
 class ToleranceInfo(BaseModel):
     """De minimis / tolerance information with chapter-specific rules."""
-    general_percent: float = Field(default=0.0, description="Deprecated: use rules instead")
-    textile_percent: Optional[float] = Field(default=None, description="Deprecated: use rules instead")
-    applies_to_product: bool = Field(default=True, description="Whether tolerance is applicable to this product")
+
+    general_percent: float = Field(
+        default=0.0, description="Deprecated: use rules instead"
+    )
+    textile_percent: Optional[float] = Field(
+        default=None, description="Deprecated: use rules instead"
+    )
+    applies_to_product: bool = Field(
+        default=True, description="Whether tolerance is applicable to this product"
+    )
     notes: str = ""
-    rules: list[ChapterToleranceInfo] = Field(default_factory=list, description="Chapter-specific tolerance rules")
-    applicable_rule: Optional[ChapterToleranceInfo] = Field(default=None, description="The specific rule applicable to this product's HS chapter")
+    rules: list[ChapterToleranceInfo] = Field(
+        default_factory=list, description="Chapter-specific tolerance rules"
+    )
+    applicable_rule: Optional[ChapterToleranceInfo] = Field(
+        default=None,
+        description="The specific rule applicable to this product's HS chapter",
+    )
 
 
 class ProofOfOriginInfo(BaseModel):
     """Proof of origin requirements."""
+
     accepted_proofs: list[str] = Field(default_factory=list)
     recommended_proof: Optional[str] = None
     requires_approved_exporter: bool = False
@@ -222,6 +273,7 @@ class ProofOfOriginInfo(BaseModel):
 
 class OriginResult(BaseModel):
     """Result of origin determination."""
+
     hs_code: str
     agreement: str
 
@@ -290,6 +342,7 @@ class OriginResult(BaseModel):
 # ORIG-009: Trade Direction Models
 # ============================================================================
 
+
 class OriginRequest(BaseModel):
     """Flat, serialisable input model for origin determination.
 
@@ -300,12 +353,12 @@ class OriginRequest(BaseModel):
 
     trade_direction: Literal["import", "export"]
     hs_code: str
-    partner_country: str = ""           # Origin country (import) or destination (export)
-    agreement_slug: Optional[str] = None        # Auto-resolved from partner_country if None
+    partner_country: str = ""  # Origin country (import) or destination (export)
+    agreement_slug: Optional[str] = None  # Auto-resolved from partner_country if None
     proof_of_origin_available: Optional[bool] = None
     proof_of_origin_type: Optional[str] = None
     manufacturing_description: Optional[str] = None
-    bom_provided: Optional[dict] = None         # Bill of Materials
+    bom_provided: Optional[dict] = None  # Bill of Materials
     input_hs_codes: Optional[list[str]] = None
     exw_price: Optional[Decimal] = None
     consult_if_no_proof: Optional[bool] = None  # Import only: user chose "Consult"
@@ -319,20 +372,22 @@ class OriginFlowResult(BaseModel):
     """
 
     status: Literal[
-        "no_agreement",             # No FTA/preference scheme covers this country pair
-        "proof_required",           # Import: agreement found, need to know if proof exists
-        "non_preferential",         # Final: no preferential treatment available/chosen
-        "preferential",             # Final: preferential origin confirmed
-        "consult_offered",          # Import: no proof — user can opt in to consult
-        "conditions_met_need_proof",# Export: PSR passed, physical proof still required
-        "conditions_not_met",       # Export: PSR analysis failed
-        "requires_more_info",       # Incomplete data (partner_country, BOM, inputs …)
+        "no_agreement",  # No FTA/preference scheme covers this country pair
+        "proof_required",  # Import: agreement found, need to know if proof exists
+        "non_preferential",  # Final: no preferential treatment available/chosen
+        "preferential",  # Final: preferential origin confirmed
+        "consult_offered",  # Import: no proof — user can opt in to consult
+        "conditions_met_need_proof",  # Export: PSR passed, physical proof still required
+        "conditions_not_met",  # Export: PSR analysis failed
+        "requires_more_info",  # Incomplete data (partner_country, BOM, inputs …)
     ]
     trade_direction: Literal["import", "export"]
     agreement: Optional[str] = None
-    next_question: Optional[str] = None   # Human-readable question (Chat renders this)
-    next_field: Optional[str] = None      # Field name to populate next (Batch OCR lookup)
-    origin_result: Optional[OriginResult] = None  # Full result when PSR analysis is done
+    next_question: Optional[str] = None  # Human-readable question (Chat renders this)
+    next_field: Optional[str] = None  # Field name to populate next (Batch OCR lookup)
+    origin_result: Optional[OriginResult] = (
+        None  # Full result when PSR analysis is done
+    )
     accepted_proofs: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     explanation: str = ""
@@ -342,18 +397,21 @@ class OriginFlowResult(BaseModel):
 # Valuation Models
 # ============================================================================
 
+
 class ValuationStep(BaseModel):
     """A single step in the customs value calculation audit trail."""
-    label: str                          # e.g. "Transport to border", "Insurance"
-    category: str                       # "base", "addition", "deduction", "subtotal", "conversion"
-    original_amount: Optional[Decimal] = None   # Amount in original currency
-    original_currency: Optional[str] = None     # e.g. "USD"
-    eur_amount: Decimal                 # Amount converted to EUR
-    running_total: Decimal              # Running customs value after this step
+
+    label: str  # e.g. "Transport to border", "Insurance"
+    category: str  # "base", "addition", "deduction", "subtotal", "conversion"
+    original_amount: Optional[Decimal] = None  # Amount in original currency
+    original_currency: Optional[str] = None  # e.g. "USD"
+    eur_amount: Decimal  # Amount converted to EUR
+    running_total: Decimal  # Running customs value after this step
 
 
 class ValuationBreakdown(BaseModel):
     """Breakdown of the customs value calculation."""
+
     base_eur: Decimal
     additions_eur: Decimal
     deductions_eur: Decimal
@@ -363,6 +421,7 @@ class ValuationBreakdown(BaseModel):
 
 class ValuationResult(BaseModel):
     """Result of customs valuation."""
+
     transaction_value: Decimal
     currency: str
     customs_value: Decimal  # Final value for duty calculation
@@ -383,6 +442,7 @@ class ValuationResult(BaseModel):
 
 class InvoiceAnalysis(BaseModel):
     """LLM analysis of invoice data."""
+
     base_price: Optional[float] = None
     currency: Optional[str] = None
     invoice_date: Optional[str] = None
@@ -402,8 +462,10 @@ class InvoiceAnalysis(BaseModel):
 # Session Models
 # ============================================================================
 
+
 class ConversationContext(BaseModel):
     """Tracks collected information during conversational flow."""
+
     # Origin context
     target_market: Optional[str] = None
     source_country: Optional[str] = None
@@ -411,12 +473,19 @@ class ConversationContext(BaseModel):
     manufacturing_location: Optional[str] = None
     bill_of_materials: Optional[str] = None
     manufacturing_operations: Optional[str] = None
-    
+
+    # ORIG-012: Trade direction and accumulated origin data
+    trade_direction: Optional[Literal["import", "export"]] = None
+    proof_of_origin_available: Optional[bool] = None
+    consult_if_no_proof: Optional[bool] = None
+    input_hs_codes: Optional[list[str]] = None
+    exw_price: Optional[Decimal] = None
+
     # Valuation context
     invoice_value: Optional[float] = None
     currency: str = "EUR"
     incoterm: Optional[str] = None
-    
+
     # Extracted from user messages (for smart suggestions)
     detected_countries: list[str] = Field(default_factory=list)
     detected_agreement: Optional[str] = None
@@ -424,12 +493,15 @@ class ConversationContext(BaseModel):
 
 class SessionState(BaseModel):
     """Current state of a customs assistant session."""
+
     session_id: str
     language: str = "en"
     stage: SessionStage = SessionStage.GREETING
     origin_substage: Optional[OriginSubStage] = None
     valuation_substage: Optional[ValuationSubStage] = None
-    conversation_context: ConversationContext = Field(default_factory=ConversationContext)
+    conversation_context: ConversationContext = Field(
+        default_factory=ConversationContext
+    )
     item: Optional[Item] = None
     classification: Optional[ClassificationResult] = None
     ecj_rulings: list[ECJRuling] = Field(default_factory=list)
@@ -446,8 +518,10 @@ class SessionState(BaseModel):
 # API Response Models
 # ============================================================================
 
+
 class AssistantResponse(BaseModel):
     """Unified response from the assistant."""
+
     stage: SessionStage
     message: str
     classification: Optional[ClassificationResult] = None
