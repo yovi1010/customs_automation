@@ -114,7 +114,7 @@ _Start a new session to analyze another product._
             f"",
             f"**HS Code:** {result.hs_code}",
             f"**Agreement:** {result.agreement}",
-            f"**Qualifies for Preferential Treatment:** {result.qualifies_preferential}",
+            f"**Status:** {result.status.replace('_', ' ').title()}",
             f"**Confidence:** {result.confidence.value}",
             f"",
             f"### Explanation",

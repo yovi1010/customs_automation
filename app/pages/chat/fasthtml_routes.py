@@ -781,14 +781,25 @@ def OriginState(data):
             id="result-content"
         )
     
-    # Handle qualifies_preferential: True / False / None (UNKNOWN)
-    qual = o.get('qualifies_preferential')
-    if qual is True:
-        qual_text, qual_cls = "✓ QUALIFIES FOR PREFERENCE", "vibe-origin-qualifies"
-    elif qual is False:
-        qual_text, qual_cls = "✗ DOES NOT QUALIFY", "vibe-origin-not-qualifies"
+    # ORIG-002: Render tri-state status badge.
+    # "status" is the canonical field; fall back to legacy qualifies_preferential for
+    # any serialized results that predate the schema change.
+    status = o.get('status')
+    if status == 'likely_qualifies':
+        qual_text, qual_cls = "✓ LIKELY QUALIFIES", "vibe-origin-qualifies"
+    elif status == 'likely_does_not_qualify':
+        qual_text, qual_cls = "✗ LIKELY DOES NOT QUALIFY", "vibe-origin-not-qualifies"
+    elif status == 'requires_more_info':
+        qual_text, qual_cls = "? REQUIRES MORE INFORMATION", "vibe-origin-unknown"
     else:
-        qual_text, qual_cls = "? UNKNOWN — Insufficient data", "vibe-origin-unknown"
+        # Legacy fallback for pre-ORIG-002 serialised results
+        qual = o.get('qualifies_preferential')
+        if qual is True:
+            qual_text, qual_cls = "✓ QUALIFIES FOR PREFERENCE", "vibe-origin-qualifies"
+        elif qual is False:
+            qual_text, qual_cls = "✗ DOES NOT QUALIFY", "vibe-origin-not-qualifies"
+        else:
+            qual_text, qual_cls = "? UNKNOWN — Insufficient data", "vibe-origin-unknown"
     
     return Div(
         Div(

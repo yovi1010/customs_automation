@@ -311,10 +311,34 @@ class OriginEngine:
             "(3) supplier declarations for cumulation claims."
         )
         
+        # ORIG-002: Map LLM response fields to the new tri-state schema.
+        # The LLM now returns "status" directly; fall back to the legacy
+        # "qualifies" bool for any cached/older responses still in flight.
+        raw_status = response.get('status')
+        if raw_status not in ("requires_more_info", "likely_qualifies", "likely_does_not_qualify"):
+            # Legacy mapping from old bool "qualifies" field
+            legacy_qualifies = response.get('qualifies')
+            if legacy_qualifies is True:
+                raw_status = "likely_qualifies"
+            elif legacy_qualifies is False:
+                raw_status = "likely_does_not_qualify"
+            else:
+                raw_status = "requires_more_info"
+
+        raw_steps = response.get('analysis_steps') or {}
+        analysis_steps = {
+            "wholly_obtained_check": raw_steps.get("wholly_obtained_check", ""),
+            "insufficient_operations_check": raw_steps.get("insufficient_operations_check", ""),
+            "psr_check": raw_steps.get("psr_check", ""),
+            "tolerance_check": raw_steps.get("tolerance_check", ""),
+        }
+
         return OriginResult(
             hs_code=hs_code,
             agreement=AGREEMENT_NAMES.get(agreement, agreement) if agreement else "Multiple/Unspecified",
-            qualifies_preferential=response.get('qualifies'),
+            status=raw_status,
+            analysis_steps=analysis_steps,
+            missing_information=response.get('missing_information', []),
             confidence=ConfidenceLevel(response.get('confidence', 'medium')),
             explanation=response.get('explanation', ''),
             applicable_rules=hs_rules,
@@ -339,7 +363,14 @@ class OriginEngine:
         return OriginResult(
             hs_code=hs_code,
             agreement=AGREEMENT_NAMES['eu_turkey'],
-            qualifies_preferential=True,
+            status="likely_qualifies",
+            analysis_steps={
+                "wholly_obtained_check": "Not applicable — Customs Union goods bypass origin rules entirely.",
+                "insufficient_operations_check": "Not applicable — A.TR regime, no origin test required.",
+                "psr_check": "Not applicable — product-specific rules do not apply under the Customs Union.",
+                "tolerance_check": "Not applicable — tolerance is irrelevant when origin rules are not tested.",
+            },
+            missing_information=[],
             confidence=ConfidenceLevel.HIGH,
             explanation=(
                 "EU-Turkey Customs Union applies. Preferential origin rules "
@@ -681,8 +712,19 @@ class OriginEngine:
         """Generate answer using LLM."""
         
         lang_name = "Bulgarian" if language == "bg" else "English"
+        agreement_display = (
+            AGREEMENT_NAMES.get(agreement, agreement)
+            if agreement
+            else "Not specified — consider all relevant agreements"
+        )
 
-        prompt = f"""Answer this question about preferential origin determination.
+        system_prompt = (
+            "You are an EU customs origin specialist. "
+            "Apply the mandatory four-step origin determination methodology strictly. "
+            "Never skip a step. Output only valid JSON — no prose outside the JSON block."
+        )
+
+        prompt = f"""Determine preferential origin eligibility using the strict four-step methodology below.
 
 ## Question
 {question}
@@ -691,51 +733,86 @@ class OriginEngine:
 {hs_code}
 
 ## Agreement
-{AGREEMENT_NAMES.get(agreement, agreement) if agreement else "Not specified - consider all relevant agreements"}
+{agreement_display}
 
 ## Rules and Context
 {context}
 
-## Instructions
-Based on the rules above, provide a thorough origin determination analysis:
+---
 
-1. **Qualification assessment**: Does the product qualify for preferential origin? Consider:
-   - Product-specific rules (PSR) - tariff shift, value-added, specific process
-   - If 'ex' rules are present: Apply the 'ex' rule ONLY if the product description matches the specific 'ex' description. Otherwise apply the general rule.
-   - Whether the manufacturing operations are sufficient (not on the "insufficient operations" list)
-   - Whether tolerance/de minimis rules could apply to any non-originating materials
+## MANDATORY FOUR-STEP METHODOLOGY
 
-2. **Cumulation considerations**: If materials from partner countries are used, can cumulation apply?
+Work through every step in order. Do NOT skip steps or jump to a conclusion early.
 
-3. **Conditions to meet**: List specific documentary and procedural requirements.
+### Step 1 — Wholly Obtained (WO) Check
+Ask: Was the product grown, mined, raised, or harvested entirely within the partner country,
+with zero non-originating inputs?
+- If YES → status is "likely_qualifies"; skip Steps 2–4 (WO goods are exempt from tolerance).
+- If NO or UNKNOWN → continue to Step 2.
 
-4. **Confidence level**: high (clear case), medium (some assumptions), low (insufficient info)
+### Step 2 — Insufficient Operations Check
+Ask: Does the manufacturing fall under the disqualifying "insufficient operations" list
+provided in the context (e.g., simple mixing, labelling, packaging, cutting to length)?
+- If YES → status is "likely_does_not_qualify"; document which operation disqualifies.
+- If NO → continue to Step 3.
+
+### Step 3 — Product-Specific Rule (PSR) Check
+Apply the PSR from the context (tariff shift, value-added MaxNOM/RVC, or specific process):
+- **Tariff shift (CTH/CTSH/CC):** You MUST have the HS codes of all non-originating inputs.
+  If input HS codes are missing → set status "requires_more_info" and list them in missing_information.
+- **Value-based (MaxNOM/RVC):** You MUST have the EXW price of the finished product AND
+  the value of all non-originating inputs.
+  If either is missing → set status "requires_more_info" and list them in missing_information.
+- **'ex' rules:** Apply ONLY if the product description matches the specific 'ex' description;
+  otherwise apply the general rule.
+- If PSR is met → status "likely_qualifies".
+- If PSR is NOT met by a small margin → continue to Step 4 (Tolerance).
+- If PSR clearly not met and margin is large → status "likely_does_not_qualify".
+
+### Step 4 — Tolerance (De Minimis) Check
+Apply ONLY when PSR was missed by a small margin AND the product is NOT wholly obtained.
+Tolerance NEVER applies to WO goods (Step 1 already resolved those).
+- Check the applicable chapter tolerance from the context.
+- If non-originating content falls within tolerance → status "likely_qualifies".
+- If it exceeds tolerance → status "likely_does_not_qualify".
+
+---
 
 Respond in {lang_name}.
 
-Respond in JSON:
+Output ONLY the following JSON (no markdown prose outside the code fence):
+
 ```json
 {{
-    "qualifies": true/false/null,
-    "confidence": "high|medium|low",
-    "explanation": "Detailed explanation covering PSR analysis, sufficient working assessment, and cumulation applicability...",
-    "conditions": ["Specific conditions and documentation required"]
+    "status": "requires_more_info | likely_qualifies | likely_does_not_qualify",
+    "missing_information": ["exact data item needed — be specific, e.g., 'HS code of steel input', 'EXW unit price'"],
+    "analysis_steps": {{
+        "wholly_obtained_check": "One-sentence finding from Step 1",
+        "insufficient_operations_check": "One-sentence finding from Step 2",
+        "psr_check": "Finding from Step 3 — cite the rule text and whether it is met",
+        "tolerance_check": "Finding from Step 4 — or 'Not reached' if PSR was met or WO applied"
+    }},
+    "confidence": "high | medium | low",
+    "explanation": "Concise narrative tying all four steps together",
+    "conditions": ["Specific documentary or procedural requirement"]
 }}
 ```
 
-IMPORTANT:
-- If operations are on the insufficient operations list, the product CANNOT qualify regardless of other rules.
-- 'ex' rules apply ONLY to the specific product description attached. If product matches 'ex' description, ignore general rule.
-- If you cannot determine eligibility, set qualifies to null and explain what information is needed (e.g., bill of materials, supplier declarations, production process details)."""
+RULES:
+- "missing_information" must be an empty list unless status is "requires_more_info".
+- "tolerance_check" must be "Not reached — [reason]" whenever Steps 1–3 resolved the determination.
+- Confidence "high" = all inputs known and rule clearly met/not met.
+  Confidence "medium" = some assumptions made.
+  Confidence "low"  = insufficient information."""
 
         response = await self.llm.generate(
             prompt=prompt,
-            system="You are an EU customs origin specialist. Determine preferential origin eligibility based on rules of origin.",
+            system=system_prompt,
             temperature=0.1,
         )
-        
-        # Parse JSON response
-        
+
+        # --- Parse JSON response ---
+
         # Try 1: Look for ```json fenced block
         json_match = re.search(r'```(?:json)?\s*(.*?)\s*```', response, re.DOTALL)
         if json_match:
@@ -743,7 +820,7 @@ IMPORTANT:
                 return json.loads(json_match.group(1))
             except json.JSONDecodeError:
                 logger.warning("Failed to parse fenced JSON block")
-        
+
         # Try 2: Iteratively try parsing from each '{' found
         idx = 0
         while idx < len(response):
@@ -757,11 +834,18 @@ IMPORTANT:
                     except json.JSONDecodeError:
                         continue
             idx = start_idx + 1
-        
+
         # Fallback: return raw response
         logger.warning("No valid JSON found in LLM response, returning raw text")
         return {
-            'qualifies': None,
+            'status': 'requires_more_info',
+            'missing_information': [],
+            'analysis_steps': {
+                'wholly_obtained_check': '',
+                'insufficient_operations_check': '',
+                'psr_check': '',
+                'tolerance_check': '',
+            },
             'confidence': 'low',
             'explanation': response,
             'conditions': [],

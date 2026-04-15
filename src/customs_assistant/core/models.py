@@ -16,9 +16,9 @@ and generating a final `ValuationResult`.
 """
 
 from enum import Enum
-from typing import Optional
+from typing import Literal, Optional
 from decimal import Decimal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 from datetime import datetime
 
 
@@ -224,25 +224,66 @@ class OriginResult(BaseModel):
     """Result of origin determination."""
     hs_code: str
     agreement: str
-    qualifies_preferential: Optional[bool] = None
+
+    # ORIG-002: Tri-state status replacing the binary qualifies_preferential bool.
+    # "requires_more_info"        – critical data missing (BOM, input HS codes, EXW price)
+    # "likely_qualifies"          – evidence supports preferential origin
+    # "likely_does_not_qualify"   – manufacturing insufficient or PSR not met
+    status: Literal[
+        "requires_more_info",
+        "likely_qualifies",
+        "likely_does_not_qualify",
+    ] = "requires_more_info"
+
+    # ORIG-002: Structured 4-step audit trail from LLM methodology
+    analysis_steps: dict = Field(
+        default_factory=lambda: {
+            "wholly_obtained_check": "",
+            "insufficient_operations_check": "",
+            "psr_check": "",
+            "tolerance_check": "",
+        },
+        description="Step-by-step origin methodology: WO → Insufficient Ops → PSR → Tolerance",
+    )
+
+    # ORIG-002: Specific data items needed before a determination can be made
+    missing_information: list[str] = Field(
+        default_factory=list,
+        description="Specific data needed to complete the origin analysis",
+    )
+
     confidence: ConfidenceLevel
     explanation: str
     applicable_rules: list[HSRuleSource] = Field(default_factory=list)
     relevant_articles: list[ArticleSource] = Field(default_factory=list)
     conditions: list[str] = Field(default_factory=list)  # Conditions to meet
-    
+
     # New fields for customs correctness
     cumulation: Optional[CumulationInfo] = None
     tolerance: Optional[ToleranceInfo] = None
     proof_of_origin: Optional[ProofOfOriginInfo] = None
     insufficient_operations: list[str] = Field(default_factory=list)
-    
+
     # Warnings and disclaimers
     warnings: list[str] = Field(default_factory=list)
     is_preliminary: bool = Field(
-        default=True, 
-        description="Origin determination requires full BOM and supplier declarations for final assessment"
+        default=True,
+        description="Origin determination requires full BOM and supplier declarations for final assessment",
     )
+
+    @computed_field  # type: ignore[misc]
+    @property
+    def qualifies_preferential(self) -> Optional[bool]:
+        """Backward-compat mapping of tri-state status to Optional[bool].
+
+        Used by batch processing, conversation, UI rendering, and response
+        formatter code that predates ORIG-002.
+        """
+        if self.status == "likely_qualifies":
+            return True
+        if self.status == "likely_does_not_qualify":
+            return False
+        return None  # requires_more_info
 
 
 # ============================================================================
