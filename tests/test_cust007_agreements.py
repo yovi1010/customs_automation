@@ -39,11 +39,27 @@ class TestCust007Agreements(unittest.TestCase):
         self.assertEqual(rules.agreement_name, "EU-Turkey Customs Union")
         self.assertTrue(ProofOfOriginType.ATR in rules.proof_requirements.accepted_proofs)
 
-    def test_gsp_exists(self):
-        rules = get_agreement_rules("gsp")
+    def test_gsp_standard_exists(self):
+        rules = get_agreement_rules("gsp_standard")
         self.assertIsNotNone(rules)
-        self.assertEqual(rules.agreement_name, "Generalised Scheme of Preferences (GSP)")
+        self.assertEqual(rules.agreement_name, "Generalised Scheme of Preferences (GSP) - Standard")
         any_rule = rules.tolerance.get_rule_for_chapter(85)  # GSP has uniform 15% for all chapters
+        self.assertIsNotNone(any_rule)
+        self.assertEqual(any_rule.value, 15.0)
+
+    def test_gsp_plus_exists(self):
+        rules = get_agreement_rules("gsp_plus")
+        self.assertIsNotNone(rules)
+        self.assertEqual(rules.agreement_name, "Generalised Scheme of Preferences (GSP) - Special Incentive Arrangement (GSP+)")
+        any_rule = rules.tolerance.get_rule_for_chapter(85)  # GSP+ has uniform 15% for all chapters
+        self.assertIsNotNone(any_rule)
+        self.assertEqual(any_rule.value, 15.0)
+
+    def test_gsp_eba_exists(self):
+        rules = get_agreement_rules("gsp_eba")
+        self.assertIsNotNone(rules)
+        self.assertEqual(rules.agreement_name, "Generalised Scheme of Preferences (GSP) - Everything But Arms (EBA)")
+        any_rule = rules.tolerance.get_rule_for_chapter(85)  # EBA has uniform 15% for all chapters
         self.assertIsNotNone(any_rule)
         self.assertEqual(any_rule.value, 15.0)
 
@@ -63,7 +79,10 @@ class TestCust007Agreements(unittest.TestCase):
                 ("Products from South Korea", "eu_korea"),
                 ("Goods from Singapore", "eusfta"),
                 ("Turkey Customs Union A.TR", "eu_turkey"),
-                ("GSP scheme", "gsp"),
+                ("GSP scheme", "gsp_standard"),
+                ("GSP+ arrangement", "gsp_plus"),
+                ("EBA benefits", "gsp_eba"),
+                ("Everything But Arms", "gsp_eba"),
             ]
 
             for text, expected_slug in test_cases:

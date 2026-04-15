@@ -201,6 +201,56 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ]
     ),
     
+    # ORIG-007: PEM Original Convention rules. Both pem_original and pem_2023
+    # are legally valid and run in parallel — parties choose which to apply.
+    # Key differences from pem_2023: bilateral cumulation (no diagonal), EUR.1 only
+    # (no EUR-MED — that requires diagonal cumulation).
+    "pem_original": AgreementRules(
+        agreement_slug="pem_original",
+        agreement_name="PEM Convention (Original)",
+        cumulation=CumulationRule(
+            cumulation_type=CumulationType.BILATERAL,
+            partner_countries=[
+                "EU", "EFTA (Switzerland, Norway, Iceland, Liechtenstein)",
+                "Turkey", "Albania", "Bosnia and Herzegovina", "North Macedonia",
+                "Montenegro", "Serbia", "Kosovo", "Moldova", "Georgia", "Ukraine",
+                "Faroe Islands", "Egypt", "Israel", "Jordan", "Lebanon", "Morocco",
+                "Palestine", "Tunisia", "Algeria"
+            ],
+            diagonal_zone=None,
+            requires_supplier_declaration=True,
+            notes="Original PEM Convention: bilateral cumulation only. Diagonal cumulation NOT available under original rules."
+        ),
+        tolerance=ToleranceRules(
+            rules=[
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=15.0, notes="GSP/EBA — Reg. 2015/2446 Art. 44"),
+                ChapterToleranceRule(chapters=["50-63"], type="weight", value=8.0, notes="Textile materials"),
+                ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=10.0, notes="General manufactured goods"),
+            ],
+            notes="PEM Convention original rules (same tolerance thresholds as 2023 transitional)"
+        ),
+        proof_requirements=ProofRequirements(
+            accepted_proofs=[
+                ProofOfOriginType.EUR1,
+                ProofOfOriginType.STATEMENT_ON_INVOICE
+            ],
+            approved_exporter_threshold_eur=6000,
+            rex_applicable=False,
+            notes="EUR.1 is the primary proof. No EUR-MED available — diagonal cumulation not permitted under original rules."
+        ),
+        insufficient_operations=STANDARD_INSUFFICIENT_OPERATIONS + [
+            "Husking, partial or total bleaching, polishing, and glazing of cereals and rice",
+            "Operations to colour or flavour sugar or form sugar lumps; partial or total milling of crystal sugar",
+            "Peeling, stoning and shelling, of fruits, nuts and vegetables",
+        ],
+        special_provisions=[
+            "Original PEM Convention rules — bilateral cumulation only",
+            "Duty drawback prohibition may apply for certain uses",
+            "Accounting segregation allowed for fungible materials",
+            "Parallel rules with PEM 2023 Transitional — verify which rule set trading partner uses",
+        ]
+    ),
+
     "uk_eu": AgreementRules(
         agreement_slug="uk_eu",
         agreement_name="EU-UK Trade and Cooperation Agreement",
@@ -343,6 +393,109 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ]
     ),
 
+    # --- GSP Scheme Differentiation (ORIG-006) ---
+
+    "gsp_standard": AgreementRules(
+        agreement_slug="gsp_standard",
+        agreement_name="Generalised Scheme of Preferences (GSP) - Standard",
+        cumulation=CumulationRule(
+            cumulation_type=CumulationType.FULL,
+            partner_countries=["EU", "GSP Beneficiary Countries"],
+            diagonal_zone="GSP Regional Cumulation Groups",
+            requires_supplier_declaration=True,
+            notes="Regional cumulation only. Materials from Norway, Switzerland, Turkey may qualify under extended cumulation if arrangements exist."
+        ),
+        tolerance=ToleranceRules(
+            rules=[
+                ChapterToleranceRule(chapters=["01-97"], type="value_exw", value=15.0, notes="All products — uniform 15% tolerance — Reg. 2015/2446 Art. 44"),
+            ],
+            notes="GSP Standard tolerance rules — 15% value-based for all chapters"
+        ),
+        proof_requirements=ProofRequirements(
+            accepted_proofs=[
+                ProofOfOriginType.REX,
+                ProofOfOriginType.FORM_A
+            ],
+            approved_exporter_threshold_eur=6000,
+            rex_applicable=True,
+            notes="Statement on Origin (REX) is primary proof. Form A transition period has ended in most cases."
+        ),
+        insufficient_operations=STANDARD_INSUFFICIENT_OPERATIONS,
+        special_provisions=[
+            "Product graduating mechanism applies — competitive sectors may be excluded",
+            "Regional cumulation within defined GSP regional groups (ASEAN, CACM, Andean, etc.)",
+            "No extended cumulation with non-GSP countries (unless specific arrangement)",
+        ]
+    ),
+
+    "gsp_plus": AgreementRules(
+        agreement_slug="gsp_plus",
+        agreement_name="Generalised Scheme of Preferences (GSP) - Special Incentive Arrangement (GSP+)",
+        cumulation=CumulationRule(
+            cumulation_type=CumulationType.FULL,
+            partner_countries=["EU", "GSP+ Beneficiary Countries"],
+            diagonal_zone="GSP Regional Cumulation Groups + Extended",
+            requires_supplier_declaration=True,
+            notes="Regional cumulation + Extended cumulation available with countries meeting origin criteria. Applies to Vulnerable Developing Countries (VLRs) that have ratified and implemented international conventions."
+        ),
+        tolerance=ToleranceRules(
+            rules=[
+                ChapterToleranceRule(chapters=["01-97"], type="value_exw", value=15.0, notes="All products — uniform 15% tolerance — Reg. 2015/2446 Art. 44"),
+            ],
+            notes="GSP+ tolerance rules — 15% value-based for all chapters (same as Standard)"
+        ),
+        proof_requirements=ProofRequirements(
+            accepted_proofs=[
+                ProofOfOriginType.REX,
+                ProofOfOriginType.FORM_A
+            ],
+            approved_exporter_threshold_eur=6000,
+            rex_applicable=True,
+            notes="Statement on Origin (REX) is primary proof. Form A in limited transitional cases."
+        ),
+        insufficient_operations=STANDARD_INSUFFICIENT_OPERATIONS,
+        special_provisions=[
+            " duty-free, quota-free access for all products except arms and ammunition",
+            "Must ratify and effectively implement 27 international conventions",
+            "Subject to enhanced monitoring and potential temporary withdrawal",
+            "Extended cumulation possible with countries meeting origin criteria",
+        ]
+    ),
+
+    "gsp_eba": AgreementRules(
+        agreement_slug="gsp_eba",
+        agreement_name="Generalised Scheme of Preferences (GSP) - Everything But Arms (EBA)",
+        cumulation=CumulationRule(
+            cumulation_type=CumulationType.FULL,
+            partner_countries=["EU", "LDC Beneficiary Countries"],
+            diagonal_zone="EBA Regional Cumulation",
+            requires_supplier_declaration=True,
+            notes="Regional cumulation only for Least Developed Countries. No extended cumulation. Full duty-free, quota-free access except arms."
+        ),
+        tolerance=ToleranceRules(
+            rules=[
+                ChapterToleranceRule(chapters=["01-97"], type="value_exw", value=15.0, notes="All products — uniform 15% tolerance — Reg. 2015/2446 Art. 44"),
+            ],
+            notes="EBA tolerance rules — 15% value-based for all chapters (same as Standard GSP)"
+        ),
+        proof_requirements=ProofRequirements(
+            accepted_proofs=[
+                ProofOfOriginType.REX,
+                ProofOfOriginType.FORM_A
+            ],
+            approved_exporter_threshold_eur=6000,
+            rex_applicable=True,
+            notes="Statement on Origin (REX) is primary proof. Form A may still be accepted in certain cases."
+        ),
+        insufficient_operations=STANDARD_INSUFFICIENT_OPERATIONS,
+        special_provisions=[
+            " duty-free, quota-free access for ALL products except arms and ammunition",
+            "Only for Least Developed Countries (LDCs) as defined by UN/OECD DAC",
+            "Simplified origin procedures available for low-value consignments",
+            "Regional cumulation among EBA beneficiaries and with standard GSP countries in same region",
+        ]
+    ),
+
     # --- New Agreements (CUST-007) ---
 
     "evfta": AgreementRules(
@@ -476,38 +629,6 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
             "Does not cover primary agricultural products, coal, and steel (covered by separate FTA)",
         ]
     ),
-
-    "gsp": AgreementRules(
-        agreement_slug="gsp",
-        agreement_name="Generalised Scheme of Preferences (GSP)",
-        cumulation=CumulationRule(
-            cumulation_type=CumulationType.FULL,
-            partner_countries=["GSP Beneficiary Countries", "EU", "Norway", "Switzerland", "Turkey"],
-            diagonal_zone="GSP Regional Groups",
-            requires_supplier_declaration=True,
-            notes="Bilateral, Regional, Extended cumulation available. Cumulation with Norway, Switzerland, Turkey."
-        ),
-        tolerance=ToleranceRules(
-            rules=[
-                ChapterToleranceRule(chapters=["01-97"], type="value_exw", value=15.0, notes="All products — uniform 15% tolerance"),
-            ],
-            notes="GSP tolerance rules — Reg. 2015/2446 Art. 44"
-        ),
-        proof_requirements=ProofRequirements(
-            accepted_proofs=[
-                ProofOfOriginType.REX,
-                ProofOfOriginType.FORM_A
-            ],
-            approved_exporter_threshold_eur=6000,
-            rex_applicable=True,
-            notes="Statement on Origin (REX) is the primary proof. Form A transition period ended."
-        ),
-        insufficient_operations=STANDARD_INSUFFICIENT_OPERATIONS,
-        special_provisions=[
-            "Product graduating mechanism",
-            "Special Incentive Arrangement (GSP+)",
-        ]
-    ),
 }
 
 
@@ -583,10 +704,21 @@ def get_proof_summary(agreement_slug: str) -> str:
     rules = AGREEMENT_RULES.get(agreement_slug)
     if not rules:
         return "Agreement not found."
-    
+
     proof = rules.proof_requirements
     proofs_str = ", ".join([p.value for p in proof.accepted_proofs])
     summary = f"Accepted proofs: {proofs_str}."
     if proof.approved_exporter_threshold_eur:
         summary += f" Approved exporter/REX required above EUR {proof.approved_exporter_threshold_eur}."
     return summary
+
+
+# ORIG-007: PEM Original and 2023 Transitional rules run in parallel.
+# When either slug is used, context about the other must be injected.
+PEM_PARALLEL_SLUGS = frozenset({"pem_original", "pem_2023"})
+
+PEM_PARALLEL_WARNING = (
+    "Both Original PEM and 2023 Transitional rules are legally valid. "
+    "Assessing under {requested_rule}. "
+    "Warning: Supply chain partners may use the other rule set — verify compatibility."
+)

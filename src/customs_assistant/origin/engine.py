@@ -18,7 +18,8 @@ from customs_assistant.core.models import (
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_origin_config
 from customs_assistant.origin.rules_data import (
-    get_agreement_rules, CumulationType, ProofOfOriginType, ChapterToleranceRule, ToleranceRules
+    get_agreement_rules, CumulationType, ProofOfOriginType, ChapterToleranceRule, ToleranceRules,
+    PEM_PARALLEL_SLUGS, PEM_PARALLEL_WARNING,
 )
 from customs_assistant.origin.core_article_store import CoreArticleStore
 
@@ -77,12 +78,21 @@ AGREEMENT_NAMES = {
     'eu_korea': 'EU-South Korea Free Trade Agreement',
     'eusfta': 'EU-Singapore Free Trade Agreement',
     'eu_turkey': 'EU-Turkey Customs Union',
-    'gsp': 'Generalised Scheme of Preferences (GSP)',
+    'gsp_standard': 'Generalised Scheme of Preferences (GSP) - Standard',
+    'gsp_plus': 'Generalised Scheme of Preferences (GSP+) - Special Incentive Arrangement',
+    'gsp_eba': 'Everything But Arms (EBA) - Least Developed Countries',
 }
 
 # Agreement aliases for extraction from text
+# ORIG-007: 'pem original' / 'original pem' resolve to pem_original;
+# bare 'pem' / 'pem convention' default to pem_2023 (with warning).
 AGREEMENT_ALIASES = [
+    ('pem original', 'pem_original'), ('original pem', 'pem_original'),
+    ('original pem convention', 'pem_original'), ('pem convention original', 'pem_original'),
+    ('pem original rules', 'pem_original'),
     ('pan-euro-med', 'pem_2023'), ('pem convention', 'pem_2023'), ('pem', 'pem_2023'),
+    ('pem 2023', 'pem_2023'), ('pem transitional', 'pem_2023'),
+    ('pem 2023 transitional', 'pem_2023'), ('transitional pem', 'pem_2023'),
     ('euro-mediterranean', 'pem_2023'),
     ('eu-uk', 'uk_eu'), ('uk tca', 'uk_eu'), ('uk-eu', 'uk_eu'),
     ('united kingdom', 'uk_eu'), ('britain', 'uk_eu'), ('brexit', 'uk_eu'),
@@ -93,7 +103,22 @@ AGREEMENT_ALIASES = [
     ('eu-korea', 'eu_korea'), ('korea', 'eu_korea'), ('eu-kr', 'eu_korea'), ('korea fta', 'eu_korea'), ('south korea', 'eu_korea'),
     ('eusfta', 'eusfta'), ('eu-singapore', 'eusfta'), ('singapore', 'eusfta'), ('eu-sg', 'eusfta'),
     ('eu-turkey', 'eu_turkey'), ('turkey', 'eu_turkey'), ('customs union', 'eu_turkey'), ('atr', 'eu_turkey'),
-    ('gsp', 'gsp'), ('generalized system', 'gsp'), ('generalised system', 'gsp'), ('gsp+', 'gsp'),
+    # GSP Scheme Differentiation (ORIG-006)
+    # Standard GSP aliases
+    ('gsp standard', 'gsp_standard'), ('standard gsp', 'gsp_standard'),
+    ('gsp', 'gsp_standard'),  # Default to standard with clarification prompt
+    ('generalized system of preferences', 'gsp_standard'),
+    ('generalised system of preferences', 'gsp_standard'),
+    ('generalized scheme of preferences', 'gsp_standard'),
+    ('generalised scheme of preferences', 'gsp_standard'),
+    # GSP+ aliases
+    ('gsp+', 'gsp_plus'), ('gsp-plus', 'gsp_plus'), ('gsp plus', 'gsp_plus'),
+    ('special incentive arrangement', 'gsp_plus'),
+    ('gsp special incentive', 'gsp_plus'),
+    ('vulnerable developing country', 'gsp_plus'), ('vulnerable developing countries', 'gsp_plus'),
+    # EBA aliases
+    ('eba', 'gsp_eba'), ('everything but arms', 'gsp_eba'),
+    ('ldc', 'gsp_eba'), ('least developed country', 'gsp_eba'), ('least developed countries', 'gsp_eba'),
 ]
 
 
@@ -302,6 +327,13 @@ class OriginEngine:
                 warnings.append(
                     "Supplier declarations required to prove origin of input materials."
                 )
+
+        # ORIG-007: PEM parallel rule warning
+        if agreement and agreement in PEM_PARALLEL_SLUGS:
+            requested_rule = AGREEMENT_NAMES.get(agreement, agreement)
+            warnings.append(
+                PEM_PARALLEL_WARNING.format(requested_rule=requested_rule)
+            )
         
         # Always add the preliminary assessment warning
         warnings.append(
@@ -592,6 +624,7 @@ class OriginEngine:
         Build context string for LLM.
 
         Structure (in order):
+        0. PEM Parallel Rule Advisory (ORIG-007) — when agreement is pem_2023 or pem_original
         1. Core Legal Articles (SQLite) — always injected for the agreement:
            - Insufficient Operations
            - Cumulation Provisions
@@ -601,6 +634,35 @@ class OriginEngine:
         5. Proof of Origin Requirements — from agreement_rules
         """
         parts: list[str] = []
+
+        # ------------------------------------------------------------------
+        # Section 0: PEM Parallel Rule Advisory (ORIG-007)
+        # ------------------------------------------------------------------
+        if agreement and agreement in PEM_PARALLEL_SLUGS:
+            requested_rule = AGREEMENT_NAMES.get(agreement, agreement)
+            other_slug = "pem_original" if agreement == "pem_2023" else "pem_2023"
+            other_rule = AGREEMENT_NAMES.get(other_slug, other_slug)
+            parts.append(
+                "## PEM PARALLEL RULES ADVISORY\n\n"
+                f"**Both Original PEM and 2023 Transitional rules are legally valid.** "
+                f"Assessing under **{requested_rule}**.\n\n"
+                f"WARNING: Supply chain partners may use **{other_rule}** — "
+                f"verify compatibility. Key differences:\n"
+                f"- **{requested_rule}**: "
+                + (
+                    "Diagonal cumulation permitted; EUR-MED available.\n"
+                    if agreement == "pem_2023"
+                    else "Bilateral cumulation only; no EUR-MED.\n"
+                )
+                + f"- **{other_rule}**: "
+                + (
+                    "Bilateral cumulation only; no EUR-MED.\n\n"
+                    if agreement == "pem_2023"
+                    else "Diagonal cumulation permitted; EUR-MED available.\n\n"
+                )
+                + "When cumulation is claimed, ALL parties in the production chain must "
+                "apply the same rule set. Incompatible cumulation claims invalidate origin.\n"
+            )
 
         # ------------------------------------------------------------------
         # Section 1: Core Legal Articles (SQLite — always injected)

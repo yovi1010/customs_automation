@@ -198,7 +198,7 @@ class TestCumulationText:
     def test_full_cumulation_text(self):
         store = make_store()
         store.seed_from_rules_data()
-        text = store.get_article("gsp", ARTICLE_TYPE_CUMULATION)
+        text = store.get_article("gsp_standard", ARTICLE_TYPE_CUMULATION)
         assert "FULL" in text
 
     def test_supplier_declaration_mentioned_when_required(self):
