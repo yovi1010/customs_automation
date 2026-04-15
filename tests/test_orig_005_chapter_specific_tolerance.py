@@ -190,9 +190,33 @@ class TestAgreementRulesChapterSpecific:
         assert textile_rule.type == "value_exw"
         assert textile_rule.value == 10.0
 
-    def test_gsp_has_15_percent_tolerance(self):
-        """GSP has 15% tolerance across all chapters."""
-        rules = get_agreement_rules("gsp")
+    def test_gsp_standard_has_15_percent_tolerance(self):
+        """GSP Standard has 15% tolerance across all chapters."""
+        rules = get_agreement_rules("gsp_standard")
+        # Check agriculture
+        agri_rule = rules.tolerance.get_rule_for_chapter(10)
+        assert agri_rule is not None
+        assert agri_rule.value == 15.0
+        # Check textiles
+        textile_rule = rules.tolerance.get_rule_for_chapter(55)
+        assert textile_rule is not None
+        assert textile_rule.value == 15.0
+
+    def test_gsp_plus_has_15_percent_tolerance(self):
+        """GSP+ has 15% tolerance across all chapters."""
+        rules = get_agreement_rules("gsp_plus")
+        # Check agriculture
+        agri_rule = rules.tolerance.get_rule_for_chapter(10)
+        assert agri_rule is not None
+        assert agri_rule.value == 15.0
+        # Check textiles
+        textile_rule = rules.tolerance.get_rule_for_chapter(55)
+        assert textile_rule is not None
+        assert textile_rule.value == 15.0
+
+    def test_gsp_eba_has_15_percent_tolerance(self):
+        """EBA has 15% tolerance across all chapters."""
+        rules = get_agreement_rules("gsp_eba")
         # Check agriculture
         agri_rule = rules.tolerance.get_rule_for_chapter(10)
         assert agri_rule is not None
