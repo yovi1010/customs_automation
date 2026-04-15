@@ -9,7 +9,7 @@ import json
 import sqlite3
 import threading
 import logging
-from typing import Optional
+from typing import Optional, Tuple, List
 
 from customs_assistant.core.models import (
     OriginResult, HSRuleSource, ArticleSource, ConfidenceLevel,
@@ -211,8 +211,8 @@ class OriginEngine:
         # Normalize HS code to 4 digits (heading level)
         hs_heading = hs_code.replace('.', '')[:4] if hs_code else None
         
-        # Extract agreement from question
-        agreement = self._extract_agreement(question)
+        # Extract agreement from question (returns tuple: primary_agreement, warnings)
+        agreement, disambiguation_warnings = self._extract_agreement(question)
 
         # ORIG-003: EU-Turkey Customs Union routing
         # Industrial goods (Ch 25-97, excl. ECSC steel) under the Customs Union
@@ -250,7 +250,11 @@ class OriginEngine:
         proof_info = None
         insufficient_ops = []
         warnings = []
-        
+
+        # Add disambiguation warnings from agreement extraction
+        if disambiguation_warnings:
+            warnings.extend(disambiguation_warnings)
+
         if agreement_rules:
             # Cumulation info
             cum = agreement_rules.cumulation
@@ -439,17 +443,69 @@ class OriginEngine:
             is_preliminary=False,
         )
 
-    def _extract_agreement(self, text: str) -> Optional[str]:
-        """Extract agreement reference from text."""
+    def _extract_agreement(self, text: str) -> Tuple[Optional[str], List[str]]:
+        """
+        Extract agreement reference(s) from text with disambiguation.
+
+        Returns up to 3 matched agreement slugs, along with any disambiguation warnings.
+
+        Special disambiguation cases:
+        - "north korea"/"dprk": Returns empty match + warning (no FTA exists)
+        - "efta": Returns eu_switzerland + warning about separate EEA agreements
+
+        Args:
+            text: User query text to search for agreement references
+
+        Returns:
+            Tuple of (primary_agreement_slug or None, list_of_warnings)
+            - primary_agreement_slug: The best match to use, or None if ambiguous/no match
+            - warnings: List of disambiguation warning messages to show to user
+        """
         text_lower = text.lower()
-        
+        warnings: List[str] = []
+        matches: List[str] = []
+
+        # Special case 1: North Korea / DPRK - no FTA exists
+        if 'north korea' in text_lower or 'dprk' in text_lower or 'democratic people\'s republic of korea' in text_lower:
+            logger.warning("North Korea (DPRK) reference detected - no EU FTA exists")
+            warnings.append(
+                "North Korea (DPRK) has no Free Trade Agreement with the EU. "
+                "Preferential origin rules do not apply. Standard MFN (Most Favored Nation) "
+                "tariff rates and rules of origin apply."
+            )
+            return (None, warnings)
+
+        # Special case 2: EFTA - ambiguous, conflates Switzerland/Norway/Iceland/Liechtenstein
+        # EFTA members have different agreements with EU:
+        # - Switzerland: EU-Switzerland FTA (via PEM)
+        # - Norway, Iceland, Liechtenstein: EEA Agreement (not FTAs)
+        efta_match = 'efta' in text_lower
+        if efta_match:
+            # Default to Switzerland (the only EFTA member with a standalone FTA)
+            matches.append('eu_switzerland')
+            warnings.append(
+                "EFTA members have separate agreements with the EU. "
+                "Switzerland is covered by the EU-Switzerland FTA (PEM rules). "
+                "Norway, Iceland, and Liechtenstein are EEA members with different origin rules. "
+                "Specify 'Norway', 'Iceland', or 'Switzerland' for precise determination."
+            )
+
+        # Find all matching aliases (up to 3 unique slugs)
+        seen_slugs = set(matches)  # Track already-added slugs from special cases
+
         # Sort by length (longest first) for more specific matches
         sorted_aliases = sorted(AGREEMENT_ALIASES, key=lambda x: len(x[0]), reverse=True)
-        
+
         for alias, slug in sorted_aliases:
-            if alias in text_lower:
-                return slug
-        return None
+            if alias in text_lower and slug not in seen_slugs:
+                matches.append(slug)
+                seen_slugs.add(slug)
+                if len(matches) >= 3:
+                    break
+
+        # Return primary match (first one) or None if no matches
+        primary = matches[0] if matches else None
+        return (primary, warnings)
     
     def _query_hs_rules(
         self,

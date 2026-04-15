@@ -86,7 +86,7 @@ class TestCust007Agreements(unittest.TestCase):
             ]
 
             for text, expected_slug in test_cases:
-                slug = engine._extract_agreement(text)
+                slug, _ = engine._extract_agreement(text)
                 self.assertEqual(slug, expected_slug, f"Failed for text: {text}")
 
 if __name__ == '__main__':
