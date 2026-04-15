@@ -192,11 +192,11 @@ def test_model_instantiation():
     )
     print(f"  ✓ ProofOfOriginInfo: {len(proof.accepted_proofs)} proofs, threshold={proof.threshold_eur}")
     
-    # Test full OriginResult with new fields
+    # Test full OriginResult with new fields (ORIG-002: use status instead of qualifies_preferential)
     result = OriginResult(
         hs_code="8703.23",
         agreement="EU-UK TCA",
-        qualifies_preferential=True,
+        status="likely_qualifies",
         confidence=ConfidenceLevel.MEDIUM,
         explanation="Product qualifies under CTH rule",
         cumulation=cum,
