@@ -14,6 +14,7 @@ from customs_assistant.origin.rules_data import (
     PEM_PARALLEL_SLUGS,
     PEM_PARALLEL_WARNING,
 )
+from customs_assistant.core.models import OriginRequest, OriginFlowResult
 
 __all__ = [
     "OriginEngine",
@@ -29,4 +30,6 @@ __all__ = [
     "AgreementRules",
     "PEM_PARALLEL_SLUGS",
     "PEM_PARALLEL_WARNING",
+    "OriginRequest",
+    "OriginFlowResult",
 ]
