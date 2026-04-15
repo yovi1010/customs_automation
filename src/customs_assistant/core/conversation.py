@@ -3,10 +3,372 @@ from datetime import date
 from typing import Optional
 
 from customs_assistant.core.models import (
-    Item, SessionState, SessionStage, AssistantResponse,
-    OriginSubStage, ValuationSubStage
+    Item,
+    SessionState,
+    SessionStage,
+    AssistantResponse,
+    OriginSubStage,
+    ValuationSubStage,
+    OriginRequest,
+    OriginFlowResult,
 )
 from customs_assistant.valuation.models import ValuationInput
+
+
+class OriginConversationHandler:
+    """ORIG-012: Conversational flow driver for origin determination.
+
+    Translates OriginFlowResult statuses into conversational prompts and
+    collects user responses iteratively. Maintains an OriginRequest that
+    accumulates answers across turns.
+    """
+
+    def __init__(self, origin_engine):
+        self.origin_engine = origin_engine
+
+    async def handle_turn(
+        self,
+        session: SessionState,
+        message: str,
+    ) -> AssistantResponse:
+        """
+        Process one turn of the origin conversation.
+
+        Accumulates user answers in session.conversation_context, calls
+        engine.determine_origin(), and maps the result status to the next
+        conversational state.
+        """
+        ctx = session.conversation_context
+
+        # First, determine what stage we're at based on the substage
+        substage = session.origin_substage or OriginSubStage.ASK_TARGET_MARKET
+
+        # Map substage to field accumulation
+        self._accumulate_answer(ctx, substage, message)
+
+        # Build OriginRequest from accumulated context
+        request = self._build_origin_request(session)
+
+        # Call the engine
+        flow_result: OriginFlowResult = await self.origin_engine.determine_origin(
+            request
+        )
+
+        # Map flow result to next substage and response
+        return self._map_result_to_response(session, flow_result)
+
+    def _accumulate_answer(
+        self,
+        ctx,
+        substage: OriginSubStage,
+        message: str,
+    ) -> None:
+        """Store user answer in the appropriate context field based on substage."""
+        msg_lower = message.lower().strip()
+
+        # Parse boolean answers
+        def _parse_bool(text: str) -> Optional[bool]:
+            if text in ("yes", "y", "true", "1"):
+                return True
+            if text in ("no", "n", "false", "0"):
+                return False
+            return None
+
+        match substage:
+            case OriginSubStage.ASK_TARGET_MARKET:
+                # User provides country and direction (import/export)
+                # Parse direction + country from message
+                ctx.target_market, ctx.trade_direction = self._parse_target_market(
+                    message
+                )
+
+            case OriginSubStage.ASK_AGREEMENT:
+                # Auto-resolved from country, or user specifies
+                ctx.source_country = message.strip()
+
+            case OriginSubStage.ASK_PROOF:
+                # User answers whether they have proof
+                ctx.proof_of_origin_available = _parse_bool(msg_lower)
+
+            case OriginSubStage.ASK_CONSULT:
+                # User answers consult question (import only)
+                ctx.consult_if_no_proof = _parse_bool(msg_lower)
+
+            case OriginSubStage.ASK_MANUFACTURING:
+                ctx.manufacturing_location = message.strip()
+
+            case OriginSubStage.ASK_BOM:
+                ctx.bill_of_materials = message.strip()
+
+    def _parse_target_market(self, message: str) -> tuple[Optional[str], Optional[str]]:
+        """Parse direction (import/export) and country from message."""
+        msg_lower = message.lower()
+
+        # Detect direction
+        direction: Optional[str] = None
+        if any(word in msg_lower for word in ["import", "importing", "внос", "внасям"]):
+            direction = "import"
+        elif any(
+            word in msg_lower for word in ["export", "exporting", "износ", "изнасям"]
+        ):
+            direction = "export"
+
+        # If no direction detected, default to import for backward compatibility
+        if direction is None:
+            direction = "import"
+
+        # Extract country - message is expected to be something like
+        # "import from Japan" or "export to Canada"
+        # For simplicity, we take the whole message as target_market
+        # and let the engine resolve the agreement
+        return message.strip(), direction
+
+    def _build_origin_request(self, session: SessionState) -> OriginRequest:
+        """Build OriginRequest from accumulated conversation context."""
+        ctx = session.conversation_context
+        hs_code = (
+            session.classification.taric_code[:6]
+            if session.classification
+            else "0000.00"
+        )
+
+        return OriginRequest(
+            trade_direction=ctx.trade_direction or "import",
+            hs_code=hs_code,
+            partner_country=ctx.source_country or "",
+            agreement_slug=ctx.trade_agreement,
+            proof_of_origin_available=ctx.proof_of_origin_available,
+            proof_of_origin_type=None,  # Could be extended
+            manufacturing_description=ctx.manufacturing_location,
+            bom_provided={"bom": ctx.bill_of_materials}
+            if ctx.bill_of_materials
+            else None,
+            input_hs_codes=ctx.input_hs_codes,
+            exw_price=ctx.exw_price,
+            consult_if_no_proof=ctx.consult_if_no_proof,
+        )
+
+    def _map_result_to_response(
+        self,
+        session: SessionState,
+        result: OriginFlowResult,
+    ) -> AssistantResponse:
+        """Map OriginFlowResult status to conversational response and next substage."""
+        ctx = session.conversation_context
+
+        match result.status:
+            case "requires_more_info":
+                return self._handle_requires_more_info(session, result)
+
+            case "no_agreement":
+                session.origin_substage = OriginSubStage.DETERMINE
+                # Still need to store the result
+                from customs_assistant.core.models import OriginResult
+
+                session.origin = OriginResult(
+                    hs_code=session.classification.taric_code[:6]
+                    if session.classification
+                    else "0000.00",
+                    agreement=result.agreement or "None",
+                    status="likely_does_not_qualify",
+                    confidence="high",
+                    explanation=result.explanation,
+                    warnings=result.warnings,
+                )
+                msg = self._format_origin_complete_message(session, result)
+                return self._transition_to_valuation(session, msg)
+
+            case "proof_required":
+                session.origin_substage = OriginSubStage.ASK_PROOF
+                prompt = self._build_proof_question(result, session.language)
+                return AssistantResponse(
+                    stage=SessionStage.ORIGIN,
+                    message="",
+                    classification=session.classification,
+                    ecj_rulings=session.ecj_rulings,
+                    origin=session.origin,
+                    needs_input=True,
+                    input_prompt=prompt,
+                )
+
+            case "consult_offered":
+                session.origin_substage = OriginSubStage.ASK_CONSULT
+                prompt = self._build_consult_question(result, session.language)
+                return AssistantResponse(
+                    stage=SessionStage.ORIGIN,
+                    message="",
+                    classification=session.classification,
+                    ecj_rulings=session.ecj_rulings,
+                    origin=session.origin,
+                    needs_input=True,
+                    input_prompt=prompt,
+                )
+
+            case (
+                "preferential"
+                | "non_preferential"
+                | "conditions_met_need_proof"
+                | "conditions_not_met"
+            ):
+                session.origin_substage = OriginSubStage.DETERMINE
+                # Store result
+                if result.origin_result:
+                    session.origin = result.origin_result
+                else:
+                    from customs_assistant.core.models import OriginResult
+
+                    session.origin = OriginResult(
+                        hs_code=session.classification.taric_code[:6]
+                        if session.classification
+                        else "0000.00",
+                        agreement=result.agreement or "Unknown",
+                        status="likely_qualifies"
+                        if result.status
+                        in ("preferential", "conditions_met_need_proof")
+                        else "likely_does_not_qualify",
+                        confidence="high",
+                        explanation=result.explanation,
+                        warnings=result.warnings,
+                    )
+                msg = self._format_origin_complete_message(session, result)
+                return self._transition_to_valuation(session, msg)
+
+            case _:
+                # Unknown status - try to recover
+                session.origin_substage = OriginSubStage.DETERMINE
+                return self._transition_to_valuation(
+                    session, "Unable to complete origin determination."
+                )
+
+    def _handle_requires_more_info(
+        self,
+        session: SessionState,
+        result: OriginFlowResult,
+    ) -> AssistantResponse:
+        """Handle requires_more_info by mapping next_field to appropriate substage."""
+        next_field = result.next_field
+
+        if next_field == "partner_country":
+            session.origin_substage = OriginSubStage.ASK_TARGET_MARKET
+            prompt = self._build_target_market_question(session.language)
+        elif next_field == "manufacturing_description":
+            session.origin_substage = OriginSubStage.ASK_MANUFACTURING
+            prompt = self._build_manufacturing_question(result, session.language)
+        elif next_field == "bom_provided":
+            session.origin_substage = OriginSubStage.ASK_BOM
+            prompt = self._build_bom_question(result, session.language)
+        elif next_field == "proof_of_origin_available":
+            session.origin_substage = OriginSubStage.ASK_PROOF
+            prompt = self._build_proof_question(result, session.language)
+        elif next_field == "consult_if_no_proof":
+            session.origin_substage = OriginSubStage.ASK_CONSULT
+            prompt = self._build_consult_question(result, session.language)
+        else:
+            # Default to BOM if unknown
+            session.origin_substage = OriginSubStage.ASK_BOM
+            prompt = result.next_question or "Please provide additional information."
+
+        return AssistantResponse(
+            stage=SessionStage.ORIGIN,
+            message="",
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            origin=session.origin,
+            needs_input=True,
+            input_prompt=prompt,
+        )
+
+    def _build_target_market_question(self, language: str) -> str:
+        """Build initial question for trade direction and target market."""
+        if language == "bg":
+            return "Нека определим преференциалния произход.\n\n**Каква е посоката на търговията и коя е държавата?**\n\n_Например: 'внос от Япония' или 'износ за Канада'_"
+        return "Let's determine preferential origin.\n\n**What is the trade direction and which country?**\n\n_For example: 'import from Japan' or 'export to Canada'_"
+
+    def _build_proof_question(self, result: OriginFlowResult, language: str) -> str:
+        """Build question asking about proof of origin availability."""
+        accepted = result.accepted_proofs
+        proofs_str = ", ".join(accepted) if accepted else "proof of origin"
+        agreement = result.agreement or "the relevant agreement"
+
+        if language == "bg":
+            return f"Намерено споразумение: **{agreement}**.\n\nПриети доказателства: {proofs_str}.\n\n**Разполагате ли с някое от тези доказателства за произход?** (да/не)"
+        return f"Agreement found: **{agreement}**.\n\nAccepted proofs: {proofs_str}.\n\n**Do you have any of these proofs of origin available?** (yes/no)"
+
+    def _build_consult_question(self, result: OriginFlowResult, language: str) -> str:
+        """Build question asking if user wants to consult when no proof available."""
+        if language == "bg":
+            return "Няма налично доказателство за произход. Стандартните (МНО) ставки ще се прилагат, освен ако не може да се намери алтернативна възможност.\n\n**Бихте ли искали да проучим опции (напр. задна дата доказателство, декларация от доставчик)?** (да/не)"
+        return "No proof of origin is available. Standard (MFN) rates will apply unless an alternative arrangement can be found.\n\n**Would you like to explore options (e.g., retrospective proof, supplier declaration)?** (yes/no)"
+
+    def _build_manufacturing_question(
+        self, result: OriginFlowResult, language: str
+    ) -> str:
+        """Build question asking for manufacturing description."""
+        agreement = result.agreement or "the relevant agreement"
+        if language == "bg":
+            return f"Ще проверя спрямо **{agreement}**.\n\n**Моля, опишете производствените/преработвателните стъпки, приложени върху продукта **\n\n_Например: 'сглобяване от внесени компоненти', 'изцяло произведено'_"
+        return f"I'll check against **{agreement}**.\n\n**Please describe the manufacturing/processing steps applied to the product**\n\n_For example: 'assembled from imported components', 'wholly manufactured'_"
+
+    def _build_bom_question(self, result: OriginFlowResult, language: str) -> str:
+        """Build question asking for BOM."""
+        if language == "bg":
+            return "**Моля, предоставете списъка на материалите (BOM) с разбивка на произхода и стойността** за всички компоненти и материали, използвани в производството."
+        return "**Please provide the bill of materials (BOM) with origin and value breakdown** for all components and materials used in production."
+
+    def _format_origin_complete_message(
+        self,
+        session: SessionState,
+        result: OriginFlowResult,
+    ) -> str:
+        """Format the final origin determination message."""
+        language = session.language
+        agreement = result.agreement or "the relevant agreement"
+
+        if language == "bg":
+            if result.status == "preferential":
+                return f"✅ **Преференциален произход потвърден** спрямо {agreement}.\n\n{result.explanation}"
+            elif result.status == "non_preferential":
+                return f"❌ **Без преференциален произход** спрямо {agreement}.\n\n{result.explanation}"
+            elif result.status == "conditions_not_met":
+                return f"❌ **Условията не са изпълнени** спрямо {agreement}.\n\n{result.explanation}"
+            elif result.status == "conditions_met_need_proof":
+                return f"✅ **Условията са изпълнени**, но се изисква доказателство за произход спрямо {agreement}.\n\n{result.explanation}"
+            else:
+                return f"Резултат от определяне на произход: {result.explanation}"
+        else:
+            if result.status == "preferential":
+                return f"✅ **Preferential origin confirmed** under {agreement}.\n\n{result.explanation}"
+            elif result.status == "non_preferential":
+                return f"❌ **No preferential origin** under {agreement}.\n\n{result.explanation}"
+            elif result.status == "conditions_not_met":
+                return f"❌ **Conditions not met** under {agreement}.\n\n{result.explanation}"
+            elif result.status == "conditions_met_need_proof":
+                return f"✅ **Conditions met**, but proof of origin required under {agreement}.\n\n{result.explanation}"
+            else:
+                return f"Origin determination result: {result.explanation}"
+
+    def _transition_to_valuation(
+        self, session: SessionState, prefix_msg: str = ""
+    ) -> AssistantResponse:
+        """Transition to valuation stage."""
+        session.stage = SessionStage.VALUATION
+        session.valuation_substage = ValuationSubStage.ASK_VALUE
+
+        if session.language == "bg":
+            prompt = "Нека изчислим митническата стойност и митата.\n\n**Каква е стойността на фактурата и валутата?**\n\n_Например: '5000 EUR' или '$12,500'_\n\n_Напишете 'skip', за да приключите без оценка._"
+        else:
+            prompt = "Now let's calculate the customs value and duties.\n\n**What is the invoice value and currency?**\n\n_For example: '5000 EUR' or '$12,500'_\n\n_Type 'skip' to finish without valuation._"
+
+        return AssistantResponse(
+            stage=SessionStage.VALUATION,
+            message=prefix_msg,
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            origin=session.origin,
+            needs_input=True,
+            input_prompt=prompt,
+        )
+
 
 class ConversationHandler:
     def __init__(
@@ -16,7 +378,7 @@ class ConversationHandler:
         origin_engine,
         valuation_orchestrator,
         context_extractor,
-        response_formatter
+        response_formatter,
     ):
         self.classifier = classifier
         self.ecj_search = ecj_search
@@ -24,6 +386,8 @@ class ConversationHandler:
         self.valuation_orchestrator = valuation_orchestrator
         self.context_extractor = context_extractor
         self.response_formatter = response_formatter
+        # ORIG-012: Initialize the conversational origin flow driver
+        self.origin_conversation = OriginConversationHandler(origin_engine)
 
     async def handle_greeting(
         self,
@@ -33,7 +397,7 @@ class ConversationHandler:
     ) -> AssistantResponse:
         session.stage = SessionStage.CLASSIFICATION
         return await self.handle_classification(session, message, image_base64)
-        
+
     async def handle_classification(
         self,
         session: SessionState,
@@ -41,11 +405,15 @@ class ConversationHandler:
         image_base64: Optional[str] = None,
     ) -> AssistantResponse:
         if session.item is None:
-            session.item = Item(description=message, image_base64=image_base64, language=session.language)
+            session.item = Item(
+                description=message,
+                image_base64=image_base64,
+                language=session.language,
+            )
         else:
             session.item.description += f" {message}"
             session.item.language = session.language
-        
+
         result = await self.classifier.classify(session.item)
         if result.needs_clarification:
             return AssistantResponse(
@@ -54,7 +422,7 @@ class ConversationHandler:
                 needs_input=True,
                 input_prompt=result.clarification_question,
             )
-            
+
         session.classification = result
         session.item.taric_code = result.taric_code
         if session.conversation_context.source_country:
@@ -77,15 +445,15 @@ class ConversationHandler:
                 next_steps = (
                     f"\n\n---\n\n📍 **Следващи стъпки:** Забелязах, че споменахте {countries_str}. "
                     f"Можете да продължите с:\n"
-                    f"- **Проверка на преференциален произход** → Кажете \"провери произхода\" или преминете към раздел \"Произход\"\n"
-                    f"- **Изчисляване на митническа стойност** → Преминете към раздел \"Стойност\"\n"
+                    f'- **Проверка на преференциален произход** → Кажете "провери произхода" или преминете към раздел "Произход"\n'
+                    f'- **Изчисляване на митническа стойност** → Преминете към раздел "Стойност"\n'
                     f"- **Добавете повече контекст за класификацията** → Просто продължете да описвате продукта"
                 )
             else:
                 next_steps = (
                     "\n\n---\n\n📍 **Следващи стъпки:** Сега, когато имаме класификацията, можете да:\n"
-                    "- **Проверите преференциален произход** → Кажете \"провери произхода\" или преминете към раздел \"Произход\"\n"
-                    "- **Изчислите митническа стойност** → Преминете към раздел \"Стойност\"\n"
+                    '- **Проверите преференциален произход** → Кажете "провери произхода" или преминете към раздел "Произход"\n'
+                    '- **Изчислите митническа стойност** → Преминете към раздел "Стойност"\n'
                     "- **Добавите повече контекст** → Просто продължете да описвате продукта"
                 )
         else:
@@ -93,14 +461,14 @@ class ConversationHandler:
                 countries_str = ", ".join(ctx.detected_countries).upper()
                 next_steps = (
                     f"\n\n---\n\n📍 **Next steps:** I noticed you mentioned {countries_str}. You can:\n"
-                    f"- **Check preferential origin** → Say \"check origin\" or switch to the Origin tab\n"
+                    f'- **Check preferential origin** → Say "check origin" or switch to the Origin tab\n'
                     f"- **Calculate customs value** → Switch to the Valuation tab\n"
                     f"- **Add more classification context** → Just keep describing the product"
                 )
             else:
                 next_steps = (
                     "\n\n---\n\n📍 **Next steps:** Now that we have the classification, you can:\n"
-                    "- **Check preferential origin** → Say \"check origin\" or switch to the Origin tab\n"
+                    '- **Check preferential origin** → Say "check origin" or switch to the Origin tab\n'
                     "- **Calculate customs value** → Switch to the Valuation tab\n"
                     "- **Add more classification context** → Just keep describing the product"
                 )
@@ -123,9 +491,7 @@ class ConversationHandler:
             return self._transition_to_valuation(session)
 
         # Detect "fresh start" intent messages — these are triggers from UI
-        # buttons (e.g. "I want to check preferential origin for a new product")
-        # that should initialize the origin flow rather than being treated as
-        # answers to origin substage questions.
+        # buttons that should initialize the origin flow.
         _fresh_intent_phrases = [
             "i want to check preferential origin",
             "check preferential origin for a new product",
@@ -135,26 +501,31 @@ class ConversationHandler:
             "check the origin",
             "провери произхода",
         ]
-        is_fresh_intent = any(phrase in message.lower() for phrase in _fresh_intent_phrases)
+        is_fresh_intent = any(
+            phrase in message.lower() for phrase in _fresh_intent_phrases
+        )
 
         ctx = session.conversation_context
-        substage = session.origin_substage or OriginSubStage.ASK_TARGET_MARKET
+        substage = session.origin_substage
 
         # If this is a fresh-start intent and we haven't begun the origin
-        # substage flow yet, respond with the origin welcome prompt instead
-        # of misinterpreting the intent as a target-market answer.
-        if is_fresh_intent and substage == OriginSubStage.ASK_TARGET_MARKET:
+        # substage flow yet, respond with the origin welcome prompt.
+        if is_fresh_intent and (
+            substage is None or substage == OriginSubStage.ASK_TARGET_MARKET
+        ):
+            # Reset origin context for fresh start
+            session.origin_substage = OriginSubStage.ASK_TARGET_MARKET
             if session.language == "bg":
                 prompt = (
                     "Нека определим преференциалния произход на вашия продукт.\n\n"
-                    "**В коя държава се внася продуктът?** (напр. България, Германия)\n\n"
-                    "_Това помага да идентифицираме съответното търговско споразумение._"
+                    "**Каква е посоката на търговията и коя е държавата?**\n\n"
+                    "_Например: 'внос от Япония' или 'износ за Канада'_"
                 )
             else:
                 prompt = (
                     "Let's determine the preferential origin for your product.\n\n"
-                    "**Which country are you importing into?** (e.g., Bulgaria, Germany)\n\n"
-                    "_This helps me identify the relevant trade agreement._"
+                    "**What is the trade direction and which country?**\n\n"
+                    "_For example: 'import from Japan' or 'export to Canada'_"
                 )
             return AssistantResponse(
                 stage=SessionStage.ORIGIN,
@@ -164,122 +535,19 @@ class ConversationHandler:
                 needs_input=True,
                 input_prompt=prompt,
             )
-        
-        match substage:
-            case OriginSubStage.ASK_TARGET_MARKET:
-                ctx.target_market = message.strip()
-                session.origin_substage = OriginSubStage.ASK_AGREEMENT
-                
-                suggestion = self.context_extractor.suggest_agreement(ctx)
-                if session.language == "bg":
-                    if suggestion:
-                        prompt = (
-                            f"Разбрах, внос в **{ctx.target_market}**.\n\n"
-                            f"{suggestion}\n\n"
-                            f"_Или напишете името на споразумението, или 'skip', за да продължите._"
-                        )
-                    else:
-                        prompt = (
-                            f"Разбрах, внос в **{ctx.target_market}**.\n\n"
-                            f"**Откъде идва продуктът?** (държава на производство/износ)\n\n"
-                            f"_Това помага за идентифициране на търговското споразумение._"
-                        )
-                else:
-                    if suggestion:
-                        prompt = (
-                            f"Got it, importing to **{ctx.target_market}**.\n\n"
-                            f"{suggestion}\n\n"
-                            f"_Or type the agreement name, or 'skip' to proceed._"
-                        )
-                    else:
-                        prompt = (
-                            f"Got it, importing to **{ctx.target_market}**.\n\n"
-                            f"**Where is the product coming from?** (country of manufacture/export)\n\n"
-                            f"_This helps me identify the relevant trade agreement._"
-                        )
-                
-                return AssistantResponse(
-                    stage=SessionStage.ORIGIN,
-                    message="",
-                    classification=session.classification,
-                    ecj_rulings=session.ecj_rulings,
-                    needs_input=True,
-                    input_prompt=prompt,
-                )
-            
-            case OriginSubStage.ASK_AGREEMENT:
-                if ctx.detected_agreement:
-                    ctx.trade_agreement = ctx.detected_agreement
-                else:
-                    ctx.source_country = message.strip()
-                    ctx.trade_agreement = self.context_extractor.detect_agreement(ctx.target_market, ctx.source_country)
-                
-                session.origin_substage = OriginSubStage.ASK_MANUFACTURING
-                
-                agreement_str = ctx.trade_agreement or ("стандартни м.н.о. правила" if session.language == "bg" else "standard MFN rules")
-                
-                if session.language == "bg":
-                    prompt = (
-                        f"Ще проверя спрямо **{agreement_str}**.\n\n"
-                        f"**Къде се извършва окончателното производство/сглобяване?**\n\n"
-                        f"_Това е необходимо за проверка на съществена трансформация._"
-                    )
-                else:
-                    prompt = (
-                        f"I'll check against **{agreement_str}**.\n\n"
-                        f"**Where is the final manufacturing/assembly performed?**\n\n"
-                        f"_This is needed to verify substantial transformation._"
-                    )
-                
-                return AssistantResponse(
-                    stage=SessionStage.ORIGIN,
-                    message="",
-                    classification=session.classification,
-                    ecj_rulings=session.ecj_rulings,
-                    needs_input=True,
-                    input_prompt=prompt,
-                )
-            
-            case OriginSubStage.ASK_MANUFACTURING:
-                ctx.manufacturing_location = message.strip()
-                session.origin_substage = OriginSubStage.ASK_BOM
-                
-                if session.language == "bg":
-                    prompt = (
-                        f"Производство в **{ctx.manufacturing_location}**.\n\n"
-                        f"**Можете ли накратко да опишете основните компоненти и техния произход?**\n\n"
-                        f"_Например: 'Стоманена рамка от Китай (40%), електроника от Корея (30%), сглобяване във Виетнам'_\n\n"
-                        f"_Или напишете 'determine' за предварителна оценка._"
-                    )
-                else:
-                    prompt = (
-                        f"Manufacturing in **{ctx.manufacturing_location}**.\n\n"
-                        f"**Can you briefly describe the main components and where they come from?**\n\n"
-                        f"_For example: 'Steel frame from China (40%), electronics from Korea (30%), assembly in Vietnam'_\n\n"
-                        f"_Or type 'determine' to get a preliminary assessment with the info we have._"
-                    )
-                
-                return AssistantResponse(
-                    stage=SessionStage.ORIGIN,
-                    message="",
-                    classification=session.classification,
-                    ecj_rulings=session.ecj_rulings,
-                    needs_input=True,
-                    input_prompt=prompt,
-                )
-            
-            case OriginSubStage.ASK_BOM | OriginSubStage.DETERMINE:
-                if message.lower() not in ["determine", "done", "that's all"]:
-                    ctx.bill_of_materials = message.strip()
-                
-                return await self._run_origin_determination(session)
-            
-            case _:
-                return await self._run_origin_determination(session)
 
-    async def _run_origin_determination(self, session: SessionState) -> AssistantResponse:
+        # If we're starting fresh (no substage set), initialize it
+        if session.origin_substage is None:
+            session.origin_substage = OriginSubStage.ASK_TARGET_MARKET
+
+        # ORIG-012: Delegate to the conversational origin handler
+        return await self.origin_conversation.handle_turn(session, message)
+
+    async def _run_origin_determination(
+        self, session: SessionState
+    ) -> AssistantResponse:
         ctx = session.conversation_context
-        
+
         question_parts = []
         if ctx.target_market:
             question_parts.append(f"Importing to {ctx.target_market}")
@@ -291,26 +559,32 @@ class ConversationHandler:
             question_parts.append(f"manufactured in {ctx.manufacturing_location}")
         if ctx.bill_of_materials:
             question_parts.append(f"BOM: {ctx.bill_of_materials}")
-        
-        question = ". ".join(question_parts) if question_parts else "General origin inquiry"
-        
-        hs_code_6 = session.classification.taric_code[:6] if session.classification else None
-        
+
+        question = (
+            ". ".join(question_parts) if question_parts else "General origin inquiry"
+        )
+
+        hs_code_6 = (
+            session.classification.taric_code[:6] if session.classification else None
+        )
+
         origin_result = await self.origin_engine.query(
             hs_code=hs_code_6,
             question=question,
             language=session.language,
         )
         session.origin = origin_result
-        
+
         msg = self.response_formatter.format_origin_result(origin_result)
-        
+
         return self._transition_to_valuation(session, msg)
 
-    def _transition_to_valuation(self, session: SessionState, prefix_msg: str = "") -> AssistantResponse:
+    def _transition_to_valuation(
+        self, session: SessionState, prefix_msg: str = ""
+    ) -> AssistantResponse:
         session.stage = SessionStage.VALUATION
         session.valuation_substage = ValuationSubStage.ASK_VALUE
-        
+
         if session.language == "bg":
             prompt = (
                 "Нека изчислим митническата стойност и митата.\n\n"
@@ -325,7 +599,7 @@ class ConversationHandler:
                 "_For example: '5000 EUR' or '$12,500'_\n\n"
                 "_Type 'skip' to finish without valuation._"
             )
-        
+
         return AssistantResponse(
             stage=SessionStage.VALUATION,
             message=prefix_msg,
@@ -345,7 +619,7 @@ class ConversationHandler:
             ecj_rulings=session.ecj_rulings,
             origin=session.origin,
             needs_input=True,
-            input_prompt=msg
+            input_prompt=msg,
         )
 
     async def handle_valuation(
@@ -360,13 +634,17 @@ class ConversationHandler:
         if not session.invoice_analysis:
             analysis = await self.valuation_orchestrator.analyze_invoice(message)
             session.invoice_analysis = analysis
-            
+
             if not analysis.missing_fields:
                 if not session.item.country_of_origin:
                     return self._ask_for_origin(session)
                 return await self._run_valuation_calculation(session)
-            
-            question = await self.valuation_orchestrator.generate_clarification_question(analysis)
+
+            question = (
+                await self.valuation_orchestrator.generate_clarification_question(
+                    analysis
+                )
+            )
 
             if not session.item.country_of_origin:
                 question += "\n\nAlso, please specify the **Country of Origin** (e.g., China, USA)."
@@ -384,19 +662,21 @@ class ConversationHandler:
         if not session.item.country_of_origin:
             self.context_extractor.extract_context(session, message)
             if session.conversation_context.detected_countries:
-                session.item.country_of_origin = session.conversation_context.detected_countries[-1].upper()
+                session.item.country_of_origin = (
+                    session.conversation_context.detected_countries[-1].upper()
+                )
 
-        val_input = await self.valuation_orchestrator.collect_missing_data(session.invoice_analysis, message)
-        
+        val_input = await self.valuation_orchestrator.collect_missing_data(
+            session.invoice_analysis, message
+        )
+
         if not session.item.country_of_origin:
             return self._ask_for_origin(session)
 
         return await self._run_valuation_calculation(session, val_input)
 
     async def _run_valuation_calculation(
-        self, 
-        session: SessionState, 
-        val_input: Optional[ValuationInput] = None
+        self, session: SessionState, val_input: Optional[ValuationInput] = None
     ) -> AssistantResponse:
         if not val_input:
             if session.invoice_analysis:
@@ -407,32 +687,36 @@ class ConversationHandler:
                     incoterm=session.invoice_analysis.incoterm or "CIF",
                 )
             else:
-                val_input = ValuationInput(base_price=0, currency="EUR", invoice_date=date.today())
+                val_input = ValuationInput(
+                    base_price=0, currency="EUR", invoice_date=date.today()
+                )
 
         # Sync back to context for the formatter
         session.conversation_context.invoice_value = float(val_input.base_price)
         session.conversation_context.currency = val_input.currency
         session.conversation_context.incoterm = val_input.incoterm
 
-        val_result = await self.valuation_orchestrator.calculate(val_input, session.item)
-        
+        val_result = await self.valuation_orchestrator.calculate(
+            val_input, session.item
+        )
+
         is_preferential = session.origin and session.origin.qualifies_preferential
-        
+
         if is_preferential:
             val_result.duty_rate = 0.0
             val_result.duty_amount = 0.0
             val_result.total_landed_cost = val_result.customs_value
-        
+
         duty_details = {
             "customs_value": val_result.customs_value,
             "duty_rate_percent": val_result.duty_rate or 0.0,
             "duty_amount": val_result.duty_amount or 0.0,
             "currency": val_result.currency,
         }
-        
+
         session.valuation = val_result
         session.stage = SessionStage.COMPLETE
-        
+
         origin_country = session.item.country_of_origin or "Unknown"
 
         return self.response_formatter.build_final_response(
@@ -440,5 +724,5 @@ class ConversationHandler:
             val_result.duty_rate or 0.0,
             duty_details,
             origin_country,
-            is_preferential
+            is_preferential,
         )
