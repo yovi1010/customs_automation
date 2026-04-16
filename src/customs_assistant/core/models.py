@@ -52,6 +52,7 @@ class OriginSubStage(str, Enum):
     ASK_CONSULT = "ask_consult"  # ORIG-012: Consult prompt for import
     ASK_MANUFACTURING = "ask_manufacturing"
     ASK_BOM = "ask_bom"
+    ASK_INPUT_HS_CODES = "ask_input_hs_codes"  # ORIG-017: Input HS codes for CTH/CTSH rules
     DETERMINE = "determine"
 
 
