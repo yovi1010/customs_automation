@@ -81,6 +81,9 @@ class OriginConversationHandler:
                 ctx.target_market, ctx.trade_direction = self._parse_target_market(
                     message
                 )
+                # ORIG-014: Also set source_country for partner_country mapping
+                # source_country and target_market represent the same concept at different stages
+                ctx.source_country = ctx.target_market
 
             case OriginSubStage.ASK_AGREEMENT:
                 # Auto-resolved from country, or user specifies
@@ -135,7 +138,7 @@ class OriginConversationHandler:
         return OriginRequest(
             trade_direction=ctx.trade_direction or "import",
             hs_code=hs_code,
-            partner_country=ctx.source_country or "",
+            partner_country=ctx.source_country or ctx.target_market or "",
             agreement_slug=ctx.trade_agreement,
             proof_of_origin_available=ctx.proof_of_origin_available,
             proof_of_origin_type=None,  # Could be extended
