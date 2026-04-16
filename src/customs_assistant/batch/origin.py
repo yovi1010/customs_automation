@@ -81,6 +81,7 @@ def map_ocr_to_origin_request(
     trade_direction: str,
     hs_code: str,
     agreement_slug: Optional[str] = None,
+    language: Optional[str] = None,
 ) -> OriginRequest:
     """Map OCR-extracted document fields to an OriginRequest.
 
@@ -93,6 +94,13 @@ def map_ocr_to_origin_request(
     For proof documents: if ``proof_type_detected`` is set, maps to
     ``proof_of_origin_available=True`` and ``proof_of_origin_type`` to the
     detected type.
+
+    Args:
+        ocr_fields: OCR-extracted document fields
+        trade_direction: "import" or "export"
+        hs_code: HS/TARIC code for the product
+        agreement_slug: Optional explicit agreement override
+        language: Optional language code for PSR analysis (defaults to "en")
     """
     # partner_country: prefer country_of_dispatch (more specific for origin)
     partner_country = ocr_fields.country_of_dispatch or ocr_fields.seller_country or ""
@@ -131,6 +139,7 @@ def map_ocr_to_origin_request(
         manufacturing_description=manufacturing_description,
         bom_provided=bom_provided,
         exw_price=exw_price,
+        language=language or "en",  # ORIG-018: Pass language from batch config (default "en")
     )
 
 
@@ -182,6 +191,7 @@ class OriginBatchProcessor:
         trade_direction: str,
         hs_code: str,
         agreement_slug: Optional[str] = None,
+        language: Optional[str] = None,
     ) -> OriginBatchItemResult:
         """Process a single batch item through the origin determination flow.
 
@@ -190,6 +200,7 @@ class OriginBatchProcessor:
             trade_direction: "import" or "export"
             hs_code: HS/TARIC code for the product
             agreement_slug: Optional explicit agreement override
+            language: Optional language code for PSR analysis (defaults to "en")
 
         Returns:
             OriginBatchItemResult with the final determination and metadata
@@ -199,6 +210,7 @@ class OriginBatchProcessor:
             trade_direction=trade_direction,
             hs_code=hs_code,
             agreement_slug=agreement_slug,
+            language=language,
         )
 
         result = await self._auto_resolve_loop(
@@ -212,6 +224,7 @@ class OriginBatchProcessor:
         self,
         items: list[tuple[OcrDocumentFields, str, str]],
         trade_direction: str,
+        language: Optional[str] = None,
     ) -> list[OriginBatchItemResult]:
         """Process multiple batch items.
 
@@ -220,6 +233,7 @@ class OriginBatchProcessor:
         Args:
             items: List of (ocr_fields, hs_code, agreement_slug_or_empty) tuples
             trade_direction: "import" or "export" for the entire batch
+            language: Optional language code for PSR analysis (defaults to "en")
 
         Returns:
             List of OriginBatchItemResult, one per item
@@ -231,6 +245,7 @@ class OriginBatchProcessor:
                 trade_direction=trade_direction,
                 hs_code=hs_code,
                 agreement_slug=agreement_slug or None,
+                language=language,
             )
             results.append(result)
         return results

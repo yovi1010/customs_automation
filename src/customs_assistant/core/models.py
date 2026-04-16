@@ -364,6 +364,7 @@ class OriginRequest(BaseModel):
     input_hs_codes: Optional[list[str]] = None
     exw_price: Optional[Decimal] = None
     consult_if_no_proof: Optional[bool] = None  # Import only: user chose "Consult"
+    language: Optional[str] = None  # Language for PSR analysis (defaults to "en")
 
 
 class OriginFlowResult(BaseModel):

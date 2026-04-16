@@ -193,6 +193,7 @@ class OriginConversationHandler:
             input_hs_codes=ctx.input_hs_codes,
             exw_price=ctx.exw_price,
             consult_if_no_proof=ctx.consult_if_no_proof,
+            language=session.language,  # ORIG-018: Pass session language
         )
 
     def _map_result_to_response(
