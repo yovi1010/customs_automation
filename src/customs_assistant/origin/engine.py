@@ -1205,6 +1205,7 @@ RULES:
         origin_result = await self.query(
             hs_code=request.hs_code,
             question=question,
+            language=request.language or "en",
         )
         if origin_result.status == "likely_qualifies":
             flow_status = "preferential"
@@ -1294,6 +1295,7 @@ RULES:
         origin_result = await self.query(
             hs_code=request.hs_code,
             question=question,
+            language=request.language or "en",
         )
 
         # Step 2: requires_more_info - propagate with next_field if available
@@ -1381,8 +1383,8 @@ RULES:
             origin_result=origin_result,
             warnings=all_warnings,
             explanation=(
-                "Goods meet origin rules but no proof available. "
-                "Preferential treatment cannot be claimed at destination."
+                "Goods meet origin rules but preferential treatment cannot be "
+                "claimed without valid proof of origin."
             ),
         )
 
