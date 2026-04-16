@@ -142,7 +142,7 @@ class TestORIG014SourceTargetMarketFix:
     def test_case_3_norway_no_direction_keyword(self):
         """
         Test Case 3: User says just "Norway" (no direction keyword).
-        Expected: partner_country populated, trade_direction defaults to "import"
+        Expected: partner_country populated, trade_direction is None (ORIG-015: ask instead of default)
         """
         engine = _make_engine()
         handler = OriginConversationHandler(engine)
@@ -158,15 +158,19 @@ class TestORIG014SourceTargetMarketFix:
         assert session.conversation_context.source_country == "Norway", (
             f"Expected source_country='Norway' (ORIG-014 fix), got {session.conversation_context.source_country}"
         )
-        # Direction defaults to import
-        assert session.conversation_context.trade_direction == "import"
+        # ORIG-015: Direction is None (will ask user) instead of defaulting to import
+        assert session.conversation_context.trade_direction is None, (
+            f"Expected trade_direction=None (ORIG-015 fix), got {session.conversation_context.trade_direction}"
+        )
 
-        # Build OriginRequest and verify partner_country is populated
+        # partner_country should still be populated via fallback
         request = handler._build_origin_request(session)
         assert request.partner_country == "Norway", (
             f"Expected partner_country='Norway', got '{request.partner_country}'"
         )
-        print("[PASS] Test Case 3 passed: partner_country is populated for 'Norway'")
+        print(
+            "[PASS] Test Case 3 passed: partner_country is populated for 'Norway', direction=None (will be asked)"
+        )
 
     def test_build_origin_request_fallback_order(self):
         """

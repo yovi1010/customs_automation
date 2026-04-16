@@ -46,6 +46,20 @@ class OriginConversationHandler:
         # Map substage to field accumulation
         self._accumulate_answer(ctx, substage, message)
 
+        # ORIG-015: If trade direction is not set, ask for it explicitly
+        if ctx.trade_direction is None and ctx.target_market:
+            session.origin_substage = OriginSubStage.ASK_TRADE_DIRECTION
+            prompt = self._build_direction_question(session.language)
+            return AssistantResponse(
+                stage=SessionStage.ORIGIN,
+                message="",
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=prompt,
+            )
+
         # Build OriginRequest from accumulated context
         request = self._build_origin_request(session)
 
@@ -85,6 +99,20 @@ class OriginConversationHandler:
                 # source_country and target_market represent the same concept at different stages
                 ctx.source_country = ctx.target_market
 
+            case OriginSubStage.ASK_TRADE_DIRECTION:
+                # ORIG-015: User specifies trade direction (import/export)
+                msg_lower = message.lower().strip()
+                if any(
+                    word in msg_lower
+                    for word in ["import", "importing", "внос", "внасям"]
+                ):
+                    ctx.trade_direction = "import"
+                elif any(
+                    word in msg_lower
+                    for word in ["export", "exporting", "износ", "изнасям"]
+                ):
+                    ctx.trade_direction = "export"
+
             case OriginSubStage.ASK_AGREEMENT:
                 # Auto-resolved from country, or user specifies
                 ctx.source_country = message.strip()
@@ -104,7 +132,11 @@ class OriginConversationHandler:
                 ctx.bill_of_materials = message.strip()
 
     def _parse_target_market(self, message: str) -> tuple[Optional[str], Optional[str]]:
-        """Parse direction (import/export) and country from message."""
+        """Parse direction (import/export) and country from message.
+
+        ORIG-015: Returns None for direction if not detected, so we can
+        ask the user explicitly instead of silently defaulting to import.
+        """
         msg_lower = message.lower()
 
         # Detect direction
@@ -116,12 +148,11 @@ class OriginConversationHandler:
         ):
             direction = "export"
 
-        # If no direction detected, default to import for backward compatibility
-        if direction is None:
-            direction = "import"
+        # ORIG-015: No direction detected - return None so we can ask the user
+        # instead of silently defaulting to import
 
         # Extract country - message is expected to be something like
-        # "import from Japan" or "export to Canada"
+        # "import from Japan" or "export to Canada", or just "Japan"
         # For simplicity, we take the whole message as target_market
         # and let the engine resolve the agreement
         return message.strip(), direction
@@ -286,6 +317,14 @@ class OriginConversationHandler:
         if language == "bg":
             return "Нека определим преференциалния произход.\n\n**Каква е посоката на търговията и коя е държавата?**\n\n_Например: 'внос от Япония' или 'износ за Канада'_"
         return "Let's determine preferential origin.\n\n**What is the trade direction and which country?**\n\n_For example: 'import from Japan' or 'export to Canada'_"
+
+    def _build_direction_question(self, language: str) -> str:
+        """ORIG-015: Build question asking for trade direction clarification."""
+        if language == "bg":
+            return (
+                "**Внасяте в ЕС или изнасяте от ЕС?**\n\n_Например: 'внос' или 'износ'_"
+            )
+        return "**Are you importing into the EU or exporting from the EU?**\n\n_For example: 'import' or 'export'_"
 
     def _build_proof_question(self, result: OriginFlowResult, language: str) -> str:
         """Build question asking about proof of origin availability."""
