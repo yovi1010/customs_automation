@@ -131,6 +131,19 @@ class OriginConversationHandler:
             case OriginSubStage.ASK_BOM:
                 ctx.bill_of_materials = message.strip()
 
+            case OriginSubStage.ASK_INPUT_HS_CODES:
+                # ORIG-017: Parse comma-separated HS codes from user message
+                ctx.input_hs_codes = self._parse_hs_codes(message)
+
+    def _parse_hs_codes(self, message: str) -> list[str]:
+        """ORIG-017: Parse comma-separated HS codes, handling 'and' separator."""
+        # Replace 'and' with comma to handle "5208.11 and 9606.21" format
+        normalized = message.replace(" and ", ",").replace(" and", ",").replace("and ", ",")
+        # Split by comma and strip whitespace
+        codes = [code.strip() for code in normalized.split(",")]
+        # Filter out empty strings
+        return [code for code in codes if code]
+
     def _parse_target_market(self, message: str) -> tuple[Optional[str], Optional[str]]:
         """Parse direction (import/export) and country from message.
 
@@ -291,6 +304,9 @@ class OriginConversationHandler:
         elif next_field == "bom_provided":
             session.origin_substage = OriginSubStage.ASK_BOM
             prompt = self._build_bom_question(result, session.language)
+        elif next_field == "input_hs_codes":
+            session.origin_substage = OriginSubStage.ASK_INPUT_HS_CODES
+            prompt = self._build_input_hs_codes_question(session.language)
         elif next_field == "proof_of_origin_available":
             session.origin_substage = OriginSubStage.ASK_PROOF
             prompt = self._build_proof_question(result, session.language)
@@ -356,6 +372,12 @@ class OriginConversationHandler:
         if language == "bg":
             return "**Моля, предоставете списъка на материалите (BOM) с разбивка на произхода и стойността** за всички компоненти и материали, използвани в производството."
         return "**Please provide the bill of materials (BOM) with origin and value breakdown** for all components and materials used in production."
+
+    def _build_input_hs_codes_question(self, language: str) -> str:
+        """ORIG-017: Build question asking for HS codes of non-originating inputs."""
+        if language == "bg":
+            return "**Какви са HS кодовете на непроизходящите материали/входове, използвани?** (Разделени със запетая, напр. 5208.11, 9606.21)"
+        return "**What are the HS codes of the non-originating materials/inputs used?** (Comma-separated, e.g., 5208.11, 9606.21)"
 
     def _format_origin_complete_message(
         self,
