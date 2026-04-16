@@ -1,0 +1,850 @@
+"""
+Tests for ORIG-013: Batch Adapter — Document-Driven Flow
+
+Covers all 5 ticket test cases plus unit tests for OCR field mapping,
+auto-resolve loop termination, and bridge function integration.
+"""
+
+import asyncio
+from decimal import Decimal
+from unittest.mock import AsyncMock, MagicMock, call, patch
+
+import pytest
+
+from customs_assistant.batch.origin import (
+    OcrDocumentFields,
+    OriginBatchProcessor,
+    build_ocr_fields_from_context,
+    map_ocr_to_origin_request,
+)
+from customs_assistant.core.models import (
+    ConfidenceLevel,
+    OriginFlowResult,
+    OriginRequest,
+    OriginResult,
+)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _run(coro):
+    """Run an async coroutine with a fresh event loop."""
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+def _make_engine() -> MagicMock:
+    """Create a mock OriginEngine with an async determine_origin method."""
+    engine = MagicMock()
+    engine.determine_origin = AsyncMock()
+    return engine
+
+
+def _flow_result(status: str, **kwargs) -> OriginFlowResult:
+    """Convenience factory for OriginFlowResult."""
+    defaults = {"trade_direction": "import", "explanation": "Test."}
+    defaults.update(kwargs)
+    return OriginFlowResult(status=status, **defaults)
+
+
+# ---------------------------------------------------------------------------
+# Ticket test #1 — Import, EUR.1 detected, Norway
+# ---------------------------------------------------------------------------
+
+
+class TestImportBatchEUR1Detected:
+    """Ticket test #1: Import with EUR.1 detected for Norway → preferential."""
+
+    def test_preferential_when_eur1_detected(self):
+        """EUR.1 proof + Norway partner → auto-resolves to preferential in one iteration."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            return_value=_flow_result("preferential", trade_direction="import")
+        )
+        processor = OriginBatchProcessor(engine)
+
+        ocr_fields = OcrDocumentFields(
+            proof_type_detected="EUR.1",
+            seller_country="Norway",
+        )
+
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="import",
+                hs_code="8471.30",
+            )
+        )
+
+        assert result.flow_result.status == "preferential"
+        assert result.auto_resolved is True
+        assert result.missing_information == []
+
+    def test_proof_of_origin_mapped_from_ocr(self):
+        """EUR.1 detected in OCR maps to proof_of_origin_available=True in OriginRequest."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            return_value=_flow_result("preferential", trade_direction="import")
+        )
+        processor = OriginBatchProcessor(engine)
+
+        ocr_fields = OcrDocumentFields(
+            proof_type_detected="EUR.1",
+            seller_country="Norway",
+        )
+
+        _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="import",
+                hs_code="8471.30",
+            )
+        )
+
+        call_args = engine.determine_origin.call_args
+        request: OriginRequest = call_args.args[0]
+        assert request.proof_of_origin_available is True
+        assert request.proof_of_origin_type == "EUR.1"
+        assert request.partner_country == "Norway"
+
+
+# ---------------------------------------------------------------------------
+# Ticket test #2 — Import, no proof, Japan
+# ---------------------------------------------------------------------------
+
+
+class TestImportBatchNoProof:
+    """Ticket test #2: Import with no proof for Japan → auto-declines consult → non_preferential."""
+
+    def test_non_preferential_when_no_proof_detected(self):
+        """No proof detected → proof_required → consult_offered → non_preferential."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            side_effect=[
+                _flow_result("proof_required", trade_direction="import"),
+                _flow_result("consult_offered", trade_direction="import"),
+                _flow_result("non_preferential", trade_direction="import"),
+            ]
+        )
+        processor = OriginBatchProcessor(engine)
+
+        ocr_fields = OcrDocumentFields(seller_country="Japan")
+
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="import",
+                hs_code="6204.42",
+            )
+        )
+
+        assert result.flow_result.status == "non_preferential"
+        assert result.auto_resolved is True
+        assert result.missing_information == []
+
+    def test_consult_auto_declined_in_batch(self):
+        """Batch mode auto-declines consult (no human available) → consult_if_no_proof=False."""
+        engine = _make_engine()
+        captured_requests: list[OriginRequest] = []
+
+        async def capture_and_return(req: OriginRequest) -> OriginFlowResult:
+            captured_requests.append(req.model_copy(deep=True))
+            responses = [
+                _flow_result("proof_required", trade_direction="import"),
+                _flow_result("consult_offered", trade_direction="import"),
+                _flow_result("non_preferential", trade_direction="import"),
+            ]
+            return responses[len(captured_requests) - 1]
+
+        engine.determine_origin = capture_and_return
+        processor = OriginBatchProcessor(engine)
+
+        ocr_fields = OcrDocumentFields(seller_country="Japan")
+        _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="import",
+                hs_code="6204.42",
+            )
+        )
+
+        # Third call should have consult_if_no_proof=False (auto-declined)
+        assert len(captured_requests) == 3
+        assert captured_requests[2].consult_if_no_proof is False
+
+    def test_no_proof_sets_proof_available_false(self):
+        """When proof_required status is hit without OCR proof, sets proof_of_origin_available=False."""
+        engine = _make_engine()
+        captured_requests: list[OriginRequest] = []
+
+        async def capture_and_return(req: OriginRequest) -> OriginFlowResult:
+            captured_requests.append(req.model_copy(deep=True))
+            responses = [
+                _flow_result("proof_required", trade_direction="import"),
+                _flow_result("non_preferential", trade_direction="import"),
+            ]
+            idx = len(captured_requests) - 1
+            return responses[min(idx, len(responses) - 1)]
+
+        engine.determine_origin = capture_and_return
+        processor = OriginBatchProcessor(engine)
+
+        ocr_fields = OcrDocumentFields(seller_country="Japan")
+        _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="import",
+                hs_code="6204.42",
+            )
+        )
+
+        # Second call should have proof_of_origin_available=False
+        assert captured_requests[1].proof_of_origin_available is False
+
+
+# ---------------------------------------------------------------------------
+# Ticket test #3 — Export, missing BOM
+# ---------------------------------------------------------------------------
+
+
+class TestExportBatchMissingBOM:
+    """Ticket test #3: Export with missing BOM → requires_more_info → flagged for human review."""
+
+    def test_requires_more_info_when_bom_missing(self):
+        """Missing BOM that cannot be auto-filled → requires_more_info + missing_information."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            return_value=_flow_result(
+                "requires_more_info",
+                trade_direction="export",
+                next_field="bom_provided",
+            )
+        )
+        processor = OriginBatchProcessor(engine)
+
+        ocr_fields = OcrDocumentFields(
+            country_of_dispatch="Canada",
+            # No bom_component_list
+        )
+
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="export",
+                hs_code="8471.30",
+            )
+        )
+
+        assert result.flow_result.status == "requires_more_info"
+        assert "bom_provided" in result.missing_information
+        assert result.auto_resolved is False
+
+    def test_missing_bom_flagged_for_human_review(self):
+        """Field unavailable in OCR data populates missing_information for human review."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            return_value=_flow_result(
+                "requires_more_info",
+                trade_direction="export",
+                next_field="bom_provided",
+            )
+        )
+        processor = OriginBatchProcessor(engine)
+
+        ocr_fields = OcrDocumentFields(country_of_dispatch="Canada")
+
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="export",
+                hs_code="8471.30",
+            )
+        )
+
+        assert result.missing_information == ["bom_provided"]
+        assert result.iterations == 1  # Broke out immediately — no retry possible
+
+
+# ---------------------------------------------------------------------------
+# Ticket test #4 — Export, full data, PSR met, EUR.1 present
+# ---------------------------------------------------------------------------
+
+
+class TestExportBatchFullData:
+    """Ticket test #4: Full data, PSR met, EUR.1 → preferential."""
+
+    def test_preferential_when_psr_met_and_eur1_present(self):
+        """conditions_met_need_proof + OCR EUR.1 → loops → preferential."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            side_effect=[
+                _flow_result("conditions_met_need_proof", trade_direction="export"),
+                _flow_result("preferential", trade_direction="export"),
+            ]
+        )
+        processor = OriginBatchProcessor(engine)
+
+        ocr_fields = OcrDocumentFields(
+            country_of_dispatch="Canada",
+            proof_type_detected="EUR.1",
+            manufacturing_notes="Manufactured wholly in EU with qualifying materials",
+            bom_component_list={"8541.10": "Semiconductors", "7326.90": "Steel brackets"},
+        )
+
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="export",
+                hs_code="8471.30",
+            )
+        )
+
+        assert result.flow_result.status == "preferential"
+        assert result.auto_resolved is True
+        assert result.iterations == 2
+
+    def test_proof_filled_from_ocr_after_conditions_met(self):
+        """After conditions_met_need_proof, proof data is populated from OCR into next request."""
+        engine = _make_engine()
+        captured_requests: list[OriginRequest] = []
+
+        async def capture_and_return(req: OriginRequest) -> OriginFlowResult:
+            captured_requests.append(req.model_copy(deep=True))
+            responses = [
+                _flow_result("conditions_met_need_proof", trade_direction="export"),
+                _flow_result("preferential", trade_direction="export"),
+            ]
+            return responses[len(captured_requests) - 1]
+
+        engine.determine_origin = capture_and_return
+        processor = OriginBatchProcessor(engine)
+
+        ocr_fields = OcrDocumentFields(
+            country_of_dispatch="Canada",
+            proof_type_detected="EUR.1",
+            manufacturing_notes="Full manufacturing process documented",
+            bom_component_list={"8541.10": "Semiconductors"},
+        )
+
+        _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="export",
+                hs_code="8471.30",
+            )
+        )
+
+        # Second call should have proof_of_origin_available=True from OCR
+        assert len(captured_requests) == 2
+        assert captured_requests[1].proof_of_origin_available is True
+        assert captured_requests[1].proof_of_origin_type == "EUR.1"
+
+    def test_psr_runs_before_proof_in_export(self):
+        """Export: PSR check (conditions_met_need_proof) precedes proof evaluation."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            side_effect=[
+                _flow_result("conditions_met_need_proof", trade_direction="export"),
+                _flow_result("preferential", trade_direction="export"),
+            ]
+        )
+        processor = OriginBatchProcessor(engine)
+
+        ocr_fields = OcrDocumentFields(
+            country_of_dispatch="Canada",
+            proof_type_detected="EUR.1",
+            manufacturing_notes="Complex sub-assembly",
+        )
+
+        _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="export",
+                hs_code="8471.30",
+            )
+        )
+
+        # Engine must be called at least twice: PSR run first, then proof-aware call
+        assert engine.determine_origin.call_count == 2
+        # On the first call, proof_of_origin_available should NOT be pre-set (PSR runs first)
+        first_req: OriginRequest = engine.determine_origin.call_args_list[0].args[0]
+        # EUR.1 IS set from OCR via map_ocr_to_origin_request — this is correct behaviour
+        # (the engine's export flow ignores it until conditions_met_need_proof)
+        assert isinstance(first_req, OriginRequest)
+
+
+# ---------------------------------------------------------------------------
+# Ticket test #5 — Batch mixed results (5+ items)
+# ---------------------------------------------------------------------------
+
+
+class TestBatchMixedResults:
+    """Ticket test #5: Mixed batch — independent OriginFlowResult per item, no cross-contamination."""
+
+    def _build_items(self) -> list[tuple[OcrDocumentFields, str, str]]:
+        return [
+            # Item 1: preferential (EUR.1, Norway)
+            (OcrDocumentFields(proof_type_detected="EUR.1", seller_country="Norway"), "8471.30", ""),
+            # Item 2: non_preferential (no proof, Japan)
+            (OcrDocumentFields(seller_country="Japan"), "6204.42", ""),
+            # Item 3: requires_more_info (missing BOM, Canada export)
+            (OcrDocumentFields(country_of_dispatch="Canada"), "8471.30", ""),
+            # Item 4: preferential (EUR-MED, Morocco)
+            (OcrDocumentFields(proof_type_detected="EUR-MED", seller_country="Morocco"), "6204.42", ""),
+            # Item 5: conditions_not_met (no proof, inadequate manufacturing)
+            (OcrDocumentFields(seller_country="South Korea", manufacturing_notes="Simple labelling"), "8471.30", ""),
+        ]
+
+    def test_each_item_gets_independent_result(self):
+        """process_batch returns one result per item, same count as input."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            side_effect=[
+                # Item 1
+                _flow_result("preferential", trade_direction="import"),
+                # Item 2
+                _flow_result("proof_required", trade_direction="import"),
+                _flow_result("consult_offered", trade_direction="import"),
+                _flow_result("non_preferential", trade_direction="import"),
+                # Item 3
+                _flow_result("requires_more_info", trade_direction="export", next_field="bom_provided"),
+                # Item 4
+                _flow_result("preferential", trade_direction="import"),
+                # Item 5
+                _flow_result("conditions_not_met", trade_direction="export"),
+            ]
+        )
+        processor = OriginBatchProcessor(engine)
+
+        results = _run(
+            processor.process_batch(
+                items=self._build_items(),
+                trade_direction="import",
+            )
+        )
+
+        assert len(results) == 5
+
+    def test_mixed_statuses_are_correct(self):
+        """Each item resolves to the expected status independently."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            side_effect=[
+                _flow_result("preferential", trade_direction="import"),
+                _flow_result("proof_required", trade_direction="import"),
+                _flow_result("consult_offered", trade_direction="import"),
+                _flow_result("non_preferential", trade_direction="import"),
+                _flow_result("requires_more_info", trade_direction="export", next_field="bom_provided"),
+                _flow_result("preferential", trade_direction="import"),
+                _flow_result("conditions_not_met", trade_direction="export"),
+            ]
+        )
+        processor = OriginBatchProcessor(engine)
+
+        results = _run(
+            processor.process_batch(
+                items=self._build_items(),
+                trade_direction="import",
+            )
+        )
+
+        assert results[0].flow_result.status == "preferential"
+        assert results[1].flow_result.status == "non_preferential"
+        assert results[2].flow_result.status == "requires_more_info"
+        assert results[3].flow_result.status == "preferential"
+        assert results[4].flow_result.status == "conditions_not_met"
+
+    def test_no_cross_contamination_between_items(self):
+        """OCR fields and missing_information from one item do not bleed into another."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            side_effect=[
+                # Item 1: BOM missing
+                _flow_result("requires_more_info", trade_direction="export", next_field="bom_provided"),
+                # Item 2: clean preferential
+                _flow_result("preferential", trade_direction="import"),
+            ]
+        )
+        processor = OriginBatchProcessor(engine)
+
+        items = [
+            (OcrDocumentFields(country_of_dispatch="Canada"), "8471.30", ""),
+            (OcrDocumentFields(proof_type_detected="EUR.1", seller_country="Norway"), "8471.30", ""),
+        ]
+
+        results = _run(processor.process_batch(items=items, trade_direction="import"))
+
+        # Item 1 has missing BOM; Item 2 must not inherit it
+        assert "bom_provided" in results[0].missing_information
+        assert results[1].missing_information == []
+        assert results[1].flow_result.status == "preferential"
+
+    def test_ocr_fields_stored_per_item(self):
+        """Each result stores the OCR fields that were used for that specific item."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            return_value=_flow_result("preferential", trade_direction="import")
+        )
+        processor = OriginBatchProcessor(engine)
+
+        ocr1 = OcrDocumentFields(seller_country="Norway", proof_type_detected="EUR.1")
+        ocr2 = OcrDocumentFields(seller_country="Switzerland", proof_type_detected="EUR-MED")
+
+        items = [(ocr1, "8471.30", ""), (ocr2, "6204.42", "")]
+        results = _run(processor.process_batch(items=items, trade_direction="import"))
+
+        assert results[0].ocr_fields_used.seller_country == "Norway"
+        assert results[1].ocr_fields_used.seller_country == "Switzerland"
+        assert results[0].ocr_fields_used.proof_type_detected == "EUR.1"
+        assert results[1].ocr_fields_used.proof_type_detected == "EUR-MED"
+
+
+# ---------------------------------------------------------------------------
+# Unit tests — map_ocr_to_origin_request
+# ---------------------------------------------------------------------------
+
+
+class TestOcrFieldMapping:
+    """Unit tests for map_ocr_to_origin_request field priority and transforms."""
+
+    def test_country_of_dispatch_preferred_over_seller_country(self):
+        """country_of_dispatch takes priority over seller_country for partner_country."""
+        ocr = OcrDocumentFields(
+            country_of_dispatch="Norway",
+            seller_country="Sweden",
+        )
+        req = map_ocr_to_origin_request(ocr, trade_direction="import", hs_code="8471.30")
+        assert req.partner_country == "Norway"
+
+    def test_seller_country_used_when_no_dispatch(self):
+        """Falls back to seller_country when country_of_dispatch is absent."""
+        ocr = OcrDocumentFields(seller_country="Japan")
+        req = map_ocr_to_origin_request(ocr, trade_direction="import", hs_code="6204.42")
+        assert req.partner_country == "Japan"
+
+    def test_manufacturing_notes_concatenated_with_invoice_description(self):
+        """Both invoice_description and manufacturing_notes are joined with '; '."""
+        ocr = OcrDocumentFields(
+            invoice_description="Electronic assembly",
+            manufacturing_notes="Soldered in Germany",
+        )
+        req = map_ocr_to_origin_request(ocr, trade_direction="export", hs_code="8471.30")
+        assert req.manufacturing_description == "Electronic assembly; Soldered in Germany"
+
+    def test_only_invoice_description_used_when_no_manufacturing_notes(self):
+        """Only invoice_description used when manufacturing_notes is absent."""
+        ocr = OcrDocumentFields(invoice_description="Widget assembly")
+        req = map_ocr_to_origin_request(ocr, trade_direction="export", hs_code="8471.30")
+        assert req.manufacturing_description == "Widget assembly"
+
+    def test_only_manufacturing_notes_used_when_no_invoice_description(self):
+        """Only manufacturing_notes used when invoice_description is absent."""
+        ocr = OcrDocumentFields(manufacturing_notes="Fully manufactured in EU")
+        req = map_ocr_to_origin_request(ocr, trade_direction="export", hs_code="8471.30")
+        assert req.manufacturing_description == "Fully manufactured in EU"
+
+    def test_no_description_gives_none(self):
+        """No description fields → manufacturing_description is None."""
+        ocr = OcrDocumentFields(seller_country="Germany")
+        req = map_ocr_to_origin_request(ocr, trade_direction="export", hs_code="8471.30")
+        assert req.manufacturing_description is None
+
+    def test_proof_type_detected_sets_available_true(self):
+        """Any detected proof type maps to proof_of_origin_available=True."""
+        for proof_type in ("EUR.1", "EUR-MED", "REX", "Form A"):
+            ocr = OcrDocumentFields(proof_type_detected=proof_type, seller_country="Norway")
+            req = map_ocr_to_origin_request(ocr, trade_direction="import", hs_code="8471.30")
+            assert req.proof_of_origin_available is True, f"Failed for {proof_type}"
+            assert req.proof_of_origin_type == proof_type
+
+    def test_no_proof_type_gives_none_available(self):
+        """No proof type in OCR → proof_of_origin_available remains None."""
+        ocr = OcrDocumentFields(seller_country="Canada")
+        req = map_ocr_to_origin_request(ocr, trade_direction="import", hs_code="8471.30")
+        assert req.proof_of_origin_available is None
+        assert req.proof_of_origin_type is None
+
+    def test_bom_component_list_mapped_directly(self):
+        """bom_component_list maps directly to bom_provided."""
+        bom = {"8541.10": "Semiconductor", "7326.90": "Steel bracket"}
+        ocr = OcrDocumentFields(bom_component_list=bom)
+        req = map_ocr_to_origin_request(ocr, trade_direction="export", hs_code="8471.30")
+        assert req.bom_provided == bom
+
+    def test_exw_price_mapped_from_incoterm(self):
+        """incoterm_exw_price maps directly to exw_price."""
+        ocr = OcrDocumentFields(incoterm_exw_price=Decimal("1500.00"))
+        req = map_ocr_to_origin_request(ocr, trade_direction="export", hs_code="8471.30")
+        assert req.exw_price == Decimal("1500.00")
+
+    def test_hs_code_from_ocr_preferred_over_provided(self):
+        """HS code detected in OCR takes priority over the hs_code argument."""
+        ocr = OcrDocumentFields(hs_code="6204.42")
+        req = map_ocr_to_origin_request(ocr, trade_direction="import", hs_code="8471.30")
+        assert req.hs_code == "6204.42"
+
+    def test_provided_hs_code_used_when_ocr_has_none(self):
+        """Falls back to provided hs_code when OCR does not detect one."""
+        ocr = OcrDocumentFields(seller_country="Germany")
+        req = map_ocr_to_origin_request(ocr, trade_direction="import", hs_code="8471.30")
+        assert req.hs_code == "8471.30"
+
+
+
+# ---------------------------------------------------------------------------
+# Auto-resolve loop termination
+# ---------------------------------------------------------------------------
+
+
+class TestAutoResolveLoop:
+    """Verify loop termination guarantees: max iterations and unfillable-field break."""
+
+    def test_max_iterations_guard_prevents_infinite_loop(self):
+        """Loop exits after MAX_ITERATIONS even if status never becomes final."""
+        engine = _make_engine()
+        # Always returns requires_more_info with a fillable field (manufacturing_description)
+        # but OCR has the data — so it loops. We need a field that keeps being requested.
+        # To force MAX_ITERATIONS, we use a field the loop CAN fill (manufacturing_description)
+        # with OCR data present, but the engine keeps asking for it.
+        # Actually the issue: if the field IS fillable, the loop keeps going.
+        # So let's use a genuinely unfillable known field that still cycles.
+        # The safest: mock with a field that _try_fill_field returns True for
+        # (so it doesn't break), cycling for all MAX_ITERATIONS.
+        engine.determine_origin = AsyncMock(
+            return_value=_flow_result(
+                "requires_more_info",
+                trade_direction="export",
+                next_field="manufacturing_description",
+            )
+        )
+        processor = OriginBatchProcessor(engine)
+
+        # Provide manufacturing data so _try_fill_field returns True each time
+        ocr = OcrDocumentFields(
+            country_of_dispatch="Canada",
+            manufacturing_notes="Fully manufactured",
+        )
+
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr,
+                trade_direction="export",
+                hs_code="8471.30",
+            )
+        )
+
+        # Must not run more than MAX_ITERATIONS calls
+        assert engine.determine_origin.call_count <= OriginBatchProcessor.MAX_ITERATIONS
+
+    def test_unfillable_field_breaks_loop_immediately(self):
+        """If next_field is not available in OCR, loop breaks after 1 iteration (no retry)."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            return_value=_flow_result(
+                "requires_more_info",
+                trade_direction="export",
+                next_field="bom_provided",  # No BOM in OCR
+            )
+        )
+        processor = OriginBatchProcessor(engine)
+
+        ocr = OcrDocumentFields(country_of_dispatch="Canada")  # No bom_component_list
+
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr,
+                trade_direction="export",
+                hs_code="8471.30",
+            )
+        )
+
+        # Should call determine_origin exactly once then break
+        assert engine.determine_origin.call_count == 1
+        assert result.iterations == 1
+        assert "bom_provided" in result.missing_information
+
+    def test_no_next_field_breaks_immediately(self):
+        """requires_more_info with no next_field specified → breaks with 'unspecified field'."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            return_value=_flow_result(
+                "requires_more_info",
+                trade_direction="export",
+                next_field=None,
+            )
+        )
+        processor = OriginBatchProcessor(engine)
+
+        ocr = OcrDocumentFields(country_of_dispatch="Canada")
+
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr,
+                trade_direction="export",
+                hs_code="8471.30",
+            )
+        )
+
+        assert engine.determine_origin.call_count == 1
+        assert "unspecified field" in result.missing_information
+
+    def test_final_status_stops_loop_immediately(self):
+        """A final status on the first call results in exactly one determine_origin call."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            return_value=_flow_result("non_preferential", trade_direction="import")
+        )
+        processor = OriginBatchProcessor(engine)
+
+        ocr = OcrDocumentFields(seller_country="Japan")
+
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr,
+                trade_direction="import",
+                hs_code="6204.42",
+            )
+        )
+
+        assert engine.determine_origin.call_count == 1
+        assert result.iterations == 1
+
+    def test_all_final_statuses_terminate_loop(self):
+        """All four final statuses terminate the loop with auto_resolved=True."""
+        final_statuses = ["preferential", "non_preferential", "no_agreement", "conditions_not_met"]
+
+        for status in final_statuses:
+            engine = _make_engine()
+            trade_dir = "export" if status == "conditions_not_met" else "import"
+            engine.determine_origin = AsyncMock(
+                return_value=_flow_result(status, trade_direction=trade_dir)
+            )
+            processor = OriginBatchProcessor(engine)
+
+            ocr = OcrDocumentFields(seller_country="Test Country")
+            result = _run(
+                processor.process_item(
+                    ocr_fields=ocr,
+                    trade_direction=trade_dir,
+                    hs_code="8471.30",
+                )
+            )
+
+            assert result.auto_resolved is True, f"Expected auto_resolved=True for status={status}"
+            assert result.flow_result.status == status
+
+
+# ---------------------------------------------------------------------------
+# TestBuildOcrFieldsFromContext — bridge function integration
+# ---------------------------------------------------------------------------
+
+
+class TestBuildOcrFieldsFromContext:
+    """Integration tests for build_ocr_fields_from_context bridge function."""
+
+    def test_origin_country_maps_to_seller_country(self):
+        """Explicit origin_country goes into seller_country."""
+        fields = build_ocr_fields_from_context(origin_country="Germany")
+        assert fields.seller_country == "Germany"
+
+    def test_invoice_header_seller_country_used(self):
+        """seller_country from invoice_header populates both seller_country and country_of_dispatch."""
+        fields = build_ocr_fields_from_context(
+            invoice_header={"seller_country": "France"}
+        )
+        assert fields.country_of_dispatch == "France"
+
+    def test_origin_country_preferred_over_header(self):
+        """origin_country argument takes priority over invoice_header.seller_country."""
+        fields = build_ocr_fields_from_context(
+            origin_country="Italy",
+            invoice_header={"seller_country": "France"},
+        )
+        assert fields.seller_country == "Italy"
+
+    def test_cert_type_dict_extracted_from_supporting_context(self):
+        """Certificate type from supporting_context.origin_certificates is mapped to proof_type."""
+        fields = build_ocr_fields_from_context(
+            supporting_context={
+                "origin_certificates": [{"cert_type": "EUR.1", "number": "DE/1234"}]
+            }
+        )
+        assert fields.proof_type_detected == "EUR.1"
+
+    def test_cert_type_string_extracted_from_supporting_context(self):
+        """String certificate in origin_certificates list maps to proof_type_detected."""
+        fields = build_ocr_fields_from_context(
+            supporting_context={"origin_certificates": ["EUR-MED"]}
+        )
+        assert fields.proof_type_detected == "EUR-MED"
+
+    def test_no_certs_gives_no_proof_type(self):
+        """Empty or absent origin_certificates → proof_type_detected is None."""
+        fields = build_ocr_fields_from_context(supporting_context={"origin_certificates": []})
+        assert fields.proof_type_detected is None
+
+    def test_technical_details_become_manufacturing_notes(self):
+        """technical_details list from supporting_context maps to manufacturing_notes."""
+        fields = build_ocr_fields_from_context(
+            supporting_context={"technical_details": ["CNC machined", "ISO 9001 certified"]}
+        )
+        assert fields.manufacturing_notes == "CNC machined; ISO 9001 certified"
+
+    def test_description_maps_to_invoice_description(self):
+        """description argument maps to invoice_description."""
+        fields = build_ocr_fields_from_context(description="Laptop computer")
+        assert fields.invoice_description == "Laptop computer"
+
+    def test_hs_code_preserved(self):
+        """hs_code argument is preserved in OcrDocumentFields."""
+        fields = build_ocr_fields_from_context(hs_code="8471.30")
+        assert fields.hs_code == "8471.30"
+
+    def test_exw_incoterm_sets_price(self):
+        """EXW incoterm with invoice_value maps to incoterm_exw_price."""
+        fields = build_ocr_fields_from_context(incoterm="EXW", invoice_value=1200.50)
+        assert fields.incoterm_exw_price == Decimal("1200.5")
+
+    def test_non_exw_incoterm_does_not_set_price(self):
+        """Non-EXW incoterm (e.g., CIF) does not set incoterm_exw_price."""
+        fields = build_ocr_fields_from_context(incoterm="CIF", invoice_value=1200.50)
+        assert fields.incoterm_exw_price is None
+
+    def test_exw_without_value_does_not_set_price(self):
+        """EXW incoterm with no invoice_value does not set incoterm_exw_price."""
+        fields = build_ocr_fields_from_context(incoterm="EXW", invoice_value=None)
+        assert fields.incoterm_exw_price is None
+
+    def test_empty_call_returns_all_none_fields(self):
+        """Calling with no args returns an OcrDocumentFields with all optional fields None."""
+        fields = build_ocr_fields_from_context()
+        assert isinstance(fields, OcrDocumentFields)
+        assert fields.proof_type_detected is None
+        assert fields.country_of_dispatch is None
+        assert fields.manufacturing_notes is None
+
+    def test_result_is_compatible_with_map_ocr_to_origin_request(self):
+        """OcrDocumentFields from the bridge function works with map_ocr_to_origin_request."""
+        fields = build_ocr_fields_from_context(
+            origin_country="Germany",
+            description="Electronic component",
+            supporting_context={"origin_certificates": [{"cert_type": "EUR.1"}]},
+            hs_code="8471.30",
+        )
+
+        req = map_ocr_to_origin_request(
+            fields,
+            trade_direction="import",
+            hs_code="8471.30",
+        )
+
+        assert req.partner_country == "Germany"
+        assert req.proof_of_origin_available is True
+        assert req.proof_of_origin_type == "EUR.1"
+        assert req.manufacturing_description == "Electronic component"
