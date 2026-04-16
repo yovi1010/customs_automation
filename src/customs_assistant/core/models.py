@@ -46,6 +46,7 @@ class OriginSubStage(str, Enum):
     """Sub-stages for conversational origin determination."""
 
     ASK_TARGET_MARKET = "ask_target_market"
+    ASK_TRADE_DIRECTION = "ask_trade_direction"  # ORIG-015: Direction question
     ASK_AGREEMENT = "ask_agreement"
     ASK_PROOF = "ask_proof"  # ORIG-012: Proof check sub-stage
     ASK_CONSULT = "ask_consult"  # ORIG-012: Consult prompt for import
