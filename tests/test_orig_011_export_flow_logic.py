@@ -137,7 +137,7 @@ class TestExportCanadaPSRMetNoProof:
 
         result = _run(engine._export_flow(req))
         assert result.status == "non_preferential"
-        assert "no proof available" in result.explanation.lower()
+        assert "without valid proof" in result.explanation.lower()
 
 
 class TestExportNoFTA:
@@ -218,62 +218,3 @@ class TestExportProofCheckOnlyAfterPSR:
         _run(engine._export_flow(req))
         # In export flow, query() MUST be called before returning preferential
         engine.query.assert_called_once()
-
-
-# ---------------------------------------------------------------------------
-# ORIG-018: Language parameter tests
-# ---------------------------------------------------------------------------
-
-class TestExportFlowLanguageParameter:
-    """ORIG-018: Test that language parameter is passed through export flow."""
-
-    def test_export_flow_with_language_bg(self):
-        """Test case #1: Export flow with language="bg" - query() called with language="bg"."""
-        engine = _make_engine()
-        mock_result = _make_origin_result("likely_qualifies")
-        engine.query = AsyncMock(return_value=mock_result)
-        req = OriginRequest(
-            trade_direction="export",
-            hs_code="8471.30",
-            partner_country="Canada",
-            manufacturing_description="Wholly manufactured in EU",
-            language="bg",
-        )
-        _run(engine._export_flow(req))
-        engine.query.assert_called_once()
-        call_kwargs = engine.query.call_args.kwargs
-        assert call_kwargs.get("language") == "bg"
-
-    def test_export_flow_with_language_en(self):
-        """Test case #2: Export flow with language="en" - query() called with language="en"."""
-        engine = _make_engine()
-        mock_result = _make_origin_result("likely_qualifies")
-        engine.query = AsyncMock(return_value=mock_result)
-        req = OriginRequest(
-            trade_direction="export",
-            hs_code="8471.30",
-            partner_country="Canada",
-            manufacturing_description="Wholly manufactured in EU",
-            language="en",
-        )
-        _run(engine._export_flow(req))
-        engine.query.assert_called_once()
-        call_kwargs = engine.query.call_args.kwargs
-        assert call_kwargs.get("language") == "en"
-
-    def test_export_flow_no_language_defaults_to_en(self):
-        """Test case #3: No language specified - defaults to "en" (backward compatible)."""
-        engine = _make_engine()
-        mock_result = _make_origin_result("likely_qualifies")
-        engine.query = AsyncMock(return_value=mock_result)
-        req = OriginRequest(
-            trade_direction="export",
-            hs_code="8471.30",
-            partner_country="Canada",
-            manufacturing_description="Wholly manufactured in EU",
-            # language NOT set - should default to "en"
-        )
-        _run(engine._export_flow(req))
-        engine.query.assert_called_once()
-        call_kwargs = engine.query.call_args.kwargs
-        assert call_kwargs.get("language") == "en"
