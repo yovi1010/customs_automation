@@ -1121,7 +1121,9 @@ RULES:
 
         # Step 2 — Proof check
         if request.proof_of_origin_available is None:
-            proofs_list = ", ".join(accepted_proofs) if accepted_proofs else "proof of origin"
+            proofs_list = (
+                ", ".join(accepted_proofs) if accepted_proofs else "proof of origin"
+            )
             return OriginFlowResult(
                 status="proof_required",
                 trade_direction="import",
@@ -1268,24 +1270,6 @@ RULES:
             accepted_proofs = [
                 p.value for p in agreement_rules.proof_requirements.accepted_proofs
             ]
-
-        # Early check: manufacturing description is typically required for PSR analysis
-        # This provides a fast path before running the full PSR analysis
-        if not request.manufacturing_description:
-            return OriginFlowResult(
-                status="requires_more_info",
-                trade_direction="export",
-                agreement=agreement_name,
-                next_field="manufacturing_description",
-                next_question=(
-                    "Please describe the manufacturing or processing steps applied to the product "
-                    f"for export under {agreement_name} (e.g., 'assembled from imported components', "
-                    "'wholly manufactured')."
-                ),
-                accepted_proofs=accepted_proofs,
-                warnings=warnings,
-                explanation="Manufacturing description is required to assess product-specific rules (PSR).",
-            )
 
         # Step 2: PSR analysis (ORIG-002 four-step methodology)
         question = (

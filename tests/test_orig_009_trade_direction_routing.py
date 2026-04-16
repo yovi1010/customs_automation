@@ -37,6 +37,7 @@ from customs_assistant.origin.engine import OriginEngine
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _run(coro):
     """Run an async coroutine with a fresh event loop (isolated from other tests)."""
     loop = asyncio.new_event_loop()
@@ -49,7 +50,9 @@ def _run(coro):
 def _make_engine() -> OriginEngine:
     with (
         patch("customs_assistant.origin.engine.get_origin_config") as mock_config,
-        patch("customs_assistant.origin.engine.get_llm_provider", return_value=MagicMock()),
+        patch(
+            "customs_assistant.origin.engine.get_llm_provider", return_value=MagicMock()
+        ),
     ):
         mock_config.return_value.provider.value = "mock"
         mock_config.return_value.model = "mock"
@@ -57,17 +60,25 @@ def _make_engine() -> OriginEngine:
     return engine
 
 
-def _make_origin_result(status: str) -> OriginResult:
+def _make_origin_result(
+    status: str, missing_information: list[str] | None = None
+) -> OriginResult:
+    analysis_steps = {
+        "wholly_obtained_check": "No.",
+        "insufficient_operations_check": "Not triggered.",
+        "psr_check": "Met." if status == "likely_qualifies" else "Not met.",
+        "tolerance_check": "Not reached.",
+    }
+
+    if status == "requires_more_info":
+        analysis_steps["psr_check"] = "Cannot determine - missing information."
+
     return OriginResult(
         hs_code="8471.30",
         agreement="EU-UK Trade and Cooperation Agreement",
         status=status,
-        analysis_steps={
-            "wholly_obtained_check": "No.",
-            "insufficient_operations_check": "Not triggered.",
-            "psr_check": "Met." if status == "likely_qualifies" else "Not met.",
-            "tolerance_check": "Not reached.",
-        },
+        analysis_steps=analysis_steps,
+        missing_information=missing_information or [],
         confidence=ConfidenceLevel.HIGH,
         explanation="Test explanation.",
         warnings=[],
@@ -78,14 +89,19 @@ def _make_origin_result(status: str) -> OriginResult:
 # Model tests
 # ---------------------------------------------------------------------------
 
+
 class TestOriginRequestModel:
     def test_minimal_import(self):
-        req = OriginRequest(trade_direction="import", hs_code="8471.30", partner_country="UK")
+        req = OriginRequest(
+            trade_direction="import", hs_code="8471.30", partner_country="UK"
+        )
         assert req.trade_direction == "import"
         assert req.hs_code == "8471.30"
 
     def test_minimal_export(self):
-        req = OriginRequest(trade_direction="export", hs_code="6203.42", partner_country="Japan")
+        req = OriginRequest(
+            trade_direction="export", hs_code="6203.42", partner_country="Japan"
+        )
         assert req.trade_direction == "export"
 
     def test_all_optional_fields_default_none(self):
@@ -172,6 +188,7 @@ class TestOriginFlowResultModel:
 # determine_origin — delegation
 # ---------------------------------------------------------------------------
 
+
 class TestDetermineOriginDelegation:
     def test_delegates_import(self):
         engine = _make_engine()
@@ -180,11 +197,15 @@ class TestDetermineOriginDelegation:
 
         async def fake_import(r):
             called["import"] = True
-            return OriginFlowResult(status="requires_more_info", trade_direction="import")
+            return OriginFlowResult(
+                status="requires_more_info", trade_direction="import"
+            )
 
         async def fake_export(r):
             called["export"] = True
-            return OriginFlowResult(status="requires_more_info", trade_direction="export")
+            return OriginFlowResult(
+                status="requires_more_info", trade_direction="export"
+            )
 
         engine._import_flow = fake_import
         engine._export_flow = fake_export
@@ -200,11 +221,15 @@ class TestDetermineOriginDelegation:
 
         async def fake_import(r):
             called["import"] = True
-            return OriginFlowResult(status="requires_more_info", trade_direction="import")
+            return OriginFlowResult(
+                status="requires_more_info", trade_direction="import"
+            )
 
         async def fake_export(r):
             called["export"] = True
-            return OriginFlowResult(status="requires_more_info", trade_direction="export")
+            return OriginFlowResult(
+                status="requires_more_info", trade_direction="export"
+            )
 
         engine._import_flow = fake_import
         engine._export_flow = fake_export
@@ -217,6 +242,7 @@ class TestDetermineOriginDelegation:
 # ---------------------------------------------------------------------------
 # Ticket test case #1: import, no partner_country → requires_more_info
 # ---------------------------------------------------------------------------
+
 
 class TestImportFlowMissingCountry:
     """Ticket test #1: trade_direction='import', no partner_country."""
@@ -249,6 +275,7 @@ class TestImportFlowMissingCountry:
 # ---------------------------------------------------------------------------
 # Ticket test case #2: export, country with no FTA → no_agreement
 # ---------------------------------------------------------------------------
+
 
 class TestExportFlowNoAgreement:
     """Ticket test #2: trade_direction='export', country with no FTA."""
@@ -298,6 +325,7 @@ class TestExportFlowNoAgreement:
 # ---------------------------------------------------------------------------
 # Ticket test case #3: full import with proof → preferential
 # ---------------------------------------------------------------------------
+
 
 class TestImportFlowWithProof:
     """ORIG-010: proof=True → preferential immediately (no PSR analysis needed)."""
@@ -356,6 +384,7 @@ class TestImportFlowWithProof:
 # Import flow intermediate states
 # ---------------------------------------------------------------------------
 
+
 class TestImportFlowProofRequired:
     def test_proof_required_when_available_is_none(self):
         engine = _make_engine()
@@ -399,6 +428,7 @@ class TestImportFlowProofRequired:
 # Export flow intermediate & final states
 # ---------------------------------------------------------------------------
 
+
 class TestExportFlow:
     def test_missing_country(self):
         engine = _make_engine()
@@ -408,13 +438,22 @@ class TestExportFlow:
         assert result.next_field == "partner_country"
 
     def test_missing_manufacturing_description(self):
+        """Test that query() determines if manufacturing_description is needed."""
         engine = _make_engine()
+        # ORIG-016: The gate was removed - now query() determines if
+        # manufacturing_description is needed.
+        engine.query = AsyncMock(
+            return_value=_make_origin_result(
+                "requires_more_info", missing_information=["manufacturing description"]
+            )
+        )
         req = OriginRequest(
             trade_direction="export",
             hs_code="6203.42",
             partner_country="Japan",
         )
         result = _run(engine._export_flow(req))
+        # query() was called and determined that manufacturing_description is needed
         assert result.status == "requires_more_info"
         assert result.next_field == "manufacturing_description"
 
@@ -432,7 +471,9 @@ class TestExportFlow:
 
     def test_conditions_not_met(self):
         engine = _make_engine()
-        engine.query = AsyncMock(return_value=_make_origin_result("likely_does_not_qualify"))
+        engine.query = AsyncMock(
+            return_value=_make_origin_result("likely_does_not_qualify")
+        )
         req = OriginRequest(
             trade_direction="export",
             hs_code="6203.42",
@@ -459,6 +500,7 @@ class TestExportFlow:
 # Agreement slug override
 # ---------------------------------------------------------------------------
 
+
 class TestAgreementSlugOverride:
     def test_explicit_slug_bypasses_extraction(self):
         engine = _make_engine()
@@ -472,4 +514,7 @@ class TestAgreementSlugOverride:
         result = _run(engine._import_flow(req))
         # Should find the explicit agreement and proceed to proof_required
         assert result.status == "proof_required"
-        assert "EU-UK" in (result.agreement or "") or "uk" in (result.agreement or "").lower()
+        assert (
+            "EU-UK" in (result.agreement or "")
+            or "uk" in (result.agreement or "").lower()
+        )
