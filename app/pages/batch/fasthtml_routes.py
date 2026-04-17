@@ -132,8 +132,17 @@ def ConfidenceSummary(items):
     )
 
 
-def ItemDetailPanel(job_id: str, idx: int, item) -> object:
-    """Inline side panel for batch item details (replaces Bootstrap offcanvas)."""
+def ItemDetailPanel(
+    job_id: str, idx: int, item, show_add_details: bool = False
+) -> object:
+    """Inline side panel for batch item details (replaces Bootstrap offcanvas).
+
+    Args:
+        job_id: The batch job ID
+        idx: Index of the item in the job
+        item: The item data
+        show_add_details: Whether to show the chat input interface
+    """
     d = (
         item
         if isinstance(item, dict)
@@ -182,6 +191,9 @@ def ItemDetailPanel(job_id: str, idx: int, item) -> object:
 
     # Reviewed status
     is_reviewed = d.get("status") == "reviewed" or d.get("reviewed_at") is not None
+
+    # Resolved state (accepted as-is)
+    is_resolved = d.get("resolution_status") == "resolved"
 
     return Div(
         Div(
@@ -236,14 +248,75 @@ def ItemDetailPanel(job_id: str, idx: int, item) -> object:
                                 I(cls="bi bi-plus-circle me-1"),
                                 "Add Details",
                                 cls="vibe-batch-action-btn vibe-batch-action-primary",
+                                hx_post=f"/batch/item/{job_id}/{idx}/add-details",
+                                hx_target="#detail-panel-container",
                             ),
                             cls="vibe-batch-clarification-actions",
                         ),
                         cls="vibe-batch-clarification-alert",
                     )
-                    if needs_clarification and not is_reviewed
+                    if needs_clarification
+                    and not is_reviewed
+                    and not is_resolved
+                    and not show_add_details
                     else None
                 ),
+                # Add Details Chat Interface
+                Div(
+                    Div(
+                        P(
+                            "Provide additional details to clarify this item:",
+                            cls="mb-2 text-sm font-medium text-slate-700",
+                        ),
+                        Textarea(
+                            name="additional_details",
+                            placeholder="Describe the product material, function, intended use, or any other relevant details...",
+                            cls="vibe-batch-details-textarea",
+                            rows="4",
+                        ),
+                        Div(
+                            Button(
+                                "Cancel",
+                                cls="vibe-batch-action-btn vibe-batch-action-ghost",
+                                hx_post=f"/batch/item/{job_id}/{idx}/detail",
+                                hx_target="#detail-panel-container",
+                            ),
+                            Button(
+                                I(cls="bi bi-check-circle me-1"),
+                                "Submit",
+                                cls="vibe-batch-action-btn vibe-batch-action-primary",
+                                hx_post=f"/batch/item/{job_id}/{idx}/submit-details",
+                                hx_target="#detail-panel-container",
+                            ),
+                            cls="vibe-batch-clarification-actions mt-3",
+                        ),
+                        cls="vibe-batch-add-details-form",
+                    ),
+                    cls="vibe-batch-clarification-alert vibe-batch-add-details-alert",
+                )
+                if needs_clarification
+                and not is_reviewed
+                and not is_resolved
+                and show_add_details
+                else None,
+                # Resolved State (Accepted as-is)
+                Div(
+                    Div(
+                        Div(
+                            I(cls="bi bi-check-circle-fill me-2"),
+                            Span("Resolved", cls="fw-semibold"),
+                            cls="text-emerald-700 mb-2",
+                        ),
+                        P(
+                            "This item has been accepted as-is.",
+                            cls="text-sm text-slate-600 mb-0",
+                        ),
+                        cls="text-center py-3",
+                    ),
+                    cls="vibe-batch-resolved-alert",
+                )
+                if is_resolved
+                else None,
                 # Classification Hierarchy
                 Div(
                     Div(
@@ -357,7 +430,7 @@ def ConfidencePill(conf, is_skeleton=False):
     return Span(conf.upper() if isinstance(conf, str) else "N/A", cls=cls)
 
 
-def _build_review_rows(job_id: str, items: list) -> list:
+def _build_review_rows(job_id: str, items: list, active_idx: int = None) -> list:
     """Build table row elements from items — skeleton for pending, real data for done."""
     rows = []
     for idx, item in enumerate(items):
@@ -385,8 +458,14 @@ def _build_review_rows(job_id: str, items: list) -> list:
                     Td(Div(cls="table-skeleton-text table-skeleton-text-lg")),
                     Td(Div(cls="table-skeleton-badge")),
                     Td(Div(cls="table-skeleton-text table-skeleton-text-sm")),
-                    Td(Div(cls="table-skeleton-text table-skeleton-text-xs"), cls="text-end"),
-                    Td(Div(cls="table-skeleton-text table-skeleton-text-xs"), cls="text-end"),
+                    Td(
+                        Div(cls="table-skeleton-text table-skeleton-text-xs"),
+                        cls="text-end",
+                    ),
+                    Td(
+                        Div(cls="table-skeleton-text table-skeleton-text-xs"),
+                        cls="text-end",
+                    ),
                     cls="skeleton-row",
                 )
             )
@@ -396,23 +475,68 @@ def _build_review_rows(job_id: str, items: list) -> list:
                 conf = conf.name.lower()
             elif hasattr(conf, "value"):
                 conf = conf.value.lower()
+
+            # Determine row classes based on active state
+            row_cls = "review-table-row"
+            if active_idx == idx:
+                row_cls += " review-table-row-active"
+
+            # Check if item is resolved (accepted as-is or details submitted)
+            is_resolved = d.get("resolution_status") == "resolved"
+
+            # Clarification column - muted when resolved
+            clarification_val = d.get("clarification") or d.get("clarification_needed")
+            if is_resolved:
+                clarification_cell = Td(
+                    Div(
+                        I(cls="bi bi-check-circle-fill me-1 text-emerald-600"),
+                        Span("Resolved", cls="text-emerald-700 fw-medium"),
+                        cls="d-flex align-items-center gap-1",
+                    ),
+                    cls="text-truncate",
+                    style="max-width: 300px;",
+                )
+            elif clarification_val:
+                clarification_cell = Td(
+                    clarification_val,
+                    cls="text-amber-600 text-truncate",
+                    style="max-width: 300px; color: #d97706; font-size: 0.75rem;",
+                )
+            else:
+                clarification_cell = Td(
+                    "—", cls="text-truncate", style="max-width: 300px;"
+                )
+
             rows.append(
                 Tr(
-                    Td(Input(type="checkbox", cls="form-check-input")),
-                    Td(d.get("description", ""), cls="text-truncate", style="max-width: 250px; font-weight: 500;"),
-                    Td(d.get("taric_code", ""), style="font-family: monospace; color: #4b5563;"),
                     Td(
-                        d.get("clarification") or d.get("clarification_needed") or "—",
-                        cls="text-amber-600 text-truncate",
-                        style="max-width: 300px; color: #d97706; font-size: 0.75rem;",
+                        Input(
+                            type="checkbox",
+                            cls="form-check-input review-table-checkbox",
+                            onclick="event.stopPropagation(); toggleRowSelection(this)",
+                        )
                     ),
+                    Td(
+                        d.get("description", ""),
+                        cls="text-truncate",
+                        style="max-width: 250px; font-weight: 500;",
+                    ),
+                    Td(
+                        d.get("taric_code", ""),
+                        style="font-family: monospace; color: #4b5563;",
+                    ),
+                    clarification_cell,
                     Td(ConfidencePill(conf)),
                     Td(d.get("origin_country") or "—"),
                     Td(str(d.get("invoice_value") or "—"), cls="text-end"),
-                    Td(str(d.get("duty_amount") or "—"), cls="text-end", style="font-weight: 600;"),
+                    Td(
+                        str(d.get("duty_amount") or "—"),
+                        cls="text-end",
+                        style="font-weight: 600;",
+                    ),
                     hx_get=f"/batch/item/{job_id}/{idx}/detail",
                     hx_target="#detail-panel-container",
-                    style="cursor: pointer;",
+                    cls=row_cls,
                 )
             )
     return rows
@@ -460,8 +584,14 @@ def ReviewProgressOob(job_id: str, job) -> tuple:
     is_complete = job.status == JobStatus.COMPLETE
     progress_pct = int((processed / max(total, 1)) * 100)
 
-    header = _build_progress_header(total, processed, is_complete, progress_pct, oob=True)
-    tbody = Tbody(*_build_review_rows(job_id, items), id="review-table-body", hx_swap_oob="outerHTML:#review-table-body")
+    header = _build_progress_header(
+        total, processed, is_complete, progress_pct, oob=True
+    )
+    tbody = Tbody(
+        *_build_review_rows(job_id, items),
+        id="review-table-body",
+        hx_swap_oob="outerHTML:#review-table-body",
+    )
 
     if is_complete:
         # Stop polling; trigger a clean final load via the review endpoint
@@ -492,6 +622,7 @@ def ReviewTable(
     is_progressive: bool = False,
     total_items: int = None,
     processed_items: int = None,
+    active_idx: int = None,
 ) -> object:
     """Modern version of the review table with inline side panel layout."""
     total = total_items or len(items)
@@ -503,12 +634,19 @@ def ReviewTable(
             if isinstance(item, dict)
             else getattr(item, "status", None)
         )
-        in ["success", "warning", "error", ItemStatus.SUCCESS, ItemStatus.WARNING, ItemStatus.ERROR]
+        in [
+            "success",
+            "warning",
+            "error",
+            ItemStatus.SUCCESS,
+            ItemStatus.WARNING,
+            ItemStatus.ERROR,
+        ]
     )
     is_complete = processed >= total and not is_progressive
     progress_pct = int((processed / max(total, 1)) * 100)
 
-    rows = _build_review_rows(job_id, items)
+    rows = _build_review_rows(job_id, items, active_idx=active_idx)
 
     poller = (
         Div(
@@ -577,7 +715,12 @@ def ReviewTable(
                             Thead(
                                 Tr(
                                     Th(
-                                        Input(type="checkbox", cls="form-check-input"),
+                                        Input(
+                                            type="checkbox",
+                                            cls="form-check-input",
+                                            id="select-all-checkbox",
+                                            title="Select all rows",
+                                        ),
                                         cls="w-10",
                                     ),
                                     Th("Description"),
@@ -604,6 +747,32 @@ def ReviewTable(
             id="review-table-container",
         ),
         poller,
+        Script("""
+            // Review Table checkbox selection handling
+            function toggleRowSelection(checkbox) {
+                const row = checkbox.closest('tr');
+                if (row) {
+                    row.classList.toggle('review-table-row-selected', checkbox.checked);
+                }
+            }
+
+            // Handle "select all" checkbox
+            document.addEventListener('change', function(e) {
+                if (e.target && e.target.matches('thead input[type="checkbox"]')) {
+                    const isChecked = e.target.checked;
+                    const table = e.target.closest('table');
+                    if (table) {
+                        const rowCheckboxes = table.querySelectorAll('tbody input[type="checkbox"]');
+                        rowCheckboxes.forEach(function(cb) {
+                            if (!cb.disabled) {
+                                cb.checked = isChecked;
+                                toggleRowSelection(cb);
+                            }
+                        });
+                    }
+                }
+            });
+        """),
     )
 
 
@@ -1446,7 +1615,12 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                             Thead(
                                 Tr(
                                     Th(
-                                        Input(type="checkbox", cls="form-check-input"),
+                                        Input(
+                                            type="checkbox",
+                                            cls="form-check-input",
+                                            id="select-all-checkbox",
+                                            title="Select all rows",
+                                        ),
                                         cls="w-10",
                                     ),
                                     Th("Description"),
