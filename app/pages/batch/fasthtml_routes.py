@@ -430,7 +430,7 @@ def ConfidencePill(conf, is_skeleton=False):
     return Span(conf.upper() if isinstance(conf, str) else "N/A", cls=cls)
 
 
-def _build_review_rows(job_id: str, items: list, active_idx: int = None) -> list:
+def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) -> list:
     """Build table row elements from items — skeleton for pending, real data for done."""
     rows = []
     for idx, item in enumerate(items):
@@ -620,9 +620,9 @@ def ReviewTable(
     items: list,
     filter_mode: str = "all",
     is_progressive: bool = False,
-    total_items: int = None,
-    processed_items: int = None,
-    active_idx: int = None,
+    total_items: int | None = None,
+    processed_items: int | None = None,
+    active_idx: int | None = None,
 ) -> object:
     """Modern version of the review table with inline side panel layout."""
     total = total_items or len(items)
