@@ -491,29 +491,50 @@ def OcrTextPanel(ocr_text: str) -> object:
                 "EXTRACTED TEXT",
                 cls="fw-bold small text-slate-500",
             ),
-            Span("EDITABLE", cls="badge bg-indigo-100 text-primary small"),
+            Div(
+                I(cls="bi bi-pencil-square me-1"),
+                Span("Click to edit", cls="small text-slate-500"),
+                cls="d-flex align-items-center edit-indicator",
+                id="edit-indicator",
+            ),
             cls="extracted-text-header",
         ),
         # Formatted Markdown View — rendered but contenteditable
         Div(
             Div(
-                id="ocr-markdown-preview",
-                cls="ocr-markdown-preview",
-                contenteditable="true",
-                spellcheck="false",
-            ),
-            # Hidden textarea carries the canonical text for form submission
-            Textarea(
-                ocr_text,
-                name="ocr_text",
-                id="ocr-text-hidden",
-                style="display:none;",
-                aria_hidden="true",
+                Div(
+                    id="ocr-markdown-preview",
+                    cls="ocr-markdown-preview",
+                    contenteditable="true",
+                    spellcheck="false",
+                ),
+                # Hidden textarea carries the canonical text for form submission
+                Textarea(
+                    ocr_text,
+                    name="ocr_text",
+                    id="ocr-text-hidden",
+                    style="display:none;",
+                    aria_hidden="true",
+                ),
+                # Floating Save Button — only shown when focused/modified
+                Button(
+                    I(cls="bi bi-check-circle me-1"),
+                    "Save Changes",
+                    cls="ocr-save-btn",
+                    id="ocr-save-btn",
+                    type="button",
+                ),
+                cls="ocr-text-container",
+                id="ocr-text-container",
             ),
             Script("""
 (function() {
     var preview = document.getElementById('ocr-markdown-preview');
     var hidden  = document.getElementById('ocr-text-hidden');
+    var container = document.getElementById('ocr-text-container');
+    var saveBtn = document.getElementById('ocr-save-btn');
+    var editIndicator = document.getElementById('edit-indicator');
+    var hasChanges = false;
 
     function renderMd(source) {
         if (!preview) return;
@@ -534,9 +555,40 @@ def OcrTextPanel(ocr_text: str) -> object:
     }
     init();
 
+    function showSaveUI() {
+        if (container) container.classList.add('focused');
+        if (saveBtn) saveBtn.classList.add('visible');
+        if (editIndicator) editIndicator.classList.add('active');
+    }
+
+    function hideSaveUI() {
+        if (container) container.classList.remove('focused');
+        if (saveBtn) saveBtn.classList.remove('visible');
+        if (editIndicator) editIndicator.classList.remove('active');
+    }
+
     if (preview) {
+        preview.addEventListener('focus', showSaveUI);
         preview.addEventListener('input', function() {
+            hasChanges = true;
             if (hidden) hidden.value = preview.innerText;
+            showSaveUI();
+        });
+        preview.addEventListener('blur', function() {
+            // Keep UI visible if changes were made
+            if (!hasChanges) hideSaveUI();
+        });
+    }
+
+    if (saveBtn) {
+        saveBtn.addEventListener('click', function() {
+            // Visual feedback — in real implementation this would trigger HTMX swap
+            saveBtn.classList.add('saving');
+            setTimeout(function() {
+                hasChanges = false;
+                hideSaveUI();
+                saveBtn.classList.remove('saving');
+            }, 500);
         });
     }
 
@@ -544,6 +596,8 @@ def OcrTextPanel(ocr_text: str) -> object:
         if (e.target && e.target.id === 'ocr-text-raw') {
             if (hidden) hidden.value = e.target.value;
             renderMd(e.target.value);
+            hasChanges = true;
+            showSaveUI();
         }
     });
 })();
@@ -553,12 +607,73 @@ def OcrTextPanel(ocr_text: str) -> object:
         ),
         # Raw View (editable textarea — full markdown source)
         Div(
-            Textarea(
-                ocr_text or "Loading extracted text...",
-                id="ocr-text-raw",
-                name="ocr_text_raw",
-                cls="extracted-text-area",
+            Div(
+                Textarea(
+                    ocr_text or "Loading extracted text...",
+                    id="ocr-text-raw",
+                    name="ocr_text_raw",
+                    cls="extracted-text-area",
+                ),
+                # Floating Save Button for raw view
+                Button(
+                    I(cls="bi bi-check-circle me-1"),
+                    "Save Changes",
+                    cls="ocr-save-btn",
+                    id="ocr-save-btn-raw",
+                    type="button",
+                ),
+                cls="ocr-text-container",
+                id="ocr-text-container-raw",
             ),
+            Script("""
+(function() {
+    var rawTextarea = document.getElementById('ocr-text-raw');
+    var container = document.getElementById('ocr-text-container-raw');
+    var saveBtn = document.getElementById('ocr-save-btn-raw');
+    var hidden = document.getElementById('ocr-text-hidden');
+    var preview = document.getElementById('ocr-markdown-preview');
+    var editIndicator = document.getElementById('edit-indicator');
+    var hasChanges = false;
+
+    function showSaveUI() {
+        if (container) container.classList.add('focused');
+        if (saveBtn) saveBtn.classList.add('visible');
+        if (editIndicator) editIndicator.classList.add('active');
+    }
+
+    function hideSaveUI() {
+        if (container) container.classList.remove('focused');
+        if (saveBtn) saveBtn.classList.remove('visible');
+        if (editIndicator) editIndicator.classList.remove('active');
+    }
+
+    if (rawTextarea) {
+        rawTextarea.addEventListener('focus', showSaveUI);
+        rawTextarea.addEventListener('input', function() {
+            hasChanges = true;
+            if (hidden) hidden.value = rawTextarea.value;
+            if (preview && typeof marked !== 'undefined') {
+                preview.innerHTML = marked.parse(rawTextarea.value);
+            }
+            showSaveUI();
+        });
+        rawTextarea.addEventListener('blur', function() {
+            if (!hasChanges) hideSaveUI();
+        });
+    }
+
+    if (saveBtn) {
+        saveBtn.addEventListener('click', function() {
+            saveBtn.classList.add('saving');
+            setTimeout(function() {
+                hasChanges = false;
+                hideSaveUI();
+                saveBtn.classList.remove('saving');
+            }, 500);
+        });
+    }
+})();
+"""),
             id="raw-view",
             style="display: none; flex-direction: column; flex: 1;",
         ),
