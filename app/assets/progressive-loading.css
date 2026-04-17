@@ -76,13 +76,23 @@ tr.skeleton-row td {
 }
 
 .progress-bar-fill.animated {
-    background: var(--vibe-blue-600) !important;
-    animation: vibe-progress-pulse 2s ease-in-out infinite !important;
+    background: #2563EB !important;
+    animation: vibe-progress-slide 2s linear infinite !important;
+    width: 30% !important;
 }
 
 .progress-bar-fill {
-    background: var(--vibe-blue-600);
+    background: #2563EB;
     transition: width 0.5s ease;
+}
+
+@keyframes vibe-progress-slide {
+    0% {
+        transform: translateX(-100%);
+    }
+    100% {
+        transform: translateX(333%);
+    }
 }
 
 /* Review table header with 8px Rule spacing */
