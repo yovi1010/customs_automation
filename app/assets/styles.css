@@ -699,7 +699,6 @@
     border-radius: 8px;
     border: 1px solid #e2e8f0;
     overflow: hidden;
-    /* UI-005: Center table with max-width on large screens */
     max-width: 1440px;
     margin: 0 auto;
     width: 100%;
@@ -727,7 +726,6 @@
     table-layout: fixed;
 }
 
-/* UI-005: Ensure table columns fit without horizontal scroll */
 .review-table th,
 .review-table td {
     overflow: hidden;

@@ -332,7 +332,7 @@ def ItemDetailPanel(
                                     cls="text-sm font-mono font-semibold text-slate-900",
                                 ),
                                 Div(desc, cls="text-xs text-slate-600 mt-1"),
-                                cls="mb-2 pl-4 border-l-2 border-slate-200",  # UI-006: 8px spacing between hierarchy items
+                                cls="mb-2 pl-4 border-l-2 border-slate-200",
                             )
                             for level, code, desc in hierarchy_items
                         ],
@@ -554,7 +554,6 @@ def _build_progress_header(
         status_icon = I(cls="bi bi-check-circle-fill me-1")
         status_text = "Processing Complete!"
         status_cls = "text-emerald-600 fw-medium small"
-        # UI-005: No progress bar when complete - remove the green line artifact
         progress_bar = None
     else:
         status_icon = I(cls="bi bi-arrow-repeat me-1 spin")

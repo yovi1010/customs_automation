@@ -1173,7 +1173,7 @@ a.navbar-brand-custom {
 }
 
 .vibe-hero-text {
-    font-size: 1.25rem !important; /* UI-006: Reduced from 2rem to 20px per design spec */
+    font-size: 1.25rem !important;
     font-weight: 700 !important;
     color: var(--vibe-blue-700) !important;
     letter-spacing: 0.025em !important;
@@ -2188,7 +2188,7 @@ a.navbar-brand-custom {
 .vibe-batch-detail-body {
     flex: 1 !important;
     overflow-y: auto !important;
-    padding: 1.5rem !important; /* UI-006: 24px internal padding per design spec */
+    padding: 1.5rem !important;
 }
 
 .vibe-batch-detail-section {
@@ -2277,16 +2277,7 @@ a.navbar-brand-custom {
     margin-left: 0.5rem !important;
     display: flex !important;
     flex-direction: column !important;
-    gap: 0.5rem !important; /* UI-006: 8px gap between hierarchy items */
-}
-
-/* UI-006: Hierarchy item spacing */
-.vibe-batch-hierarchy > div {
-    margin-bottom: 0.5rem !important; /* 8px between hierarchy lines */
-}
-
-.vibe-batch-hierarchy > div:last-child {
-    margin-bottom: 0 !important;
+    gap: 0.5rem !important;
 }
 
 .vibe-batch-val-row {
