@@ -40,8 +40,6 @@
     animation: table-skeleton-shimmer 1.5s ease-in-out infinite;
 }
 
-
-
 @keyframes table-skeleton-shimmer {
     0% { background-position: 200% 0; }
     100% { background-position: -200% 0; }
