@@ -9,7 +9,14 @@ import threading
 from datetime import date, datetime, timedelta
 from typing import Dict, Optional
 
-from customs_assistant.batch.models import BatchJob, ProcessedLineItem, UploadedInvoice, JobStatus, ConfidenceLevel, ItemStatus
+from customs_assistant.batch.models import (
+    BatchJob,
+    ProcessedLineItem,
+    UploadedInvoice,
+    JobStatus,
+    ConfidenceLevel,
+    ItemStatus,
+)
 from customs_assistant.core.session import CustomsAssistant
 from customs_assistant.core.config import get_settings
 from customs_assistant.batch.ocr import DocumentExtractor
@@ -25,37 +32,36 @@ class BatchProcessor:
     """
     Orchestrates batch processing of invoices.
     """
-    
+
     def __init__(self, requests_per_minute: Optional[int] = None):
         """
         Initialize batch processor.
-        
+
         Args:
-            requests_per_minute: API rate limit. If None, reads from config 
+            requests_per_minute: API rate limit. If None, reads from config
                                  (CUSTOMS_BATCH_RPM env var, default 30).
                                  Increase for paid API tiers.
         """
         self.jobs: Dict[str, BatchJob] = {}
         self._lock = threading.Lock()
         self.assistant = CustomsAssistant()
-        
+
         self.extractor = DocumentExtractor()
         self.classifier = BatchClassifier(self.assistant)
         self.valuator = BatchValuator()
         self.aggregator = ResultAggregator()
-        
+
         # Use provided RPM or fall back to config
         rpm = requests_per_minute or get_settings().batch_requests_per_minute
         self.rate_limiter = RateLimiter(rpm)
         logger.info(f"BatchProcessor initialized with {rpm} RPM limit")
-        
+
     def _cleanup_stale_jobs(self, max_age_minutes: int = 120):
         """Remove jobs older than max_age_minutes."""
         cutoff_time = datetime.now() - timedelta(minutes=max_age_minutes)
         with self._lock:
             stale_keys = [
-                jid for jid, job in self.jobs.items()
-                if job.last_accessed < cutoff_time
+                jid for jid, job in self.jobs.items() if job.last_accessed < cutoff_time
             ]
             for jid in stale_keys:
                 del self.jobs[jid]
@@ -68,7 +74,12 @@ class BatchProcessor:
             self.jobs.clear()
             logger.info("Cleared all batch jobs manually.")
 
-    def submit_job(self, invoice: UploadedInvoice, origin_config: Optional[dict] = None, language: str = "en") -> str:
+    def submit_job(
+        self,
+        invoice: UploadedInvoice,
+        origin_config: Optional[dict] = None,
+        language: str = "en",
+    ) -> str:
         """
         Submit an invoice for batch processing.
         Returns job_id.
@@ -84,20 +95,18 @@ class BatchProcessor:
             job.trade_direction = origin_config.get("trade_direction")
         if invoice.transport_data:
             job.transport_data = invoice.transport_data
-            
+
         with self._lock:
             self.jobs[job_id] = job
-        
+
         # Start processing in background thread
         thread = threading.Thread(
-            target=self._run_async_job,
-            args=(job_id, invoice),
-            daemon=True
+            target=self._run_async_job, args=(job_id, invoice), daemon=True
         )
         thread.start()
-        
+
         return job_id
-    
+
     def _run_async_job(self, job_id: str, invoice: UploadedInvoice):
         """Run async processing in a new event loop (for thread safety)."""
         loop = asyncio.new_event_loop()
@@ -109,16 +118,18 @@ class BatchProcessor:
             try:
                 # Shutdown async generators
                 loop.run_until_complete(loop.shutdown_asyncgens())
-                
+
                 # Give pending tasks a chance to complete
                 pending = asyncio.all_tasks(loop)
                 if pending:
-                    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+                    loop.run_until_complete(
+                        asyncio.gather(*pending, return_exceptions=True)
+                    )
             except Exception as e:
                 logger.debug(f"Error during event loop cleanup: {e}")
             finally:
                 loop.close()
-        
+
     def get_job(self, job_id: str) -> Optional[BatchJob]:
         """Get job status and results."""
         with self._lock:
@@ -126,14 +137,14 @@ class BatchProcessor:
             if job:
                 job.last_accessed = datetime.now()
             return job
-        
+
     def update_item(self, job_id: str, line_number: int, updates: Dict) -> bool:
         """Update a specific line item (user edit)."""
         with self._lock:
             job = self.jobs.get(job_id)
             if not job:
                 return False
-                
+
             for item in job.items:
                 if item.line_number == line_number:
                     # Update fields
@@ -141,46 +152,62 @@ class BatchProcessor:
                     for k, v in updates.items():
                         if hasattr(item, k):
                             # Convert string confidence values to enum
-                            if k in ('classification_confidence', 'origin_confidence', 'valuation_confidence') and isinstance(v, str):
+                            if k in (
+                                "classification_confidence",
+                                "origin_confidence",
+                                "valuation_confidence",
+                            ) and isinstance(v, str):
                                 try:
                                     v = ConfidenceLevel(v.lower())
                                 except ValueError:
-                                    logger.warning(f"Invalid confidence value '{v}' for {k}")
+                                    logger.warning(
+                                        f"Invalid confidence value '{v}' for {k}"
+                                    )
                                     continue
                             setattr(item, k, v)
                     return True
             return False
 
     async def _process_job(self, job_id: str, invoice: UploadedInvoice):
-        """Main processing pipeline."""
+        """Main processing pipeline with progressive updates."""
         with self._lock:
             job = self.jobs[job_id]
-        
+
         try:
             # 1. Extract Items (OCR/LLM)
             logger.info(f"Extracting items from invoice {invoice.filename}")
-            raw_items, invoice_date = await self.extractor.extract_items(invoice, rate_limiter=self.rate_limiter)
-            
+            raw_items, invoice_date = await self.extractor.extract_items(
+                invoice, rate_limiter=self.rate_limiter
+            )
+
             # Store invoice date on job (fall back to today if not extracted)
             with self._lock:
                 job.invoice_date = invoice_date or date.today()
             if not invoice_date:
-                logger.warning(f"Invoice date not extracted from {invoice.filename}, using today's date")
-            
+                logger.warning(
+                    f"Invoice date not extracted from {invoice.filename}, using today's date"
+                )
+
             # 1b. Extract structured context from supporting documents (one-time)
             # Use supporting_docs_context (full text incl. transport invoices) for freight split detection;
             # fall back to additional_context (goods-only) if not available
-            ctx_for_support = invoice.supporting_docs_context or invoice.additional_context
+            ctx_for_support = (
+                invoice.supporting_docs_context or invoice.additional_context
+            )
             if ctx_for_support and len(ctx_for_support.strip()) > 20:
-                logger.info(f"Extracting structured context from supporting docs ({len(ctx_for_support)} chars)")
-                job_supporting_context = await self.valuator.extract_supporting_context(ctx_for_support)
+                logger.info(
+                    f"Extracting structured context from supporting docs ({len(ctx_for_support)} chars)"
+                )
+                job_supporting_context = await self.valuator.extract_supporting_context(
+                    ctx_for_support
+                )
                 with self._lock:
                     job.supporting_context = job_supporting_context
-            
+
             with self._lock:
                 job.total_items = len(raw_items)
             logger.info(f"Extracted {job.total_items} items")
-            
+
             # Create initial ProcessedLineItems
             for i, raw in enumerate(raw_items, 1):
                 item = ProcessedLineItem(
@@ -189,54 +216,91 @@ class BatchProcessor:
                     invoice_value=raw.get("value"),
                     currency=raw.get("currency", "EUR"),
                     incoterm=raw.get("incoterm"),
-                    origin_country=raw.get("origin_country")
+                    origin_country=raw.get("origin_country"),
                 )
-                logger.debug(f"Extracted item {i}: desc='{item.description[:80]}', "
-                            f"value={item.invoice_value}, currency={item.currency}, "
-                            f"incoterm={item.incoterm}, origin={item.origin_country}")
+                logger.debug(
+                    f"Extracted item {i}: desc='{item.description[:80]}', "
+                    f"value={item.invoice_value}, currency={item.currency}, "
+                    f"incoterm={item.incoterm}, origin={item.origin_country}"
+                )
                 with self._lock:
                     job.items.append(item)
-            
+
             # 2. Process each item with rate limiting and bounded concurrency
-            results = []
             # Use a semaphore to limit concurrent in-flight items
             concurrency_limit = 10
             semaphore = asyncio.Semaphore(concurrency_limit)
+            completed_count = 0
 
-            async def process_with_limit(idx: int, item: ProcessedLineItem) -> ProcessedLineItem | Exception:
-                logger.info(f"Processing item {idx + 1}/{len(job.items)}: {item.description[:50]}...")
-                # Rate limit first, before acquiring concurrency slot, so we don't block other tasks
+            async def process_with_limit_and_notify(
+                idx: int, item: ProcessedLineItem
+            ) -> ProcessedLineItem | Exception:
+                """Process item and update progress incrementally."""
+                logger.info(
+                    f"Processing item {idx + 1}/{len(job.items)}: {item.description[:50]}..."
+                )
                 await self.rate_limiter.acquire()
                 async with semaphore:
                     try:
-                        return await self._process_single_item(item, job=job)
+                        result = await self._process_single_item(item, job=job)
+                        # Update processed count incrementally
+                        nonlocal completed_count
+                        with self._lock:
+                            completed_count += 1
+                            job.processed_items = completed_count
+                            # Update item status based on result
+                            if isinstance(result, ProcessedLineItem):
+                                if result.taric_code == "0000000000":
+                                    result.status = ItemStatus.WARNING
+                                    result.error_message = (
+                                        "Classification failed - placeholder TARIC code"
+                                    )
+                                else:
+                                    result.status = ItemStatus.SUCCESS
+                        logger.info(
+                            f"Completed item {idx + 1}/{len(job.items)} ({completed_count} total)"
+                        )
+                        return result
                     except Exception as e:
                         logger.error(f"Item {idx + 1} raised exception: {e}")
+                        with self._lock:
+                            completed_count += 1
+                            job.processed_items = completed_count
+                            item.status = ItemStatus.ERROR
+                            item.error_message = str(e)
                         return e
 
-            # Gather all item processing tasks concurrently
-            tasks = [process_with_limit(idx, item) for idx, item in enumerate(job.items)]
+            # Process all items concurrently and aggregate results
+            tasks = [
+                process_with_limit_and_notify(idx, item)
+                for idx, item in enumerate(job.items)
+            ]
             results = await asyncio.gather(*tasks)
-            
-            # Update job with results
+
+            # Final aggregation and status update
             with self._lock:
                 self.aggregator.aggregate(job, results)
-            
+
         except Exception as e:
             logger.error(f"Job {job_id} failed completely: {e}", exc_info=True)
             with self._lock:
                 job.status = JobStatus.ERROR
                 job.error = str(e)
 
-    async def _process_single_item(self, item: ProcessedLineItem, job: Optional[BatchJob] = None, language: Optional[str] = None):
+    async def _process_single_item(
+        self,
+        item: ProcessedLineItem,
+        job: Optional[BatchJob] = None,
+        language: Optional[str] = None,
+    ):
         """Process a single line item: Classify -> ECJ -> Origin -> Valuation."""
         # Note: the `assistant` object passed to inner classifiers is created
         # and managed inside BatchClassifier.
-        
+
         # 1. Classification & Origin
         item = await self.classifier.classify_item(item, job=job, language=language)
-        
+
         # 2. Valuation
         item = await self.valuator.valuate_item(item, job=job, language=language)
-        
+
         return item

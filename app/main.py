@@ -40,10 +40,12 @@ from app.pages.batch.fasthtml_routes import (
     UploadProgressContainer,
     OcrLoadingContainer,
     ReviewTable,
+    ProgressiveReviewTable,
     OcrVerificationPanel,
     OcrTextPanel,
     ItemDetailPanel,
 )
+from customs_assistant.batch.models import JobStatus, ItemStatus
 import datetime
 import asyncio
 import json
@@ -95,6 +97,7 @@ hdrs = (
     ),
     Link(rel="stylesheet", href="/assets/styles.css?v=1.4"),
     Link(rel="stylesheet", href="/assets/custom.css?v=2.3"),
+    Link(rel="stylesheet", href="/assets/progressive-loading.css?v=1.0"),
     Script(src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"),
     Script(src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"),
     # Global tab-switcher for the OCR verify screen.  Defined here (in <head>) so
@@ -1125,8 +1128,8 @@ def get(job_id: str):
             job_id, status_text="Job not found...", completed=True
         )
 
-    if job.status == "complete":
-        # Show the success state (checkmark + green bar).  The component itself
+    if job.status == JobStatus.COMPLETE:
+        # Show the success state (checkmark + green bar). The component itself
         # triggers a load-delayed HTMX request that swaps in the ReviewTable
         # after 600 ms (Ticket 3.2).
         return UploadProgressContainer(
@@ -1134,7 +1137,7 @@ def get(job_id: str):
             status_text="All items classified successfully.",
             success=True,
         )
-    elif job.status == "error":
+    elif job.status == JobStatus.ERROR:
         return UploadProgressContainer(
             job_id, status_text=f"Error: {job.error}", completed=True
         )
@@ -1149,11 +1152,31 @@ def get(job_id: str):
 
 @rt("/batch/review/{job_id}")
 def get(job_id: str):
-    """Return the ReviewTable fragment for the completed job (Ticket 3.2)."""
+    """Return the ReviewTable fragment for the job - now with progressive loading."""
+    from customs_assistant.batch.models import JobStatus
+
     job = batch_processor.get_job(job_id)
-    if not job or job.status != "complete":
+    if not job:
         return ""
-    return ReviewTable(job_id, job.items)
+    # Use progressive loading which works for both processing and complete states
+    return ProgressiveReviewTable(job_id, job)
+
+
+@rt("/batch/progress/{job_id}")
+def get(job_id: str):
+    """Poll endpoint for progressive loading - returns updated table fragment."""
+    from customs_assistant.batch.models import JobStatus
+
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return ""
+
+    # If job is complete, stop polling and show final table
+    if job.status == JobStatus.COMPLETE:
+        return ReviewTable(job_id, job.items)
+
+    # If still processing, continue polling
+    return ProgressiveReviewTable(job_id, job)
 
 
 from starlette.responses import PlainTextResponse

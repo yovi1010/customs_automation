@@ -5,6 +5,7 @@ from customs_assistant.batch.models import (
     ProcessedLineItem,
     ItemStatus,
     ConfidenceLevel,
+    JobStatus,
 )
 
 # Bootstrap Helper Components
@@ -329,19 +330,67 @@ def ItemDetailPanel(job_id: str, idx: int, item) -> object:
     )
 
 
-def ReviewTable(job_id: str, items: list, filter_mode: str = "all") -> object:
-    """Modern version of the review table with inline side panel layout."""
+def SkeletonRow():
+    """Generate a skeleton loader row for pending items."""
+    return Tr(
+        Td(Div(cls="table-skeleton-checkbox")),
+        Td(Div(cls="table-skeleton-text table-skeleton-text-lg")),
+        Td(Div(cls="table-skeleton-text table-skeleton-text-md")),
+        Td(Div(cls="table-skeleton-text table-skeleton-text-lg")),
+        Td(Div(cls="table-skeleton-badge")),
+        Td(Div(cls="table-skeleton-text table-skeleton-text-sm")),
+        Td(Div(cls="table-skeleton-text table-skeleton-text-xs"), cls="text-end"),
+        Td(Div(cls="table-skeleton-text table-skeleton-text-xs"), cls="text-end"),
+        cls="skeleton-row",
+    )
 
-    def ConfidencePill(conf):
-        cls = (
-            f"conf-pill conf-{conf}"
-            if conf in ["high", "medium", "low"]
-            else "badge bg-secondary"
+
+def ConfidencePill(conf, is_skeleton=False):
+    """Generate confidence pill or skeleton."""
+    if is_skeleton:
+        return Span(cls="skeleton-badge")
+    cls = (
+        f"conf-pill conf-{conf}"
+        if conf in ["high", "medium", "low"]
+        else "badge bg-secondary"
+    )
+    return Span(conf.upper() if isinstance(conf, str) else "N/A", cls=cls)
+
+
+def ReviewTable(
+    job_id: str,
+    items: list,
+    filter_mode: str = "all",
+    is_progressive: bool = False,
+    total_items: int = None,
+    processed_items: int = None,
+) -> object:
+    """Modern version of the review table with inline side panel layout.
+
+    Supports progressive loading where items are populated dynamically.
+    """
+    total = total_items or len(items)
+    processed = processed_items or sum(
+        1
+        for item in items
+        if (
+            item.get("status")
+            if isinstance(item, dict)
+            else getattr(item, "status", None)
         )
-        return Span(conf.upper(), cls=cls)
+        in [
+            "success",
+            "warning",
+            "error",
+            ItemStatus.SUCCESS,
+            ItemStatus.WARNING,
+            ItemStatus.ERROR,
+        ]
+    )
+    is_complete = processed >= total and not is_progressive
 
-    if not items:
-        return Div()
+    # Calculate progress percentage
+    progress_pct = int((processed / max(total, 1)) * 100)
 
     rows = []
     for idx, item in enumerate(items):
@@ -350,63 +399,120 @@ def ReviewTable(job_id: str, items: list, filter_mode: str = "all") -> object:
             if isinstance(item, dict)
             else (item.model_dump() if hasattr(item, "model_dump") else item.dict())
         )
-        conf = d.get("classification_confidence", "medium")
-        if hasattr(conf, "name"):
-            conf = conf.name.lower()
-        elif hasattr(conf, "value"):
-            conf = conf.value.lower()
 
-        rows.append(
-            Tr(
-                Td(Input(type="checkbox", cls="form-check-input")),
-                Td(
-                    d.get("description", ""),
-                    cls="text-truncate",
-                    style="max-width: 250px; font-weight: 500;",
-                ),
-                Td(
-                    d.get("taric_code", ""),
-                    style="font-family: monospace; color: #4b5563;",
-                ),
-                Td(
-                    d.get("clarification", "No clarification needed"),
-                    cls="text-amber-600 text-truncate",
-                    style="max-width: 300px; color: #d97706; font-size: 0.75rem;",
-                ),
-                Td(ConfidencePill(conf)),
-                Td(d.get("origin_country") or "—"),
-                Td(str(d.get("invoice_value") or "—"), cls="text-end"),
-                Td(
-                    str(d.get("duty_amount") or "—"),
-                    cls="text-end",
-                    style="font-weight: 600;",
-                ),
-                hx_get=f"/batch/item/{job_id}/{idx}/detail",
-                hx_target="#detail-panel-container",
-                style="cursor: pointer;",
+        # Check if item is still pending
+        status = d.get("status", ItemStatus.PENDING)
+        if hasattr(status, "value"):
+            status = status.value
+        elif hasattr(status, "name"):
+            status = status.name
+
+        is_pending = status in ["pending", ItemStatus.PENDING]
+
+        if is_pending:
+            # Show skeleton row for pending items
+            rows.append(
+                Tr(
+                    Td(Input(type="checkbox", cls="form-check-input", disabled=True)),
+                    Td(
+                        Div(cls="table-skeleton-text table-skeleton-text-lg"),
+                        cls="text-truncate",
+                        style="max-width: 250px;",
+                    ),
+                    Td(Div(cls="table-skeleton-text table-skeleton-text-md")),
+                    Td(Div(cls="table-skeleton-text table-skeleton-text-lg")),
+                    Td(Div(cls="table-skeleton-badge")),
+                    Td(Div(cls="table-skeleton-text table-skeleton-text-sm")),
+                    Td(
+                        Div(cls="table-skeleton-text table-skeleton-text-xs"),
+                        cls="text-end",
+                    ),
+                    Td(
+                        Div(cls="table-skeleton-text table-skeleton-text-xs"),
+                        cls="text-end",
+                    ),
+                    cls="skeleton-row",
+                )
             )
-        )
+        else:
+            # Show actual data for processed items
+            conf = d.get("classification_confidence", "medium")
+            if hasattr(conf, "name"):
+                conf = conf.name.lower()
+            elif hasattr(conf, "value"):
+                conf = conf.value.lower()
+
+            rows.append(
+                Tr(
+                    Td(Input(type="checkbox", cls="form-check-input")),
+                    Td(
+                        d.get("description", ""),
+                        cls="text-truncate",
+                        style="max-width: 250px; font-weight: 500;",
+                    ),
+                    Td(
+                        d.get("taric_code", ""),
+                        style="font-family: monospace; color: #4b5563;",
+                    ),
+                    Td(
+                        d.get("clarification") or d.get("clarification_needed") or "—",
+                        cls="text-amber-600 text-truncate",
+                        style="max-width: 300px; color: #d97706; font-size: 0.75rem;",
+                    ),
+                    Td(ConfidencePill(conf)),
+                    Td(d.get("origin_country") or "—"),
+                    Td(str(d.get("invoice_value") or "—"), cls="text-end"),
+                    Td(
+                        str(d.get("duty_amount") or "—"),
+                        cls="text-end",
+                        style="font-weight: 600;",
+                    ),
+                    hx_get=f"/batch/item/{job_id}/{idx}/detail",
+                    hx_target="#detail-panel-container",
+                    style="cursor: pointer;",
+                )
+            )
+
+    # Status message and styling based on completion
+    if is_complete:
+        status_icon = I(cls="bi bi-check-circle-fill me-1")
+        status_text = "Processing Complete!"
+        status_cls = "text-emerald-600 fw-medium small"
+        progress_bar_style = f"width: 100%; height: 8px;"
+        progress_bar_cls = "progress-bar-fill success"
+        header_cls = "p-4 border-bottom bg-slate-50/50"
+    else:
+        status_icon = I(cls="bi bi-arrow-repeat me-1 spin")
+        status_text = f"Processing {processed} of {total} documents..."
+        status_cls = "text-blue-600 fw-medium small"
+        progress_bar_style = f"width: {progress_pct}%; height: 8px;"
+        progress_bar_cls = "progress-bar-fill animated"
+        header_cls = "p-4 border-bottom bg-slate-50/50"
 
     return Div(
         WorkflowHeader("review"),
         Div(
+            # Header with progress
             Div(
                 Div(
-                    H3(f"{len(items)} docs processed", cls="h5 font-semibold mb-1"),
+                    H3(f"{total} docs to process", cls="h5 font-semibold mb-1"),
                     Div(
-                        Span(
-                            I(cls="bi bi-check-circle me-1"),
-                            "Processing Complete!",
-                            cls="text-emerald-600 fw-medium small",
-                        )
+                        status_icon,
+                        status_text,
+                        cls=status_cls,
                     ),
                     cls="mb-3 d-flex justify-content-between align-items-center",
                 ),
                 Div(
-                    Div(cls="progress-bar-fill w-100", style="height: 8px;"),
+                    Div(
+                        cls=progress_bar_cls,
+                        style=progress_bar_style,
+                    ),
                     cls="progress-bar-container w-100 mb-0",
                 ),
-                cls="p-4 border-bottom bg-slate-50/50",
+                cls=header_cls,
+                id="review-table-header",
+                hx_swap_oob="true" if is_progressive else None,
             ),
             # Main layout: table + detail panel
             Div(
@@ -415,7 +521,9 @@ def ReviewTable(job_id: str, items: list, filter_mode: str = "all") -> object:
                     Div(
                         Div(
                             Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
-                            ConfidenceSummary(items),
+                            ConfidenceSummary(items)
+                            if is_complete
+                            else Div("Processing...", cls="text-slate-500 small"),
                             cls="d-flex align-items-center",
                         ),
                         Div(
@@ -425,21 +533,27 @@ def ReviewTable(job_id: str, items: list, filter_mode: str = "all") -> object:
                                 cls="vibe-batch-export-btn",
                                 href=f"/batch/export/{job_id}/csv",
                                 download=True,
-                            ),
+                            )
+                            if is_complete
+                            else None,
                             A(
                                 I(cls="bi bi-download me-1"),
                                 "Excel",
                                 cls="vibe-batch-export-btn",
                                 href=f"/batch/export/{job_id}/excel",
                                 download=True,
-                            ),
+                            )
+                            if is_complete
+                            else None,
                             A(
                                 I(cls="bi bi-download me-1"),
                                 "XML",
                                 cls="vibe-batch-export-btn",
                                 href=f"/batch/export/{job_id}/xml",
                                 download=True,
-                            ),
+                            )
+                            if is_complete
+                            else None,
                             cls="d-flex gap-2",
                         ),
                         cls="d-flex justify-content-between align-items-center px-4 py-3 border-bottom",
@@ -462,7 +576,7 @@ def ReviewTable(job_id: str, items: list, filter_mode: str = "all") -> object:
                                     Th("Duty €", cls="text-end"),
                                 )
                             ),
-                            Tbody(*rows),
+                            Tbody(*rows, id="review-table-body"),
                             cls="review-table",
                         ),
                         cls="flex-1 overflow-auto",
@@ -474,6 +588,7 @@ def ReviewTable(job_id: str, items: list, filter_mode: str = "all") -> object:
                 cls="vibe-batch-review-layout",
             ),
             cls="review-table-card animate-in",
+            id="review-table-container",
         ),
     )
 
@@ -491,29 +606,50 @@ def OcrTextPanel(ocr_text: str) -> object:
                 "EXTRACTED TEXT",
                 cls="fw-bold small text-slate-500",
             ),
-            Span("EDITABLE", cls="badge bg-indigo-100 text-primary small"),
+            Div(
+                I(cls="bi bi-pencil-square me-1"),
+                Span("Click to edit", cls="small text-slate-500"),
+                cls="d-flex align-items-center edit-indicator",
+                id="edit-indicator",
+            ),
             cls="extracted-text-header",
         ),
         # Formatted Markdown View — rendered but contenteditable
         Div(
             Div(
-                id="ocr-markdown-preview",
-                cls="ocr-markdown-preview",
-                contenteditable="true",
-                spellcheck="false",
-            ),
-            # Hidden textarea carries the canonical text for form submission
-            Textarea(
-                ocr_text,
-                name="ocr_text",
-                id="ocr-text-hidden",
-                style="display:none;",
-                aria_hidden="true",
+                Div(
+                    id="ocr-markdown-preview",
+                    cls="ocr-markdown-preview",
+                    contenteditable="true",
+                    spellcheck="false",
+                ),
+                # Hidden textarea carries the canonical text for form submission
+                Textarea(
+                    ocr_text,
+                    name="ocr_text",
+                    id="ocr-text-hidden",
+                    style="display:none;",
+                    aria_hidden="true",
+                ),
+                # Floating Save Button — only shown when focused/modified
+                Button(
+                    I(cls="bi bi-check-circle me-1"),
+                    "Save Changes",
+                    cls="ocr-save-btn",
+                    id="ocr-save-btn",
+                    type="button",
+                ),
+                cls="ocr-text-container",
+                id="ocr-text-container",
             ),
             Script("""
 (function() {
     var preview = document.getElementById('ocr-markdown-preview');
     var hidden  = document.getElementById('ocr-text-hidden');
+    var container = document.getElementById('ocr-text-container');
+    var saveBtn = document.getElementById('ocr-save-btn');
+    var editIndicator = document.getElementById('edit-indicator');
+    var hasChanges = false;
 
     function renderMd(source) {
         if (!preview) return;
@@ -534,9 +670,40 @@ def OcrTextPanel(ocr_text: str) -> object:
     }
     init();
 
+    function showSaveUI() {
+        if (container) container.classList.add('focused');
+        if (saveBtn) saveBtn.classList.add('visible');
+        if (editIndicator) editIndicator.classList.add('active');
+    }
+
+    function hideSaveUI() {
+        if (container) container.classList.remove('focused');
+        if (saveBtn) saveBtn.classList.remove('visible');
+        if (editIndicator) editIndicator.classList.remove('active');
+    }
+
     if (preview) {
+        preview.addEventListener('focus', showSaveUI);
         preview.addEventListener('input', function() {
+            hasChanges = true;
             if (hidden) hidden.value = preview.innerText;
+            showSaveUI();
+        });
+        preview.addEventListener('blur', function() {
+            // Keep UI visible if changes were made
+            if (!hasChanges) hideSaveUI();
+        });
+    }
+
+    if (saveBtn) {
+        saveBtn.addEventListener('click', function() {
+            // Visual feedback — in real implementation this would trigger HTMX swap
+            saveBtn.classList.add('saving');
+            setTimeout(function() {
+                hasChanges = false;
+                hideSaveUI();
+                saveBtn.classList.remove('saving');
+            }, 500);
         });
     }
 
@@ -544,6 +711,8 @@ def OcrTextPanel(ocr_text: str) -> object:
         if (e.target && e.target.id === 'ocr-text-raw') {
             if (hidden) hidden.value = e.target.value;
             renderMd(e.target.value);
+            hasChanges = true;
+            showSaveUI();
         }
     });
 })();
@@ -553,12 +722,73 @@ def OcrTextPanel(ocr_text: str) -> object:
         ),
         # Raw View (editable textarea — full markdown source)
         Div(
-            Textarea(
-                ocr_text or "Loading extracted text...",
-                id="ocr-text-raw",
-                name="ocr_text_raw",
-                cls="extracted-text-area",
+            Div(
+                Textarea(
+                    ocr_text or "Loading extracted text...",
+                    id="ocr-text-raw",
+                    name="ocr_text_raw",
+                    cls="extracted-text-area",
+                ),
+                # Floating Save Button for raw view
+                Button(
+                    I(cls="bi bi-check-circle me-1"),
+                    "Save Changes",
+                    cls="ocr-save-btn",
+                    id="ocr-save-btn-raw",
+                    type="button",
+                ),
+                cls="ocr-text-container",
+                id="ocr-text-container-raw",
             ),
+            Script("""
+(function() {
+    var rawTextarea = document.getElementById('ocr-text-raw');
+    var container = document.getElementById('ocr-text-container-raw');
+    var saveBtn = document.getElementById('ocr-save-btn-raw');
+    var hidden = document.getElementById('ocr-text-hidden');
+    var preview = document.getElementById('ocr-markdown-preview');
+    var editIndicator = document.getElementById('edit-indicator');
+    var hasChanges = false;
+
+    function showSaveUI() {
+        if (container) container.classList.add('focused');
+        if (saveBtn) saveBtn.classList.add('visible');
+        if (editIndicator) editIndicator.classList.add('active');
+    }
+
+    function hideSaveUI() {
+        if (container) container.classList.remove('focused');
+        if (saveBtn) saveBtn.classList.remove('visible');
+        if (editIndicator) editIndicator.classList.remove('active');
+    }
+
+    if (rawTextarea) {
+        rawTextarea.addEventListener('focus', showSaveUI);
+        rawTextarea.addEventListener('input', function() {
+            hasChanges = true;
+            if (hidden) hidden.value = rawTextarea.value;
+            if (preview && typeof marked !== 'undefined') {
+                preview.innerHTML = marked.parse(rawTextarea.value);
+            }
+            showSaveUI();
+        });
+        rawTextarea.addEventListener('blur', function() {
+            if (!hasChanges) hideSaveUI();
+        });
+    }
+
+    if (saveBtn) {
+        saveBtn.addEventListener('click', function() {
+            saveBtn.classList.add('saving');
+            setTimeout(function() {
+                hasChanges = false;
+                hideSaveUI();
+                saveBtn.classList.remove('saving');
+            }, 500);
+        });
+    }
+})();
+"""),
             id="raw-view",
             style="display: none; flex-direction: column; flex: 1;",
         ),
@@ -1147,6 +1377,99 @@ def UploadZone():
         hx_encoding="multipart/form-data",
         hx_target="#file-queue-container",
         hx_swap="outerHTML",
+    )
+
+
+def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
+    """Render the review table with progressive loading enabled.
+
+    This immediately renders the table structure with skeleton rows for pending items,
+    then polls for updates as items are processed.
+    """
+    total_items = job.total_items
+    items = job.items if job.items else []
+
+    # If no items yet, show skeleton placeholders based on extraction being in progress
+    if not items:
+        # Show generic skeleton rows while waiting for extraction
+        skeleton_rows = [SkeletonRow() for _ in range(3)]
+        return Div(
+            WorkflowHeader("review"),
+            Div(
+                Div(
+                    Div(
+                        H3("Preparing documents...", cls="h5 font-semibold mb-1"),
+                        Div(
+                            Span(
+                                I(cls="bi bi-arrow-repeat me-1 spin"),
+                                "Extracting line items...",
+                                cls="text-blue-600 fw-medium small",
+                            )
+                        ),
+                        cls="mb-3 d-flex justify-content-between align-items-center",
+                    ),
+                    Div(
+                        Div(
+                            cls="progress-bar-fill animated",
+                            style="width: 30%; height: 8px;",
+                        ),
+                        cls="progress-bar-container w-100 mb-0",
+                    ),
+                    cls="p-4 border-bottom bg-slate-50/50",
+                    id="review-table-header",
+                ),
+                Div(
+                    Div(
+                        Div(
+                            Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
+                            Span("Processing...", cls="text-slate-500 small"),
+                            cls="d-flex align-items-center",
+                        ),
+                        cls="d-flex justify-content-between align-items-center px-4 py-3 border-bottom",
+                    ),
+                    Div(
+                        Table(
+                            Thead(
+                                Tr(
+                                    Th(
+                                        Input(type="checkbox", cls="form-check-input"),
+                                        cls="w-10",
+                                    ),
+                                    Th("Description"),
+                                    Th("TARIC"),
+                                    Th("Clarification Needed"),
+                                    Th("Conf."),
+                                    Th("Origin"),
+                                    Th("Value", cls="text-end"),
+                                    Th("Duty €", cls="text-end"),
+                                )
+                            ),
+                            Tbody(*skeleton_rows, id="review-table-body"),
+                            cls="review-table",
+                        ),
+                        cls="flex-1 overflow-auto",
+                    ),
+                    cls="vibe-batch-table-col",
+                ),
+                Div(id="detail-panel-container", cls="vibe-batch-detail-col"),
+                cls="vibe-batch-review-layout",
+                id="review-table-container",
+            ),
+            cls="review-table-card animate-in",
+            # Poll for initial items to be extracted
+            hx_get=f"/batch/progress/{job_id}",
+            hx_trigger="every 1s",
+            hx_target="#batch-view",
+            hx_swap="innerHTML",
+        )
+
+    # Items exist - render with progressive loading
+    return ReviewTable(
+        job_id=job_id,
+        items=items,
+        is_progressive=job.status == JobStatus.PROCESSING,
+        total_items=total_items,
+        processed_items=job.processed_items,
     )
 
 
