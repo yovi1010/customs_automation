@@ -118,7 +118,8 @@
         "upload_ocr": "Upload invoices/docs (OCR)",
         "classify_all": "Classify all line items",
         "review_export": "Review → Export CSV/XML",
-        "process_files": "Process Files"
+        "process_files": "Process Files",
+        "system_limitations_note": "Note: This algorithm is currently optimized for import (transit) customs procedures only."
     },
     "chat": {
         "placeholder": "Describe the product to classify...",

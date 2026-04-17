@@ -132,6 +132,132 @@ def ConfidenceSummary(items):
     )
 
 
+def FlushAccordion(title: str, content_id: str, content, initially_open: bool = False):
+    """A flush-style accordion (no outer border) for side panel use.
+
+    Following DESIGN.md specs:
+    - Flush style (no outer borders)
+    - Muted labels (12px / Medium / Slate-500 / Uppercase)
+    - Standard values (14px / Slate-700)
+    """
+    chevron = "bi-chevron-up" if initially_open else "bi-chevron-down"
+    body_style = "" if initially_open else "display:none;"
+    toggle_js = (
+        f"var b=document.getElementById('{content_id}');"
+        f"var i=this.querySelector('i');"
+        f"if(b.style.display==='none'){{b.style.display='';i.classList.replace('bi-chevron-down','bi-chevron-up');}}"
+        f"else{{b.style.display='none';i.classList.replace('bi-chevron-up','bi-chevron-down');}}"
+    )
+    return Div(
+        Button(
+            Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;"),
+            I(cls=f"bi {chevron}", style="font-size:0.75rem; color:#94A3B8;"),
+            type="button",
+            onclick=toggle_js,
+            style=(
+                "width:100%; display:flex; justify-content:space-between; align-items:center;"
+                "padding:0.75rem 0; background:transparent;"
+                "border:none; border-bottom:1px solid #E2E8F0; cursor:pointer;"
+                "outline:none; box-shadow:none;"
+            ),
+        ),
+        Div(content, id=content_id, style=body_style),
+        style="margin-bottom:1rem;",
+    )
+
+
+def _build_origin_assessment_accordion(item_data: dict) -> object:
+    """Build the Origin Assessment accordion section for the side panel.
+
+    Ticket 5: Displays origin-related data points following DESIGN.md specs:
+    - Flush style accordion (no outer borders)
+    - Muted labels (12px / Medium / Slate-500 / Uppercase)
+    - Standard values (14px / Slate-700)
+
+    Data points displayed:
+    - Dispatching Country
+    - Proof of Origin Presented
+    - Agreement Conditions Met (with visual indicator)
+    """
+    # Extract origin data from item
+    dispatching_country = (
+        item_data.get("dispatching_country") or item_data.get("origin_country") or "—"
+    )
+    proof_of_origin = (
+        item_data.get("proof_of_origin")
+        or item_data.get("origin_certificate_type")
+        or "—"
+    )
+    agreement_conditions_met = item_data.get("agreement_conditions_met")
+    preference_eligible = item_data.get("preference_eligible")
+
+    # Build Agreement Conditions Met indicator
+    if agreement_conditions_met is True or preference_eligible is True:
+        conditions_indicator = Div(
+            I(
+                cls="bi bi-check-circle-fill",
+                style="color:#166534; font-size:0.875rem; margin-right:0.5rem;",
+            ),
+            Span("Yes", style="font-size:0.875rem; color:#166534; font-weight:500;"),
+            cls="d-flex align-items-center",
+        )
+    elif agreement_conditions_met is False or preference_eligible is False:
+        conditions_indicator = Div(
+            I(
+                cls="bi bi-x-circle-fill",
+                style="color:#991B1B; font-size:0.875rem; margin-right:0.5rem;",
+            ),
+            Span("No", style="font-size:0.875rem; color:#991B1B; font-weight:500;"),
+            cls="d-flex align-items-center",
+        )
+    else:
+        conditions_indicator = Div(
+            I(
+                cls="bi bi-question-circle-fill",
+                style="color:#64748B; font-size:0.875rem; margin-right:0.5rem;",
+            ),
+            Span(
+                "Unknown", style="font-size:0.875rem; color:#64748B; font-weight:500;"
+            ),
+            cls="d-flex align-items-center",
+        )
+
+    # Muted label style: 12px / Medium / Slate-500 / Uppercase
+    label_style = "font-size:0.75rem; font-weight:500; color:#64748B; text-transform:uppercase; letter-spacing:0.025em; margin-bottom:0.25rem;"
+    # Standard value style: 14px / Slate-700
+    value_style = "font-size:0.875rem; color:#334155; font-weight:400;"
+
+    # Build accordion content
+    accordion_content = Div(
+        # Dispatching Country
+        Div(
+            Div("Dispatching Country", style=label_style),
+            Div(dispatching_country, style=value_style),
+            style="margin-bottom:1rem;",
+        ),
+        # Proof of Origin Presented
+        Div(
+            Div("Proof of Origin Presented", style=label_style),
+            Div(proof_of_origin, style=value_style),
+            style="margin-bottom:1rem;",
+        ),
+        # Agreement Conditions Met
+        Div(
+            Div("Agreement Conditions Met", style=label_style),
+            conditions_indicator,
+            style="margin-bottom:0;",
+        ),
+        style="padding:1rem 0;",
+    )
+
+    return FlushAccordion(
+        "Origin Assessment",
+        "origin-assessment-accordion",
+        accordion_content,
+        initially_open=False,
+    )
+
+
 def ItemDetailPanel(
     job_id: str, idx: int, item, show_add_details: bool = False
 ) -> object:
@@ -370,6 +496,8 @@ def ItemDetailPanel(
                     ),
                     cls="vibe-batch-detail-section",
                 ),
+                # Origin Assessment Accordion (Flush style - Ticket 5)
+                _build_origin_assessment_accordion(d),
                 # Reviewed Badge
                 Div(
                     Div(
