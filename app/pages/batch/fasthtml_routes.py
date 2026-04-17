@@ -87,7 +87,7 @@ def get_file_icon(filename: str) -> str:
     return icons.get(ext, "bi bi-file-earmark")
 
 
-def ConfidenceSummary(items):
+def ConfidenceSummary(items, job_id):
     high = sum(
         1
         for i in items
@@ -113,19 +113,26 @@ def ConfidenceSummary(items):
             Span(
                 I(cls="bi bi-check-circle me-1"),
                 f"HIGH {high}",
-                cls="summary-badge summary-high",
+                cls="summary-badge summary-badge-clickable summary-high",
+                onclick=f"filterTableByConfidence('{job_id}', 'high')",
             ),
             Span(
                 I(cls="bi bi-exclamation-triangle me-1"),
                 f"MEDIUM {medium}",
-                cls="summary-badge summary-medium",
+                cls="summary-badge summary-badge-clickable summary-medium",
+                onclick=f"filterTableByConfidence('{job_id}', 'medium')",
             ),
             Span(
                 I(cls="bi bi-x-circle me-1"),
                 f"LOW {low}",
-                cls="summary-badge summary-low",
+                cls="summary-badge summary-badge-clickable summary-low",
+                onclick=f"filterTableByConfidence('{job_id}', 'low')",
             ),
-            Span(f"NEEDS EDIT {total}", cls="summary-badge summary-edit"),
+            Span(
+                f"NEEDS EDIT {total}",
+                cls="summary-badge summary-badge-clickable summary-edit",
+                onclick=f"filterTableByConfidence('{job_id}', 'all')",
+            ),
             cls="d-flex gap-2 flex-wrap",
         ),
         cls="d-flex align-items-center gap-3",
@@ -332,7 +339,7 @@ def ItemDetailPanel(
                                     cls="text-sm font-mono font-semibold text-slate-900",
                                 ),
                                 Div(desc, cls="text-xs text-slate-600 mt-1"),
-                                cls="mb-2 pl-4 border-l-2 border-slate-200",  # UI-006: 8px spacing between hierarchy items
+                                cls="mb-2 pl-4 border-l-2 border-slate-200",
                             )
                             for level, code, desc in hierarchy_items
                         ],
@@ -406,7 +413,6 @@ def ItemDetailPanel(
 def SkeletonRow():
     """Generate a skeleton loader row for pending items."""
     return Tr(
-        Td(Div(cls="table-skeleton-checkbox")),
         Td(Div(cls="table-skeleton-text table-skeleton-text-lg")),
         Td(Div(cls="table-skeleton-text table-skeleton-text-md")),
         Td(Div(cls="table-skeleton-text table-skeleton-text-lg")),
@@ -448,7 +454,6 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
         if status in ["pending", ItemStatus.PENDING]:
             rows.append(
                 Tr(
-                    Td(Input(type="checkbox", cls="form-check-input", disabled=True)),
                     Td(
                         Div(cls="table-skeleton-text table-skeleton-text-lg"),
                         cls="text-truncate",
@@ -510,13 +515,6 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
             rows.append(
                 Tr(
                     Td(
-                        Input(
-                            type="checkbox",
-                            cls="form-check-input review-table-checkbox",
-                            onclick="event.stopPropagation(); toggleRowSelection(this)",
-                        )
-                    ),
-                    Td(
                         d.get("description", ""),
                         cls="text-truncate",
                         style="max-width: 250px; font-weight: 500;",
@@ -554,7 +552,6 @@ def _build_progress_header(
         status_icon = I(cls="bi bi-check-circle-fill me-1")
         status_text = "Processing Complete!"
         status_cls = "text-emerald-600 fw-medium small"
-        # UI-005: No progress bar when complete - remove the green line artifact
         progress_bar = None
     else:
         status_icon = I(cls="bi bi-arrow-repeat me-1 spin")
@@ -680,7 +677,7 @@ def ReviewTable(
                     Div(
                         Div(
                             Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
-                            ConfidenceSummary(items)
+                            ConfidenceSummary(items, job_id)
                             if is_complete
                             else Div("Processing...", cls="text-slate-500 small"),
                             cls="d-flex align-items-center",
@@ -722,19 +719,10 @@ def ReviewTable(
                         Table(
                             Thead(
                                 Tr(
-                                    Th(
-                                        Input(
-                                            type="checkbox",
-                                            cls="form-check-input",
-                                            id="select-all-checkbox",
-                                            title="Select all rows",
-                                        ),
-                                        cls="w-10",
-                                    ),
                                     Th("Description"),
                                     Th("TARIC"),
                                     Th("Clarification Needed"),
-                                    Th("Conf."),
+                                    Th("CONFIDENCE"),
                                     Th("Origin"),
                                     Th("Value", cls="text-end"),
                                     Th("Duty €", cls="text-end"),
@@ -756,30 +744,33 @@ def ReviewTable(
         ),
         poller,
         Script("""
-            // Review Table checkbox selection handling
-            function toggleRowSelection(checkbox) {
-                const row = checkbox.closest('tr');
-                if (row) {
-                    row.classList.toggle('review-table-row-selected', checkbox.checked);
-                }
-            }
-
-            // Handle "select all" checkbox
-            document.addEventListener('change', function(e) {
-                if (e.target && e.target.matches('thead input[type="checkbox"]')) {
-                    const isChecked = e.target.checked;
-                    const table = e.target.closest('table');
-                    if (table) {
-                        const rowCheckboxes = table.querySelectorAll('tbody input[type="checkbox"]');
-                        rowCheckboxes.forEach(function(cb) {
-                            if (!cb.disabled) {
-                                cb.checked = isChecked;
-                                toggleRowSelection(cb);
-                            }
-                        });
+            // Confidence filter function
+            window.filterTableByConfidence = function(jobId, confidence) {
+                const tbody = document.getElementById('review-table-body');
+                if (!tbody) return;
+                const rows = tbody.querySelectorAll('tr');
+                rows.forEach(function(row) {
+                    const confCell = row.children[3];
+                    if (!confCell) return;
+                    const confText = confCell.textContent.trim().toLowerCase();
+                    var shouldShow = false;
+                    if (confidence === 'all') {
+                        shouldShow = true;
+                    } else if (confidence === 'high' && confText.includes('high')) {
+                        shouldShow = true;
+                    } else if (confidence === 'medium' && confText.includes('medium')) {
+                        shouldShow = true;
+                    } else if (confidence === 'low' && confText.includes('low')) {
+                        shouldShow = true;
                     }
-                }
-            });
+                    row.style.display = shouldShow ? '' : 'none';
+                });
+                // Update active state on badges
+                document.querySelectorAll('.summary-badge').forEach(function(badge) {
+                    badge.classList.remove('summary-badge-active');
+                });
+                event.target.closest('.summary-badge').classList.add('summary-badge-active');
+            };
         """),
     )
 
@@ -792,16 +783,14 @@ def OcrTextPanel(ocr_text: str) -> object:
     """
     return Div(
         Div(
-            Span(
+            Div(
                 I(cls="bi bi-file-text me-2"),
                 "EXTRACTED TEXT",
                 cls="fw-bold small text-slate-500",
             ),
             Div(
-                I(cls="bi bi-pencil-square me-1"),
-                Span("Click to edit", cls="small text-slate-500"),
-                cls="d-flex align-items-center edit-indicator",
-                id="edit-indicator",
+                I(cls="bi bi-pencil-square", style="color: #64748B;"),
+                cls="d-flex align-items-center",
             ),
             cls="extracted-text-header",
         ),
@@ -1622,19 +1611,10 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                         Table(
                             Thead(
                                 Tr(
-                                    Th(
-                                        Input(
-                                            type="checkbox",
-                                            cls="form-check-input",
-                                            id="select-all-checkbox",
-                                            title="Select all rows",
-                                        ),
-                                        cls="w-10",
-                                    ),
                                     Th("Description"),
                                     Th("TARIC"),
                                     Th("Clarification Needed"),
-                                    Th("Conf."),
+                                    Th("CONFIDENCE"),
                                     Th("Origin"),
                                     Th("Value", cls="text-end"),
                                     Th("Duty €", cls="text-end"),

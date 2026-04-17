@@ -1173,7 +1173,7 @@ a.navbar-brand-custom {
 }
 
 .vibe-hero-text {
-    font-size: 1.25rem !important; /* UI-006: Reduced from 2rem to 20px per design spec */
+    font-size: 1.25rem !important;
     font-weight: 700 !important;
     color: var(--vibe-blue-700) !important;
     letter-spacing: 0.025em !important;
@@ -2188,7 +2188,7 @@ a.navbar-brand-custom {
 .vibe-batch-detail-body {
     flex: 1 !important;
     overflow-y: auto !important;
-    padding: 1.5rem !important; /* UI-006: 24px internal padding per design spec */
+    padding: 1.5rem !important;
 }
 
 .vibe-batch-detail-section {
@@ -2401,28 +2401,6 @@ a.navbar-brand-custom {
     background-color: #EFF6FF !important;
 }
 
-/* Checkbox selection state - uses same active styling per DESIGN.md */
-.review-table-row-selected,
-.review-table-row:has(.form-check-input:checked) {
-    background-color: #EFF6FF !important;
-}
-
-.review-table-row-selected .form-check-input,
-.review-table-row:has(.form-check-input:checked) .form-check-input {
-    border-color: #2563EB !important;
-    background-color: #2563EB !important;
-}
-
-/* Ensure checkbox cell doesn't trigger row click */
-.review-table-checkbox {
-    cursor: default !important;
-}
-
-/* Prevent HTMX from adding pointer cursor to checkbox Td */
-.review-table-row td:first-child:hover {
-    background-color: inherit !important;
-}
-
 /* ============================================
    BATCH PROCESSING — UNIFIED SPINNER
    ============================================ */
@@ -2484,7 +2462,8 @@ a.navbar-brand-custom {
 }
 
 .vibe-batch-progress-fill.animated {
-    animation: vibe-progress-pulse 2s ease-in-out infinite !important;
+    animation: vibe-progress-slide 2s linear infinite !important;
+    width: 30% !important;
 }
 
 .vibe-batch-progress-fill.success {
@@ -2493,9 +2472,13 @@ a.navbar-brand-custom {
     transition: none !important;
 }
 
-@keyframes vibe-progress-pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.6; }
+@keyframes vibe-progress-slide {
+    0% {
+        transform: translateX(-100%);
+    }
+    100% {
+        transform: translateX(333%);
+    }
 }
 
 .vibe-batch-success-icon {
@@ -2934,15 +2917,24 @@ a.navbar-brand-custom {
     font-family: 'Inter', sans-serif !important;
     font-size: 0.875rem !important;
     line-height: 1.7 !important;
-    color: #1E293B !important;
-    background: #FAFBFC !important;
+    color: #334155 !important;
+    background: #F8FAFC !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 6px !important;
     outline: none !important;
     cursor: text !important;
     caret-color: #2563EB !important;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease !important;
+}
+
+.ocr-markdown-preview:hover {
+    border-color: #CBD5E1 !important;
 }
 
 .ocr-markdown-preview:focus {
-    box-shadow: inset 0 0 0 2px rgba(37, 99, 235, 0.15) !important;
+    border-color: #2563EB !important;
+    box-shadow: 0 0 0 2px #2563EB !important;
+    background: #FFFFFF !important;
 }
 
 .ocr-markdown-preview h1,
