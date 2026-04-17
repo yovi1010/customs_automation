@@ -357,41 +357,8 @@ def ConfidencePill(conf, is_skeleton=False):
     return Span(conf.upper() if isinstance(conf, str) else "N/A", cls=cls)
 
 
-def ReviewTable(
-    job_id: str,
-    items: list,
-    filter_mode: str = "all",
-    is_progressive: bool = False,
-    total_items: int = None,
-    processed_items: int = None,
-) -> object:
-    """Modern version of the review table with inline side panel layout.
-
-    Supports progressive loading where items are populated dynamically.
-    """
-    total = total_items or len(items)
-    processed = processed_items or sum(
-        1
-        for item in items
-        if (
-            item.get("status")
-            if isinstance(item, dict)
-            else getattr(item, "status", None)
-        )
-        in [
-            "success",
-            "warning",
-            "error",
-            ItemStatus.SUCCESS,
-            ItemStatus.WARNING,
-            ItemStatus.ERROR,
-        ]
-    )
-    is_complete = processed >= total and not is_progressive
-
-    # Calculate progress percentage
-    progress_pct = int((processed / max(total, 1)) * 100)
-
+def _build_review_rows(job_id: str, items: list) -> list:
+    """Build table row elements from items — skeleton for pending, real data for done."""
     rows = []
     for idx, item in enumerate(items):
         d = (
@@ -399,18 +366,13 @@ def ReviewTable(
             if isinstance(item, dict)
             else (item.model_dump() if hasattr(item, "model_dump") else item.dict())
         )
-
-        # Check if item is still pending
         status = d.get("status", ItemStatus.PENDING)
         if hasattr(status, "value"):
             status = status.value
         elif hasattr(status, "name"):
             status = status.name
 
-        is_pending = status in ["pending", ItemStatus.PENDING]
-
-        if is_pending:
-            # Show skeleton row for pending items
+        if status in ["pending", ItemStatus.PENDING]:
             rows.append(
                 Tr(
                     Td(Input(type="checkbox", cls="form-check-input", disabled=True)),
@@ -423,37 +385,22 @@ def ReviewTable(
                     Td(Div(cls="table-skeleton-text table-skeleton-text-lg")),
                     Td(Div(cls="table-skeleton-badge")),
                     Td(Div(cls="table-skeleton-text table-skeleton-text-sm")),
-                    Td(
-                        Div(cls="table-skeleton-text table-skeleton-text-xs"),
-                        cls="text-end",
-                    ),
-                    Td(
-                        Div(cls="table-skeleton-text table-skeleton-text-xs"),
-                        cls="text-end",
-                    ),
+                    Td(Div(cls="table-skeleton-text table-skeleton-text-xs"), cls="text-end"),
+                    Td(Div(cls="table-skeleton-text table-skeleton-text-xs"), cls="text-end"),
                     cls="skeleton-row",
                 )
             )
         else:
-            # Show actual data for processed items
             conf = d.get("classification_confidence", "medium")
             if hasattr(conf, "name"):
                 conf = conf.name.lower()
             elif hasattr(conf, "value"):
                 conf = conf.value.lower()
-
             rows.append(
                 Tr(
                     Td(Input(type="checkbox", cls="form-check-input")),
-                    Td(
-                        d.get("description", ""),
-                        cls="text-truncate",
-                        style="max-width: 250px; font-weight: 500;",
-                    ),
-                    Td(
-                        d.get("taric_code", ""),
-                        style="font-family: monospace; color: #4b5563;",
-                    ),
+                    Td(d.get("description", ""), cls="text-truncate", style="max-width: 250px; font-weight: 500;"),
+                    Td(d.get("taric_code", ""), style="font-family: monospace; color: #4b5563;"),
                     Td(
                         d.get("clarification") or d.get("clarification_needed") or "—",
                         cls="text-amber-600 text-truncate",
@@ -462,69 +409,124 @@ def ReviewTable(
                     Td(ConfidencePill(conf)),
                     Td(d.get("origin_country") or "—"),
                     Td(str(d.get("invoice_value") or "—"), cls="text-end"),
-                    Td(
-                        str(d.get("duty_amount") or "—"),
-                        cls="text-end",
-                        style="font-weight: 600;",
-                    ),
+                    Td(str(d.get("duty_amount") or "—"), cls="text-end", style="font-weight: 600;"),
                     hx_get=f"/batch/item/{job_id}/{idx}/detail",
                     hx_target="#detail-panel-container",
                     style="cursor: pointer;",
                 )
             )
+    return rows
 
-    # Status message and styling based on completion
+
+def _build_progress_header(
+    total: int,
+    processed: int,
+    is_complete: bool,
+    progress_pct: int,
+    oob: bool = False,
+) -> object:
+    """Build the progress header div, optionally marked for OOB swap."""
     if is_complete:
         status_icon = I(cls="bi bi-check-circle-fill me-1")
         status_text = "Processing Complete!"
         status_cls = "text-emerald-600 fw-medium small"
-        progress_bar_style = f"width: 100%; height: 8px;"
-        progress_bar_cls = "progress-bar-fill success"
-        header_cls = "p-4 border-bottom bg-slate-50/50"
+        bar_style = "width: 100%; height: 8px;"
+        bar_cls = "progress-bar-fill success"
     else:
         status_icon = I(cls="bi bi-arrow-repeat me-1 spin")
         status_text = f"Processing {processed} of {total} documents..."
         status_cls = "text-blue-600 fw-medium small"
-        progress_bar_style = f"width: {progress_pct}%; height: 8px;"
-        progress_bar_cls = "progress-bar-fill animated"
-        header_cls = "p-4 border-bottom bg-slate-50/50"
+        bar_style = f"width: {progress_pct}%; height: 8px;"
+        bar_cls = "progress-bar-fill animated"
 
-    poll_attrs = (
-        {
-            "hx_get": f"/batch/progress/{job_id}",
-            "hx_trigger": "every 1s",
-            "hx_target": "#batch-view",
-            "hx_swap": "innerHTML",
-        }
+    return Div(
+        Div(
+            H3(f"{total} docs to process", cls="h5 font-semibold mb-1"),
+            Div(status_icon, status_text, cls=status_cls),
+            cls="mb-3 d-flex justify-content-between align-items-center",
+        ),
+        Div(Div(cls=bar_cls, style=bar_style), cls="progress-bar-container w-100 mb-0"),
+        cls="p-4 border-bottom bg-slate-50/50",
+        id="review-table-header",
+        hx_swap_oob="outerHTML:#review-table-header" if oob else None,
+    )
+
+
+def ReviewProgressOob(job_id: str, job) -> tuple:
+    """Return OOB fragments that update only the header and tbody — no full page re-render."""
+    items = job.items or []
+    total = job.total_items or len(items)
+    processed = getattr(job, "processed_items", 0) or 0
+    is_complete = job.status == JobStatus.COMPLETE
+    progress_pct = int((processed / max(total, 1)) * 100)
+
+    header = _build_progress_header(total, processed, is_complete, progress_pct, oob=True)
+    tbody = Tbody(*_build_review_rows(job_id, items), id="review-table-body", hx_swap_oob="outerHTML:#review-table-body")
+
+    if is_complete:
+        # Stop polling; trigger a clean final load via the review endpoint
+        poller = Div(
+            id="progress-poller",
+            hx_get=f"/batch/review/{job_id}",
+            hx_trigger="load",
+            hx_target="#batch-view",
+            hx_swap="innerHTML",
+            style="display:none",
+        )
+    else:
+        poller = Div(
+            id="progress-poller",
+            hx_get=f"/batch/progress/{job_id}",
+            hx_trigger="every 1s",
+            hx_swap="outerHTML",
+            style="display:none",
+        )
+
+    return poller, header, tbody
+
+
+def ReviewTable(
+    job_id: str,
+    items: list,
+    filter_mode: str = "all",
+    is_progressive: bool = False,
+    total_items: int = None,
+    processed_items: int = None,
+) -> object:
+    """Modern version of the review table with inline side panel layout."""
+    total = total_items or len(items)
+    processed = processed_items or sum(
+        1
+        for item in items
+        if (
+            item.get("status")
+            if isinstance(item, dict)
+            else getattr(item, "status", None)
+        )
+        in ["success", "warning", "error", ItemStatus.SUCCESS, ItemStatus.WARNING, ItemStatus.ERROR]
+    )
+    is_complete = processed >= total and not is_progressive
+    progress_pct = int((processed / max(total, 1)) * 100)
+
+    rows = _build_review_rows(job_id, items)
+
+    poller = (
+        Div(
+            id="progress-poller",
+            hx_get=f"/batch/progress/{job_id}",
+            hx_trigger="every 1s",
+            hx_swap="outerHTML",
+            style="display:none",
+        )
         if is_progressive
-        else {}
+        else None
     )
 
     return Div(
         WorkflowHeader("review"),
         Div(
-            # Header with progress
-            Div(
-                Div(
-                    H3(f"{total} docs to process", cls="h5 font-semibold mb-1"),
-                    Div(
-                        status_icon,
-                        status_text,
-                        cls=status_cls,
-                    ),
-                    cls="mb-3 d-flex justify-content-between align-items-center",
-                ),
-                Div(
-                    Div(
-                        cls=progress_bar_cls,
-                        style=progress_bar_style,
-                    ),
-                    cls="progress-bar-container w-100 mb-0",
-                ),
-                cls=header_cls,
-                id="review-table-header",
-                hx_swap_oob="true" if is_progressive else None,
-            ),
+            _build_progress_header(total, processed, is_complete, progress_pct),
+            # Header with progress — replaced inline for initial render only
             # Main layout: table + detail panel
             Div(
                 Div(
@@ -601,7 +603,7 @@ def ReviewTable(
             cls="review-table-card animate-in",
             id="review-table-container",
         ),
-        **poll_attrs,
+        poller,
     )
 
 

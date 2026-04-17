@@ -41,6 +41,7 @@ from app.pages.batch.fasthtml_routes import (
     OcrLoadingContainer,
     ReviewTable,
     ProgressiveReviewTable,
+    ReviewProgressOob,
     OcrVerificationPanel,
     OcrTextPanel,
     ItemDetailPanel,
@@ -1171,19 +1172,11 @@ def get(job_id: str):
 
 @rt("/batch/progress/{job_id}")
 def get(job_id: str):
-    """Poll endpoint for progressive loading - returns updated table fragment."""
-    from customs_assistant.batch.models import JobStatus
-
+    """Poll endpoint — returns OOB fragments to update only header and tbody in-place."""
     job = batch_processor.get_job(job_id)
     if not job:
         return ""
-
-    # If job is complete, stop polling and show final table
-    if job.status == JobStatus.COMPLETE:
-        return ReviewTable(job_id, job.items)
-
-    # If still processing, continue polling
-    return ProgressiveReviewTable(job_id, job)
+    return ReviewProgressOob(job_id, job)
 
 
 from starlette.responses import PlainTextResponse
