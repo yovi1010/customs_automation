@@ -489,6 +489,17 @@ def ReviewTable(
         progress_bar_cls = "progress-bar-fill animated"
         header_cls = "p-4 border-bottom bg-slate-50/50"
 
+    poll_attrs = (
+        {
+            "hx_get": f"/batch/progress/{job_id}",
+            "hx_trigger": "every 1s",
+            "hx_target": "#batch-view",
+            "hx_swap": "innerHTML",
+        }
+        if is_progressive
+        else {}
+    )
+
     return Div(
         WorkflowHeader("review"),
         Div(
@@ -590,6 +601,7 @@ def ReviewTable(
             cls="review-table-card animate-in",
             id="review-table-container",
         ),
+        **poll_attrs,
     )
 
 
