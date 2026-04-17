@@ -3016,6 +3016,10 @@ a.navbar-brand-custom {
     padding: 0 2rem !important;
 }
 
+.workflow-content {
+    margin-top: 32px !important;
+}
+
 /* ── Verify mode only ────────────────────────────────────────────────────────
    Activate a full-viewport flex layout only when the verification panel is
    present. Using :has() keeps the upload / review screens completely unaffected.

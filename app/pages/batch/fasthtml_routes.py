@@ -743,7 +743,7 @@ def ReviewTable(
                 Div(id="detail-panel-container", cls="vibe-batch-detail-col"),
                 cls="vibe-batch-review-layout",
             ),
-            cls="review-table-card animate-in",
+            cls="review-table-card animate-in workflow-content",
             id="review-table-container",
         ),
         poller,
@@ -1323,7 +1323,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                 OcrTextPanel(ocr_text),
                 cls="verification-split",
             ),
-            cls="verification-container animate-in",
+            cls="verification-container animate-in workflow-content",
             id="verification-container",
         ),
         # Pre-warm the server-side OCR cache for non-active files in the background.
@@ -1643,7 +1643,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                 cls="vibe-batch-review-layout",
                 id="review-table-container",
             ),
-            cls="review-table-card animate-in",
+            cls="review-table-card animate-in workflow-content",
             # Poll for initial items to be extracted
             hx_get=f"/batch/progress/{job_id}",
             hx_trigger="every 1s",
@@ -1664,6 +1664,11 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
 def render_batch_page():
     return Div(
         WorkflowHeader("upload"),
-        Div(Div(UploadZone(), id="upload-section"), FileQueueList(), id="batch-view"),
+        Div(
+            Div(UploadZone(), id="upload-section"),
+            FileQueueList(),
+            id="batch-view",
+            cls="workflow-content",
+        ),
         cls="batch-container animate-in",
     )
