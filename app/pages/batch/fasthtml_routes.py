@@ -1507,7 +1507,7 @@ def FileQueueList():
                             I(cls="bi bi-arrow-right ms-2"),
                             id="batch-submit-btn",
                             cls="vibe-btn-primary mt-4 ms-auto",
-                            style="padding: 1rem 2.5rem; font-size: 1.125rem; width: auto !important;",
+                            style="height: 40px; padding: 8px 16px; font-size: 14px; font-weight: 500; width: auto !important;",
                             disabled=submit_disabled,
                             hx_post="/batch/process",
                             hx_target="#batch-view",
