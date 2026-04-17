@@ -133,13 +133,7 @@ def ConfidenceSummary(items):
 
 
 def FlushAccordion(title: str, content_id: str, content, initially_open: bool = False):
-    """A flush-style accordion (no outer border) for side panel use.
-
-    Following DESIGN.md specs:
-    - Flush style (no outer borders)
-    - Muted labels (12px / Medium / Slate-500 / Uppercase)
-    - Standard values (14px / Slate-700)
-    """
+    """Flush-style accordion (no outer border) per DESIGN.md Section 5."""
     chevron = "bi-chevron-up" if initially_open else "bi-chevron-down"
     body_style = "" if initially_open else "display:none;"
     toggle_js = (
@@ -167,18 +161,7 @@ def FlushAccordion(title: str, content_id: str, content, initially_open: bool = 
 
 
 def _build_origin_assessment_accordion(item_data: dict) -> object:
-    """Build the Origin Assessment accordion section for the side panel.
-
-    Ticket 5: Displays origin-related data points following DESIGN.md specs:
-    - Flush style accordion (no outer borders)
-    - Muted labels (12px / Medium / Slate-500 / Uppercase)
-    - Standard values (14px / Slate-700)
-
-    Data points displayed:
-    - Dispatching Country
-    - Proof of Origin Presented
-    - Agreement Conditions Met (with visual indicator)
-    """
+    """Build origin assessment accordion: dispatching country, proof of origin, agreement status."""
     # Extract origin data from item
     dispatching_country = (
         item_data.get("dispatching_country") or item_data.get("origin_country") or "—"
@@ -496,7 +479,7 @@ def ItemDetailPanel(
                     ),
                     cls="vibe-batch-detail-section",
                 ),
-                # Origin Assessment Accordion (Flush style - Ticket 5)
+                # Origin Assessment Accordion
                 _build_origin_assessment_accordion(d),
                 # Reviewed Badge
                 Div(
