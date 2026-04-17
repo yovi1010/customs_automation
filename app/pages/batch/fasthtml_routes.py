@@ -523,7 +523,7 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                     ),
                     Td(
                         d.get("taric_code", ""),
-                        style="font-family: monospace; color: #4b5563;",
+                        style='font-family: "JetBrains Mono", "SF Mono", monospace; color: #4b5563;',
                     ),
                     clarification_cell,
                     Td(ConfidencePill(conf)),
