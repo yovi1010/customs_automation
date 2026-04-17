@@ -1142,12 +1142,19 @@ def get(job_id: str):
             job_id, status_text=f"Error: {job.error}", completed=True
         )
 
-    progress = int((job.processed_items / max(job.total_items, 1)) * 100)
+    # As soon as items are extracted, switch to the progressive table immediately
+    # rather than waiting for the job to complete first.
     if job.total_items > 0:
-        status_text = f"Processing item {job.processed_items} of {job.total_items}..."
-    else:
-        status_text = "Initializing..."
-    return UploadProgressContainer(job_id, progress=progress, status_text=status_text)
+        from fasthtml.common import Div
+        return Div(
+            id="upload-progress-container",
+            hx_get=f"/batch/review/{job_id}",
+            hx_trigger="load",
+            hx_target="#batch-view",
+            hx_swap="innerHTML",
+        )
+
+    return UploadProgressContainer(job_id, progress=0, status_text="Initializing...")
 
 
 @rt("/batch/review/{job_id}")
