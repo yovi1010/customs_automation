@@ -326,13 +326,13 @@ def ItemDetailPanel(
                     Div(
                         *[
                             Div(
-                                Div(level, cls="text-xs text-slate-500"),
+                                Div(level, cls="text-xs text-slate-500 mb-1"),
                                 Div(
                                     code,
                                     cls="text-sm font-mono font-semibold text-slate-900",
                                 ),
                                 Div(desc, cls="text-xs text-slate-600 mt-1"),
-                                cls="mb-3 pl-4 border-l-2 border-slate-200",
+                                cls="mb-2 pl-4 border-l-2 border-slate-200",  # UI-006: 8px spacing between hierarchy items
                             )
                             for level, code, desc in hierarchy_items
                         ],
@@ -554,14 +554,17 @@ def _build_progress_header(
         status_icon = I(cls="bi bi-check-circle-fill me-1")
         status_text = "Processing Complete!"
         status_cls = "text-emerald-600 fw-medium small"
-        bar_style = "width: 100%; height: 8px;"
-        bar_cls = "progress-bar-fill success"
+        # UI-005: No progress bar when complete - remove the green line artifact
+        progress_bar = None
     else:
         status_icon = I(cls="bi bi-arrow-repeat me-1 spin")
         status_text = f"Processing {processed} of {total} documents..."
         status_cls = "text-blue-600 fw-medium small"
         bar_style = f"width: {progress_pct}%; height: 8px;"
         bar_cls = "progress-bar-fill animated"
+        progress_bar = Div(
+            Div(cls=bar_cls, style=bar_style), cls="progress-bar-container w-100 mb-0"
+        )
 
     return Div(
         Div(
@@ -569,7 +572,7 @@ def _build_progress_header(
             Div(status_icon, status_text, cls=status_cls),
             cls="mb-3 d-flex justify-content-between align-items-center",
         ),
-        Div(Div(cls=bar_cls, style=bar_style), cls="progress-bar-container w-100 mb-0"),
+        progress_bar,
         cls="p-4 border-bottom bg-slate-50/50",
         id="review-table-header",
         hx_swap_oob="outerHTML:#review-table-header" if oob else None,
