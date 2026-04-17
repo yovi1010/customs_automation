@@ -2131,7 +2131,6 @@ a.navbar-brand-custom {
     background: white !important;
     border: 1px solid var(--vibe-slate-200) !important;
     border-radius: var(--radius-lg) !important;
-    /* Ticket 7: Floating element shadow per DESIGN.md Section 6 */
     box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1) !important;
     display: flex !important;
     flex-direction: column !important;
@@ -3224,7 +3223,3 @@ a.navbar-brand-custom {
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06) !important;
 }
 
-/* Ticket 7: Monospace font utility for TARIC codes */
-.font-mono {
-    font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace !important;
-}
