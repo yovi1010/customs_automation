@@ -615,7 +615,12 @@ def ReviewProgressOob(job_id: str, job) -> tuple:
             style="display:none",
         )
 
-    return poller, header, tbody
+    # HTMX 2.0: oobSwap() removes the hx-swap-oob attribute but does NOT remove
+    # the element from the primary fragment. wrapping OOB elements in <template>
+    # makes HTMX process their OOB swaps and then discard the template entirely
+    # before the main swap — preventing header/tbody from being injected at the
+    # poller's DOM position on every poll cycle.
+    return poller, Template(header, tbody)
 
 
 def ReviewTable(
@@ -1646,12 +1651,17 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                 cls="vibe-batch-review-layout",
                 id="review-table-container",
             ),
+            # Self-replacing poller: only replaces itself via outerHTML, leaving the
+            # table DOM untouched so OOB swaps on #review-table-header / #review-table-body
+            # always find their targets.
+            Div(
+                id="progress-poller",
+                hx_get=f"/batch/progress/{job_id}",
+                hx_trigger="every 1s",
+                hx_swap="outerHTML",
+                style="display:none",
+            ),
             cls="review-table-card animate-in workflow-content",
-            # Poll for initial items to be extracted
-            hx_get=f"/batch/progress/{job_id}",
-            hx_trigger="every 1s",
-            hx_target="#batch-view",
-            hx_swap="innerHTML",
         )
 
     # Items exist - render with progressive loading
