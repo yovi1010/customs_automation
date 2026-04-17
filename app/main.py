@@ -40,9 +40,14 @@ from app.pages.batch.fasthtml_routes import (
     UploadProgressContainer,
     OcrLoadingContainer,
     ReviewTable,
+    ProgressiveReviewTable,
+    ReviewProgressOob,
     OcrVerificationPanel,
+    OcrTextPanel,
     ItemDetailPanel,
+    _build_review_rows,
 )
+from customs_assistant.batch.models import JobStatus, ItemStatus
 import datetime
 import asyncio
 import json
@@ -93,10 +98,47 @@ hdrs = (
         src="https://cdn.jsdelivr.net/npm/ag-grid-community@32.2.0/dist/ag-grid-community.min.js"
     ),
     Link(rel="stylesheet", href="/assets/styles.css?v=1.4"),
-    Link(rel="stylesheet", href="/assets/custom.css?v=1.9"),
+    Link(rel="stylesheet", href="/assets/custom.css?v=2.3"),
+    Link(rel="stylesheet", href="/assets/progressive-loading.css?v=1.0"),
     Script(src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"),
+    Script(src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"),
+    # Global tab-switcher for the OCR verify screen.  Defined here (in <head>) so
+    # it is ALWAYS available when an onclick fires, regardless of which HTMX swap
+    # path rendered the verification panel.
+    Script("""
+window.switchVerifyTab = function(fileId, idx, total) {
+    console.log('Switching to file:', fileId);
+    document.querySelectorAll('.vibe-verify-tab').forEach(function(t) { t.classList.remove('active'); });
+    var activeTab = document.querySelector('[data-fid="' + fileId + '"]');
+    if (activeTab) activeTab.classList.add('active');
+    
+    var panes = document.querySelectorAll('.verify-pdf-pane');
+    panes.forEach(function(p) { 
+        p.style.setProperty('display', 'none', 'important'); 
+    });
+    
+    var pane = document.getElementById('verify-pdf-pane-' + fileId);
+    if (pane) {
+        console.log('Showing pane:', pane.id);
+        pane.style.setProperty('display', '', 'important');
+        void pane.offsetHeight;
+    } else {
+        console.error('Pane not found for ID:', fileId);
+    }
+    
+    var counter = document.getElementById('verify-doc-counter');
+    if (counter) counter.textContent = idx + '/' + total;
+    if (window.__pdfLazyInits && window.__pdfLazyInits[fileId]) {
+        window.__pdfLazyInits[fileId]();
+        delete window.__pdfLazyInits[fileId];
+    }
+};
+"""),
     Title("Customs Assistant"),
 )
+
+# OCR text cache: file_id → extracted text, cleared on file delete or session reset
+_ocr_cache: dict[int, str] = {}
 
 # Initialize FastHTML app
 # live=False prevents the common Starlette/Uvicorn WebSocket disconnect RuntimeError on Windows.
@@ -242,6 +284,9 @@ async def post():
     # Clear Batch Files DB
     batch_files.delete_where()
 
+    # Clear OCR cache
+    _ocr_cache.clear()
+
     # Clear memory-based batch jobs
     batch_processor.clear_jobs()
 
@@ -266,7 +311,7 @@ async def get_chat():
 @rt("/chat/message")
 async def post(request):
     content_type = request.headers.get("content-type", "")
-    
+
     if "multipart/form-data" in content_type:
         form = await request.form()
         content = form.get("content", "")
@@ -276,7 +321,11 @@ async def post(request):
         # URL-encoded form or query params (used by example buttons & carryover JS)
         form = await request.form()
         content = form.get("content", "") or request.query_params.get("content", "")
-        active_tab = form.get("active_tab", "") or request.query_params.get("active_tab", "classification") or "classification"
+        active_tab = (
+            form.get("active_tab", "")
+            or request.query_params.get("active_tab", "classification")
+            or "classification"
+        )
         images = []
 
     if isinstance(content, str):
@@ -290,9 +339,9 @@ async def post(request):
     for img in images:
         if isinstance(img, UploadFile) and img.filename:
             raw = await img.read()
-            ext = img.filename.rsplit('.', 1)[-1].lower()
-            if ext in ('png', 'jpg', 'jpeg', 'webp', 'gif'):
-                b64 = base64.b64encode(raw).decode('utf-8')
+            ext = img.filename.rsplit(".", 1)[-1].lower()
+            if ext in ("png", "jpg", "jpeg", "webp", "gif"):
+                b64 = base64.b64encode(raw).decode("utf-8")
                 image_base64_list.append(b64)
             if not content:
                 content = f"Uploaded file: {img.filename}"
@@ -318,6 +367,7 @@ async def post(request):
 
     # Return user bubble and a loading state for the assistant
     return user_bubble, ChatLoading(assistant_placeholder["id"])
+
 
 @rt("/chat/process/{msg_id}")
 async def get(msg_id: int):
@@ -461,7 +511,11 @@ async def get(msg_id: int):
                 # Signal to JS that a fresh result is live (for carryover prompt gating)
                 # and sync the hidden active-tab input so subsequent messages are
                 # routed to the correct handler.
-                Script(NotStr(f"window._vibeClassificationReady = true; var _at = document.getElementById('active-tab'); if(_at) _at.value = '{effective_tab}';")),
+                Script(
+                    NotStr(
+                        f"window._vibeClassificationReady = true; var _at = document.getElementById('active-tab'); if(_at) _at.value = '{effective_tab}';"
+                    )
+                ),
                 id="results-panel",
                 cls="vibe-panel",
                 hx_swap_oob="true",
@@ -486,7 +540,6 @@ async def get(msg_id: int):
 
     data = json.loads(msg["data"])
     return ClassificationState(data)
-
 
 
 @rt("/chat/upload")
@@ -899,6 +952,7 @@ async def post(files: list[UploadFile]):
 
 @rt("/batch/file/{id}/delete")
 def delete(id: int):
+    _ocr_cache.pop(id, None)
     batch_files.delete(id)
     # Check if primary was deleted, and if so, make the next first file primary
     remaining = list(batch_files())
@@ -968,10 +1022,11 @@ async def get():
         ingestion = DocumentIngestion()
         text_data, _, _ = await ingestion.ocr_document(tmp_name)
         os.unlink(tmp_name)
+        _ocr_cache[primary_file["id"]] = text_data
     except Exception as e:
         text_data = f"Failed extracting text natively: {e}\n\n[You may still edit this manually based on the PDF view to the left.]"
 
-    return OcrVerificationPanel(primary_file, extracted_text=text_data)
+    return OcrVerificationPanel(primary_file["id"], extracted_text=text_data)
 
 
 @rt("/batch/process/confirmed")
@@ -979,7 +1034,7 @@ async def post(request):
     # After user hits "Confirm & Process" on OCR screen
     form = await request.form()
     ocr_text = form.get("ocr_text", "")
-    
+
     # Collect all summary fields (field_...) to ensure user edits are preserved
     summary_parts = []
     # Sort keys to maintain some order (Header fields first, then footer)
@@ -989,9 +1044,9 @@ async def post(request):
             # Try to restore a readable label
             label = k[6:].replace("_", " ").upper()
             summary_parts.append(f"{label}: {v}")
-    
+
     summary_text = "\n".join(summary_parts)
-    
+
     files = list(batch_files())
     primary_file = next((f for f in files if f["is_primary"]), files[0])
     ext = primary_file["filename"].split(".")[-1].lower()
@@ -1021,32 +1076,40 @@ async def post(request):
 
 @rt("/batch/verify/{file_id}")
 async def get(file_id: int):
-    """Switch to a different file in the verification panel."""
+    """Tab-switch: return only the OCR text panel for the requested file.
+
+    The PDF viewer is already in the DOM (pre-rendered on initial load) and is
+    shown/hidden instantly by client-side JS — no full panel re-render, no blink.
+    """
     files = list(batch_files())
     active_file = next((f for f in files if f["id"] == file_id), None)
     if not active_file:
         return "File not found"
 
-    # Extract text for the new active file
-    ext = active_file["filename"].split(".")[-1].lower()
-    if ext in ("pdf", "png", "jpg", "jpeg", "gif", "webp"):
-        try:
-            from customs_assistant.valuation.ingestion import DocumentIngestion
-            import tempfile, os
-
-            with tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}") as tmp:
-                tmp.write(active_file["content"])
-                tmp_name = tmp.name
-
-            ingestion = DocumentIngestion()
-            text_data, _, _ = await ingestion.ocr_document(tmp_name)
-            os.unlink(tmp_name)
-        except Exception as e:
-            text_data = f"Failed extracting text natively: {e}"
+    # Use cached OCR text when available to avoid re-running OCR on every tab switch
+    if file_id in _ocr_cache:
+        text_data = _ocr_cache[file_id]
     else:
-        text_data = "No preview available for this file type."
+        ext = active_file["filename"].split(".")[-1].lower()
+        if ext in ("pdf", "png", "jpg", "jpeg", "gif", "webp"):
+            try:
+                from customs_assistant.valuation.ingestion import DocumentIngestion
+                import tempfile, os
 
-    return OcrVerificationPanel(file_id, extracted_text=text_data)
+                with tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}") as tmp:
+                    tmp.write(active_file["content"])
+                    tmp_name = tmp.name
+
+                ingestion = DocumentIngestion()
+                text_data, _, _ = await ingestion.ocr_document(tmp_name)
+                os.unlink(tmp_name)
+                _ocr_cache[file_id] = text_data
+            except Exception as e:
+                text_data = f"Failed extracting text natively: {e}"
+        else:
+            text_data = "No preview available for this file type."
+
+    return OcrTextPanel(text_data)
 
 
 @rt("/batch/file/{id}/stream")
@@ -1067,8 +1130,8 @@ def get(job_id: str):
             job_id, status_text="Job not found...", completed=True
         )
 
-    if job.status == "complete":
-        # Show the success state (checkmark + green bar).  The component itself
+    if job.status == JobStatus.COMPLETE:
+        # Show the success state (checkmark + green bar). The component itself
         # triggers a load-delayed HTMX request that swaps in the ReviewTable
         # after 600 ms (Ticket 3.2).
         return UploadProgressContainer(
@@ -1076,26 +1139,46 @@ def get(job_id: str):
             status_text="All items classified successfully.",
             success=True,
         )
-    elif job.status == "error":
+    elif job.status == JobStatus.ERROR:
         return UploadProgressContainer(
             job_id, status_text=f"Error: {job.error}", completed=True
         )
 
-    progress = int((job.processed_items / max(job.total_items, 1)) * 100)
+    # As soon as items are extracted, switch to the progressive table immediately
+    # rather than waiting for the job to complete first.
     if job.total_items > 0:
-        status_text = f"Processing item {job.processed_items} of {job.total_items}..."
-    else:
-        status_text = "Initializing..."
-    return UploadProgressContainer(job_id, progress=progress, status_text=status_text)
+        from fasthtml.common import Div
+
+        return Div(
+            id="upload-progress-container",
+            hx_get=f"/batch/review/{job_id}",
+            hx_trigger="load",
+            hx_target="#batch-view",
+            hx_swap="innerHTML",
+        )
+
+    return UploadProgressContainer(job_id, progress=0, status_text="Initializing...")
 
 
 @rt("/batch/review/{job_id}")
 def get(job_id: str):
-    """Return the ReviewTable fragment for the completed job (Ticket 3.2)."""
+    """Return the ReviewTable fragment for the job - now with progressive loading."""
+    from customs_assistant.batch.models import JobStatus
+
     job = batch_processor.get_job(job_id)
-    if not job or job.status != "complete":
+    if not job:
         return ""
-    return ReviewTable(job_id, job.items)
+    # Use progressive loading which works for both processing and complete states
+    return ProgressiveReviewTable(job_id, job)
+
+
+@rt("/batch/progress/{job_id}")
+def get(job_id: str):
+    """Poll endpoint — returns OOB fragments to update only header and tbody in-place."""
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return ""
+    return ReviewProgressOob(job_id, job)
 
 
 from starlette.responses import PlainTextResponse
@@ -1140,13 +1223,23 @@ def get():
 
 @rt("/batch/item/{job_id}/{idx}/detail")
 def get(job_id: str, idx: int):
-    """Return inline side panel for item details."""
-    from app.pages.batch.fasthtml_routes import ItemDetailPanel
+    """Return inline side panel for item details, with OOB table row highlighting."""
+    from app.pages.batch.fasthtml_routes import ItemDetailPanel, _build_review_rows
+    from fasthtml.common import Div, Tbody
 
     job = batch_processor.get_job(job_id)
     if not job or idx >= len(job.items):
         return ""
-    return ItemDetailPanel(job_id, idx, job.items[idx])
+
+    # Return detail panel with OOB swap of table body to highlight active row
+    return Div(
+        ItemDetailPanel(job_id, idx, job.items[idx]),
+        Tbody(
+            *_build_review_rows(job_id, job.items, active_idx=idx),
+            id="review-table-body",
+            hx_swap_oob="outerHTML:#review-table-body",
+        ),
+    )
 
 
 @rt("/batch/item/{job_id}/{idx}/review")
@@ -1167,8 +1260,9 @@ def post(job_id: str, idx: int):
 
 @rt("/batch/item/{job_id}/{idx}/accept")
 def post(job_id: str, idx: int):
-    """Accept item as-is (mark reviewed)."""
-    from app.pages.batch.fasthtml_routes import ItemDetailPanel
+    """Accept item as-is (mark as resolved)."""
+    from app.pages.batch.fasthtml_routes import ItemDetailPanel, _build_review_rows
+    from fasthtml.common import Div, Tbody
 
     job = batch_processor.get_job(job_id)
     if not job or idx >= len(job.items):
@@ -1177,9 +1271,58 @@ def post(job_id: str, idx: int):
     item = job.items[idx]
     item.status = ItemStatus.REVIEWED
     item.reviewed_at = datetime.datetime.now()
+    item.resolution_status = "resolved"
 
-    return ItemDetailPanel(job_id, idx, item)
+    # Return detail panel + OOB table body update to sync resolved state
+    return Div(
+        ItemDetailPanel(job_id, idx, item),
+        Tbody(
+            *_build_review_rows(job_id, job.items, active_idx=idx),
+            id="review-table-body",
+            hx_swap_oob="outerHTML:#review-table-body",
+        ),
+    )
 
+
+@rt("/batch/item/{job_id}/{idx}/add-details")
+def post(job_id: str, idx: int):
+    """Show the add details chat interface."""
+    from app.pages.batch.fasthtml_routes import ItemDetailPanel
+
+    job = batch_processor.get_job(job_id)
+    if not job or idx >= len(job.items):
+        return ""
+
+    item = job.items[idx]
+    return ItemDetailPanel(job_id, idx, item, show_add_details=True)
+
+
+@rt("/batch/item/{job_id}/{idx}/submit-details")
+def post(job_id: str, idx: int, additional_details: str = ""):
+    """Submit additional details and mark as resolved."""
+    from app.pages.batch.fasthtml_routes import ItemDetailPanel, _build_review_rows
+    from fasthtml.common import Div, Tbody
+
+    job = batch_processor.get_job(job_id)
+    if not job or idx >= len(job.items):
+        return ""
+
+    item = job.items[idx]
+    item.status = ItemStatus.REVIEWED
+    item.reviewed_at = datetime.datetime.now()
+    item.resolution_status = "resolved"
+    if additional_details:
+        item.additional_details = additional_details
+
+    # Return detail panel + OOB table body update to sync resolved state
+    return Div(
+        ItemDetailPanel(job_id, idx, item),
+        Tbody(
+            *_build_review_rows(job_id, job.items, active_idx=idx),
+            id="review-table-body",
+            hx_swap_oob="outerHTML:#review-table-body",
+        ),
+    )
 
 
 @rt("/batch/export/{job_id}/excel")
@@ -1216,4 +1359,3 @@ if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5001))
     print(f"Starting FastHTML server on port {port}...")
     uvicorn.run(app, host="0.0.0.0", port=port)
-

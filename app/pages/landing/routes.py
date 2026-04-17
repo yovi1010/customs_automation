@@ -1,6 +1,7 @@
 from fasthtml.common import *
 from app.i18n import t
 
+
 def render_landing():
     """
     Achieves pixel-perfect parity with the React landing page template.
@@ -122,14 +123,12 @@ def render_landing():
             .mode-btn i { transition: transform 0.2s ease; }
             .mode-btn:hover i { transform: translateX(4px); }
         """),
-        
         # Main Header
         Div(
             H1(t("landing.what_needed"), cls="landing-title"),
             P(t("landing.select_workflow"), cls="landing-subtitle"),
-            cls="text-center"
+            cls="text-center",
         ),
-        
         # Mode Selections
         Div(
             # Investigate Card
@@ -141,17 +140,16 @@ def render_landing():
                     Li(t("landing.complex_items")),
                     Li(t("landing.interactive")),
                     Li(t("landing.attach_images")),
-                    cls="mode-feature-list"
+                    cls="mode-feature-list",
                 ),
                 Div(
                     t("landing.start_investigation"),
                     I(cls="bi bi-arrow-right"),
-                    cls="mode-btn"
+                    cls="mode-btn",
                 ),
                 href="/chat",
-                cls="mode-card investigate-card"
+                cls="mode-card investigate-card",
             ),
-            
             # Process & Export Card
             A(
                 Div(cls="hover-gradient"),
@@ -161,21 +159,42 @@ def render_landing():
                     Li(t("landing.upload_ocr")),
                     Li(t("landing.classify_all")),
                     Li(t("landing.review_export")),
-                    cls="mode-feature-list"
+                    cls="mode-feature-list",
                 ),
                 Div(
                     t("landing.process_files"),
                     I(cls="bi bi-arrow-right"),
-                    cls="mode-btn"
+                    cls="mode-btn",
                 ),
                 href="/batch",
-                cls="mode-card batch-card"
+                cls="mode-card batch-card",
             ),
-            
             cls="d-grid gap-4 w-100 px-3",
-            style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); max-width: 800px; margin: 0 auto;"
+            style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); max-width: 800px; margin: 0 auto;",
         ),
-        
+        # System Limitations Banner (Ticket 6)
+        # Muted palette: Ghost White (#F8FAFC) background, 1px Slate-200 border, Slate-700 text
+        Div(
+            Div(
+                I(
+                    cls="bi bi-info-circle",
+                    style="color:#64748B; font-size:1rem; margin-right:0.75rem; flex-shrink:0;",
+                ),
+                Span(
+                    t("landing.system_limitations_note"),
+                    style="font-size:0.875rem; color:#334155; line-height:1.5;",
+                ),
+                cls="d-flex align-items-start",
+                style="max-width: 800px; margin: 0 auto;",
+            ),
+            cls="w-100 px-3 mt-5",
+            style=(
+                "background-color: #F8FAFC; "
+                "border: 1px solid #E2E8F0; "
+                "border-radius: 8px; "
+                "padding: 1rem 1.25rem;"
+            ),
+        ),
         cls="landing-page-vibe",
-        id="landing-page"
+        id="landing-page",
     )

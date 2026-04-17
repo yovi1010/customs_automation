@@ -739,10 +739,11 @@
     vertical-align: middle;
 }
 
-.review-table tr:hover {
-    background-color: #eff6ff;
+.review-table tr {
     cursor: pointer;
 }
+
+/* Row hover now handled in custom.css with review-table-row class */
 
 .conf-pill {
     font-size: 0.625rem;

@@ -5,406 +5,8 @@ from customs_assistant.batch.models import (
     ProcessedLineItem,
     ItemStatus,
     ConfidenceLevel,
+    JobStatus,
 )
-import json
-import re
-from html.parser import HTMLParser as _HTMLParser
-
-
-# ── OCR table helpers ──────────────────────────────────────────────────────────
-
-class _TableParser(_HTMLParser):
-    """Minimal HTML table parser that extracts headers + rows."""
-
-    def __init__(self):
-        super().__init__()
-        self.tables: list[dict] = []
-        self._table: dict | None = None
-        self._row: list[str] | None = None
-        self._cell: list[str] = []
-        self._in_cell = False
-        self._in_thead = False
-        self._row_has_th = False
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "table":
-            self._table = {"headers": [], "rows": []}
-        elif tag == "thead":
-            self._in_thead = True
-        elif tag == "tbody":
-            self._in_thead = False
-        elif tag == "tr":
-            self._row = []
-            self._row_has_th = False
-        elif tag in ("th", "td"):
-            self._in_cell = True
-            self._cell = []
-            if tag == "th":
-                self._row_has_th = True
-
-    def handle_endtag(self, tag):
-        if tag == "table":
-            if self._table is not None:
-                self.tables.append(self._table)
-            self._table = None
-        elif tag == "thead":
-            self._in_thead = False
-        elif tag == "tr":
-            if self._table is not None and self._row is not None:
-                if self._in_thead or self._row_has_th:
-                    self._table["headers"] = self._row
-                else:
-                    self._table["rows"].append(self._row)
-            self._row = None
-        elif tag in ("th", "td"):
-            if self._row is not None:
-                self._row.append("".join(self._cell).strip())
-            self._in_cell = False
-
-    def handle_data(self, data):
-        if self._in_cell:
-            self._cell.append(data)
-
-
-def _has_html_table(text: str) -> bool:
-    return "<table" in text.lower()
-
-
-def _parse_html_tables(text: str) -> list[dict]:
-    parser = _TableParser()
-    parser.feed(text)
-    return parser.tables
-
-
-def _split_text_by_table(text: str) -> tuple[str, str, str]:
-    """
-    Split text into Header (before first table), 
-    Tables (all tables and content between them), 
-    and Footer (after last table).
-    """
-    if not text:
-        return "", "", ""
-        
-    # Find the first table start (either HTML tag or comment marker)
-    first_table_match = re.search(r"(?:<!--\s*TABLE[\s\S]*?-->|<table)", text, flags=re.IGNORECASE)
-    if not first_table_match:
-        return text, "", ""
-    
-    header = text[:first_table_match.start()].strip()
-    
-    # Find the last table end
-    last_table_end_match = list(re.finditer(r"(?:<!--\s*END TABLE\s*-->|</table>)", text, flags=re.IGNORECASE))
-    if not last_table_end_match:
-        # If no end tag, everything after start is "tables"
-        return header, text[first_table_match.start():], ""
-    
-    last_end = last_table_end_match[-1].end()
-    tables = text[first_table_match.start():last_end].strip()
-    footer = text[last_end:].strip()
-    
-    return header, tables, footer
-
-
-def _strip_html_tables(text: str) -> str:
-    """Remove all <table>…</table> blocks and table comment markers, leaving only non-table text."""
-    # 1. Remove HTML comments marking tables (e.g., <!-- TABLE: tbl-0 -->) and their content
-    text = re.sub(r"<!--\s*TABLE[\s\S]*?END TABLE\s*-->", "", text, flags=re.IGNORECASE)
-    text = re.sub(r"<!--\s*TABLE[\s\S]*?-->", "", text, flags=re.IGNORECASE)
-    # 2. Remove the HTML table elements themselves
-    text = re.sub(r"<table[\s\S]*?</table>", "", text, flags=re.IGNORECASE)
-    return text.strip()
-
-
-def _parse_header_fields(text: str) -> list[tuple[str, str]]:
-    """
-    Extract header fields from the header portion of extracted text.
-    Groups contact/address fields under SELLER and BUYER sections and
-    captures company names and addresses that appear without colons.
-    """
-    lines = text.splitlines()
-
-    # Detect SELLER / BUYER sections
-    in_seller = False
-    in_buyer = False
-    current_block: list[str] = []
-    fields: list[tuple[str, str]] = []
-    
-    # Store text that doesn't fit into any specific category
-    unmatched_lines: list[str] = []
-
-    # Accumulators for entity name + address
-    seller_name_parts: list[str] = []
-    seller_addr_parts: list[str] = []
-    buyer_name_parts: list[str] = []
-    buyer_addr_parts: list[str] = []
-
-    def flush_block(is_seller: bool, is_general: bool = False):
-        nonlocal current_block, seller_name_parts, seller_addr_parts, buyer_name_parts, buyer_addr_parts, unmatched_lines
-        if not current_block:
-            return
-        
-        if is_general:
-            # Lines before any section detected, or between sections
-            for line in current_block:
-                line_stripped = line.strip()
-                if not line_stripped:
-                    continue
-                if ":" in line_stripped:
-                    key, _, value = line_stripped.partition(":")
-                    fields.append((key.strip(), value.strip()))
-                else:
-                    unmatched_lines.append(line_stripped)
-            current_block = []
-            return
-
-        name_parts = seller_name_parts if is_seller else buyer_name_parts
-        addr_parts = seller_addr_parts if is_seller else buyer_addr_parts
-
-        # First non-empty non-key:value line = company name
-        for line in current_block:
-            line_stripped = line.strip()
-            if not line_stripped:
-                continue
-            if ":" in line_stripped:
-                break  # contact info follows
-            if not name_parts:
-                name_parts.append(line_stripped)
-            elif not addr_parts:
-                addr_parts.append(line_stripped)
-            else:
-                addr_parts.append(line_stripped)
-
-        # Remaining lines: Key: Value = contact metadata, others = unmatched
-        for line in current_block:
-            line_stripped = line.strip()
-            if not line_stripped:
-                continue
-            if ":" in line_stripped:
-                key, _, value = line_stripped.partition(":")
-                key = key.strip()
-                value = value.strip()
-                if key and value and len(key) < 50:
-                    prefix = "Seller" if is_seller else "Buyer"
-                    # Label ambiguous fields with prefix
-                    ambiguous = {"Contact", "Tel", "Telefon", "Fax", "Email", "E-mail",
-                                 "Bulstat", "EIK", "VAT", "ID", "Address"}
-                    label = f"{prefix} {key}" if key in ambiguous else key
-                    fields.append((label, value))
-                else:
-                    unmatched_lines.append(line_stripped)
-            elif line_stripped not in name_parts and line_stripped not in addr_parts:
-                unmatched_lines.append(line_stripped)
-
-        current_block = []
-
-    for raw_line in lines:
-        line = raw_line.strip()
-        if not line:
-            continue
-        upper = line.upper()
-        
-        # Section transitions
-        is_seller_start = (upper.startswith("SELLER") and (not upper.endswith(":") or ":" in upper))
-        is_buyer_start = (upper.startswith("BUYER") and (not upper.endswith(":") or ":" in upper))
-        
-        if is_seller_start:
-            flush_block(False, is_general=(not in_seller and not in_buyer))
-            in_seller = True
-            in_buyer = False
-            continue
-        if is_buyer_start:
-            flush_block(True, is_general=(not in_seller and not in_buyer))
-            in_seller = False
-            in_buyer = True
-            continue
-            
-        # Generic key:value pairs (only if not currently inside a block)
-        if ":" in line and not in_seller and not in_buyer:
-            key, _, value = line.partition(":")
-            key = key.strip()
-            value = value.strip()
-            if key and value and len(key) < 50:
-                fields.append((key, value))
-            else:
-                current_block.append(line)
-        else:
-            # Collect lines for the current seller/buyer block
-            current_block.append(line)
-
-    # Flush the last block
-    if in_seller:
-        flush_block(True)
-    elif in_buyer:
-        flush_block(False)
-    else:
-        flush_block(False, is_general=True)
-
-    # Add collected names and addresses as explicit fields
-    if seller_name_parts:
-        fields.insert(0, ("Seller Name", " ".join(seller_name_parts)))
-    if seller_addr_parts:
-        fields.insert(1, ("Seller Address", ", ".join(seller_addr_parts)))
-    if buyer_name_parts:
-        # Insert after any existing buyer fields or at the end
-        fields.append(("Buyer Name", " ".join(buyer_name_parts)))
-    if buyer_addr_parts:
-        fields.append(("Buyer Address", ", ".join(buyer_addr_parts)))
-        
-    # Append any unmatched text as a final field
-    if unmatched_lines:
-        fields.append(("Additional Info", "\n".join(unmatched_lines)))
-
-    return fields
-
-
-def _render_document_footer(text: str) -> FT | None:
-    """Render footer portion of the document (totals, notes)."""
-    if not text:
-        return None
-        
-    return Div(
-        Div(
-            Span(
-                I(cls="bi bi-info-circle me-2"),
-                "DOCUMENT FOOTER & TOTALS",
-                cls="fw-bold small text-slate-500",
-            ),
-            cls="ocr-summary-header",
-        ),
-        Div(
-            Textarea(
-                text,
-                name="field_footer_text",
-                cls="ocr-summary-textarea",
-                rows=max(4, text.count("\n") + 1),
-            ),
-            cls="ocr-summary-field-full mt-2",
-        ),
-        cls="ocr-summary-section border-top",
-    )
-
-
-def _render_document_summary(fields: list[tuple[str, str]]) -> FT | None:
-    """Render document-level key-value pairs as an editable 2-column CSS grid."""
-    if not fields:
-        return None
-
-    summary_fields = []
-    additional_text_field = None
-
-    for key, value in fields:
-        input_name = f"field_{re.sub(r'[^a-z0-9]', '_', key.lower())}"
-        if key == "Additional Text" or "\n" in value or len(value) > 100:
-            additional_text_field = Div(
-                Label(key.upper(), cls="ocr-summary-label"),
-                Textarea(
-                    value,
-                    name=input_name,
-                    cls="ocr-summary-textarea",
-                    rows=max(3, value.count("\n") + 1),
-                ),
-                cls="ocr-summary-field-full",
-            )
-        else:
-            summary_fields.append(
-                Div(
-                    Label(key.upper(), cls="ocr-summary-label"),
-                    Input(
-                        value=value,
-                        name=input_name,
-                        cls="ocr-summary-input",
-                    ),
-                    cls="ocr-summary-field",
-                )
-            )
-
-    return Div(
-        Div(
-            Span(
-                I(cls="bi bi-card-text me-2"),
-                "DOCUMENT SUMMARY",
-                cls="fw-bold small text-slate-500",
-            ),
-            cls="ocr-summary-header",
-        ),
-        Div(*summary_fields, cls="ocr-summary-grid"),
-        additional_text_field if additional_text_field else None,
-        cls="ocr-summary-section",
-    )
-
-
-def _render_ag_grid(tables: list[dict], raw_text: str) -> FT:
-    """Render a single AG Grid for all OCR tabular data, filling the parent container."""
-    # Merge all tables into one grid: collect the superset of column headers
-    all_headers: list[str] = []
-    for table in tables:
-        headers = table.get("headers", [])
-        if not headers and table.get("rows"):
-            headers = [f"Col {j + 1}" for j in range(len(table["rows"][0]))]
-        for h in headers:
-            if h not in all_headers:
-                all_headers.append(h)
-
-    all_rows: list[dict] = []
-    for table in tables:
-        headers = table.get("headers", [])
-        if not headers and table.get("rows"):
-            headers = [f"Col {j + 1}" for j in range(len(table["rows"][0]))]
-        for row in table.get("rows", []):
-            padded = row + [""] * max(0, len(headers) - len(row))
-            all_rows.append(dict(zip(headers, padded)))
-
-    col_defs = [
-        {"field": h, "editable": True, "resizable": True, "sortable": True, "flex": 1}
-        for h in all_headers
-    ]
-
-    grid_id = "ocr-ag-grid"
-
-    return Div(
-        Div(id=grid_id, cls="ag-theme-alpine", style="width:100%;"),
-        Textarea(
-            raw_text,
-            name="ocr_text",
-            style="display:none;",
-            aria_hidden="true",
-        ),
-        Script(f"""
-(function(){{
-    var colDefs={json.dumps(col_defs)};
-    var rowData={json.dumps(all_rows)};
-    var hiddenTA=document.querySelector('textarea[name="ocr_text"]');
-    var gridApi=null;
-    var gridOptions={{
-        columnDefs:colDefs,
-        rowData:rowData,
-        domLayout: 'autoHeight',
-        rowHeight:40,
-        headerHeight:40,
-        defaultColDef:{{editable:true,resizable:true,sortable:true,flex:1}},
-
-        onGridReady:function(params){{
-            gridApi=params.api;
-            params.api.sizeColumnsToFit();
-        }},
-        onCellValueChanged:function(params){{
-            var allRows=[];
-            params.api.forEachNode(function(node){{allRows.push(node.data);}});
-            if(hiddenTA)hiddenTA.value=JSON.stringify(allRows);
-        }}
-    }};
-    var el=document.getElementById('{grid_id}');
-    if(el&&typeof agGrid!=='undefined'){{
-        agGrid.createGrid(el,gridOptions);
-        window.addEventListener('resize',function(){{
-            if(gridApi)gridApi.sizeColumnsToFit();
-        }});
-    }}
-}})();
-"""),
-        cls="ocr-ag-grid-wrapper",
-    )
-
 
 # Bootstrap Helper Components
 Card = lambda *c, **kwargs: Div(
@@ -530,8 +132,126 @@ def ConfidenceSummary(items):
     )
 
 
-def ItemDetailPanel(job_id: str, idx: int, item) -> object:
-    """Inline side panel for batch item details (replaces Bootstrap offcanvas)."""
+def FlushAccordion(title: str, content_id: str, content, initially_open: bool = False):
+    """Flush-style accordion (no outer border) per DESIGN.md Section 5."""
+    chevron = "bi-chevron-up" if initially_open else "bi-chevron-down"
+    body_style = "" if initially_open else "display:none;"
+    toggle_js = (
+        f"var b=document.getElementById('{content_id}');"
+        f"var i=this.querySelector('i');"
+        f"if(b.style.display==='none'){{b.style.display='';i.classList.replace('bi-chevron-down','bi-chevron-up');}}"
+        f"else{{b.style.display='none';i.classList.replace('bi-chevron-up','bi-chevron-down');}}"
+    )
+    return Div(
+        Button(
+            Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;"),
+            I(cls=f"bi {chevron}", style="font-size:0.75rem; color:#94A3B8;"),
+            type="button",
+            onclick=toggle_js,
+            style=(
+                "width:100%; display:flex; justify-content:space-between; align-items:center;"
+                "padding:0.75rem 0; background:transparent;"
+                "border:none; border-bottom:1px solid #E2E8F0; cursor:pointer;"
+                "outline:none; box-shadow:none;"
+            ),
+        ),
+        Div(content, id=content_id, style=body_style),
+        style="margin-bottom:1rem;",
+    )
+
+
+def _build_origin_assessment_accordion(item_data: dict) -> object:
+    """Build origin assessment accordion: dispatching country, proof of origin, agreement status."""
+    # Extract origin data from item
+    dispatching_country = (
+        item_data.get("dispatching_country") or item_data.get("origin_country") or "—"
+    )
+    proof_of_origin = (
+        item_data.get("proof_of_origin")
+        or item_data.get("origin_certificate_type")
+        or "—"
+    )
+    agreement_conditions_met = item_data.get("agreement_conditions_met")
+    preference_eligible = item_data.get("preference_eligible")
+
+    # Build Agreement Conditions Met indicator
+    if agreement_conditions_met is True or preference_eligible is True:
+        conditions_indicator = Div(
+            I(
+                cls="bi bi-check-circle-fill",
+                style="color:#166534; font-size:0.875rem; margin-right:0.5rem;",
+            ),
+            Span("Yes", style="font-size:0.875rem; color:#166534; font-weight:500;"),
+            cls="d-flex align-items-center",
+        )
+    elif agreement_conditions_met is False or preference_eligible is False:
+        conditions_indicator = Div(
+            I(
+                cls="bi bi-x-circle-fill",
+                style="color:#991B1B; font-size:0.875rem; margin-right:0.5rem;",
+            ),
+            Span("No", style="font-size:0.875rem; color:#991B1B; font-weight:500;"),
+            cls="d-flex align-items-center",
+        )
+    else:
+        conditions_indicator = Div(
+            I(
+                cls="bi bi-question-circle-fill",
+                style="color:#64748B; font-size:0.875rem; margin-right:0.5rem;",
+            ),
+            Span(
+                "Unknown", style="font-size:0.875rem; color:#64748B; font-weight:500;"
+            ),
+            cls="d-flex align-items-center",
+        )
+
+    # Muted label style: 12px / Medium / Slate-500 / Uppercase
+    label_style = "font-size:0.75rem; font-weight:500; color:#64748B; text-transform:uppercase; letter-spacing:0.025em; margin-bottom:0.25rem;"
+    # Standard value style: 14px / Slate-700
+    value_style = "font-size:0.875rem; color:#334155; font-weight:400;"
+
+    # Build accordion content
+    accordion_content = Div(
+        # Dispatching Country
+        Div(
+            Div("Dispatching Country", style=label_style),
+            Div(dispatching_country, style=value_style),
+            style="margin-bottom:1rem;",
+        ),
+        # Proof of Origin Presented
+        Div(
+            Div("Proof of Origin Presented", style=label_style),
+            Div(proof_of_origin, style=value_style),
+            style="margin-bottom:1rem;",
+        ),
+        # Agreement Conditions Met
+        Div(
+            Div("Agreement Conditions Met", style=label_style),
+            conditions_indicator,
+            style="margin-bottom:0;",
+        ),
+        style="padding:1rem 0;",
+    )
+
+    return FlushAccordion(
+        "Origin Assessment",
+        "origin-assessment-accordion",
+        accordion_content,
+        initially_open=False,
+    )
+
+
+def ItemDetailPanel(
+    job_id: str, idx: int, item, show_add_details: bool = False
+) -> object:
+    """Inline side panel for batch item details (replaces Bootstrap offcanvas).
+
+    Args:
+        job_id: The batch job ID
+        idx: Index of the item in the job
+        item: The item data
+        show_add_details: Whether to show the chat input interface
+    """
     d = (
         item
         if isinstance(item, dict)
@@ -580,6 +300,9 @@ def ItemDetailPanel(job_id: str, idx: int, item) -> object:
 
     # Reviewed status
     is_reviewed = d.get("status") == "reviewed" or d.get("reviewed_at") is not None
+
+    # Resolved state (accepted as-is)
+    is_resolved = d.get("resolution_status") == "resolved"
 
     return Div(
         Div(
@@ -634,14 +357,75 @@ def ItemDetailPanel(job_id: str, idx: int, item) -> object:
                                 I(cls="bi bi-plus-circle me-1"),
                                 "Add Details",
                                 cls="vibe-batch-action-btn vibe-batch-action-primary",
+                                hx_post=f"/batch/item/{job_id}/{idx}/add-details",
+                                hx_target="#detail-panel-container",
                             ),
                             cls="vibe-batch-clarification-actions",
                         ),
                         cls="vibe-batch-clarification-alert",
                     )
-                    if needs_clarification and not is_reviewed
+                    if needs_clarification
+                    and not is_reviewed
+                    and not is_resolved
+                    and not show_add_details
                     else None
                 ),
+                # Add Details Chat Interface
+                Div(
+                    Div(
+                        P(
+                            "Provide additional details to clarify this item:",
+                            cls="mb-2 text-sm font-medium text-slate-700",
+                        ),
+                        Textarea(
+                            name="additional_details",
+                            placeholder="Describe the product material, function, intended use, or any other relevant details...",
+                            cls="vibe-batch-details-textarea",
+                            rows="4",
+                        ),
+                        Div(
+                            Button(
+                                "Cancel",
+                                cls="vibe-batch-action-btn vibe-batch-action-ghost",
+                                hx_post=f"/batch/item/{job_id}/{idx}/detail",
+                                hx_target="#detail-panel-container",
+                            ),
+                            Button(
+                                I(cls="bi bi-check-circle me-1"),
+                                "Submit",
+                                cls="vibe-batch-action-btn vibe-batch-action-primary",
+                                hx_post=f"/batch/item/{job_id}/{idx}/submit-details",
+                                hx_target="#detail-panel-container",
+                            ),
+                            cls="vibe-batch-clarification-actions mt-3",
+                        ),
+                        cls="vibe-batch-add-details-form",
+                    ),
+                    cls="vibe-batch-clarification-alert vibe-batch-add-details-alert",
+                )
+                if needs_clarification
+                and not is_reviewed
+                and not is_resolved
+                and show_add_details
+                else None,
+                # Resolved State (Accepted as-is)
+                Div(
+                    Div(
+                        Div(
+                            I(cls="bi bi-check-circle-fill me-2"),
+                            Span("Resolved", cls="fw-semibold"),
+                            cls="text-emerald-700 mb-2",
+                        ),
+                        P(
+                            "This item has been accepted as-is.",
+                            cls="text-sm text-slate-600 mb-0",
+                        ),
+                        cls="text-center py-3",
+                    ),
+                    cls="vibe-batch-resolved-alert",
+                )
+                if is_resolved
+                else None,
                 # Classification Hierarchy
                 Div(
                     Div(
@@ -695,6 +479,8 @@ def ItemDetailPanel(job_id: str, idx: int, item) -> object:
                     ),
                     cls="vibe-batch-detail-section",
                 ),
+                # Origin Assessment Accordion
+                _build_origin_assessment_accordion(d),
                 # Reviewed Badge
                 Div(
                     Div(
@@ -728,20 +514,35 @@ def ItemDetailPanel(job_id: str, idx: int, item) -> object:
     )
 
 
-def ReviewTable(job_id: str, items: list, filter_mode: str = "all") -> object:
-    """Modern version of the review table with inline side panel layout."""
+def SkeletonRow():
+    """Generate a skeleton loader row for pending items."""
+    return Tr(
+        Td(Div(cls="table-skeleton-checkbox")),
+        Td(Div(cls="table-skeleton-text table-skeleton-text-lg")),
+        Td(Div(cls="table-skeleton-text table-skeleton-text-md")),
+        Td(Div(cls="table-skeleton-text table-skeleton-text-lg")),
+        Td(Div(cls="table-skeleton-badge")),
+        Td(Div(cls="table-skeleton-text table-skeleton-text-sm")),
+        Td(Div(cls="table-skeleton-text table-skeleton-text-xs"), cls="text-end"),
+        Td(Div(cls="table-skeleton-text table-skeleton-text-xs"), cls="text-end"),
+        cls="skeleton-row",
+    )
 
-    def ConfidencePill(conf):
-        cls = (
-            f"conf-pill conf-{conf}"
-            if conf in ["high", "medium", "low"]
-            else "badge bg-secondary"
-        )
-        return Span(conf.upper(), cls=cls)
 
-    if not items:
-        return Div()
+def ConfidencePill(conf, is_skeleton=False):
+    """Generate confidence pill or skeleton."""
+    if is_skeleton:
+        return Span(cls="skeleton-badge")
+    cls = (
+        f"conf-pill conf-{conf}"
+        if conf in ["high", "medium", "low"]
+        else "badge bg-secondary"
+    )
+    return Span(conf.upper() if isinstance(conf, str) else "N/A", cls=cls)
 
+
+def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) -> list:
+    """Build table row elements from items — skeleton for pending, real data for done."""
     rows = []
     for idx, item in enumerate(items):
         d = (
@@ -749,64 +550,232 @@ def ReviewTable(job_id: str, items: list, filter_mode: str = "all") -> object:
             if isinstance(item, dict)
             else (item.model_dump() if hasattr(item, "model_dump") else item.dict())
         )
-        conf = d.get("classification_confidence", "medium")
-        if hasattr(conf, "name"):
-            conf = conf.name.lower()
-        elif hasattr(conf, "value"):
-            conf = conf.value.lower()
+        status = d.get("status", ItemStatus.PENDING)
+        if hasattr(status, "value"):
+            status = status.value
+        elif hasattr(status, "name"):
+            status = status.name
 
-        rows.append(
-            Tr(
-                Td(Input(type="checkbox", cls="form-check-input")),
-                Td(
-                    d.get("description", ""),
+        if status in ["pending", ItemStatus.PENDING]:
+            rows.append(
+                Tr(
+                    Td(Input(type="checkbox", cls="form-check-input", disabled=True)),
+                    Td(
+                        Div(cls="table-skeleton-text table-skeleton-text-lg"),
+                        cls="text-truncate",
+                        style="max-width: 250px;",
+                    ),
+                    Td(Div(cls="table-skeleton-text table-skeleton-text-md")),
+                    Td(Div(cls="table-skeleton-text table-skeleton-text-lg")),
+                    Td(Div(cls="table-skeleton-badge")),
+                    Td(Div(cls="table-skeleton-text table-skeleton-text-sm")),
+                    Td(
+                        Div(cls="table-skeleton-text table-skeleton-text-xs"),
+                        cls="text-end",
+                    ),
+                    Td(
+                        Div(cls="table-skeleton-text table-skeleton-text-xs"),
+                        cls="text-end",
+                    ),
+                    cls="skeleton-row",
+                )
+            )
+        else:
+            conf = d.get("classification_confidence", "medium")
+            if hasattr(conf, "name"):
+                conf = conf.name.lower()
+            elif hasattr(conf, "value"):
+                conf = conf.value.lower()
+
+            # Determine row classes based on active state
+            row_cls = "review-table-row"
+            if active_idx == idx:
+                row_cls += " review-table-row-active"
+
+            # Check if item is resolved (accepted as-is or details submitted)
+            is_resolved = d.get("resolution_status") == "resolved"
+
+            # Clarification column - muted when resolved
+            clarification_val = d.get("clarification") or d.get("clarification_needed")
+            if is_resolved:
+                clarification_cell = Td(
+                    Div(
+                        I(cls="bi bi-check-circle-fill me-1 text-emerald-600"),
+                        Span("Resolved", cls="text-emerald-700 fw-medium"),
+                        cls="d-flex align-items-center gap-1",
+                    ),
                     cls="text-truncate",
-                    style="max-width: 250px; font-weight: 500;",
-                ),
-                Td(
-                    d.get("taric_code", ""),
-                    style="font-family: monospace; color: #4b5563;",
-                ),
-                Td(
-                    d.get("clarification", "No clarification needed"),
+                    style="max-width: 300px;",
+                )
+            elif clarification_val:
+                clarification_cell = Td(
+                    clarification_val,
                     cls="text-amber-600 text-truncate",
                     style="max-width: 300px; color: #d97706; font-size: 0.75rem;",
-                ),
-                Td(ConfidencePill(conf)),
-                Td(d.get("origin_country") or "—"),
-                Td(str(d.get("invoice_value") or "—"), cls="text-end"),
-                Td(
-                    str(d.get("duty_amount") or "—"),
-                    cls="text-end",
-                    style="font-weight: 600;",
-                ),
-                hx_get=f"/batch/item/{job_id}/{idx}/detail",
-                hx_target="#detail-panel-container",
-                style="cursor: pointer;",
+                )
+            else:
+                clarification_cell = Td(
+                    "—", cls="text-truncate", style="max-width: 300px;"
+                )
+
+            rows.append(
+                Tr(
+                    Td(
+                        Input(
+                            type="checkbox",
+                            cls="form-check-input review-table-checkbox",
+                            onclick="event.stopPropagation(); toggleRowSelection(this)",
+                        )
+                    ),
+                    Td(
+                        d.get("description", ""),
+                        cls="text-truncate",
+                        style="max-width: 250px; font-weight: 500;",
+                    ),
+                    Td(
+                        d.get("taric_code", ""),
+                        style="font-family: monospace; color: #4b5563;",
+                    ),
+                    clarification_cell,
+                    Td(ConfidencePill(conf)),
+                    Td(d.get("origin_country") or "—"),
+                    Td(str(d.get("invoice_value") or "—"), cls="text-end"),
+                    Td(
+                        str(d.get("duty_amount") or "—"),
+                        cls="text-end",
+                        style="font-weight: 600;",
+                    ),
+                    hx_get=f"/batch/item/{job_id}/{idx}/detail",
+                    hx_target="#detail-panel-container",
+                    cls=row_cls,
+                )
             )
+    return rows
+
+
+def _build_progress_header(
+    total: int,
+    processed: int,
+    is_complete: bool,
+    progress_pct: int,
+    oob: bool = False,
+) -> object:
+    """Build the progress header div, optionally marked for OOB swap."""
+    if is_complete:
+        status_icon = I(cls="bi bi-check-circle-fill me-1")
+        status_text = "Processing Complete!"
+        status_cls = "text-emerald-600 fw-medium small"
+        bar_style = "width: 100%; height: 8px;"
+        bar_cls = "progress-bar-fill success"
+    else:
+        status_icon = I(cls="bi bi-arrow-repeat me-1 spin")
+        status_text = f"Processing {processed} of {total} documents..."
+        status_cls = "text-blue-600 fw-medium small"
+        bar_style = f"width: {progress_pct}%; height: 8px;"
+        bar_cls = "progress-bar-fill animated"
+
+    return Div(
+        Div(
+            H3(f"{total} docs to process", cls="h5 font-semibold mb-1"),
+            Div(status_icon, status_text, cls=status_cls),
+            cls="mb-3 d-flex justify-content-between align-items-center",
+        ),
+        Div(Div(cls=bar_cls, style=bar_style), cls="progress-bar-container w-100 mb-0"),
+        cls="p-4 border-bottom bg-slate-50/50",
+        id="review-table-header",
+        hx_swap_oob="outerHTML:#review-table-header" if oob else None,
+    )
+
+
+def ReviewProgressOob(job_id: str, job) -> tuple:
+    """Return OOB fragments that update only the header and tbody — no full page re-render."""
+    items = job.items or []
+    total = job.total_items or len(items)
+    processed = getattr(job, "processed_items", 0) or 0
+    is_complete = job.status == JobStatus.COMPLETE
+    progress_pct = int((processed / max(total, 1)) * 100)
+
+    header = _build_progress_header(
+        total, processed, is_complete, progress_pct, oob=True
+    )
+    tbody = Tbody(
+        *_build_review_rows(job_id, items),
+        id="review-table-body",
+        hx_swap_oob="outerHTML:#review-table-body",
+    )
+
+    if is_complete:
+        # Stop polling; trigger a clean final load via the review endpoint
+        poller = Div(
+            id="progress-poller",
+            hx_get=f"/batch/review/{job_id}",
+            hx_trigger="load",
+            hx_target="#batch-view",
+            hx_swap="innerHTML",
+            style="display:none",
         )
+    else:
+        poller = Div(
+            id="progress-poller",
+            hx_get=f"/batch/progress/{job_id}",
+            hx_trigger="every 1s",
+            hx_swap="outerHTML",
+            style="display:none",
+        )
+
+    return poller, header, tbody
+
+
+def ReviewTable(
+    job_id: str,
+    items: list,
+    filter_mode: str = "all",
+    is_progressive: bool = False,
+    total_items: int | None = None,
+    processed_items: int | None = None,
+    active_idx: int | None = None,
+) -> object:
+    """Modern version of the review table with inline side panel layout."""
+    total = total_items or len(items)
+    processed = processed_items or sum(
+        1
+        for item in items
+        if (
+            item.get("status")
+            if isinstance(item, dict)
+            else getattr(item, "status", None)
+        )
+        in [
+            "success",
+            "warning",
+            "error",
+            ItemStatus.SUCCESS,
+            ItemStatus.WARNING,
+            ItemStatus.ERROR,
+        ]
+    )
+    is_complete = processed >= total and not is_progressive
+    progress_pct = int((processed / max(total, 1)) * 100)
+
+    rows = _build_review_rows(job_id, items, active_idx=active_idx)
+
+    poller = (
+        Div(
+            id="progress-poller",
+            hx_get=f"/batch/progress/{job_id}",
+            hx_trigger="every 1s",
+            hx_swap="outerHTML",
+            style="display:none",
+        )
+        if is_progressive
+        else None
+    )
 
     return Div(
         WorkflowHeader("review"),
         Div(
-            Div(
-                Div(
-                    H3(f"{len(items)} docs processed", cls="h5 font-semibold mb-1"),
-                    Div(
-                        Span(
-                            I(cls="bi bi-check-circle me-1"),
-                            "Processing Complete!",
-                            cls="text-emerald-600 fw-medium small",
-                        )
-                    ),
-                    cls="mb-3 d-flex justify-content-between align-items-center",
-                ),
-                Div(
-                    Div(cls="progress-bar-fill w-100", style="height: 8px;"),
-                    cls="progress-bar-container w-100 mb-0",
-                ),
-                cls="p-4 border-bottom bg-slate-50/50",
-            ),
+            _build_progress_header(total, processed, is_complete, progress_pct),
+            # Header with progress — replaced inline for initial render only
             # Main layout: table + detail panel
             Div(
                 Div(
@@ -814,7 +783,9 @@ def ReviewTable(job_id: str, items: list, filter_mode: str = "all") -> object:
                     Div(
                         Div(
                             Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
-                            ConfidenceSummary(items),
+                            ConfidenceSummary(items)
+                            if is_complete
+                            else Div("Processing...", cls="text-slate-500 small"),
                             cls="d-flex align-items-center",
                         ),
                         Div(
@@ -824,21 +795,27 @@ def ReviewTable(job_id: str, items: list, filter_mode: str = "all") -> object:
                                 cls="vibe-batch-export-btn",
                                 href=f"/batch/export/{job_id}/csv",
                                 download=True,
-                            ),
+                            )
+                            if is_complete
+                            else None,
                             A(
                                 I(cls="bi bi-download me-1"),
                                 "Excel",
                                 cls="vibe-batch-export-btn",
                                 href=f"/batch/export/{job_id}/excel",
                                 download=True,
-                            ),
+                            )
+                            if is_complete
+                            else None,
                             A(
                                 I(cls="bi bi-download me-1"),
                                 "XML",
                                 cls="vibe-batch-export-btn",
                                 href=f"/batch/export/{job_id}/xml",
                                 download=True,
-                            ),
+                            )
+                            if is_complete
+                            else None,
                             cls="d-flex gap-2",
                         ),
                         cls="d-flex justify-content-between align-items-center px-4 py-3 border-bottom",
@@ -849,7 +826,12 @@ def ReviewTable(job_id: str, items: list, filter_mode: str = "all") -> object:
                             Thead(
                                 Tr(
                                     Th(
-                                        Input(type="checkbox", cls="form-check-input"),
+                                        Input(
+                                            type="checkbox",
+                                            cls="form-check-input",
+                                            id="select-all-checkbox",
+                                            title="Select all rows",
+                                        ),
                                         cls="w-10",
                                     ),
                                     Th("Description"),
@@ -861,7 +843,7 @@ def ReviewTable(job_id: str, items: list, filter_mode: str = "all") -> object:
                                     Th("Duty €", cls="text-end"),
                                 )
                             ),
-                            Tbody(*rows),
+                            Tbody(*rows, id="review-table-body"),
                             cls="review-table",
                         ),
                         cls="flex-1 overflow-auto",
@@ -873,19 +855,258 @@ def ReviewTable(job_id: str, items: list, filter_mode: str = "all") -> object:
                 cls="vibe-batch-review-layout",
             ),
             cls="review-table-card animate-in",
+            id="review-table-container",
         ),
+        poller,
+        Script("""
+            // Review Table checkbox selection handling
+            function toggleRowSelection(checkbox) {
+                const row = checkbox.closest('tr');
+                if (row) {
+                    row.classList.toggle('review-table-row-selected', checkbox.checked);
+                }
+            }
+
+            // Handle "select all" checkbox
+            document.addEventListener('change', function(e) {
+                if (e.target && e.target.matches('thead input[type="checkbox"]')) {
+                    const isChecked = e.target.checked;
+                    const table = e.target.closest('table');
+                    if (table) {
+                        const rowCheckboxes = table.querySelectorAll('tbody input[type="checkbox"]');
+                        rowCheckboxes.forEach(function(cb) {
+                            if (!cb.disabled) {
+                                cb.checked = isChecked;
+                                toggleRowSelection(cb);
+                            }
+                        });
+                    }
+                }
+            });
+        """),
+    )
+
+
+def OcrTextPanel(ocr_text: str) -> object:
+    """Right-panel OCR text content.
+
+    Returned standalone by the tab-switch route so only this panel is swapped
+    (no full-page blink).  Also used inline by OcrVerificationPanel on initial render.
+    """
+    return Div(
+        Div(
+            Span(
+                I(cls="bi bi-file-text me-2"),
+                "EXTRACTED TEXT",
+                cls="fw-bold small text-slate-500",
+            ),
+            Div(
+                I(cls="bi bi-pencil-square me-1"),
+                Span("Click to edit", cls="small text-slate-500"),
+                cls="d-flex align-items-center edit-indicator",
+                id="edit-indicator",
+            ),
+            cls="extracted-text-header",
+        ),
+        # Formatted Markdown View — rendered but contenteditable
+        Div(
+            Div(
+                Div(
+                    id="ocr-markdown-preview",
+                    cls="ocr-markdown-preview",
+                    contenteditable="true",
+                    spellcheck="false",
+                ),
+                # Hidden textarea carries the canonical text for form submission
+                Textarea(
+                    ocr_text,
+                    name="ocr_text",
+                    id="ocr-text-hidden",
+                    style="display:none;",
+                    aria_hidden="true",
+                ),
+                # Floating Save Button — only shown when focused/modified
+                Button(
+                    I(cls="bi bi-check-circle me-1"),
+                    "Save Changes",
+                    cls="ocr-save-btn",
+                    id="ocr-save-btn",
+                    type="button",
+                ),
+                cls="ocr-text-container",
+                id="ocr-text-container",
+            ),
+            Script("""
+(function() {
+    var preview = document.getElementById('ocr-markdown-preview');
+    var hidden  = document.getElementById('ocr-text-hidden');
+    var container = document.getElementById('ocr-text-container');
+    var saveBtn = document.getElementById('ocr-save-btn');
+    var editIndicator = document.getElementById('edit-indicator');
+    var hasChanges = false;
+
+    function renderMd(source) {
+        if (!preview) return;
+        if (typeof marked !== 'undefined') {
+            preview.innerHTML = marked.parse(source || '');
+        } else {
+            preview.style.whiteSpace = 'pre-wrap';
+            preview.textContent = source || '';
+        }
+    }
+
+    function init() {
+        if (typeof marked !== 'undefined') {
+            renderMd(hidden ? hidden.value : '');
+        } else {
+            window.addEventListener('load', function() { renderMd(hidden ? hidden.value : ''); });
+        }
+    }
+    init();
+
+    function showSaveUI() {
+        if (container) container.classList.add('focused');
+        if (saveBtn) saveBtn.classList.add('visible');
+        if (editIndicator) editIndicator.classList.add('active');
+    }
+
+    function hideSaveUI() {
+        if (container) container.classList.remove('focused');
+        if (saveBtn) saveBtn.classList.remove('visible');
+        if (editIndicator) editIndicator.classList.remove('active');
+    }
+
+    if (preview) {
+        preview.addEventListener('focus', showSaveUI);
+        preview.addEventListener('input', function() {
+            hasChanges = true;
+            if (hidden) hidden.value = preview.innerText;
+            showSaveUI();
+        });
+        preview.addEventListener('blur', function() {
+            // Keep UI visible if changes were made
+            if (!hasChanges) hideSaveUI();
+        });
+    }
+
+    if (saveBtn) {
+        saveBtn.addEventListener('click', function() {
+            // Visual feedback — in real implementation this would trigger HTMX swap
+            saveBtn.classList.add('saving');
+            setTimeout(function() {
+                hasChanges = false;
+                hideSaveUI();
+                saveBtn.classList.remove('saving');
+            }, 500);
+        });
+    }
+
+    document.addEventListener('input', function(e) {
+        if (e.target && e.target.id === 'ocr-text-raw') {
+            if (hidden) hidden.value = e.target.value;
+            renderMd(e.target.value);
+            hasChanges = true;
+            showSaveUI();
+        }
+    });
+})();
+"""),
+            id="structured-view",
+            style="display: flex; flex-direction: column; flex: 1;",
+        ),
+        # Raw View (editable textarea — full markdown source)
+        Div(
+            Div(
+                Textarea(
+                    ocr_text or "Loading extracted text...",
+                    id="ocr-text-raw",
+                    name="ocr_text_raw",
+                    cls="extracted-text-area",
+                ),
+                # Floating Save Button for raw view
+                Button(
+                    I(cls="bi bi-check-circle me-1"),
+                    "Save Changes",
+                    cls="ocr-save-btn",
+                    id="ocr-save-btn-raw",
+                    type="button",
+                ),
+                cls="ocr-text-container",
+                id="ocr-text-container-raw",
+            ),
+            Script("""
+(function() {
+    var rawTextarea = document.getElementById('ocr-text-raw');
+    var container = document.getElementById('ocr-text-container-raw');
+    var saveBtn = document.getElementById('ocr-save-btn-raw');
+    var hidden = document.getElementById('ocr-text-hidden');
+    var preview = document.getElementById('ocr-markdown-preview');
+    var editIndicator = document.getElementById('edit-indicator');
+    var hasChanges = false;
+
+    function showSaveUI() {
+        if (container) container.classList.add('focused');
+        if (saveBtn) saveBtn.classList.add('visible');
+        if (editIndicator) editIndicator.classList.add('active');
+    }
+
+    function hideSaveUI() {
+        if (container) container.classList.remove('focused');
+        if (saveBtn) saveBtn.classList.remove('visible');
+        if (editIndicator) editIndicator.classList.remove('active');
+    }
+
+    if (rawTextarea) {
+        rawTextarea.addEventListener('focus', showSaveUI);
+        rawTextarea.addEventListener('input', function() {
+            hasChanges = true;
+            if (hidden) hidden.value = rawTextarea.value;
+            if (preview && typeof marked !== 'undefined') {
+                preview.innerHTML = marked.parse(rawTextarea.value);
+            }
+            showSaveUI();
+        });
+        rawTextarea.addEventListener('blur', function() {
+            if (!hasChanges) hideSaveUI();
+        });
+    }
+
+    if (saveBtn) {
+        saveBtn.addEventListener('click', function() {
+            saveBtn.classList.add('saving');
+            setTimeout(function() {
+                hasChanges = false;
+                hideSaveUI();
+                saveBtn.classList.remove('saving');
+            }, 500);
+        });
+    }
+})();
+"""),
+            id="raw-view",
+            style="display: none; flex-direction: column; flex: 1;",
+        ),
+        cls="verification-right",
+        id="verification-right",
     )
 
 
 def OcrVerificationPanel(active_file_id: int, extracted_text: str = "") -> object:
-    """Modern version of the side-by-side verification panel with file tabs."""
+    """Side-by-side verification panel with file tabs.
+
+    PDF viewers for ALL files are pre-rendered (hidden) so tab switches are
+    instant client-side show/hide — no full panel re-render, no blink.
+    OCR text for non-active files is pre-warmed in the background so the
+    right-panel HTMX swap is served from cache.
+    """
     files = list(batch_files())
     if not files:
         return Div("No files to verify")
 
-    # Build file tabs
+    # Build file tabs — onclick handles instant PDF switch in JS;
+    # HTMX swaps only the right (OCR text) panel, not the whole page.
     tabs = []
-    for f in files:
+    for idx, f in enumerate(files):
         is_active = f["id"] == active_file_id
         badge_cls = (
             "vibe-verify-tab-badge primary"
@@ -898,89 +1119,107 @@ def OcrVerificationPanel(active_file_id: int, extracted_text: str = "") -> objec
             Button(
                 Span(f["filename"]),
                 Span(badge_text, cls=badge_cls),
-                cls=f"vibe-verify-tab{' active' if is_active else ''}",
+                onclick=f"switchVerifyTab({f['id']},{idx + 1},{len(files)})",
+                # HTMX fires in parallel: swaps only the OCR text panel
                 hx_get=f"/batch/verify/{f['id']}",
-                hx_target="#batch-view",
+                hx_target="#verification-right",
+                hx_swap="outerHTML",
+                hx_trigger="click",
+                cls=f"vibe-verify-tab{' active' if is_active else ''}",
+                data_fid=str(f["id"]),
             )
         )
 
     # Get the active file
     active_file = next((f for f in files if f["id"] == active_file_id), files[0])
-    ext = active_file["filename"].split(".")[-1].lower()
 
-    # Document view
-    if ext == "pdf":
-        pdf_url = f"/batch/file/{active_file['id']}/stream"
-        file_id = active_file["id"]
-        document_view = Div(
-            Div(
-                Span(active_file["filename"], cls="pdf-viewer-filename"),
+    # Build one PDF pane per file.  All are rendered into the DOM; non-active panes
+    # are hidden via display:none and their PDF.js viewer is lazily initialised on
+    # first show, avoiding any network round-trips when the user switches tabs.
+    pdf_panes = []
+    for f in files:
+        is_active_pane = f["id"] == active_file_id
+        fid = f["id"]
+        ext = f["filename"].split(".")[-1].lower()
+        pane_style = "" if is_active_pane else "display:none;"
+
+        if ext == "pdf":
+            pdf_url = f"/batch/file/{fid}/stream"
+            pane = Div(
                 Div(
-                    Span("1", id=f"pdf-page-num-{file_id}"),
-                    Span(" / ", cls="text-slate-400 mx-1"),
-                    Span("—", id=f"pdf-page-count-{file_id}"),
-                    cls="pdf-viewer-pagination",
-                ),
-                Div(
-                    Button(
-                        "−",
-                        cls="pdf-zoom-btn",
-                        type="button",
-                        data_file_id=str(file_id),
-                        data_action="zoom-out",
+                    Span(f["filename"], cls="pdf-viewer-filename"),
+                    Div(
+                        Button(
+                            "‹",
+                            cls="pdf-zoom-btn",
+                            type="button",
+                            data_file_id=str(fid),
+                            data_action="prev-page",
+                            title="Previous page",
+                        ),
+                        Span("1", id=f"pdf-page-num-{fid}"),
+                        Span(" / ", cls="text-slate-400 mx-1"),
+                        Span("—", id=f"pdf-page-count-{fid}"),
+                        Button(
+                            "›",
+                            cls="pdf-zoom-btn",
+                            type="button",
+                            data_file_id=str(fid),
+                            data_action="next-page",
+                            title="Next page",
+                        ),
+                        cls="pdf-viewer-pagination",
                     ),
-                    Span("100%", id=f"pdf-zoom-level-{file_id}", cls="pdf-zoom-level"),
-                    Button(
-                        "+",
-                        cls="pdf-zoom-btn",
-                        type="button",
-                        data_file_id=str(file_id),
-                        data_action="zoom-in",
+                    Div(
+                        Button(
+                            "−",
+                            cls="pdf-zoom-btn",
+                            type="button",
+                            data_file_id=str(fid),
+                            data_action="zoom-out",
+                        ),
+                        Span("100%", id=f"pdf-zoom-level-{fid}", cls="pdf-zoom-level"),
+                        Button(
+                            "+",
+                            cls="pdf-zoom-btn",
+                            type="button",
+                            data_file_id=str(fid),
+                            data_action="zoom-in",
+                        ),
+                        cls="pdf-zoom-controls",
                     ),
-                    cls="pdf-zoom-controls",
+                    cls="pdf-viewer-toolbar",
                 ),
-                cls="pdf-viewer-toolbar",
-            ),
-            Div(
                 Div(
-                    Canvas(id=f"pdf-canvas-{file_id}"),
-                    id=f"pdf-canvas-inner-{file_id}",
+                    Div(
+                        Canvas(id=f"pdf-canvas-{fid}"),
+                        id=f"pdf-canvas-inner-{fid}",
+                    ),
+                    cls="pdf-canvas-container",
+                    id=f"pdf-canvas-wrapper-{fid}",
+                    data_pdf_zoom="1",
                 ),
-                cls="pdf-canvas-container",
-                id=f"pdf-canvas-wrapper-{file_id}",
-                data_pdf_zoom="1",
-            ),
-            Script(f"""
+                Script(f"""
 // Global viewer registry — survives HTMX swaps, one entry per file_id
 window.__pdfViewers = window.__pdfViewers || {{}};
 
 (function() {{
-    var fid = {file_id};
+    var fid = {fid};
     var pdfUrl = '{pdf_url}';
-    var displayScale = 1.0;   // CSS scale applied to canvas inner wrapper
-    var renderScale = 2.0;     // Fixed high-res pdf.js render scale
     var currentPage = 1;
     var pdfDoc = null;
     var rendering = false;
+    var dpr = window.devicePixelRatio || 1;
+    // fitScale: scale that fits the full page in the viewer at 100% zoom
+    var fitScale = 1.0;
+    // zoomFactor: user zoom multiplier (1.0 = fit-to-screen)
+    var zoomFactor = 1.0;
 
-    // Drag-to-pan state
-    var isDragging = false;
-    var dragStartX = 0, dragStartY = 0;
-    var scrollLeftStart = 0, scrollTopStart = 0;
-
-    var inner = null;   // set after first render
+    function getScale() {{ return fitScale * zoomFactor; }}
 
     function updateZoomLabel() {{
         var el = document.getElementById('pdf-zoom-level-' + fid);
-        if (el) el.textContent = Math.round(displayScale * 100) + '%';
-    }}
-
-    function applyCssZoom() {{
-        if (!inner) return;
-        inner.style.transform = 'scale(' + displayScale + ')';
-        inner.style.transformOrigin = 'top center';
-        inner.style.whiteSpace = 'nowrap';
-        updateZoomLabel();
+        if (el) el.textContent = Math.round(zoomFactor * 100) + '%';
     }}
 
     function renderPage(num) {{
@@ -991,16 +1230,19 @@ window.__pdfViewers = window.__pdfViewers || {{}};
             var canvas = document.getElementById('pdf-canvas-' + fid);
             if (!canvas) {{ rendering = false; return; }}
             var ctx = canvas.getContext('2d');
-            var viewport = page.getViewport({{ scale: renderScale }});
-            canvas.height = viewport.height;
+            // Render at display scale × dpr for crisp HiDPI output
+            var scale = getScale() * dpr;
+            var viewport = page.getViewport({{ scale: scale }});
             canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            // CSS size = visual size (without dpr factor)
+            canvas.style.width  = Math.round(viewport.width  / dpr) + 'px';
+            canvas.style.height = Math.round(viewport.height / dpr) + 'px';
             page.render({{ canvasContext: ctx, viewport: viewport }}).promise.then(function() {{
                 rendering = false;
                 var numEl = document.getElementById('pdf-page-num-' + fid);
                 if (numEl) numEl.textContent = num;
-                // Cache inner ref and apply initial zoom after first render
-                inner = document.getElementById('pdf-canvas-inner-' + fid);
-                applyCssZoom();
+                updateZoomLabel();
             }}).catch(function() {{ rendering = false; }});
         }}).catch(function() {{ rendering = false; }});
     }}
@@ -1015,9 +1257,12 @@ window.__pdfViewers = window.__pdfViewers || {{}};
             if (pageCountEl) pageCountEl.textContent = pdf.numPages;
             pdf.getPage(1).then(function(page) {{
                 var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
-                var containerWidth = (wrapper && wrapper.clientWidth > 0) ? wrapper.clientWidth - 32 : 600;
-                var naturalViewport = page.getViewport({{ scale: 1.0 }});
-                displayScale = Math.max(containerWidth / naturalViewport.width, 0.5);
+                var cw = (wrapper && wrapper.clientWidth  > 0) ? wrapper.clientWidth  - 32 : 600;
+                var ch = (wrapper && wrapper.clientHeight > 0) ? wrapper.clientHeight - 32 : 800;
+                var natural = page.getViewport({{ scale: 1.0 }});
+                // Fit the full page (both dimensions) in the visible pane
+                fitScale = Math.min(cw / natural.width, ch / natural.height);
+                fitScale = Math.max(fitScale, 0.1);
                 renderPage(1);
             }}).catch(function() {{ renderPage(1); }});
         }}).catch(function(err) {{ console.error('PDF.js error:', err); }});
@@ -1025,70 +1270,94 @@ window.__pdfViewers = window.__pdfViewers || {{}};
 
     // Register this viewer instance
     window.__pdfViewers[fid] = {{
-        zoomIn: function() {{ displayScale = Math.min(displayScale + 0.25, 4.0); applyCssZoom(); }},
-        zoomOut: function() {{ displayScale = Math.max(displayScale - 0.25, 0.25); applyCssZoom(); }}
+        zoomIn:   function() {{ zoomFactor = Math.min(+(zoomFactor + 0.05).toFixed(2), 5.0); renderPage(currentPage); }},
+        zoomOut:  function() {{ zoomFactor = Math.max(+(zoomFactor - 0.05).toFixed(2), 0.05); renderPage(currentPage); }},
+        prevPage: function() {{ if (currentPage > 1) {{ currentPage--; renderPage(currentPage); }} }},
+        nextPage: function() {{ if (pdfDoc && currentPage < pdfDoc.numPages) {{ currentPage++; renderPage(currentPage); }} }}
     }};
 
-    initViewer();
+    // Active pane: defer via setTimeout(0) so the DOM is fully laid out before
+    // PDF.js measures clientWidth/clientHeight and loads the document.
+    // Inactive panes: lazy-init on first tab click (avoid sizing a display:none canvas).
+    if ({"true" if is_active_pane else "false"}) {{
+        setTimeout(function() {{ initViewer(); }}, 0);
+    }} else {{
+        window.__pdfLazyInits = window.__pdfLazyInits || {{}};
+        window.__pdfLazyInits[{fid}] = function() {{ initViewer(); }};
+    }}
 }})();
 
-// Single persistent delegation handler — attached once on document, survives HTMX swaps
-document.addEventListener('click', function(e) {{
-    var btn = e.target.closest('[data-action="zoom-in"],[data-action="zoom-out"]');
-    if (!btn) return;
-    var fid = parseInt(btn.getAttribute('data-file-id'));
-    var viewer = window.__pdfViewers && window.__pdfViewers[fid];
-    if (!viewer) return;
-    if (btn.getAttribute('data-action') === 'zoom-in') viewer.zoomIn(); else viewer.zoomOut();
-}}, false);
-
-// Drag-to-pan — lives outside the first closure so it works after HTMX swaps too
-(function() {{
-    var fid = {file_id};
-    var innerId = 'pdf-canvas-inner-' + fid;
-    var isDragging = false;
-    var dragStartX = 0, dragStartY = 0;
-    var scrollLeftStart = 0, scrollTopStart = 0;
-
-    document.addEventListener('mousedown', function(e) {{
-        var el = e.target.closest('#' + innerId);
-        if (!el) return;
-        var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
-        if (!wrapper) return;
-        isDragging = true;
-        dragStartX = e.clientX;
-        dragStartY = e.clientY;
-        scrollLeftStart = wrapper.scrollLeft;
-        scrollTopStart = wrapper.scrollTop;
-        e.preventDefault();
+// Single persistent delegation handler — registered once globally.
+if (!window.__pdfClickHandlerRegistered) {{
+    window.__pdfClickHandlerRegistered = true;
+    document.addEventListener('click', function(e) {{
+        var btn = e.target.closest('[data-action="zoom-in"],[data-action="zoom-out"],[data-action="prev-page"],[data-action="next-page"]');
+        if (!btn) return;
+        var fid = parseInt(btn.getAttribute('data-file-id'));
+        var viewer = window.__pdfViewers && window.__pdfViewers[fid];
+        if (!viewer) return;
+        var action = btn.getAttribute('data-action');
+        if (action === 'zoom-in') viewer.zoomIn();
+        else if (action === 'zoom-out') viewer.zoomOut();
+        else if (action === 'prev-page') viewer.prevPage();
+        else if (action === 'next-page') viewer.nextPage();
     }}, false);
+}}
 
-    document.addEventListener('mousemove', function(e) {{
-        if (!isDragging) return;
-        var dx = dragStartX - e.clientX;
-        var dy = dragStartY - e.clientY;
-        var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
-        if (wrapper) {{ wrapper.scrollLeft = scrollLeftStart + dx; wrapper.scrollTop = scrollTopStart + dy; }}
-    }}, false);
+// Drag-to-pan — registered once per file-id.
+window.__pdfDragHandlers = window.__pdfDragHandlers || {{}};
+if (!window.__pdfDragHandlers[{fid}]) {{
+    window.__pdfDragHandlers[{fid}] = true;
+    (function() {{
+        var fid = {fid};
+        var innerId = 'pdf-canvas-inner-' + fid;
+        var isDragging = false;
+        var dragStartX = 0, dragStartY = 0;
+        var scrollLeftStart = 0, scrollTopStart = 0;
 
-    document.addEventListener('mouseup', function() {{ isDragging = false; }}, false);
-    document.addEventListener('mouseleave', function() {{ isDragging = false; }}, false);
-}})();
+        document.addEventListener('mousedown', function(e) {{
+            var el = e.target.closest('#' + innerId);
+            if (!el) return;
+            var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
+            if (!wrapper) return;
+            isDragging = true;
+            dragStartX = e.clientX;
+            dragStartY = e.clientY;
+            scrollLeftStart = wrapper.scrollLeft;
+            scrollTopStart = wrapper.scrollTop;
+            e.preventDefault();
+        }}, false);
+
+        document.addEventListener('mousemove', function(e) {{
+            if (!isDragging) return;
+            var dx = dragStartX - e.clientX;
+            var dy = dragStartY - e.clientY;
+            var wrapper = document.getElementById('pdf-canvas-wrapper-' + fid);
+            if (wrapper) {{ wrapper.scrollLeft = scrollLeftStart + dx; wrapper.scrollTop = scrollTopStart + dy; }}
+        }}, false);
+
+        document.addEventListener('mouseup', function() {{ isDragging = false; }}, false);
+        document.addEventListener('mouseleave', function() {{ isDragging = false; }}, false);
+    }})();
+}}
 """),
-            cls="pdf-viewer-wrapper",
-        )
-    else:
-        document_view = Div(
-            Img(
-                src=f"/batch/file/{active_file['id']}/stream",
-                style="max-width: 100%; max-height: 100%; object-fit: contain;",
-            ),
-            cls="d-flex justify-content-center align-items-center h-100",
-        )
+                cls="pdf-viewer-wrapper verify-pdf-pane",
+                id=f"verify-pdf-pane-{fid}",
+                style=pane_style,
+            )
+        else:
+            pane = Div(
+                Img(
+                    src=f"/batch/file/{fid}/stream",
+                    style="max-width: 100%; max-height: 100%; object-fit: contain;",
+                ),
+                cls="d-flex justify-content-center align-items-center h-100 verify-pdf-pane",
+                id=f"verify-pdf-pane-{fid}",
+                style=pane_style,
+            )
+        pdf_panes.append(pane)
 
-    # Split text into segments for structured view
-    header_text, table_text, footer_text = _split_text_by_table(extracted_text or "")
-    has_tables = bool(table_text)
+    ocr_text = extracted_text or ""
 
     return Div(
         WorkflowHeader("verify"),
@@ -1099,6 +1368,7 @@ document.addEventListener('click', function(e) {{
                     Span(
                         f"{files.index(active_file) + 1}/{len(files)}",
                         cls="badge bg-indigo-100 text-primary ms-2 fw-bold",
+                        id="verify-doc-counter",
                     ),
                     cls="d-flex align-items-center",
                 ),
@@ -1107,7 +1377,7 @@ document.addEventListener('click', function(e) {{
                     "Confirm & Process",
                     hx_post=f"/batch/process/confirmed",
                     hx_target="#batch-view",
-                    hx_include="[name='ocr_text'], [name^='field_']",
+                    hx_include="[name='ocr_text']",
                     cls="vibe-btn-action fw-semibold",
                 ),
                 cls="verification-header",
@@ -1120,29 +1390,29 @@ document.addEventListener('click', function(e) {{
                     Button(
                         "Side by Side",
                         cls="seg-btn active",
-                        onclick="(function(btn){document.querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');document.getElementById('verification-left').style.display='';document.getElementById('verification-right').style.display=''})(this)",
+                        onclick="(function(btn){document.querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.removeProperty('display');r.style.removeProperty('display')})(this)",
                     ),
                     Button(
                         "Document Only",
                         cls="seg-btn",
-                        onclick="(function(btn){document.querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');document.getElementById('verification-left').style.display='';document.getElementById('verification-right').style.display='none'})(this)",
+                        onclick="(function(btn){document.querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.removeProperty('display');r.style.setProperty('display','none','important')})(this)",
                     ),
                     Button(
                         "Text Only",
                         cls="seg-btn",
-                        onclick="(function(btn){document.querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');document.getElementById('verification-left').style.display='none';document.getElementById('verification-right').style.display=''})(this)",
+                        onclick="(function(btn){document.querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.setProperty('display','none','important');r.style.removeProperty('display')})(this)",
                     ),
                     cls="segmented-control",
                 ),
                 Div(
                     Button(
-                        "Structured View",
-                        cls=f"seg-btn{' active' if has_tables else ''}",
+                        "Formatted",
+                        cls="seg-btn active",
                         onclick="(function(btn){document.getElementById('structured-view').style.display='';document.getElementById('raw-view').style.display='none';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
                     ),
                     Button(
-                        "Raw Markdown",
-                        cls=f"seg-btn{' active' if not has_tables else ''}",
+                        "Raw",
+                        cls="seg-btn",
                         onclick="(function(btn){document.getElementById('structured-view').style.display='none';document.getElementById('raw-view').style.display='';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
                     ),
                     cls="segmented-control ms-4",
@@ -1157,60 +1427,21 @@ document.addEventListener('click', function(e) {{
                 ),
                 cls="verification-toolbar",
             ),
-            # Split View
+            # Split View — left holds all pre-rendered PDF panes; JS shows/hides them
+            # instantly on tab click. Only the right (OCR text) panel is swapped via HTMX.
             Div(
-                Div(document_view, cls="verification-left", id="verification-left"),
-                Div(
-                    Div(
-                        Span(
-                            I(cls="bi bi-file-text me-2"),
-                            "EXTRACTED TEXT",
-                            cls="fw-bold small text-slate-500",
-                        ),
-                        Span("EDITABLE", cls="badge bg-indigo-100 text-primary small"),
-                        cls="extracted-text-header",
-                    ),
-                    # Structured View
-                    Div(
-                        _render_document_summary(
-                            _parse_header_fields(header_text)
-                        ),
-                        Div(
-                            Div(
-                                Span(
-                                    I(cls="bi bi-table me-2"),
-                                    "LINE ITEMS",
-                                    cls="fw-bold small text-slate-500",
-                                ),
-                                cls="ocr-grid-subheader",
-                            ),
-                            _render_ag_grid(
-                                _parse_html_tables(table_text),
-                                extracted_text or "",
-                            ),
-                            cls="ocr-grid-section",
-                        ),
-                        _render_document_footer(footer_text),
-                        id="structured-view",
-                        style="display: flex; flex-direction: column; flex: 1;" if has_tables else "display: none; flex-direction: column; flex: 1;",
-                    ),
-                    # Raw View
-                    Div(
-                        Textarea(
-                            extracted_text or "Loading extracted text...",
-                            name="ocr_text_raw",
-                            cls="extracted-text-area",
-                            oninput="document.querySelector('textarea[name=\"ocr_text\"]').value = this.value"
-                        ),
-                        id="raw-view",
-                        style="display: flex; flex-direction: column; flex: 1;" if not has_tables else "display: none; flex-direction: column; flex: 1;",
-                    ),
-                    cls="verification-right",
-                    id="verification-right",
-                ),
+                Div(*pdf_panes, cls="verification-left", id="verification-left"),
+                OcrTextPanel(ocr_text),
                 cls="verification-split",
             ),
             cls="verification-container animate-in",
+            id="verification-container",
+        ),
+        # Pre-warm the server-side OCR cache for non-active files in the background.
+        Script(
+            "(function(){var ids=["
+            + ",".join(str(f["id"]) for f in files if f["id"] != active_file_id)
+            + "];ids.forEach(function(id){fetch('/batch/verify/'+id,{priority:'low'}).catch(function(){})});})();"
         ),
         id="batch-view",
     )
@@ -1273,7 +1504,11 @@ def UploadProgressContainer(
         icon = Div(cls="vibe-batch-spinner")
         title = "Processing documents..."
         title_style = ""
-        fill_cls = "vibe-batch-progress-fill animated" if not completed else "vibe-batch-progress-fill"
+        fill_cls = (
+            "vibe-batch-progress-fill animated"
+            if not completed
+            else "vibe-batch-progress-fill"
+        )
 
     return Div(
         Div(
@@ -1327,7 +1562,9 @@ def FileQueueItem(f):
                     hx_swap="outerHTML",
                 ),
                 cls="d-flex align-items-center",
-            ) if not is_primary else None,
+            )
+            if not is_primary
+            else None,
             Button(
                 I(cls="bi bi-x", style="font-size: 1rem;"),
                 cls="file-delete-btn",
@@ -1367,9 +1604,7 @@ def FileQueueList():
                 Div(*[FileQueueItem(f) for f in files], id="file-queue-list"),
                 # Additional context
                 Div(
-                    Label(
-                        t("upload.add_context"), cls="upload-context-label"
-                    ),
+                    Label(t("upload.add_context"), cls="upload-context-label"),
                     Textarea(
                         id="batch-context-input",
                         name="context",
@@ -1436,6 +1671,104 @@ def UploadZone():
         hx_encoding="multipart/form-data",
         hx_target="#file-queue-container",
         hx_swap="outerHTML",
+    )
+
+
+def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
+    """Render the review table with progressive loading enabled.
+
+    This immediately renders the table structure with skeleton rows for pending items,
+    then polls for updates as items are processed.
+    """
+    total_items = job.total_items
+    items = job.items if job.items else []
+
+    # If no items yet, show skeleton placeholders based on extraction being in progress
+    if not items:
+        # Show generic skeleton rows while waiting for extraction
+        skeleton_rows = [SkeletonRow() for _ in range(3)]
+        return Div(
+            WorkflowHeader("review"),
+            Div(
+                Div(
+                    Div(
+                        H3("Preparing documents...", cls="h5 font-semibold mb-1"),
+                        Div(
+                            Span(
+                                I(cls="bi bi-arrow-repeat me-1 spin"),
+                                "Extracting line items...",
+                                cls="text-blue-600 fw-medium small",
+                            )
+                        ),
+                        cls="mb-3 d-flex justify-content-between align-items-center",
+                    ),
+                    Div(
+                        Div(
+                            cls="progress-bar-fill animated",
+                            style="width: 30%; height: 8px;",
+                        ),
+                        cls="progress-bar-container w-100 mb-0",
+                    ),
+                    cls="p-4 border-bottom bg-slate-50/50",
+                    id="review-table-header",
+                ),
+                Div(
+                    Div(
+                        Div(
+                            Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
+                            Span("Processing...", cls="text-slate-500 small"),
+                            cls="d-flex align-items-center",
+                        ),
+                        cls="d-flex justify-content-between align-items-center px-4 py-3 border-bottom",
+                    ),
+                    Div(
+                        Table(
+                            Thead(
+                                Tr(
+                                    Th(
+                                        Input(
+                                            type="checkbox",
+                                            cls="form-check-input",
+                                            id="select-all-checkbox",
+                                            title="Select all rows",
+                                        ),
+                                        cls="w-10",
+                                    ),
+                                    Th("Description"),
+                                    Th("TARIC"),
+                                    Th("Clarification Needed"),
+                                    Th("Conf."),
+                                    Th("Origin"),
+                                    Th("Value", cls="text-end"),
+                                    Th("Duty €", cls="text-end"),
+                                )
+                            ),
+                            Tbody(*skeleton_rows, id="review-table-body"),
+                            cls="review-table",
+                        ),
+                        cls="flex-1 overflow-auto",
+                    ),
+                    cls="vibe-batch-table-col",
+                ),
+                Div(id="detail-panel-container", cls="vibe-batch-detail-col"),
+                cls="vibe-batch-review-layout",
+                id="review-table-container",
+            ),
+            cls="review-table-card animate-in",
+            # Poll for initial items to be extracted
+            hx_get=f"/batch/progress/{job_id}",
+            hx_trigger="every 1s",
+            hx_target="#batch-view",
+            hx_swap="innerHTML",
+        )
+
+    # Items exist - render with progressive loading
+    return ReviewTable(
+        job_id=job_id,
+        items=items,
+        is_progressive=job.status == JobStatus.PROCESSING,
+        total_items=total_items,
+        processed_items=job.processed_items,
     )
 
 
