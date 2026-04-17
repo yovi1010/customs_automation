@@ -784,16 +784,14 @@ def OcrTextPanel(ocr_text: str) -> object:
     """
     return Div(
         Div(
-            Span(
+            Div(
                 I(cls="bi bi-file-text me-2"),
                 "EXTRACTED TEXT",
                 cls="fw-bold small text-slate-500",
             ),
             Div(
-                I(cls="bi bi-pencil-square me-1"),
-                Span("Click to edit", cls="small text-slate-500"),
-                cls="d-flex align-items-center edit-indicator",
-                id="edit-indicator",
+                I(cls="bi bi-pencil-square", style="color: #64748B;"),
+                cls="d-flex align-items-center",
             ),
             cls="extracted-text-header",
         ),
