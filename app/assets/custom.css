@@ -2257,6 +2257,19 @@ a.navbar-brand-custom {
     border-color: var(--vibe-slate-400) !important;
 }
 
+/* Ghost button style - for Cancel buttons */
+.vibe-batch-action-ghost {
+    background: transparent !important;
+    color: var(--vibe-slate-600) !important;
+    border: 1px solid var(--vibe-slate-300) !important;
+}
+
+.vibe-batch-action-ghost:hover {
+    background: var(--vibe-slate-100) !important;
+    border-color: var(--vibe-slate-400) !important;
+    color: var(--vibe-slate-800) !important;
+}
+
 .vibe-batch-hierarchy {
     padding: 0.75rem 0 0.75rem 0.5rem !important;
     border-left: 2px solid var(--vibe-slate-200) !important;
@@ -2303,6 +2316,101 @@ a.navbar-brand-custom {
     background: linear-gradient(135deg, #ecfdf5, #d1fae5) !important;
     color: #047857 !important;
     border: 1px solid #a7f3d0 !important;
+}
+
+/* ============================================
+   ITEM DETAILS - ADD DETAILS CHAT INTERFACE (Ticket 4)
+   ============================================ */
+/* Add Details form container */
+.vibe-batch-add-details-form {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 0 !important;
+}
+
+/* Details textarea - Chat Interface spec per DESIGN.md */
+.vibe-batch-details-textarea {
+    width: 100% !important;
+    padding: 0.625rem 0.875rem !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 6px !important;
+    font-size: 0.875rem !important;
+    font-family: var(--font-sans) !important;
+    color: var(--vibe-slate-800) !important;
+    background-color: white !important;
+    resize: vertical !important;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease !important;
+    outline: none !important;
+    min-height: 80px !important;
+    line-height: 1.5 !important;
+}
+
+.vibe-batch-details-textarea:focus {
+    border-color: #2563EB !important;
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2) !important;
+    outline: none !important;
+}
+
+.vibe-batch-details-textarea::placeholder {
+    color: var(--vibe-slate-400) !important;
+}
+
+/* Add Details alert container - lighter yellow background */
+.vibe-batch-add-details-alert {
+    background: linear-gradient(135deg, #fffbeb, #fef3c7) !important;
+    border: 1px solid #fde68a !important;
+    border-radius: var(--radius-md) !important;
+    padding: 1rem !important;
+    margin-bottom: 1rem !important;
+}
+
+/* Resolved State Alert - Success styling */
+.vibe-batch-resolved-alert {
+    background: linear-gradient(135deg, #ecfdf5, #d1fae5) !important;
+    border: 1px solid #a7f3d0 !important;
+    border-radius: var(--radius-md) !important;
+    padding: 1rem !important;
+    margin-bottom: 1rem !important;
+}
+
+/* ============================================
+   REVIEW TABLE ROW STATES
+   ============================================ */
+.review-table-row {
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+}
+
+/* Row Hover State - App Canvas (#F8FAFC) per DESIGN.md */
+.review-table-row:hover {
+    background-color: #F8FAFC !important;
+}
+
+/* Active Row State (Sheet Open) - Subtle Action Blue (#EFF6FF) per DESIGN.md */
+.review-table-row-active {
+    background-color: #EFF6FF !important;
+}
+
+/* Checkbox selection state - uses same active styling per DESIGN.md */
+.review-table-row-selected,
+.review-table-row:has(.form-check-input:checked) {
+    background-color: #EFF6FF !important;
+}
+
+.review-table-row-selected .form-check-input,
+.review-table-row:has(.form-check-input:checked) .form-check-input {
+    border-color: #2563EB !important;
+    background-color: #2563EB !important;
+}
+
+/* Ensure checkbox cell doesn't trigger row click */
+.review-table-checkbox {
+    cursor: default !important;
+}
+
+/* Prevent HTMX from adding pointer cursor to checkbox Td */
+.review-table-row td:first-child:hover {
+    background-color: inherit !important;
 }
 
 /* ============================================
