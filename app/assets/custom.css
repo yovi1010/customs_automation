@@ -1173,8 +1173,8 @@ a.navbar-brand-custom {
 }
 
 .vibe-hero-text {
-    font-size: 2rem !important;
-    font-weight: 800 !important;
+    font-size: 1.25rem !important; /* UI-006: Reduced from 2rem to 20px per design spec */
+    font-weight: 700 !important;
     color: var(--vibe-blue-700) !important;
     letter-spacing: 0.025em !important;
     font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace !important;
@@ -2188,7 +2188,7 @@ a.navbar-brand-custom {
 .vibe-batch-detail-body {
     flex: 1 !important;
     overflow-y: auto !important;
-    padding: 1.25rem !important;
+    padding: 1.5rem !important; /* UI-006: 24px internal padding per design spec */
 }
 
 .vibe-batch-detail-section {
@@ -2277,7 +2277,16 @@ a.navbar-brand-custom {
     margin-left: 0.5rem !important;
     display: flex !important;
     flex-direction: column !important;
-    gap: 0.5rem !important;
+    gap: 0.5rem !important; /* UI-006: 8px gap between hierarchy items */
+}
+
+/* UI-006: Hierarchy item spacing */
+.vibe-batch-hierarchy > div {
+    margin-bottom: 0.5rem !important; /* 8px between hierarchy lines */
+}
+
+.vibe-batch-hierarchy > div:last-child {
+    margin-bottom: 0 !important;
 }
 
 .vibe-batch-val-row {
