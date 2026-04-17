@@ -699,6 +699,9 @@
     border-radius: 8px;
     border: 1px solid #e2e8f0;
     overflow: hidden;
+    max-width: 1440px;
+    margin: 0 auto;
+    width: 100%;
 }
 
 .summary-badge {
@@ -720,6 +723,14 @@
 .review-table {
     width: 100%;
     font-size: 0.875rem;
+    table-layout: fixed;
+}
+
+.review-table th,
+.review-table td {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .review-table th {
