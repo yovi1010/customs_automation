@@ -1233,7 +1233,8 @@ def get(job_id: str, idx: int):
 @rt("/batch/item/{job_id}/{idx}/review")
 def post(job_id: str, idx: int):
     """Mark item as reviewed."""
-    from app.pages.batch.fasthtml_routes import ItemDetailPanel
+    from app.pages.batch.fasthtml_routes import ItemDetailPanel, _build_review_rows
+    from fasthtml.common import Div, Tbody
 
     job = batch_processor.get_job(job_id)
     if not job or idx >= len(job.items):
@@ -1243,13 +1244,22 @@ def post(job_id: str, idx: int):
     item.status = ItemStatus.REVIEWED
     item.reviewed_at = datetime.datetime.now()
 
-    return ItemDetailPanel(job_id, idx, item)
+    # Return detail panel + OOB table body update
+    return Div(
+        ItemDetailPanel(job_id, idx, item),
+        Tbody(
+            *_build_review_rows(job_id, job.items, active_idx=idx),
+            id="review-table-body",
+            hx_swap_oob="outerHTML:#review-table-body",
+        ),
+    )
 
 
 @rt("/batch/item/{job_id}/{idx}/accept")
 def post(job_id: str, idx: int):
-    """Accept item as-is (mark reviewed)."""
-    from app.pages.batch.fasthtml_routes import ItemDetailPanel
+    """Accept item as-is (mark as resolved)."""
+    from app.pages.batch.fasthtml_routes import ItemDetailPanel, _build_review_rows
+    from fasthtml.common import Div, Tbody
 
     job = batch_processor.get_job(job_id)
     if not job or idx >= len(job.items):
@@ -1258,8 +1268,58 @@ def post(job_id: str, idx: int):
     item = job.items[idx]
     item.status = ItemStatus.REVIEWED
     item.reviewed_at = datetime.datetime.now()
+    item.resolution_status = "resolved"
 
-    return ItemDetailPanel(job_id, idx, item)
+    # Return detail panel + OOB table body update to sync resolved state
+    return Div(
+        ItemDetailPanel(job_id, idx, item),
+        Tbody(
+            *_build_review_rows(job_id, job.items, active_idx=idx),
+            id="review-table-body",
+            hx_swap_oob="outerHTML:#review-table-body",
+        ),
+    )
+
+
+@rt("/batch/item/{job_id}/{idx}/add-details")
+def post(job_id: str, idx: int):
+    """Show the add details chat interface."""
+    from app.pages.batch.fasthtml_routes import ItemDetailPanel
+
+    job = batch_processor.get_job(job_id)
+    if not job or idx >= len(job.items):
+        return ""
+
+    item = job.items[idx]
+    return ItemDetailPanel(job_id, idx, item, show_add_details=True)
+
+
+@rt("/batch/item/{job_id}/{idx}/submit-details")
+def post(job_id: str, idx: int, additional_details: str = ""):
+    """Submit additional details and mark as resolved."""
+    from app.pages.batch.fasthtml_routes import ItemDetailPanel, _build_review_rows
+    from fasthtml.common import Div, Tbody
+
+    job = batch_processor.get_job(job_id)
+    if not job or idx >= len(job.items):
+        return ""
+
+    item = job.items[idx]
+    item.status = ItemStatus.REVIEWED
+    item.reviewed_at = datetime.datetime.now()
+    item.resolution_status = "resolved"
+    if additional_details:
+        item.additional_details = additional_details
+
+    # Return detail panel + OOB table body update to sync resolved state
+    return Div(
+        ItemDetailPanel(job_id, idx, item),
+        Tbody(
+            *_build_review_rows(job_id, job.items, active_idx=idx),
+            id="review-table-body",
+            hx_swap_oob="outerHTML:#review-table-body",
+        ),
+    )
 
 
 @rt("/batch/export/{job_id}/excel")
