@@ -2580,6 +2580,92 @@ a.navbar-brand-custom {
 }
 
 /* ============================================
+   OCR TEXT CONTAINER — EDIT AFFORDANCE (Ticket 2)
+   ============================================ */
+/* Container wrapper with visible border implying input field */
+.ocr-text-container {
+    display: flex !important;
+    flex-direction: column !important;
+    flex: 1 !important;
+    position: relative !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 6px !important;
+    background: #FFFFFF !important;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease !important;
+    margin: 0.5rem !important;
+}
+
+/* Focus state: 2px solid Action Blue ring */
+.ocr-text-container.focused {
+    border-color: #2563EB !important;
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15) !important;
+}
+
+/* Edit indicator in header — hidden by default, shown on active */
+.edit-indicator {
+    opacity: 0 !important;
+    transition: opacity 0.2s ease !important;
+    font-size: 0.7rem !important;
+    color: #2563EB !important;
+}
+
+.edit-indicator.active {
+    opacity: 1 !important;
+}
+
+/* Floating Save Button */
+.ocr-save-btn {
+    position: absolute !important;
+    bottom: 0.75rem !important;
+    right: 0.75rem !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.375rem !important;
+    padding: 0.5rem 0.875rem !important;
+    border-radius: 6px !important;
+    font-size: 0.8125rem !important;
+    font-weight: 600 !important;
+    background: #2563EB !important;
+    color: white !important;
+    border: none !important;
+    cursor: pointer !important;
+    transition: all 0.2s ease !important;
+    opacity: 0 !important;
+    transform: translateY(8px) !important;
+    pointer-events: none !important;
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3) !important;
+}
+
+.ocr-save-btn.visible {
+    opacity: 1 !important;
+    transform: translateY(0) !important;
+    pointer-events: auto !important;
+}
+
+.ocr-save-btn:hover {
+    background: #1d4ed8 !important;
+    transform: translateY(-1px) !important;
+    box-shadow: 0 6px 16px rgba(37, 99, 235, 0.4) !important;
+}
+
+.ocr-save-btn.saving {
+    background: #166534 !important;
+    pointer-events: none !important;
+}
+
+/* Markdown preview inside container — inherits cursor text */
+.ocr-text-container .ocr-markdown-preview {
+    cursor: text !important;
+    border-radius: 6px !important;
+}
+
+/* Raw textarea inside container */
+.ocr-text-container .extracted-text-area {
+    border-radius: 6px !important;
+    cursor: text !important;
+}
+
+/* ============================================
    BATCH VERIFY — DOCUMENT SUMMARY SECTION
    ============================================ */
 .ocr-summary-section {
