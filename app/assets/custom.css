@@ -2392,28 +2392,6 @@ a.navbar-brand-custom {
     background-color: #EFF6FF !important;
 }
 
-/* Checkbox selection state - uses same active styling per DESIGN.md */
-.review-table-row-selected,
-.review-table-row:has(.form-check-input:checked) {
-    background-color: #EFF6FF !important;
-}
-
-.review-table-row-selected .form-check-input,
-.review-table-row:has(.form-check-input:checked) .form-check-input {
-    border-color: #2563EB !important;
-    background-color: #2563EB !important;
-}
-
-/* Ensure checkbox cell doesn't trigger row click */
-.review-table-checkbox {
-    cursor: default !important;
-}
-
-/* Prevent HTMX from adding pointer cursor to checkbox Td */
-.review-table-row td:first-child:hover {
-    background-color: inherit !important;
-}
-
 /* ============================================
    BATCH PROCESSING — UNIFIED SPINNER
    ============================================ */

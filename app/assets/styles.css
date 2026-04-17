@@ -713,6 +713,20 @@
     font-size: 0.75rem;
     font-weight: 700;
     border: 1px solid transparent;
+    transition: all 0.2s ease;
+}
+
+.summary-badge-clickable {
+    cursor: pointer;
+}
+
+.summary-badge-clickable:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+}
+
+.summary-badge-active {
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
 }
 
 .summary-high { background-color: #DCFCE7; color: #166534; border-color: #bbf7d0; }
@@ -724,6 +738,41 @@
     width: 100%;
     font-size: 0.875rem;
     table-layout: fixed;
+}
+
+.review-table th:first-child,
+.review-table td:first-child {
+    width: 25%;
+}
+
+.review-table th:nth-child(2),
+.review-table td:nth-child(2) {
+    width: 15%;
+}
+
+.review-table th:nth-child(3),
+.review-table td:nth-child(3) {
+    width: 20%;
+}
+
+.review-table th:nth-child(4),
+.review-table td:nth-child(4) {
+    width: 10%;
+}
+
+.review-table th:nth-child(5),
+.review-table td:nth-child(5) {
+    width: 10%;
+}
+
+.review-table th:nth-child(6),
+.review-table td:nth-child(6) {
+    width: 10%;
+}
+
+.review-table th:nth-child(7),
+.review-table td:nth-child(7) {
+    width: 10%;
 }
 
 .review-table th,
