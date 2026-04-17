@@ -743,7 +743,7 @@ def ReviewTable(
                 Div(id="detail-panel-container", cls="vibe-batch-detail-col"),
                 cls="vibe-batch-review-layout",
             ),
-            cls="review-table-card animate-in",
+            cls="review-table-card animate-in workflow-content",
             id="review-table-container",
         ),
         poller,
@@ -1323,6 +1323,43 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                 OcrTextPanel(ocr_text),
                 cls="verification-split",
             ),
+            cls="verification-container animate-in workflow-content",
+            id="verification-container",
+        ),
+        # Pre-warm the server-side OCR cache for non-active files in the background.
+        Script(
+            "(function(){var ids=["
+            + ",".join(str(f["id"]) for f in files if f["id"] != active_file_id)
+            + "];ids.forEach(function(id){fetch('/batch/verify/'+id,{priority:'low'}).catch(function(){})});})();"
+        ),
+        id="batch-view",
+    )
+                        onclick="(function(btn){document.getElementById('structured-view').style.display='';document.getElementById('raw-view').style.display='none';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
+                    ),
+                    Button(
+                        "Raw",
+                        cls="seg-btn",
+                        onclick="(function(btn){document.getElementById('structured-view').style.display='none';document.getElementById('raw-view').style.display='';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
+                    ),
+                    cls="segmented-control ms-4",
+                ),
+                Div(
+                    Span(
+                        I(cls="bi bi-check-circle-fill me-1"),
+                        "OCR Complete",
+                        cls="badge bg-emerald-100 text-emerald-700",
+                    ),
+                    cls="ms-auto",
+                ),
+                cls="verification-toolbar",
+            ),
+            # Split View — left holds all pre-rendered PDF panes; JS shows/hides them
+            # instantly on tab click. Only the right (OCR text) panel is swapped via HTMX.
+            Div(
+                Div(*pdf_panes, cls="verification-left", id="verification-left"),
+                OcrTextPanel(ocr_text),
+                cls="verification-split",
+            ),
             cls="verification-container animate-in",
             id="verification-container",
         ),
@@ -1507,7 +1544,7 @@ def FileQueueList():
                             I(cls="bi bi-arrow-right ms-2"),
                             id="batch-submit-btn",
                             cls="vibe-btn-primary mt-4 ms-auto",
-                            style="padding: 1rem 2.5rem; font-size: 1.125rem; width: auto !important;",
+                            style="height: 40px; padding: 8px 16px; font-size: 14px; font-weight: 500; width: auto !important;",
                             disabled=submit_disabled,
                             hx_post="/batch/process",
                             hx_target="#batch-view",
@@ -1664,6 +1701,11 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
 def render_batch_page():
     return Div(
         WorkflowHeader("upload"),
-        Div(Div(UploadZone(), id="upload-section"), FileQueueList(), id="batch-view"),
+        Div(
+            Div(UploadZone(), id="upload-section"),
+            FileQueueList(),
+            id="batch-view",
+            cls="workflow-content",
+        ),
         cls="batch-container animate-in",
     )
