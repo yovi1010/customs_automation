@@ -2206,16 +2206,16 @@ a.navbar-brand-custom {
 
 .vibe-batch-clarification-alert {
     background-color: #FEF9C3 !important;
-    border: 1px solid #fde68a !important;
-    border-radius: var(--radius-md) !important;
-    padding: 0.875rem 1rem !important;
-    margin-bottom: 1rem !important;
+    border-radius: 6px !important;
+    padding: 16px !important;
+    margin-bottom: 0 !important;
 }
 
 .vibe-batch-clarification-alert p {
-    font-size: 0.8125rem !important;
-    color: #854D0E !important;
-    margin: 0 0 0.75rem 0 !important;
+    font-size: 14px !important;
+    font-weight: 400 !important;
+    color: #334155 !important;
+    margin: 0 0 16px 0 !important;
     line-height: 1.5 !important;
 }
 
@@ -2248,22 +2248,23 @@ a.navbar-brand-custom {
 }
 
 .vibe-batch-action-warning-primary {
-    background: #854D0E !important;
-    color: #FFFFFF !important;
+    background: transparent !important;
+    color: #0F172A !important;
+    border: 1px solid #E2E8F0 !important;
 }
 
 .vibe-batch-action-warning-primary:hover {
-    background: #713610 !important;
+    border-color: #94A3B8 !important;
 }
 
 .vibe-batch-action-secondary {
     background: transparent !important;
-    color: #854D0E !important;
-    border: 1px solid #854D0E !important;
+    color: #334155 !important;
+    border: none !important;
 }
 
 .vibe-batch-action-secondary:hover {
-    background: rgba(133, 77, 14, 0.05) !important;
+    background: #F1F5F9 !important;
 }
 
 /* Ghost button style - for Cancel buttons */
