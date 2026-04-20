@@ -106,36 +106,26 @@ def ConfidenceSummary(items, job_id):
         if getattr(i, "classification_confidence", None) == "low"
         or (isinstance(i, dict) and i.get("classification_confidence") == "low")
     )
-    total = len(items)
-
     return Div(
-        Div(
-            Span(
-                I(cls="bi bi-check-circle me-1"),
-                f"HIGH {high}",
-                cls="summary-badge summary-badge-clickable summary-high",
-                onclick=f"filterTableByConfidence('{job_id}', 'high')",
-            ),
-            Span(
-                I(cls="bi bi-exclamation-triangle me-1"),
-                f"MEDIUM {medium}",
-                cls="summary-badge summary-badge-clickable summary-medium",
-                onclick=f"filterTableByConfidence('{job_id}', 'medium')",
-            ),
-            Span(
-                I(cls="bi bi-x-circle me-1"),
-                f"LOW {low}",
-                cls="summary-badge summary-badge-clickable summary-low",
-                onclick=f"filterTableByConfidence('{job_id}', 'low')",
-            ),
-            Span(
-                f"NEEDS EDIT {total}",
-                cls="summary-badge summary-badge-clickable summary-edit",
-                onclick=f"filterTableByConfidence('{job_id}', 'all')",
-            ),
-            cls="d-flex gap-2 flex-wrap",
+        Span(
+            I(cls="bi bi-check-circle me-1"),
+            f"HIGH {high}",
+            cls="summary-badge summary-badge-clickable summary-high",
+            onclick=f"filterTableByConfidence('{job_id}', 'high')",
         ),
-        cls="d-flex align-items-center gap-3",
+        Span(
+            I(cls="bi bi-exclamation-triangle me-1"),
+            f"MEDIUM {medium}",
+            cls="summary-badge summary-badge-clickable summary-medium",
+            onclick=f"filterTableByConfidence('{job_id}', 'medium')",
+        ),
+        Span(
+            I(cls="bi bi-x-circle me-1"),
+            f"LOW {low}",
+            cls="summary-badge summary-badge-clickable summary-low",
+            onclick=f"filterTableByConfidence('{job_id}', 'low')",
+        ),
+        cls="d-flex gap-2 flex-wrap",
     )
 
 
