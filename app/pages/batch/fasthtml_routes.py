@@ -597,11 +597,10 @@ def _build_progress_header(
 ) -> object:
     """Build the progress header div, optionally marked for OOB swap."""
     if is_complete:
+        heading = f"Review {total} Extracted Items"
         progress_bar = None
     else:
-        status_icon = I(cls="bi bi-arrow-repeat me-1 spin")
-        status_text = f"Processing {processed} of {total} documents..."
-        status_cls = "text-blue-600 fw-medium small"
+        heading = f"{total} docs to process"
         bar_style = f"width: {progress_pct}%; height: 8px;"
         bar_cls = "progress-bar-fill animated"
         progress_bar = Div(
@@ -610,7 +609,7 @@ def _build_progress_header(
 
     return Div(
         Div(
-            H3(f"Review {total} Extracted Items", cls="h5 font-semibold mb-1"),
+            H3(heading, cls="h5 font-semibold mb-1"),
             cls="mb-3 d-flex justify-content-between align-items-center",
         ),
         progress_bar,
