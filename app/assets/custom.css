@@ -2685,7 +2685,7 @@ a.navbar-brand-custom {
    ============================================ */
 /* Container wrapper with visible border implying input field */
 .ocr-text-container {
-    display: flex !important;
+    display: flex;
     flex-direction: column !important;
     flex: 1 !important;
     position: relative !important;
