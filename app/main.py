@@ -98,7 +98,7 @@ hdrs = (
         src="https://cdn.jsdelivr.net/npm/ag-grid-community@32.2.0/dist/ag-grid-community.min.js"
     ),
     Link(rel="stylesheet", href="/assets/styles.css?v=1.4"),
-    Link(rel="stylesheet", href="/assets/custom.css?v=2.4"),
+    Link(rel="stylesheet", href="/assets/custom.css?v=2.6"),
     Link(rel="stylesheet", href="/assets/progressive-loading.css?v=1.0"),
     Script(src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"),
     Script(src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"),
@@ -1219,6 +1219,57 @@ def get(job_id: str):
 def get():
     """Returns empty content to clear the detail panel container."""
     return ""
+
+
+@rt("/batch/item/{job_id}/approve-selected")
+def post(job_id: str, approve_idx: list[str] | str | None = None):
+    """Bulk-approve checked rows and return an updated tbody."""
+    from app.pages.batch.fasthtml_routes import _build_review_rows
+    from fasthtml.common import Tbody
+
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return ""
+
+    indices: list[int] = []
+    if approve_idx is not None:
+        raw = approve_idx if isinstance(approve_idx, list) else [approve_idx]
+        for v in raw:
+            try:
+                indices.append(int(v))
+            except (ValueError, TypeError):
+                pass
+
+    for i in indices:
+        if 0 <= i < len(job.items):
+            job.items[i].approved = True
+
+    return Tbody(
+        *_build_review_rows(job_id, job.items),
+        id="review-table-body",
+    )
+
+
+@rt("/batch/item/{job_id}/{idx}/approve")
+def post(job_id: str, idx: int):
+    """Approve a single item from its detail panel."""
+    from app.pages.batch.fasthtml_routes import ItemDetailPanel, _build_review_rows
+    from fasthtml.common import Div, Tbody
+
+    job = batch_processor.get_job(job_id)
+    if not job or idx >= len(job.items):
+        return ""
+
+    job.items[idx].approved = True
+
+    return Div(
+        ItemDetailPanel(job_id, idx, job.items[idx]),
+        Tbody(
+            *_build_review_rows(job_id, job.items),
+            id="review-table-body",
+            hx_swap_oob="outerHTML:#review-table-body",
+        ),
+    )
 
 
 @rt("/batch/item/{job_id}/{idx}/detail")

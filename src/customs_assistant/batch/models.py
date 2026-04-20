@@ -165,7 +165,8 @@ class ProcessedLineItem(BaseModel):
     user_edited: bool = False
     is_reclassification: bool = False  # Flag to distinguish initial vs reclassification
     reviewed_at: Optional[datetime] = None  # Timestamp when user marked as reviewed
-    
+    approved: bool = False  # Explicitly approved by user via approval workflow
+
 class BatchJob(BaseModel):
     """A batch processing job."""
     job_id: str
