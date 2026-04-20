@@ -207,21 +207,55 @@ def ItemDetailPanel(
             style="background:#F8F9FA; border-radius:8px; overflow:hidden; margin-bottom:1rem;"
         )
 
+    def _hierarchy_item(label, code, description, is_last=False):
+        """Render a single hierarchy level with Chat UI styling (vertical tree layout)."""
+        line_color = "#93c5fd" if is_last else "#CBD5E1"
+        label_style = "font-size:0.875rem; font-weight:600; color:#1d4ed8;" if is_last else "font-size:0.875rem; font-weight:600; color:#1E293B;"
+        box_style = "padding:0.125rem 0.375rem;"
+        if is_last:
+            box_style += " background:#eff6ff; border-radius:4px;"
+
+        desc_el = (
+            Span(f" — {description}", style="color:#64748B; font-weight:400; font-size:0.875rem;")
+            if description else None
+        )
+
+        return Div(
+            Div(style=f"width: 1.5rem; height: 1px; margin-top: 0.6rem; flex-shrink: 0; background-color: {line_color};"),
+            Div(
+                Span(label, style=label_style),
+                desc_el,
+                style=box_style
+            ),
+            style="display: flex; align-items: flex-start; gap: 1rem;"
+        )
+
     hierarchy_content = None
     if hierarchy_items:
+        # Build hierarchy with descriptions from JSON
+        hier_descs = {}
+        try:
+            from app.pages.chat.fasthtml_routes import _get_hierarchy_descriptions
+            clean_taric = "".join(filter(str.isdigit, taric_code))
+            hier_descs = _get_hierarchy_descriptions(clean_taric)
+        except Exception:
+            pass
+
+        hierarchy_levels = []
+        if len(taric_code) >= 2:
+            hierarchy_levels.append(_hierarchy_item(f"Chapter {taric_code[:2]}", taric_code[:2], hier_descs.get('chapter'), is_last=False))
+        if len(taric_code) >= 4:
+            hierarchy_levels.append(_hierarchy_item(f"Heading {taric_code[:2]}.{taric_code[2:4]}", taric_code[:4], hier_descs.get('heading'), is_last=False))
+        if len(taric_code) >= 6:
+            hierarchy_levels.append(_hierarchy_item(f"Subheading {taric_code[:4]}.{taric_code[4:6]}", taric_code[:6], hier_descs.get('subheading'), is_last=False))
+        if len(taric_code) >= 8:
+            hierarchy_levels.append(_hierarchy_item(f"CN Code {taric_code[:4]}.{taric_code[4:6]}.{taric_code[6:8]}", taric_code[:8], taric_desc, is_last=len(taric_code) < 10))
+        if len(taric_code) >= 10:
+            hierarchy_levels.append(_hierarchy_item(f"TARIC {taric_code}", taric_code, taric_desc, is_last=True))
+
         hierarchy_content = Div(
-            *[
-                Div(
-                    Div(level, style="font-size:12px; font-weight:500; color:#64748B; margin-bottom:0.25rem;"),
-                    Div(
-                        code,
-                        style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"
-                    ),
-                    style="padding:0.5rem 0 0.5rem 0.75rem; border-left:2px solid #E2E8F0; margin-bottom:0.25rem;"
-                )
-                for level, code, _ in hierarchy_items
-            ],
-            style="padding:0.75rem 0 0.75rem 0.5rem;"
+            *hierarchy_levels,
+            style="padding: 1rem 1rem 1.25rem 1.25rem; border-left: 2px solid #E2E8F0; margin-left: 1rem; display: flex; flex-direction: column; gap: 0.75rem;"
         )
 
     valuation_content = Div(
@@ -238,14 +272,52 @@ def ItemDetailPanel(
         Div(
             Div("Duty Amount", style="font-size:12px; font-weight:500; color:#64748B;"),
             Div(f"€ {duty_amount:.2f}", style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"),
-            style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #F1F5F9;"
-        ),
-        Div(
-            Div("Origin Country", style="font-size:12px; font-weight:500; color:#64748B;"),
-            Div(origin_country, style="font-size:14px; font-weight:400; color:#334155;"),
             style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0;"
         ),
         style="padding:0.25rem 0;"
+    )
+
+    # Origin accordion content
+    origin_preference = d.get("origin_preference", "")
+    origin_status = d.get("origin_status", "")
+    origin_confidence = d.get("origin_confidence", "medium")
+
+    # Determine origin status display
+    if origin_status == "likely_qualifies":
+        qual_text, qual_cls = "✓ LIKELY QUALIFIES", "vibe-origin-qualifies"
+    elif origin_status == "likely_does_not_qualify":
+        qual_text, qual_cls = "✗ LIKELY DOES NOT QUALIFY", "vibe-origin-not-qualifies"
+    elif origin_status == "requires_more_info":
+        qual_text, qual_cls = "? REQUIRES MORE INFORMATION", "vibe-origin-unknown"
+    else:
+        qual_text, qual_cls = "PENDING", "vibe-origin-unknown"
+
+    origin_content = Div(
+        Div(
+            Div(
+                Div(qual_text, cls=f"vibe-origin-badge {qual_cls}"),
+                cls="mb-3"
+            ) if origin_status else Div(
+                Div("No origin analysis available", style="font-size:14px; color:#64748B;"),
+                cls="mb-3"
+            ),
+            Div(
+                Div("Origin Country", style="font-size:12px; font-weight:500; color:#64748B;"),
+                Div(origin_country, style="font-size:14px; font-weight:400; color:#334155;"),
+                style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #F1F5F9;"
+            ) if origin_country and origin_country != "N/A" else None,
+            Div(
+                Div("Preference Status", style="font-size:12px; font-weight:500; color:#64748B;"),
+                Div(origin_preference or "Not determined", style="font-size:14px; font-weight:400; color:#334155;"),
+                style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #F1F5F9;"
+            ) if origin_preference else None,
+            Div(
+                Div("Confidence", style="font-size:12px; font-weight:500; color:#64748B;"),
+                Div(origin_confidence.upper(), style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"),
+                style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0;"
+            ) if origin_status else None,
+            style="padding:0.25rem 0;"
+        )
     )
 
     return Div(
@@ -374,6 +446,7 @@ def ItemDetailPanel(
                 if hierarchy_content
                 else None,
                 make_flush_accordion("Valuation & Duty", valuation_content, f"valuation-{job_id}-{idx}"),
+                make_flush_accordion("Origin", origin_content, f"origin-{job_id}-{idx}"),
                 Div(
                     Div(
                         I(cls="bi bi-check-circle-fill me-1"),
@@ -402,7 +475,7 @@ def ItemDetailPanel(
                         hx_target="#detail-panel-container",
                         disabled=is_approved,
                     ),
-                    cls="mt-4"
+                    style="margin-top: 24px;"
                 ),
                 cls="vibe-batch-detail-body",
             ),
