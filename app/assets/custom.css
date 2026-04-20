@@ -2277,7 +2277,7 @@ a.navbar-brand-custom {
     margin-left: 0.5rem !important;
     display: flex !important;
     flex-direction: column !important;
-    gap: 0.5rem !important; /* UI-006: 8px gap between hierarchy items */
+    gap: 0.5rem !important;
 }
 
 /* UI-006: Hierarchy item spacing */

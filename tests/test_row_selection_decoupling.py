@@ -26,11 +26,10 @@ sys.modules["customs_assistant.core.llm_providers"] = MagicMock()
 sys.modules["dotenv"] = MagicMock()
 
 
-def test_build_review_rows_includes_checkbox_attributes():
-    """Test that _build_review_rows creates checkboxes with proper click handling."""
+def test_build_review_rows_structure():
+    """Test that _build_review_rows creates rows with the correct 7-column structure."""
     from app.pages.batch.fasthtml_routes import _build_review_rows
 
-    # Create a simple mock item
     mock_item = {
         "status": "success",
         "description": "Test Item",
@@ -46,26 +45,17 @@ def test_build_review_rows_includes_checkbox_attributes():
 
     assert len(rows) == 1
     row = rows[0]
-
-    # Check row has clickable class but NOT hx_get attributes (those are on the Tr now)
-    # The row should be an Tr element
     assert row.tag == "tr"
 
-    # Get the checkbox cell (first Td)
-    checkbox_cell = row.children[0]
-    assert checkbox_cell.tag == "td"
+    # Row has 7 columns: description, taric, clarification, confidence, origin, value, duty
+    assert len(row.children) == 7
 
-    # Check the checkbox input
-    checkbox = checkbox_cell.children[0]
-    assert checkbox.tag == "input"
-    assert checkbox.attrs.get("type") == "checkbox"
+    # First cell is the description
+    description_cell = row.children[0]
+    assert description_cell.tag == "td"
+    assert "Test Item" in str(description_cell)
 
-    # Verify checkbox has onclick handler to stop propagation
-    onclick = checkbox.attrs.get("onclick", "")
-    assert "stopPropagation" in onclick, "Checkbox should stop click propagation"
-    assert "toggleRowSelection" in onclick, "Checkbox should toggle row selection"
-
-    # Verify the row itself has hx-get for side sheet (FastHTML converts hx_get to hx-get)
+    # Row itself has hx-get for the side sheet (FastHTML converts hx_get to hx-get)
     assert "hx-get" in row.attrs, "Row should have hx-get attribute for side sheet"
     assert "/batch/item/" in row.attrs["hx-get"], (
         "hx-get should point to item detail endpoint"
@@ -141,11 +131,6 @@ def test_css_styles_defined():
 
     # Verify cursor pointer
     assert "cursor: pointer" in css_content, "Rows should have pointer cursor"
-
-    # Verify checkbox doesn't propagate
-    assert "review-table-checkbox" in css_content, (
-        "review-table-checkbox class should exist"
-    )
 
 
 if __name__ == "__main__":

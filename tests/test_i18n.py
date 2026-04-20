@@ -6,10 +6,10 @@ import os
 from pathlib import Path
 import pytest
 
-# Add src to path if not already there
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+# Add app directory to path
+sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
 
-from customs_assistant.app.i18n import t
+from i18n import t
 
 def test_translation_keys():
     """Test that specific translation keys return the expected English text."""
