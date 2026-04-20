@@ -306,26 +306,14 @@ def ItemDetailPanel(
                             Button(
                                 I(cls="bi bi-check-circle me-1"),
                                 "Accept as-is",
-                                style=(
-                                    "display:inline-flex; align-items:center; gap:0.375rem;"
-                                    "padding:0.5rem 1rem; border-radius:6px;"
-                                    "font-size:0.8125rem; font-weight:600; cursor:pointer;"
-                                    "background:white; color:#854D0E; border:1px solid #E2E8F0;"
-                                    "transition:all 0.15s ease;"
-                                ),
+                                cls="vibe-batch-action-btn vibe-batch-action-secondary",
                                 hx_post=f"/batch/item/{job_id}/{idx}/accept",
                                 hx_target="#detail-panel-container",
                             ),
                             Button(
                                 I(cls="bi bi-plus-circle me-1"),
                                 "Add Details",
-                                style=(
-                                    "display:inline-flex; align-items:center; gap:0.375rem;"
-                                    "padding:0.5rem 1rem; border-radius:6px;"
-                                    "font-size:0.8125rem; font-weight:600; cursor:pointer;"
-                                    "background:#2563EB; color:white; border:1px solid #2563EB;"
-                                    "transition:all 0.15s ease;"
-                                ),
+                                cls="vibe-batch-action-btn vibe-batch-action-primary",
                                 hx_post=f"/batch/item/{job_id}/{idx}/add-details",
                                 hx_target="#detail-panel-container",
                             ),
