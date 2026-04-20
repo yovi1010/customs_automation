@@ -156,21 +156,16 @@ def ItemDetailPanel(
         else (item.model_dump() if hasattr(item, "model_dump") else item.dict())
     )
 
-    # Determine confidence
     conf = d.get("classification_confidence", "medium")
     if hasattr(conf, "name"):
         conf = conf.name.lower()
     elif hasattr(conf, "value"):
         conf = conf.value.lower()
 
-    # TARIC code formatting
     taric_code = d.get("taric_code", "N/A")
     taric_desc = d.get("description", "")
 
-    # Build classification hierarchy
-    hierarchy_items = []
     if taric_code and len(taric_code) >= 10:
-        # Extract chapter, heading, subheading, CN code
         chapter = taric_code[:2]
         heading = taric_code[:4]
         subheading = taric_code[:6]
@@ -184,28 +179,88 @@ def ItemDetailPanel(
             ("TARIC Code", taric_code, f"TARIC Code {taric_code}"),
         ]
 
-    # Clarification alert
     needs_clarification = conf in ("low", "medium")
     clarification_text = d.get(
         "clarification", d.get("clarification_needed", "Item requires review.")
     )
 
-    # Valuation data
     invoice_value = d.get("invoice_value", 0)
     duty_rate = d.get("duty_rate", 0)
     duty_amount = d.get("duty_amount", 0)
     origin_country = d.get("origin_country", "N/A")
 
-    # Reviewed status
     is_reviewed = d.get("status") == "reviewed" or d.get("reviewed_at") is not None
-
-    # Resolved state (accepted as-is)
     is_resolved = d.get("resolution_status") == "resolved"
+
+    def make_flush_accordion(title, content, acc_id):
+        toggle_js = (
+            f"var b=document.getElementById('{acc_id}');"
+            f"var i=this.querySelector('i');"
+            f"if(b.style.display==='none'){{b.style.display='';i.classList.replace('bi-chevron-down','bi-chevron-up');}}"
+            f"else{{b.style.display='none';i.classList.replace('bi-chevron-up','bi-chevron-down');}}"
+        )
+        return Div(
+            Button(
+                Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;"),
+                I(cls="bi bi-chevron-down", style="font-size:0.75rem; color:#94A3B8; flex-shrink:0;"),
+                type="button",
+                onclick=toggle_js,
+                style=(
+                    "width:100%; display:flex; justify-content:space-between; align-items:center;"
+                    "padding:0.75rem 1rem; background:transparent;"
+                    "border:none; border-bottom:1px solid #E2E8F0; cursor:pointer;"
+                    "outline:none; box-shadow:none;"
+                )
+            ),
+            Div(content, id=acc_id, style="display:none;"),
+            style="background:#F8F9FA; border-radius:8px; overflow:hidden; margin-bottom:1rem;"
+        )
+
+    hierarchy_content = None
+    if hierarchy_items:
+        hierarchy_content = Div(
+            *[
+                Div(
+                    Div(level, style="font-size:12px; font-weight:500; color:#64748B; margin-bottom:0.25rem;"),
+                    Div(
+                        code,
+                        style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"
+                    ),
+                    style="padding:0.5rem 0 0.5rem 0.75rem; border-left:2px solid #E2E8F0; margin-bottom:0.25rem;"
+                )
+                for level, code, _ in hierarchy_items
+            ],
+            style="padding:0.75rem 0 0.75rem 0.5rem;"
+        )
+
+    valuation_content = Div(
+        Div(
+            Div("Invoice Value", style="font-size:12px; font-weight:500; color:#64748B;"),
+            Div(f"€ {invoice_value}", style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"),
+            style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #F1F5F9;"
+        ),
+        Div(
+            Div("Duty Rate", style="font-size:12px; font-weight:500; color:#64748B;"),
+            Div(f"{duty_rate}%", style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"),
+            style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #F1F5F9;"
+        ),
+        Div(
+            Div("Duty Amount", style="font-size:12px; font-weight:500; color:#64748B;"),
+            Div(f"€ {duty_amount:.2f}", style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"),
+            style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #F1F5F9;"
+        ),
+        Div(
+            Div("Origin Country", style="font-size:12px; font-weight:500; color:#64748B;"),
+            Div(origin_country, style="font-size:14px; font-weight:400; color:#334155;"),
+            style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0;"
+        ),
+        style="padding:0.25rem 0;"
+    )
 
     return Div(
         Div(
             Div(
-                H5(f"Item Details", cls="vibe-batch-detail-title"),
+                H5("Item Details", cls="vibe-batch-detail-title"),
                 Button(
                     I(cls="bi bi-x"),
                     cls="vibe-batch-detail-close",
@@ -215,18 +270,22 @@ def ItemDetailPanel(
                 cls="vibe-batch-detail-header",
             ),
             Div(
-                # TARIC Hero
                 Div(
                     Div(
-                        Div(taric_code, cls="vibe-hero-text"),
-                        Div(taric_desc, cls="text-sm text-slate-600 mt-1"),
-                        cls="vibe-hero-box",
+                        taric_code,
+                        style=(
+                            "display:inline-block; padding:0.5rem 0.875rem;"
+                            "background:#F8FAFC; border:1px solid #E2E8F0;"
+                            "border-radius:6px; font-size:14px;"
+                            "font-family:'JetBrains Mono', monospace;"
+                            "color:#334155;"
+                        )
                     ),
-                    cls="mb-4",
+                    Div(taric_desc, style="font-size:0.8125rem; color:#64748B; margin-top:0.5rem;"),
+                    cls="mb-4"
                 )
                 if taric_code != "N/A"
                 else None,
-                # Confidence Pill
                 Div(
                     Div(
                         Span(
@@ -234,33 +293,47 @@ def ItemDetailPanel(
                             f"{conf.upper()} Confidence",
                             cls=f"vibe-conf-pill vibe-conf-{conf}",
                         ),
-                        cls="mb-3",
+                        cls="mb-3"
                     )
                     if not is_reviewed
                     else None
                 ),
-                # Clarification Alert with Actions
                 Div(
                     Div(
-                        P(clarification_text, cls="mb-3"),
+                        P(clarification_text, style="font-size:0.8125rem; color:#854D0E; margin:0 0 0.75rem 0; line-height:1.5;"),
                         Div(
                             Button(
                                 I(cls="bi bi-check-circle me-1"),
                                 "Accept as-is",
-                                cls="vibe-batch-action-btn vibe-batch-action-secondary",
+                                style=(
+                                    "display:inline-flex; align-items:center; gap:0.375rem;"
+                                    "padding:0.5rem 1rem; border-radius:6px;"
+                                    "font-size:0.8125rem; font-weight:600; cursor:pointer;"
+                                    "background:white; color:#854D0E; border:1px solid #E2E8F0;"
+                                    "transition:all 0.15s ease;"
+                                ),
                                 hx_post=f"/batch/item/{job_id}/{idx}/accept",
                                 hx_target="#detail-panel-container",
                             ),
                             Button(
                                 I(cls="bi bi-plus-circle me-1"),
                                 "Add Details",
-                                cls="vibe-batch-action-btn vibe-batch-action-primary",
+                                style=(
+                                    "display:inline-flex; align-items:center; gap:0.375rem;"
+                                    "padding:0.5rem 1rem; border-radius:6px;"
+                                    "font-size:0.8125rem; font-weight:600; cursor:pointer;"
+                                    "background:#2563EB; color:white; border:1px solid #2563EB;"
+                                    "transition:all 0.15s ease;"
+                                ),
                                 hx_post=f"/batch/item/{job_id}/{idx}/add-details",
                                 hx_target="#detail-panel-container",
                             ),
-                            cls="vibe-batch-clarification-actions",
+                            cls="d-flex gap-0.5rem"
                         ),
-                        cls="vibe-batch-clarification-alert",
+                        style=(
+                            "background:#FEF9C3; border:1px solid #fde68a;"
+                            "border-radius:8px; padding:0.875rem 1rem;"
+                        )
                     )
                     if needs_clarification
                     and not is_reviewed
@@ -268,12 +341,11 @@ def ItemDetailPanel(
                     and not show_add_details
                     else None
                 ),
-                # Add Details Chat Interface
                 Div(
                     Div(
                         P(
                             "Provide additional details to clarify this item:",
-                            cls="mb-2 text-sm font-medium text-slate-700",
+                            style="font-size:0.8125rem; font-weight:500; color:#854D0E; margin:0 0 0.5rem 0;"
                         ),
                         Textarea(
                             name="additional_details",
@@ -295,100 +367,48 @@ def ItemDetailPanel(
                                 hx_post=f"/batch/item/{job_id}/{idx}/submit-details",
                                 hx_target="#detail-panel-container",
                             ),
-                            cls="vibe-batch-clarification-actions mt-3",
+                            cls="d-flex gap-0.5rem mt-3"
                         ),
-                        cls="vibe-batch-add-details-form",
+                        style="background:#FEF9C3; border:1px solid #fde68a; border-radius:8px; padding:1rem;"
                     ),
-                    cls="vibe-batch-clarification-alert vibe-batch-add-details-alert",
+                    cls="mb-4"
                 )
                 if needs_clarification
                 and not is_reviewed
                 and not is_resolved
                 and show_add_details
                 else None,
-                # Resolved State (Accepted as-is)
                 Div(
                     Div(
                         Div(
                             I(cls="bi bi-check-circle-fill me-2"),
                             Span("Resolved", cls="fw-semibold"),
-                            cls="text-emerald-700 mb-2",
+                            style="color:#166534; font-weight:600;"
                         ),
                         P(
                             "This item has been accepted as-is.",
-                            cls="text-sm text-slate-600 mb-0",
+                            style="font-size:0.8125rem; color:#64748B; margin:0;"
                         ),
-                        cls="text-center py-3",
+                        cls="text-center py-3"
                     ),
-                    cls="vibe-batch-resolved-alert",
+                    style="background:#DCFCE7; border:1px solid #bbf7d0; border-radius:8px; padding:1rem; margin-bottom:1rem;"
                 )
                 if is_resolved
                 else None,
-                # Classification Hierarchy
-                Div(
-                    Div(
-                        "Classification Hierarchy",
-                        cls="vibe-batch-detail-section-title",
-                    ),
-                    Div(
-                        *[
-                            Div(
-                                Div(level, cls="text-xs text-slate-500 mb-1"),
-                                Div(
-                                    code,
-                                    cls="text-sm font-mono font-semibold text-slate-900",
-                                ),
-                                Div(desc, cls="text-xs text-slate-600 mt-1"),
-                                cls="mb-2 pl-4 border-l-2 border-slate-200",
-                            )
-                            for level, code, desc in hierarchy_items
-                        ],
-                        cls="vibe-batch-hierarchy",
-                    ),
-                    cls="vibe-batch-detail-section",
-                )
-                if hierarchy_items
+                make_flush_accordion("Classification Hierarchy", hierarchy_content, f"hierarchy-{job_id}-{idx}")
+                if hierarchy_content
                 else None,
-                # Valuation Summary
-                Div(
-                    Div("Valuation & Duty", cls="vibe-batch-detail-section-title"),
-                    Div(
-                        Div(
-                            Div("Invoice Value", cls="vibe-batch-val-label"),
-                            Div(f"€ {invoice_value}", cls="vibe-batch-val-value"),
-                            cls="vibe-batch-val-row",
-                        ),
-                        Div(
-                            Div("Duty Rate", cls="vibe-batch-val-label"),
-                            Div(f"{duty_rate}%", cls="vibe-batch-val-value"),
-                            cls="vibe-batch-val-row",
-                        ),
-                        Div(
-                            Div("Duty Amount", cls="vibe-batch-val-label"),
-                            Div(f"€ {duty_amount}", cls="vibe-batch-val-value"),
-                            cls="vibe-batch-val-row",
-                        ),
-                        Div(
-                            Div("Origin Country", cls="vibe-batch-val-label"),
-                            Div(origin_country, cls="vibe-batch-val-value"),
-                            cls="vibe-batch-val-row",
-                        ),
-                        cls="mt-2",
-                    ),
-                    cls="vibe-batch-detail-section",
-                ),
-                # Reviewed Badge
+                make_flush_accordion("Valuation & Duty", valuation_content, f"valuation-{job_id}-{idx}"),
                 Div(
                     Div(
                         I(cls="bi bi-check-circle-fill me-1"),
                         "Reviewed",
                         cls="vibe-batch-reviewed-badge",
                     ),
-                    cls="mb-3",
+                    cls="mb-3"
                 )
                 if is_reviewed
                 else None,
-                # Actions
                 Div(
                     Button(
                         I(cls="bi bi-check-circle me-1"),
@@ -399,7 +419,7 @@ def ItemDetailPanel(
                     )
                     if not is_reviewed
                     else None,
-                    cls="mt-4",
+                    cls="mt-4"
                 ),
                 cls="vibe-batch-detail-body",
             ),
@@ -526,9 +546,12 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                     clarification_cell,
                     Td(ConfidencePill(conf)),
                     Td(d.get("origin_country") or "—"),
-                    Td(str(d.get("invoice_value") or "—"), cls="text-end"),
                     Td(
-                        str(d.get("duty_amount") or "—"),
+                        f"{d.get('invoice_value'):.2f}" if isinstance(d.get("invoice_value"), (int, float)) else (str(d.get("invoice_value") or "—")),
+                        cls="text-end",
+                    ),
+                    Td(
+                        f"{d.get('duty_amount'):.2f}" if isinstance(d.get("duty_amount"), (int, float)) else (str(d.get("duty_amount") or "—")),
                         cls="text-end",
                         style="font-weight: 600;",
                     ),
@@ -827,13 +850,14 @@ def OcrTextPanel(ocr_text: str) -> object:
                 cls="ocr-action-bar",
             ),
             cls="ocr-text-container",
-            id="ocr-text-container",
+            id="structured-view",
+            style="display: flex; flex-direction: column; flex: 1;",
         ),
         Script("""
 (function() {
     var preview = document.getElementById('ocr-markdown-preview');
     var hidden  = document.getElementById('ocr-text-hidden');
-    var container = document.getElementById('ocr-text-container');
+    var container = document.getElementById('structured-view');
     var saveBtn = document.getElementById('ocr-save-btn');
     var editIndicator = document.getElementById('edit-indicator');
 
@@ -900,11 +924,9 @@ def OcrTextPanel(ocr_text: str) -> object:
     });
 })();
 """),
-            id="structured-view",
-            style="display: flex; flex-direction: column; flex: 1;",
-        ),
         # Raw View (editable textarea — full markdown source)
         Div(
+            # Content area with textarea
             Div(
                 Textarea(
                     ocr_text or "Loading extracted text...",
@@ -912,69 +934,80 @@ def OcrTextPanel(ocr_text: str) -> object:
                     name="ocr_text_raw",
                     cls="extracted-text-area",
                 ),
-                # Floating Save Button for raw view
+                # Hidden textarea for form submission
+                Textarea(
+                    ocr_text,
+                    name="ocr_text",
+                    id="ocr-text-hidden-raw",
+                    style="display:none;",
+                    aria_hidden="true",
+                ),
+                cls="ocr-text-content",
+            ),
+            # Action Bar with persistent Save Button (disabled by default)
+            Div(
                 Button(
                     I(cls="bi bi-check-circle me-1"),
                     "Save Changes",
                     cls="ocr-save-btn",
                     id="ocr-save-btn-raw",
                     type="button",
+                    disabled=True,
                 ),
-                cls="ocr-text-container",
-                id="ocr-text-container-raw",
+                cls="ocr-action-bar",
             ),
-            Script("""
+            cls="ocr-text-container",
+            id="raw-view",
+            style="display: none; flex-direction: column; flex: 1;",
+        ),
+        Script("""
 (function() {
     var rawTextarea = document.getElementById('ocr-text-raw');
-    var container = document.getElementById('ocr-text-container-raw');
+    var container = document.getElementById('raw-view');
     var saveBtn = document.getElementById('ocr-save-btn-raw');
-    var hidden = document.getElementById('ocr-text-hidden');
+    var hidden = document.getElementById('ocr-text-hidden-raw');
     var preview = document.getElementById('ocr-markdown-preview');
     var editIndicator = document.getElementById('edit-indicator');
-    var hasChanges = false;
 
-    function showSaveUI() {
+    function updateSaveButton(enabled) {
+        if (saveBtn) {
+            saveBtn.disabled = !enabled;
+        }
+    }
+
+    function showFocusState() {
         if (container) container.classList.add('focused');
-        if (saveBtn) saveBtn.classList.add('visible');
         if (editIndicator) editIndicator.classList.add('active');
     }
 
-    function hideSaveUI() {
+    function hideFocusState() {
         if (container) container.classList.remove('focused');
-        if (saveBtn) saveBtn.classList.remove('visible');
         if (editIndicator) editIndicator.classList.remove('active');
     }
 
     if (rawTextarea) {
-        rawTextarea.addEventListener('focus', showSaveUI);
+        rawTextarea.addEventListener('focus', showFocusState);
         rawTextarea.addEventListener('input', function() {
-            hasChanges = true;
             if (hidden) hidden.value = rawTextarea.value;
             if (preview && typeof marked !== 'undefined') {
                 preview.innerHTML = marked.parse(rawTextarea.value);
             }
-            showSaveUI();
+            updateSaveButton(true);
         });
-        rawTextarea.addEventListener('blur', function() {
-            if (!hasChanges) hideSaveUI();
-        });
+        rawTextarea.addEventListener('blur', hideFocusState);
     }
 
     if (saveBtn) {
         saveBtn.addEventListener('click', function() {
             saveBtn.classList.add('saving');
             setTimeout(function() {
-                hasChanges = false;
-                hideSaveUI();
+                updateSaveButton(false);
                 saveBtn.classList.remove('saving');
             }, 500);
         });
     }
 })();
 """),
-            id="raw-view",
-            style="display: none; flex-direction: column; flex: 1;",
-        ),
         cls="verification-right",
         id="verification-right",
     )
