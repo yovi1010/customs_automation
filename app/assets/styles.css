@@ -514,7 +514,8 @@
    Batch Processing "Vibe" Styles
    ============================================ */
 .batch-container {
-    max-width: 1200px;
+    max-width: 1600px;
+    width: 100%;
     margin: 0 auto;
     padding: 1.5rem 1rem;
 }
@@ -699,7 +700,7 @@
     border-radius: 8px;
     border: 1px solid #e2e8f0;
     overflow: hidden;
-    max-width: 1440px;
+    max-width: 1600px;
     margin: 0 auto;
     width: 100%;
 }
@@ -730,8 +731,8 @@
 }
 
 .summary-high { background-color: #DCFCE7; color: #166534; border-color: #bbf7d0; }
-.summary-medium { background-color: #fffbeb; color: #d97706; border-color: #fef3c7; }
-.summary-low { background-color: #fef2f2; color: #dc2626; border-color: #fee2e2; }
+.summary-medium { background-color: #FEF9C3; color: #854D0E; border-color: #fde68a; }
+.summary-low { background-color: #FEE2E2; color: #991B1B; border-color: #fca5a5; }
 .summary-edit { background-color: #ecfeff; color: #0891b2; border-color: #cffafe; }
 
 .review-table {
@@ -780,6 +781,11 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.review-table th:nth-child(n+6),
+.review-table td:nth-child(n+6) {
+    text-align: right;
 }
 
 .review-table th {

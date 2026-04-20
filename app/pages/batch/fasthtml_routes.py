@@ -546,9 +546,12 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                     clarification_cell,
                     Td(ConfidencePill(conf)),
                     Td(d.get("origin_country") or "—"),
-                    Td(str(d.get("invoice_value") or "—"), cls="text-end"),
                     Td(
-                        str(d.get("duty_amount") or "—"),
+                        f"{d.get('invoice_value'):.2f}" if isinstance(d.get("invoice_value"), (int, float)) else (str(d.get("invoice_value") or "—")),
+                        cls="text-end",
+                    ),
+                    Td(
+                        f"{d.get('duty_amount'):.2f}" if isinstance(d.get("duty_amount"), (int, float)) else (str(d.get("duty_amount") or "—")),
                         cls="text-end",
                         style="font-weight: 600;",
                     ),
