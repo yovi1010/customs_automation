@@ -2188,7 +2188,7 @@ a.navbar-brand-custom {
 .vibe-batch-detail-body {
     flex: 1 !important;
     overflow-y: auto !important;
-    padding: 1.5rem !important;
+    padding: 1rem 1.5rem !important;
 }
 
 .vibe-batch-detail-section {
