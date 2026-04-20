@@ -864,7 +864,23 @@ def OcrTextPanel(ocr_text: str) -> object:
                 cls="fw-bold small text-slate-500",
             ),
             Div(
-                I(cls="bi bi-pencil-square", style="color: #64748B;"),
+                Div(
+                    Button(
+                        "Formatted",
+                        cls="seg-btn active",
+                        onclick="(function(btn){document.getElementById('structured-view').style.display='';document.getElementById('raw-view').style.display='none';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
+                    ),
+                    Button(
+                        "Raw",
+                        cls="seg-btn",
+                        onclick="(function(btn){document.getElementById('structured-view').style.display='none';document.getElementById('raw-view').style.display='';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
+                    ),
+                    cls="segmented-control",
+                ),
+                Div(
+                    I(cls="bi bi-pencil-square", style="color: #64748B; cursor: pointer;", onclick="document.getElementById('ocr-markdown-preview').focus()"),
+                    cls="d-flex align-items-center ms-3",
+                ),
                 cls="d-flex align-items-center",
             ),
             cls="extracted-text-header",
@@ -1377,19 +1393,6 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                         onclick="(function(btn){document.querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.setProperty('display','none','important');r.style.removeProperty('display')})(this)",
                     ),
                     cls="segmented-control",
-                ),
-                Div(
-                    Button(
-                        "Formatted",
-                        cls="seg-btn active",
-                        onclick="(function(btn){document.getElementById('structured-view').style.display='';document.getElementById('raw-view').style.display='none';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
-                    ),
-                    Button(
-                        "Raw",
-                        cls="seg-btn",
-                        onclick="(function(btn){document.getElementById('structured-view').style.display='none';document.getElementById('raw-view').style.display='';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
-                    ),
-                    cls="segmented-control ms-4",
                 ),
                 Div(
                     Span(
