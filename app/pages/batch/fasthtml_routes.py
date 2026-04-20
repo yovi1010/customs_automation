@@ -859,33 +859,32 @@ def OcrTextPanel(ocr_text: str) -> object:
     return Div(
         Div(
             Div(
-                Div(
-                    I(cls="bi bi-file-text me-2"),
-                    "EXTRACTED TEXT",
-                    cls="fw-bold small text-slate-500",
-                ),
-                Div(
-                    Div(
-                        Button(
-                            "Formatted",
-                            cls="seg-btn active",
-                            onclick="(function(btn){document.getElementById('structured-view').style.display='';document.getElementById('raw-view').style.display='none';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
-                        ),
-                        Button(
-                            "Raw",
-                            cls="seg-btn",
-                            onclick="(function(btn){document.getElementById('structured-view').style.display='none';document.getElementById('raw-view').style.display='';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
-                        ),
-                        cls="segmented-control",
-                    ),
-                    Div(
-                        I(cls="bi bi-pencil-square", style="color: #64748B; cursor: pointer;", onclick="document.getElementById('ocr-markdown-preview').focus()"),
-                        cls="d-flex align-items-center ms-3",
-                    ),
-                    cls="d-flex align-items-center",
-                ),
-                cls="extracted-text-header",
+                I(cls="bi bi-file-text me-2"),
+                "EXTRACTED TEXT",
+                cls="fw-bold small text-slate-500",
             ),
+            Div(
+                Div(
+                    Button(
+                        "Formatted",
+                        cls="seg-btn active",
+                        onclick="(function(btn){document.getElementById('structured-view').style.display='';document.getElementById('raw-view').style.display='none';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
+                    ),
+                    Button(
+                        "Raw",
+                        cls="seg-btn",
+                        onclick="(function(btn){document.getElementById('structured-view').style.display='none';document.getElementById('raw-view').style.display='';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
+                    ),
+                    cls="segmented-control",
+                ),
+                Div(
+                    I(cls="bi bi-pencil-square", style="color: #64748B; cursor: pointer;", onclick="document.getElementById('ocr-markdown-preview').focus()"),
+                    cls="d-flex align-items-center ms-3",
+                ),
+                cls="d-flex align-items-center",
+            ),
+            cls="extracted-text-header",
+        ),
         # Formatted Markdown View — rendered but contenteditable
         Div(
             # Content area with markdown preview

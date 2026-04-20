@@ -47,11 +47,11 @@ def test_build_review_rows_structure():
     row = rows[0]
     assert row.tag == "tr"
 
-    # Row has 7 columns: description, taric, clarification, confidence, origin, value, duty
-    assert len(row.children) == 7
+    # Row has 8 columns: checkbox, description, taric, clarification, confidence, origin, value, duty
+    assert len(row.children) == 8
 
-    # First cell is the description
-    description_cell = row.children[0]
+    # Second cell (index 1) is the description; index 0 is the checkbox column
+    description_cell = row.children[1]
     assert description_cell.tag == "td"
     assert "Test Item" in str(description_cell)
 
