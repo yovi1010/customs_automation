@@ -2239,12 +2239,20 @@ a.navbar-brand-custom {
 }
 
 .vibe-batch-action-primary {
-    background: #854D0E !important;
-    color: #FFFFFF !important;
-    border: none !important;
+    background: var(--vibe-indigo-600) !important;
+    color: white !important;
 }
 
 .vibe-batch-action-primary:hover {
+    background: var(--vibe-indigo-700) !important;
+}
+
+.vibe-batch-action-warning-primary {
+    background: #854D0E !important;
+    color: #FFFFFF !important;
+}
+
+.vibe-batch-action-warning-primary:hover {
     background: #713610 !important;
 }
 
@@ -2365,13 +2373,20 @@ a.navbar-brand-custom {
     color: #A16207 !important;
 }
 
-/* Add Details alert container - lighter yellow background */
+/* Add Details alert container */
 .vibe-batch-add-details-alert {
     background-color: #FEF9C3 !important;
     border: 1px solid #fde68a !important;
     border-radius: var(--radius-md) !important;
     padding: 1rem !important;
     margin-bottom: 1rem !important;
+}
+
+.vibe-batch-add-details-alert p {
+    font-size: 0.8125rem !important;
+    font-weight: 500 !important;
+    color: #854D0E !important;
+    margin: 0 0 0.5rem 0 !important;
 }
 
 /* Resolved State Alert - Success styling */

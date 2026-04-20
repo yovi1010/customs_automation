@@ -301,7 +301,7 @@ def ItemDetailPanel(
                 ),
                 Div(
                     Div(
-                        P(clarification_text, style="font-size:0.8125rem; color:#854D0E; margin:0 0 0.75rem 0; line-height:1.5;"),
+                        P(clarification_text),
                         Div(
                             Button(
                                 I(cls="bi bi-check-circle me-1"),
@@ -313,16 +313,13 @@ def ItemDetailPanel(
                             Button(
                                 I(cls="bi bi-plus-circle me-1"),
                                 "Add Details",
-                                cls="vibe-batch-action-btn vibe-batch-action-primary",
+                                cls="vibe-batch-action-btn vibe-batch-action-warning-primary",
                                 hx_post=f"/batch/item/{job_id}/{idx}/add-details",
                                 hx_target="#detail-panel-container",
                             ),
                             cls="d-flex gap-0.5rem"
                         ),
-                        style=(
-                            "background:#FEF9C3; border:1px solid #fde68a;"
-                            "border-radius:8px; padding:0.875rem 1rem;"
-                        )
+                        cls="vibe-batch-clarification-alert"
                     )
                     if needs_clarification
                     and not is_reviewed
@@ -334,7 +331,6 @@ def ItemDetailPanel(
                     Div(
                         P(
                             "Provide additional details to clarify this item:",
-                            style="font-size:0.8125rem; font-weight:500; color:#854D0E; margin:0 0 0.5rem 0;"
                         ),
                         Textarea(
                             name="additional_details",
@@ -352,13 +348,13 @@ def ItemDetailPanel(
                             Button(
                                 I(cls="bi bi-check-circle me-1"),
                                 "Submit",
-                                cls="vibe-batch-action-btn vibe-batch-action-primary",
+                                cls="vibe-batch-action-btn vibe-batch-action-warning-primary",
                                 hx_post=f"/batch/item/{job_id}/{idx}/submit-details",
                                 hx_target="#detail-panel-container",
                             ),
                             cls="d-flex gap-0.5rem mt-3"
                         ),
-                        style="background:#FEF9C3; border:1px solid #fde68a; border-radius:8px; padding:1rem;"
+                        cls="vibe-batch-add-details-alert"
                     ),
                     cls="mb-4"
                 )
