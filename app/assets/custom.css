@@ -2205,7 +2205,7 @@ a.navbar-brand-custom {
 }
 
 .vibe-batch-clarification-alert {
-    background: linear-gradient(135deg, #fffbeb, #fef3c7) !important;
+    background-color: #FEF9C3 !important;
     border: 1px solid #fde68a !important;
     border-radius: var(--radius-md) !important;
     padding: 0.875rem 1rem !important;
@@ -2214,7 +2214,7 @@ a.navbar-brand-custom {
 
 .vibe-batch-clarification-alert p {
     font-size: 0.8125rem !important;
-    color: #92400e !important;
+    color: #854D0E !important;
     margin: 0 0 0.75rem 0 !important;
     line-height: 1.5 !important;
 }
@@ -2247,15 +2247,23 @@ a.navbar-brand-custom {
     background: var(--vibe-indigo-700) !important;
 }
 
+.vibe-batch-action-warning-primary {
+    background: #854D0E !important;
+    color: #FFFFFF !important;
+}
+
+.vibe-batch-action-warning-primary:hover {
+    background: #713610 !important;
+}
+
 .vibe-batch-action-secondary {
-    background: white !important;
-    color: var(--vibe-slate-700) !important;
-    border: 1px solid var(--vibe-slate-300) !important;
+    background: transparent !important;
+    color: #854D0E !important;
+    border: 1px solid #854D0E !important;
 }
 
 .vibe-batch-action-secondary:hover {
-    background: var(--vibe-slate-50) !important;
-    border-color: var(--vibe-slate-400) !important;
+    background: rgba(133, 77, 14, 0.05) !important;
 }
 
 /* Ghost button style - for Cancel buttons */
@@ -2362,16 +2370,23 @@ a.navbar-brand-custom {
 }
 
 .vibe-batch-details-textarea::placeholder {
-    color: var(--vibe-slate-400) !important;
+    color: #A16207 !important;
 }
 
-/* Add Details alert container - lighter yellow background */
+/* Add Details alert container */
 .vibe-batch-add-details-alert {
-    background: linear-gradient(135deg, #fffbeb, #fef3c7) !important;
+    background-color: #FEF9C3 !important;
     border: 1px solid #fde68a !important;
     border-radius: var(--radius-md) !important;
     padding: 1rem !important;
     margin-bottom: 1rem !important;
+}
+
+.vibe-batch-add-details-alert p {
+    font-size: 0.8125rem !important;
+    font-weight: 500 !important;
+    color: #854D0E !important;
+    margin: 0 0 0.5rem 0 !important;
 }
 
 /* Resolved State Alert - Success styling */
