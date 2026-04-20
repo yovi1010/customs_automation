@@ -770,7 +770,7 @@ def ReviewTable(
                             ConfidenceSummary(items, job_id)
                             if is_complete
                             else Div("Processing...", cls="text-slate-500 small"),
-                            cls="d-flex align-items-center",
+                            cls="summary-bar-left",
                         ),
                         Div(
                             Button(
@@ -811,9 +811,9 @@ def ReviewTable(
                             )
                             if is_complete
                             else None,
-                            cls="d-flex gap-2 align-items-center",
+                            cls="summary-bar-right",
                         ),
-                        cls="d-flex justify-content-between align-items-center px-4 py-3 border-bottom",
+                        cls="summary-bar",
                     ),
                     # Table
                     Div(
@@ -1737,33 +1737,30 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                 ),
                 Div(
                     Div(
-                        Div(
-                            Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
-                            Span("Processing...", cls="text-slate-500 small"),
-                            cls="d-flex align-items-center",
-                        ),
-                        cls="d-flex justify-content-between align-items-center px-4 py-3 border-bottom",
+                        Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
+                        Span("Processing...", cls="text-slate-500 small"),
+                        cls="summary-bar-left",
                     ),
-                    Div(
-                        Table(
-                            Thead(
-                                Tr(
-                                    Th(style="width:40px;"),
-                                    Th("Description"),
-                                    Th("TARIC"),
-                                    Th("Clarification Needed"),
-                                    Th("CONFIDENCE"),
-                                    Th("Origin"),
-                                    Th("Value", cls="text-end"),
-                                    Th("Duty €", cls="text-end"),
-                                )
-                            ),
-                            Tbody(*skeleton_rows, id="review-table-body"),
-                            cls="review-table",
+                    cls="summary-bar",
+                ),
+                Div(
+                    Table(
+                        Thead(
+                            Tr(
+                                Th(style="width:40px;"),
+                                Th("Description"),
+                                Th("TARIC"),
+                                Th("Clarification Needed"),
+                                Th("CONFIDENCE"),
+                                Th("Origin"),
+                                Th("Value", cls="text-end"),
+                                Th("Duty €", cls="text-end"),
+                            )
                         ),
-                        cls="flex-1 overflow-auto",
+                        Tbody(*skeleton_rows, id="review-table-body"),
+                        cls="review-table",
                     ),
-                    cls="vibe-batch-table-col",
+                    cls="flex-1 overflow-auto",
                 ),
                 Div(id="detail-panel-container", cls="vibe-batch-detail-col"),
                 cls="vibe-batch-review-layout",
