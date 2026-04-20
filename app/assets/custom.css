@@ -2145,7 +2145,7 @@ a.navbar-brand-custom {
 }
 
 .vibe-batch-detail-header {
-    padding: 1rem 1.25rem !important;
+    padding: 1.5rem !important;
     border-bottom: 1px solid var(--vibe-slate-200) !important;
     display: flex !important;
     justify-content: space-between !important;
@@ -2188,7 +2188,7 @@ a.navbar-brand-custom {
 .vibe-batch-detail-body {
     flex: 1 !important;
     overflow-y: auto !important;
-    padding: 1.5rem !important;
+    padding: 1rem 1.5rem !important;
 }
 
 .vibe-batch-detail-section {
