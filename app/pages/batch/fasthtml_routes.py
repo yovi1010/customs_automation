@@ -191,6 +191,7 @@ def ItemDetailPanel(
 
     is_reviewed = d.get("status") == "reviewed" or d.get("reviewed_at") is not None
     is_resolved = d.get("resolution_status") == "resolved"
+    is_approved = d.get("approved", False)
 
     def make_flush_accordion(title, content, acc_id):
         toggle_js = (
@@ -419,6 +420,14 @@ def ItemDetailPanel(
                     )
                     if not is_reviewed
                     else None,
+                    Button(
+                        I(cls="bi bi-check-all me-1"),
+                        "Approved" if is_approved else "Approve",
+                        cls=f"vibe-batch-action-btn {'vibe-batch-action-approved' if is_approved else 'vibe-batch-action-approve'} w-100 mt-2",
+                        hx_post=f"/batch/item/{job_id}/{idx}/approve",
+                        hx_target="#detail-panel-container",
+                        disabled=is_approved,
+                    ),
                     cls="mt-4"
                 ),
                 cls="vibe-batch-detail-body",
@@ -433,6 +442,7 @@ def ItemDetailPanel(
 def SkeletonRow():
     """Generate a skeleton loader row for pending items."""
     return Tr(
+        Td(style="width:40px;"),
         Td(Div(cls="table-skeleton-text table-skeleton-text-lg")),
         Td(Div(cls="table-skeleton-text table-skeleton-text-md")),
         Td(Div(cls="table-skeleton-text table-skeleton-text-lg")),
@@ -474,6 +484,7 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
         if status in ["pending", ItemStatus.PENDING]:
             rows.append(
                 Tr(
+                    Td(style="width:40px;"),
                     Td(
                         Div(cls="table-skeleton-text table-skeleton-text-lg"),
                         cls="text-truncate",
@@ -501,10 +512,14 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
             elif hasattr(conf, "value"):
                 conf = conf.value.lower()
 
-            # Determine row classes based on active state
+            is_approved = d.get("approved", False)
+
+            # Determine row classes based on active/approved state
             row_cls = "review-table-row"
             if active_idx == idx:
                 row_cls += " review-table-row-active"
+            if is_approved:
+                row_cls += " review-table-row-approved"
 
             # Check if item is resolved (accepted as-is or details submitted)
             is_resolved = d.get("resolution_status") == "resolved"
@@ -534,6 +549,16 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
 
             rows.append(
                 Tr(
+                    Td(
+                        Input(
+                            type="checkbox",
+                            cls="row-approve-checkbox",
+                            data_idx=str(idx),
+                            checked=is_approved,
+                            onclick="event.stopPropagation(); updateApproveButton()",
+                        ),
+                        style="width:40px; text-align:center; vertical-align:middle;",
+                    ),
                     Td(
                         d.get("description", ""),
                         cls="text-truncate",
@@ -692,7 +717,7 @@ def ReviewTable(
             # Main layout: table + detail panel
             Div(
                 Div(
-                    # Summary header with export buttons
+                    # Summary header with Approve Selected + export buttons
                     Div(
                         Div(
                             Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
@@ -702,6 +727,17 @@ def ReviewTable(
                             cls="d-flex align-items-center",
                         ),
                         Div(
+                            Button(
+                                I(cls="bi bi-check-all me-1"),
+                                "Approve Selected",
+                                id="approve-selected-btn",
+                                cls="vibe-approve-selected-btn",
+                                disabled=True,
+                                hx_post=f"/batch/item/{job_id}/approve-selected",
+                                hx_target="#review-table-body",
+                                hx_swap="outerHTML",
+                                hx_include="[name='approve_idx']",
+                            ),
                             A(
                                 I(cls="bi bi-download me-1"),
                                 "CSV",
@@ -729,7 +765,7 @@ def ReviewTable(
                             )
                             if is_complete
                             else None,
-                            cls="d-flex gap-2",
+                            cls="d-flex gap-2 align-items-center",
                         ),
                         cls="d-flex justify-content-between align-items-center px-4 py-3 border-bottom",
                     ),
@@ -738,6 +774,7 @@ def ReviewTable(
                         Table(
                             Thead(
                                 Tr(
+                                    Th(style="width:40px;"),
                                     Th("Description"),
                                     Th("TARIC"),
                                     Th("Clarification Needed"),
@@ -763,13 +800,13 @@ def ReviewTable(
         ),
         poller,
         Script("""
-            // Confidence filter function
+            // Confidence filter — confidence pill is now col index 4 (after checkbox col)
             window.filterTableByConfidence = function(jobId, confidence) {
                 const tbody = document.getElementById('review-table-body');
                 if (!tbody) return;
                 const rows = tbody.querySelectorAll('tr');
                 rows.forEach(function(row) {
-                    const confCell = row.children[3];
+                    const confCell = row.children[4];
                     if (!confCell) return;
                     const confText = confCell.textContent.trim().toLowerCase();
                     var shouldShow = false;
@@ -789,6 +826,25 @@ def ReviewTable(
                     badge.classList.remove('summary-badge-active');
                 });
                 event.target.closest('.summary-badge').classList.add('summary-badge-active');
+            };
+
+            // Enable/disable "Approve Selected" button based on checked checkboxes
+            window.updateApproveButton = function() {
+                var checked = document.querySelectorAll('.row-approve-checkbox:checked');
+                var btn = document.getElementById('approve-selected-btn');
+                if (!btn) return;
+                btn.disabled = checked.length === 0;
+                // Rebuild hidden inputs so HTMX carries the selected indices
+                document.querySelectorAll('input[name="approve_idx"]').forEach(function(el) {
+                    el.remove();
+                });
+                checked.forEach(function(cb) {
+                    var hidden = document.createElement('input');
+                    hidden.type = 'hidden';
+                    hidden.name = 'approve_idx';
+                    hidden.value = cb.dataset.idx;
+                    btn.parentNode.appendChild(hidden);
+                });
             };
         """),
     )
@@ -1643,6 +1699,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                         Table(
                             Thead(
                                 Tr(
+                                    Th(style="width:40px;"),
                                     Th("Description"),
                                     Th("TARIC"),
                                     Th("Clarification Needed"),
