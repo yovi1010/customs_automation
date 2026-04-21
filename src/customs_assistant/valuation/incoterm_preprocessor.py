@@ -82,3 +82,8 @@ class IncotermPreprocessor:
 
             input_data.additions.insurance += estimated_insurance
             input_data.insurance_estimated = True
+            input_data.warnings.append(
+                "Warning: Actual insurance cost is missing. A fallback rate of 0.3% was applied. "
+                "Customs authorities require actual premium costs and may reject standard "
+                "percentages during an audit."
+            )

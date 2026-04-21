@@ -49,6 +49,7 @@ def test_exw_freight_only_insurance_estimated(base_input):
     # Insurance estimated: 1000 * 0.003 = 3.00
     assert result.additions.insurance == Decimal("3.30")
     assert result.insurance_estimated is True
+    assert any("fallback rate of 0.3%" in w.lower() for w in result.warnings)
 
 def test_fob_no_freight_insurance_estimated(base_input):
     preprocessor = IncotermPreprocessor()
@@ -62,6 +63,7 @@ def test_fob_no_freight_insurance_estimated(base_input):
     # Insurance estimated: 1000 * 0.003 = 3.00
     assert result.additions.insurance == Decimal("3.00")
     assert result.insurance_estimated is True
+    assert any("fallback rate of 0.3%" in w.lower() for w in result.warnings)
 
 def test_cfr_insurance_estimated(base_input):
     preprocessor = IncotermPreprocessor()
@@ -75,6 +77,7 @@ def test_cfr_insurance_estimated(base_input):
     # Insurance estimated: 1000 * 0.003 = 3.00
     assert result.additions.insurance == Decimal("3.00")
     assert result.insurance_estimated is True
+    assert any("fallback rate of 0.3%" in w.lower() for w in result.warnings)
 
 def test_cpt_insurance_provided(base_input):
     preprocessor = IncotermPreprocessor()
@@ -130,6 +133,7 @@ def test_custom_insurance_rate(base_input):
     # 1000 * 0.01 = 10.00
     assert result.additions.insurance == Decimal("10.00")
     assert result.insurance_estimated is True
+    assert any("fallback rate" in w.lower() for w in result.warnings)
 
 def test_insurance_rounding(base_input):
     preprocessor = IncotermPreprocessor()
@@ -141,6 +145,7 @@ def test_insurance_rounding(base_input):
     result = preprocessor.enrich(base_input)
 
     assert result.additions.insurance == Decimal("0.30")
+    assert result.insurance_estimated is True
 
 def test_accumulation_with_existing_additions(base_input):
     preprocessor = IncotermPreprocessor()
@@ -167,6 +172,7 @@ def test_fca_fas_logic(base_input, incoterm):
     # Insurance estimated
     assert result.additions.insurance == Decimal("3.30")
     assert result.insurance_estimated is True
+    assert any("fallback rate of 0.3%" in w.lower() for w in result.warnings)
 
 @pytest.mark.parametrize("incoterm", ["CIP"])
 def test_cip_logic(base_input, incoterm):
@@ -207,7 +213,7 @@ def test_fob_missing_freight_warning(base_input):
     result = preprocessor.enrich(base_input)
 
     assert "Freight cost required for FOB but not provided" in result.warnings
-    assert len(result.warnings) == 1
+    assert any("fallback rate of 0.3%" in w.lower() for w in result.warnings)
 
 def test_fca_missing_freight_warning(base_input):
     preprocessor = IncotermPreprocessor()
@@ -217,7 +223,7 @@ def test_fca_missing_freight_warning(base_input):
     result = preprocessor.enrich(base_input)
 
     assert "Freight cost required for FCA but not provided" in result.warnings
-    assert len(result.warnings) == 1
+    assert any("fallback rate of 0.3%" in w.lower() for w in result.warnings)
 
 def test_fas_missing_freight_warning(base_input):
     preprocessor = IncotermPreprocessor()
@@ -227,7 +233,7 @@ def test_fas_missing_freight_warning(base_input):
     result = preprocessor.enrich(base_input)
 
     assert "Freight cost required for FAS but not provided" in result.warnings
-    assert len(result.warnings) == 1
+    assert any("fallback rate of 0.3%" in w.lower() for w in result.warnings)
 
 def test_exw_missing_freight_warning(base_input):
     preprocessor = IncotermPreprocessor()
@@ -237,7 +243,7 @@ def test_exw_missing_freight_warning(base_input):
     result = preprocessor.enrich(base_input)
 
     assert "Freight cost required for EXW but not provided" in result.warnings
-    assert len(result.warnings) == 1
+    assert any("fallback rate of 0.3%" in w.lower() for w in result.warnings)
 
 def test_fob_with_freight_no_warning(base_input):
     preprocessor = IncotermPreprocessor()
@@ -246,7 +252,22 @@ def test_fob_with_freight_no_warning(base_input):
 
     result = preprocessor.enrich(base_input)
 
-    assert not result.warnings
+    # No freight warning, but insurance fallback warning is still present
+    assert not any("Freight cost required" in w for w in result.warnings)
+    assert any("fallback rate of 0.3%" in w.lower() for w in result.warnings)
+
+
+def test_exw_with_insurance_no_fallback_warning(base_input):
+    """When actual insurance cost is provided, no fallback warning should appear."""
+    preprocessor = IncotermPreprocessor()
+    base_input.incoterm = "EXW"
+    base_input.freight_to_eu_border = Decimal("100.00")
+    base_input.insurance_cost = Decimal("25.00")
+
+    result = preprocessor.enrich(base_input)
+
+    assert result.insurance_estimated is False
+    assert not any("fallback rate" in w.lower() for w in result.warnings)
 
 
 # ============================================================================
