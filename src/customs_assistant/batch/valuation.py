@@ -193,6 +193,15 @@ JSON ONLY. No markdown."""
         lang = language or (job.language if job else "en")
         sup = job.supporting_context if job else None
 
+        # VAL-106: Block valuation when invoice value is missing or zero.
+        # A zero base_price would silently produce a €0 customs declaration.
+        if not item.invoice_value or item.invoice_value <= 0:
+            item.status = ItemStatus.ERROR
+            item.error_message = "BLOCKED: Invoice base price could not be determined from the document. Please provide the total invoice value manually."
+            item.valuation_confidence = ConfidenceLevel.LOW
+            logger.error(f"Item {item.line_number}: Missing/zero invoice value — marking as ERROR to prevent 0-value declaration")
+            return item
+
         val_incoterm = item.incoterm
         val_freight_to_eu = None
         val_freight_internal = None

@@ -53,6 +53,7 @@ class ValuationInput(BaseModel):
     manual_customs_value: Optional[Decimal] = None
     manual_method_details: Optional[str] = None
     warnings: List[str] = Field(default_factory=list)
+    requires_human_review: bool = False
 
 class MethodNotApplicable(BaseModel):
     reason: str
