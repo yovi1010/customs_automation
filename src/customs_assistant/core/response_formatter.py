@@ -1,6 +1,7 @@
 import logging
+from typing import Optional
 from customs_assistant.core.models import (
-    AssistantResponse, ClassificationResult, OriginResult, 
+    AssistantResponse, ClassificationResult, OriginResult,
     ECJRuling, SessionState, SessionStage
 )
 
@@ -10,8 +11,8 @@ class ResponseFormatter:
     def build_final_response(
         self,
         session: SessionState,
-        duty_rate: float = None,
-        duty_details: dict = None,
+        duty_rate: Optional[float] = None,
+        duty_details: Optional[dict] = None,
         origin_country: str = "",
         is_preferential: bool = False,
     ) -> AssistantResponse:
