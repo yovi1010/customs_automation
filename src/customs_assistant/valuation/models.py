@@ -52,11 +52,47 @@ class ValuationInput(BaseModel):
     relationship_justified: bool = False
     manual_customs_value: Optional[Decimal] = None
     manual_method_details: Optional[str] = None
+    reverse_d_e: bool = Field(default=False, description="If True, apply Method E before Method D per UCC Art. 74(1)")
     warnings: List[str] = Field(default_factory=list)
     requires_human_review: bool = False
 
 class MethodNotApplicable(BaseModel):
     reason: str
+
+
+class DeductiveValueInput(BaseModel):
+    """Input data for Method D - Deductive Value (UCC Article 74(2)(a)).
+
+    Customs value = Unit selling price in EU
+                  - Commissions
+                  - Transport within EU
+                  - Insurance within EU
+                  - Import duties and taxes
+    """
+    eu_unit_selling_price: Decimal = Field(ge=0, description="Unit price at which goods are resold in the EU (greatest aggregate quantity)")
+    commissions: Decimal = Field(default=Decimal(0), ge=0, description="Commissions paid or payable by the buyer")
+    transport_internal_eu: Decimal = Field(default=Decimal(0), ge=0, description="Transport costs within the EU after importation")
+    insurance_internal_eu: Decimal = Field(default=Decimal(0), ge=0, description="Insurance costs within the EU after importation")
+    import_duties_taxes: Decimal = Field(default=Decimal(0), ge=0, description="Import duties and taxes payable on importation")
+    currency: str = "EUR"
+
+
+class ComputedValueInput(BaseModel):
+    """Input data for Method E - Computed Value (UCC Article 74(2)(b)).
+
+    Customs value = Cost of materials + Fabrication cost
+                  + Profit & general expenses + Transport/insurance to EU border
+    """
+    cost_of_materials: Decimal = Field(ge=0, description="Cost of materials used in production")
+    cost_of_fabrication: Decimal = Field(default=Decimal(0), ge=0, description="Cost of fabrication/processing")
+    profit_general_expenses: Decimal = Field(default=Decimal(0), ge=0, description="Profit and general expenses (absolute amount)")
+    profit_general_expenses_pct: Optional[Decimal] = Field(
+        default=None, ge=0, le=100,
+        description="Profit & general expenses as percentage of (materials + fabrication). Used if absolute amount unknown."
+    )
+    transport_to_eu_border: Decimal = Field(default=Decimal(0), ge=0, description="Transport costs to EU border")
+    insurance_to_eu_border: Decimal = Field(default=Decimal(0), ge=0, description="Insurance costs to EU border")
+    currency: str = "EUR"
 
 
 # ============================================================================

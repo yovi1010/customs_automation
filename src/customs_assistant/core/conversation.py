@@ -1,5 +1,6 @@
 import re
 from datetime import date
+from decimal import Decimal
 from typing import Optional
 
 from customs_assistant.core.models import (
@@ -12,7 +13,8 @@ from customs_assistant.core.models import (
     OriginRequest,
     OriginFlowResult,
 )
-from customs_assistant.valuation.models import ValuationInput
+from customs_assistant.valuation.models import ValuationInput, DeductiveValueInput, ComputedValueInput
+from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E
 
 
 class OriginConversationHandler:
@@ -675,6 +677,216 @@ class ConversationHandler:
             input_prompt=prompt,
         )
 
+    def _build_method_d_question(self, language: str) -> str:
+        """Build prompt asking for Method D (Deductive Value) data."""
+        if language == "bg":
+            return (
+                "Методи A, B и C не дадоха резултат. Прилагаме **Метод D (Дедуктивна стойност)**.\n\n"
+                "**Моля, предоставете следните данни:**\n"
+                "- Цена на препродажба в ЕС за единица (в най-голямото обобщено количество)\n"
+                "- Комисионни\n"
+                "- Транспортни разходи в рамките на ЕС\n"
+                "- Застраховка в рамките на ЕС\n"
+                "- Вносни мита и данъци\n\n"
+                "_Например: '300 EUR препродажба, 30 EUR комисионни, 15 EUR транспорт ЕС, 5 EUR застраховка, 25 EUR мита'_\n\n"
+                "_Напишете 'skip', за да преминете към Метод E._"
+            )
+        return (
+            "Methods A, B, and C did not produce a result. Applying **Method D (Deductive Value)**.\n\n"
+            "**Please provide the following data:**\n"
+            "- EU resale price per unit (at the greatest aggregate quantity)\n"
+            "- Commissions\n"
+            "- Transport costs within the EU\n"
+            "- Insurance within the EU\n"
+            "- Import duties and taxes\n\n"
+            "_For example: '300 EUR resale, 30 EUR commissions, 15 EUR EU transport, 5 EUR insurance, 25 EUR duties'_\n\n"
+            "_Type 'skip' to try Method E._"
+        )
+
+    def _build_method_e_question(self, language: str) -> str:
+        """Build prompt asking for Method E (Computed Value) data."""
+        if language == "bg":
+            return (
+                "Метод D не е приложим. Прилагаме **Метод E (Изчислена стойност)**.\n\n"
+                "**Моля, предоставете следните данни:**\n"
+                "- Разходи за материали\n"
+                "- Разходи за производство/изработка\n"
+                "- Печалба и общи разходи (сума или процент)\n"
+                "- Транспорт до границата на ЕС\n"
+                "- Застраховка до границата на ЕС\n\n"
+                "_Например: '150 EUR материали, 50 EUR изработка, 10% печалба, 20 EUR транспорт, 3 EUR застраховка'_\n\n"
+                "_Напишете 'skip', за да преминете към Метод F._"
+            )
+        return (
+            "Method D is not applicable. Applying **Method E (Computed Value)**.\n\n"
+            "**Please provide the following data:**\n"
+            "- Cost of materials\n"
+            "- Cost of fabrication/processing\n"
+            "- Profit & general expenses (amount or percentage)\n"
+            "- Transport to EU border\n"
+            "- Insurance to EU border\n\n"
+            "_For example: '150 EUR materials, 50 EUR fabrication, 10% profit, 20 EUR transport, 3 EUR insurance'_\n\n"
+            "_Type 'skip' to try Method F (fall-back)._"
+        )
+
+    async def _handle_method_d_substage(
+        self, session: SessionState, message: str
+    ) -> AssistantResponse:
+        """Handle user response when in ASK_METHOD_D substage."""
+        # User declines Method D -- skip to Method E (or F if reversal requested)
+        if message.lower() in ["skip", "no", "n"]:
+            if session.conversation_context.method_d_e_reversal_requested:
+                # E was already tried before D (reversal), skip directly to F
+                return await self._run_method_f_only(session)
+            # Standard order: skip D, try E
+            session.valuation_substage = ValuationSubStage.ASK_METHOD_E
+            prompt = self._build_method_e_question(session.language)
+            return AssistantResponse(
+                stage=SessionStage.VALUATION,
+                message="Skipping Method D (Deductive Value).",
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=prompt,
+            )
+
+        # User provided Method D data
+        try:
+            deductive_input = await self.valuation_orchestrator.extract_method_d_data(message)
+        except Exception:
+            return AssistantResponse(
+                stage=SessionStage.VALUATION,
+                message="Could not parse Method D data. Please provide the data again or type 'skip'.",
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=self._build_method_d_question(session.language),
+            )
+
+        # Store in session context for audit
+        session.conversation_context.method_d_data = deductive_input.model_dump()
+
+        # Build ValuationInput from session state
+        val_input = self._get_or_create_valuation_input(session)
+        val_result = await self.valuation_orchestrator.calculate_method_d(
+            val_input, deductive_input, session.item
+        )
+
+        # If Method D fails (negative value), fall through to Method E
+        if val_result.valuation_method == "Failed":
+            session.valuation_substage = ValuationSubStage.ASK_METHOD_E
+            prompt = self._build_method_e_question(session.language)
+            return AssistantResponse(
+                stage=SessionStage.VALUATION,
+                message=f"Method D calculation failed: {val_result.fallback_reason}",
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=prompt,
+            )
+
+        # Method D succeeded -- proceed to final response
+        session.valuation = val_result
+        session.stage = SessionStage.COMPLETE
+        session.valuation_substage = None
+        return self._build_final_valuation_response(session, val_result)
+
+    async def _handle_method_e_substage(
+        self, session: SessionState, message: str
+    ) -> AssistantResponse:
+        """Handle user response when in ASK_METHOD_E substage."""
+        # User declines Method E -- fall through to Method F
+        if message.lower() in ["skip", "no", "n"]:
+            return await self._run_method_f_only(session)
+
+        # User provided Method E data
+        try:
+            computed_input = await self.valuation_orchestrator.extract_method_e_data(message)
+        except Exception:
+            return AssistantResponse(
+                stage=SessionStage.VALUATION,
+                message="Could not parse Method E data. Please provide the data again or type 'skip'.",
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=self._build_method_e_question(session.language),
+            )
+
+        # Store in session context for audit
+        session.conversation_context.method_e_data = computed_input.model_dump()
+
+        # Build ValuationInput from session state
+        val_input = self._get_or_create_valuation_input(session)
+        val_result = await self.valuation_orchestrator.calculate_method_e(
+            val_input, computed_input, session.item
+        )
+
+        # If Method E fails, fall through to Method F
+        if val_result.valuation_method == "Failed":
+            return await self._run_method_f_only(session)
+
+        # Method E succeeded -- proceed to final response
+        session.valuation = val_result
+        session.stage = SessionStage.COMPLETE
+        session.valuation_substage = None
+        return self._build_final_valuation_response(session, val_result)
+
+    def _get_or_create_valuation_input(self, session: SessionState) -> ValuationInput:
+        """Build ValuationInput from session state, reusing existing data if available."""
+        if session.invoice_analysis:
+            return self.valuation_orchestrator._create_valuation_input(session.invoice_analysis)
+        return ValuationInput(
+            base_price=Decimal(str(session.conversation_context.invoice_value or 0)),
+            currency=session.conversation_context.currency or "EUR",
+            invoice_date=date.today(),
+            incoterm=session.conversation_context.incoterm or "CIF",
+        )
+
+    async def _run_method_f_only(self, session: SessionState) -> AssistantResponse:
+        """Run only Method F (fall-back) when D and E are skipped or fail."""
+        val_input = self._get_or_create_valuation_input(session)
+        if session.conversation_context.method_d_e_reversal_requested:
+            val_input.reverse_d_e = True
+
+        val_result = await self.valuation_orchestrator.calculate_method_f(
+            val_input, session.item
+        )
+
+        session.valuation = val_result
+        session.stage = SessionStage.COMPLETE
+        session.valuation_substage = None
+        return self._build_final_valuation_response(session, val_result)
+
+    def _build_final_valuation_response(
+        self, session: SessionState, val_result
+    ) -> AssistantResponse:
+        """Build the final response after valuation is complete."""
+        is_preferential = session.origin and session.origin.qualifies_preferential
+        if is_preferential:
+            val_result.duty_rate = 0.0
+            val_result.duty_amount = 0.0
+            val_result.total_landed_cost = val_result.customs_value
+
+        duty_details = {
+            "customs_value": val_result.customs_value,
+            "duty_rate_percent": val_result.duty_rate,
+            "duty_amount": val_result.duty_amount,
+            "currency": val_result.currency,
+        }
+        origin_country = session.item.country_of_origin or "Unknown"
+
+        return self.response_formatter.build_final_response(
+            session,
+            val_result.duty_rate,
+            duty_details,
+            origin_country,
+            is_preferential,
+        )
+
     def _ask_for_origin(self, session: SessionState) -> AssistantResponse:
         msg = "I need to know the **Country of Origin** to calculate duties correctly. Please specify it (e.g. China, UK)."
         return AssistantResponse(
@@ -692,6 +904,15 @@ class ConversationHandler:
         session: SessionState,
         message: str,
     ) -> AssistantResponse:
+        # --- Handle Method D/E substage data collection ---
+        current_substage = session.valuation_substage
+
+        if current_substage == ValuationSubStage.ASK_METHOD_D:
+            return await self._handle_method_d_substage(session, message)
+
+        if current_substage == ValuationSubStage.ASK_METHOD_E:
+            return await self._handle_method_e_substage(session, message)
+
         if message.lower() in ["skip", "no", "n"]:
             session.stage = SessionStage.COMPLETE
             return self.response_formatter.build_final_response(session)
@@ -788,9 +1009,40 @@ class ConversationHandler:
         session.conversation_context.currency = val_input.currency
         session.conversation_context.incoterm = val_input.incoterm
 
+        # Apply D/E reversal if requested
+        if session.conversation_context.method_d_e_reversal_requested:
+            val_input.reverse_d_e = True
+
         val_result = await self.valuation_orchestrator.calculate(
             val_input, session.item
         )
+
+        # --- Detect Method D/E sentinel results ---
+        if val_result.valuation_method == METHOD_AWAITING_D:
+            session.valuation_substage = ValuationSubStage.ASK_METHOD_D
+            prompt = self._build_method_d_question(session.language)
+            return AssistantResponse(
+                stage=SessionStage.VALUATION,
+                message=val_result.fallback_reason or "",
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=prompt,
+            )
+
+        if val_result.valuation_method == METHOD_AWAITING_E:
+            session.valuation_substage = ValuationSubStage.ASK_METHOD_E
+            prompt = self._build_method_e_question(session.language)
+            return AssistantResponse(
+                stage=SessionStage.VALUATION,
+                message=val_result.fallback_reason or "",
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=prompt,
+            )
 
         is_preferential = session.origin and session.origin.qualifies_preferential
 

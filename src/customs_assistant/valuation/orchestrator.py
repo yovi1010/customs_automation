@@ -15,6 +15,8 @@ from typing import Optional, List, Dict, Any, Union
 from customs_assistant.core.models import (
     InvoiceAnalysis,
     ValuationResult,
+    ValuationBreakdown,
+    ValuationStep,
     ConfidenceLevel,
     Item,
 )
@@ -22,7 +24,9 @@ from customs_assistant.valuation.models import (
     ValuationInput,
     MethodNotApplicable,
     Additions,
-    Deductions
+    Deductions,
+    DeductiveValueInput,
+    ComputedValueInput,
 )
 from customs_assistant.valuation.calculator import ValuationCalculator
 from customs_assistant.valuation.historical_goods import HistoricalGoodsRepository
@@ -41,11 +45,18 @@ from customs_assistant.valuation.prompts import (
     INVOICE_ANALYSIS_PROMPT,
     CLARIFICATION_PROMPT,
     RELATIONSHIP_ASSESSMENT_PROMPT,
-    MISSING_DATA_EXTRACTION_PROMPT
+    MISSING_DATA_EXTRACTION_PROMPT,
+    METHOD_D_EXTRACTION_PROMPT,
+    METHOD_E_EXTRACTION_PROMPT,
 )
 from customs_assistant.valuation.models import TransportInvoiceExtraction
 
 logger = logging.getLogger(__name__)
+
+# Sentinel valuation_method values indicating the orchestrator needs
+# interactive data collection for Methods D or E.
+METHOD_AWAITING_D = "Awaiting Method D Data"
+METHOD_AWAITING_E = "Awaiting Method E Data"
 
 
 class ValuationOrchestrator:
@@ -452,93 +463,61 @@ class ValuationOrchestrator:
                  if method_c_result:
                     core_result = self._convert_historical_result(method_c_result, val_input.currency, val_input.invoice_date)
         
-        # --- Method D: Deductive Value (UCC Article 74(2)(a)) ---
+        # --- Method D/E: Determine order per UCC Art. 74(1) ---
+        # When Methods A/B/C fail, the orchestrator signals which method
+        # data is needed next. The conversation handler detects the sentinel
+        # and prompts the user accordingly.
         if not core_result:
-            logger.info("Attempting Method D (Deductive Value)...")
-            # Method D derives customs value from the unit price at which
-            # imported goods (or identical/similar goods) are sold in the EU
-            # in the greatest aggregate quantity, minus deductions for
-            # commissions, transport within the EU, import duties, and profit.
-            # TODO: Implement resale-price database lookup and deduction logic.
-            logger.warning("Method D not yet implemented — skipping.")
-
-        # --- Method E: Computed Value (UCC Article 74(2)(b)) ---
-        if not core_result:
-            logger.info("Attempting Method E (Computed Value)...")
-            # Method E builds up the customs value from:
-            #   (a) cost of materials and fabrication in the country of export
-            #   (b) profit and general expenses equal to those of the exporting country
-            #   (c) cost of transport/insurance to the EU border
-            # Requires cooperation from the exporter; rarely used in practice.
-            # TODO: Implement computed value data collection and calculation.
-            logger.warning("Method E not yet implemented — skipping.")
-
-        # --- Method F: Fall-back / Reasonable Means (UCC Article 74(3)) ---
-        if not core_result:
-            logger.info("Attempting Method F (Fall-back / Reasonable Means)...")
-
-            # Priority 1: Manual Override
-            if val_input.manual_customs_value is not None:
-                logger.info("Using manual customs value override.")
+            if val_input.reverse_d_e:
+                logger.info("Method order: E applied before D per declarant request (UCC Art. 74(1)).")
                 core_result = ValuationResult(
-                    transaction_value=val_input.base_price,
+                    transaction_value=Decimal("0"),
                     currency=val_input.currency,
-                    customs_value=val_input.manual_customs_value,
-                    valuation_method="Method F - Manual Override",
-                    notes=[f"Manual override applied: {val_input.manual_method_details or 'No details provided'}"]
+                    customs_value=Decimal("0"),
+                    valuation_method=METHOD_AWAITING_E,
+                    fallback_reason=(
+                        "Methods A, B, and C did not produce a result. "
+                        "Method E (Computed Value) is being applied before Method D "
+                        "per your request under UCC Article 74(1). "
+                        "Please provide: cost of materials, fabrication cost, "
+                        "profit & general expenses, and transport/insurance to the EU border."
+                    ),
+                    notes=["Method order: E applied before D per declarant request (UCC Art. 74(1))."],
+                )
+            else:
+                core_result = ValuationResult(
+                    transaction_value=Decimal("0"),
+                    currency=val_input.currency,
+                    customs_value=Decimal("0"),
+                    valuation_method=METHOD_AWAITING_D,
+                    fallback_reason=(
+                        "Methods A, B, and C did not produce a result. "
+                        "Method D (Deductive Value) requires additional data: "
+                        "EU resale price, commissions, transport within the EU, "
+                        "and import duties. Please provide this information "
+                        "or type 'skip' to try Method E."
+                    ),
+                    notes=[],
                 )
 
-            # Priority 2: Flexible Method B (Identical Goods)
+        # --- Method F: Fall-back / Reasonable Means (UCC Article 74(3)) ---
+        # Only reached if core_result is still None (i.e., when a sentinel
+        # D/E result is not treated as a final result by the caller).
+        # The conversation handler intercepts sentinel results and calls
+        # calculate_method_f() directly when D/E are declined.
+        if not core_result or core_result.valuation_method in (METHOD_AWAITING_D, METHOD_AWAITING_E):
+            # Sentinel: return as-is for the conversation handler to process.
+            # But if somehow core_result is None, try Method F directly.
             if not core_result:
-                taric_code = getattr(item_info, 'taric_code', None)
-                if taric_code:
-                    logger.info("Attempting Flexible Method B (Identical Goods)...")
-                    qty = val_input.quantity or Decimal("1")
-                    method_f_b_result = await self.historical_repo.find_identical(IdenticalGoodsCriteria(
-                        taric_code=taric_code,
-                        export_date_start=val_input.invoice_date - timedelta(days=180),
-                        export_date_end=val_input.invoice_date + timedelta(days=180),
-                        quantity=qty,
-                        unit=val_input.unit,
-                        country_of_origin=None # Flexible: any country
-                    ))
-                    if method_f_b_result:
-                        core_result = self._convert_historical_result(method_f_b_result, val_input.currency, val_input.invoice_date)
-                        core_result.valuation_method = "Method F - Flexible Identical Goods"
-                        core_result.notes.append("Flexible application: Extended date range and any country of origin.")
-                        self._append_origin_mismatch_warning(
-                            core_result, method_f_b_result.matched_record, item_info
-                        )
-
-            # Priority 3: Flexible Method C (Similar Goods)
-            if not core_result:
-                taric_code = getattr(item_info, 'taric_code', None)
-                if taric_code:
-                    logger.info("Attempting Flexible Method C (Similar Goods)...")
-                    qty = val_input.quantity or Decimal("1")
-                    method_f_c_result = await self.historical_repo.find_similar(SimilarGoodsCriteria(
-                        taric_code=taric_code,
-                        export_date_start=val_input.invoice_date - timedelta(days=180),
-                        export_date_end=val_input.invoice_date + timedelta(days=180),
-                        quantity=qty,
-                        unit=val_input.unit,
-                        country_of_origin=None # Flexible: any country
-                    ))
-                    if method_f_c_result:
-                        core_result = self._convert_historical_result(method_f_c_result, val_input.currency, val_input.invoice_date)
-                        core_result.valuation_method = "Method F - Flexible Similar Goods"
-                        core_result.notes.append("Flexible application: Extended date range and any country of origin.")
-                        self._append_origin_mismatch_warning(
-                            core_result, method_f_c_result.matched_record, item_info
-                        )
+                core_result = await self.calculate_method_f(val_input, item_info)
 
         # --- Fallback ---
-        if not core_result:
-            core_result = self._create_failure_result(
-                "All valuation methods (A through F) exhausted. "
-                "Methods D (Deductive), E (Computed), and F (Fall-back) are not yet automated. "
-                "Manual valuation is required per UCC Articles 74(2)-(3)."
-            )
+        if not core_result or core_result.valuation_method == "Failed":
+            if not core_result:
+                core_result = self._create_failure_result(
+                    "All valuation methods (A through F) exhausted. "
+                    "Manual valuation is required per UCC Articles 74(2)-(3)."
+                )
 
         # VAL-106: If the base price was manually provided after extraction failure,
         # flag the result for audit review.
@@ -550,6 +529,322 @@ class ValuationOrchestrator:
 
         # Enrich with duty calculation
         return await self._enrich_with_duty(core_result, item_info)
+
+    async def calculate_method_d(
+        self,
+        val_input: ValuationInput,
+        deductive_input: DeductiveValueInput,
+        item_info: Item,
+    ) -> ValuationResult:
+        """
+        Calculate customs value using Method D - Deductive Value (UCC Article 74(2)(a)).
+
+        Formula: EU Unit Selling Price - Commissions - Transport within EU
+                 - Insurance within EU - Import Duties and Taxes
+        """
+        logger.info("Calculating Method D (Deductive Value)...")
+        currency = deductive_input.currency or val_input.currency
+        invoice_date = val_input.invoice_date
+
+        selling_price_eur = await self._convert_to_eur(
+            deductive_input.eu_unit_selling_price, currency, invoice_date
+        )
+        commissions_eur = await self._convert_to_eur(
+            deductive_input.commissions, currency, invoice_date
+        )
+        transport_eu_eur = await self._convert_to_eur(
+            deductive_input.transport_internal_eu, currency, invoice_date
+        )
+        insurance_eu_eur = await self._convert_to_eur(
+            deductive_input.insurance_internal_eu, currency, invoice_date
+        )
+        duties_eur = await self._convert_to_eur(
+            deductive_input.import_duties_taxes, currency, invoice_date
+        )
+
+        total_deductions = commissions_eur + transport_eu_eur + insurance_eu_eur + duties_eur
+        customs_value = selling_price_eur - total_deductions
+
+        if customs_value < 0:
+            return self._create_failure_result(
+                "Method D calculation resulted in a negative customs value. "
+                "Deductions exceed the resale price. "
+                "Please verify the data and try Method E or F."
+            )
+
+        steps = [
+            ValuationStep(
+                label="EU unit selling price (greatest aggregate quantity)",
+                category="base",
+                original_amount=deductive_input.eu_unit_selling_price,
+                original_currency=currency,
+                eur_amount=selling_price_eur,
+                running_total=selling_price_eur,
+            ),
+            ValuationStep(
+                label="Commissions (Art. 74(2)(a)(i))",
+                category="deduction",
+                original_amount=deductive_input.commissions,
+                original_currency=currency,
+                eur_amount=commissions_eur,
+                running_total=selling_price_eur - commissions_eur,
+            ),
+            ValuationStep(
+                label="Transport within EU (Art. 74(2)(a)(ii))",
+                category="deduction",
+                original_amount=deductive_input.transport_internal_eu,
+                original_currency=currency,
+                eur_amount=transport_eu_eur,
+                running_total=selling_price_eur - commissions_eur - transport_eu_eur,
+            ),
+            ValuationStep(
+                label="Insurance within EU",
+                category="deduction",
+                original_amount=deductive_input.insurance_internal_eu,
+                original_currency=currency,
+                eur_amount=insurance_eu_eur,
+                running_total=selling_price_eur - commissions_eur - transport_eu_eur - insurance_eu_eur,
+            ),
+            ValuationStep(
+                label="Import duties & taxes (Art. 74(2)(a)(iii))",
+                category="deduction",
+                original_amount=deductive_input.import_duties_taxes,
+                original_currency=currency,
+                eur_amount=duties_eur,
+                running_total=customs_value,
+            ),
+        ]
+
+        result = ValuationResult(
+            transaction_value=Decimal("0"),
+            currency="EUR",
+            customs_value=customs_value,
+            valuation_method="Method D - Deductive Value",
+            breakdown=ValuationBreakdown(
+                base_eur=selling_price_eur,
+                additions_eur=Decimal("0"),
+                deductions_eur=total_deductions,
+                total_eur=customs_value,
+                steps=steps,
+            ),
+            notes=[
+                "Method D applied: Customs value derived from EU resale price less deductions.",
+            ],
+        )
+
+        return await self._enrich_with_duty(result, item_info)
+
+    async def calculate_method_e(
+        self,
+        val_input: ValuationInput,
+        computed_input: ComputedValueInput,
+        item_info: Item,
+    ) -> ValuationResult:
+        """
+        Calculate customs value using Method E - Computed Value (UCC Article 74(2)(b)).
+
+        Formula: Cost of Materials + Fabrication Cost + Profit & General Expenses
+                 + Transport to EU Border + Insurance to EU Border
+        """
+        logger.info("Calculating Method E (Computed Value)...")
+        currency = computed_input.currency or val_input.currency
+        invoice_date = val_input.invoice_date
+
+        materials_eur = await self._convert_to_eur(
+            computed_input.cost_of_materials, currency, invoice_date
+        )
+        fabrication_eur = await self._convert_to_eur(
+            computed_input.cost_of_fabrication, currency, invoice_date
+        )
+
+        # Handle percentage-based profit & general expenses
+        if computed_input.profit_general_expenses_pct is not None and computed_input.profit_general_expenses == Decimal("0"):
+            profit_general_eur = (materials_eur + fabrication_eur) * (computed_input.profit_general_expenses_pct / Decimal("100"))
+        else:
+            profit_general_eur = await self._convert_to_eur(
+                computed_input.profit_general_expenses, currency, invoice_date
+            )
+
+        transport_eur = await self._convert_to_eur(
+            computed_input.transport_to_eu_border, currency, invoice_date
+        )
+        insurance_eur = await self._convert_to_eur(
+            computed_input.insurance_to_eu_border, currency, invoice_date
+        )
+
+        customs_value = materials_eur + fabrication_eur + profit_general_eur + transport_eur + insurance_eur
+
+        steps = [
+            ValuationStep(
+                label="Cost of materials",
+                category="addition",
+                original_amount=computed_input.cost_of_materials,
+                original_currency=currency,
+                eur_amount=materials_eur,
+                running_total=materials_eur,
+            ),
+            ValuationStep(
+                label="Cost of fabrication",
+                category="addition",
+                original_amount=computed_input.cost_of_fabrication,
+                original_currency=currency,
+                eur_amount=fabrication_eur,
+                running_total=materials_eur + fabrication_eur,
+            ),
+            ValuationStep(
+                label="Profit & general expenses (Art. 74(2)(b)(ii))",
+                category="addition",
+                eur_amount=profit_general_eur,
+                running_total=materials_eur + fabrication_eur + profit_general_eur,
+            ),
+            ValuationStep(
+                label="Transport to EU border (Art. 74(2)(b)(iii))",
+                category="addition",
+                original_amount=computed_input.transport_to_eu_border,
+                original_currency=currency,
+                eur_amount=transport_eur,
+                running_total=materials_eur + fabrication_eur + profit_general_eur + transport_eur,
+            ),
+            ValuationStep(
+                label="Insurance to EU border",
+                category="addition",
+                original_amount=computed_input.insurance_to_eu_border,
+                original_currency=currency,
+                eur_amount=insurance_eur,
+                running_total=customs_value,
+            ),
+        ]
+
+        result = ValuationResult(
+            transaction_value=Decimal("0"),
+            currency="EUR",
+            customs_value=customs_value,
+            valuation_method="Method E - Computed Value",
+            breakdown=ValuationBreakdown(
+                base_eur=materials_eur + fabrication_eur,
+                additions_eur=profit_general_eur + transport_eur + insurance_eur,
+                deductions_eur=Decimal("0"),
+                total_eur=customs_value,
+                steps=steps,
+            ),
+            notes=[
+                "Method E applied: Customs value built from cost of production.",
+            ],
+        )
+
+        return await self._enrich_with_duty(result, item_info)
+
+    async def calculate_method_f(
+        self,
+        val_input: ValuationInput,
+        item_info: Item,
+    ) -> ValuationResult:
+        """
+        Calculate customs value using Method F (Fall-back / Reasonable Means).
+
+        Used when Methods A through E all fail or are declined.
+        """
+        logger.info("Attempting Method F (Fall-back / Reasonable Means)...")
+        core_result = None
+
+        # Priority 1: Manual Override
+        if val_input.manual_customs_value is not None:
+            logger.info("Using manual customs value override.")
+            core_result = ValuationResult(
+                transaction_value=val_input.base_price,
+                currency=val_input.currency,
+                customs_value=val_input.manual_customs_value,
+                valuation_method="Method F - Manual Override",
+                notes=[f"Manual override applied: {val_input.manual_method_details or 'No details provided'}"]
+            )
+
+        # Priority 2: Flexible Method B (Identical Goods)
+        if not core_result:
+            taric_code = getattr(item_info, 'taric_code', None)
+            if taric_code:
+                logger.info("Attempting Flexible Method B (Identical Goods)...")
+                qty = val_input.quantity or Decimal("1")
+                method_f_b_result = await self.historical_repo.find_identical(IdenticalGoodsCriteria(
+                    taric_code=taric_code,
+                    export_date_start=val_input.invoice_date - timedelta(days=180),
+                    export_date_end=val_input.invoice_date + timedelta(days=180),
+                    quantity=qty,
+                    unit=val_input.unit,
+                    country_of_origin=None
+                ))
+                if method_f_b_result:
+                    core_result = self._convert_historical_result(method_f_b_result, val_input.currency, val_input.invoice_date)
+                    core_result.valuation_method = "Method F - Flexible Identical Goods"
+                    core_result.notes.append("Flexible application: Extended date range and any country of origin.")
+                    self._append_origin_mismatch_warning(
+                        core_result, method_f_b_result.matched_record, item_info
+                    )
+
+        # Priority 3: Flexible Method C (Similar Goods)
+        if not core_result:
+            taric_code = getattr(item_info, 'taric_code', None)
+            if taric_code:
+                logger.info("Attempting Flexible Method C (Similar Goods)...")
+                qty = val_input.quantity or Decimal("1")
+                method_f_c_result = await self.historical_repo.find_similar(SimilarGoodsCriteria(
+                    taric_code=taric_code,
+                    export_date_start=val_input.invoice_date - timedelta(days=180),
+                    export_date_end=val_input.invoice_date + timedelta(days=180),
+                    quantity=qty,
+                    unit=val_input.unit,
+                    country_of_origin=None
+                ))
+                if method_f_c_result:
+                    core_result = self._convert_historical_result(method_f_c_result, val_input.currency, val_input.invoice_date)
+                    core_result.valuation_method = "Method F - Flexible Similar Goods"
+                    core_result.notes.append("Flexible application: Extended date range and any country of origin.")
+                    self._append_origin_mismatch_warning(
+                        core_result, method_f_c_result.matched_record, item_info
+                    )
+
+        if not core_result:
+            core_result = self._create_failure_result(
+                "All valuation methods (A through F) exhausted. "
+                "Manual valuation is required per UCC Articles 74(2)-(3)."
+            )
+
+        return await self._enrich_with_duty(core_result, item_info)
+
+    async def extract_method_d_data(self, user_response: str) -> DeductiveValueInput:
+        """Extract Method D (Deductive Value) data from user's free-text response."""
+        prompt = METHOD_D_EXTRACTION_PROMPT.format(user_response=user_response)
+        response = await self.llm_provider.generate_json(prompt, temperature=0.0)
+
+        # Ensure required fields have sensible defaults
+        if response.get("eu_unit_selling_price") is None:
+            raise ValueError("Could not extract EU resale price from your response. Please provide the unit selling price in the EU.")
+
+        fields = {k: v for k, v in response.items() if v is not None}
+        return DeductiveValueInput(**fields)
+
+    async def extract_method_e_data(self, user_response: str) -> ComputedValueInput:
+        """Extract Method E (Computed Value) data from user's free-text response."""
+        prompt = METHOD_E_EXTRACTION_PROMPT.format(user_response=user_response)
+        response = await self.llm_provider.generate_json(prompt, temperature=0.0)
+
+        if response.get("cost_of_materials") is None:
+            raise ValueError("Could not extract cost of materials from your response. Please provide the material cost.")
+
+        fields = {k: v for k, v in response.items() if v is not None}
+        return ComputedValueInput(**fields)
+
+    async def _convert_to_eur(
+        self, amount: Decimal, currency: str, invoice_date: date
+    ) -> Decimal:
+        """Convert an amount to EUR using the calculator's currency service."""
+        if currency == "EUR":
+            return amount
+        try:
+            if self.calculator.currency_service:
+                return self.calculator.currency_service.to_eur(amount, currency, invoice_date)
+        except Exception as e:
+            logger.warning(f"Currency conversion failed for {currency}: {e}")
+        return amount
 
     async def _enrich_with_duty(self, result: ValuationResult, item_info: Item) -> ValuationResult:
         """Enrich the valuation result with duty calculation."""
