@@ -15,6 +15,12 @@ from customs_assistant.valuation.historical_goods_models import (
 )
 from customs_assistant.core.config import get_config
 
+_QUANTITY_MISMATCH_WARNING = (
+    "Warning: Historical match found, but quantities differ. "
+    "UCC rules prohibit automatic linear price scaling. "
+    "Manual adjustment based on published price lists is required."
+)
+
 class HistoricalGoodsRepository:
     """
     Repository for historical goods valuation data.
@@ -167,20 +173,19 @@ class HistoricalGoodsRepository:
         records = [self._row_to_record(row) for row in rows]
 
         best_result = None
-        min_adjusted_value = None
+        min_value = None
+        threshold = get_config().quantity_mismatch_threshold_pct
 
         for record in records:
-            # Calculate adjustment based on linear scaling of quantity
-            adjustment_factor = self._calculate_adjustment_factor(record.quantity, criteria.quantity)
-            adjusted_value = record.customs_value_eur * adjustment_factor
-
-            # We want the lowest value match
-            if min_adjusted_value is None or adjusted_value < min_adjusted_value:
-                min_adjusted_value = adjusted_value
+            if min_value is None or record.customs_value_eur < min_value:
+                min_value = record.customs_value_eur
+                mismatch_warning = self._check_quantity_mismatch(
+                    record.quantity, criteria.quantity, threshold
+                )
                 best_result = MethodBResult(
                     matched_record=record,
-                    adjusted_value_eur=adjusted_value,
-                    adjustment_factor=adjustment_factor
+                    adjusted_value_eur=record.customs_value_eur,
+                    quantity_mismatch_warning=mismatch_warning
                 )
 
         return best_result
@@ -226,29 +231,34 @@ class HistoricalGoodsRepository:
         records = [self._row_to_record(row) for row in rows]
 
         best_result = None
-        min_adjusted_value = None
+        min_value = None
+        threshold = get_config().quantity_mismatch_threshold_pct
 
         for record in records:
-            adjustment_factor = self._calculate_adjustment_factor(record.quantity, criteria.quantity)
-            adjusted_value = record.customs_value_eur * adjustment_factor
-
-            if min_adjusted_value is None or adjusted_value < min_adjusted_value:
-                min_adjusted_value = adjusted_value
+            if min_value is None or record.customs_value_eur < min_value:
+                min_value = record.customs_value_eur
+                mismatch_warning = self._check_quantity_mismatch(
+                    record.quantity, criteria.quantity, threshold
+                )
                 best_result = MethodCResult(
                     matched_record=record,
-                    adjusted_value_eur=adjusted_value,
-                    adjustment_factor=adjustment_factor
+                    adjusted_value_eur=record.customs_value_eur,
+                    quantity_mismatch_warning=mismatch_warning
                 )
 
         return best_result
 
-    def _calculate_adjustment_factor(self, record_quantity: Decimal, query_quantity: Decimal) -> Decimal:
-        """
-        Calculates the adjustment factor to scale the value from the record quantity to the query quantity.
+    def _check_quantity_mismatch(
+        self, record_quantity: Decimal, query_quantity: Decimal, threshold_pct: float
+    ) -> Optional[str]:
+        """Check if query and record quantities differ beyond the threshold.
 
-        Factor = query_quantity / record_quantity
-        Adjusted Value = Record Value * Factor
+        Returns the UCC compliance warning if the difference exceeds threshold_pct,
+        or None if quantities are within tolerance.
         """
-        if record_quantity == 0:
-             return Decimal("0")
-        return query_quantity / record_quantity
+        if record_quantity == 0 or query_quantity == 0:
+            return _QUANTITY_MISMATCH_WARNING
+        ratio = abs(query_quantity - record_quantity) / record_quantity
+        if ratio * 100 > threshold_pct:
+            return _QUANTITY_MISMATCH_WARNING
+        return None

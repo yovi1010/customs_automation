@@ -66,7 +66,8 @@ async def test_find_identical_exact_match(repo):
     assert result is not None
     assert result.matched_record.taric_code == "1234567890"
     assert result.adjusted_value_eur == Decimal("1000")
-    assert result.adjustment_factor == Decimal("1")
+    assert result.adjustment_factor is None
+    assert result.quantity_mismatch_warning is None
 
 @pytest.mark.asyncio
 async def test_find_identical_no_match(repo):
@@ -156,9 +157,9 @@ async def test_find_identical_lowest_value(repo):
     assert result.adjusted_value_eur == Decimal("100")
 
 @pytest.mark.asyncio
-async def test_find_identical_quantity_adjustment(repo):
+async def test_find_identical_quantity_mismatch_warning(repo):
     today = date.today()
-    # Record: 10 units for 100 EUR (unit price 10)
+    # Record: 10 units for 100 EUR
     await repo.add_record(HistoricalGoodRecord(
         taric_code="3333333333",
         description="Bulk",
@@ -168,7 +169,7 @@ async def test_find_identical_quantity_adjustment(repo):
         customs_value_eur=Decimal("100")
     ))
 
-    # Query: 5 units
+    # Query: 5 units (50% difference from record — exceeds 20% threshold)
     criteria = IdenticalGoodsCriteria(
         taric_code="3333333333",
         export_date_start=today,
@@ -180,10 +181,40 @@ async def test_find_identical_quantity_adjustment(repo):
 
     result = await repo.find_identical(criteria)
     assert result is not None
-    # Factor = 5/10 = 0.5
-    # Adjusted Value = 100 * 0.5 = 50
-    assert result.adjustment_factor == Decimal("0.5")
-    assert result.adjusted_value_eur == Decimal("50")
+    # No linear scaling — customs_value_eur must NOT be altered
+    assert result.adjusted_value_eur == Decimal("100")
+    assert result.adjustment_factor is None
+    assert result.quantity_mismatch_warning is not None
+    assert "UCC rules prohibit automatic linear price scaling" in result.quantity_mismatch_warning
+
+
+@pytest.mark.asyncio
+async def test_find_identical_quantity_within_threshold(repo):
+    today = date.today()
+    # Record: 10 units for 100 EUR
+    await repo.add_record(HistoricalGoodRecord(
+        taric_code="4444444444",
+        description="Small diff",
+        country_of_origin="DE",
+        export_date=today,
+        quantity=Decimal("10"),
+        customs_value_eur=Decimal("100")
+    ))
+
+    # Query: 11 units (10% difference — within 20% threshold)
+    criteria = IdenticalGoodsCriteria(
+        taric_code="4444444444",
+        export_date_start=today,
+        export_date_end=today,
+        quantity=Decimal("11"),
+        unit="kg",
+        country_of_origin="DE"
+    )
+
+    result = await repo.find_identical(criteria)
+    assert result is not None
+    assert result.adjusted_value_eur == Decimal("100")
+    assert result.quantity_mismatch_warning is None
 
 @pytest.mark.asyncio
 async def test_find_similar_hs_chapter_match(repo):
