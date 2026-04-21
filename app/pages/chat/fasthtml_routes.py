@@ -868,9 +868,21 @@ def ValuationState(data):
                     cls="table table-sm"
                 ) if steps else P("No calculation steps recorded.", cls="text-muted small italic"),
                 Div(
-                    Div(f"Duty Rate: {v.get('duty_rate', 0)}%", cls="text-sm font-semibold text-slate-700"),
-                    Div(f"Estimated Duty: €{v.get('duty_amount', 0):,.2f}", cls="text-sm font-bold text-green-800"),
+                    Div(
+                        (f"Duty Rate: {v.get('duty_rate'):.2f}%"
+                         if v.get('duty_rate') is not None
+                         else "⚠️ Duty Rate: Pending — Origin Required"),
+                        cls="text-sm font-semibold text-slate-700"
+                    ),
+                    Div(
+                        (f"Estimated Duty: €{v.get('duty_amount'):,.2f}"
+                         if v.get('duty_amount') is not None
+                         else "⚠️ Duty Amount: Pending — Origin Required"),
+                        cls="text-sm font-bold text-green-800" if v.get('duty_amount') is not None else "text-sm font-bold text-amber-700"
+                    ),
                     cls="mt-6 p-4 bg-green-50 border border-green-200 rounded-lg flex justify-between items-center"
+                    if v.get('duty_rate') is not None
+                    else "mt-6 p-4 bg-amber-50 border border-amber-200 rounded-lg flex justify-between items-center"
                 ),
                 cls="vibe-result-inner animate-in"
             )

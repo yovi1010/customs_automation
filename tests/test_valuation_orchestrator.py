@@ -184,6 +184,35 @@ async def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_
     mock_duty_service.get_duty_rate.assert_called_with("1234567890", "CN")
 
 @pytest.mark.asyncio
+async def test_calculate_missing_origin_blocks_duty(orchestrator, mock_calculator):
+    """When country_of_origin is missing, duty must be None (not 0) with a BLOCKED note."""
+    input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
+    item_info = MagicMock()
+    item_info.taric_code = "1234567890"
+    item_info.country_of_origin = None
+
+    mock_calculator.calculate.return_value = ValuationResult(
+        transaction_value=Decimal("100.0"),
+        currency="EUR",
+        customs_value=Decimal("100.0"),
+        valuation_method="Transaction Value",
+        exchange_rate_used=Decimal("1.0"),
+        breakdown=ValuationBreakdown(
+            base_eur=Decimal("100.0"),
+            additions_eur=Decimal("0.0"),
+            deductions_eur=Decimal("0.0"),
+            total_eur=Decimal("100.0")
+        )
+    )
+
+    result = await orchestrator.calculate(input_data, item_info)
+
+    assert result.duty_rate is None
+    assert result.duty_amount is None
+    assert result.total_landed_cost is None
+    assert any("BLOCKED" in note and "Country of origin" in note for note in result.notes)
+
+@pytest.mark.asyncio
 async def test_calculate_propagates_warnings_and_breakdown(orchestrator, mock_calculator):
     """Test that preprocessor warnings and breakdown are included in notes."""
     input_data = ValuationInput(

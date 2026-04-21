@@ -522,10 +522,13 @@ class ValuationOrchestrator:
         origin_country = getattr(item_info, 'country_of_origin', None)
 
         if not origin_country:
-            result.notes.append("WARNING: Country of origin missing. Duty calculated as 0.0%.")
-            result.duty_rate = Decimal("0.0")
-            result.duty_amount = Decimal("0.0")
-            result.total_landed_cost = result.customs_value
+            result.duty_rate = None
+            result.duty_amount = None
+            result.total_landed_cost = None
+            result.notes.append(
+                "BLOCKED: Country of origin is required for duty calculation. "
+                "Cannot produce a compliant calculation without it."
+            )
             return result
 
         try:
