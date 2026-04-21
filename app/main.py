@@ -1199,39 +1199,36 @@ async def get(job_id: str):
     
     async def event_stream():
         """Generate SSE events as items are processed."""
+        from app.pages.batch.fasthtml_routes import _build_review_rows
         last_processed_count = 0
         last_items_count = 0
-        
+
         # Send initial state
         initial_progress = {
-            'processed': job.processed_items, 
-            'total': job.total_items, 
+            'processed': job.processed_items,
+            'total': job.total_items,
             'status': job.status.value,
             'eta_seconds': None
         }
         yield f"event: progress\ndata: {json.dumps(initial_progress)}\n\n"
-        
+
         while True:
             job = batch_processor.get_job(job_id)
             if not job:
                 yield f"event: error\ndata: {json.dumps({'message': 'Job not found'})}\n\n"
                 break
-            
+
             # Check for new items
             current_items = job.items
             current_processed = job.processed_items
-            
+
             # Send new items
             if len(current_items) > last_items_count:
                 for i in range(last_items_count, len(current_items)):
                     item = current_items[i]
                     item_dict = item.model_dump() if hasattr(item, "model_dump") else item.dict()
-                    
-                    # Build HTML for the row
-                    from app.pages.batch.fasthtml_routes import _build_review_rows
                     rows = _build_review_rows(job_id, [item])
                     row_html = str(rows[0]) if rows else ""
-                    
                     yield f"event: item\ndata: {json.dumps({'index': i, 'item': item_dict, 'html': row_html})}\n\n"
                 last_items_count = len(current_items)
             
@@ -1271,9 +1268,6 @@ async def get(job_id: str):
             "X-Accel-Buffering": "no",  # Disable nginx buffering
         }
     )
-
-
-from starlette.responses import PlainTextResponse
 
 
 @rt("/batch/export/{job_id}/csv")

@@ -1932,32 +1932,18 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         }});
         
         eventSource.addEventListener('complete', function(e) {{
-            const data = JSON.parse(e.data);
-            
-            // Update to final state
-            const headerTitle = document.querySelector('#review-table-header h3');
-            if (headerTitle) {{
-                headerTitle.textContent = `Review ${{data.total}} Extracted Items`;
-            }}
-            
-            // Remove progress bar
-            const progressContainer = document.querySelector('.progress-bar-container');
-            if (progressContainer) {{
-                progressContainer.style.display = 'none';
-            }}
-            
-            // Reload page to show complete table with export buttons
-            setTimeout(() => {{
-                window.location.reload();
-            }}, 500);
-            
             eventSource.close();
+            // Swap just the review table via htmx to show the complete state with export buttons
+            htmx.ajax('GET', `/batch/review/${{jobId}}`, {{
+                target: '#review-table-container',
+                swap: 'outerHTML'
+            }});
         }});
-        
+
         eventSource.addEventListener('error', function(e) {{
             console.error('SSE error:', e);
             eventSource.close();
-            
+
             // Attempt reconnection with exponential backoff
             if (reconnectAttempts < maxReconnectAttempts) {{
                 const delay = Math.min(1000 * Math.pow(2, reconnectAttempts), 10000);
@@ -1965,13 +1951,6 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                 setTimeout(connectSSE, delay);
             }}
         }});
-        
-        eventSource.onerror = function(e) {{
-            console.error('SSE connection error:', e);
-            if (eventSource.readyState === EventSource.CLOSED) {{
-                eventSource.close();
-            }}
-        }};
     }}
     
     // Start SSE connection
