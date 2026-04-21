@@ -1698,50 +1698,311 @@ def UploadZone():
 
 
 def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
-    """Render the review table with progressive loading enabled.
+    """Render the review table with progressive loading enabled via SSE.
 
     This immediately renders the table structure with skeleton rows for pending items,
-    then polls for updates as items are processed.
+    then uses Server-Sent Events to stream updates as items are processed in real-time.
     """
     total_items = job.total_items
     items = job.items if job.items else []
+    is_processing = job.status == JobStatus.PROCESSING
 
-    # If no items yet, show skeleton placeholders based on extraction being in progress
-    if not items:
-        # Show generic skeleton rows while waiting for extraction
-        skeleton_rows = [SkeletonRow() for _ in range(3)]
-        return Div(
-            WorkflowHeader("review"),
+    # Calculate initial progress
+    processed_count = job.processed_items
+    progress_pct = int((processed_count / max(total_items, 1)) * 100) if total_items > 0 else 0
+
+    # Build initial rows - real data for processed items, skeleton for pending
+    rows = []
+    for idx, item in enumerate(items):
+        d = item.model_dump() if hasattr(item, "model_dump") else item.dict()
+        status = d.get("status", ItemStatus.PENDING)
+        if hasattr(status, "value"):
+            status = status.value
+        elif hasattr(status, "name"):
+            status = status.name
+
+        if status in ["pending", ItemStatus.PENDING] and is_processing:
+            # Skeleton row for pending items
+            rows.append(
+                Tr(
+                    Td(style="width:40px;"),
+                    Td(
+                        Div(cls="table-skeleton-text table-skeleton-text-lg"),
+                        cls="text-truncate",
+                        style="max-width: 250px;",
+                    ),
+                    Td(Div(cls="table-skeleton-text table-skeleton-text-md")),
+                    Td(Div(cls="table-skeleton-text table-skeleton-text-lg")),
+                    Td(Div(cls="table-skeleton-badge")),
+                    Td(Div(cls="table-skeleton-text table-skeleton-text-sm")),
+                    Td(
+                        Div(cls="table-skeleton-text table-skeleton-text-xs"),
+                        cls="text-end",
+                    ),
+                    Td(
+                        Div(cls="table-skeleton-text table-skeleton-text-xs"),
+                        cls="text-end",
+                    ),
+                    cls="skeleton-row",
+                    id=f"skeleton-row-{idx}",
+                )
+            )
+        else:
+            # Real data row
+            conf = d.get("classification_confidence", "medium")
+            if hasattr(conf, "name"):
+                conf = conf.name.lower()
+            elif hasattr(conf, "value"):
+                conf = conf.value.lower()
+
+            is_approved = d.get("approved", False)
+            row_cls = "review-table-row"
+            if is_approved:
+                row_cls += " review-table-row-approved"
+
+            # Check if item is resolved
+            is_resolved = d.get("resolution_status") == "resolved"
+            clarification_val = d.get("clarification") or d.get("clarification_needed")
+            if is_resolved:
+                clarification_cell = Td(
+                    Div(
+                        I(cls="bi bi-check-circle-fill me-1 text-emerald-600"),
+                        Span("Resolved", cls="text-emerald-700 fw-medium"),
+                        cls="d-flex align-items-center gap-1",
+                    ),
+                    cls="text-truncate",
+                    style="max-width: 300px;",
+                )
+            elif clarification_val:
+                clarification_cell = Td(
+                    clarification_val,
+                    cls="text-amber-600 text-truncate",
+                    style="max-width: 300px; color: #d97706; font-size: 0.75rem;",
+                )
+            else:
+                clarification_cell = Td(
+                    "—", cls="text-truncate", style="max-width: 300px;"
+                )
+
+            rows.append(
+                Tr(
+                    Td(
+                        Input(
+                            type="checkbox",
+                            cls="row-approve-checkbox",
+                            data_idx=str(idx),
+                            checked=is_approved,
+                            onclick="event.stopPropagation(); updateApproveButton()",
+                        ),
+                        style="width:40px; text-align:center; vertical-align:middle;",
+                    ),
+                    Td(
+                        d.get("description", ""),
+                        cls="text-truncate",
+                        style="max-width: 250px; font-weight: 500;",
+                    ),
+                    Td(
+                        d.get("taric_code", ""),
+                        style='font-family: "JetBrains Mono", "SF Mono", monospace; color: #4b5563;',
+                    ),
+                    clarification_cell,
+                    Td(ConfidencePill(conf)),
+                    Td(d.get("origin_country") or "—"),
+                    Td(
+                        f"{d.get('invoice_value'):.2f}" if isinstance(d.get("invoice_value"), (int, float)) else (str(d.get("invoice_value") or "—")),
+                        cls="text-end",
+                    ),
+                    Td(
+                        f"{d.get('duty_amount'):.2f}" if isinstance(d.get("duty_amount"), (int, float)) else (str(d.get("duty_amount") or "—")),
+                        cls="text-end",
+                        style="font-weight: 600;",
+                    ),
+                    hx_get=f"/batch/item/{job_id}/{idx}/detail",
+                    hx_target="#detail-panel-container",
+                    cls=row_cls,
+                    id=f"row-{idx}",
+                )
+            )
+
+    # Build summary section
+    if is_processing:
+        summary_section = Div(
+            Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
+            Span(f"Processing item {processed_count + 1} of {total_items}...", cls="text-slate-500 small"),
+            cls="d-flex align-items-center",
+        )
+    else:
+        summary_section = ConfidenceSummary(items, job_id) if items else Span("No items", cls="text-slate-500 small")
+
+    # Progress header content
+    if is_processing:
+        heading_text = f"Processing {total_items} items..."
+        progress_bar = Div(
+            Div(
+                cls="progress-bar-fill animated" if processed_count == 0 else "progress-bar-fill",
+                style=f"width: {progress_pct}%; height: 8px;",
+            ),
+            cls="progress-bar-container w-100 mb-0",
+        )
+        status_text = Div(
+            Span(
+                I(cls="bi bi-arrow-repeat me-1 spin"),
+                f"Processed {processed_count} of {total_items}",
+                cls="text-blue-600 fw-medium small",
+            )
+        )
+    else:
+        heading_text = f"Review {total_items} Extracted Items"
+        progress_bar = None
+        status_text = None
+
+    # SSE-powered progressive loading script
+    sse_script = Script(f"""
+(function() {{
+    const jobId = '{job_id}';
+    const isProcessing = {'true' if is_processing else 'false'};
+    const totalItems = {total_items};
+    
+    if (!isProcessing) return; // Don't connect if already complete
+    
+    let eventSource = null;
+    let reconnectAttempts = 0;
+    const maxReconnectAttempts = 5;
+    
+    function connectSSE() {{
+        eventSource = new EventSource(`/batch/stream/${{jobId}}`);
+        
+        eventSource.addEventListener('item', function(e) {{
+            const data = JSON.parse(e.data);
+            const index = data.index;
+            const html = data.html;
+            
+            // Find and replace skeleton row with real data
+            const skeletonRow = document.getElementById(`skeleton-row-${{index}}`);
+            if (skeletonRow) {{
+                const tempDiv = document.createElement('tbody');
+                tempDiv.innerHTML = html;
+                const newRow = tempDiv.firstElementChild;
+                newRow.id = `row-${{index}}`;
+                newRow.classList.add('row-enter-animation');
+                skeletonRow.parentNode.replaceChild(newRow, skeletonRow);
+                
+                // Remove animation class after animation completes
+                setTimeout(() => {{
+                    newRow.classList.remove('row-enter-animation');
+                }}, 300);
+            }}
+        }});
+        
+        eventSource.addEventListener('progress', function(e) {{
+            const data = JSON.parse(e.data);
+            const processed = data.processed;
+            const total = data.total;
+            const percent = data.percent || Math.round((processed / total) * 100);
+            const etaSeconds = data.eta_seconds;
+            
+            // Update progress bar
+            const progressFill = document.querySelector('.progress-bar-fill');
+            if (progressFill) {{
+                progressFill.style.width = percent + '%';
+                progressFill.classList.remove('animated');
+            }}
+            
+            // Update status text with ETA
+            const statusSpan = document.querySelector('.review-status-dynamic');
+            if (statusSpan) {{
+                let statusText = `Processing item ${{processed + 1}} of ${{total}}`;
+                if (etaSeconds && etaSeconds > 0) {{
+                    const mins = Math.floor(etaSeconds / 60);
+                    const secs = etaSeconds % 60;
+                    if (mins > 0) {{
+                        statusText += ` (~${{mins}}m ${{secs}}s remaining)`;
+                    }} else {{
+                        statusText += ` (~${{secs}}s remaining)`;
+                    }}
+                }}
+                statusSpan.textContent = statusText;
+            }}
+            
+            // Update header count
+            const headerTitle = document.querySelector('#review-table-header h3');
+            if (headerTitle) {{
+                headerTitle.textContent = `Processing ${{total}} items...`;
+            }}
+        }});
+        
+        eventSource.addEventListener('complete', function(e) {{
+            eventSource.close();
+            // Swap just the review table via htmx to show the complete state with export buttons
+            htmx.ajax('GET', `/batch/review/${{jobId}}`, {{
+                target: '#review-table-container',
+                swap: 'outerHTML'
+            }});
+        }});
+
+        eventSource.addEventListener('error', function(e) {{
+            console.error('SSE error:', e);
+            eventSource.close();
+
+            // Attempt reconnection with exponential backoff
+            if (reconnectAttempts < maxReconnectAttempts) {{
+                const delay = Math.min(1000 * Math.pow(2, reconnectAttempts), 10000);
+                reconnectAttempts++;
+                setTimeout(connectSSE, delay);
+            }}
+        }});
+    }}
+    
+    // Start SSE connection
+    connectSSE();
+    
+    // Cleanup on page unload
+    window.addEventListener('beforeunload', function() {{
+        if (eventSource) {{
+            eventSource.close();
+        }}
+    }});
+}})();
+""") if is_processing else None
+
+    return Div(
+        WorkflowHeader("review"),
+        Div(
+            Div(
+                Div(
+                    H3(heading_text, cls="h5 font-semibold mb-1"),
+                    status_text if status_text else None,
+                    cls="mb-3 d-flex justify-content-between align-items-center",
+                ),
+                progress_bar if progress_bar else None,
+                cls="p-4 border-bottom bg-slate-50/50",
+                id="review-table-header",
+            ),
             Div(
                 Div(
                     Div(
-                        H3("Preparing documents...", cls="h5 font-semibold mb-1"),
-                        Div(
-                            Span(
-                                I(cls="bi bi-arrow-repeat me-1 spin"),
-                                "Extracting line items...",
-                                cls="text-blue-600 fw-medium small",
-                            )
-                        ),
-                        cls="mb-3 d-flex justify-content-between align-items-center",
-                    ),
-                    Div(
-                        Div(
-                            cls="progress-bar-fill animated",
-                            style="width: 30%; height: 8px;",
-                        ),
-                        cls="progress-bar-container w-100 mb-0",
-                    ),
-                    cls="p-4 border-bottom bg-slate-50/50",
-                    id="review-table-header",
-                ),
-                Div(
-                    Div(
                         Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
-                        Span("Processing...", cls="text-slate-500 small"),
-                        cls="summary-bar-left",
+                        Span(
+                            f"Processing item {processed_count + 1} of {total_items}...",
+                            cls="text-slate-500 small review-status-dynamic"
+                        ) if is_processing else summary_section,
+                        cls="d-flex align-items-center",
                     ),
-                    cls="summary-bar",
+                    Div(
+                        Button(
+                            I(cls="bi bi-check-all me-1"),
+                            "Approve Selected",
+                            id="approve-selected-btn",
+                            cls="vibe-approve-selected-btn",
+                            disabled=True,
+                            hx_post=f"/batch/item/{job_id}/approve-selected",
+                            hx_target="#review-table-body",
+                            hx_swap="outerHTML",
+                            hx_include="[name='approve_idx']",
+                        ) if not is_processing else None,
+                        cls="d-flex gap-2 align-items-center",
+                    ),
+                    cls="d-flex justify-content-between align-items-center px-4 py-3 border-bottom",
                 ),
                 Div(
                     Table(
@@ -1757,35 +2018,19 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                                 Th("Duty €", cls="text-end"),
                             )
                         ),
-                        Tbody(*skeleton_rows, id="review-table-body"),
+                        Tbody(*rows, id="review-table-body"),
                         cls="review-table",
                     ),
                     cls="flex-1 overflow-auto",
                 ),
-                Div(id="detail-panel-container", cls="vibe-batch-detail-col"),
-                cls="vibe-batch-review-layout",
-                id="review-table-container",
+                cls="vibe-batch-table-col",
             ),
-            # Self-replacing poller: only replaces itself via outerHTML, leaving the
-            # table DOM untouched so OOB swaps on #review-table-header / #review-table-body
-            # always find their targets.
-            Div(
-                id="progress-poller",
-                hx_get=f"/batch/progress/{job_id}",
-                hx_trigger="every 1s",
-                hx_swap="outerHTML",
-                style="display:none",
-            ),
-            cls="review-table-card animate-in workflow-content",
-        )
-
-    # Items exist - render with progressive loading
-    return ReviewTable(
-        job_id=job_id,
-        items=items,
-        is_progressive=job.status == JobStatus.PROCESSING,
-        total_items=total_items,
-        processed_items=job.processed_items,
+            Div(id="detail-panel-container", cls="vibe-batch-detail-col"),
+            cls="vibe-batch-review-layout",
+        ),
+        sse_script if sse_script else None,
+        cls="review-table-card animate-in workflow-content",
+        id="review-table-container",
     )
 
 

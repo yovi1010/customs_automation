@@ -194,3 +194,7 @@ class BatchJob(BaseModel):
     trade_agreement: Optional[str] = None
     manufacturing_location: Optional[str] = None
     trade_direction: Optional[Literal["import", "export"]] = None  # ORIG-013: per-batch trade direction
+
+    # Timing for ETA calculation
+    processing_start_time: Optional[datetime] = None
+    estimated_completion_time: Optional[datetime] = None

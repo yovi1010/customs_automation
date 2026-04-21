@@ -109,5 +109,73 @@ tr.skeleton-row td {
 }
 
 /* ============================================
+   PROGRESSIVE LOADING — ROW ENTRY ANIMATIONS
+   ============================================ */
+
+/* Smooth row entry animation when skeleton is replaced with real data */
+@keyframes row-enter {
+    0% {
+        opacity: 0;
+        transform: translateY(-8px);
+        background-color: rgba(37, 99, 235, 0.05);
+    }
+    50% {
+        background-color: rgba(37, 99, 235, 0.02);
+    }
+    100% {
+        opacity: 1;
+        transform: translateY(0);
+        background-color: transparent;
+    }
+}
+
+.row-enter-animation {
+    animation: row-enter 0.3s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+/* Flash highlight for newly added rows */
+@keyframes row-flash {
+    0% {
+        background-color: rgba(37, 99, 235, 0.1);
+    }
+    100% {
+        background-color: transparent;
+    }
+}
+
+.row-flash-highlight {
+    animation: row-flash 0.5s ease-out forwards;
+}
+
+/* Skeleton to data transition */
+.skeleton-row {
+    transition: opacity 0.2s ease-out;
+}
+
+.skeleton-row.fading {
+    opacity: 0;
+}
+
+/* Progress status text updates */
+.review-status-dynamic {
+    transition: all 0.3s ease;
+}
+
+/* Smooth progress bar width transitions */
+.progress-bar-fill {
+    transition: width 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+    will-change: width;
+}
+
+/* Table body transition for smooth updates */
+#review-table-body {
+    transition: opacity 0.15s ease;
+}
+
+#review-table-body.updating {
+    opacity: 0.7;
+}
+
+/* ============================================
    BATCH PROCESSING — UNIFIED SPINNER
    ============================================ */
