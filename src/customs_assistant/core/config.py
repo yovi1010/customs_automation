@@ -17,6 +17,8 @@ class LLMProvider(str, Enum):
     OPENAI = "openai"
     ANTHROPIC = "anthropic"
     GOOGLE = "google"
+    MOCK = "mock"  # For testing without API costs
+    OLLAMA = "ollama"  # Local models via Ollama (free, requires local setup)
 
 
 class ECJSearchMode(str, Enum):
