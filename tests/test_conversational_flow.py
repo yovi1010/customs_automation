@@ -37,6 +37,8 @@ class TestConversationalModels:
         assert ValuationSubStage.ASK_VALUE == "ask_value"
         assert ValuationSubStage.ASK_INCOTERM == "ask_incoterm"
         assert ValuationSubStage.ASK_ADDITIONS == "ask_additions"
+        assert ValuationSubStage.ASK_METHOD_D == "ask_method_d"
+        assert ValuationSubStage.ASK_METHOD_E == "ask_method_e"
         assert ValuationSubStage.CALCULATE == "calculate"
 
     def test_conversation_context(self):
@@ -45,6 +47,9 @@ class TestConversationalModels:
         assert ctx.target_market is None
         assert ctx.source_country is None
         assert ctx.detected_countries == []
+        assert ctx.method_d_data is None
+        assert ctx.method_e_data is None
+        assert ctx.method_d_e_reversal_requested is False
 
         ctx.target_market = "EU"
         ctx.detected_countries.append("vn")

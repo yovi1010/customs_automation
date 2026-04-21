@@ -64,6 +64,8 @@ class ValuationSubStage(str, Enum):
     ASK_ADDITIONS = "ask_additions"
     ASK_DEDUCTIONS = "ask_deductions"
     ASK_RELATIONSHIP = "ask_relationship"
+    ASK_METHOD_D = "ask_method_d"
+    ASK_METHOD_E = "ask_method_e"
     CALCULATE = "calculate"
 
 
@@ -488,6 +490,11 @@ class ConversationContext(BaseModel):
     invoice_value: Optional[float] = None
     currency: str = "EUR"
     incoterm: Optional[str] = None
+
+    # Method D/E data collection (stored as dicts, deserialized in conversation handler)
+    method_d_data: Optional[dict] = None
+    method_e_data: Optional[dict] = None
+    method_d_e_reversal_requested: bool = False
 
     # Extracted from user messages (for smart suggestions)
     detected_countries: list[str] = Field(default_factory=list)

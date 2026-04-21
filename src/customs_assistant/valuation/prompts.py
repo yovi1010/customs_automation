@@ -131,3 +131,51 @@ Return the data in this JSON format:
 
 Only include fields that are explicitly mentioned or clarified in the user's response. For fields not mentioned, return null (or empty dict/list).
 """
+
+METHOD_D_EXTRACTION_PROMPT = """
+You are a customs valuation expert. The user is providing data for Method D (Deductive Value) under UCC Article 74(2)(a).
+
+Method D derives the customs value from the unit price at which the imported goods (or identical/similar goods) are sold in the EU in the greatest aggregate quantity, minus deductions for commissions, transport within the EU, insurance within the EU, and import duties/taxes.
+
+Extract the following fields from the user's response:
+
+User Response: "{user_response}"
+
+Return the data in this JSON format:
+{{
+    "eu_unit_selling_price": number (required, the resale price per unit in the EU),
+    "commissions": number (default 0, commissions paid by the buyer),
+    "transport_internal_eu": number (default 0, transport costs within the EU after importation),
+    "insurance_internal_eu": number (default 0, insurance costs within the EU after importation),
+    "import_duties_taxes": number (default 0, import duties and taxes payable),
+    "currency": "string" (default "EUR", ISO currency code if mentioned)
+}}
+
+If a numeric field is not mentioned, use 0. If currency is not specified, use "EUR".
+The eu_unit_selling_price field is required — if it cannot be determined, return null.
+"""
+
+METHOD_E_EXTRACTION_PROMPT = """
+You are a customs valuation expert. The user is providing data for Method E (Computed Value) under UCC Article 74(2)(b).
+
+Method E builds up the customs value from the cost of production: cost of materials, fabrication cost, profit & general expenses, and transport/insurance to the EU border.
+
+Extract the following fields from the user's response:
+
+User Response: "{user_response}"
+
+Return the data in this JSON format:
+{{
+    "cost_of_materials": number (required, cost of raw materials used in production),
+    "cost_of_fabrication": number (default 0, cost of fabrication/processing),
+    "profit_general_expenses": number (default 0, absolute profit & general expenses amount),
+    "profit_general_expenses_pct": number or null (percentage of materials+fabrication, e.g. 10 for 10%%. Use this if user provides a percentage instead of an absolute amount),
+    "transport_to_eu_border": number (default 0, transport costs to EU border),
+    "insurance_to_eu_border": number (default 0, insurance costs to EU border),
+    "currency": "string" (default "EUR", ISO currency code if mentioned)
+}}
+
+If the user provides a percentage for profit/general expenses, set profit_general_expenses_pct and leave profit_general_expenses as 0.
+If a numeric field is not mentioned, use 0. If currency is not specified, use "EUR".
+The cost_of_materials field is required — if it cannot be determined, return null.
+"""
