@@ -700,7 +700,7 @@ class ConversationHandler:
             "- Insurance within the EU\n"
             "- Import duties and taxes\n\n"
             "_For example: '300 EUR resale, 30 EUR commissions, 15 EUR EU transport, 5 EUR insurance, 25 EUR duties'_\n\n"
-            "_Type 'skip' to try Method E._"
+            "_Type 'skip' to try Method E, or 'reverse' to apply Method E before Method D per UCC Art. 74(1)._"
         )
 
     def _build_method_e_question(self, language: str) -> str:
@@ -733,8 +733,25 @@ class ConversationHandler:
         self, session: SessionState, message: str
     ) -> AssistantResponse:
         """Handle user response when in ASK_METHOD_D substage."""
-        # User declines Method D -- skip to Method E (or F if reversal requested)
-        if message.lower() in ["skip", "no", "n"]:
+        msg = message.lower().strip()
+
+        # User requests D/E reversal per UCC Art. 74(1)
+        if msg == "reverse" and not session.conversation_context.method_d_e_reversal_requested:
+            session.conversation_context.method_d_e_reversal_requested = True
+            session.valuation_substage = ValuationSubStage.ASK_METHOD_E
+            prompt = self._build_method_e_question(session.language)
+            return AssistantResponse(
+                stage=SessionStage.VALUATION,
+                message="Reversal requested: applying Method E before Method D per UCC Art. 74(1).",
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=prompt,
+            )
+
+        # User declines Method D -- skip to Method E (or F if reversal already applied)
+        if msg in ["skip", "no", "n"]:
             if session.conversation_context.method_d_e_reversal_requested:
                 # E was already tried before D (reversal), skip directly to F
                 return await self._run_method_f_only(session)
@@ -798,8 +815,21 @@ class ConversationHandler:
         self, session: SessionState, message: str
     ) -> AssistantResponse:
         """Handle user response when in ASK_METHOD_E substage."""
-        # User declines Method E -- fall through to Method F
-        if message.lower() in ["skip", "no", "n"]:
+        # User declines Method E
+        if message.lower().strip() in ["skip", "no", "n"]:
+            if session.conversation_context.method_d_e_reversal_requested:
+                # Reversal mode: E was first; now try D
+                session.valuation_substage = ValuationSubStage.ASK_METHOD_D
+                prompt = self._build_method_d_question(session.language)
+                return AssistantResponse(
+                    stage=SessionStage.VALUATION,
+                    message="Skipping Method E (Computed Value). Trying Method D next.",
+                    classification=session.classification,
+                    ecj_rulings=session.ecj_rulings,
+                    origin=session.origin,
+                    needs_input=True,
+                    input_prompt=prompt,
+                )
             return await self._run_method_f_only(session)
 
         # User provided Method E data
@@ -825,8 +855,20 @@ class ConversationHandler:
             val_input, computed_input, session.item
         )
 
-        # If Method E fails, fall through to Method F
+        # If Method E fails, try D next (reversal mode) or fall through to F (standard)
         if val_result.valuation_method == "Failed":
+            if session.conversation_context.method_d_e_reversal_requested:
+                session.valuation_substage = ValuationSubStage.ASK_METHOD_D
+                prompt = self._build_method_d_question(session.language)
+                return AssistantResponse(
+                    stage=SessionStage.VALUATION,
+                    message=f"Method E calculation failed: {val_result.fallback_reason}",
+                    classification=session.classification,
+                    ecj_rulings=session.ecj_rulings,
+                    origin=session.origin,
+                    needs_input=True,
+                    input_prompt=prompt,
+                )
             return await self._run_method_f_only(session)
 
         # Method E succeeded -- proceed to final response
