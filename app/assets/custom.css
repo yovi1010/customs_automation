@@ -3065,6 +3065,8 @@ a.navbar-brand-custom {
     --ag-checkbox-checked-color: #2563EB !important;
     --ag-background-color: #FFFFFF !important;
     --ag-foreground-color: #334155 !important;
+    --ag-cell-focus-border: transparent !important;
+    --ag-range-selection-border-color: transparent !important;
 }
 
 /* Header Styling per DESIGN.md */
@@ -3160,7 +3162,9 @@ a.navbar-brand-custom {
 
 .ag-grid-container .ag-theme-alpine .ag-row.ag-row-selected {
     background-color: #EFF6FF !important;
-    border-left: 3px solid #2563EB !important;
+    border: none !important;
+    outline: none !important;
+    box-shadow: none !important;
 }
 
 /* Checkbox column */
@@ -3587,5 +3591,26 @@ a.navbar-brand-custom {
     color: var(--vibe-indigo-600) !important;
     font-weight: 600 !important;
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06) !important;
+}
+
+/* Summary bar — top header alignment */
+.summary-bar {
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: center !important;
+    flex-wrap: wrap !important;
+    gap: 0.5rem !important;
+}
+
+.summary-bar-left {
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.5rem !important;
+}
+
+.summary-bar-right {
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.5rem !important;
 }
 

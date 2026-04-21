@@ -339,7 +339,7 @@ def ItemDetailPanel(
                         taric_code,
                         style=(
                             "font-family:'JetBrains Mono', 'SF Mono', ui-monospace, monospace;"
-                            "font-size:1rem; font-weight:600; color:#0F172A;"
+                            "font-size:16px; font-weight:500; color:#0F172A;"
                         )
                     ),
                     Div(taric_desc, style="font-size:0.8125rem; color:#64748B; margin-top:0.5rem;"),
@@ -658,8 +658,8 @@ def _build_progress_header(
 
     return Div(
         Div(
-            H3(heading, cls="h5 font-semibold mb-1"),
-            cls="mb-3 d-flex justify-content-between align-items-center",
+            H3(heading, cls="h5 font-semibold"),
+            cls="d-flex justify-content-between align-items-center",
         ),
         progress_bar,
         cls="p-4 border-bottom bg-slate-50/50",
@@ -2061,9 +2061,9 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         Div(
             Div(
                 Div(
-                    H3(heading_text, cls="h5 font-semibold mb-1"),
+                    H3(heading_text, cls="h5 font-semibold"),
                     status_text if status_text else None,
-                    cls="mb-3 d-flex justify-content-between align-items-center",
+                    cls="d-flex justify-content-between align-items-center",
                 ),
                 progress_bar if progress_bar else None,
                 cls="p-4 border-bottom bg-slate-50/50",
