@@ -770,7 +770,7 @@ def ReviewTable(
                             ConfidenceSummary(items, job_id)
                             if is_complete
                             else Div("Processing...", cls="text-slate-500 small"),
-                            cls="d-flex align-items-center",
+                            cls="summary-bar-left",
                         ),
                         Div(
                             Button(
@@ -811,9 +811,9 @@ def ReviewTable(
                             )
                             if is_complete
                             else None,
-                            cls="d-flex gap-2 align-items-center",
+                            cls="summary-bar-right",
                         ),
-                        cls="d-flex justify-content-between align-items-center px-4 py-3 border-bottom",
+                        cls="summary-bar",
                     ),
                     # Table
                     Div(
