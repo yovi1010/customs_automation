@@ -586,9 +586,13 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                 )
             elif clarification_val:
                 clarification_cell = Td(
-                    clarification_val,
-                    cls="text-amber-600 text-truncate",
-                    style="max-width: 300px; color: #d97706; font-size: 0.75rem;",
+                    Div(
+                        I(cls="bi bi-exclamation-triangle-fill me-1"),
+                        Span("Clarification Needed", cls="fw-medium"),
+                        cls="vibe-batch-action-status-badge vibe-batch-action-status-clarification d-flex align-items-center gap-1",
+                    ),
+                    cls="text-truncate",
+                    style="max-width: 300px;",
                 )
             else:
                 clarification_cell = Td(
@@ -769,18 +773,20 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             cellClass: 'cell-monospace'
         }},
         {{
-            headerName: 'CLARIFICATION NEEDED',
+            headerName: 'ACTION REQUIRED',
             field: 'clarification',
-            width: 200,
+            width: 160,
             resizable: true,
             sortable: true,
             filter: true,
-            tooltipField: 'clarification',
             cellRenderer: function(params) {{
                 if (params.value === 'Resolved') {{
                     return '<span class="text-emerald-700 fw-medium"><i class="bi bi-check-circle-fill me-1"></i>Resolved</span>';
                 }}
-                return params.value || '—';
+                if (params.value) {{
+                    return '<span class="vibe-batch-action-status-badge vibe-batch-action-status-clarification"><i class="bi bi-exclamation-triangle-fill me-1"></i>Clarification Needed</span>';
+                }}
+                return '—';
             }}
         }},
         {{
@@ -1943,9 +1949,13 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                 )
             elif clarification_val:
                 clarification_cell = Td(
-                    clarification_val,
-                    cls="text-amber-600 text-truncate",
-                    style="max-width: 300px; color: #d97706; font-size: 0.75rem;",
+                    Div(
+                        I(cls="bi bi-exclamation-triangle-fill me-1"),
+                        Span("Clarification Needed", cls="fw-medium"),
+                        cls="vibe-batch-action-status-badge vibe-batch-action-status-clarification d-flex align-items-center gap-1",
+                    ),
+                    cls="text-truncate",
+                    style="max-width: 300px;",
                 )
             else:
                 clarification_cell = Td(
