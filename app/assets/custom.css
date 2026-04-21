@@ -2337,6 +2337,23 @@ a.navbar-brand-custom {
     border: 1px solid #a7f3d0 !important;
 }
 
+.vibe-batch-action-status-badge {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 0.375rem !important;
+    padding: 0.375rem 0.75rem !important;
+    border-radius: 6px !important;
+    font-size: 0.8125rem !important;
+    font-weight: 600 !important;
+    line-height: 1.25 !important;
+    white-space: nowrap !important;
+}
+
+.vibe-batch-action-status-clarification {
+    background-color: #FEF9C3 !important;
+    color: #854D0E !important;
+}
+
 /* ============================================
    ITEM DETAILS - ADD DETAILS CHAT INTERFACE (Ticket 4)
    ============================================ */
