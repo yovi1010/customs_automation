@@ -204,8 +204,8 @@ def ItemDetailPanel(
                     "outline:none; box-shadow:none;"
                 )
             ),
-            Div(content, id=acc_id, style="display:none;"),
-            style="background:#F8F9FA; border-radius:8px; overflow:hidden; margin-bottom:1rem;"
+            Div(content, id=acc_id, style="display:none; max-width:100%; overflow-wrap:break-word;"),
+            style="background:transparent; border:none; border-bottom:1px solid #E2E8F0; overflow:hidden; margin-bottom:1rem;"
         )
 
     def _hierarchy_item(label, code, description, is_last=False):
@@ -226,7 +226,7 @@ def ItemDetailPanel(
             Div(
                 Span(label, style=label_style),
                 desc_el,
-                style=box_style
+                style=box_style + " max-width:100%; overflow-wrap:break-word;"
             ),
             style="display: flex; align-items: flex-start; gap: 1rem;"
         )
@@ -338,11 +338,8 @@ def ItemDetailPanel(
                     Div(
                         taric_code,
                         style=(
-                            "display:inline-block; padding:0.5rem 0.875rem;"
-                            "background:#F8FAFC; border:1px solid #E2E8F0;"
-                            "border-radius:6px; font-size:14px;"
-                            "font-family:'JetBrains Mono', monospace;"
-                            "color:#334155;"
+                            "font-family:'JetBrains Mono', 'SF Mono', ui-monospace, monospace;"
+                            "font-size:1rem; font-weight:600; color:#0F172A;"
                         )
                     ),
                     Div(taric_desc, style="font-size:0.8125rem; color:#64748B; margin-top:0.5rem;"),

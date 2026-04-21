@@ -2119,24 +2119,21 @@ a.navbar-brand-custom {
     flex-direction: column !important;
 }
 
+/* Strict 420px width for detail panel wrapper */
 .vibe-batch-detail-col {
-    flex: 1 !important;
+    flex: 0 0 420px !important;
     min-width: 0 !important;
     max-width: 420px !important;
     display: flex !important;
     flex-direction: column !important;
 }
 
+/* Ensure content inside the detail panel never exceeds 420px */
 .vibe-batch-detail-panel {
-    background: white !important;
-    border: 1px solid var(--vibe-slate-200) !important;
-    border-radius: var(--radius-lg) !important;
-    box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1) !important;
-    display: flex !important;
-    flex-direction: column !important;
-    height: 100% !important;
+    width: 420px !important;
+    max-width: 420px !important;
+    min-width: 0 !important;
     overflow: hidden !important;
-    animation: vibe-slide-in-right 0.3s cubic-bezier(0.4, 0, 0.2, 1) forwards !important;
 }
 
 @keyframes vibe-slide-in-right {
@@ -2206,9 +2203,11 @@ a.navbar-brand-custom {
 
 .vibe-batch-clarification-alert {
     background-color: #FEF9C3 !important;
+    border: 1px solid #FDE68A !important;
     border-radius: 6px !important;
     padding: 16px !important;
     margin-bottom: 0 !important;
+    box-shadow: none !important;
 }
 
 .vibe-batch-clarification-alert p {
@@ -2394,10 +2393,11 @@ a.navbar-brand-custom {
 /* Add Details alert container */
 .vibe-batch-add-details-alert {
     background-color: #FEF9C3 !important;
-    border: 1px solid #fde68a !important;
+    border: 1px solid #FDE68A !important;
     border-radius: var(--radius-md) !important;
-    padding: 1rem !important;
+    padding: 16px !important;
     margin-bottom: 1rem !important;
+    box-shadow: none !important;
 }
 
 .vibe-batch-add-details-alert p {
