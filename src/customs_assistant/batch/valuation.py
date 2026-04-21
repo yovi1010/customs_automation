@@ -175,8 +175,8 @@ JSON ONLY. No markdown."""
             lines.append(f"**{t('breakdown.duty_rate', language)}**: 0.0% ({t('breakdown.preferential', language)}: {item.preference_agreement})")
             lines.append(f"**{t('breakdown.duty_amount', language)}**: 0.00 {ccy}")
         elif item.duty_rate is None:
-            lines.append(f"**{t('breakdown.duty_rate', language)}**: ⚠️ Pending — Origin Required")
-            lines.append(f"**{t('breakdown.duty_amount', language)}**: ⚠️ Pending — Origin Required")
+            lines.append(f"**{t('breakdown.duty_rate', language)}**: ⚠️ Pending — Duty Rate Unavailable")
+            lines.append(f"**{t('breakdown.duty_amount', language)}**: ⚠️ Pending — Duty Rate Unavailable")
         else:
             rate = item.duty_rate
             amount = item.duty_amount or 0.0
@@ -292,9 +292,15 @@ JSON ONLY. No markdown."""
             existing = item.clarification_needed or ""
             sep = "; " if existing else ""
             item.clarification_needed = existing + sep + "Specific duty applies — please calculate manually (duty is not a simple % of customs value)"
+        elif val_result.duty_rate is None:
+            item.duty_rate = None
+            item.duty_amount = None
+            existing = item.clarification_needed or ""
+            sep = "; " if existing else ""
+            item.clarification_needed = existing + sep + "TARIC duty lookup returned no result — duty rate must be determined manually before declaration"
         else:
-            item.duty_rate = float(val_result.duty_rate or 0.0)
-            item.duty_amount = float(val_result.duty_amount or 0.0)
+            item.duty_rate = float(val_result.duty_rate)
+            item.duty_amount = float(val_result.duty_amount) if val_result.duty_amount is not None else None
         
         item.duty_breakdown = self._generate_duty_breakdown(val_result, item, language=lang)
 

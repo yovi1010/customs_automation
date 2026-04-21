@@ -871,13 +871,13 @@ def ValuationState(data):
                     Div(
                         (f"Duty Rate: {v.get('duty_rate'):.2f}%"
                          if v.get('duty_rate') is not None
-                         else "⚠️ Duty Rate: Pending — Origin Required"),
+                         else "⚠️ Duty Rate: Pending — Duty Rate Unavailable"),
                         cls="text-sm font-semibold text-slate-700"
                     ),
                     Div(
                         (f"Estimated Duty: €{v.get('duty_amount'):,.2f}"
                          if v.get('duty_amount') is not None
-                         else "⚠️ Duty Amount: Pending — Origin Required"),
+                         else "⚠️ Duty Amount: Pending — Duty Rate Unavailable"),
                         cls="text-sm font-bold text-green-800" if v.get('duty_amount') is not None else "text-sm font-bold text-amber-700"
                     ),
                     cls="mt-6 p-4 bg-green-50 border border-green-200 rounded-lg flex justify-between items-center"

@@ -774,8 +774,8 @@ class ConversationHandler:
 
         duty_details = {
             "customs_value": val_result.customs_value,
-            "duty_rate_percent": val_result.duty_rate or 0.0,
-            "duty_amount": val_result.duty_amount or 0.0,
+            "duty_rate_percent": val_result.duty_rate,
+            "duty_amount": val_result.duty_amount,
             "currency": val_result.currency,
         }
 
@@ -786,7 +786,7 @@ class ConversationHandler:
 
         return self.response_formatter.build_final_response(
             session,
-            val_result.duty_rate or 0.0,
+            val_result.duty_rate,
             duty_details,
             origin_country,
             is_preferential,
