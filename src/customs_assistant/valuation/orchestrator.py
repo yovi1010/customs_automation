@@ -27,6 +27,7 @@ from customs_assistant.valuation.models import (
 from customs_assistant.valuation.calculator import ValuationCalculator
 from customs_assistant.valuation.historical_goods import HistoricalGoodsRepository
 from customs_assistant.valuation.historical_goods_models import (
+    HistoricalGoodRecord,
     IdenticalGoodsCriteria,
     SimilarGoodsCriteria,
     MethodBResult,
@@ -482,6 +483,9 @@ class ValuationOrchestrator:
                         core_result = self._convert_historical_result(method_f_b_result, val_input.currency, val_input.invoice_date)
                         core_result.valuation_method = "Method F - Flexible Identical Goods"
                         core_result.notes.append("Flexible application: Extended date range and any country of origin.")
+                        self._append_origin_mismatch_warning(
+                            core_result, method_f_b_result.matched_record, item_info
+                        )
 
             # Priority 3: Flexible Method C (Similar Goods)
             if not core_result:
@@ -501,6 +505,9 @@ class ValuationOrchestrator:
                         core_result = self._convert_historical_result(method_f_c_result, val_input.currency, val_input.invoice_date)
                         core_result.valuation_method = "Method F - Flexible Similar Goods"
                         core_result.notes.append("Flexible application: Extended date range and any country of origin.")
+                        self._append_origin_mismatch_warning(
+                            core_result, method_f_c_result.matched_record, item_info
+                        )
 
         # --- Fallback ---
         if not core_result:
@@ -601,6 +608,21 @@ class ValuationOrchestrator:
             notes=notes,
             fallback_reason=None
         )
+
+    def _append_origin_mismatch_warning(
+        self,
+        result: ValuationResult,
+        matched_record: HistoricalGoodRecord,
+        item_info: Item,
+    ) -> None:
+        """Append a warning if Method F matched a record from a different country of origin."""
+        item_origin = getattr(item_info, 'country_of_origin', None)
+        record_origin = matched_record.country_of_origin
+        if item_origin and record_origin and item_origin != record_origin:
+            result.notes.append(
+                "Warning: Method F applied using historical goods from a different "
+                "country of origin. This carries high audit risk. Human validation required."
+            )
 
     def _create_failure_result(self, reason: str) -> ValuationResult:
         """Create a placeholder result when valuation fails completely."""

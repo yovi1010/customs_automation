@@ -302,6 +302,9 @@ async def test_calculate_method_f_flexible_b(orchestrator, mock_calculator, mock
     assert result.valuation_method == "Method F - Flexible Identical Goods"
     assert result.customs_value == Decimal("1100")
     assert any("Flexible application" in note for note in result.notes)
+    # Record origin (US) differs from item origin (CN) — must warn
+    assert any("different country of origin" in note for note in result.notes)
+    assert any("Human validation required" in note for note in result.notes)
 
     # Verify calls
     assert mock_historical_repo.find_identical.call_count == 2
@@ -309,3 +312,40 @@ async def test_calculate_method_f_flexible_b(orchestrator, mock_calculator, mock
     last_call_args = mock_historical_repo.find_identical.call_args_list[1][0][0]
     assert last_call_args.country_of_origin is None
     assert (last_call_args.export_date_end - last_call_args.export_date_start).days >= 360
+
+@pytest.mark.asyncio
+async def test_calculate_method_f_same_origin_no_warning(orchestrator, mock_calculator, mock_historical_repo):
+    """When Method F matches a record from the SAME country, no origin mismatch warning."""
+    input_data = ValuationInput(
+        base_price=Decimal("1000"),
+        currency="EUR",
+        invoice_date=date.today(),
+        unit="kg"
+    )
+    item_info = MagicMock()
+    item_info.taric_code = "12345678"
+    item_info.country_of_origin = "CN"
+
+    mock_calculator.calculate.return_value = MethodNotApplicable(reason="Failed")
+    mock_historical_repo.find_identical.side_effect = [
+        None,
+        MethodBResult(
+            matched_record=HistoricalGoodRecord(
+                taric_code="12345678",
+                description="Same-origin match",
+                country_of_origin="CN",  # Same as item
+                customs_value_eur=Decimal("1100"),
+                quantity=Decimal("100"),
+                unit="kg"
+            ),
+            adjusted_value_eur=Decimal("1100"),
+            adjustment_factor=None,
+            quantity_mismatch_warning=None
+        )
+    ]
+    mock_historical_repo.find_similar.return_value = None
+
+    result = await orchestrator.calculate(input_data, item_info)
+
+    assert result.valuation_method == "Method F - Flexible Identical Goods"
+    assert not any("different country of origin" in note for note in result.notes)
