@@ -866,7 +866,15 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
         rowSelection: 'multiple',
         {get_row_id}
         onRowClicked: function(event) {{
-            htmx.ajax('GET', '/batch/item/{job_id}/' + event.data.idx + '/detail', '#detail-panel-container');
+            if (window.lastSelectedRowIdx === event.data.idx) {{
+                // Clicked already-selected row — deselect and close panel
+                event.api.deselectAll();
+                window.lastSelectedRowIdx = null;
+                htmx.ajax('GET', '/batch/item/clear-detail', '#detail-panel-container');
+            }} else {{
+                window.lastSelectedRowIdx = event.data.idx;
+                htmx.ajax('GET', '/batch/item/{job_id}/' + event.data.idx + '/detail', '#detail-panel-container');
+            }}
         }},
         onSelectionChanged: function(event) {{
             const selectedRows = window.reviewGridApi ? window.reviewGridApi.getSelectedRows() : [];
@@ -880,8 +888,12 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
                 hidden.value = row.idx;
                 if (btn && btn.parentNode) btn.parentNode.appendChild(hidden);
             }});
+            if (selectedRows.length === 0) {{
+                window.lastSelectedRowIdx = null;
+            }}
         }},
         onGridReady: function(params) {{
+            window.lastSelectedRowIdx = null;
             params.api.sizeColumnsToFit();
         }}
     }};
