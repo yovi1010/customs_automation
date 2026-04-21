@@ -403,9 +403,16 @@ def get_llm_provider(
     Priority order:
     1. Explicit config parameter (ModelConfig object)
     2. Explicit provider/model parameters
-    3. Environment variables
+    3. Environment variables (including CUSTOMS_USE_MOCK_LLM for testing)
     4. Defaults from config.py
+    
+    For testing without API costs, set CUSTOMS_USE_MOCK_LLM=true
     """
+    
+    # Check for mock provider via environment variable (highest priority)
+    if os.getenv("CUSTOMS_USE_MOCK_LLM", "").lower() in ("true", "1", "yes"):
+        from customs_assistant.core.mock_llm_provider import get_mock_instance
+        return get_mock_instance()
     
     # Use explicit config if provided
     if config:
@@ -427,6 +434,12 @@ def get_llm_provider(
                 client = AnthropicProvider(model=model)
             case LLMProvider.GOOGLE:
                 client = GoogleProvider(model=model)
+            case LLMProvider.MOCK:
+                from customs_assistant.core.mock_llm_provider import MockLLMProvider
+                client = MockLLMProvider(model=model)
+            case LLMProvider.OLLAMA:
+                from customs_assistant.core.ollama_provider import OllamaProvider
+                client = OllamaProvider(model=model)
             case _:
                 raise ValueError(f"Unknown provider: {provider}")
                 
