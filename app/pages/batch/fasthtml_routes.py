@@ -711,6 +711,187 @@ def ReviewProgressOob(job_id: str, job) -> tuple:
     return poller, Template(header, tbody)
 
 
+def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = False) -> str:
+    """Return the JS that initialises the review AG Grid.
+
+    Shared by ReviewTable and ProgressiveReviewTable so column definitions,
+    event handlers, and filter helpers stay in one place.
+    """
+    row_data_json = json.dumps([
+        {
+            'select': False,
+            'description': d.get('description', ''),
+            'taric_code': d.get('taric_code', ''),
+            'clarification': 'Resolved' if d.get('resolution_status') == 'resolved' else (d.get('clarification') or d.get('clarification_needed') or ''),
+            'classification_confidence': (d.get('classification_confidence', 'medium').name if hasattr(d.get('classification_confidence'), 'name') else d.get('classification_confidence', 'medium')).lower(),
+            'origin_country': d.get('origin_country') or '—',
+            'invoice_value': d.get('invoice_value'),
+            'duty_amount': d.get('duty_amount'),
+            'approved': d.get('approved', False),
+            'idx': idx,
+        }
+        for idx, item in enumerate(items)
+        for d in [item if isinstance(item, dict) else (item.model_dump() if hasattr(item, 'model_dump') else item.dict())]
+    ])
+    get_row_id = "getRowId: function(params) { return params.data.idx.toString(); }," if is_progressive else ""
+    return f"""
+(function() {{
+    const columnDefs = [
+        {{
+            headerName: '',
+            field: 'select',
+            width: 40,
+            checkboxSelection: true,
+            headerCheckboxSelection: true,
+            resizable: false,
+            sortable: false,
+            filter: false,
+            pinned: 'left'
+        }},
+        {{
+            headerName: 'DESCRIPTION',
+            field: 'description',
+            flex: 3,
+            minWidth: 250,
+            resizable: true,
+            sortable: true,
+            filter: true,
+            tooltipField: 'description',
+            cellClass: 'cell-description'
+        }},
+        {{
+            headerName: 'TARIC',
+            field: 'taric_code',
+            width: 120,
+            resizable: true,
+            sortable: true,
+            filter: true,
+            cellClass: 'cell-monospace'
+        }},
+        {{
+            headerName: 'CLARIFICATION NEEDED',
+            field: 'clarification',
+            width: 200,
+            resizable: true,
+            sortable: true,
+            filter: true,
+            tooltipField: 'clarification',
+            cellRenderer: function(params) {{
+                if (params.value === 'Resolved') {{
+                    return '<span class="text-emerald-700 fw-medium"><i class="bi bi-check-circle-fill me-1"></i>Resolved</span>';
+                }}
+                return params.value || '—';
+            }}
+        }},
+        {{
+            headerName: 'CONFIDENCE',
+            field: 'classification_confidence',
+            width: 120,
+            resizable: true,
+            sortable: true,
+            filter: true,
+            cellRenderer: function(params) {{
+                const conf = (params.value || 'medium').toLowerCase();
+                return '<span class="conf-pill conf-' + conf + '">' + conf.toUpperCase() + '</span>';
+            }}
+        }},
+        {{
+            headerName: 'ORIGIN',
+            field: 'origin_country',
+            width: 100,
+            resizable: true,
+            sortable: true,
+            filter: true
+        }},
+        {{
+            headerName: 'VALUE',
+            field: 'invoice_value',
+            width: 100,
+            resizable: true,
+            sortable: true,
+            filter: 'agNumberColumnFilter',
+            type: 'numericColumn',
+            cellClass: 'cell-numeric',
+            valueFormatter: function(params) {{
+                if (params.value === null || params.value === undefined) return '—';
+                return params.value.toFixed(2);
+            }}
+        }},
+        {{
+            headerName: 'DUTY €',
+            field: 'duty_amount',
+            width: 100,
+            resizable: true,
+            sortable: true,
+            filter: 'agNumberColumnFilter',
+            type: 'numericColumn',
+            cellClass: 'cell-numeric font-weight-semibold',
+            valueFormatter: function(params) {{
+                if (params.value === null || params.value === undefined) return '—';
+                return params.value.toFixed(2);
+            }}
+        }}
+    ];
+
+    const rowData = {row_data_json};
+
+    const gridOptions = {{
+        columnDefs: columnDefs,
+        rowData: rowData,
+        rowHeight: 48,
+        headerHeight: 40,
+        defaultColDef: {{
+            resizable: true,
+            sortable: true,
+            filter: true,
+            menuTabs: ['filterMenuTab', 'generalMenuTab', 'columnsMenuTab']
+        }},
+        enableBrowserTooltips: true,
+        tooltipShowDelay: 0,
+        tooltipHideDelay: 2000,
+        rowSelection: 'multiple',
+        {get_row_id}
+        onRowClicked: function(event) {{
+            htmx.ajax('GET', '/batch/item/{job_id}/' + event.data.idx + '/detail', '#detail-panel-container');
+        }},
+        onSelectionChanged: function(event) {{
+            const selectedRows = window.reviewGridApi ? window.reviewGridApi.getSelectedRows() : [];
+            const btn = document.getElementById('approve-selected-btn');
+            if (btn) btn.disabled = selectedRows.length === 0;
+            document.querySelectorAll('input[name="approve_idx"]').forEach(function(el) {{ el.remove(); }});
+            selectedRows.forEach(function(row) {{
+                const hidden = document.createElement('input');
+                hidden.type = 'hidden';
+                hidden.name = 'approve_idx';
+                hidden.value = row.idx;
+                if (btn && btn.parentNode) btn.parentNode.appendChild(hidden);
+            }});
+        }},
+        onGridReady: function(params) {{
+            params.api.sizeColumnsToFit();
+        }}
+    }};
+
+    const gridDiv = document.getElementById('review-ag-grid');
+    if (gridDiv && typeof agGrid !== 'undefined') {{
+        new agGrid.Grid(gridDiv, gridOptions);
+        window.reviewGridApi = gridOptions.api;
+    }}
+
+    window.filterTableByConfidence = function(jobId, confidence) {{
+        if (!window.reviewGridApi) return;
+        const filterInstance = window.reviewGridApi.getFilterInstance('classification_confidence');
+        if (confidence === 'all') {{
+            filterInstance.setModel(null);
+        }} else {{
+            filterInstance.setModel({{ type: 'equals', filter: confidence }});
+        }}
+        window.reviewGridApi.onFilterChanged();
+    }};
+}})();
+"""
+
+
 def ReviewTable(
     job_id: str,
     items: list,
@@ -819,195 +1000,7 @@ def ReviewTable(
                     # AG Grid Table
                     Div(
                         Div(id="review-ag-grid", cls="ag-theme-alpine", style="height: 100%; width: 100%;"),
-                        Script(f"""
-(function() {{
-    // Column definitions with flex layout and resizable columns
-    const columnDefs = [
-        {{
-            headerName: '',
-            field: 'select',
-            width: 40,
-            checkboxSelection: true,
-            headerCheckboxSelection: true,
-            resizable: false,
-            sortable: false,
-            filter: false,
-            pinned: 'left'
-        }},
-        {{
-            headerName: 'DESCRIPTION',
-            field: 'description',
-            flex: 3,
-            minWidth: 250,
-            resizable: true,
-            sortable: true,
-            filter: true,
-            tooltipField: 'description',
-            cellClass: 'cell-description'
-        }},
-        {{
-            headerName: 'TARIC',
-            field: 'taric_code',
-            width: 120,
-            resizable: true,
-            sortable: true,
-            filter: true,
-            cellClass: 'cell-monospace'
-        }},
-        {{
-            headerName: 'CLARIFICATION NEEDED',
-            field: 'clarification',
-            width: 200,
-            resizable: true,
-            sortable: true,
-            filter: true,
-            tooltipField: 'clarification',
-            cellRenderer: function(params) {{
-                if (params.value === 'Resolved') {{
-                    return '<span class="text-emerald-700 fw-medium"><i class=\"bi bi-check-circle-fill me-1\"></i>Resolved</span>';
-                }}
-                return params.value || '—';
-            }}
-        }},
-        {{
-            headerName: 'CONFIDENCE',
-            field: 'classification_confidence',
-            width: 120,
-            resizable: true,
-            sortable: true,
-            filter: true,
-            cellRenderer: function(params) {{
-                const conf = (params.value || 'medium').toLowerCase();
-                const cls = 'conf-pill conf-' + conf;
-                return '<span class="' + cls + '">' + conf.toUpperCase() + '</span>';
-            }}
-        }},
-        {{
-            headerName: 'ORIGIN',
-            field: 'origin_country',
-            width: 100,
-            resizable: true,
-            sortable: true,
-            filter: true
-        }},
-        {{
-            headerName: 'VALUE',
-            field: 'invoice_value',
-            width: 100,
-            resizable: true,
-            sortable: true,
-            filter: 'agNumberColumnFilter',
-            type: 'numericColumn',
-            cellClass: 'cell-numeric',
-            valueFormatter: function(params) {{
-                if (params.value === null || params.value === undefined) return '—';
-                return params.value.toFixed(2);
-            }}
-        }},
-        {{
-            headerName: 'DUTY €',
-            field: 'duty_amount',
-            width: 100,
-            resizable: true,
-            sortable: true,
-            filter: 'agNumberColumnFilter',
-            type: 'numericColumn',
-            cellClass: 'cell-numeric font-weight-semibold',
-            valueFormatter: function(params) {{
-                if (params.value === null || params.value === undefined) return '—';
-                return params.value.toFixed(2);
-            }}
-        }}
-    ];
-
-    // Row data
-    const rowData = {json.dumps([
-        {{
-            'select': False,
-            'description': d.get('description', ''),
-            'taric_code': d.get('taric_code', ''),
-            'clarification': 'Resolved' if d.get('resolution_status') == 'resolved' else (d.get('clarification') or d.get('clarification_needed') or ''),
-            'classification_confidence': (d.get('classification_confidence', 'medium').name if hasattr(d.get('classification_confidence'), 'name') else d.get('classification_confidence', 'medium')).lower(),
-            'origin_country': d.get('origin_country') or '—',
-            'invoice_value': d.get('invoice_value'),
-            'duty_amount': d.get('duty_amount'),
-            'approved': d.get('approved', False),
-            'idx': idx
-        }} for idx, item in enumerate(items)
-        for d in [item if isinstance(item, dict) else (item.model_dump() if hasattr(item, "model_dump") else item.dict())]
-    ])};
-
-    // Grid options
-    const gridOptions = {{
-        columnDefs: columnDefs,
-        rowData: rowData,
-        rowHeight: 48,
-        headerHeight: 40,
-        defaultColDef: {{
-            resizable: true,
-            sortable: true,
-            filter: true,
-            menuTabs: ['filterMenuTab', 'generalMenuTab', 'columnsMenuTab']
-        }},
-        enableBrowserTooltips: true,
-        tooltipShowDelay: 0,
-        tooltipHideDelay: 2000,
-        rowSelection: 'multiple',
-        suppressRowClickSelection: false,
-        onRowClicked: function(event) {{
-            const idx = event.data.idx;
-            htmx.ajax('GET', '/batch/item/{job_id}/' + idx + '/detail', '#detail-panel-container');
-        }},
-        onSelectionChanged: function(event) {{
-            const selectedRows = gridOptions.api.getSelectedRows();
-            const btn = document.getElementById('approve-selected-btn');
-            if (btn) {{
-                btn.disabled = selectedRows.length === 0;
-            }}
-            // Update hidden inputs for HTMX
-            document.querySelectorAll('input[name="approve_idx"]').forEach(function(el) {{
-                el.remove();
-            }});
-            selectedRows.forEach(function(row) {{
-                const hidden = document.createElement('input');
-                hidden.type = 'hidden';
-                hidden.name = 'approve_idx';
-                hidden.value = row.idx;
-                if (btn && btn.parentNode) {{
-                    btn.parentNode.appendChild(hidden);
-                }}
-            }});
-        }},
-        onGridReady: function(params) {{
-            params.api.sizeColumnsToFit();
-        }},
-        onRowDataUpdated: function(params) {{
-            params.api.sizeColumnsToFit();
-        }}
-    }};
-
-    // Initialize grid
-    const gridDiv = document.getElementById('review-ag-grid');
-    if (gridDiv && typeof agGrid !== 'undefined') {{
-        new agGrid.Grid(gridDiv, gridOptions);
-    }}
-
-    // Expose filter function globally
-    window.filterTableByConfidence = function(jobId, confidence) {{
-        if (!gridOptions.api) return;
-        const filterInstance = gridOptions.api.getFilterInstance('classification_confidence');
-        if (confidence === 'all') {{
-            filterInstance.setModel(null);
-        }} else {{
-            filterInstance.setModel({{
-                type: 'equals',
-                filter: confidence
-            }});
-        }}
-        gridOptions.api.onFilterChanged();
-    }};
-}})();
-"""),
+                        Script(_build_review_grid_script(job_id, items, is_progressive=False)),
                         cls="flex-1 overflow-auto ag-grid-container",
                     ),
                     cls="vibe-batch-table-col",
@@ -2192,196 +2185,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                 # AG Grid Table with progressive loading
                 Div(
                     Div(id="review-ag-grid", cls="ag-theme-alpine", style="height: 100%; width: 100%;"),
-                    Script(f"""
-(function() {{
-    // Column definitions with flex layout and resizable columns
-    const columnDefs = [
-        {{
-            headerName: '',
-            field: 'select',
-            width: 40,
-            checkboxSelection: true,
-            headerCheckboxSelection: true,
-            resizable: false,
-            sortable: false,
-            filter: false,
-            pinned: 'left'
-        }},
-        {{
-            headerName: 'DESCRIPTION',
-            field: 'description',
-            flex: 3,
-            minWidth: 250,
-            resizable: true,
-            sortable: true,
-            filter: true,
-            tooltipField: 'description',
-            cellClass: 'cell-description'
-        }},
-        {{
-            headerName: 'TARIC',
-            field: 'taric_code',
-            width: 120,
-            resizable: true,
-            sortable: true,
-            filter: true,
-            cellClass: 'cell-monospace'
-        }},
-        {{
-            headerName: 'CLARIFICATION NEEDED',
-            field: 'clarification',
-            width: 200,
-            resizable: true,
-            sortable: true,
-            filter: true,
-            tooltipField: 'clarification',
-            cellRenderer: function(params) {{
-                if (params.value === 'Resolved') {{
-                    return '<span class="text-emerald-700 fw-medium"><i class="bi bi-check-circle-fill me-1"></i>Resolved</span>';
-                }}
-                return params.value || '—';
-            }}
-        }},
-        {{
-            headerName: 'CONFIDENCE',
-            field: 'classification_confidence',
-            width: 120,
-            resizable: true,
-            sortable: true,
-            filter: true,
-            cellRenderer: function(params) {{
-                const conf = (params.value || 'medium').toLowerCase();
-                const cls = 'conf-pill conf-' + conf;
-                return '<span class="' + cls + '">' + conf.toUpperCase() + '</span>';
-            }}
-        }},
-        {{
-            headerName: 'ORIGIN',
-            field: 'origin_country',
-            width: 100,
-            resizable: true,
-            sortable: true,
-            filter: true
-        }},
-        {{
-            headerName: 'VALUE',
-            field: 'invoice_value',
-            width: 100,
-            resizable: true,
-            sortable: true,
-            filter: 'agNumberColumnFilter',
-            type: 'numericColumn',
-            cellClass: 'cell-numeric',
-            valueFormatter: function(params) {{
-                if (params.value === null || params.value === undefined) return '—';
-                return params.value.toFixed(2);
-            }}
-        }},
-        {{
-            headerName: 'DUTY €',
-            field: 'duty_amount',
-            width: 100,
-            resizable: true,
-            sortable: true,
-            filter: 'agNumberColumnFilter',
-            type: 'numericColumn',
-            cellClass: 'cell-numeric font-weight-semibold',
-            valueFormatter: function(params) {{
-                if (params.value === null || params.value === undefined) return '—';
-                return params.value.toFixed(2);
-            }}
-        }}
-    ];
-
-    // Row data from items
-    const rowData = {json.dumps([
-        {
-            'select': False,
-            'description': d.get('description', ''),
-            'taric_code': d.get('taric_code', ''),
-            'clarification': 'Resolved' if d.get('resolution_status') == 'resolved' else (d.get('clarification') or d.get('clarification_needed') or ''),
-            'classification_confidence': (d.get('classification_confidence', 'medium').name if hasattr(d.get('classification_confidence'), 'name') else d.get('classification_confidence', 'medium')).lower(),
-            'origin_country': d.get('origin_country') or '—',
-            'invoice_value': d.get('invoice_value'),
-            'duty_amount': d.get('duty_amount'),
-            'approved': d.get('approved', False),
-            'idx': idx
-        } for idx, item in enumerate(items)
-        for d in [item if isinstance(item, dict) else (item.model_dump() if hasattr(item, "model_dump") else item.dict())]
-    ])};
-
-    // Grid options
-    const gridOptions = {{
-        columnDefs: columnDefs,
-        rowData: rowData,
-        rowHeight: 48,
-        headerHeight: 40,
-        defaultColDef: {{
-            resizable: true,
-            sortable: true,
-            filter: true
-        }},
-        enableBrowserTooltips: true,
-        tooltipShowDelay: 0,
-        tooltipHideDelay: 2000,
-        rowSelection: 'multiple',
-        suppressRowClickSelection: false,
-        getRowId: function(params) {{
-            return params.data.idx.toString();
-        }},
-        onRowClicked: function(event) {{
-            const idx = event.data.idx;
-            htmx.ajax('GET', '/batch/item/{job_id}/' + idx + '/detail', '#detail-panel-container');
-        }},
-        onSelectionChanged: function(event) {{
-            const selectedRows = gridOptions.api.getSelectedRows();
-            const btn = document.getElementById('approve-selected-btn');
-            if (btn) {{
-                btn.disabled = selectedRows.length === 0;
-            }}
-            document.querySelectorAll('input[name="approve_idx"]').forEach(function(el) {{
-                el.remove();
-            }});
-            selectedRows.forEach(function(row) {{
-                const hidden = document.createElement('input');
-                hidden.type = 'hidden';
-                hidden.name = 'approve_idx';
-                hidden.value = row.idx;
-                if (btn && btn.parentNode) {{
-                    btn.parentNode.appendChild(hidden);
-                }}
-            }});
-        }},
-        onGridReady: function(params) {{
-            params.api.sizeColumnsToFit();
-        }}
-    }};
-
-    // Initialize grid
-    const gridDiv = document.getElementById('review-ag-grid');
-    if (gridDiv && typeof agGrid !== 'undefined') {{
-        new agGrid.Grid(gridDiv, gridOptions);
-        
-        // Store reference for SSE updates
-        window.reviewGridApi = gridOptions.api;
-    }}
-
-    // Expose filter function globally
-    window.filterTableByConfidence = function(jobId, confidence) {{
-        if (!window.reviewGridApi) return;
-        const filterInstance = window.reviewGridApi.getFilterInstance('classification_confidence');
-        if (confidence === 'all') {{
-            filterInstance.setModel(null);
-        }} else {{
-            filterInstance.setModel({{
-                type: 'equals',
-                filter: confidence
-            }});
-        }}
-        window.reviewGridApi.onFilterChanged();
-    }};
-}})();
-"""),
+                    Script(_build_review_grid_script(job_id, items, is_progressive=True)),
                     cls="flex-1 overflow-auto ag-grid-container",
                 ),
                 cls="vibe-batch-table-col",
