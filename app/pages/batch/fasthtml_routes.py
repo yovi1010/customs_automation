@@ -298,9 +298,9 @@ def ItemDetailPanel(
     duty_amount = d.get("duty_amount")
     origin_country = d.get("origin_country", "N/A")
 
-    # Format duty values — None means origin is missing (blocked calculation)
-    duty_rate_display = f"{duty_rate:.2f}%" if duty_rate is not None else "⚠️ Pending — Origin Required"
-    duty_amount_display = f"€ {duty_amount:,.2f}" if duty_amount is not None else "⚠️ Pending — Origin Required"
+    # Format duty values — None means duty lookup was blocked
+    duty_rate_display = f"{duty_rate:.2f}%" if duty_rate is not None else "⚠️ Pending — Duty Rate Unavailable"
+    duty_amount_display = f"€ {duty_amount:,.2f}" if duty_amount is not None else "⚠️ Pending — Duty Rate Unavailable"
 
     # Reviewed status
     is_reviewed = d.get("status") == "reviewed" or d.get("reviewed_at") is not None
@@ -647,7 +647,7 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                     Td(
                         "⚠️ Pending" if d.get("duty_amount") is None else str(d.get("duty_amount") or "—"),
                         cls="text-end",
-                        style="font-weight: 600;",
+                        style="font-weight: 600; color: #b45309;" if d.get("duty_amount") is None else "font-weight: 600;",
                     ),
                     hx_get=f"/batch/item/{job_id}/{idx}/detail",
                     hx_target="#detail-panel-container",

@@ -556,16 +556,25 @@ class ValuationOrchestrator:
                 result.total_landed_cost = result.customs_value + result.duty_amount
                 result.notes.append(f"Duty Rate: {result.duty_rate}% (TARIC {taric_code}, Origin {origin_country})")
             else:
-                result.duty_rate = Decimal("0.0")
-                result.duty_amount = Decimal("0.0")
-                result.total_landed_cost = result.customs_value
+                result.duty_rate = None
+                result.duty_amount = None
+                result.total_landed_cost = None
+                result.notes.append(
+                    "BLOCKED: TARIC duty lookup returned no result. This may indicate a network "
+                    "error, a non-declarable code, or a specific/compound duty that requires "
+                    "manual determination. Cannot produce a compliant landed cost without a "
+                    "confirmed duty rate."
+                )
 
         except Exception as e:
             logger.warning(f"Failed to calculate duty: {e}")
-            result.duty_rate = Decimal("0.0")
-            result.duty_amount = Decimal("0.0")
-            result.total_landed_cost = result.customs_value
-            result.notes.append("Duty calculation failed.")
+            result.duty_rate = None
+            result.duty_amount = None
+            result.total_landed_cost = None
+            result.notes.append(
+                f"BLOCKED: Duty calculation failed due to an error ({e}). "
+                "Cannot produce a compliant landed cost without a confirmed duty rate."
+            )
 
         return result
 

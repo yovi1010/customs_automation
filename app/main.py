@@ -1339,7 +1339,7 @@ def get(job_id: str):
         conf = d.get("classification_confidence", "N/A")
         if hasattr(conf, "value"):
             conf = conf.value
-        csv_data += f"{d.get('line_number', '')},{d.get('description', '')},{d.get('taric_code', '')},{conf},{d.get('origin_country', '')},{d.get('invoice_value', '')},{d.get('duty_rate', '0')},{d.get('duty_amount', '0')}\n"
+        csv_data += f"{d.get('line_number', '')},{d.get('description', '')},{d.get('taric_code', '')},{conf},{d.get('origin_country', '')},{d.get('invoice_value', '')},{d.get('duty_rate', 'BLOCKED')},{d.get('duty_amount', 'BLOCKED')}\n"
 
     return PlainTextResponse(
         content=csv_data,

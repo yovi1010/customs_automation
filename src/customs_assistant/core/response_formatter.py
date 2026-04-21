@@ -47,7 +47,7 @@ _Започнете нова сесия за анализ на друг прод
 - **Митническа стойност:** {float(val.customs_value):,.2f} {val.currency}
 
 ### ⚠️ Мито
-_Данните за митото са блокирани — изисква се държава на произход._
+_Данните за митото са блокирани — изисква се държава на произход или тарифната справка не успя._
 
 ---
 _Започнете нова сесия за анализ на друг продукт._
@@ -84,7 +84,7 @@ _Start a new session to analyze another product._
 - **Customs Value:** {float(val.customs_value):,.2f} {val.currency}
 
 ### ⚠️ Duties
-_Duty calculation is blocked — country of origin is required._
+_Duty calculation is blocked — country of origin is required or TARIC duty lookup was unavailable._
 
 ---
 _Start a new session to analyze another product._
