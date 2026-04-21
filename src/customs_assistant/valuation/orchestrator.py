@@ -204,15 +204,13 @@ class ValuationOrchestrator:
                     val_input.warnings.append(f"Relationship assessment: Determined not related ({reasoning})")
 
             if val_input.base_price <= 0:
-                raise ValueError("Base price must be greater than 0")
+                raise ValueError("BLOCKED: Invoice base price could not be determined from the document. Please provide the total invoice value manually.")
 
             return val_input
 
         except Exception as e:
             logger.error(f"Error collecting missing data: {e}")
-            # If we fail to extract or validate, re-raise if it was a validation error,
-            # otherwise allow fallback or raise generic error
-            if "Base price must be greater than 0" in str(e):
+            if "BLOCKED" in str(e):
                 raise
             raise ValueError(f"Failed to process missing data: {str(e)}")
 
@@ -330,8 +328,18 @@ class ValuationOrchestrator:
                 if hasattr(deductions, norm_key):
                     setattr(deductions, norm_key, Decimal(str(val)))
         
+        # VAL-106: Block calculation when base price is missing, zero, or negative.
+        # A zero/missing price silently produces a €0 customs declaration —
+        # a compliance risk exposing importers to post-clearance recovery.
+        raw_price = analysis.base_price
+        if raw_price is None or float(raw_price) <= 0:
+            raise ValueError(
+                "BLOCKED: Invoice base price could not be determined from the document. "
+                "Please provide the total invoice value manually."
+            )
+
         return ValuationInput(
-            base_price=Decimal(str(analysis.base_price or 0)),
+            base_price=Decimal(str(raw_price)),
             currency=analysis.currency or "EUR",
             invoice_date=inv_date,
             incoterm=analysis.incoterm,
@@ -345,7 +353,7 @@ class ValuationOrchestrator:
         )
 
     async def calculate(
-        self, 
+        self,
         input_data: Union[ValuationInput, InvoiceAnalysis],
         item_info: Item
     ) -> ValuationResult:
@@ -354,9 +362,21 @@ class ValuationOrchestrator:
         """
         # Convert InvoiceAnalysis to ValuationInput if needed
         if isinstance(input_data, InvoiceAnalysis):
-            val_input = self._create_valuation_input(input_data)
+            try:
+                val_input = self._create_valuation_input(input_data)
+            except ValueError as e:
+                # VAL-106: base price missing/zero — cannot proceed.
+                return self._create_failure_result(str(e))
         else:
             val_input = input_data
+
+        # VAL-106: Guard against zero/negative base_price passed directly
+        # (e.g. from batch flow or conversation handler)
+        if val_input.base_price is not None and val_input.base_price <= 0:
+            return self._create_failure_result(
+                "BLOCKED: Invoice base price could not be determined from the document. "
+                "Please provide the total invoice value manually."
+            )
             
         # Enrich with Incoterm Preprocessor (adds freight/insurance based on Incoterm)
         val_input = self.incoterm_preprocessor.enrich(val_input)

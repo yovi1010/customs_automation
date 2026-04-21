@@ -61,7 +61,7 @@ async def test_collect_missing_data_validation_error(orchestrator, mock_llm_prov
 
     user_response = "I don't know the price."
 
-    with pytest.raises(ValueError, match="Base price must be greater than 0"):
+    with pytest.raises(ValueError, match="BLOCKED.*base price"):
         await orchestrator.collect_missing_data(initial_analysis, user_response)
 
 @pytest.mark.asyncio

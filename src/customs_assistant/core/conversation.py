@@ -745,15 +745,36 @@ class ConversationHandler:
     ) -> AssistantResponse:
         if not val_input:
             if session.invoice_analysis:
+                raw_price = session.invoice_analysis.base_price
+                # VAL-106: Block if base price is missing or zero
+                if raw_price is None or float(raw_price) <= 0:
+                    msg = "BLOCKED: Invoice base price could not be determined from the document. Please provide the total invoice value manually."
+                    return AssistantResponse(
+                        stage=SessionStage.VALUATION,
+                        message=msg,
+                        classification=session.classification,
+                        ecj_rulings=session.ecj_rulings,
+                        origin=session.origin,
+                        needs_input=True,
+                        input_prompt=msg,
+                    )
                 val_input = ValuationInput(
-                    base_price=session.invoice_analysis.base_price or 0,
+                    base_price=raw_price,
                     currency=session.invoice_analysis.currency or "EUR",
                     invoice_date=date.today(),
                     incoterm=session.invoice_analysis.incoterm or "CIF",
                 )
             else:
-                val_input = ValuationInput(
-                    base_price=0, currency="EUR", invoice_date=date.today()
+                # No analysis at all — ask for the invoice value
+                msg = "BLOCKED: Invoice base price could not be determined from the document. Please provide the total invoice value manually."
+                return AssistantResponse(
+                    stage=SessionStage.VALUATION,
+                    message=msg,
+                    classification=session.classification,
+                    ecj_rulings=session.ecj_rulings,
+                    origin=session.origin,
+                    needs_input=True,
+                    input_prompt=msg,
                 )
 
         # Sync back to context for the formatter
