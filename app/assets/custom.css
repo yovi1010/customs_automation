@@ -2134,6 +2134,14 @@ a.navbar-brand-custom {
     max-width: 420px !important;
     min-width: 0 !important;
     overflow: hidden !important;
+    background: white !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    border-radius: var(--radius-lg) !important;
+    box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1) !important;
+    display: flex !important;
+    flex-direction: column !important;
+    height: 100% !important;
+    animation: vibe-slide-in-right 0.3s cubic-bezier(0.4, 0, 0.2, 1) forwards !important;
 }
 
 @keyframes vibe-slide-in-right {
