@@ -857,8 +857,8 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
         defaultColDef: {{
             resizable: true,
             sortable: true,
-            filter: true,
-            menuTabs: ['filterMenuTab', 'generalMenuTab', 'columnsMenuTab']
+            filter: false,
+            suppressMenu: true
         }},
         enableBrowserTooltips: true,
         tooltipShowDelay: 0,

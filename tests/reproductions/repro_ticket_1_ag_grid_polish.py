@@ -68,8 +68,8 @@ def test_cell_editor_css():
         css_file = ROOT_DIR / "app" / "assets" / "custom.css"
         content = read_file(css_file)
         
-        # Check for cell editor styling
-        assert ".ag-cell-edit-input" in content, ".ag-cell-edit-input class not found"
+        # Check for cell editor styling (AG Grid's actual class is ag-input-field-input)
+        assert ".ag-input-field-input" in content, ".ag-input-field-input class not found"
         
         # Check typography per DESIGN.md (14px / Regular / Slate-700)
         assert "font-size: 14px" in content, "Cell editor font size not 14px"
@@ -141,18 +141,42 @@ def test_editable_column_fields():
         print(f"FAIL: Error checking specific editable fields: {e}")
         return False
 
+def test_default_col_def():
+    """Test that defaultColDef also has filter disabled."""
+    print("\nTesting defaultColDef filter configuration...")
+
+    try:
+        routes_file = ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py"
+        content = read_file(routes_file)
+
+        default_start = content.find("defaultColDef:")
+        default_end = content.find("}},", default_start)
+        default_section = content[default_start:default_end]
+
+        assert "filter: false" in default_section, "defaultColDef does not have filter: false"
+        assert "suppressMenu: true" in default_section, "defaultColDef does not have suppressMenu: true"
+        assert "filter: true" not in default_section, "defaultColDef still has filter: true"
+
+        print("PASS: defaultColDef has filter: false and suppressMenu: true")
+        return True
+    except Exception as e:
+        print(f"FAIL: Error checking defaultColDef: {e}")
+        return False
+
+
 def main():
     print("=" * 60)
     print("AG Grid Configuration Polish - Ticket 1 Tests")
     print("=" * 60)
-    
+
     all_passed = True
-    
+
     all_passed &= test_filters_disabled()
     all_passed &= test_editable_columns()
     all_passed &= test_cell_editor_css()
     all_passed &= test_no_filter_icons()
     all_passed &= test_editable_column_fields()
+    all_passed &= test_default_col_def()
     
     print("\n" + "=" * 60)
     if all_passed:

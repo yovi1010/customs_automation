@@ -3208,7 +3208,7 @@ a.navbar-brand-custom {
 }
 
 /* Cell Editor Styling - per DESIGN.md typography (14px / Regular / Slate-700) */
-.ag-grid-container .ag-theme-alpine .ag-cell-edit-input {
+.ag-grid-container .ag-theme-alpine .ag-input-field-input {
     font-size: 14px !important;
     font-weight: 400 !important;
     color: #334155 !important;
@@ -3220,7 +3220,7 @@ a.navbar-brand-custom {
     outline: none !important;
 }
 
-.ag-grid-container .ag-theme-alpine .ag-cell-edit-input:focus {
+.ag-grid-container .ag-theme-alpine .ag-input-field-input:focus {
     border-color: #1d4ed8 !important;
     box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1) !important;
 }
