@@ -3015,6 +3015,174 @@ a.navbar-brand-custom {
 }
 
 /* ============================================
+   REVIEW TABLE — AG GRID STYLING
+   ============================================ */
+
+/* AG Grid Container */
+.ag-grid-container {
+    background: white !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    overflow: hidden !important;
+}
+
+/* Review Table AG Grid Theme */
+.ag-grid-container .ag-theme-alpine {
+    --ag-header-background-color: #F8FAFC !important;
+    --ag-header-foreground-color: #64748B !important;
+    --ag-header-column-separator-color: #E2E8F0 !important;
+    --ag-row-hover-color: #EFF6FF !important;
+    --ag-selected-row-background-color: #EFF6FF !important;
+    --ag-font-size: 13px !important;
+    --ag-row-height: 48px !important;
+    --ag-header-height: 40px !important;
+    --ag-border-color: #E2E8F0 !important;
+    --ag-checkbox-checked-color: #2563EB !important;
+    --ag-background-color: #FFFFFF !important;
+    --ag-foreground-color: #334155 !important;
+}
+
+/* Header Styling per DESIGN.md */
+.ag-grid-container .ag-theme-alpine .ag-header {
+    background-color: #F8FAFC !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+}
+
+.ag-grid-container .ag-theme-alpine .ag-header-cell {
+    background-color: #F8FAFC !important;
+    padding: 0 12px !important;
+}
+
+.ag-grid-container .ag-theme-alpine .ag-header-cell-text {
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    letter-spacing: 0.05em !important;
+    text-transform: uppercase !important;
+    color: #64748B !important;
+    font-family: 'Inter', system-ui, sans-serif !important;
+}
+
+/* Header hover effect */
+.ag-grid-container .ag-theme-alpine .ag-header-cell:hover {
+    background-color: #F1F5F9 !important;
+}
+
+/* Column resize handle */
+.ag-grid-container .ag-theme-alpine .ag-header-cell-resize {
+    width: 4px !important;
+    background-color: transparent !important;
+    cursor: col-resize !important;
+}
+
+.ag-grid-container .ag-theme-alpine .ag-header-cell-resize:hover {
+    background-color: #2563EB !important;
+}
+
+/* Cell styling */
+.ag-grid-container .ag-theme-alpine .ag-cell {
+    font-size: 13px !important;
+    color: #334155 !important;
+    font-family: 'Inter', system-ui, sans-serif !important;
+    padding: 0 12px !important;
+    line-height: 48px !important;
+    border-right: 1px solid #F1F5F9 !important;
+}
+
+.ag-grid-container .ag-theme-alpine .ag-cell:last-child {
+    border-right: none !important;
+}
+
+/* Description cell - allow text truncation with ellipsis */
+.ag-grid-container .ag-theme-alpine .ag-cell.cell-description {
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+}
+
+/* Monospace font for TARIC codes */
+.ag-grid-container .ag-theme-alpine .ag-cell.cell-monospace {
+    font-family: 'JetBrains Mono', 'SF Mono', monospace !important;
+    color: #4B5563 !important;
+    font-weight: 500 !important;
+}
+
+/* Numeric cells - right aligned */
+.ag-grid-container .ag-theme-alpine .ag-cell.cell-numeric {
+    text-align: right !important;
+    font-family: 'JetBrains Mono', 'SF Mono', monospace !important;
+}
+
+.ag-grid-container .ag-theme-alpine .ag-cell.font-weight-semibold {
+    font-weight: 600 !important;
+}
+
+/* Confidence pill within AG Grid cell */
+.ag-grid-container .ag-theme-alpine .conf-pill {
+    display: inline-flex !important;
+    align-items: center !important;
+    padding: 0.25rem 0.625rem !important;
+    border-radius: 9999px !important;
+    font-size: 11px !important;
+    font-weight: 700 !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.025em !important;
+}
+
+/* Row hover effect */
+.ag-grid-container .ag-theme-alpine .ag-row:hover {
+    background-color: #EFF6FF !important;
+}
+
+.ag-grid-container .ag-theme-alpine .ag-row.ag-row-selected {
+    background-color: #EFF6FF !important;
+    border-left: 3px solid #2563EB !important;
+}
+
+/* Checkbox column */
+.ag-grid-container .ag-theme-alpine .ag-checkbox-input-wrapper {
+    width: 16px !important;
+    height: 16px !important;
+}
+
+.ag-grid-container .ag-theme-alpine .ag-checkbox-input-wrapper.ag-checked::after {
+    color: #2563EB !important;
+}
+
+/* Tooltip styling */
+.ag-grid-container .ag-theme-alpine .ag-tooltip {
+    background-color: #1E293B !important;
+    color: white !important;
+    font-size: 13px !important;
+    padding: 8px 12px !important;
+    border-radius: 6px !important;
+    max-width: 400px !important;
+    line-height: 1.5 !important;
+    box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1) !important;
+}
+
+/* Filter menu styling */
+.ag-grid-container .ag-theme-alpine .ag-menu {
+    border-radius: 8px !important;
+    box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1) !important;
+    border: 1px solid #E2E8F0 !important;
+}
+
+/* Loading overlay */
+.ag-grid-container .ag-theme-alpine .ag-overlay-loading-center {
+    background-color: white !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    padding: 24px !important;
+    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1) !important;
+}
+
+/* Empty state */
+.ag-grid-container .ag-theme-alpine .ag-overlay-no-rows-center {
+    color: #64748B !important;
+    font-size: 14px !important;
+}
+
+/* ============================================
    BATCH VERIFY — FORMATTED MARKDOWN PREVIEW
    ============================================ */
 .ocr-markdown-preview {

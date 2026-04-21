@@ -7,6 +7,7 @@ from customs_assistant.batch.models import (
     ConfidenceLevel,
     JobStatus,
 )
+import json
 
 # Bootstrap Helper Components
 Card = lambda *c, **kwargs: Div(
@@ -710,6 +711,187 @@ def ReviewProgressOob(job_id: str, job) -> tuple:
     return poller, Template(header, tbody)
 
 
+def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = False) -> str:
+    """Return the JS that initialises the review AG Grid.
+
+    Shared by ReviewTable and ProgressiveReviewTable so column definitions,
+    event handlers, and filter helpers stay in one place.
+    """
+    row_data_json = json.dumps([
+        {
+            'select': False,
+            'description': d.get('description', ''),
+            'taric_code': d.get('taric_code', ''),
+            'clarification': 'Resolved' if d.get('resolution_status') == 'resolved' else (d.get('clarification') or d.get('clarification_needed') or ''),
+            'classification_confidence': (d.get('classification_confidence', 'medium').name if hasattr(d.get('classification_confidence'), 'name') else d.get('classification_confidence', 'medium')).lower(),
+            'origin_country': d.get('origin_country') or '—',
+            'invoice_value': d.get('invoice_value'),
+            'duty_amount': d.get('duty_amount'),
+            'approved': d.get('approved', False),
+            'idx': idx,
+        }
+        for idx, item in enumerate(items)
+        for d in [item if isinstance(item, dict) else (item.model_dump() if hasattr(item, 'model_dump') else item.dict())]
+    ])
+    get_row_id = "getRowId: function(params) { return params.data.idx.toString(); }," if is_progressive else ""
+    return f"""
+(function() {{
+    const columnDefs = [
+        {{
+            headerName: '',
+            field: 'select',
+            width: 40,
+            checkboxSelection: true,
+            headerCheckboxSelection: true,
+            resizable: false,
+            sortable: false,
+            filter: false,
+            pinned: 'left'
+        }},
+        {{
+            headerName: 'DESCRIPTION',
+            field: 'description',
+            flex: 3,
+            minWidth: 250,
+            resizable: true,
+            sortable: true,
+            filter: true,
+            tooltipField: 'description',
+            cellClass: 'cell-description'
+        }},
+        {{
+            headerName: 'TARIC',
+            field: 'taric_code',
+            width: 120,
+            resizable: true,
+            sortable: true,
+            filter: true,
+            cellClass: 'cell-monospace'
+        }},
+        {{
+            headerName: 'CLARIFICATION NEEDED',
+            field: 'clarification',
+            width: 200,
+            resizable: true,
+            sortable: true,
+            filter: true,
+            tooltipField: 'clarification',
+            cellRenderer: function(params) {{
+                if (params.value === 'Resolved') {{
+                    return '<span class="text-emerald-700 fw-medium"><i class="bi bi-check-circle-fill me-1"></i>Resolved</span>';
+                }}
+                return params.value || '—';
+            }}
+        }},
+        {{
+            headerName: 'CONFIDENCE',
+            field: 'classification_confidence',
+            width: 120,
+            resizable: true,
+            sortable: true,
+            filter: true,
+            cellRenderer: function(params) {{
+                const conf = (params.value || 'medium').toLowerCase();
+                return '<span class="conf-pill conf-' + conf + '">' + conf.toUpperCase() + '</span>';
+            }}
+        }},
+        {{
+            headerName: 'ORIGIN',
+            field: 'origin_country',
+            width: 100,
+            resizable: true,
+            sortable: true,
+            filter: true
+        }},
+        {{
+            headerName: 'VALUE',
+            field: 'invoice_value',
+            width: 100,
+            resizable: true,
+            sortable: true,
+            filter: 'agNumberColumnFilter',
+            type: 'numericColumn',
+            cellClass: 'cell-numeric',
+            valueFormatter: function(params) {{
+                if (params.value === null || params.value === undefined) return '—';
+                return params.value.toFixed(2);
+            }}
+        }},
+        {{
+            headerName: 'DUTY €',
+            field: 'duty_amount',
+            width: 100,
+            resizable: true,
+            sortable: true,
+            filter: 'agNumberColumnFilter',
+            type: 'numericColumn',
+            cellClass: 'cell-numeric font-weight-semibold',
+            valueFormatter: function(params) {{
+                if (params.value === null || params.value === undefined) return '—';
+                return params.value.toFixed(2);
+            }}
+        }}
+    ];
+
+    const rowData = {row_data_json};
+
+    const gridOptions = {{
+        columnDefs: columnDefs,
+        rowData: rowData,
+        rowHeight: 48,
+        headerHeight: 40,
+        defaultColDef: {{
+            resizable: true,
+            sortable: true,
+            filter: true,
+            menuTabs: ['filterMenuTab', 'generalMenuTab', 'columnsMenuTab']
+        }},
+        enableBrowserTooltips: true,
+        tooltipShowDelay: 0,
+        tooltipHideDelay: 2000,
+        rowSelection: 'multiple',
+        {get_row_id}
+        onRowClicked: function(event) {{
+            htmx.ajax('GET', '/batch/item/{job_id}/' + event.data.idx + '/detail', '#detail-panel-container');
+        }},
+        onSelectionChanged: function(event) {{
+            const selectedRows = window.reviewGridApi ? window.reviewGridApi.getSelectedRows() : [];
+            const btn = document.getElementById('approve-selected-btn');
+            if (btn) btn.disabled = selectedRows.length === 0;
+            document.querySelectorAll('input[name="approve_idx"]').forEach(function(el) {{ el.remove(); }});
+            selectedRows.forEach(function(row) {{
+                const hidden = document.createElement('input');
+                hidden.type = 'hidden';
+                hidden.name = 'approve_idx';
+                hidden.value = row.idx;
+                if (btn && btn.parentNode) btn.parentNode.appendChild(hidden);
+            }});
+        }},
+        onGridReady: function(params) {{
+            params.api.sizeColumnsToFit();
+        }}
+    }};
+
+    const gridDiv = document.getElementById('review-ag-grid');
+    if (gridDiv && typeof agGrid !== 'undefined') {{
+        new agGrid.Grid(gridDiv, gridOptions);
+        window.reviewGridApi = gridOptions.api;
+    }}
+
+    window.filterTableByConfidence = function(jobId, confidence) {{
+        if (!window.reviewGridApi) return;
+        const filterInstance = window.reviewGridApi.getFilterInstance('classification_confidence');
+        if (confidence === 'all') {{
+            filterInstance.setModel(null);
+        }} else {{
+            filterInstance.setModel({{ type: 'equals', filter: confidence }});
+        }}
+        window.reviewGridApi.onFilterChanged();
+    }};
+}})();
+"""
+
+
 def ReviewTable(
     job_id: str,
     items: list,
@@ -815,25 +997,11 @@ def ReviewTable(
                         ),
                         cls="summary-bar",
                     ),
-                    # Table
+                    # AG Grid Table
                     Div(
-                        Table(
-                            Thead(
-                                Tr(
-                                    Th(style="width:40px;"),
-                                    Th("Description"),
-                                    Th("TARIC"),
-                                    Th("Clarification Needed"),
-                                    Th("CONFIDENCE"),
-                                    Th("Origin"),
-                                    Th("Value", cls="text-end"),
-                                    Th("Duty €", cls="text-end"),
-                                )
-                            ),
-                            Tbody(*rows, id="review-table-body"),
-                            cls="review-table",
-                        ),
-                        cls="flex-1 overflow-auto",
+                        Div(id="review-ag-grid", cls="ag-theme-alpine", style="height: 100%; width: 100%;"),
+                        Script(_build_review_grid_script(job_id, items, is_progressive=False)),
+                        cls="flex-1 overflow-auto ag-grid-container",
                     ),
                     cls="vibe-batch-table-col",
                 ),
@@ -1874,23 +2042,33 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         
         eventSource.addEventListener('item', function(e) {{
             const data = JSON.parse(e.data);
+            const item = data.item;
             const index = data.index;
-            const html = data.html;
             
-            // Find and replace skeleton row with real data
-            const skeletonRow = document.getElementById(`skeleton-row-${{index}}`);
-            if (skeletonRow) {{
-                const tempDiv = document.createElement('tbody');
-                tempDiv.innerHTML = html;
-                const newRow = tempDiv.firstElementChild;
-                newRow.id = `row-${{index}}`;
-                newRow.classList.add('row-enter-animation');
-                skeletonRow.parentNode.replaceChild(newRow, skeletonRow);
-                
-                // Remove animation class after animation completes
-                setTimeout(() => {{
-                    newRow.classList.remove('row-enter-animation');
-                }}, 300);
+            // Update AG Grid row data using the API
+            if (window.reviewGridApi) {{
+                const rowNode = window.reviewGridApi.getRowNode(index.toString());
+                if (rowNode) {{
+                    // Prepare the row data
+                    const rowData = {{
+                        select: item.approved || false,
+                        description: item.description || '',
+                        taric_code: item.taric_code || '',
+                        clarification: item.resolution_status === 'resolved' ? 'Resolved' : (item.clarification || item.clarification_needed || ''),
+                        classification_confidence: (item.classification_confidence || 'medium').toLowerCase(),
+                        origin_country: item.origin_country || '—',
+                        invoice_value: item.invoice_value,
+                        duty_amount: item.duty_amount,
+                        approved: item.approved || false,
+                        idx: index
+                    }};
+                    
+                    // Update the row
+                    rowNode.setData(rowData);
+                    
+                    // Flash the row for visual feedback
+                    window.reviewGridApi.flashCells({{ rowNodes: [rowNode] }});
+                }}
             }}
         }});
         
@@ -2004,24 +2182,11 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                     ),
                     cls="d-flex justify-content-between align-items-center px-4 py-3 border-bottom",
                 ),
+                # AG Grid Table with progressive loading
                 Div(
-                    Table(
-                        Thead(
-                            Tr(
-                                Th(style="width:40px;"),
-                                Th("Description"),
-                                Th("TARIC"),
-                                Th("Clarification Needed"),
-                                Th("CONFIDENCE"),
-                                Th("Origin"),
-                                Th("Value", cls="text-end"),
-                                Th("Duty €", cls="text-end"),
-                            )
-                        ),
-                        Tbody(*rows, id="review-table-body"),
-                        cls="review-table",
-                    ),
-                    cls="flex-1 overflow-auto",
+                    Div(id="review-ag-grid", cls="ag-theme-alpine", style="height: 100%; width: 100%;"),
+                    Script(_build_review_grid_script(job_id, items, is_progressive=True)),
+                    cls="flex-1 overflow-auto ag-grid-container",
                 ),
                 cls="vibe-batch-table-col",
             ),

@@ -63,7 +63,9 @@ def test_sse_script_in_template():
         assert "eventSource.addEventListener('progress'" in content, "Progress event handler not found"
         assert "eventSource.addEventListener('complete'" in content, "Complete event handler not found"
         assert 'eta_seconds' in content, "ETA seconds not handled"
-        assert 'row-enter-animation' in content, "Row enter animation class not used"
+        # Row updates now go through the AG Grid API rather than DOM swapping
+        assert 'reviewGridApi' in content, "AG Grid API reference not found in SSE handler"
+        assert 'flashCells' in content, "AG Grid flashCells not used for row update feedback"
         
         print("PASS: SSE script is properly defined")
         return True
