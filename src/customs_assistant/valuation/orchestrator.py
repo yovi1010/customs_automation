@@ -582,13 +582,20 @@ class ValuationOrchestrator:
                 # Fallback to EUR if conversion fails
                 target_currency = "EUR"
         
+        notes = [
+            f"Based on historical record: {historical_result.matched_record.taric_code}",
+            f"Record quantity: {historical_result.matched_record.quantity}, "
+            f"Record value: {historical_result.matched_record.customs_value_eur} EUR",
+        ]
+        if historical_result.quantity_mismatch_warning:
+            notes.append(historical_result.quantity_mismatch_warning)
+
         return ValuationResult(
             transaction_value=Decimal("0"), # Not applicable
             currency=target_currency,
             customs_value=final_value,
             valuation_method=historical_result.method,
-            notes=[f"Based on historical record: {historical_result.matched_record.taric_code}", 
-                   f"Scaled by {historical_result.adjustment_factor:.2f}x"],
+            notes=notes,
             fallback_reason=None
         )
 

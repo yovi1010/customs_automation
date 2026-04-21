@@ -120,9 +120,10 @@ async def test_calculate_method_a_failure_fallback_b(orchestrator, mock_calculat
     
     # Method B succeeds
     mock_historical_repo.find_identical.return_value = MethodBResult(
-        matched_record=MagicMock(),
+        matched_record=MagicMock(customs_value_eur=Decimal("110.0"), quantity=Decimal("100")),
         adjusted_value_eur=Decimal("110.0"),
-        adjustment_factor=Decimal("1.1")
+        adjustment_factor=None,
+        quantity_mismatch_warning=None
     )
     
     result = await orchestrator.calculate(input_data, item_info)
@@ -261,7 +262,8 @@ async def test_calculate_method_f_flexible_b(orchestrator, mock_calculator, mock
                 unit="kg"
             ),
             adjusted_value_eur=Decimal("1100"),
-            adjustment_factor=Decimal("1.0")
+            adjustment_factor=None,
+            quantity_mismatch_warning=None
         )
     ]
     mock_historical_repo.find_similar.return_value = None

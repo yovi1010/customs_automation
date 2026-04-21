@@ -136,6 +136,12 @@ class CustomsConfig(BaseModel):
         default=os.getenv("MISTRAL_API_KEY")
     )
 
+    # Quantity mismatch threshold for Method B/C (UCC compliance)
+    # If query and record quantities differ by more than this percentage, a warning is emitted.
+    quantity_mismatch_threshold_pct: float = Field(
+        default=float(os.getenv("CUSTOMS_QUANTITY_MISMATCH_THRESHOLD", "20"))
+    )
+
     # ECB Exchange Rates
     ecb: ECBConfig = Field(default_factory=ECBConfig)
 
