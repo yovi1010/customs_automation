@@ -133,7 +133,7 @@ def test_custom_insurance_rate(base_input):
     # 1000 * 0.01 = 10.00
     assert result.additions.insurance == Decimal("10.00")
     assert result.insurance_estimated is True
-    assert any("fallback rate" in w.lower() for w in result.warnings)
+    assert any("fallback rate of 1%" in w.lower() for w in result.warnings)
 
 def test_insurance_rounding(base_input):
     preprocessor = IncotermPreprocessor()
