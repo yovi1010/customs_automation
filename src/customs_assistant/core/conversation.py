@@ -777,6 +777,12 @@ class ConversationHandler:
                     input_prompt=msg,
                 )
 
+        # VAL-106: If the price was manually provided after the LLM failed to extract it,
+        # flag the input for audit — the original extraction was zero or missing.
+        original_price = session.invoice_analysis.base_price if session.invoice_analysis else None
+        if original_price is None or float(original_price) <= 0:
+            val_input.requires_human_review = True
+
         # Sync back to context for the formatter
         session.conversation_context.invoice_value = float(val_input.base_price)
         session.conversation_context.currency = val_input.currency

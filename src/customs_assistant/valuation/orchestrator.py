@@ -380,7 +380,10 @@ class ValuationOrchestrator:
             
         # Enrich with Incoterm Preprocessor (adds freight/insurance based on Incoterm)
         val_input = self.incoterm_preprocessor.enrich(val_input)
-        
+
+        # VAL-106: Track whether the base price required human input
+        price_manually_provided = val_input.requires_human_review
+
         # --- Method A: Transaction Value ---
         logger.info("Attempting Method A (Transaction Value)...")
         core_result = None
@@ -535,6 +538,14 @@ class ValuationOrchestrator:
                 "All valuation methods (A through F) exhausted. "
                 "Methods D (Deductive), E (Computed), and F (Fall-back) are not yet automated. "
                 "Manual valuation is required per UCC Articles 74(2)-(3)."
+            )
+
+        # VAL-106: If the base price was manually provided after extraction failure,
+        # flag the result for audit review.
+        if price_manually_provided:
+            core_result.notes.append(
+                "WARNING: Base price was manually provided after automated extraction failed. "
+                "Confidence level is LOW. Human validation required before declaration."
             )
 
         # Enrich with duty calculation
