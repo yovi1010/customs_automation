@@ -3207,6 +3207,24 @@ a.navbar-brand-custom {
     font-size: 14px !important;
 }
 
+/* Cell Editor Styling - per DESIGN.md typography (14px / Regular / Slate-700) */
+.ag-grid-container .ag-theme-alpine .ag-input-field-input {
+    font-size: 14px !important;
+    font-weight: 400 !important;
+    color: #334155 !important;
+    font-family: 'Inter', system-ui, sans-serif !important;
+    padding: 4px 8px !important;
+    border: 2px solid #2563EB !important;
+    border-radius: 4px !important;
+    background-color: #FFFFFF !important;
+    outline: none !important;
+}
+
+.ag-grid-container .ag-theme-alpine .ag-input-field-input:focus {
+    border-color: #1d4ed8 !important;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1) !important;
+}
+
 /* ============================================
    BATCH VERIFY — FORMATTED MARKDOWN PREVIEW
    ============================================ */
@@ -3354,6 +3372,49 @@ a.navbar-brand-custom {
     max-width: 720px !important;
     margin-left: auto !important;
     margin-right: auto !important;
+}
+
+/* ============================================
+   BATCH REVIEW — AG GRID HEIGHT CHAIN
+   Mirrors the verification-container pattern.
+   AG Grid needs a concrete pixel height at every
+   ancestor — flex: 1 on a child of a block element
+   with no height collapses to 0px.
+   ============================================ */
+
+/* Activate full-viewport flex column when the review table is on screen */
+.batch-container:has(.review-table-card) {
+    min-height: calc(100dvh - 56px) !important;
+    display: flex !important;
+    flex-direction: column !important;
+}
+
+/* #batch-view fills all space below the workflow header */
+.batch-container:has(.review-table-card) #batch-view {
+    flex: 1 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    min-height: 0 !important;
+    margin-top: 0 !important;
+}
+
+/* The white card itself becomes a flex column so the grid area can grow */
+.review-table-card {
+    display: flex !important;
+    flex-direction: column !important;
+    flex: 1 !important;
+    min-height: 0 !important;
+}
+
+/* Progress / title header is pinned — never grows */
+#review-table-header {
+    flex-shrink: 0 !important;
+}
+
+/* AG Grid wrapper must fill its column flex parent (vibe-batch-table-col) */
+.ag-grid-container {
+    flex: 1 !important;
+    min-height: 0 !important;
 }
 
 /* ============================================

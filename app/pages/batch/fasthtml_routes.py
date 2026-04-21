@@ -724,7 +724,7 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             'description': d.get('description', ''),
             'taric_code': d.get('taric_code', ''),
             'clarification': 'Resolved' if d.get('resolution_status') == 'resolved' else (d.get('clarification') or d.get('clarification_needed') or ''),
-            'classification_confidence': (d.get('classification_confidence', 'medium').name if hasattr(d.get('classification_confidence'), 'name') else d.get('classification_confidence', 'medium')).lower(),
+            'classification_confidence': (d.get('classification_confidence', 'medium').name if hasattr(d.get('classification_confidence'), 'name') else (d.get('classification_confidence') or 'medium')).lower(),
             'origin_country': d.get('origin_country') or '—',
             'invoice_value': d.get('invoice_value'),
             'duty_amount': d.get('duty_amount'),
@@ -747,6 +747,7 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             resizable: false,
             sortable: false,
             filter: false,
+            suppressMenu: true,
             pinned: 'left'
         }},
         {{
@@ -756,7 +757,9 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             minWidth: 250,
             resizable: true,
             sortable: true,
-            filter: true,
+            filter: false,
+            suppressMenu: true,
+            editable: true,
             tooltipField: 'description',
             cellClass: 'cell-description'
         }},
@@ -766,7 +769,8 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             width: 120,
             resizable: true,
             sortable: true,
-            filter: true,
+            filter: false,
+            suppressMenu: true,
             cellClass: 'cell-monospace'
         }},
         {{
@@ -775,7 +779,8 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             width: 160,
             resizable: true,
             sortable: true,
-            filter: true,
+            filter: false,
+            suppressMenu: true,
             cellRenderer: function(params) {{
                 if (params.value === 'Resolved') {{
                     return '<span class="text-emerald-700 fw-medium"><i class="bi bi-check-circle-fill me-1"></i>Resolved</span>';
@@ -792,7 +797,8 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             width: 120,
             resizable: true,
             sortable: true,
-            filter: true,
+            filter: false,
+            suppressMenu: true,
             cellRenderer: function(params) {{
                 const conf = (params.value || 'medium').toLowerCase();
                 return '<span class="conf-pill conf-' + conf + '">' + conf.toUpperCase() + '</span>';
@@ -804,7 +810,9 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             width: 100,
             resizable: true,
             sortable: true,
-            filter: true
+            filter: false,
+            suppressMenu: true,
+            editable: true
         }},
         {{
             headerName: 'VALUE',
@@ -812,7 +820,9 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             width: 100,
             resizable: true,
             sortable: true,
-            filter: 'agNumberColumnFilter',
+            filter: false,
+            suppressMenu: true,
+            editable: true,
             type: 'numericColumn',
             cellClass: 'cell-numeric',
             valueFormatter: function(params) {{
@@ -826,7 +836,8 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             width: 100,
             resizable: true,
             sortable: true,
-            filter: 'agNumberColumnFilter',
+            filter: false,
+            suppressMenu: true,
             type: 'numericColumn',
             cellClass: 'cell-numeric font-weight-semibold',
             valueFormatter: function(params) {{
@@ -846,8 +857,8 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
         defaultColDef: {{
             resizable: true,
             sortable: true,
-            filter: true,
-            menuTabs: ['filterMenuTab', 'generalMenuTab', 'columnsMenuTab']
+            filter: false,
+            suppressMenu: true
         }},
         enableBrowserTooltips: true,
         tooltipShowDelay: 0,
