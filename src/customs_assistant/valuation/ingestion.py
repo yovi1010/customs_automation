@@ -523,6 +523,13 @@ EXTRACTION RULES:
 
 5. **Missing fields**: Use empty string "" for text, 0 for numbers, null for nullable fields
 
+STRICT FREIGHT SPLIT RULE (UCC IA Art. 138 — costs must be actual and evidenced):
+DO NOT guess or calculate freight splits based on distance. If the document shows a single
+lump-sum cost for a journey spanning outside and inside the EU, and does not explicitly
+itemize the split, return the ENTIRE amount as `freightToEuBorder` and set
+`freightInternalEu` to null. Never apportion costs by estimating relative distances,
+travel times, or any other heuristic — only itemised, document-backed splits are acceptable.
+
 Document content:
 {markdown}
 """
