@@ -174,8 +174,11 @@ JSON ONLY. No markdown."""
         if item.preference_eligible:
             lines.append(f"**{t('breakdown.duty_rate', language)}**: 0.0% ({t('breakdown.preferential', language)}: {item.preference_agreement})")
             lines.append(f"**{t('breakdown.duty_amount', language)}**: 0.00 {ccy}")
+        elif item.duty_rate is None:
+            lines.append(f"**{t('breakdown.duty_rate', language)}**: ⚠️ Pending — Origin Required")
+            lines.append(f"**{t('breakdown.duty_amount', language)}**: ⚠️ Pending — Origin Required")
         else:
-            rate = item.duty_rate or 0.0
+            rate = item.duty_rate
             amount = item.duty_amount or 0.0
             lines.append(f"**{t('breakdown.duty_rate', language)}**: {rate:.2f}%")
             lines.append(

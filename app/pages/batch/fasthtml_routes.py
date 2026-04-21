@@ -294,9 +294,13 @@ def ItemDetailPanel(
 
     # Valuation data
     invoice_value = d.get("invoice_value", 0)
-    duty_rate = d.get("duty_rate", 0)
-    duty_amount = d.get("duty_amount", 0)
+    duty_rate = d.get("duty_rate")
+    duty_amount = d.get("duty_amount")
     origin_country = d.get("origin_country", "N/A")
+
+    # Format duty values — None means origin is missing (blocked calculation)
+    duty_rate_display = f"{duty_rate:.2f}%" if duty_rate is not None else "⚠️ Pending — Origin Required"
+    duty_amount_display = f"€ {duty_amount:,.2f}" if duty_amount is not None else "⚠️ Pending — Origin Required"
 
     # Reviewed status
     is_reviewed = d.get("status") == "reviewed" or d.get("reviewed_at") is not None
@@ -462,12 +466,12 @@ def ItemDetailPanel(
                         ),
                         Div(
                             Div("Duty Rate", cls="vibe-batch-val-label"),
-                            Div(f"{duty_rate}%", cls="vibe-batch-val-value"),
+                            Div(duty_rate_display, cls="vibe-batch-val-value"),
                             cls="vibe-batch-val-row",
                         ),
                         Div(
                             Div("Duty Amount", cls="vibe-batch-val-label"),
-                            Div(f"€ {duty_amount}", cls="vibe-batch-val-value"),
+                            Div(duty_amount_display, cls="vibe-batch-val-value"),
                             cls="vibe-batch-val-row",
                         ),
                         Div(
@@ -641,7 +645,7 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                     Td(d.get("origin_country") or "—"),
                     Td(str(d.get("invoice_value") or "—"), cls="text-end"),
                     Td(
-                        str(d.get("duty_amount") or "—"),
+                        "⚠️ Pending" if d.get("duty_amount") is None else str(d.get("duty_amount") or "—"),
                         cls="text-end",
                         style="font-weight: 600;",
                     ),

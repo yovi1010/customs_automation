@@ -1,6 +1,7 @@
 import logging
+from typing import Optional
 from customs_assistant.core.models import (
-    AssistantResponse, ClassificationResult, OriginResult, 
+    AssistantResponse, ClassificationResult, OriginResult,
     ECJRuling, SessionState, SessionStage
 )
 
@@ -10,16 +11,17 @@ class ResponseFormatter:
     def build_final_response(
         self,
         session: SessionState,
-        duty_rate: float = 0.0,
-        duty_details: dict = None,
+        duty_rate: Optional[float] = None,
+        duty_details: Optional[dict] = None,
         origin_country: str = "",
         is_preferential: bool = False,
     ) -> AssistantResponse:
         """Build the final summary response."""
         ctx = session.conversation_context
-        
+        duty_blocked = duty_rate is None or (duty_details and duty_details.get('duty_amount') is None)
+
         if session.language == "bg":
-            if session.valuation and duty_details:
+            if session.valuation and duty_details and not duty_blocked:
                 val = session.valuation
                 msg = f"""## ✅ Пълен Митнически Анализ
 
@@ -36,13 +38,27 @@ class ResponseFormatter:
 ---
 _Започнете нова сесия за анализ на друг продукт._
 """
+            elif session.valuation and duty_blocked:
+                val = session.valuation
+                msg = f"""## ✅ Митнически анализ (частичен)
+
+### Стойност
+- **Стойност на фактура:** {ctx.invoice_value:,.2f} {ctx.currency}
+- **Митническа стойност:** {float(val.customs_value):,.2f} {val.currency}
+
+### ⚠️ Мито
+_Данните за митото са блокирани — изисква се държава на произход._
+
+---
+_Започнете нова сесия за анализ на друг продукт._
+"""
             else:
                 msg = f"""## ✅ Анализът е завършен
 
 _Започнете нова сесия за анализ на друг продукт._
 """
         else:
-            if session.valuation and duty_details:
+            if session.valuation and duty_details and not duty_blocked:
                 val = session.valuation
                 msg = f"""## ✅ Complete Customs Analysis
 
@@ -55,6 +71,20 @@ _Започнете нова сесия за анализ на друг прод
 {f"- **Source:** {origin_country}" if origin_country and origin_country != "Unknown" else ""}
 ### 💰 Total Landed Cost
 **{float(val.customs_value) + float(duty_details['duty_amount']):,.2f} {val.currency}**
+
+---
+_Start a new session to analyze another product._
+"""
+            elif session.valuation and duty_blocked:
+                val = session.valuation
+                msg = f"""## ✅ Customs Analysis (Partial)
+
+### Valuation
+- **Invoice Value:** {ctx.invoice_value:,.2f} {ctx.currency}
+- **Customs Value:** {float(val.customs_value):,.2f} {val.currency}
+
+### ⚠️ Duties
+_Duty calculation is blocked — country of origin is required._
 
 ---
 _Start a new session to analyze another product._
