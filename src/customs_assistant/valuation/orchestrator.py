@@ -392,6 +392,9 @@ class ValuationOrchestrator:
         # Enrich with Incoterm Preprocessor (adds freight/insurance based on Incoterm)
         val_input = self.incoterm_preprocessor.enrich(val_input)
 
+        # VAL-301: DDP without eu_duties_taxes deduction → lower confidence
+        ddp_deduction_pending = val_input.ddp_deduction_pending
+
         # VAL-106: Track whether the base price required human input
         price_manually_provided = val_input.requires_human_review
 
@@ -525,6 +528,15 @@ class ValuationOrchestrator:
             core_result.notes.append(
                 "WARNING: Base price was manually provided after automated extraction failed. "
                 "Confidence level is LOW. Human validation required before declaration."
+            )
+
+        # VAL-301: DDP without eu_duties_taxes deduction → lower confidence to LOW
+        if ddp_deduction_pending:
+            core_result.confidence = ConfidenceLevel.LOW
+            core_result.notes.append(
+                "WARNING: DDP term detected without EU duties/taxes deduction. "
+                "Customs value likely overstates the dutiable amount (Art. 72(e)). "
+                "Confidence level is LOW. Provide the duty/tax amount for deduction."
             )
 
         # Enrich with duty calculation

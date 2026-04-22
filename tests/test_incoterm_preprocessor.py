@@ -192,18 +192,54 @@ def test_cip_logic(base_input, incoterm):
     assert result.additions.insurance == Decimal("0")
     assert result.insurance_estimated is False
 
-@pytest.mark.parametrize("incoterm", ["DPU", "DDP"])
-def test_dpu_ddp_logic(base_input, incoterm):
+@pytest.mark.parametrize("incoterm", ["DPU"])
+def test_dpu_logic(base_input, incoterm):
     preprocessor = IncotermPreprocessor()
     base_input.incoterm = incoterm
     base_input.freight_to_eu_border = Decimal("100.00")
 
     result = preprocessor.enrich(base_input)
 
-    # Should be no additions (similar to DAP)
     assert result.additions.transport_to_border == Decimal("0")
     assert result.additions.insurance == Decimal("0")
     assert result.insurance_estimated is False
+
+
+def test_ddp_no_eu_duties_deduction_sets_flag_and_warning(base_input):
+    """VAL-301: DDP without eu_duties_taxes deduction sets flag and warning."""
+    preprocessor = IncotermPreprocessor()
+    base_input.incoterm = "DDP"
+    base_input.freight_to_eu_border = Decimal("100.00")
+
+    result = preprocessor.enrich(base_input)
+
+    assert result.ddp_deduction_pending is True
+    assert any("DDP term detected" in w and "Art. 72(e)" in w for w in result.warnings)
+    assert result.additions.transport_to_border == Decimal("0")
+    assert result.additions.insurance == Decimal("0")
+    assert result.insurance_estimated is False
+
+
+def test_ddp_with_eu_duties_deduction_no_flag(base_input):
+    """VAL-301: DDP with eu_duties_taxes already provided does NOT set flag."""
+    preprocessor = IncotermPreprocessor()
+    base_input.incoterm = "DDP"
+    base_input.deductions.eu_duties_taxes = Decimal("50.00")
+
+    result = preprocessor.enrich(base_input)
+
+    assert result.ddp_deduction_pending is False
+    assert not any("DDP term detected" in w for w in result.warnings)
+
+
+def test_non_ddp_no_ddp_flag(base_input):
+    """VAL-301: Non-DDP incoterms never set ddp_deduction_pending."""
+    preprocessor = IncotermPreprocessor()
+    base_input.incoterm = "CIF"
+
+    result = preprocessor.enrich(base_input)
+
+    assert result.ddp_deduction_pending is False
 
 def test_fob_missing_freight_warning(base_input):
     preprocessor = IncotermPreprocessor()

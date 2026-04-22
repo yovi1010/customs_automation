@@ -51,14 +51,12 @@ class IncotermPreprocessor:
             # Add insurance only (freight included in base price)
             self._handle_insurance(input_data)
 
-        # CIF, CIP, DAP, DPU, DDP: No standard additions needed for freight/insurance
-        # (either included or deductions handled separately via 'deductions' field)
-        #
-        # Note on CIP:
-        # CIP (Carriage and Insurance Paid To) includes insurance coverage provided by the seller.
-        # Under UCC Article 71(1)(e), the cost of insurance up to the place of entry is part of the customs value.
-        # Since this cost is already included in the CIP price, no further insurance addition is required
-        # unless the buyer has purchased supplementary insurance (handled via specific additions if applicable).
+        if incoterm == "DDP" and input_data.deductions.eu_duties_taxes <= 0:
+            input_data.ddp_deduction_pending = True
+            input_data.warnings.append(
+                "DDP term detected. Invoice price likely includes EU duties and taxes. "
+                "These MUST be deducted per Art. 72(e) to avoid overpaying duties."
+            )
 
         # For any incoterm: if intra-EU freight is known, record it as a deduction
         # This applies when the base price includes delivery beyond the EU entry point
