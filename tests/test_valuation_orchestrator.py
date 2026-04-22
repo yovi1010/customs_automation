@@ -565,6 +565,7 @@ async def test_ddp_without_deduction_adds_low_confidence_warning(orchestrator, m
 
     assert any("DDP term detected" in note and "Art. 72(e)" in note for note in result.notes)
     assert any("Confidence level is LOW" in note for note in result.notes)
+    assert result.confidence == ConfidenceLevel.LOW
 
 
 @pytest.mark.asyncio
@@ -592,3 +593,4 @@ async def test_ddp_with_deduction_no_low_confidence_warning(orchestrator, mock_c
     result = await orchestrator.calculate(input_data, item_info)
 
     assert not any("DDP term detected" in note and "Confidence level is LOW" in note for note in result.notes)
+    assert result.confidence != ConfidenceLevel.LOW

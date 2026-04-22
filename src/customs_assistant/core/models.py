@@ -432,6 +432,7 @@ class ValuationResult(BaseModel):
     customs_value: Decimal  # Final value for duty calculation
     valuation_method: str = "Transaction Value (Article 70)"
     fallback_reason: Optional[str] = None
+    confidence: Optional[ConfidenceLevel] = None
     notes: list[str] = Field(default_factory=list)
     is_related_party: bool = False
 

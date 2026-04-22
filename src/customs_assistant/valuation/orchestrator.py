@@ -532,6 +532,7 @@ class ValuationOrchestrator:
 
         # VAL-301: DDP without eu_duties_taxes deduction → lower confidence to LOW
         if ddp_deduction_pending:
+            core_result.confidence = ConfidenceLevel.LOW
             core_result.notes.append(
                 "WARNING: DDP term detected without EU duties/taxes deduction. "
                 "Customs value likely overstates the dutiable amount (Art. 72(e)). "
