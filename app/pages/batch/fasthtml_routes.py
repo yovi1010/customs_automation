@@ -981,7 +981,19 @@ def ReviewTable(
                             Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
                             ConfidenceSummary(items, job_id)
                             if is_complete
-                            else Div("Processing...", cls="text-slate-500 small"),
+                            else Div(
+                                Div(
+                                    Div(cls="vibe-processing-spinner"),
+                                    P("Processing Documents...", cls="vibe-processing-title"),
+                                    P(f"Extracted {processed} of {total} items.", cls="vibe-processing-subtitle"),
+                                    Div(
+                                        Div(cls="vibe-processing-progress-fill", style=f"width: {progress_pct}%"),
+                                        cls="vibe-processing-progress-track",
+                                    ),
+                                    cls="vibe-processing-card-content",
+                                ),
+                                cls="vibe-processing-card",
+                            ),
                             cls="summary-bar-left",
                         ),
                         Div(
