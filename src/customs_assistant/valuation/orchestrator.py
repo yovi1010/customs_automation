@@ -237,7 +237,7 @@ class ValuationOrchestrator:
 
         except Exception as e:
             logger.error(f"Error collecting missing data: {e}")
-            if "BLOCKED" in str(e):
+            if "BLOCKED" in str(e) or isinstance(e, TransferPricingRequiredError):
                 raise
             raise ValueError(f"Failed to process missing data: {str(e)}")
 

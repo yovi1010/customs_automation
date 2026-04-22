@@ -18,10 +18,11 @@ class TransferPricingRequiredError(Exception):
     def __init__(
         self,
         message: str,
-        valuation_input: "ValuationInput" = None,
+        valuation_input: Optional["ValuationInput"] = None,
     ):
         super().__init__(message)
         self.valuation_input = valuation_input
+
 
 class Additions(BaseModel):
     """
