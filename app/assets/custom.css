@@ -2601,6 +2601,7 @@ a.navbar-brand-custom {
     flex-direction: column !important;
     align-items: center !important;
     justify-content: center !important;
+    align-self: center !important;
     padding: 2.5rem 2rem !important;
     text-align: center !important;
     background: white !important;
@@ -2608,7 +2609,9 @@ a.navbar-brand-custom {
     border-radius: 8px !important;
     box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05) !important;
     min-width: 320px !important;
-    margin: 0 auto !important;
+    max-width: 480px !important;
+    width: 100% !important;
+    margin: 2rem auto !important;
 }
 
 .vibe-processing-card-content {
