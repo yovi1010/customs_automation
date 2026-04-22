@@ -3,12 +3,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from decimal import Decimal
 from datetime import date, timedelta
 
-from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator, METHOD_AWAITING_D, METHOD_AWAITING_E
 from customs_assistant.core.models import (
     InvoiceAnalysis, ValuationResult, ConfidenceLevel, Item, ValuationBreakdown
 )
 from customs_assistant.valuation.models import (
-    ValuationInput, MethodNotApplicable
+    ValuationInput, MethodNotApplicable, DeductiveValueInput, ComputedValueInput,
+    TransferPricingRequiredError,
 )
 from customs_assistant.valuation.historical_goods_models import (
     MethodBResult, MethodCResult, HistoricalGoodRecord
@@ -120,9 +121,10 @@ async def test_calculate_method_a_failure_fallback_b(orchestrator, mock_calculat
     
     # Method B succeeds
     mock_historical_repo.find_identical.return_value = MethodBResult(
-        matched_record=MagicMock(),
+        matched_record=MagicMock(customs_value_eur=Decimal("110.0"), quantity=Decimal("100")),
         adjusted_value_eur=Decimal("110.0"),
-        adjustment_factor=Decimal("1.1")
+        adjustment_factor=None,
+        quantity_mismatch_warning=None
     )
     
     result = await orchestrator.calculate(input_data, item_info)
@@ -134,18 +136,19 @@ async def test_calculate_method_a_failure_fallback_b(orchestrator, mock_calculat
 
 @pytest.mark.asyncio
 async def test_calculate_all_methods_fail(orchestrator, mock_calculator, mock_historical_repo):
+    """When A/B/C fail, calculate() returns a sentinel for Method D data collection."""
     input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
     item_info = MagicMock()
     item_info.taric_code = "12345678"
-    
+
     mock_calculator.calculate.return_value = MethodNotApplicable(reason="Reason")
     mock_historical_repo.find_identical.return_value = None
     mock_historical_repo.find_similar.return_value = None
-    
+
     result = await orchestrator.calculate(input_data, item_info)
-    
-    assert result.valuation_method == "Failed"
-    assert "All valuation methods (A through F) exhausted" in result.fallback_reason
+
+    assert result.valuation_method == "Awaiting Method D Data"
+    assert "Method D" in result.fallback_reason
 
 @pytest.mark.asyncio
 async def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_service):
@@ -183,6 +186,35 @@ async def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_
     mock_duty_service.get_duty_rate.assert_called_with("1234567890", "CN")
 
 @pytest.mark.asyncio
+async def test_calculate_missing_origin_blocks_duty(orchestrator, mock_calculator):
+    """When country_of_origin is missing, duty must be None (not 0) with a BLOCKED note."""
+    input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
+    item_info = MagicMock()
+    item_info.taric_code = "1234567890"
+    item_info.country_of_origin = None
+
+    mock_calculator.calculate.return_value = ValuationResult(
+        transaction_value=Decimal("100.0"),
+        currency="EUR",
+        customs_value=Decimal("100.0"),
+        valuation_method="Transaction Value",
+        exchange_rate_used=Decimal("1.0"),
+        breakdown=ValuationBreakdown(
+            base_eur=Decimal("100.0"),
+            additions_eur=Decimal("0.0"),
+            deductions_eur=Decimal("0.0"),
+            total_eur=Decimal("100.0")
+        )
+    )
+
+    result = await orchestrator.calculate(input_data, item_info)
+
+    assert result.duty_rate is None
+    assert result.duty_amount is None
+    assert result.total_landed_cost is None
+    assert any("BLOCKED" in note and "Country of origin" in note for note in result.notes)
+
+@pytest.mark.asyncio
 async def test_calculate_propagates_warnings_and_breakdown(orchestrator, mock_calculator):
     """Test that preprocessor warnings and breakdown are included in notes."""
     input_data = ValuationInput(
@@ -214,7 +246,8 @@ async def test_calculate_propagates_warnings_and_breakdown(orchestrator, mock_ca
     assert result.breakdown.additions_eur == Decimal("150.0")
 
 @pytest.mark.asyncio
-async def test_calculate_method_f_manual_override(orchestrator, mock_calculator):
+async def test_calculate_method_f_manual_override(orchestrator, mock_calculator, mock_historical_repo):
+    """Method F manual override works when called directly via calculate_method_f."""
     input_data = ValuationInput(
         base_price=Decimal("1000"),
         currency="USD",
@@ -224,12 +257,11 @@ async def test_calculate_method_f_manual_override(orchestrator, mock_calculator)
     )
     item_info = MagicMock()
 
-    # Method A, B, C fail
-    mock_calculator.calculate.return_value = MethodNotApplicable(reason="Failed")
-    orchestrator.historical_repo.find_identical.return_value = None
-    orchestrator.historical_repo.find_similar.return_value = None
+    # Method F is called directly (after D/E are declined by user)
+    mock_historical_repo.find_identical.return_value = None
+    mock_historical_repo.find_similar.return_value = None
 
-    result = await orchestrator.calculate(input_data, item_info)
+    result = await orchestrator.calculate_method_f(input_data, item_info)
 
     assert result.valuation_method == "Method F - Manual Override"
     assert result.customs_value == Decimal("950")
@@ -237,6 +269,7 @@ async def test_calculate_method_f_manual_override(orchestrator, mock_calculator)
 
 @pytest.mark.asyncio
 async def test_calculate_method_f_flexible_b(orchestrator, mock_calculator, mock_historical_repo):
+    """Method F flexible B works when called directly via calculate_method_f."""
     input_data = ValuationInput(
         base_price=Decimal("1000"),
         currency="EUR",
@@ -247,34 +280,407 @@ async def test_calculate_method_f_flexible_b(orchestrator, mock_calculator, mock
     item_info.taric_code = "12345678"
     item_info.country_of_origin = "CN"
 
-    # All primary methods fail
-    mock_calculator.calculate.return_value = MethodNotApplicable(reason="Failed")
-    mock_historical_repo.find_identical.side_effect = [
-        None, # Strict Method B fails
-        MethodBResult( # Flexible Method B succeeds
-            matched_record=HistoricalGoodRecord(
-                taric_code="12345678",
-                description="Flexible match",
-                country_of_origin="US",
-                customs_value_eur=Decimal("1100"),
-                quantity=Decimal("100"),
-                unit="kg"
-            ),
-            adjusted_value_eur=Decimal("1100"),
-            adjustment_factor=Decimal("1.0")
-        )
-    ]
+    # No manual override — let it fall through to flexible B
+    mock_historical_repo.find_identical.return_value = MethodBResult(
+        matched_record=HistoricalGoodRecord(
+            taric_code="12345678",
+            description="Flexible match",
+            country_of_origin="US",
+            customs_value_eur=Decimal("1100"),
+            quantity=Decimal("100"),
+            unit="kg"
+        ),
+        adjusted_value_eur=Decimal("1100"),
+        adjustment_factor=None,
+        quantity_mismatch_warning=None
+    )
     mock_historical_repo.find_similar.return_value = None
 
-    result = await orchestrator.calculate(input_data, item_info)
+    result = await orchestrator.calculate_method_f(input_data, item_info)
 
     assert result.valuation_method == "Method F - Flexible Identical Goods"
     assert result.customs_value == Decimal("1100")
     assert any("Flexible application" in note for note in result.notes)
+    # Record origin (US) differs from item origin (CN) — must warn
+    assert any("different country of origin" in note for note in result.notes)
+    assert any("Human validation required" in note for note in result.notes)
 
-    # Verify calls
-    assert mock_historical_repo.find_identical.call_count == 2
-    # Second call (Flexible) should have country_of_origin=None and 180 day window
-    last_call_args = mock_historical_repo.find_identical.call_args_list[1][0][0]
-    assert last_call_args.country_of_origin is None
-    assert (last_call_args.export_date_end - last_call_args.export_date_start).days >= 360
+    # Verify the call used flexible criteria (country_of_origin=None)
+    call_args = mock_historical_repo.find_identical.call_args_list[0][0][0]
+    assert call_args.country_of_origin is None
+    assert (call_args.export_date_end - call_args.export_date_start).days >= 360
+
+@pytest.mark.asyncio
+async def test_calculate_method_f_same_origin_no_warning(orchestrator, mock_calculator, mock_historical_repo):
+    """When Method F matches a record from the SAME country, no origin mismatch warning."""
+    input_data = ValuationInput(
+        base_price=Decimal("1000"),
+        currency="EUR",
+        invoice_date=date.today(),
+        unit="kg"
+    )
+    item_info = MagicMock()
+    item_info.taric_code = "12345678"
+    item_info.country_of_origin = "CN"
+
+    mock_historical_repo.find_identical.return_value = MethodBResult(
+        matched_record=HistoricalGoodRecord(
+            taric_code="12345678",
+            description="Same-origin match",
+            country_of_origin="CN",  # Same as item
+            customs_value_eur=Decimal("1100"),
+            quantity=Decimal("100"),
+            unit="kg"
+        ),
+        adjusted_value_eur=Decimal("1100"),
+        adjustment_factor=None,
+        quantity_mismatch_warning=None
+    )
+    mock_historical_repo.find_similar.return_value = None
+
+    result = await orchestrator.calculate_method_f(input_data, item_info)
+
+    assert result.valuation_method == "Method F - Flexible Identical Goods"
+    assert not any("different country of origin" in note for note in result.notes)
+
+
+# ============================================================================
+# VAL-201: Method D (Deductive Value) and Method E (Computed Value)
+# ============================================================================
+
+@pytest.mark.asyncio
+async def test_calculate_method_d_basic(orchestrator, mock_duty_service):
+    """Method D: Resale price - commissions - transport - insurance - duties."""
+    val_input = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
+    deductive_input = DeductiveValueInput(
+        eu_unit_selling_price=Decimal("300"),
+        commissions=Decimal("30"),
+        transport_internal_eu=Decimal("15"),
+        insurance_internal_eu=Decimal("5"),
+        import_duties_taxes=Decimal("25"),
+        currency="EUR",
+    )
+    item_info = MagicMock()
+    item_info.taric_code = "1234567890"
+    item_info.country_of_origin = "CN"
+    mock_duty_service.get_duty_rate.return_value = 5.0
+
+    result = await orchestrator.calculate_method_d(val_input, deductive_input, item_info)
+
+    assert result.valuation_method == "Method D - Deductive Value"
+    # 300 - 30 - 15 - 5 - 25 = 225
+    assert result.customs_value == Decimal("225")
+    assert result.breakdown is not None
+    assert result.breakdown.base_eur == Decimal("300")
+    assert result.breakdown.deductions_eur == Decimal("75")
+    assert result.breakdown.total_eur == Decimal("225")
+
+
+@pytest.mark.asyncio
+async def test_calculate_method_d_negative_value(orchestrator):
+    """Method D with deductions exceeding resale price returns failure."""
+    val_input = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
+    deductive_input = DeductiveValueInput(
+        eu_unit_selling_price=Decimal("100"),
+        commissions=Decimal("200"),  # Exceeds resale price
+        currency="EUR",
+    )
+    item_info = MagicMock()
+
+    result = await orchestrator.calculate_method_d(val_input, deductive_input, item_info)
+
+    assert result.valuation_method == "Failed"
+    assert "negative" in result.fallback_reason.lower()
+
+
+@pytest.mark.asyncio
+async def test_calculate_method_e_basic(orchestrator, mock_duty_service):
+    """Method E: Materials + Fabrication + Profit + Transport + Insurance."""
+    val_input = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
+    computed_input = ComputedValueInput(
+        cost_of_materials=Decimal("150"),
+        cost_of_fabrication=Decimal("50"),
+        profit_general_expenses=Decimal("30"),
+        transport_to_eu_border=Decimal("20"),
+        insurance_to_eu_border=Decimal("3"),
+        currency="EUR",
+    )
+    item_info = MagicMock()
+    item_info.taric_code = "1234567890"
+    item_info.country_of_origin = "CN"
+    mock_duty_service.get_duty_rate.return_value = 5.0
+
+    result = await orchestrator.calculate_method_e(val_input, computed_input, item_info)
+
+    assert result.valuation_method == "Method E - Computed Value"
+    # 150 + 50 + 30 + 20 + 3 = 253
+    assert result.customs_value == Decimal("253")
+    assert result.breakdown is not None
+    assert result.breakdown.base_eur == Decimal("200")  # materials + fabrication
+    assert result.breakdown.additions_eur == Decimal("53")  # profit + transport + insurance
+    assert result.breakdown.total_eur == Decimal("253")
+
+
+@pytest.mark.asyncio
+async def test_calculate_method_e_pct_profit(orchestrator, mock_duty_service):
+    """Method E with percentage-based profit & general expenses."""
+    val_input = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
+    computed_input = ComputedValueInput(
+        cost_of_materials=Decimal("100"),
+        cost_of_fabrication=Decimal("50"),
+        profit_general_expenses=Decimal("0"),
+        profit_general_expenses_pct=Decimal("10"),  # 10% of (100+50) = 15
+        transport_to_eu_border=Decimal("0"),
+        insurance_to_eu_border=Decimal("0"),
+        currency="EUR",
+    )
+    item_info = MagicMock()
+    item_info.taric_code = "1234567890"
+    item_info.country_of_origin = "CN"
+    mock_duty_service.get_duty_rate.return_value = 5.0
+
+    result = await orchestrator.calculate_method_e(val_input, computed_input, item_info)
+
+    assert result.valuation_method == "Method E - Computed Value"
+    # 100 + 50 + 15 + 0 + 0 = 165
+    assert result.customs_value == Decimal("165")
+
+
+# ============================================================================
+# VAL-202: Method D/E Reversal (UCC Art. 74(1))
+# ============================================================================
+
+@pytest.mark.asyncio
+async def test_reverse_d_e_returns_e_sentinel(orchestrator, mock_calculator, mock_historical_repo):
+    """With reverse_d_e=True, calculate() returns 'Awaiting Method E Data' sentinel."""
+    input_data = ValuationInput(
+        base_price=Decimal("100"),
+        currency="EUR",
+        invoice_date=date.today(),
+        reverse_d_e=True,
+    )
+    item_info = MagicMock()
+    item_info.taric_code = "12345678"
+
+    mock_calculator.calculate.return_value = MethodNotApplicable(reason="Failed")
+    mock_historical_repo.find_identical.return_value = None
+    mock_historical_repo.find_similar.return_value = None
+
+    result = await orchestrator.calculate(input_data, item_info)
+
+    assert result.valuation_method == "Awaiting Method E Data"
+    assert "UCC Article 74(1)" in result.fallback_reason or any("UCC Art. 74(1)" in note for note in result.notes)
+
+
+@pytest.mark.asyncio
+async def test_standard_order_returns_d_sentinel(orchestrator, mock_calculator, mock_historical_repo):
+    """With reverse_d_e=False (default), calculate() returns 'Awaiting Method D Data' sentinel."""
+    input_data = ValuationInput(
+        base_price=Decimal("100"),
+        currency="EUR",
+        invoice_date=date.today(),
+    )
+    item_info = MagicMock()
+    item_info.taric_code = "12345678"
+
+    mock_calculator.calculate.return_value = MethodNotApplicable(reason="Failed")
+    mock_historical_repo.find_identical.return_value = None
+    mock_historical_repo.find_similar.return_value = None
+
+    result = await orchestrator.calculate(input_data, item_info)
+
+    assert result.valuation_method == "Awaiting Method D Data"
+
+
+@pytest.mark.asyncio
+async def test_reverse_d_e_log_note(orchestrator, mock_calculator, mock_historical_repo):
+    """Reversal request is logged in result notes."""
+    input_data = ValuationInput(
+        base_price=Decimal("100"),
+        currency="EUR",
+        invoice_date=date.today(),
+        reverse_d_e=True,
+    )
+    item_info = MagicMock()
+    item_info.taric_code = "12345678"
+
+    mock_calculator.calculate.return_value = MethodNotApplicable(reason="Failed")
+    mock_historical_repo.find_identical.return_value = None
+    mock_historical_repo.find_similar.return_value = None
+
+    result = await orchestrator.calculate(input_data, item_info)
+
+    assert any("E applied before D" in note and "UCC Art. 74(1)" in note for note in result.notes)
+
+
+# ============================================================================
+# Method F via calculate_method_f()
+# ============================================================================
+
+@pytest.mark.asyncio
+async def test_calculate_method_f_all_fail(orchestrator, mock_historical_repo):
+    """When all Method F priorities fail, returns 'Failed' result."""
+    input_data = ValuationInput(
+        base_price=Decimal("1000"),
+        currency="EUR",
+        invoice_date=date.today(),
+    )
+    item_info = MagicMock()
+    item_info.taric_code = "12345678"
+
+    mock_historical_repo.find_identical.return_value = None
+    mock_historical_repo.find_similar.return_value = None
+
+    result = await orchestrator.calculate_method_f(input_data, item_info)
+
+    assert result.valuation_method == "Failed"
+    assert "All valuation methods" in result.fallback_reason
+
+
+# ============================================================================
+# VAL-301: DDP duty/tax deduction (Art. 72(e))
+# ============================================================================
+
+@pytest.mark.asyncio
+async def test_ddp_without_deduction_adds_low_confidence_warning(orchestrator, mock_calculator, mock_duty_service):
+    """VAL-301: DDP without eu_duties_taxes deduction lowers confidence to LOW."""
+    input_data = ValuationInput(
+        base_price=Decimal("1000"),
+        currency="EUR",
+        invoice_date=date.today(),
+        incoterm="DDP",
+    )
+    item_info = MagicMock()
+    item_info.taric_code = "1234567890"
+    item_info.country_of_origin = "CN"
+
+    mock_calculator.calculate.return_value = ValuationResult(
+        transaction_value=Decimal("1000"),
+        currency="EUR",
+        customs_value=Decimal("1000"),
+        valuation_method="Transaction Value",
+    )
+    mock_duty_service.get_duty_rate.return_value = 5.0
+
+    result = await orchestrator.calculate(input_data, item_info)
+
+    assert any("DDP term detected" in note and "Art. 72(e)" in note for note in result.notes)
+    assert any("Confidence level is LOW" in note for note in result.notes)
+    assert result.confidence == ConfidenceLevel.LOW
+
+
+@pytest.mark.asyncio
+async def test_ddp_with_deduction_no_low_confidence_warning(orchestrator, mock_calculator, mock_duty_service):
+    """VAL-301: DDP with eu_duties_taxes provided does NOT lower confidence."""
+    input_data = ValuationInput(
+        base_price=Decimal("1000"),
+        currency="EUR",
+        invoice_date=date.today(),
+        incoterm="DDP",
+    )
+    input_data.deductions.eu_duties_taxes = Decimal("80.00")
+    item_info = MagicMock()
+    item_info.taric_code = "1234567890"
+    item_info.country_of_origin = "CN"
+
+    mock_calculator.calculate.return_value = ValuationResult(
+        transaction_value=Decimal("1000"),
+        currency="EUR",
+        customs_value=Decimal("920"),
+        valuation_method="Transaction Value",
+    )
+    mock_duty_service.get_duty_rate.return_value = 5.0
+
+    result = await orchestrator.calculate(input_data, item_info)
+
+    assert not any("DDP term detected" in note and "Confidence level is LOW" in note for note in result.notes)
+    assert result.confidence != ConfidenceLevel.LOW
+
+
+# ============================================================================
+# VAL-302: Transfer pricing burden shifted to user
+# ============================================================================
+
+@pytest.mark.asyncio
+async def test_collect_missing_data_raises_transfer_pricing_error_when_related(orchestrator, mock_llm_provider):
+    """VAL-302: TransferPricingRequiredError is raised (not swallowed) when LLM confirms a relationship exists."""
+    analysis = InvoiceAnalysis(
+        base_price=1000.0,
+        currency="EUR",
+        invoice_date="2024-01-01",
+        is_related_party=True,
+        confidence=ConfidenceLevel.MEDIUM,
+    )
+    mock_llm_provider.generate_json.return_value = {
+        "base_price": 1000.0,
+        "currency": "EUR",
+        "invoice_date": "2024-01-01",
+        "is_related_party": True,
+    }
+    orchestrator.llm_provider.generate_json = AsyncMock(return_value={
+        "base_price": 1000.0,
+        "currency": "EUR",
+        "invoice_date": "2024-01-01",
+        "is_related_party": True,
+    })
+    orchestrator.assess_relationship_justification = AsyncMock(return_value={
+        "is_related": True,
+        "confidence": "high",
+        "relationship_type": "subsidiary",
+        "reasoning": "Buyer is a wholly-owned subsidiary of the seller.",
+    })
+
+    with pytest.raises(TransferPricingRequiredError) as exc_info:
+        await orchestrator.collect_missing_data(analysis, "We are a subsidiary of the seller.")
+
+    assert "transfer pricing" in str(exc_info.value).lower()
+    assert exc_info.value.valuation_input is not None
+    assert exc_info.value.valuation_input.buyer_seller_related is True
+    assert exc_info.value.valuation_input.relationship_justified is False
+
+
+@pytest.mark.asyncio
+async def test_collect_missing_data_no_error_when_llm_determines_not_related(orchestrator, mock_llm_provider):
+    """VAL-302: No error raised when LLM determines parties are not actually related."""
+    analysis = InvoiceAnalysis(
+        base_price=500.0,
+        currency="EUR",
+        invoice_date="2024-01-01",
+        is_related_party=True,
+        confidence=ConfidenceLevel.MEDIUM,
+    )
+    orchestrator.llm_provider.generate_json = AsyncMock(return_value={
+        "base_price": 500.0,
+        "currency": "EUR",
+        "invoice_date": "2024-01-01",
+        "is_related_party": True,
+    })
+    orchestrator.assess_relationship_justification = AsyncMock(return_value={
+        "is_related": False,
+        "confidence": "high",
+        "relationship_type": "none",
+        "reasoning": "Parties are independent arm's-length traders.",
+    })
+
+    val_input = await orchestrator.collect_missing_data(analysis, "We have no corporate link.")
+
+    assert val_input.relationship_justified is True
+    assert any("not related" in w.lower() for w in val_input.warnings)
+
+
+@pytest.mark.asyncio
+async def test_relationship_assessment_prompt_no_price_influence_fields(orchestrator):
+    """VAL-302: assess_relationship_justification no longer returns influence_on_price or method_1_applicable."""
+    orchestrator.llm_provider.generate_json = AsyncMock(return_value={
+        "is_related": True,
+        "confidence": "high",
+        "relationship_type": "parent-subsidiary",
+        "reasoning": "Shared directors confirmed.",
+    })
+
+    result = await orchestrator.assess_relationship_justification("We share the same board of directors.")
+
+    assert "influence_on_price" not in result
+    assert "method_1_applicable" not in result
+    assert "is_related" in result
+    assert "relationship_type" in result

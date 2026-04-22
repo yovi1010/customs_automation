@@ -2451,6 +2451,11 @@ a.navbar-brand-custom {
     color: #64748B !important;
 }
 
+/* Checkbox in review table — default cursor prevents pointer on checkbox area */
+.review-table-checkbox {
+    cursor: default !important;
+}
+
 /* Checkbox column — Action Blue accent when checked */
 .row-approve-checkbox {
     width: 16px;

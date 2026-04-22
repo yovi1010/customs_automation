@@ -130,6 +130,96 @@ def ConfidenceSummary(items, job_id):
     )
 
 
+def FlushAccordion(title: str, content_id: str, content, initially_open: bool = False):
+    """Flush-style accordion (no outer border) per DESIGN.md Section 5."""
+    chevron = "bi-chevron-up" if initially_open else "bi-chevron-down"
+    body_style = "" if initially_open else "display:none;"
+    toggle_js = (
+        f"var b=document.getElementById('{content_id}');"
+        f"var i=this.querySelector('i');"
+        f"if(b.style.display==='none'){{b.style.display='';i.classList.replace('bi-chevron-down','bi-chevron-up');}}"
+        f"else{{b.style.display='none';i.classList.replace('bi-chevron-up','bi-chevron-down');}}"
+    )
+    return Div(
+        Button(
+            Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;"),
+            I(cls=f"bi {chevron}", style="font-size:0.75rem; color:#94A3B8;"),
+            type="button",
+            onclick=toggle_js,
+            style=(
+                "width:100%; display:flex; justify-content:space-between; align-items:center;"
+                "padding:0.75rem 0; background:transparent;"
+                "border:none; border-bottom:1px solid #E2E8F0; cursor:pointer;"
+                "outline:none; box-shadow:none;"
+            ),
+        ),
+        Div(content, id=content_id, style=body_style),
+        style="margin-bottom:1rem;",
+    )
+
+
+def _build_origin_assessment_accordion(item_data: dict) -> object:
+    """Build origin assessment accordion: dispatching country, proof of origin, agreement status."""
+    dispatching_country = (
+        item_data.get("dispatching_country") or item_data.get("origin_country") or "—"
+    )
+    proof_of_origin = (
+        item_data.get("proof_of_origin")
+        or item_data.get("origin_certificate_type")
+        or "—"
+    )
+    agreement_conditions_met = item_data.get("agreement_conditions_met")
+    preference_eligible = item_data.get("preference_eligible")
+
+    if agreement_conditions_met is True or preference_eligible is True:
+        conditions_indicator = Div(
+            I(cls="bi bi-check-circle-fill", style="color:#166534; font-size:0.875rem; margin-right:0.5rem;"),
+            Span("Yes", style="font-size:0.875rem; color:#166534; font-weight:500;"),
+            cls="d-flex align-items-center",
+        )
+    elif agreement_conditions_met is False or preference_eligible is False:
+        conditions_indicator = Div(
+            I(cls="bi bi-x-circle-fill", style="color:#991B1B; font-size:0.875rem; margin-right:0.5rem;"),
+            Span("No", style="font-size:0.875rem; color:#991B1B; font-weight:500;"),
+            cls="d-flex align-items-center",
+        )
+    else:
+        conditions_indicator = Div(
+            I(cls="bi bi-question-circle-fill", style="color:#64748B; font-size:0.875rem; margin-right:0.5rem;"),
+            Span("Unknown", style="font-size:0.875rem; color:#64748B; font-weight:500;"),
+            cls="d-flex align-items-center",
+        )
+
+    label_style = "font-size:0.75rem; font-weight:500; color:#64748B; text-transform:uppercase; letter-spacing:0.025em; margin-bottom:0.25rem;"
+    value_style = "font-size:0.875rem; color:#334155; font-weight:400;"
+
+    accordion_content = Div(
+        Div(
+            Div("Dispatching Country", style=label_style),
+            Div(dispatching_country, style=value_style),
+            style="margin-bottom:1rem;",
+        ),
+        Div(
+            Div("Proof of Origin Presented", style=label_style),
+            Div(proof_of_origin, style=value_style),
+            style="margin-bottom:1rem;",
+        ),
+        Div(
+            Div("Agreement Conditions Met", style=label_style),
+            conditions_indicator,
+            style="margin-bottom:0;",
+        ),
+        style="padding:1rem 0;",
+    )
+
+    return FlushAccordion(
+        "Origin Assessment",
+        "origin-assessment-accordion",
+        accordion_content,
+        initially_open=False,
+    )
+
+
 def ItemDetailPanel(
     job_id: str, idx: int, item, show_add_details: bool = False
 ) -> object:
@@ -176,9 +266,13 @@ def ItemDetailPanel(
     )
 
     invoice_value = d.get("invoice_value", 0)
-    duty_rate = d.get("duty_rate", 0)
-    duty_amount = d.get("duty_amount", 0)
+    duty_rate = d.get("duty_rate")
+    duty_amount = d.get("duty_amount")
     origin_country = d.get("origin_country", "N/A")
+
+    # Format duty values — None means duty lookup was blocked
+    duty_rate_display = f"{duty_rate:.2f}%" if duty_rate is not None else "⚠️ Pending — Duty Rate Unavailable"
+    duty_amount_display = f"€ {duty_amount:,.2f}" if duty_amount is not None else "⚠️ Pending — Duty Rate Unavailable"
 
     is_reviewed = d.get("status") == "reviewed" or d.get("reviewed_at") is not None
     is_resolved = d.get("resolution_status") == "resolved"
@@ -267,12 +361,12 @@ def ItemDetailPanel(
         ),
         Div(
             Div("Duty Rate", style="font-size:12px; font-weight:500; color:#64748B;"),
-            Div(f"{duty_rate}%", style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"),
+            Div(duty_rate_display, style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"),
             style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #F1F5F9;"
         ),
         Div(
             Div("Duty Amount", style="font-size:12px; font-weight:500; color:#64748B;"),
-            Div(f"€ {duty_amount:.2f}", style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"),
+            Div(duty_amount_display, style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"),
             style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0;"
         ),
         style="padding:0.25rem 0;"
@@ -445,6 +539,7 @@ def ItemDetailPanel(
                 else None,
                 make_flush_accordion("Valuation & Duty", valuation_content, f"valuation-{job_id}-{idx}"),
                 make_flush_accordion("Origin", origin_content, f"origin-{job_id}-{idx}"),
+                _build_origin_assessment_accordion(d),
                 Div(
                     Div(
                         I(cls="bi bi-check-circle-fill me-1"),
@@ -487,7 +582,7 @@ def ItemDetailPanel(
 def SkeletonRow():
     """Generate a skeleton loader row for pending items."""
     return Tr(
-        Td(style="width:40px;"),
+        Td(Div(cls="table-skeleton-checkbox")),
         Td(Div(cls="table-skeleton-text table-skeleton-text-lg")),
         Td(Div(cls="table-skeleton-text table-skeleton-text-md")),
         Td(Div(cls="table-skeleton-text table-skeleton-text-lg")),
@@ -529,7 +624,7 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
         if status in ["pending", ItemStatus.PENDING]:
             rows.append(
                 Tr(
-                    Td(style="width:40px;"),
+                    Td(Input(type="checkbox", cls="form-check-input", disabled=True)),
                     Td(
                         Div(cls="table-skeleton-text table-skeleton-text-lg"),
                         cls="text-truncate",
@@ -625,9 +720,9 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                         cls="text-end",
                     ),
                     Td(
-                        f"{d.get('duty_amount'):.2f}" if isinstance(d.get("duty_amount"), (int, float)) else (str(d.get("duty_amount") or "—")),
+                        "⚠️ Pending" if d.get("duty_amount") is None else str(d.get("duty_amount") or "—"),
                         cls="text-end",
-                        style="font-weight: 600;",
+                        style="font-weight: 600; color: #b45309;" if d.get("duty_amount") is None else "font-weight: 600;",
                     ),
                     hx_get=f"/batch/item/{job_id}/{idx}/detail",
                     hx_target="#detail-panel-container",

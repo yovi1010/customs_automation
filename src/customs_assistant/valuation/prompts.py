@@ -11,19 +11,20 @@ Extract the following fields:
 3. **Invoice Date**: The date of the invoice (YYYY-MM-DD).
 4. **Incoterm**: The delivery term (e.g., CIF, FOB, EXW, DDP).
 5. **Quantity & Unit**: Total quantity of goods and the unit of measure (e.g., 1000 pcs, 500 kg).
-6. **Additions**: Any costs NOT included in the price that must be ADDED to the customs value (Article 71 UCC), such as:
+6. **Commercial Level**: The commercial level at which the transaction takes place. Must be one of: "wholesale", "retail", "distributor", "end_user". Determine this from invoice context clues: buyer type, volume, pricing structure, contract terms. If truly undeterminable, return null.
+7. **Additions**: Any costs NOT included in the price that must be ADDED to the customs value (Article 71 UCC), such as:
     - Transport/Freight to the EU border (if not included)
     - Insurance (if not included)
     - Commissions (excluding buying commissions)
     - Royalties and license fees
     - Assists (materials/tools provided by buyer)
     - Packing costs
-6. **Deductions**: Any costs INCLUDED in the price that can be DEDUCTED (Article 72 UCC), such as:
+8. **Deductions**: Any costs INCLUDED in the price that can be DEDUCTED (Article 72 UCC), such as:
     - Transport costs after arrival in the EU
     - Construction/assembly/installation charges after importation
     - Import duties and taxes
     - Buying commissions
-7. **Missing Data**: Identify critical fields that are missing or ambiguous (e.g., "Incoterm not specified", "freight costs unknown for FOB term").
+9. **Missing Data**: Identify critical fields that are missing or ambiguous (e.g., "Incoterm not specified", "freight costs unknown for FOB term").
 
 **Relationship Check**: Look for any indication that the buyer and seller are RELATED parties (e.g., same parent company, branches).
 
@@ -35,6 +36,7 @@ Return the output in the following JSON format:
     "incoterm": "string" or null,
     "quantity": number or null,
     "unit": "string" or null,
+    "commercial_level": "wholesale" or "retail" or "distributor" or "end_user" or null,
     "detected_additions": {{
         "transport_to_border": number,
         "insurance": number,
@@ -49,6 +51,7 @@ Return the output in the following JSON format:
         "eu_duties_taxes": number
     }},
     "is_related_party": boolean,
+    "relationship_type": "string describing the type of relationship detected, or 'none' if parties are independent",
     "missing_fields": ["list", "of", "missing", "critical", "fields"]
 }}
 
@@ -69,21 +72,38 @@ Example: "I noticed the invoice lists FOB terms. To calculate the customs value,
 """
 
 RELATIONSHIP_ASSESSMENT_PROMPT = """
-You are analyzing a potential related-party transaction for customs valuation purposes.
-Under Article 70(3)(d) of the UCC, the transaction value method cannot be used if the buyer and seller are related AND that relationship influenced the price.
+You are a factual classification assistant for customs valuation. Your ONLY task is to determine whether a buyer-seller relationship EXISTS between the parties described in the user's response.
 
-Review the user's explanation about their relationship with the seller and determine if the Transaction Value method (Method 1) is applicable.
+You must NOT assess whether any relationship influenced the price — that is a legal judgment that requires a transfer pricing study, which is beyond your scope.
+
+A related-party relationship EXISTS (is_related = true) when there is any of the following:
+- One party is a subsidiary, branch, or division of the other
+- The same parent company owns or controls both parties
+- Shared directors, officers, or management between buyer and seller
+- One party has a controlling interest in the other (e.g., >5%% ownership)
+- The parties are members of the same corporate group
+- A parent-subsidiary relationship exists
+- Sibling companies under the same holding entity
+- Any other close family, financial, or organisational link that would make the parties "related" under UCC Article 5(30)
+
+A relationship DOES NOT exist when the buyer and seller are independent, arm's-length parties with no corporate, financial, or familial ties.
 
 User's Explanation: "{user_response}"
 
 Return JSON:
 {{
     "is_related": boolean,
-    "influence_on_price": boolean,
-    "method_1_applicable": boolean,
-    "reasoning": "string explanation"
+    "confidence": "high" or "medium" or "low",
+    "relationship_type": "string describing what kind of relationship was detected, or 'none' if none",
+    "reasoning": "string — brief factual basis for the classification, NOT a legal conclusion on price influence"
 }}
 """
+
+TRANSFER_PRICING_USER_PROMPT = (
+    "Related party transaction detected. "
+    "Do you possess a valid transfer pricing study or documentation "
+    "proving this relationship did not influence the price? (Yes/No)"
+)
 
 MISSING_DATA_EXTRACTION_PROMPT = """
 You are a customs valuation expert. The user is providing missing information to complete a valuation assessment.
@@ -130,4 +150,52 @@ Return the data in this JSON format:
 }}
 
 Only include fields that are explicitly mentioned or clarified in the user's response. For fields not mentioned, return null (or empty dict/list).
+"""
+
+METHOD_D_EXTRACTION_PROMPT = """
+You are a customs valuation expert. The user is providing data for Method D (Deductive Value) under UCC Article 74(2)(a).
+
+Method D derives the customs value from the unit price at which the imported goods (or identical/similar goods) are sold in the EU in the greatest aggregate quantity, minus deductions for commissions, transport within the EU, insurance within the EU, and import duties/taxes.
+
+Extract the following fields from the user's response:
+
+User Response: "{user_response}"
+
+Return the data in this JSON format:
+{{
+    "eu_unit_selling_price": number (required, the resale price per unit in the EU),
+    "commissions": number (default 0, commissions paid by the buyer),
+    "transport_internal_eu": number (default 0, transport costs within the EU after importation),
+    "insurance_internal_eu": number (default 0, insurance costs within the EU after importation),
+    "import_duties_taxes": number (default 0, import duties and taxes payable),
+    "currency": "string" (default "EUR", ISO currency code if mentioned)
+}}
+
+If a numeric field is not mentioned, use 0. If currency is not specified, use "EUR".
+The eu_unit_selling_price field is required — if it cannot be determined, return null.
+"""
+
+METHOD_E_EXTRACTION_PROMPT = """
+You are a customs valuation expert. The user is providing data for Method E (Computed Value) under UCC Article 74(2)(b).
+
+Method E builds up the customs value from the cost of production: cost of materials, fabrication cost, profit & general expenses, and transport/insurance to the EU border.
+
+Extract the following fields from the user's response:
+
+User Response: "{user_response}"
+
+Return the data in this JSON format:
+{{
+    "cost_of_materials": number (required, cost of raw materials used in production),
+    "cost_of_fabrication": number (default 0, cost of fabrication/processing),
+    "profit_general_expenses": number (default 0, absolute profit & general expenses amount),
+    "profit_general_expenses_pct": number or null (percentage of materials+fabrication, e.g. 10 for 10%%. Use this if user provides a percentage instead of an absolute amount),
+    "transport_to_eu_border": number (default 0, transport costs to EU border),
+    "insurance_to_eu_border": number (default 0, insurance costs to EU border),
+    "currency": "string" (default "EUR", ISO currency code if mentioned)
+}}
+
+If the user provides a percentage for profit/general expenses, set profit_general_expenses_pct and leave profit_general_expenses as 0.
+If a numeric field is not mentioned, use 0. If currency is not specified, use "EUR".
+The cost_of_materials field is required — if it cannot be determined, return null.
 """

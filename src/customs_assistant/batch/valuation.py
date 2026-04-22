@@ -174,8 +174,11 @@ JSON ONLY. No markdown."""
         if item.preference_eligible:
             lines.append(f"**{t('breakdown.duty_rate', language)}**: 0.0% ({t('breakdown.preferential', language)}: {item.preference_agreement})")
             lines.append(f"**{t('breakdown.duty_amount', language)}**: 0.00 {ccy}")
+        elif item.duty_rate is None:
+            lines.append(f"**{t('breakdown.duty_rate', language)}**: ⚠️ Pending — Duty Rate Unavailable")
+            lines.append(f"**{t('breakdown.duty_amount', language)}**: ⚠️ Pending — Duty Rate Unavailable")
         else:
-            rate = item.duty_rate or 0.0
+            rate = item.duty_rate
             amount = item.duty_amount or 0.0
             lines.append(f"**{t('breakdown.duty_rate', language)}**: {rate:.2f}%")
             lines.append(
@@ -189,6 +192,15 @@ JSON ONLY. No markdown."""
         """Process valuation natively for a classified item."""
         lang = language or (job.language if job else "en")
         sup = job.supporting_context if job else None
+
+        # VAL-106: Block valuation when invoice value is missing or zero.
+        # A zero base_price would silently produce a €0 customs declaration.
+        if not item.invoice_value or item.invoice_value <= 0:
+            item.status = ItemStatus.ERROR
+            item.error_message = "BLOCKED: Invoice base price could not be determined from the document. Please provide the total invoice value manually."
+            item.valuation_confidence = ConfidenceLevel.LOW
+            logger.error(f"Item {item.line_number}: Missing/zero invoice value — marking as ERROR to prevent 0-value declaration")
+            return item
 
         val_incoterm = item.incoterm
         val_freight_to_eu = None
@@ -289,9 +301,15 @@ JSON ONLY. No markdown."""
             existing = item.clarification_needed or ""
             sep = "; " if existing else ""
             item.clarification_needed = existing + sep + "Specific duty applies — please calculate manually (duty is not a simple % of customs value)"
+        elif val_result.duty_rate is None:
+            item.duty_rate = None
+            item.duty_amount = None
+            existing = item.clarification_needed or ""
+            sep = "; " if existing else ""
+            item.clarification_needed = existing + sep + "TARIC duty lookup returned no result — duty rate must be determined manually before declaration"
         else:
-            item.duty_rate = float(val_result.duty_rate or 0.0)
-            item.duty_amount = float(val_result.duty_amount or 0.0)
+            item.duty_rate = float(val_result.duty_rate)
+            item.duty_amount = float(val_result.duty_amount) if val_result.duty_amount is not None else None
         
         item.duty_breakdown = self._generate_duty_breakdown(val_result, item, language=lang)
 

@@ -16,7 +16,7 @@ and generating a final `ValuationResult`.
 """
 
 from enum import Enum
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from decimal import Decimal
 from pydantic import BaseModel, Field, computed_field
 from datetime import datetime
@@ -64,6 +64,9 @@ class ValuationSubStage(str, Enum):
     ASK_ADDITIONS = "ask_additions"
     ASK_DEDUCTIONS = "ask_deductions"
     ASK_RELATIONSHIP = "ask_relationship"
+    ASK_TRANSFER_PRICING = "ask_transfer_pricing"
+    ASK_METHOD_D = "ask_method_d"
+    ASK_METHOD_E = "ask_method_e"
     CALCULATE = "calculate"
 
 
@@ -430,6 +433,7 @@ class ValuationResult(BaseModel):
     customs_value: Decimal  # Final value for duty calculation
     valuation_method: str = "Transaction Value (Article 70)"
     fallback_reason: Optional[str] = None
+    confidence: Optional[ConfidenceLevel] = None
     notes: list[str] = Field(default_factory=list)
     is_related_party: bool = False
 
@@ -456,6 +460,7 @@ class InvoiceAnalysis(BaseModel):
     incoterm: Optional[str] = None
     missing_fields: list[str] = Field(default_factory=list)
     is_related_party: Optional[bool] = None
+    commercial_level: Optional[str] = None
     manual_customs_value: Optional[Decimal] = None
     manual_method_details: Optional[str] = None
     confidence: ConfidenceLevel
@@ -489,6 +494,11 @@ class ConversationContext(BaseModel):
     currency: str = "EUR"
     incoterm: Optional[str] = None
 
+    # Method D/E data collection (stored as dicts, deserialized in conversation handler)
+    method_d_data: Optional[dict] = None
+    method_e_data: Optional[dict] = None
+    method_d_e_reversal_requested: bool = False
+
     # Extracted from user messages (for smart suggestions)
     detected_countries: list[str] = Field(default_factory=list)
     detected_agreement: Optional[str] = None
@@ -515,6 +525,7 @@ class SessionState(BaseModel):
     created_at: datetime = Field(default_factory=datetime.now)
     updated_at: datetime = Field(default_factory=datetime.now)
     last_accessed: datetime = Field(default_factory=datetime.now)
+    pending_transfer_pricing_input: Optional[Any] = None
 
 
 # ============================================================================

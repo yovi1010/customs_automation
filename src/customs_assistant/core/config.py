@@ -17,6 +17,8 @@ class LLMProvider(str, Enum):
     OPENAI = "openai"
     ANTHROPIC = "anthropic"
     GOOGLE = "google"
+    MOCK = "mock"  # For testing without API costs
+    OLLAMA = "ollama"  # Local models via Ollama (free, requires local setup)
 
 
 class ECJSearchMode(str, Enum):
@@ -134,6 +136,18 @@ class CustomsConfig(BaseModel):
     # Mistral API Key (for OCR)
     mistral_api_key: Optional[str] = Field(
         default=os.getenv("MISTRAL_API_KEY")
+    )
+
+    # Quantity mismatch threshold for Method B/C (UCC compliance)
+    # If query and record quantities differ by more than this percentage, a warning is emitted.
+    quantity_mismatch_threshold_pct: float = Field(
+        default=float(os.getenv("CUSTOMS_QUANTITY_MISMATCH_THRESHOLD", "20"))
+    )
+
+    # Method B/C time window (days from invoice date for historical matching)
+    # Different EU customs authorities interpret "at or about the same time" differently.
+    method_b_c_days: int = Field(
+        default=int(os.getenv("CUSTOMS_METHOD_BC_DAYS", "90"))
     )
 
     # ECB Exchange Rates

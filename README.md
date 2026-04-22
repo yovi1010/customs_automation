@@ -43,6 +43,9 @@ export GOOGLE_API_KEY=...
 # Run App (FastHTML UI)
 python app/main.py
 
+# Run App with mock LLM (no API keys needed, zero cost)
+CUSTOMS_USE_MOCK_LLM=true python app/main.py
+
 # Setup BTI Database (One-time)
 python setup_bti_database.py --csv-dir data/bti_csvs
 
@@ -121,6 +124,20 @@ CUSTOMS_ORIGIN_MODEL=gpt-5-mini
 CUSTOMS_VALUATION_PROVIDER=openai
 CUSTOMS_VALUATION_MODEL=gpt-5-mini
 ```
+
+### Mock LLM (Zero-Cost Development & Testing)
+
+Set `CUSTOMS_USE_MOCK_LLM=true` to replace all LLM calls with instant pre-defined responses — no API keys required.
+
+```bash
+# Start web app with mock LLM
+CUSTOMS_USE_MOCK_LLM=true python app/main.py
+
+# Run tests without API costs
+CUSTOMS_USE_MOCK_LLM=true python -m pytest tests/
+```
+
+The mock provider returns realistic responses for common products (laptops → `8471300000`, frozen beef → `0202305090`) and covers all workflows: classification, origin, valuation, OCR extraction, and conversational clarification. See `COST_SAVING_GUIDE.md` for the full options including Ollama (local LLMs).
 
 ### Rate Limiting (Batch Processing)
 
