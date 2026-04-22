@@ -339,7 +339,7 @@ def ItemDetailPanel(
                         taric_code,
                         style=(
                             "font-family:'JetBrains Mono', 'SF Mono', ui-monospace, monospace;"
-                            "font-size:1rem; font-weight:600; color:#0F172A;"
+                            "font-size:16px; font-weight:500; color:#0F172A;"
                         )
                     ),
                     Div(taric_desc, style="font-size:0.8125rem; color:#64748B; margin-top:0.5rem;"),
@@ -646,20 +646,23 @@ def _build_progress_header(
 ) -> object:
     """Build the progress header div, optionally marked for OOB swap."""
     if is_complete:
-        heading = f"Review {total} Extracted Items"
-        progress_bar = None
-    else:
-        heading = f"{total} docs to process"
-        bar_style = f"width: {progress_pct}%; height: 8px;"
-        bar_cls = "progress-bar-fill animated"
-        progress_bar = Div(
-            Div(cls=bar_cls, style=bar_style), cls="progress-bar-container w-100 mb-0"
+        # H3 heading moves into summary-bar row; collapse this section to a no-op anchor.
+        return Div(
+            id="review-table-header",
+            hx_swap_oob="outerHTML:#review-table-header" if oob else None,
         )
+
+    heading = f"{total} docs to process"
+    bar_style = f"width: {progress_pct}%; height: 8px;"
+    progress_bar = Div(
+        Div(cls="progress-bar-fill animated", style=bar_style),
+        cls="progress-bar-container w-100 mb-0",
+    )
 
     return Div(
         Div(
-            H3(heading, cls="h5 font-semibold mb-1"),
-            cls="mb-3 d-flex justify-content-between align-items-center",
+            H3(heading, cls="h5 font-semibold"),
+            cls="d-flex justify-content-between align-items-center",
         ),
         progress_bar,
         cls="p-4 border-bottom bg-slate-50/50",
@@ -974,6 +977,7 @@ def ReviewTable(
                     # Summary header with Approve Selected + export buttons
                     Div(
                         Div(
+                            H3(f"Review {total} Extracted Items", cls="h5 font-semibold mb-0 me-3") if is_complete else None,
                             Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
                             ConfidenceSummary(items, job_id)
                             if is_complete
@@ -2016,7 +2020,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             }}
             
             // Update header count
-            const headerTitle = document.querySelector('#review-table-header h3');
+            const headerTitle = document.querySelector('#review-heading');
             if (headerTitle) {{
                 headerTitle.textContent = `Processing ${{total}} items...`;
             }}
@@ -2060,24 +2064,20 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         WorkflowHeader("review"),
         Div(
             Div(
-                Div(
-                    H3(heading_text, cls="h5 font-semibold mb-1"),
-                    status_text if status_text else None,
-                    cls="mb-3 d-flex justify-content-between align-items-center",
-                ),
                 progress_bar if progress_bar else None,
-                cls="p-4 border-bottom bg-slate-50/50",
+                cls="p-4 border-bottom bg-slate-50/50" if progress_bar else None,
                 id="review-table-header",
             ),
             Div(
                 Div(
                     Div(
+                        H3(heading_text, cls="h5 font-semibold mb-0 me-3", id="review-heading"),
                         Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
                         Span(
                             f"Processing item {processed_count + 1} of {total_items}...",
                             cls="text-slate-500 small review-status-dynamic"
                         ) if is_processing else summary_section,
-                        cls="d-flex align-items-center",
+                        cls="summary-bar-left",
                     ),
                     Div(
                         Button(
@@ -2091,9 +2091,9 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                             hx_swap="outerHTML",
                             hx_include="[name='approve_idx']",
                         ) if not is_processing else None,
-                        cls="d-flex gap-2 align-items-center",
+                        cls="summary-bar-right",
                     ),
-                    cls="d-flex justify-content-between align-items-center px-4 py-3 border-bottom",
+                    cls="summary-bar",
                 ),
                 # AG Grid Table with progressive loading
                 Div(
