@@ -13,8 +13,9 @@ from customs_assistant.core.models import (
     OriginRequest,
     OriginFlowResult,
 )
-from customs_assistant.valuation.models import ValuationInput, DeductiveValueInput, ComputedValueInput
+from customs_assistant.valuation.models import ValuationInput, DeductiveValueInput, ComputedValueInput, TransferPricingRequiredError
 from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E
+from customs_assistant.valuation.prompts import TRANSFER_PRICING_USER_PROMPT
 
 
 class OriginConversationHandler:
@@ -729,6 +730,35 @@ class ConversationHandler:
             "_Type 'skip' to try Method F (fall-back)._"
         )
 
+    async def _handle_transfer_pricing_substage(
+        self, session: SessionState, message: str
+    ) -> AssistantResponse:
+        """Handle user's Yes/No response to the transfer pricing question (VAL-302)."""
+        msg = message.lower().strip()
+
+        val_input: ValuationInput = session.pending_transfer_pricing_input
+
+        if msg in ("yes", "y"):
+            val_input.relationship_justified = True
+            val_input.warnings.append(
+                "User confirmed possession of a valid transfer pricing study. "
+                "Method A (Transaction Value) may proceed."
+            )
+        else:
+            val_input.relationship_justified = False
+            val_input.warnings.append(
+                "User does not possess a valid transfer pricing study. "
+                "Transaction Value (Method A) is not applicable per Art. 70(3)(d)."
+            )
+
+        session.valuation_substage = None
+        session.pending_transfer_pricing_input = None
+
+        if not session.item.country_of_origin:
+            return self._ask_for_origin(session)
+
+        return await self._run_valuation_calculation(session, val_input)
+
     async def _handle_method_d_substage(
         self, session: SessionState, message: str
     ) -> AssistantResponse:
@@ -955,6 +985,9 @@ class ConversationHandler:
         if current_substage == ValuationSubStage.ASK_METHOD_E:
             return await self._handle_method_e_substage(session, message)
 
+        if current_substage == ValuationSubStage.ASK_TRANSFER_PRICING:
+            return await self._handle_transfer_pricing_substage(session, message)
+
         if message.lower() in ["skip", "no", "n"]:
             session.stage = SessionStage.COMPLETE
             return self.response_formatter.build_final_response(session)
@@ -994,9 +1027,22 @@ class ConversationHandler:
                     session.conversation_context.detected_countries[-1].upper()
                 )
 
-        val_input = await self.valuation_orchestrator.collect_missing_data(
-            session.invoice_analysis, message
-        )
+        try:
+            val_input = await self.valuation_orchestrator.collect_missing_data(
+                session.invoice_analysis, message
+            )
+        except TransferPricingRequiredError as e:
+            session.valuation_substage = ValuationSubStage.ASK_TRANSFER_PRICING
+            session.pending_transfer_pricing_input = e.valuation_input
+            return AssistantResponse(
+                stage=SessionStage.VALUATION,
+                message=str(e),
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=str(e),
+            )
 
         if not session.item.country_of_origin:
             return self._ask_for_origin(session)

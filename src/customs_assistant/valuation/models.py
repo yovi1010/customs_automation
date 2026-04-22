@@ -4,6 +4,26 @@ from typing import Optional, Union, List
 from pydantic import BaseModel, Field
 from customs_assistant.core.models import ValuationResult, ValuationBreakdown
 
+
+class TransferPricingRequiredError(Exception):
+    """
+    Raised when a related-party transaction is detected and the system must
+    pause to ask the user whether they possess a valid transfer pricing study
+    (VAL-302).
+
+    The caller should catch this, prompt the user, and then resume the flow
+    with the user's Yes/No answer setting ``relationship_justified``.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        valuation_input: Optional["ValuationInput"] = None,
+    ):
+        super().__init__(message)
+        self.valuation_input = valuation_input
+
+
 class Additions(BaseModel):
     """
     Costs to be added to the price actually paid or payable (Article 71 UCC).

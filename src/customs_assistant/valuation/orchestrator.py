@@ -27,6 +27,7 @@ from customs_assistant.valuation.models import (
     Deductions,
     DeductiveValueInput,
     ComputedValueInput,
+    TransferPricingRequiredError,
 )
 from customs_assistant.valuation.calculator import ValuationCalculator
 from customs_assistant.valuation.historical_goods import HistoricalGoodsRepository
@@ -45,6 +46,7 @@ from customs_assistant.valuation.prompts import (
     INVOICE_ANALYSIS_PROMPT,
     CLARIFICATION_PROMPT,
     RELATIONSHIP_ASSESSMENT_PROMPT,
+    TRANSFER_PRICING_USER_PROMPT,
     MISSING_DATA_EXTRACTION_PROMPT,
     METHOD_D_EXTRACTION_PROMPT,
     METHOD_E_EXTRACTION_PROMPT,
@@ -123,7 +125,12 @@ class ValuationOrchestrator:
 
     async def assess_relationship_justification(self, user_justification: str) -> Dict[str, Any]:
         """
-        Assess if the relationship is justified using LLM.
+        Assess whether a related-party relationship EXISTS using LLM.
+
+        Per VAL-302: The LLM only classifies whether a relationship exists (subsidiaries,
+        shared directors, etc.). It does NOT judge whether the relationship influenced the
+        price — that legal determination rests on the user's Yes/No response regarding a
+        transfer pricing study.
         """
         prompt = RELATIONSHIP_ASSESSMENT_PROMPT.format(user_response=user_justification)
         try:
@@ -132,9 +139,9 @@ class ValuationOrchestrator:
             logger.error(f"Relationship assessment failed: {e}")
             return {
                 "is_related": True,
-                "influence_on_price": True,
-                "method_1_applicable": False,
-                "reasoning": "Assessment failed due to error."
+                "confidence": "low",
+                "relationship_type": "unknown",
+                "reasoning": "Assessment failed due to error. Assuming related as a precaution."
             }
 
     async def generate_clarification_question(self, analysis: InvoiceAnalysis, context_summary: str = "") -> str:
@@ -194,25 +201,34 @@ class ValuationOrchestrator:
             val_input = self._create_valuation_input(updated_analysis)
 
             # --- Related Party Assessment Logic ---
+            # VAL-302: The LLM only classifies whether a relationship EXISTS.
+            # If one exists, we pause and ask the user for a transfer pricing study.
+            # The legal burden is on the user's Yes/No, not on the LLM's assessment.
             if updated_analysis.is_related_party:
-                logger.info("Assessing related party justification...")
+                logger.info("Classifying related-party relationship...")
                 assessment = await self.assess_relationship_justification(user_response)
 
                 is_related = assessment.get("is_related", True)
-                method_1_applicable = assessment.get("method_1_applicable", False)
                 reasoning = assessment.get("reasoning", "")
+                relationship_type = assessment.get("relationship_type", "unknown")
 
                 val_input.buyer_seller_related = is_related
 
-                # If relationship is confirmed, check justification
                 if is_related:
-                    val_input.relationship_justified = method_1_applicable
-                    if not method_1_applicable:
-                        val_input.warnings.append(f"Relationship assessment: {reasoning}")
+                    val_input.relationship_justified = False
+                    val_input.warnings.append(
+                        f"Related-party relationship detected ({relationship_type}): {reasoning}. "
+                        f"Transfer pricing justification required from user."
+                    )
+                    raise TransferPricingRequiredError(
+                        TRANSFER_PRICING_USER_PROMPT,
+                        valuation_input=val_input,
+                    )
                 else:
-                    # If assessment concludes they are not related (despite initial flag), justified is effectively true
                     val_input.relationship_justified = True
-                    val_input.warnings.append(f"Relationship assessment: Determined not related ({reasoning})")
+                    val_input.warnings.append(
+                        f"Relationship classification: Determined not related ({reasoning})"
+                    )
 
             if val_input.base_price <= 0:
                 raise ValueError("BLOCKED: Invoice base price could not be determined from the document. Please provide the total invoice value manually.")
@@ -221,7 +237,7 @@ class ValuationOrchestrator:
 
         except Exception as e:
             logger.error(f"Error collecting missing data: {e}")
-            if "BLOCKED" in str(e):
+            if "BLOCKED" in str(e) or isinstance(e, TransferPricingRequiredError):
                 raise
             raise ValueError(f"Failed to process missing data: {str(e)}")
 

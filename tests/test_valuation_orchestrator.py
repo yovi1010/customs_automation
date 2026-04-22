@@ -8,7 +8,8 @@ from customs_assistant.core.models import (
     InvoiceAnalysis, ValuationResult, ConfidenceLevel, Item, ValuationBreakdown
 )
 from customs_assistant.valuation.models import (
-    ValuationInput, MethodNotApplicable, DeductiveValueInput, ComputedValueInput
+    ValuationInput, MethodNotApplicable, DeductiveValueInput, ComputedValueInput,
+    TransferPricingRequiredError,
 )
 from customs_assistant.valuation.historical_goods_models import (
     MethodBResult, MethodCResult, HistoricalGoodRecord
@@ -594,3 +595,92 @@ async def test_ddp_with_deduction_no_low_confidence_warning(orchestrator, mock_c
 
     assert not any("DDP term detected" in note and "Confidence level is LOW" in note for note in result.notes)
     assert result.confidence != ConfidenceLevel.LOW
+
+
+# ============================================================================
+# VAL-302: Transfer pricing burden shifted to user
+# ============================================================================
+
+@pytest.mark.asyncio
+async def test_collect_missing_data_raises_transfer_pricing_error_when_related(orchestrator, mock_llm_provider):
+    """VAL-302: TransferPricingRequiredError is raised (not swallowed) when LLM confirms a relationship exists."""
+    analysis = InvoiceAnalysis(
+        base_price=1000.0,
+        currency="EUR",
+        invoice_date="2024-01-01",
+        is_related_party=True,
+        confidence=ConfidenceLevel.MEDIUM,
+    )
+    mock_llm_provider.generate_json.return_value = {
+        "base_price": 1000.0,
+        "currency": "EUR",
+        "invoice_date": "2024-01-01",
+        "is_related_party": True,
+    }
+    orchestrator.llm_provider.generate_json = AsyncMock(return_value={
+        "base_price": 1000.0,
+        "currency": "EUR",
+        "invoice_date": "2024-01-01",
+        "is_related_party": True,
+    })
+    orchestrator.assess_relationship_justification = AsyncMock(return_value={
+        "is_related": True,
+        "confidence": "high",
+        "relationship_type": "subsidiary",
+        "reasoning": "Buyer is a wholly-owned subsidiary of the seller.",
+    })
+
+    with pytest.raises(TransferPricingRequiredError) as exc_info:
+        await orchestrator.collect_missing_data(analysis, "We are a subsidiary of the seller.")
+
+    assert "transfer pricing" in str(exc_info.value).lower()
+    assert exc_info.value.valuation_input is not None
+    assert exc_info.value.valuation_input.buyer_seller_related is True
+    assert exc_info.value.valuation_input.relationship_justified is False
+
+
+@pytest.mark.asyncio
+async def test_collect_missing_data_no_error_when_llm_determines_not_related(orchestrator, mock_llm_provider):
+    """VAL-302: No error raised when LLM determines parties are not actually related."""
+    analysis = InvoiceAnalysis(
+        base_price=500.0,
+        currency="EUR",
+        invoice_date="2024-01-01",
+        is_related_party=True,
+        confidence=ConfidenceLevel.MEDIUM,
+    )
+    orchestrator.llm_provider.generate_json = AsyncMock(return_value={
+        "base_price": 500.0,
+        "currency": "EUR",
+        "invoice_date": "2024-01-01",
+        "is_related_party": True,
+    })
+    orchestrator.assess_relationship_justification = AsyncMock(return_value={
+        "is_related": False,
+        "confidence": "high",
+        "relationship_type": "none",
+        "reasoning": "Parties are independent arm's-length traders.",
+    })
+
+    val_input = await orchestrator.collect_missing_data(analysis, "We have no corporate link.")
+
+    assert val_input.relationship_justified is True
+    assert any("not related" in w.lower() for w in val_input.warnings)
+
+
+@pytest.mark.asyncio
+async def test_relationship_assessment_prompt_no_price_influence_fields(orchestrator):
+    """VAL-302: assess_relationship_justification no longer returns influence_on_price or method_1_applicable."""
+    orchestrator.llm_provider.generate_json = AsyncMock(return_value={
+        "is_related": True,
+        "confidence": "high",
+        "relationship_type": "parent-subsidiary",
+        "reasoning": "Shared directors confirmed.",
+    })
+
+    result = await orchestrator.assess_relationship_justification("We share the same board of directors.")
+
+    assert "influence_on_price" not in result
+    assert "method_1_applicable" not in result
+    assert "is_related" in result
+    assert "relationship_type" in result
