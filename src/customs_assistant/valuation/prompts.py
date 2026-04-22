@@ -11,19 +11,20 @@ Extract the following fields:
 3. **Invoice Date**: The date of the invoice (YYYY-MM-DD).
 4. **Incoterm**: The delivery term (e.g., CIF, FOB, EXW, DDP).
 5. **Quantity & Unit**: Total quantity of goods and the unit of measure (e.g., 1000 pcs, 500 kg).
-6. **Additions**: Any costs NOT included in the price that must be ADDED to the customs value (Article 71 UCC), such as:
+6. **Commercial Level**: The commercial level at which the transaction takes place. Must be one of: "wholesale", "retail", "distributor", "end_user". Determine this from invoice context clues: buyer type, volume, pricing structure, contract terms. If truly undeterminable, return null.
+7. **Additions**: Any costs NOT included in the price that must be ADDED to the customs value (Article 71 UCC), such as:
     - Transport/Freight to the EU border (if not included)
     - Insurance (if not included)
     - Commissions (excluding buying commissions)
     - Royalties and license fees
     - Assists (materials/tools provided by buyer)
     - Packing costs
-6. **Deductions**: Any costs INCLUDED in the price that can be DEDUCTED (Article 72 UCC), such as:
+8. **Deductions**: Any costs INCLUDED in the price that can be DEDUCTED (Article 72 UCC), such as:
     - Transport costs after arrival in the EU
     - Construction/assembly/installation charges after importation
     - Import duties and taxes
     - Buying commissions
-7. **Missing Data**: Identify critical fields that are missing or ambiguous (e.g., "Incoterm not specified", "freight costs unknown for FOB term").
+9. **Missing Data**: Identify critical fields that are missing or ambiguous (e.g., "Incoterm not specified", "freight costs unknown for FOB term").
 
 **Relationship Check**: Look for any indication that the buyer and seller are RELATED parties (e.g., same parent company, branches).
 
@@ -35,6 +36,7 @@ Return the output in the following JSON format:
     "incoterm": "string" or null,
     "quantity": number or null,
     "unit": "string" or null,
+    "commercial_level": "wholesale" or "retail" or "distributor" or "end_user" or null,
     "detected_additions": {{
         "transport_to_border": number,
         "insurance": number,

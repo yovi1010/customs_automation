@@ -154,6 +154,10 @@ class HistoricalGoodsRepository:
                 query += " AND country_of_origin = ?"
                 params.append(criteria.country_of_origin)
 
+            if criteria.commercial_level:
+                query += " AND commercial_level = ?"
+                params.append(criteria.commercial_level)
+
             query += """
                 AND unit = ?
                 AND export_date BETWEEN ? AND ?
@@ -208,6 +212,10 @@ class HistoricalGoodsRepository:
             if criteria.country_of_origin:
                 query += " AND country_of_origin = ?"
                 params.append(criteria.country_of_origin)
+
+            if criteria.commercial_level:
+                query += " AND commercial_level = ?"
+                params.append(criteria.commercial_level)
 
             query += """
                 AND unit = ?

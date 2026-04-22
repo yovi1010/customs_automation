@@ -144,6 +144,12 @@ class CustomsConfig(BaseModel):
         default=float(os.getenv("CUSTOMS_QUANTITY_MISMATCH_THRESHOLD", "20"))
     )
 
+    # Method B/C time window (days from invoice date for historical matching)
+    # Different EU customs authorities interpret "at or about the same time" differently.
+    method_b_c_days: int = Field(
+        default=int(os.getenv("CUSTOMS_METHOD_BC_DAYS", "90"))
+    )
+
     # ECB Exchange Rates
     ecb: ECBConfig = Field(default_factory=ECBConfig)
 

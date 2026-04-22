@@ -41,7 +41,7 @@ from customs_assistant.valuation.historical_goods_models import (
 from customs_assistant.core.duty_service import TaricDutyService
 from customs_assistant.valuation.incoterm_preprocessor import IncotermPreprocessor
 from customs_assistant.core.llm_providers import get_llm_provider
-from customs_assistant.core.config import get_valuation_config
+from customs_assistant.core.config import get_valuation_config, get_config
 from customs_assistant.valuation.prompts import (
     INVOICE_ANALYSIS_PROMPT,
     CLARIFICATION_PROMPT,
@@ -81,6 +81,7 @@ class ValuationOrchestrator:
         # Initialize LLM provider lazily if not provided
         self._llm_provider = llm_provider
         self._config = get_valuation_config()
+        self._app_config = get_config()
 
     @property
     def llm_provider(self):
@@ -113,6 +114,7 @@ class ValuationOrchestrator:
                 is_related_party=is_related,
                 quantity=response_json.get("quantity"),
                 unit=response_json.get("unit"),
+                commercial_level=response_json.get("commercial_level"),
                 missing_fields=missing_fields,
                 confidence=ConfidenceLevel.HIGH if not missing_fields else ConfidenceLevel.MEDIUM
             )
@@ -375,6 +377,7 @@ class ValuationOrchestrator:
             additions=additions,
             deductions=deductions,
             buyer_seller_related=analysis.is_related_party or False,
+            commercial_level=analysis.commercial_level,
             manual_customs_value=Decimal(str(analysis.manual_customs_value)) if analysis.manual_customs_value else None,
             manual_method_details=analysis.manual_method_details
         )
@@ -448,19 +451,28 @@ class ValuationOrchestrator:
             else:
                 # Use valid quantity if available, default to 1 if missing (failed extraction)
                 qty = val_input.quantity or Decimal("1")
+                method_b_c_days = self._app_config.method_b_c_days
+                commercial_level = val_input.commercial_level
 
                 method_b_result = await self.historical_repo.find_identical(IdenticalGoodsCriteria(
                     taric_code=taric_code,
                     country_of_origin=item_info.country_of_origin or "Unknown",
-                    export_date_start=val_input.invoice_date - timedelta(days=90),
-                    export_date_end=val_input.invoice_date + timedelta(days=90),
+                    export_date_start=val_input.invoice_date - timedelta(days=method_b_c_days),
+                    export_date_end=val_input.invoice_date + timedelta(days=method_b_c_days),
                     quantity=qty,
                     unit=val_input.unit,
-                    commercial_level="wholesale" # Placeholder
+                    commercial_level=commercial_level
                 ))
 
                 if method_b_result:
                      core_result = self._convert_historical_result(method_b_result, val_input.currency, val_input.invoice_date)
+                     core_result.notes.append(f"Method B/C search window used: ±{method_b_c_days} days from invoice date.")
+                     if commercial_level is None:
+                         core_result.notes.append(
+                             "WARNING: Commercial level could not be determined from the invoice. "
+                             "Historical match was not filtered by commercial level (wholesale/retail/distributor/end_user). "
+                             "UCC compliance requires commercial level comparability."
+                         )
 
         # --- Method C: Similar Goods ---
         if not core_result:
@@ -469,18 +481,28 @@ class ValuationOrchestrator:
 
             if taric_code:
                  qty = val_input.quantity or Decimal("1")
+                 method_b_c_days = self._app_config.method_b_c_days
+                 commercial_level = val_input.commercial_level
+
                  method_c_result = await self.historical_repo.find_similar(SimilarGoodsCriteria(
                     taric_code=taric_code,
                     country_of_origin=item_info.country_of_origin or "Unknown",
-                    export_date_start=val_input.invoice_date - timedelta(days=90),
-                    export_date_end=val_input.invoice_date + timedelta(days=90),
+                    export_date_start=val_input.invoice_date - timedelta(days=method_b_c_days),
+                    export_date_end=val_input.invoice_date + timedelta(days=method_b_c_days),
                     quantity=qty,
                     unit=val_input.unit,
-                    commercial_level="wholesale" # Placeholder
+                    commercial_level=commercial_level
                 ))
 
                  if method_c_result:
                     core_result = self._convert_historical_result(method_c_result, val_input.currency, val_input.invoice_date)
+                    core_result.notes.append(f"Method B/C search window used: ±{method_b_c_days} days from invoice date.")
+                    if commercial_level is None:
+                        core_result.notes.append(
+                            "WARNING: Commercial level could not be determined from the invoice. "
+                            "Historical match was not filtered by commercial level (wholesale/retail/distributor/end_user). "
+                            "UCC compliance requires commercial level comparability."
+                        )
         
         # --- Method D/E: Determine order per UCC Art. 74(1) ---
         # When Methods A/B/C fail, the orchestrator signals which method
