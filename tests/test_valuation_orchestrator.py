@@ -534,3 +534,61 @@ async def test_calculate_method_f_all_fail(orchestrator, mock_historical_repo):
 
     assert result.valuation_method == "Failed"
     assert "All valuation methods" in result.fallback_reason
+
+
+# ============================================================================
+# VAL-301: DDP duty/tax deduction (Art. 72(e))
+# ============================================================================
+
+@pytest.mark.asyncio
+async def test_ddp_without_deduction_adds_low_confidence_warning(orchestrator, mock_calculator, mock_duty_service):
+    """VAL-301: DDP without eu_duties_taxes deduction lowers confidence to LOW."""
+    input_data = ValuationInput(
+        base_price=Decimal("1000"),
+        currency="EUR",
+        invoice_date=date.today(),
+        incoterm="DDP",
+    )
+    item_info = MagicMock()
+    item_info.taric_code = "1234567890"
+    item_info.country_of_origin = "CN"
+
+    mock_calculator.calculate.return_value = ValuationResult(
+        transaction_value=Decimal("1000"),
+        currency="EUR",
+        customs_value=Decimal("1000"),
+        valuation_method="Transaction Value",
+    )
+    mock_duty_service.get_duty_rate.return_value = 5.0
+
+    result = await orchestrator.calculate(input_data, item_info)
+
+    assert any("DDP term detected" in note and "Art. 72(e)" in note for note in result.notes)
+    assert any("Confidence level is LOW" in note for note in result.notes)
+
+
+@pytest.mark.asyncio
+async def test_ddp_with_deduction_no_low_confidence_warning(orchestrator, mock_calculator, mock_duty_service):
+    """VAL-301: DDP with eu_duties_taxes provided does NOT lower confidence."""
+    input_data = ValuationInput(
+        base_price=Decimal("1000"),
+        currency="EUR",
+        invoice_date=date.today(),
+        incoterm="DDP",
+    )
+    input_data.deductions.eu_duties_taxes = Decimal("80.00")
+    item_info = MagicMock()
+    item_info.taric_code = "1234567890"
+    item_info.country_of_origin = "CN"
+
+    mock_calculator.calculate.return_value = ValuationResult(
+        transaction_value=Decimal("1000"),
+        currency="EUR",
+        customs_value=Decimal("920"),
+        valuation_method="Transaction Value",
+    )
+    mock_duty_service.get_duty_rate.return_value = 5.0
+
+    result = await orchestrator.calculate(input_data, item_info)
+
+    assert not any("DDP term detected" in note and "Confidence level is LOW" in note for note in result.notes)

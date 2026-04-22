@@ -53,6 +53,7 @@ class ValuationInput(BaseModel):
     manual_customs_value: Optional[Decimal] = None
     manual_method_details: Optional[str] = None
     reverse_d_e: bool = Field(default=False, description="If True, apply Method E before Method D per UCC Art. 74(1)")
+    ddp_deduction_pending: bool = Field(default=False, description="True if DDP incoterm detected and eu_duties_taxes deduction is missing (Art. 72(e))")
     warnings: List[str] = Field(default_factory=list)
     requires_human_review: bool = False
 
