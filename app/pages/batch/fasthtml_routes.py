@@ -974,14 +974,24 @@ def ReviewTable(
             # Main layout: table + detail panel
             Div(
                 Div(
-                    # Summary header with Approve Selected + export buttons
+                    # Processing card (centered) or summary bar (complete)
                     Div(
                         Div(
-                            H3(f"Review {total} Extracted Items", cls="h5 font-semibold mb-0 me-3") if is_complete else None,
+                            Div(cls="vibe-processing-spinner"),
+                            P("Processing Documents...", cls="vibe-processing-title"),
+                            P(f"Extracted {processed} of {total} items.", cls="vibe-processing-subtitle"),
+                            Div(
+                                Div(cls="vibe-processing-progress-fill", style=f"width: {progress_pct}%"),
+                                cls="vibe-processing-progress-track",
+                            ),
+                            cls="vibe-processing-card-content",
+                        ),
+                        cls="vibe-processing-card",
+                    ) if not is_complete else Div(
+                        Div(
+                            H3(f"Review {total} Extracted Items", cls="h5 font-semibold mb-0 me-3"),
                             Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
-                            ConfidenceSummary(items, job_id)
-                            if is_complete
-                            else Div("Processing...", cls="text-slate-500 small"),
+                            ConfidenceSummary(items, job_id),
                             cls="summary-bar-left",
                         ),
                         Div(
@@ -1002,27 +1012,21 @@ def ReviewTable(
                                 cls="vibe-batch-export-btn",
                                 href=f"/batch/export/{job_id}/csv",
                                 download=True,
-                            )
-                            if is_complete
-                            else None,
+                            ),
                             A(
                                 I(cls="bi bi-download me-1"),
                                 "Excel",
                                 cls="vibe-batch-export-btn",
                                 href=f"/batch/export/{job_id}/excel",
                                 download=True,
-                            )
-                            if is_complete
-                            else None,
+                            ),
                             A(
                                 I(cls="bi bi-download me-1"),
                                 "XML",
                                 cls="vibe-batch-export-btn",
                                 href=f"/batch/export/{job_id}/xml",
                                 download=True,
-                            )
-                            if is_complete
-                            else None,
+                            ),
                             cls="summary-bar-right",
                         ),
                         cls="summary-bar",

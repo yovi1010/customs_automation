@@ -2594,6 +2594,73 @@ a.navbar-brand-custom {
 }
 
 /* ============================================
+   PROCESSING LOADING STATE — TICKET 4
+   ============================================ */
+.vibe-processing-card {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: center !important;
+    align-self: center !important;
+    padding: 2.5rem 2rem !important;
+    text-align: center !important;
+    background: white !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    border-radius: 8px !important;
+    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05) !important;
+    min-width: 320px !important;
+    max-width: 480px !important;
+    width: 100% !important;
+    margin: 2rem auto !important;
+}
+
+.vibe-processing-card-content {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    gap: 1rem !important;
+}
+
+.vibe-processing-spinner {
+    width: 48px !important;
+    height: 48px !important;
+    border: 3px solid var(--vibe-slate-200) !important;
+    border-top-color: #2563EB !important;
+    border-radius: 50% !important;
+    animation: spin 0.8s linear infinite !important;
+}
+
+.vibe-processing-title {
+    font-size: 16px !important;
+    font-weight: 600 !important;
+    color: #0F172A !important;
+    margin: 0 !important;
+}
+
+.vibe-processing-subtitle {
+    font-size: 14px !important;
+    font-weight: 400 !important;
+    color: #64748B !important;
+    margin: 0 !important;
+}
+
+.vibe-processing-progress-track {
+    width: 100% !important;
+    height: 4px !important;
+    background: #E2E8F0 !important;
+    border-radius: 9999px !important;
+    overflow: hidden !important;
+    margin-top: 0.5rem !important;
+}
+
+.vibe-processing-progress-fill {
+    height: 100% !important;
+    background: #2563EB !important;
+    border-radius: 9999px !important;
+    transition: width 0.5s ease !important;
+}
+
+/* ============================================
    BATCH VERIFY — FILE TABS
    ============================================ */
 .vibe-verify-tabs {
