@@ -91,7 +91,7 @@ def test_build_review_rows_includes_checkbox_attributes():
 
     onclick = checkbox.attrs.get("onclick", "")
     assert "stopPropagation" in onclick, "Checkbox should stop click propagation"
-    assert "toggleRowSelection" in onclick, "Checkbox should toggle row selection"
+    assert "updateApproveButton" in onclick, "Checkbox should trigger approve button update"
 
     assert "hx-get" in row.attrs, "Row should have hx-get attribute for side sheet"
     assert "/batch/item/" in row.attrs["hx-get"], (
