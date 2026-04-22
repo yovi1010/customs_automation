@@ -16,7 +16,7 @@ and generating a final `ValuationResult`.
 """
 
 from enum import Enum
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from decimal import Decimal
 from pydantic import BaseModel, Field, computed_field
 from datetime import datetime
@@ -64,6 +64,7 @@ class ValuationSubStage(str, Enum):
     ASK_ADDITIONS = "ask_additions"
     ASK_DEDUCTIONS = "ask_deductions"
     ASK_RELATIONSHIP = "ask_relationship"
+    ASK_TRANSFER_PRICING = "ask_transfer_pricing"
     ASK_METHOD_D = "ask_method_d"
     ASK_METHOD_E = "ask_method_e"
     CALCULATE = "calculate"
@@ -523,6 +524,7 @@ class SessionState(BaseModel):
     created_at: datetime = Field(default_factory=datetime.now)
     updated_at: datetime = Field(default_factory=datetime.now)
     last_accessed: datetime = Field(default_factory=datetime.now)
+    pending_transfer_pricing_input: Optional[Any] = None
 
 
 # ============================================================================

@@ -125,15 +125,16 @@ class MockLLMProvider(BaseLLMProvider):
             "eu_duties_taxes": 0,
         },
         "is_related_party": False,
+        "relationship_type": "none",
         "missing_fields": [],
     }
 
     # --- Relationship Assessment ---
     RELATIONSHIP_ASSESSMENT_RESPONSE = {
         "is_related": False,
-        "influence_on_price": False,
-        "method_1_applicable": True,
-        "reasoning": "No evidence of related-party relationship. Transaction value method applies.",
+        "confidence": "high",
+        "relationship_type": "none",
+        "reasoning": "No evidence of related-party relationship. Parties appear to be independent.",
     }
 
     # --- Missing Data Extraction ---
@@ -241,7 +242,7 @@ class MockLLMProvider(BaseLLMProvider):
             return json.dumps(self.INVOICE_ANALYSIS_RESPONSE)
 
         # --- Relationship assessment ---
-        if "related" in p and "method_1_applicable" in p:
+        if "related" in p and "is_related" in p:
             return json.dumps(self.RELATIONSHIP_ASSESSMENT_RESPONSE)
 
         # --- Missing data extraction ---

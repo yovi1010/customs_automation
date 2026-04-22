@@ -49,6 +49,7 @@ Return the output in the following JSON format:
         "eu_duties_taxes": number
     }},
     "is_related_party": boolean,
+    "relationship_type": "string describing the type of relationship detected, or 'none' if parties are independent",
     "missing_fields": ["list", "of", "missing", "critical", "fields"]
 }}
 
@@ -69,21 +70,38 @@ Example: "I noticed the invoice lists FOB terms. To calculate the customs value,
 """
 
 RELATIONSHIP_ASSESSMENT_PROMPT = """
-You are analyzing a potential related-party transaction for customs valuation purposes.
-Under Article 70(3)(d) of the UCC, the transaction value method cannot be used if the buyer and seller are related AND that relationship influenced the price.
+You are a factual classification assistant for customs valuation. Your ONLY task is to determine whether a buyer-seller relationship EXISTS between the parties described in the user's response.
 
-Review the user's explanation about their relationship with the seller and determine if the Transaction Value method (Method 1) is applicable.
+You must NOT assess whether any relationship influenced the price — that is a legal judgment that requires a transfer pricing study, which is beyond your scope.
+
+A related-party relationship EXISTS (is_related = true) when there is any of the following:
+- One party is a subsidiary, branch, or division of the other
+- The same parent company owns or controls both parties
+- Shared directors, officers, or management between buyer and seller
+- One party has a controlling interest in the other (e.g., >5%% ownership)
+- The parties are members of the same corporate group
+- A parent-subsidiary relationship exists
+- Sibling companies under the same holding entity
+- Any other close family, financial, or organisational link that would make the parties "related" under UCC Article 5(30)
+
+A relationship DOES NOT exist when the buyer and seller are independent, arm's-length parties with no corporate, financial, or familial ties.
 
 User's Explanation: "{user_response}"
 
 Return JSON:
 {{
     "is_related": boolean,
-    "influence_on_price": boolean,
-    "method_1_applicable": boolean,
-    "reasoning": "string explanation"
+    "confidence": "high" or "medium" or "low",
+    "relationship_type": "string describing what kind of relationship was detected, or 'none' if none",
+    "reasoning": "string — brief factual basis for the classification, NOT a legal conclusion on price influence"
 }}
 """
+
+TRANSFER_PRICING_USER_PROMPT = (
+    "Related party transaction detected. "
+    "Do you possess a valid transfer pricing study or documentation "
+    "proving this relationship did not influence the price? (Yes/No)"
+)
 
 MISSING_DATA_EXTRACTION_PROMPT = """
 You are a customs valuation expert. The user is providing missing information to complete a valuation assessment.
