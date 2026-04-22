@@ -51,7 +51,7 @@
         "value": "Стойност",
         "duty_rate": "Мито %",
         "duty_amount": "Мито €",
-        "clarification_needed": "Нужно уточнение",
+        "action_required": "Нужно уточнение",
         "yes": "Да",
         "no": "Не",
         "status_success": "Успех",
@@ -61,7 +61,7 @@
     },
     "panel": {
         "item_details": "Детайли за артикул",
-        "clarification_needed": "Нужно уточнение",
+        "action_required": "Нужно уточнение",
         "add_details": "Добави детайли",
         "accept_as_is": "Приеми",
         "confidence": "Увереност: ",

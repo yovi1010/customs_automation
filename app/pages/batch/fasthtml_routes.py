@@ -7,6 +7,7 @@ from customs_assistant.batch.models import (
     ConfidenceLevel,
     JobStatus,
 )
+import json
 
 # Bootstrap Helper Components
 Card = lambda *c, **kwargs: Div(
@@ -87,7 +88,7 @@ def get_file_icon(filename: str) -> str:
     return icons.get(ext, "bi bi-file-earmark")
 
 
-def ConfidenceSummary(items):
+def ConfidenceSummary(items, job_id):
     high = sum(
         1
         for i in items
@@ -106,29 +107,26 @@ def ConfidenceSummary(items):
         if getattr(i, "classification_confidence", None) == "low"
         or (isinstance(i, dict) and i.get("classification_confidence") == "low")
     )
-    total = len(items)
-
     return Div(
-        Div(
-            Span(
-                I(cls="bi bi-check-circle me-1"),
-                f"HIGH {high}",
-                cls="summary-badge summary-high",
-            ),
-            Span(
-                I(cls="bi bi-exclamation-triangle me-1"),
-                f"MEDIUM {medium}",
-                cls="summary-badge summary-medium",
-            ),
-            Span(
-                I(cls="bi bi-x-circle me-1"),
-                f"LOW {low}",
-                cls="summary-badge summary-low",
-            ),
-            Span(f"NEEDS EDIT {total}", cls="summary-badge summary-edit"),
-            cls="d-flex gap-2 flex-wrap",
+        Span(
+            I(cls="bi bi-check-circle me-1"),
+            f"HIGH {high}",
+            cls="summary-badge summary-badge-clickable summary-high",
+            onclick=f"filterTableByConfidence('{job_id}', 'high')",
         ),
-        cls="d-flex align-items-center gap-3",
+        Span(
+            I(cls="bi bi-exclamation-triangle me-1"),
+            f"MEDIUM {medium}",
+            cls="summary-badge summary-badge-clickable summary-medium",
+            onclick=f"filterTableByConfidence('{job_id}', 'medium')",
+        ),
+        Span(
+            I(cls="bi bi-x-circle me-1"),
+            f"LOW {low}",
+            cls="summary-badge summary-badge-clickable summary-low",
+            onclick=f"filterTableByConfidence('{job_id}', 'low')",
+        ),
+        cls="d-flex gap-2 flex-wrap",
     )
 
 
@@ -162,7 +160,6 @@ def FlushAccordion(title: str, content_id: str, content, initially_open: bool = 
 
 def _build_origin_assessment_accordion(item_data: dict) -> object:
     """Build origin assessment accordion: dispatching country, proof of origin, agreement status."""
-    # Extract origin data from item
     dispatching_country = (
         item_data.get("dispatching_country") or item_data.get("origin_country") or "—"
     )
@@ -174,57 +171,39 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
     agreement_conditions_met = item_data.get("agreement_conditions_met")
     preference_eligible = item_data.get("preference_eligible")
 
-    # Build Agreement Conditions Met indicator
     if agreement_conditions_met is True or preference_eligible is True:
         conditions_indicator = Div(
-            I(
-                cls="bi bi-check-circle-fill",
-                style="color:#166534; font-size:0.875rem; margin-right:0.5rem;",
-            ),
+            I(cls="bi bi-check-circle-fill", style="color:#166534; font-size:0.875rem; margin-right:0.5rem;"),
             Span("Yes", style="font-size:0.875rem; color:#166534; font-weight:500;"),
             cls="d-flex align-items-center",
         )
     elif agreement_conditions_met is False or preference_eligible is False:
         conditions_indicator = Div(
-            I(
-                cls="bi bi-x-circle-fill",
-                style="color:#991B1B; font-size:0.875rem; margin-right:0.5rem;",
-            ),
+            I(cls="bi bi-x-circle-fill", style="color:#991B1B; font-size:0.875rem; margin-right:0.5rem;"),
             Span("No", style="font-size:0.875rem; color:#991B1B; font-weight:500;"),
             cls="d-flex align-items-center",
         )
     else:
         conditions_indicator = Div(
-            I(
-                cls="bi bi-question-circle-fill",
-                style="color:#64748B; font-size:0.875rem; margin-right:0.5rem;",
-            ),
-            Span(
-                "Unknown", style="font-size:0.875rem; color:#64748B; font-weight:500;"
-            ),
+            I(cls="bi bi-question-circle-fill", style="color:#64748B; font-size:0.875rem; margin-right:0.5rem;"),
+            Span("Unknown", style="font-size:0.875rem; color:#64748B; font-weight:500;"),
             cls="d-flex align-items-center",
         )
 
-    # Muted label style: 12px / Medium / Slate-500 / Uppercase
     label_style = "font-size:0.75rem; font-weight:500; color:#64748B; text-transform:uppercase; letter-spacing:0.025em; margin-bottom:0.25rem;"
-    # Standard value style: 14px / Slate-700
     value_style = "font-size:0.875rem; color:#334155; font-weight:400;"
 
-    # Build accordion content
     accordion_content = Div(
-        # Dispatching Country
         Div(
             Div("Dispatching Country", style=label_style),
             Div(dispatching_country, style=value_style),
             style="margin-bottom:1rem;",
         ),
-        # Proof of Origin Presented
         Div(
             Div("Proof of Origin Presented", style=label_style),
             Div(proof_of_origin, style=value_style),
             style="margin-bottom:1rem;",
         ),
-        # Agreement Conditions Met
         Div(
             Div("Agreement Conditions Met", style=label_style),
             conditions_indicator,
@@ -258,21 +237,16 @@ def ItemDetailPanel(
         else (item.model_dump() if hasattr(item, "model_dump") else item.dict())
     )
 
-    # Determine confidence
     conf = d.get("classification_confidence", "medium")
     if hasattr(conf, "name"):
         conf = conf.name.lower()
     elif hasattr(conf, "value"):
         conf = conf.value.lower()
 
-    # TARIC code formatting
     taric_code = d.get("taric_code", "N/A")
     taric_desc = d.get("description", "")
 
-    # Build classification hierarchy
-    hierarchy_items = []
     if taric_code and len(taric_code) >= 10:
-        # Extract chapter, heading, subheading, CN code
         chapter = taric_code[:2]
         heading = taric_code[:4]
         subheading = taric_code[:6]
@@ -286,13 +260,11 @@ def ItemDetailPanel(
             ("TARIC Code", taric_code, f"TARIC Code {taric_code}"),
         ]
 
-    # Clarification alert
     needs_clarification = conf in ("low", "medium")
     clarification_text = d.get(
         "clarification", d.get("clarification_needed", "Item requires review.")
     )
 
-    # Valuation data
     invoice_value = d.get("invoice_value", 0)
     duty_rate = d.get("duty_rate")
     duty_amount = d.get("duty_amount")
@@ -302,16 +274,151 @@ def ItemDetailPanel(
     duty_rate_display = f"{duty_rate:.2f}%" if duty_rate is not None else "⚠️ Pending — Duty Rate Unavailable"
     duty_amount_display = f"€ {duty_amount:,.2f}" if duty_amount is not None else "⚠️ Pending — Duty Rate Unavailable"
 
-    # Reviewed status
     is_reviewed = d.get("status") == "reviewed" or d.get("reviewed_at") is not None
-
-    # Resolved state (accepted as-is)
     is_resolved = d.get("resolution_status") == "resolved"
+    is_approved = d.get("approved", False)
+
+    def make_flush_accordion(title, content, acc_id):
+        toggle_js = (
+            f"var b=document.getElementById('{acc_id}');"
+            f"var i=this.querySelector('i');"
+            f"if(b.style.display==='none'){{b.style.display='';i.classList.replace('bi-chevron-down','bi-chevron-up');}}"
+            f"else{{b.style.display='none';i.classList.replace('bi-chevron-up','bi-chevron-down');}}"
+        )
+        return Div(
+            Button(
+                Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;"),
+                I(cls="bi bi-chevron-down", style="font-size:0.75rem; color:#94A3B8; flex-shrink:0;"),
+                type="button",
+                onclick=toggle_js,
+                style=(
+                    "width:100%; display:flex; justify-content:space-between; align-items:center;"
+                    "padding:0.75rem 1rem; background:transparent;"
+                    "border:none; border-bottom:1px solid #E2E8F0; cursor:pointer;"
+                    "outline:none; box-shadow:none;"
+                )
+            ),
+            Div(content, id=acc_id, style="display:none; max-width:100%; overflow-wrap:break-word;"),
+            style="background:transparent; border:none; border-bottom:1px solid #E2E8F0; overflow:hidden; margin-bottom:1rem;"
+        )
+
+    def _hierarchy_item(label, code, description, is_last=False):
+        """Render a single hierarchy level with Chat UI styling (vertical tree layout)."""
+        line_color = "#93c5fd" if is_last else "#CBD5E1"
+        label_style = "font-size:0.875rem; font-weight:600; color:#1d4ed8;" if is_last else "font-size:0.875rem; font-weight:600; color:#1E293B;"
+        box_style = "padding:0.125rem 0.375rem;"
+        if is_last:
+            box_style += " background:#eff6ff; border-radius:4px;"
+
+        desc_el = (
+            Span(f" — {description}", style="color:#64748B; font-weight:400; font-size:0.875rem;")
+            if description else None
+        )
+
+        return Div(
+            Div(style=f"width: 1.5rem; height: 1px; margin-top: 0.6rem; flex-shrink: 0; background-color: {line_color};"),
+            Div(
+                Span(label, style=label_style),
+                desc_el,
+                style=box_style + " max-width:100%; overflow-wrap:break-word;"
+            ),
+            style="display: flex; align-items: flex-start; gap: 1rem;"
+        )
+
+    hierarchy_content = None
+    if hierarchy_items:
+        # Build hierarchy with descriptions from JSON
+        hier_descs = {}
+        try:
+            from app.pages.chat.fasthtml_routes import _get_hierarchy_descriptions
+            clean_taric = "".join(filter(str.isdigit, taric_code))
+            hier_descs = _get_hierarchy_descriptions(clean_taric)
+        except Exception:
+            pass
+
+        hierarchy_levels = []
+        if len(taric_code) >= 2:
+            hierarchy_levels.append(_hierarchy_item(f"Chapter {taric_code[:2]}", taric_code[:2], hier_descs.get('chapter'), is_last=False))
+        if len(taric_code) >= 4:
+            hierarchy_levels.append(_hierarchy_item(f"Heading {taric_code[:2]}.{taric_code[2:4]}", taric_code[:4], hier_descs.get('heading'), is_last=False))
+        if len(taric_code) >= 6:
+            hierarchy_levels.append(_hierarchy_item(f"Subheading {taric_code[:4]}.{taric_code[4:6]}", taric_code[:6], hier_descs.get('subheading'), is_last=False))
+        if len(taric_code) >= 8:
+            hierarchy_levels.append(_hierarchy_item(f"CN Code {taric_code[:4]}.{taric_code[4:6]}.{taric_code[6:8]}", taric_code[:8], taric_desc, is_last=len(taric_code) < 10))
+        if len(taric_code) >= 10:
+            hierarchy_levels.append(_hierarchy_item(f"TARIC {taric_code}", taric_code, taric_desc, is_last=True))
+
+        hierarchy_content = Div(
+            *hierarchy_levels,
+            style="padding: 1rem 1rem 1.25rem 1.25rem; border-left: 2px solid #E2E8F0; margin-left: 1rem; display: flex; flex-direction: column; gap: 0.75rem;"
+        )
+
+    valuation_content = Div(
+        Div(
+            Div("Invoice Value", style="font-size:12px; font-weight:500; color:#64748B;"),
+            Div(f"€ {invoice_value}", style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"),
+            style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #F1F5F9;"
+        ),
+        Div(
+            Div("Duty Rate", style="font-size:12px; font-weight:500; color:#64748B;"),
+            Div(duty_rate_display, style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"),
+            style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #F1F5F9;"
+        ),
+        Div(
+            Div("Duty Amount", style="font-size:12px; font-weight:500; color:#64748B;"),
+            Div(duty_amount_display, style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"),
+            style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0;"
+        ),
+        style="padding:0.25rem 0;"
+    )
+
+    # Origin accordion content
+    origin_preference = d.get("origin_preference", "")
+    origin_status = d.get("origin_status", "")
+    origin_confidence = d.get("origin_confidence", "medium")
+
+    # Determine origin status display
+    if origin_status == "likely_qualifies":
+        qual_text, qual_cls = "✓ LIKELY QUALIFIES", "vibe-origin-qualifies"
+    elif origin_status == "likely_does_not_qualify":
+        qual_text, qual_cls = "✗ LIKELY DOES NOT QUALIFY", "vibe-origin-not-qualifies"
+    elif origin_status == "requires_more_info":
+        qual_text, qual_cls = "? REQUIRES MORE INFORMATION", "vibe-origin-unknown"
+    else:
+        qual_text, qual_cls = "PENDING", "vibe-origin-unknown"
+
+    origin_content = Div(
+        Div(
+            Div(
+                Div(qual_text, cls=f"vibe-origin-badge {qual_cls}"),
+                cls="mb-3"
+            ) if origin_status else Div(
+                Div("No origin analysis available", style="font-size:14px; color:#64748B;"),
+                cls="mb-3"
+            ),
+            Div(
+                Div("Origin Country", style="font-size:12px; font-weight:500; color:#64748B;"),
+                Div(origin_country, style="font-size:14px; font-weight:400; color:#334155;"),
+                style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #F1F5F9;"
+            ) if origin_country and origin_country != "N/A" else None,
+            Div(
+                Div("Preference Status", style="font-size:12px; font-weight:500; color:#64748B;"),
+                Div(origin_preference or "Not determined", style="font-size:14px; font-weight:400; color:#334155;"),
+                style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #F1F5F9;"
+            ) if origin_preference else None,
+            Div(
+                Div("Confidence", style="font-size:12px; font-weight:500; color:#64748B;"),
+                Div(origin_confidence.upper(), style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"),
+                style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0;"
+            ) if origin_status else None,
+            style="padding:0.25rem 0;"
+        )
+    )
 
     return Div(
         Div(
             Div(
-                H5(f"Item Details", cls="vibe-batch-detail-title"),
+                H5("Item Details", cls="vibe-batch-detail-title"),
                 Button(
                     I(cls="bi bi-x"),
                     cls="vibe-batch-detail-close",
@@ -321,18 +428,19 @@ def ItemDetailPanel(
                 cls="vibe-batch-detail-header",
             ),
             Div(
-                # TARIC Hero
                 Div(
                     Div(
-                        Div(taric_code, cls="vibe-hero-text"),
-                        Div(taric_desc, cls="text-sm text-slate-600 mt-1"),
-                        cls="vibe-hero-box",
+                        taric_code,
+                        style=(
+                            "font-family:'JetBrains Mono', 'SF Mono', ui-monospace, monospace;"
+                            "font-size:16px; font-weight:500; color:#0F172A;"
+                        )
                     ),
-                    cls="mb-4",
+                    Div(taric_desc, style="font-size:0.8125rem; color:#64748B; margin-top:0.5rem;"),
+                    cls="mb-4"
                 )
                 if taric_code != "N/A"
                 else None,
-                # Confidence Pill
                 Div(
                     Div(
                         Span(
@@ -340,15 +448,14 @@ def ItemDetailPanel(
                             f"{conf.upper()} Confidence",
                             cls=f"vibe-conf-pill vibe-conf-{conf}",
                         ),
-                        cls="mb-3",
+                        cls="mb-3"
                     )
                     if not is_reviewed
                     else None
                 ),
-                # Clarification Alert with Actions
                 Div(
                     Div(
-                        P(clarification_text, cls="mb-3"),
+                        P(clarification_text),
                         Div(
                             Button(
                                 I(cls="bi bi-check-circle me-1"),
@@ -360,13 +467,13 @@ def ItemDetailPanel(
                             Button(
                                 I(cls="bi bi-plus-circle me-1"),
                                 "Add Details",
-                                cls="vibe-batch-action-btn vibe-batch-action-primary",
+                                cls="vibe-batch-action-btn vibe-batch-action-warning-primary",
                                 hx_post=f"/batch/item/{job_id}/{idx}/add-details",
                                 hx_target="#detail-panel-container",
                             ),
-                            cls="vibe-batch-clarification-actions",
+                            cls="d-flex gap-0.5rem"
                         ),
-                        cls="vibe-batch-clarification-alert",
+                        cls="vibe-batch-clarification-alert"
                     )
                     if needs_clarification
                     and not is_reviewed
@@ -374,12 +481,10 @@ def ItemDetailPanel(
                     and not show_add_details
                     else None
                 ),
-                # Add Details Chat Interface
                 Div(
                     Div(
                         P(
                             "Provide additional details to clarify this item:",
-                            cls="mb-2 text-sm font-medium text-slate-700",
                         ),
                         Textarea(
                             name="additional_details",
@@ -397,106 +502,54 @@ def ItemDetailPanel(
                             Button(
                                 I(cls="bi bi-check-circle me-1"),
                                 "Submit",
-                                cls="vibe-batch-action-btn vibe-batch-action-primary",
+                                cls="vibe-batch-action-btn vibe-batch-action-warning-primary",
                                 hx_post=f"/batch/item/{job_id}/{idx}/submit-details",
                                 hx_target="#detail-panel-container",
                             ),
-                            cls="vibe-batch-clarification-actions mt-3",
+                            cls="d-flex gap-0.5rem mt-3"
                         ),
-                        cls="vibe-batch-add-details-form",
+                        cls="vibe-batch-add-details-alert"
                     ),
-                    cls="vibe-batch-clarification-alert vibe-batch-add-details-alert",
+                    cls="mb-4"
                 )
                 if needs_clarification
                 and not is_reviewed
                 and not is_resolved
                 and show_add_details
                 else None,
-                # Resolved State (Accepted as-is)
                 Div(
                     Div(
                         Div(
                             I(cls="bi bi-check-circle-fill me-2"),
                             Span("Resolved", cls="fw-semibold"),
-                            cls="text-emerald-700 mb-2",
+                            style="color:#166534; font-weight:600;"
                         ),
                         P(
                             "This item has been accepted as-is.",
-                            cls="text-sm text-slate-600 mb-0",
+                            style="font-size:0.8125rem; color:#64748B; margin:0;"
                         ),
-                        cls="text-center py-3",
+                        cls="text-center py-3"
                     ),
-                    cls="vibe-batch-resolved-alert",
+                    style="background:#DCFCE7; border:1px solid #bbf7d0; border-radius:8px; padding:1rem; margin-bottom:1rem;"
                 )
                 if is_resolved
                 else None,
-                # Classification Hierarchy
-                Div(
-                    Div(
-                        "Classification Hierarchy",
-                        cls="vibe-batch-detail-section-title",
-                    ),
-                    Div(
-                        *[
-                            Div(
-                                Div(level, cls="text-xs text-slate-500"),
-                                Div(
-                                    code,
-                                    cls="text-sm font-mono font-semibold text-slate-900",
-                                ),
-                                Div(desc, cls="text-xs text-slate-600 mt-1"),
-                                cls="mb-3 pl-4 border-l-2 border-slate-200",
-                            )
-                            for level, code, desc in hierarchy_items
-                        ],
-                        cls="vibe-batch-hierarchy",
-                    ),
-                    cls="vibe-batch-detail-section",
-                )
-                if hierarchy_items
+                make_flush_accordion("Classification Hierarchy", hierarchy_content, f"hierarchy-{job_id}-{idx}")
+                if hierarchy_content
                 else None,
-                # Valuation Summary
-                Div(
-                    Div("Valuation & Duty", cls="vibe-batch-detail-section-title"),
-                    Div(
-                        Div(
-                            Div("Invoice Value", cls="vibe-batch-val-label"),
-                            Div(f"€ {invoice_value}", cls="vibe-batch-val-value"),
-                            cls="vibe-batch-val-row",
-                        ),
-                        Div(
-                            Div("Duty Rate", cls="vibe-batch-val-label"),
-                            Div(duty_rate_display, cls="vibe-batch-val-value"),
-                            cls="vibe-batch-val-row",
-                        ),
-                        Div(
-                            Div("Duty Amount", cls="vibe-batch-val-label"),
-                            Div(duty_amount_display, cls="vibe-batch-val-value"),
-                            cls="vibe-batch-val-row",
-                        ),
-                        Div(
-                            Div("Origin Country", cls="vibe-batch-val-label"),
-                            Div(origin_country, cls="vibe-batch-val-value"),
-                            cls="vibe-batch-val-row",
-                        ),
-                        cls="mt-2",
-                    ),
-                    cls="vibe-batch-detail-section",
-                ),
-                # Origin Assessment Accordion
+                make_flush_accordion("Valuation & Duty", valuation_content, f"valuation-{job_id}-{idx}"),
+                make_flush_accordion("Origin", origin_content, f"origin-{job_id}-{idx}"),
                 _build_origin_assessment_accordion(d),
-                # Reviewed Badge
                 Div(
                     Div(
                         I(cls="bi bi-check-circle-fill me-1"),
                         "Reviewed",
                         cls="vibe-batch-reviewed-badge",
                     ),
-                    cls="mb-3",
+                    cls="mb-3"
                 )
                 if is_reviewed
                 else None,
-                # Actions
                 Div(
                     Button(
                         I(cls="bi bi-check-circle me-1"),
@@ -507,7 +560,15 @@ def ItemDetailPanel(
                     )
                     if not is_reviewed
                     else None,
-                    cls="mt-4",
+                    Button(
+                        I(cls="bi bi-check-all me-1"),
+                        "Approved" if is_approved else "Approve",
+                        cls=f"vibe-batch-action-btn {'vibe-batch-action-approved' if is_approved else 'vibe-batch-action-approve'} w-100 mt-2",
+                        hx_post=f"/batch/item/{job_id}/{idx}/approve",
+                        hx_target="#detail-panel-container",
+                        disabled=is_approved,
+                    ),
+                    style="margin-top: 24px;"
                 ),
                 cls="vibe-batch-detail-body",
             ),
@@ -591,10 +652,14 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
             elif hasattr(conf, "value"):
                 conf = conf.value.lower()
 
-            # Determine row classes based on active state
+            is_approved = d.get("approved", False)
+
+            # Determine row classes based on active/approved state
             row_cls = "review-table-row"
             if active_idx == idx:
                 row_cls += " review-table-row-active"
+            if is_approved:
+                row_cls += " review-table-row-approved"
 
             # Check if item is resolved (accepted as-is or details submitted)
             is_resolved = d.get("resolution_status") == "resolved"
@@ -613,9 +678,13 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                 )
             elif clarification_val:
                 clarification_cell = Td(
-                    clarification_val,
-                    cls="text-amber-600 text-truncate",
-                    style="max-width: 300px; color: #d97706; font-size: 0.75rem;",
+                    Div(
+                        I(cls="bi bi-exclamation-triangle-fill me-1"),
+                        Span("Clarification Needed", cls="fw-medium"),
+                        cls="vibe-batch-action-status-badge vibe-batch-action-status-clarification d-flex align-items-center gap-1",
+                    ),
+                    cls="text-truncate",
+                    style="max-width: 300px;",
                 )
             else:
                 clarification_cell = Td(
@@ -627,9 +696,12 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                     Td(
                         Input(
                             type="checkbox",
-                            cls="form-check-input review-table-checkbox",
-                            onclick="event.stopPropagation(); toggleRowSelection(this)",
-                        )
+                            cls="row-approve-checkbox",
+                            data_idx=str(idx),
+                            checked=is_approved,
+                            onclick="event.stopPropagation(); updateApproveButton()",
+                        ),
+                        style="width:40px; text-align:center; vertical-align:middle;",
                     ),
                     Td(
                         d.get("description", ""),
@@ -638,12 +710,15 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                     ),
                     Td(
                         d.get("taric_code", ""),
-                        style="font-family: monospace; color: #4b5563;",
+                        style='font-family: "JetBrains Mono", "SF Mono", monospace; color: #4b5563;',
                     ),
                     clarification_cell,
                     Td(ConfidencePill(conf)),
                     Td(d.get("origin_country") or "—"),
-                    Td(str(d.get("invoice_value") or "—"), cls="text-end"),
+                    Td(
+                        f"{d.get('invoice_value'):.2f}" if isinstance(d.get("invoice_value"), (int, float)) else (str(d.get("invoice_value") or "—")),
+                        cls="text-end",
+                    ),
                     Td(
                         "⚠️ Pending" if d.get("duty_amount") is None else str(d.get("duty_amount") or "—"),
                         cls="text-end",
@@ -666,25 +741,25 @@ def _build_progress_header(
 ) -> object:
     """Build the progress header div, optionally marked for OOB swap."""
     if is_complete:
-        status_icon = I(cls="bi bi-check-circle-fill me-1")
-        status_text = "Processing Complete!"
-        status_cls = "text-emerald-600 fw-medium small"
-        bar_style = "width: 100%; height: 8px;"
-        bar_cls = "progress-bar-fill success"
-    else:
-        status_icon = I(cls="bi bi-arrow-repeat me-1 spin")
-        status_text = f"Processing {processed} of {total} documents..."
-        status_cls = "text-blue-600 fw-medium small"
-        bar_style = f"width: {progress_pct}%; height: 8px;"
-        bar_cls = "progress-bar-fill animated"
+        # H3 heading moves into summary-bar row; collapse this section to a no-op anchor.
+        return Div(
+            id="review-table-header",
+            hx_swap_oob="outerHTML:#review-table-header" if oob else None,
+        )
+
+    heading = f"{total} docs to process"
+    bar_style = f"width: {progress_pct}%; height: 8px;"
+    progress_bar = Div(
+        Div(cls="progress-bar-fill animated", style=bar_style),
+        cls="progress-bar-container w-100 mb-0",
+    )
 
     return Div(
         Div(
-            H3(f"{total} docs to process", cls="h5 font-semibold mb-1"),
-            Div(status_icon, status_text, cls=status_cls),
-            cls="mb-3 d-flex justify-content-between align-items-center",
+            H3(heading, cls="h5 font-semibold"),
+            cls="d-flex justify-content-between align-items-center",
         ),
-        Div(Div(cls=bar_cls, style=bar_style), cls="progress-bar-container w-100 mb-0"),
+        progress_bar,
         cls="p-4 border-bottom bg-slate-50/50",
         id="review-table-header",
         hx_swap_oob="outerHTML:#review-table-header" if oob else None,
@@ -727,7 +802,218 @@ def ReviewProgressOob(job_id: str, job) -> tuple:
             style="display:none",
         )
 
-    return poller, header, tbody
+    # HTMX 2.0: oobSwap() removes the hx-swap-oob attribute but does NOT remove
+    # the element from the primary fragment. wrapping OOB elements in <template>
+    # makes HTMX process their OOB swaps and then discard the template entirely
+    # before the main swap — preventing header/tbody from being injected at the
+    # poller's DOM position on every poll cycle.
+    return poller, Template(header, tbody)
+
+
+def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = False) -> str:
+    """Return the JS that initialises the review AG Grid.
+
+    Shared by ReviewTable and ProgressiveReviewTable so column definitions,
+    event handlers, and filter helpers stay in one place.
+    """
+    row_data_json = json.dumps([
+        {
+            'select': False,
+            'description': d.get('description', ''),
+            'taric_code': d.get('taric_code', ''),
+            'clarification': 'Resolved' if d.get('resolution_status') == 'resolved' else (d.get('clarification') or d.get('clarification_needed') or ''),
+            'classification_confidence': (d.get('classification_confidence', 'medium').name if hasattr(d.get('classification_confidence'), 'name') else (d.get('classification_confidence') or 'medium')).lower(),
+            'origin_country': d.get('origin_country') or '—',
+            'invoice_value': d.get('invoice_value'),
+            'duty_amount': d.get('duty_amount'),
+            'approved': d.get('approved', False),
+            'idx': idx,
+        }
+        for idx, item in enumerate(items)
+        for d in [item if isinstance(item, dict) else (item.model_dump() if hasattr(item, 'model_dump') else item.dict())]
+    ])
+    get_row_id = "getRowId: function(params) { return params.data.idx.toString(); }," if is_progressive else ""
+    return f"""
+(function() {{
+    const columnDefs = [
+        {{
+            headerName: '',
+            field: 'select',
+            width: 40,
+            checkboxSelection: true,
+            headerCheckboxSelection: true,
+            resizable: false,
+            sortable: false,
+            filter: false,
+            suppressMenu: true,
+            pinned: 'left'
+        }},
+        {{
+            headerName: 'DESCRIPTION',
+            field: 'description',
+            flex: 3,
+            minWidth: 250,
+            resizable: true,
+            sortable: true,
+            filter: false,
+            suppressMenu: true,
+            editable: true,
+            tooltipField: 'description',
+            cellClass: 'cell-description'
+        }},
+        {{
+            headerName: 'TARIC',
+            field: 'taric_code',
+            width: 120,
+            resizable: true,
+            sortable: true,
+            filter: false,
+            suppressMenu: true,
+            cellClass: 'cell-monospace'
+        }},
+        {{
+            headerName: 'ACTION REQUIRED',
+            field: 'clarification',
+            width: 160,
+            resizable: true,
+            sortable: true,
+            filter: false,
+            suppressMenu: true,
+            cellRenderer: function(params) {{
+                if (params.value === 'Resolved') {{
+                    return '<span class="text-emerald-700 fw-medium"><i class="bi bi-check-circle-fill me-1"></i>Resolved</span>';
+                }}
+                if (params.value) {{
+                    return '<span class="vibe-batch-action-status-badge vibe-batch-action-status-clarification"><i class="bi bi-exclamation-triangle-fill me-1"></i>Clarification Needed</span>';
+                }}
+                return '—';
+            }}
+        }},
+        {{
+            headerName: 'CONFIDENCE',
+            field: 'classification_confidence',
+            width: 120,
+            resizable: true,
+            sortable: true,
+            filter: false,
+            suppressMenu: true,
+            cellRenderer: function(params) {{
+                const conf = (params.value || 'medium').toLowerCase();
+                return '<span class="conf-pill conf-' + conf + '">' + conf.toUpperCase() + '</span>';
+            }}
+        }},
+        {{
+            headerName: 'ORIGIN',
+            field: 'origin_country',
+            width: 100,
+            resizable: true,
+            sortable: true,
+            filter: false,
+            suppressMenu: true,
+            editable: true
+        }},
+        {{
+            headerName: 'VALUE',
+            field: 'invoice_value',
+            width: 100,
+            resizable: true,
+            sortable: true,
+            filter: false,
+            suppressMenu: true,
+            editable: true,
+            type: 'numericColumn',
+            cellClass: 'cell-numeric',
+            valueFormatter: function(params) {{
+                if (params.value === null || params.value === undefined) return '—';
+                return params.value.toFixed(2);
+            }}
+        }},
+        {{
+            headerName: 'DUTY €',
+            field: 'duty_amount',
+            width: 100,
+            resizable: true,
+            sortable: true,
+            filter: false,
+            suppressMenu: true,
+            type: 'numericColumn',
+            cellClass: 'cell-numeric font-weight-semibold',
+            valueFormatter: function(params) {{
+                if (params.value === null || params.value === undefined) return '—';
+                return params.value.toFixed(2);
+            }}
+        }}
+    ];
+
+    const rowData = {row_data_json};
+
+    const gridOptions = {{
+        columnDefs: columnDefs,
+        rowData: rowData,
+        rowHeight: 48,
+        headerHeight: 40,
+        defaultColDef: {{
+            resizable: true,
+            sortable: true,
+            filter: false,
+            suppressMenu: true
+        }},
+        enableBrowserTooltips: true,
+        tooltipShowDelay: 0,
+        tooltipHideDelay: 2000,
+        rowSelection: 'multiple',
+        {get_row_id}
+        onRowClicked: function(event) {{
+            if (window.lastSelectedRowIdx === event.data.idx) {{
+                // Clicked already-selected row — deselect and close panel
+                event.api.deselectAll();
+                window.lastSelectedRowIdx = null;
+                htmx.ajax('GET', '/batch/item/clear-detail', '#detail-panel-container');
+            }} else {{
+                window.lastSelectedRowIdx = event.data.idx;
+                htmx.ajax('GET', '/batch/item/{job_id}/' + event.data.idx + '/detail', '#detail-panel-container');
+            }}
+        }},
+        onSelectionChanged: function(event) {{
+            const selectedRows = window.reviewGridApi ? window.reviewGridApi.getSelectedRows() : [];
+            const btn = document.getElementById('approve-selected-btn');
+            if (btn) btn.disabled = selectedRows.length === 0;
+            document.querySelectorAll('input[name="approve_idx"]').forEach(function(el) {{ el.remove(); }});
+            selectedRows.forEach(function(row) {{
+                const hidden = document.createElement('input');
+                hidden.type = 'hidden';
+                hidden.name = 'approve_idx';
+                hidden.value = row.idx;
+                if (btn && btn.parentNode) btn.parentNode.appendChild(hidden);
+            }});
+            if (selectedRows.length === 0) {{
+                window.lastSelectedRowIdx = null;
+            }}
+        }},
+        onGridReady: function(params) {{
+            window.lastSelectedRowIdx = null;
+            params.api.sizeColumnsToFit();
+        }}
+    }};
+
+    const gridDiv = document.getElementById('review-ag-grid');
+    if (gridDiv && typeof agGrid !== 'undefined') {{
+        new agGrid.Grid(gridDiv, gridOptions);
+        window.reviewGridApi = gridOptions.api;
+    }}
+
+    window.filterTableByConfidence = function(jobId, confidence) {{
+        if (!window.reviewGridApi) return;
+        const filterInstance = window.reviewGridApi.getFilterInstance('classification_confidence');
+        if (confidence === 'all') {{
+            filterInstance.setModel(null);
+        }} else {{
+            filterInstance.setModel({{ type: 'equals', filter: confidence }});
+        }}
+        window.reviewGridApi.onFilterChanged();
+    }};
+}})();
+"""
 
 
 def ReviewTable(
@@ -783,74 +1069,68 @@ def ReviewTable(
             # Main layout: table + detail panel
             Div(
                 Div(
-                    # Summary header with export buttons
+                    # Processing card (centered) or summary bar (complete)
                     Div(
                         Div(
+                            Div(cls="vibe-processing-spinner"),
+                            P("Processing Documents...", cls="vibe-processing-title"),
+                            P(f"Extracted {processed} of {total} items.", cls="vibe-processing-subtitle"),
+                            Div(
+                                Div(cls="vibe-processing-progress-fill", style=f"width: {progress_pct}%"),
+                                cls="vibe-processing-progress-track",
+                            ),
+                            cls="vibe-processing-card-content",
+                        ),
+                        cls="vibe-processing-card",
+                    ) if not is_complete else Div(
+                        Div(
+                            H3(f"Review {total} Extracted Items", cls="h5 font-semibold mb-0 me-3"),
                             Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
-                            ConfidenceSummary(items)
-                            if is_complete
-                            else Div("Processing...", cls="text-slate-500 small"),
-                            cls="d-flex align-items-center",
+                            ConfidenceSummary(items, job_id),
+                            cls="summary-bar-left",
                         ),
                         Div(
+                            Button(
+                                I(cls="bi bi-check-all me-1"),
+                                "Approve Selected",
+                                id="approve-selected-btn",
+                                cls="vibe-approve-selected-btn",
+                                disabled=True,
+                                hx_post=f"/batch/item/{job_id}/approve-selected",
+                                hx_target="#review-table-body",
+                                hx_swap="outerHTML",
+                                hx_include="[name='approve_idx']",
+                            ),
                             A(
                                 I(cls="bi bi-download me-1"),
                                 "CSV",
                                 cls="vibe-batch-export-btn",
                                 href=f"/batch/export/{job_id}/csv",
                                 download=True,
-                            )
-                            if is_complete
-                            else None,
+                            ),
                             A(
                                 I(cls="bi bi-download me-1"),
                                 "Excel",
                                 cls="vibe-batch-export-btn",
                                 href=f"/batch/export/{job_id}/excel",
                                 download=True,
-                            )
-                            if is_complete
-                            else None,
+                            ),
                             A(
                                 I(cls="bi bi-download me-1"),
                                 "XML",
                                 cls="vibe-batch-export-btn",
                                 href=f"/batch/export/{job_id}/xml",
                                 download=True,
-                            )
-                            if is_complete
-                            else None,
-                            cls="d-flex gap-2",
-                        ),
-                        cls="d-flex justify-content-between align-items-center px-4 py-3 border-bottom",
-                    ),
-                    # Table
-                    Div(
-                        Table(
-                            Thead(
-                                Tr(
-                                    Th(
-                                        Input(
-                                            type="checkbox",
-                                            cls="form-check-input",
-                                            id="select-all-checkbox",
-                                            title="Select all rows",
-                                        ),
-                                        cls="w-10",
-                                    ),
-                                    Th("Description"),
-                                    Th("TARIC"),
-                                    Th("Clarification Needed"),
-                                    Th("Conf."),
-                                    Th("Origin"),
-                                    Th("Value", cls="text-end"),
-                                    Th("Duty €", cls="text-end"),
-                                )
                             ),
-                            Tbody(*rows, id="review-table-body"),
-                            cls="review-table",
+                            cls="summary-bar-right",
                         ),
-                        cls="flex-1 overflow-auto",
+                        cls="summary-bar",
+                    ),
+                    # AG Grid Table
+                    Div(
+                        Div(id="review-ag-grid", cls="ag-theme-alpine", style="height: 100%; width: 100%;"),
+                        Script(_build_review_grid_script(job_id, items, is_progressive=False)),
+                        cls="flex-1 overflow-auto ag-grid-container",
                     ),
                     cls="vibe-batch-table-col",
                 ),
@@ -858,35 +1138,57 @@ def ReviewTable(
                 Div(id="detail-panel-container", cls="vibe-batch-detail-col"),
                 cls="vibe-batch-review-layout",
             ),
-            cls="review-table-card animate-in",
+            cls="review-table-card animate-in workflow-content",
             id="review-table-container",
         ),
         poller,
         Script("""
-            // Review Table checkbox selection handling
-            function toggleRowSelection(checkbox) {
-                const row = checkbox.closest('tr');
-                if (row) {
-                    row.classList.toggle('review-table-row-selected', checkbox.checked);
-                }
-            }
-
-            // Handle "select all" checkbox
-            document.addEventListener('change', function(e) {
-                if (e.target && e.target.matches('thead input[type="checkbox"]')) {
-                    const isChecked = e.target.checked;
-                    const table = e.target.closest('table');
-                    if (table) {
-                        const rowCheckboxes = table.querySelectorAll('tbody input[type="checkbox"]');
-                        rowCheckboxes.forEach(function(cb) {
-                            if (!cb.disabled) {
-                                cb.checked = isChecked;
-                                toggleRowSelection(cb);
-                            }
-                        });
+            // Confidence filter — confidence pill is now col index 4 (after checkbox col)
+            window.filterTableByConfidence = function(jobId, confidence) {
+                const tbody = document.getElementById('review-table-body');
+                if (!tbody) return;
+                const rows = tbody.querySelectorAll('tr');
+                rows.forEach(function(row) {
+                    const confCell = row.children[4];
+                    if (!confCell) return;
+                    const confText = confCell.textContent.trim().toLowerCase();
+                    var shouldShow = false;
+                    if (confidence === 'all') {
+                        shouldShow = true;
+                    } else if (confidence === 'high' && confText.includes('high')) {
+                        shouldShow = true;
+                    } else if (confidence === 'medium' && confText.includes('medium')) {
+                        shouldShow = true;
+                    } else if (confidence === 'low' && confText.includes('low')) {
+                        shouldShow = true;
                     }
-                }
-            });
+                    row.style.display = shouldShow ? '' : 'none';
+                });
+                // Update active state on badges
+                document.querySelectorAll('.summary-badge').forEach(function(badge) {
+                    badge.classList.remove('summary-badge-active');
+                });
+                event.target.closest('.summary-badge').classList.add('summary-badge-active');
+            };
+
+            // Enable/disable "Approve Selected" button based on checked checkboxes
+            window.updateApproveButton = function() {
+                var checked = document.querySelectorAll('.row-approve-checkbox:checked');
+                var btn = document.getElementById('approve-selected-btn');
+                if (!btn) return;
+                btn.disabled = checked.length === 0;
+                // Rebuild hidden inputs so HTMX carries the selected indices
+                document.querySelectorAll('input[name="approve_idx"]').forEach(function(el) {
+                    el.remove();
+                });
+                checked.forEach(function(cb) {
+                    var hidden = document.createElement('input');
+                    hidden.type = 'hidden';
+                    hidden.name = 'approve_idx';
+                    hidden.value = cb.dataset.idx;
+                    btn.parentNode.appendChild(hidden);
+                });
+            };
         """),
     )
 
@@ -899,21 +1201,36 @@ def OcrTextPanel(ocr_text: str) -> object:
     """
     return Div(
         Div(
-            Span(
+            Div(
                 I(cls="bi bi-file-text me-2"),
                 "EXTRACTED TEXT",
                 cls="fw-bold small text-slate-500",
             ),
             Div(
-                I(cls="bi bi-pencil-square me-1"),
-                Span("Click to edit", cls="small text-slate-500"),
-                cls="d-flex align-items-center edit-indicator",
-                id="edit-indicator",
+                Div(
+                    Button(
+                        "Formatted",
+                        cls="seg-btn active",
+                        onclick="(function(btn){document.getElementById('structured-view').style.display='';document.getElementById('raw-view').style.display='none';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
+                    ),
+                    Button(
+                        "Raw",
+                        cls="seg-btn",
+                        onclick="(function(btn){document.getElementById('structured-view').style.display='none';document.getElementById('raw-view').style.display='';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
+                    ),
+                    cls="segmented-control",
+                ),
+                Div(
+                    I(cls="bi bi-pencil-square", style="color: #64748B; cursor: pointer;", onclick="document.getElementById('ocr-markdown-preview').focus()"),
+                    cls="d-flex align-items-center ms-3",
+                ),
+                cls="d-flex align-items-center",
             ),
             cls="extracted-text-header",
         ),
         # Formatted Markdown View — rendered but contenteditable
         Div(
+            # Content area with markdown preview
             Div(
                 Div(
                     id="ocr-markdown-preview",
@@ -929,25 +1246,31 @@ def OcrTextPanel(ocr_text: str) -> object:
                     style="display:none;",
                     aria_hidden="true",
                 ),
-                # Floating Save Button — only shown when focused/modified
+                cls="ocr-text-content",
+            ),
+            # Action Bar with persistent Save Button (disabled by default)
+            Div(
                 Button(
                     I(cls="bi bi-check-circle me-1"),
                     "Save Changes",
                     cls="ocr-save-btn",
                     id="ocr-save-btn",
                     type="button",
+                    disabled=True,
                 ),
-                cls="ocr-text-container",
-                id="ocr-text-container",
+                cls="ocr-action-bar",
             ),
-            Script("""
+            cls="ocr-text-container",
+            id="structured-view",
+            style="display: flex; flex-direction: column; flex: 1;",
+        ),
+        Script("""
 (function() {
     var preview = document.getElementById('ocr-markdown-preview');
     var hidden  = document.getElementById('ocr-text-hidden');
-    var container = document.getElementById('ocr-text-container');
+    var container = document.getElementById('structured-view');
     var saveBtn = document.getElementById('ocr-save-btn');
     var editIndicator = document.getElementById('edit-indicator');
-    var hasChanges = false;
 
     function renderMd(source) {
         if (!preview) return;
@@ -968,38 +1291,36 @@ def OcrTextPanel(ocr_text: str) -> object:
     }
     init();
 
-    function showSaveUI() {
+    function updateSaveButton(enabled) {
+        if (saveBtn) {
+            saveBtn.disabled = !enabled;
+        }
+    }
+
+    function showFocusState() {
         if (container) container.classList.add('focused');
-        if (saveBtn) saveBtn.classList.add('visible');
         if (editIndicator) editIndicator.classList.add('active');
     }
 
-    function hideSaveUI() {
+    function hideFocusState() {
         if (container) container.classList.remove('focused');
-        if (saveBtn) saveBtn.classList.remove('visible');
         if (editIndicator) editIndicator.classList.remove('active');
     }
 
     if (preview) {
-        preview.addEventListener('focus', showSaveUI);
+        preview.addEventListener('focus', showFocusState);
         preview.addEventListener('input', function() {
-            hasChanges = true;
             if (hidden) hidden.value = preview.innerText;
-            showSaveUI();
+            updateSaveButton(true);
         });
-        preview.addEventListener('blur', function() {
-            // Keep UI visible if changes were made
-            if (!hasChanges) hideSaveUI();
-        });
+        preview.addEventListener('blur', hideFocusState);
     }
 
     if (saveBtn) {
         saveBtn.addEventListener('click', function() {
-            // Visual feedback — in real implementation this would trigger HTMX swap
             saveBtn.classList.add('saving');
             setTimeout(function() {
-                hasChanges = false;
-                hideSaveUI();
+                updateSaveButton(false);
                 saveBtn.classList.remove('saving');
             }, 500);
         });
@@ -1009,17 +1330,14 @@ def OcrTextPanel(ocr_text: str) -> object:
         if (e.target && e.target.id === 'ocr-text-raw') {
             if (hidden) hidden.value = e.target.value;
             renderMd(e.target.value);
-            hasChanges = true;
-            showSaveUI();
+            updateSaveButton(true);
         }
     });
 })();
 """),
-            id="structured-view",
-            style="display: flex; flex-direction: column; flex: 1;",
-        ),
         # Raw View (editable textarea — full markdown source)
         Div(
+            # Content area with textarea
             Div(
                 Textarea(
                     ocr_text or "Loading extracted text...",
@@ -1027,69 +1345,80 @@ def OcrTextPanel(ocr_text: str) -> object:
                     name="ocr_text_raw",
                     cls="extracted-text-area",
                 ),
-                # Floating Save Button for raw view
+                # Hidden textarea for form submission
+                Textarea(
+                    ocr_text,
+                    name="ocr_text",
+                    id="ocr-text-hidden-raw",
+                    style="display:none;",
+                    aria_hidden="true",
+                ),
+                cls="ocr-text-content",
+            ),
+            # Action Bar with persistent Save Button (disabled by default)
+            Div(
                 Button(
                     I(cls="bi bi-check-circle me-1"),
                     "Save Changes",
                     cls="ocr-save-btn",
                     id="ocr-save-btn-raw",
                     type="button",
+                    disabled=True,
                 ),
-                cls="ocr-text-container",
-                id="ocr-text-container-raw",
+                cls="ocr-action-bar",
             ),
-            Script("""
+            cls="ocr-text-container",
+            id="raw-view",
+            style="display: none; flex-direction: column; flex: 1;",
+        ),
+        Script("""
 (function() {
     var rawTextarea = document.getElementById('ocr-text-raw');
-    var container = document.getElementById('ocr-text-container-raw');
+    var container = document.getElementById('raw-view');
     var saveBtn = document.getElementById('ocr-save-btn-raw');
-    var hidden = document.getElementById('ocr-text-hidden');
+    var hidden = document.getElementById('ocr-text-hidden-raw');
     var preview = document.getElementById('ocr-markdown-preview');
     var editIndicator = document.getElementById('edit-indicator');
-    var hasChanges = false;
 
-    function showSaveUI() {
+    function updateSaveButton(enabled) {
+        if (saveBtn) {
+            saveBtn.disabled = !enabled;
+        }
+    }
+
+    function showFocusState() {
         if (container) container.classList.add('focused');
-        if (saveBtn) saveBtn.classList.add('visible');
         if (editIndicator) editIndicator.classList.add('active');
     }
 
-    function hideSaveUI() {
+    function hideFocusState() {
         if (container) container.classList.remove('focused');
-        if (saveBtn) saveBtn.classList.remove('visible');
         if (editIndicator) editIndicator.classList.remove('active');
     }
 
     if (rawTextarea) {
-        rawTextarea.addEventListener('focus', showSaveUI);
+        rawTextarea.addEventListener('focus', showFocusState);
         rawTextarea.addEventListener('input', function() {
-            hasChanges = true;
             if (hidden) hidden.value = rawTextarea.value;
             if (preview && typeof marked !== 'undefined') {
                 preview.innerHTML = marked.parse(rawTextarea.value);
             }
-            showSaveUI();
+            updateSaveButton(true);
         });
-        rawTextarea.addEventListener('blur', function() {
-            if (!hasChanges) hideSaveUI();
-        });
+        rawTextarea.addEventListener('blur', hideFocusState);
     }
 
     if (saveBtn) {
         saveBtn.addEventListener('click', function() {
             saveBtn.classList.add('saving');
             setTimeout(function() {
-                hasChanges = false;
-                hideSaveUI();
+                updateSaveButton(false);
                 saveBtn.classList.remove('saving');
             }, 500);
         });
     }
 })();
 """),
-            id="raw-view",
-            style="display: none; flex-direction: column; flex: 1;",
-        ),
         cls="verification-right",
         id="verification-right",
     )
@@ -1409,19 +1738,6 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                     cls="segmented-control",
                 ),
                 Div(
-                    Button(
-                        "Formatted",
-                        cls="seg-btn active",
-                        onclick="(function(btn){document.getElementById('structured-view').style.display='';document.getElementById('raw-view').style.display='none';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
-                    ),
-                    Button(
-                        "Raw",
-                        cls="seg-btn",
-                        onclick="(function(btn){document.getElementById('structured-view').style.display='none';document.getElementById('raw-view').style.display='';btn.parentNode.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
-                    ),
-                    cls="segmented-control ms-4",
-                ),
-                Div(
                     Span(
                         I(cls="bi bi-check-circle-fill me-1"),
                         "OCR Complete",
@@ -1438,7 +1754,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                 OcrTextPanel(ocr_text),
                 cls="verification-split",
             ),
-            cls="verification-container animate-in",
+            cls="verification-container animate-in workflow-content",
             id="verification-container",
         ),
         # Pre-warm the server-side OCR cache for non-active files in the background.
@@ -1622,7 +1938,7 @@ def FileQueueList():
                             I(cls="bi bi-arrow-right ms-2"),
                             id="batch-submit-btn",
                             cls="vibe-btn-primary mt-4 ms-auto",
-                            style="padding: 1rem 2.5rem; font-size: 1.125rem; width: auto !important;",
+                            style="height: 40px; padding: 8px 16px; font-size: 14px; font-weight: 500; width: auto !important;",
                             disabled=submit_disabled,
                             hx_post="/batch/process",
                             hx_target="#batch-view",
@@ -1679,106 +1995,230 @@ def UploadZone():
 
 
 def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
-    """Render the review table with progressive loading enabled.
+    """Render the review table with progressive loading enabled via SSE.
 
     This immediately renders the table structure with skeleton rows for pending items,
-    then polls for updates as items are processed.
+    then uses Server-Sent Events to stream updates as items are processed in real-time.
     """
     total_items = job.total_items
     items = job.items if job.items else []
+    is_processing = job.status == JobStatus.PROCESSING
 
-    # If no items yet, show skeleton placeholders based on extraction being in progress
-    if not items:
-        # Show generic skeleton rows while waiting for extraction
-        skeleton_rows = [SkeletonRow() for _ in range(3)]
-        return Div(
-            WorkflowHeader("review"),
+    # Calculate initial progress
+    processed_count = job.processed_items
+    progress_pct = int((processed_count / max(total_items, 1)) * 100) if total_items > 0 else 0
+
+    # Build summary section
+    if is_processing:
+        summary_section = Div(
+            Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
+            Span(f"Processing item {processed_count + 1} of {total_items}...", cls="text-slate-500 small"),
+            cls="d-flex align-items-center",
+        )
+    else:
+        summary_section = ConfidenceSummary(items, job_id) if items else Span("No items", cls="text-slate-500 small")
+
+    # Progress header content
+    if is_processing:
+        heading_text = f"Processing {total_items} items..."
+        progress_bar = Div(
+            Div(
+                cls="progress-bar-fill animated" if processed_count == 0 else "progress-bar-fill",
+                style=f"width: {progress_pct}%; height: 8px;",
+            ),
+            cls="progress-bar-container w-100 mb-0",
+        )
+        status_text = Div(
+            Span(
+                I(cls="bi bi-arrow-repeat me-1 spin"),
+                f"Processed {processed_count} of {total_items}",
+                cls="text-blue-600 fw-medium small",
+            )
+        )
+    else:
+        heading_text = f"Review {total_items} Extracted Items"
+        progress_bar = None
+        status_text = None
+
+    # SSE-powered progressive loading script
+    sse_script = Script(f"""
+(function() {{
+    const jobId = '{job_id}';
+    const isProcessing = {'true' if is_processing else 'false'};
+    const totalItems = {total_items};
+    
+    if (!isProcessing) return; // Don't connect if already complete
+    
+    let eventSource = null;
+    let reconnectAttempts = 0;
+    const maxReconnectAttempts = 5;
+    
+    function connectSSE() {{
+        eventSource = new EventSource(`/batch/stream/${{jobId}}`);
+        
+        eventSource.addEventListener('item', function(e) {{
+            const data = JSON.parse(e.data);
+            const item = data.item;
+            const index = data.index;
+            
+            // Update AG Grid row data using the API
+            if (window.reviewGridApi) {{
+                const rowNode = window.reviewGridApi.getRowNode(index.toString());
+                if (rowNode) {{
+                    // Prepare the row data
+                    const rowData = {{
+                        select: item.approved || false,
+                        description: item.description || '',
+                        taric_code: item.taric_code || '',
+                        clarification: item.resolution_status === 'resolved' ? 'Resolved' : (item.clarification || item.clarification_needed || ''),
+                        classification_confidence: (item.classification_confidence || 'medium').toLowerCase(),
+                        origin_country: item.origin_country || '—',
+                        invoice_value: item.invoice_value,
+                        duty_amount: item.duty_amount,
+                        approved: item.approved || false,
+                        idx: index
+                    }};
+                    
+                    // Update the row
+                    rowNode.setData(rowData);
+                    
+                    // Flash the row for visual feedback
+                    window.reviewGridApi.flashCells({{ rowNodes: [rowNode] }});
+                }}
+            }}
+        }});
+        
+        eventSource.addEventListener('progress', function(e) {{
+            const data = JSON.parse(e.data);
+            const processed = data.processed;
+            const total = data.total;
+            const percent = data.percent || Math.round((processed / total) * 100);
+            const etaSeconds = data.eta_seconds;
+            
+            // Update progress bar
+            const progressFill = document.querySelector('.progress-bar-fill');
+            if (progressFill) {{
+                progressFill.style.width = percent + '%';
+                progressFill.classList.remove('animated');
+            }}
+            
+            // Update status text with ETA
+            const statusSpan = document.querySelector('.review-status-dynamic');
+            if (statusSpan) {{
+                let statusText = `Processing item ${{processed + 1}} of ${{total}}`;
+                if (etaSeconds && etaSeconds > 0) {{
+                    const mins = Math.floor(etaSeconds / 60);
+                    const secs = etaSeconds % 60;
+                    if (mins > 0) {{
+                        statusText += ` (~${{mins}}m ${{secs}}s remaining)`;
+                    }} else {{
+                        statusText += ` (~${{secs}}s remaining)`;
+                    }}
+                }}
+                statusSpan.textContent = statusText;
+            }}
+            
+            // Update header count
+            const headerTitle = document.querySelector('#review-heading');
+            if (headerTitle) {{
+                headerTitle.textContent = `Processing ${{total}} items...`;
+            }}
+        }});
+        
+        eventSource.addEventListener('complete', function(e) {{
+            eventSource.close();
+            // Swap just the review table via htmx to show the complete state with export buttons
+            htmx.ajax('GET', `/batch/review/${{jobId}}`, {{
+                target: '#review-table-container',
+                swap: 'outerHTML'
+            }});
+        }});
+
+        eventSource.addEventListener('error', function(e) {{
+            console.error('SSE error:', e);
+            eventSource.close();
+
+            // Attempt reconnection with exponential backoff
+            if (reconnectAttempts < maxReconnectAttempts) {{
+                const delay = Math.min(1000 * Math.pow(2, reconnectAttempts), 10000);
+                reconnectAttempts++;
+                setTimeout(connectSSE, delay);
+            }}
+        }});
+    }}
+    
+    // Start SSE connection
+    connectSSE();
+    
+    // Cleanup on page unload
+    window.addEventListener('beforeunload', function() {{
+        if (eventSource) {{
+            eventSource.close();
+        }}
+    }});
+}})();
+""") if is_processing else None
+
+    return Div(
+        WorkflowHeader("review"),
+        Div(
+            Div(
+                progress_bar if progress_bar else None,
+                cls="p-4 border-bottom bg-slate-50/50" if progress_bar else None,
+                id="review-table-header",
+            ),
             Div(
                 Div(
                     Div(
-                        H3("Preparing documents...", cls="h5 font-semibold mb-1"),
-                        Div(
-                            Span(
-                                I(cls="bi bi-arrow-repeat me-1 spin"),
-                                "Extracting line items...",
-                                cls="text-blue-600 fw-medium small",
-                            )
-                        ),
-                        cls="mb-3 d-flex justify-content-between align-items-center",
+                        H3(heading_text, cls="h5 font-semibold mb-0 me-3", id="review-heading"),
+                        Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
+                        Span(
+                            f"Processing item {processed_count + 1} of {total_items}...",
+                            cls="text-slate-500 small review-status-dynamic"
+                        ) if is_processing else summary_section,
+                        cls="summary-bar-left",
                     ),
                     Div(
-                        Div(
-                            cls="progress-bar-fill animated",
-                            style="width: 30%; height: 8px;",
-                        ),
-                        cls="progress-bar-container w-100 mb-0",
+                        Button(
+                            I(cls="bi bi-check-all me-1"),
+                            "Approve Selected",
+                            id="approve-selected-btn",
+                            cls="vibe-approve-selected-btn",
+                            disabled=True,
+                            hx_post=f"/batch/item/{job_id}/approve-selected",
+                            hx_target="#review-table-body",
+                            hx_swap="outerHTML",
+                            hx_include="[name='approve_idx']",
+                        ) if not is_processing else None,
+                        cls="summary-bar-right",
                     ),
-                    cls="p-4 border-bottom bg-slate-50/50",
-                    id="review-table-header",
+                    cls="summary-bar",
                 ),
+                # AG Grid Table with progressive loading
                 Div(
-                    Div(
-                        Div(
-                            Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
-                            Span("Processing...", cls="text-slate-500 small"),
-                            cls="d-flex align-items-center",
-                        ),
-                        cls="d-flex justify-content-between align-items-center px-4 py-3 border-bottom",
-                    ),
-                    Div(
-                        Table(
-                            Thead(
-                                Tr(
-                                    Th(
-                                        Input(
-                                            type="checkbox",
-                                            cls="form-check-input",
-                                            id="select-all-checkbox",
-                                            title="Select all rows",
-                                        ),
-                                        cls="w-10",
-                                    ),
-                                    Th("Description"),
-                                    Th("TARIC"),
-                                    Th("Clarification Needed"),
-                                    Th("Conf."),
-                                    Th("Origin"),
-                                    Th("Value", cls="text-end"),
-                                    Th("Duty €", cls="text-end"),
-                                )
-                            ),
-                            Tbody(*skeleton_rows, id="review-table-body"),
-                            cls="review-table",
-                        ),
-                        cls="flex-1 overflow-auto",
-                    ),
-                    cls="vibe-batch-table-col",
+                    Div(id="review-ag-grid", cls="ag-theme-alpine", style="height: 100%; width: 100%;"),
+                    Script(_build_review_grid_script(job_id, items, is_progressive=True)),
+                    cls="flex-1 overflow-auto ag-grid-container",
                 ),
-                Div(id="detail-panel-container", cls="vibe-batch-detail-col"),
-                cls="vibe-batch-review-layout",
-                id="review-table-container",
+                cls="vibe-batch-table-col",
             ),
-            cls="review-table-card animate-in",
-            # Poll for initial items to be extracted
-            hx_get=f"/batch/progress/{job_id}",
-            hx_trigger="every 1s",
-            hx_target="#batch-view",
-            hx_swap="innerHTML",
-        )
-
-    # Items exist - render with progressive loading
-    return ReviewTable(
-        job_id=job_id,
-        items=items,
-        is_progressive=job.status == JobStatus.PROCESSING,
-        total_items=total_items,
-        processed_items=job.processed_items,
+            Div(id="detail-panel-container", cls="vibe-batch-detail-col"),
+            cls="vibe-batch-review-layout",
+        ),
+        sse_script if sse_script else None,
+        cls="review-table-card animate-in workflow-content",
+        id="review-table-container",
     )
 
 
 def render_batch_page():
     return Div(
         WorkflowHeader("upload"),
-        Div(Div(UploadZone(), id="upload-section"), FileQueueList(), id="batch-view"),
+        Div(
+            Div(UploadZone(), id="upload-section"),
+            FileQueueList(),
+            id="batch-view",
+            cls="workflow-content",
+        ),
         cls="batch-container animate-in",
     )

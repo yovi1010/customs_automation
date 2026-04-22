@@ -168,6 +168,18 @@ class BatchProcessor:
                     return True
             return False
 
+    def _update_eta(self, job: BatchJob):
+        """Update estimated completion time based on processing progress."""
+        if not job.processing_start_time or job.processed_items == 0:
+            return
+
+        elapsed = datetime.now() - job.processing_start_time
+        if job.processed_items > 0 and job.total_items > job.processed_items:
+            avg_time_per_item = elapsed / job.processed_items
+            remaining_items = job.total_items - job.processed_items
+            estimated_remaining = avg_time_per_item * remaining_items
+            job.estimated_completion_time = datetime.now() + estimated_remaining
+
     async def _process_job(self, job_id: str, invoice: UploadedInvoice):
         """Main processing pipeline with progressive updates."""
         with self._lock:
@@ -206,6 +218,7 @@ class BatchProcessor:
 
             with self._lock:
                 job.total_items = len(raw_items)
+                job.processing_start_time = datetime.now()
             logger.info(f"Extracted {job.total_items} items")
 
             # Create initial ProcessedLineItems
@@ -248,6 +261,8 @@ class BatchProcessor:
                         with self._lock:
                             completed_count += 1
                             job.processed_items = completed_count
+                            # Update ETA based on progress
+                            self._update_eta(job)
                             # Update item status based on result
                             if isinstance(result, ProcessedLineItem):
                                 if result.taric_code == "0000000000":
