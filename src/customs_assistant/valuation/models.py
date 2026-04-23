@@ -59,6 +59,7 @@ class ValuationInput(BaseModel):
     currency: str
     invoice_date: date
     incoterm: Optional[str] = None
+    incoterm_named_place: Optional[str] = None
     quantity: Optional[Decimal] = None
     unit: Optional[str] = None
     freight_to_eu_border: Optional[Decimal] = None
