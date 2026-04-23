@@ -681,3 +681,148 @@ async def test_relationship_assessment_prompt_no_price_influence_fields(orchestr
     assert "method_1_applicable" not in result
     assert "is_related" in result
     assert "relationship_type" in result
+
+
+# ============================================================================
+# VAL-107: Origin mismatch warning when item origin is unknown
+# ============================================================================
+
+def test_append_origin_mismatch_warning_when_item_origin_is_none():
+    """VAL-107: warns when Method F matched a record but item origin is unknown."""
+    orch = ValuationOrchestrator.__new__(ValuationOrchestrator)
+    result = ValuationResult(
+        transaction_value=Decimal("0"),
+        currency="EUR",
+        customs_value=Decimal("1000"),
+        valuation_method="Method F - Flexible Identical Goods",
+        notes=[],
+    )
+    item = MagicMock()
+    item.country_of_origin = None
+    record = MagicMock()
+    record.country_of_origin = "CN"
+
+    orch._append_origin_mismatch_warning(result, record, item)
+
+    assert any("unknown" in note.lower() and "audit risk" in note.lower() for note in result.notes)
+
+
+def test_append_origin_mismatch_warning_when_origins_differ():
+    """VAL-107: existing cross-origin mismatch warning still works."""
+    orch = ValuationOrchestrator.__new__(ValuationOrchestrator)
+    result = ValuationResult(
+        transaction_value=Decimal("0"),
+        currency="EUR",
+        customs_value=Decimal("1000"),
+        valuation_method="Method F - Flexible Identical Goods",
+        notes=[],
+    )
+    item = MagicMock()
+    item.country_of_origin = "US"
+    record = MagicMock()
+    record.country_of_origin = "CN"
+
+    orch._append_origin_mismatch_warning(result, record, item)
+
+    assert any("different country of origin" in note.lower() for note in result.notes)
+
+
+def test_append_origin_mismatch_warning_no_warning_when_match():
+    """VAL-107: no warning when origins match."""
+    orch = ValuationOrchestrator.__new__(ValuationOrchestrator)
+    result = ValuationResult(
+        transaction_value=Decimal("0"),
+        currency="EUR",
+        customs_value=Decimal("1000"),
+        valuation_method="Method F - Flexible Identical Goods",
+        notes=[],
+    )
+    item = MagicMock()
+    item.country_of_origin = "CN"
+    record = MagicMock()
+    record.country_of_origin = "CN"
+
+    orch._append_origin_mismatch_warning(result, record, item)
+
+    assert len(result.notes) == 0
+
+
+# ============================================================================
+# VAL-108: Confidence set to LOW when base price manually provided
+# ============================================================================
+
+@pytest.mark.asyncio
+async def test_confidence_low_when_price_manually_provided(orchestrator, mock_calculator, mock_duty_service):
+    """VAL-108: confidence field is set to LOW, not just mentioned in a note."""
+    input_data = ValuationInput(
+        base_price=Decimal("1000"),
+        currency="EUR",
+        invoice_date=date.today(),
+    )
+    input_data.requires_human_review = True
+    item_info = MagicMock()
+    item_info.taric_code = "1234567890"
+    item_info.country_of_origin = "CN"
+
+    mock_calculator.calculate.return_value = ValuationResult(
+        transaction_value=Decimal("1000"),
+        currency="EUR",
+        customs_value=Decimal("1000"),
+        valuation_method="Transaction Value",
+    )
+    mock_duty_service.get_duty_rate.return_value = None
+
+    result = await orchestrator.calculate(input_data, item_info)
+
+    assert result.confidence == ConfidenceLevel.LOW
+    assert any("manually provided" in note.lower() for note in result.notes)
+
+
+# ============================================================================
+# VAL-109: Specific/compound duty semantics
+# ============================================================================
+
+@pytest.mark.asyncio
+async def test_specific_duty_sets_total_landed_cost_none(orchestrator, mock_duty_service):
+    """VAL-109: duty_rate -1.0 → total_landed_cost=None, duty_amount=None."""
+    result = ValuationResult(
+        transaction_value=Decimal("0"),
+        currency="EUR",
+        customs_value=Decimal("5000"),
+        valuation_method="Method A - Transaction Value",
+        notes=[],
+    )
+    item_info = MagicMock()
+    item_info.taric_code = "0201100020"
+    item_info.country_of_origin = "US"
+
+    mock_duty_service.get_duty_rate.return_value = -1.0
+
+    enriched = await orchestrator._enrich_with_duty(result, item_info)
+
+    assert enriched.total_landed_cost is None
+    assert enriched.duty_amount is None
+    assert enriched.duty_rate == Decimal("-1")
+    assert any("specific" in note.lower() for note in enriched.notes)
+
+
+@pytest.mark.asyncio
+async def test_ad_valorem_duty_calculates_total_landed_cost(orchestrator, mock_duty_service):
+    """VAL-109: normal ad-valorem duty still produces valid landed cost."""
+    result = ValuationResult(
+        transaction_value=Decimal("0"),
+        currency="EUR",
+        customs_value=Decimal("5000"),
+        valuation_method="Method A - Transaction Value",
+        notes=[],
+    )
+    item_info = MagicMock()
+    item_info.taric_code = "1234567890"
+    item_info.country_of_origin = "CN"
+
+    mock_duty_service.get_duty_rate.return_value = 5.0
+
+    enriched = await orchestrator._enrich_with_duty(result, item_info)
+
+    assert enriched.total_landed_cost == Decimal("5250")
+    assert enriched.duty_amount == Decimal("250")

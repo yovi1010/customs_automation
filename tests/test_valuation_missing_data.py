@@ -27,7 +27,8 @@ async def test_collect_missing_data_base_price_success(orchestrator, mock_llm_pr
     initial_analysis = InvoiceAnalysis(
         missing_fields=["base_price"],
         confidence=ConfidenceLevel.LOW,
-        currency="EUR"
+        currency="EUR",
+        invoice_date="2024-01-15",
     )
 
     # LLM returns the missing price
@@ -50,7 +51,8 @@ async def test_collect_missing_data_validation_error(orchestrator, mock_llm_prov
     initial_analysis = InvoiceAnalysis(
         missing_fields=["base_price"],
         confidence=ConfidenceLevel.LOW,
-        currency="EUR"
+        currency="EUR",
+        invoice_date="2024-01-15",
     )
 
     # LLM fails to extract price
@@ -71,7 +73,8 @@ async def test_collect_missing_data_merges_additions(orchestrator, mock_llm_prov
         base_price=1000.0,
         currency="EUR",
         confidence=ConfidenceLevel.MEDIUM,
-        detected_additions={"insurance": 50.0}
+        detected_additions={"insurance": 50.0},
+        invoice_date="2024-01-15",
     )
 
     # LLM extracts freight
@@ -96,7 +99,8 @@ async def test_collect_missing_data_overwrites_fields(orchestrator, mock_llm_pro
     initial_analysis = InvoiceAnalysis(
         base_price=1000.0,
         currency="USD",
-        confidence=ConfidenceLevel.MEDIUM
+        confidence=ConfidenceLevel.MEDIUM,
+        invoice_date="2024-01-15",
     )
 
     # User corrects currency

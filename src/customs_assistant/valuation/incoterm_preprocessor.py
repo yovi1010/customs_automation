@@ -4,135 +4,9 @@ Enriches valuation input based on Incoterms logic.
 """
 
 from decimal import Decimal
-from typing import Set
 
 from customs_assistant.valuation.models import ValuationInput
-
-EU_PORTS: Set[str] = {
-    "rotterdam",
-    "hamburg",
-    "antwerp",
-    "bremerhaven",
-    "valencia",
-    "algeciras",
-    "barcelona",
-    "genoa",
-    "la spezia",
-    "gioia tauro",
-    "piraeus",
-    "thessaloniki",
-    "le havre",
-    "marseille",
-    "dunkirk",
-    "amsterdam",
-    "vlissingen",
-    "zeebrugge",
-    "ghent",
-    "dublin",
-    "cork",
-    "gothenburg",
-    "stockholm",
-    "helsinki",
-    "tallinn",
-    "riga",
-    "klaipeda",
-    "gdansk",
-    "gdynia",
-    "szczecin",
-    "swinoujscie",
-    "constanta",
-    "varna",
-    "burgas",
-    "koper",
-    "trieste",
-    "rijeka",
-    "split",
-    "malaga",
-    "bilbao",
-    "sines",
-    "leixoes",
-    "lisbon",
-}
-
-EU_AIRPORTS: Set[str] = {
-    "amsterdam schiphol",
-    "schiphol",
-    "frankfurt",
-    "frankfurt airport",
-    "paris charles de gaulle",
-    "charles de gaulle",
-    "paris orly",
-    "orly",
-    "munich",
-    "munich airport",
-    "madrid barajas",
-    "barajas",
-    "barcelona el prat",
-    "el prat",
-    "rome fiumicino",
-    "fiumicino",
-    "milan malpensa",
-    "malpensa",
-    "brussels",
-    "brussels airport",
-    "vienna",
-    "vienna airport",
-    "copenhagen",
-    "copenhagen airport",
-    "stockholm arlanda",
-    "arlanda",
-    "helsinki vantaa",
-    "vantaa",
-    "dublin",
-    "dublin airport",
-    "lisbon airport",
-    "porto",
-    "porto airport",
-    "athens",
-    "athens airport",
-    "warsaw chopin",
-    "chopin",
-    "prague vaclav havel",
-    "vaclav havel",
-    "budapest",
-    "budapest airport",
-    "bucharest otopeni",
-    "otopeni",
-    "sofia",
-    "sofia airport",
-    "berlin brandenburg",
-    "brandenburg",
-    "hamburg airport",
-    "dusseldorf",
-    "dusseldorf airport",
-    "cologne bonn",
-    "malta",
-    "malta airport",
-    "larnaca",
-    "paphos",
-}
-
-
-def _is_eu_location(place: str) -> bool:
-    """
-    Check if a named place is within the EU (port or airport).
-
-    Args:
-        place: The named place to check (e.g., "Rotterdam", "Singapore", "Chicago O'Hare")
-
-    Returns:
-        True if the place is identified as an EU location, False otherwise.
-    """
-    place_lower = place.lower().strip()
-    if place_lower in EU_PORTS or place_lower in EU_AIRPORTS:
-        return True
-    for port in EU_PORTS:
-        if port in place_lower:
-            return True
-    for airport in EU_AIRPORTS:
-        if airport in place_lower:
-            return True
-    return False
+from customs_assistant.valuation.eu_locations import is_eu_location
 
 
 class IncotermPreprocessor:
@@ -185,7 +59,7 @@ class IncotermPreprocessor:
             # CIF/CIP with non-EU named place: treat like CFR/CPT
             named_place = input_data.incoterm_named_place
             if named_place:
-                if not _is_eu_location(named_place):
+                if not is_eu_location(named_place):
                     # Named place is outside EU — always warn, then add freight if provided
                     input_data.warnings.append(
                         f"CIF/CIP names a non-EU location ({named_place}). "

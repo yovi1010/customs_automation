@@ -15,6 +15,7 @@ from mistralai import Mistral
 import os
 
 from customs_assistant.valuation.models import TransportInvoiceExtraction, TransportLeg
+from customs_assistant.valuation.eu_locations import EU_PORTS
 from customs_assistant.valuation.document_models import (
     CMRExtraction,
     BillOfLadingExtraction,
@@ -509,8 +510,7 @@ EXTRACTION RULES:
    - If you cannot determine, set is_pre_eu_entry to null
 
 2. **EU entry point**: Identify the first EU port/border crossing in the route.
-   Common EU entry ports: Rotterdam, Antwerp, Hamburg, Bremerhaven, Le Havre, Piraeus,
-   Algeciras, Valencia, Barcelona, Genoa, Felixstowe, Gdansk, Koper, Constanta, Trieste.
+    Common EU entry ports: {', '.join(sorted(EU_PORTS))}.
 
 3. **Split detection**:
    - Set freightSplitDetected = true if costs are broken down by route segment
