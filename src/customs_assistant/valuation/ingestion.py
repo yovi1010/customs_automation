@@ -15,7 +15,7 @@ from mistralai import Mistral
 import os
 
 from customs_assistant.valuation.models import TransportInvoiceExtraction, TransportLeg
-from customs_assistant.valuation.eu_locations import EU_PORTS
+from customs_assistant.valuation.eu_locations import EU_PORTS, EU_ENTRY_POINTS
 from customs_assistant.valuation.document_models import (
     CMRExtraction,
     BillOfLadingExtraction,
@@ -239,23 +239,6 @@ class TransportIngestionResult(BaseModel):
     validation_issues: list[str] = Field(default_factory=list)
     requires_human_review: bool = False
 
-
-# EU member state ports and border crossings commonly seen on transport invoices.
-# Used for validation heuristics — not exhaustive, but covers the major entry points.
-EU_ENTRY_POINTS = {
-    # Major container ports
-    "rotterdam", "antwerp", "hamburg", "bremerhaven", "le havre",
-    "piraeus", "algeciras", "valencia", "barcelona", "genoa", "gioia tauro",
-    "felixstowe", "gdansk", "koper", "constanta", "thessaloniki",
-    "marseille", "lisbon", "sines", "trieste", "ravenna", "livorno",
-    # Major airports (freight)
-    "frankfurt", "amsterdam schiphol", "paris cdg", "liege", "luxembourg",
-    "leipzig", "cologne", "brussels", "vienna", "warsaw",
-    # Road/rail border crossings
-    "kapitan andreevo", "kulata", "svilengrad",  # Bulgaria
-    "calais", "dunkirk",  # France
-    "halkali", "kapikule",  # Turkey-EU border
-}
 
 # Countries that are EU member states (ISO 3166-1 alpha-2)
 EU_COUNTRIES = {
