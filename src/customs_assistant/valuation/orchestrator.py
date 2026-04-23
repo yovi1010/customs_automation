@@ -40,6 +40,7 @@ from customs_assistant.valuation.historical_goods_models import (
 )
 from customs_assistant.core.duty_service import TaricDutyService
 from customs_assistant.valuation.incoterm_preprocessor import IncotermPreprocessor
+from customs_assistant.valuation.unit_normalizer import normalize_unit
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_valuation_config, get_config
 from customs_assistant.valuation.prompts import (
@@ -465,7 +466,10 @@ class ValuationOrchestrator:
                 ))
 
                 if method_b_result:
-                     core_result = self._convert_historical_result(method_b_result, val_input.currency, val_input.invoice_date)
+                     core_result = self._convert_historical_result(
+                         method_b_result, val_input.currency, val_input.invoice_date,
+                         query_qty=qty, query_unit=val_input.unit,
+                     )
                      core_result.notes.append(f"Method B/C search window used: ±{method_b_c_days} days from invoice date.")
                      if commercial_level is None:
                          core_result.notes.append(
@@ -495,7 +499,10 @@ class ValuationOrchestrator:
                 ))
 
                  if method_c_result:
-                    core_result = self._convert_historical_result(method_c_result, val_input.currency, val_input.invoice_date)
+                    core_result = self._convert_historical_result(
+                        method_c_result, val_input.currency, val_input.invoice_date,
+                        query_qty=qty, query_unit=val_input.unit,
+                    )
                     core_result.notes.append(f"Method B/C search window used: ±{method_b_c_days} days from invoice date.")
                     if commercial_level is None:
                         core_result.notes.append(
@@ -823,7 +830,10 @@ class ValuationOrchestrator:
                     country_of_origin=None
                 ))
                 if method_f_b_result:
-                    core_result = self._convert_historical_result(method_f_b_result, val_input.currency, val_input.invoice_date)
+                    core_result = self._convert_historical_result(
+                        method_f_b_result, val_input.currency, val_input.invoice_date,
+                        query_qty=qty, query_unit=val_input.unit,
+                    )
                     core_result.valuation_method = "Method F - Flexible Identical Goods"
                     core_result.notes.append("Flexible application: Extended date range and any country of origin.")
                     self._append_origin_mismatch_warning(
@@ -845,7 +855,10 @@ class ValuationOrchestrator:
                     country_of_origin=None
                 ))
                 if method_f_c_result:
-                    core_result = self._convert_historical_result(method_f_c_result, val_input.currency, val_input.invoice_date)
+                    core_result = self._convert_historical_result(
+                        method_f_c_result, val_input.currency, val_input.invoice_date,
+                        query_qty=qty, query_unit=val_input.unit,
+                    )
                     core_result.valuation_method = "Method F - Flexible Similar Goods"
                     core_result.notes.append("Flexible application: Extended date range and any country of origin.")
                     self._append_origin_mismatch_warning(
@@ -955,17 +968,17 @@ class ValuationOrchestrator:
         return result
 
     def _convert_historical_result(
-        self, 
-        historical_result: Union[MethodBResult, MethodCResult], 
+        self,
+        historical_result: Union[MethodBResult, MethodCResult],
         target_currency: str = "EUR",
-        invoice_date: date = None
+        invoice_date: date = None,
+        query_qty: Optional[Decimal] = None,
+        query_unit: Optional[str] = None,
     ) -> ValuationResult:
         """Convert a historical finding into a valuation result, handling currency conversion."""
         
-        # Historical value is in EUR
         value_eur = historical_result.adjusted_value_eur
         
-        # Convert to target currency if needed
         final_value = value_eur
         if target_currency != "EUR" and invoice_date:
             try:
@@ -974,19 +987,37 @@ class ValuationOrchestrator:
                 )
             except Exception as e:
                 logger.warning(f"Failed to convert historical value to {target_currency}: {e}")
-                # Fallback to EUR if conversion fails
                 target_currency = "EUR"
         
+        hist_qty = historical_result.matched_record.quantity
+        hist_unit = historical_result.matched_record.unit
         notes = [
             f"Based on historical record: {historical_result.matched_record.taric_code}",
-            f"Record quantity: {historical_result.matched_record.quantity}, "
+            f"Record quantity: {hist_qty}, "
             f"Record value: {historical_result.matched_record.customs_value_eur} EUR",
         ]
+
+        if query_qty is not None and query_unit is not None:
+            unit_label = query_unit or hist_unit
+            norm_query_unit = normalize_unit(query_unit)[0] if query_unit else ""
+            norm_hist_unit = normalize_unit(hist_unit)[0] if hist_unit else ""
+            if query_qty == hist_qty and norm_query_unit == norm_hist_unit:
+                notes.append(f"Quantity match: {query_qty} {unit_label}.")
+            else:
+                notes.append(
+                    f"Quantity comparison: query={query_qty} {unit_label}, "
+                    f"historical={hist_qty} {hist_unit}. "
+                    f"No automatic price adjustment applied (UCC IA Art. 141)."
+                )
+
         if historical_result.quantity_mismatch_warning:
             notes.append(historical_result.quantity_mismatch_warning)
 
+        if historical_result.unit_normalization_warning:
+            notes.append(historical_result.unit_normalization_warning)
+
         return ValuationResult(
-            transaction_value=Decimal("0"), # Not applicable
+            transaction_value=Decimal("0"),
             currency=target_currency,
             customs_value=final_value,
             valuation_method=historical_result.method,

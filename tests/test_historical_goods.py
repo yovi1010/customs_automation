@@ -66,7 +66,6 @@ async def test_find_identical_exact_match(repo):
     assert result is not None
     assert result.matched_record.taric_code == "1234567890"
     assert result.adjusted_value_eur == Decimal("1000")
-    assert result.adjustment_factor is None
     assert result.quantity_mismatch_warning is None
 
 @pytest.mark.asyncio
@@ -183,7 +182,6 @@ async def test_find_identical_quantity_mismatch_warning(repo):
     assert result is not None
     # No linear scaling — customs_value_eur must NOT be altered
     assert result.adjusted_value_eur == Decimal("100")
-    assert result.adjustment_factor is None
     assert result.quantity_mismatch_warning is not None
     assert "UCC rules prohibit automatic linear price scaling" in result.quantity_mismatch_warning
 
