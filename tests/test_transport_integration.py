@@ -225,6 +225,7 @@ class TestCalculateFromReconciliation:
             base_price=5000,
             currency="EUR",
             confidence=ConfidenceLevel.HIGH,
+            invoice_date="2024-01-15",
         )
         recon = MagicMock()
         recon.transport_data = {"bad_key": "bad_value", "legs": "not_a_list"}

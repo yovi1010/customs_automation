@@ -5,9 +5,7 @@ Used by the Incoterm preprocessor and transport-invoice extraction prompts
 to determine whether a named place is within the EU customs territory.
 """
 
-from typing import Set
-
-EU_PORTS: Set[str] = {
+EU_PORTS: set[str] = {
     # Netherlands
     "rotterdam",
     "amsterdam",
@@ -133,7 +131,7 @@ EU_PORTS: Set[str] = {
     "mertert",
 }
 
-EU_AIRPORTS: Set[str] = {
+EU_AIRPORTS: set[str] = {
     # Netherlands
     "amsterdam schiphol",
     "schiphol",

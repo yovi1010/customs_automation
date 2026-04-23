@@ -114,9 +114,10 @@ async def test_enrichment_logic_called(orchestrator, mock_calculator):
     # Test valid addition mapping
     analysis = InvoiceAnalysis(
         base_price=1000.0,
-        currency="USD", 
-        incoterm="EXW", # EXW + insurance estimation
-        detected_additions={"transport_to_border": 50.0}, # Valid key for Additions
+        currency="USD",
+        invoice_date="2024-01-15",
+        incoterm="EXW",
+        detected_additions={"transport_to_border": 50.0},
         confidence=ConfidenceLevel.HIGH
     )
     item = MagicMock()
