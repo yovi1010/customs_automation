@@ -458,6 +458,7 @@ class InvoiceAnalysis(BaseModel):
     detected_additions: dict[str, float] = Field(default_factory=dict)
     detected_deductions: dict[str, float] = Field(default_factory=dict)
     incoterm: Optional[str] = None
+    incoterm_named_place: Optional[str] = None
     missing_fields: list[str] = Field(default_factory=list)
     is_related_party: Optional[bool] = None
     commercial_level: Optional[str] = None
