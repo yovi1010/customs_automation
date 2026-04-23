@@ -78,6 +78,7 @@ class ValuationInput(BaseModel):
     commercial_level: Optional[str] = Field(default=None, description="Commercial level of transaction: wholesale, retail, distributor, end_user. None if undetermined.")
     warnings: List[str] = Field(default_factory=list)
     requires_human_review: bool = False
+    invoice_date_user_supplied: bool = Field(default=False, description="True when the invoice date was provided manually by the user (not extracted by LLM).")
 
 class MethodNotApplicable(BaseModel):
     reason: str

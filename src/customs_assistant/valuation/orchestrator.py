@@ -105,10 +105,23 @@ class ValuationOrchestrator:
             if is_related and "Relationship Justification" not in str(missing_fields):
                 missing_fields.append("Relationship Justification (e.g. transfer pricing study, arm's length evidence)")
 
+            # VAL-306: Validate invoice_date extraction (None or unparseable → missing)
+            invoice_date_raw = response_json.get("invoice_date")
+            if not invoice_date_raw:
+                if "Invoice Date" not in missing_fields:
+                    missing_fields.append("Invoice Date")
+                invoice_date_raw = None
+            else:
+                _parsed = self._try_parse_date(str(invoice_date_raw))
+                if not _parsed:
+                    if "Invoice Date" not in missing_fields:
+                        missing_fields.append("Invoice Date")
+                    invoice_date_raw = None
+
             return InvoiceAnalysis(
                 base_price=response_json.get("base_price"),
                 currency=response_json.get("currency"),
-                invoice_date=response_json.get("invoice_date"),
+                invoice_date=invoice_date_raw,
                 incoterm=response_json.get("incoterm"),
                 incoterm_named_place=response_json.get("incoterm_named_place"),
                 detected_additions=response_json.get("detected_additions", {}),
@@ -126,6 +139,16 @@ class ValuationOrchestrator:
                 missing_fields=["Failed to analyze invoice"],
                 confidence=ConfidenceLevel.LOW
             )
+
+    @staticmethod
+    def _try_parse_date(date_str: str) -> Optional[date]:
+        """Attempt to parse a date string in common formats."""
+        for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"):
+            try:
+                return datetime.strptime(date_str, fmt).date()
+            except ValueError:
+                continue
+        return None
 
     async def assess_relationship_justification(self, user_justification: str) -> Dict[str, Any]:
         """
@@ -203,6 +226,16 @@ class ValuationOrchestrator:
 
             # Convert to ValuationInput
             val_input = self._create_valuation_input(updated_analysis)
+
+            # VAL-306: Flag user-supplied invoice date
+            if "invoice_date" in update_data:
+                _parsed = self._try_parse_date(str(update_data["invoice_date"]))
+                if _parsed and _parsed == val_input.invoice_date:
+                    val_input.invoice_date_user_supplied = True
+                    val_input.warnings.append(
+                        f"Invoice date provided manually ({_parsed}). "
+                        "Exchange rate and historical search window based on user input."
+                    )
 
             # --- Related Party Assessment Logic ---
             # VAL-302: The LLM only classifies whether a relationship EXISTS.
@@ -325,21 +358,19 @@ class ValuationOrchestrator:
     def _create_valuation_input(self, analysis: InvoiceAnalysis) -> ValuationInput:
         """Construct ValuationInput from InvoiceAnalysis."""
         # Convert date string to date object
-        inv_date = date.today()
+        inv_date: Optional[date] = None
         if analysis.invoice_date:
-            try:
-                if isinstance(analysis.invoice_date, str):
-                    # Handle typical formats
-                    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"):
-                        try:
-                            inv_date = datetime.strptime(analysis.invoice_date, fmt).date()
-                            break
-                        except ValueError:
-                            continue
-                elif isinstance(analysis.invoice_date, date):
-                    inv_date = analysis.invoice_date
-            except Exception as e:
-                logger.warning(f"Failed to parse invoice date {analysis.invoice_date}: {e}")
+            parsed = ValuationOrchestrator._try_parse_date(str(analysis.invoice_date))
+            if parsed is not None:
+                inv_date = parsed
+
+        # VAL-306: If invoice_date is missing or unparseable, block calculation.
+        if inv_date is None:
+            raise ValueError(
+                "BLOCKED: Invoice date could not be determined. "
+                "Please provide the invoice date (YYYY-MM-DD). "
+                "This is required for exchange rate determination and historical value matching."
+            )
 
         # Map additions
         # We start with empty Additions and populate based on detected dict
