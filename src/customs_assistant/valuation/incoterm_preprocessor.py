@@ -28,10 +28,6 @@ EU_PORTS: Set[str] = {
     "vlissingen",
     "zeebrugge",
     "ghent",
-    "bristol",
-    "southampton",
-    "felixstowe",
-    "london gateway",
     "dublin",
     "cork",
     "gothenburg",
@@ -56,8 +52,6 @@ EU_PORTS: Set[str] = {
     "sines",
     "leixoes",
     "lisbon",
-    "saint-petersburg",
-    "novorossiysk",
 }
 
 EU_AIRPORTS: Set[str] = {
@@ -83,14 +77,10 @@ EU_AIRPORTS: Set[str] = {
     "brussels airport",
     "vienna",
     "vienna airport",
-    "zurich",
-    "zurich airport",
     "copenhagen",
     "copenhagen airport",
     "stockholm arlanda",
     "arlanda",
-    "oslo gardermoen",
-    "gardermoen",
     "helsinki vantaa",
     "vantaa",
     "dublin",
@@ -116,19 +106,6 @@ EU_AIRPORTS: Set[str] = {
     "dusseldorf",
     "dusseldorf airport",
     "cologne bonn",
-    "bonn",
-    "manchester",
-    "manchester airport",
-    "london heathrow",
-    "heathrow",
-    "london gatwick",
-    "gatwick",
-    "london stansted",
-    "stansted",
-    "london luton",
-    "luton",
-    "birmingham",
-    "birmingham airport",
     "malta",
     "malta airport",
     "larnaca",
@@ -209,14 +186,13 @@ class IncotermPreprocessor:
             named_place = input_data.incoterm_named_place
             if named_place:
                 if not _is_eu_location(named_place):
-                    # Named place is outside EU - freight/insurance from named place to EU border not included
+                    # Named place is outside EU — always warn, then add freight if provided
+                    input_data.warnings.append(
+                        f"CIF/CIP names a non-EU location ({named_place}). "
+                        f"Freight and/or insurance from {named_place} to the EU border must be added to the customs value."
+                    )
                     if input_data.freight_to_eu_border is not None:
                         input_data.additions.transport_to_border += input_data.freight_to_eu_border
-                    else:
-                        input_data.warnings.append(
-                            f"CIF/CIP names a non-EU location ({named_place}). "
-                            f"Freight and/or insurance from {named_place} to the EU border must be added to the customs value."
-                        )
                     self._handle_insurance(input_data)
             else:
                 # Named place is unknown/null

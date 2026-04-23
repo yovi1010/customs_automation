@@ -10,6 +10,7 @@ Extract the following fields:
 2. **Currency**: The currency code (e.g., EUR, USD, GBP).
 3. **Invoice Date**: The date of the invoice (YYYY-MM-DD).
 4. **Incoterm**: The delivery term (e.g., CIF, FOB, EXW, DDP).
+4a. **Incoterm Named Place**: The specific port, city, or airport named in the Incoterm clause (e.g., "Rotterdam", "Singapore", "Chicago O'Hare"). Extract this only when a place is explicitly stated alongside the Incoterm.
 5. **Quantity & Unit**: Total quantity of goods and the unit of measure (e.g., 1000 pcs, 500 kg).
 6. **Commercial Level**: The commercial level at which the transaction takes place. Must be one of: "wholesale", "retail", "distributor", "end_user". Determine this from invoice context clues: buyer type, volume, pricing structure, contract terms. If truly undeterminable, return null.
 7. **Additions**: Any costs NOT included in the price that must be ADDED to the customs value (Article 71 UCC), such as:
@@ -34,6 +35,7 @@ Return the output in the following JSON format:
     "currency": "string" or null,
     "invoice_date": "YYYY-MM-DD" or null,
     "incoterm": "string" or null,
+    "incoterm_named_place": "string" or null,
     "quantity": number or null,
     "unit": "string" or null,
     "commercial_level": "wholesale" or "retail" or "distributor" or "end_user" or null,
