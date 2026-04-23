@@ -603,6 +603,7 @@ class ValuationOrchestrator:
         # VAL-106: If the base price was manually provided after extraction failure,
         # flag the result for audit review.
         if price_manually_provided:
+            core_result.confidence = ConfidenceLevel.LOW
             core_result.notes.append(
                 "WARNING: Base price was manually provided after automated extraction failed. "
                 "Confidence level is LOW. Human validation required before declaration."
@@ -970,8 +971,8 @@ class ValuationOrchestrator:
             if duty_rate_float == -1.0:
                 # Specific / compound duty detected — cannot auto-calculate, flag for manual review
                 result.duty_rate = Decimal("-1")
-                result.duty_amount = Decimal("0")
-                result.total_landed_cost = result.customs_value
+                result.duty_amount = None
+                result.total_landed_cost = None
                 result.notes.append(
                     f"WARNING: Non-percentage (specific) duty detected for TARIC {taric_code}, "
                     f"Origin {origin_country}. Manual duty calculation required."
@@ -1071,7 +1072,14 @@ class ValuationOrchestrator:
         """Append a warning if Method F matched a record from a different country of origin."""
         item_origin = getattr(item_info, 'country_of_origin', None)
         record_origin = matched_record.country_of_origin
-        if item_origin and record_origin and item_origin != record_origin:
+        if not item_origin:
+            result.notes.append(
+                f"Warning: Method F match produced from historical record with origin "
+                f"'{record_origin}', but the importer's declared country of origin is unknown. "
+                f"This carries high audit risk (anti-dumping / preferential origin exposure). "
+                f"Human validation required."
+            )
+        elif record_origin and item_origin != record_origin:
             result.notes.append(
                 "Warning: Method F applied using historical goods from a different "
                 "country of origin. This carries high audit risk. Human validation required."
