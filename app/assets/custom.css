@@ -540,12 +540,6 @@ a.navbar-brand-custom {
 .vibe-msg-user {
     align-self: flex-end !important;
     flex-direction: row-reverse !important;
-    max-width: 75% !important;
-}
-
-.vibe-msg-user .vibe-bubble {
-    display: inline-block !important;
-    min-width: auto !important;
 }
 
 .vibe-avatar {
@@ -562,13 +556,11 @@ a.navbar-brand-custom {
 }
 
 .vibe-bubble {
-    padding: 12px 16px !important;
+    padding: 0.75rem 1rem !important;
     border-radius: var(--radius-lg) !important;
     font-size: 0.9375rem !important;
     line-height: 1.5 !important;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
-    word-wrap: break-word !important;
-    overflow-wrap: break-word !important;
 }
 
 .vibe-assistant-bubble {
@@ -580,8 +572,9 @@ a.navbar-brand-custom {
 
 .vibe-user-bubble {
     background-color: #2563EB !important;
-    color: #FFFFFF !important;
+    color: white !important;
     border-radius: 8px !important;
+    max-width: 75% !important;
 }
 
 /* Chat Input Container */
@@ -597,7 +590,7 @@ a.navbar-brand-custom {
     background-color: #FFFFFF !important;
     border: 1px solid #E2E8F0 !important;
     border-radius: var(--radius-sm) !important;
-    padding: 0.5rem 0.75rem !important;
+    padding: 0.625rem 0.875rem !important;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
     transition: all 0.2s ease !important;
 }
@@ -605,7 +598,7 @@ a.navbar-brand-custom {
 .vibe-input-wrapper:focus-within {
     border-color: var(--vibe-blue-500) !important;
     background-color: white !important;
-    box-shadow: 0 0 0 2px var(--vibe-blue-500) !important;
+    box-shadow: 0 0 0 1px var(--vibe-blue-500) !important;
 }
 
 .vibe-input {
@@ -615,7 +608,7 @@ a.navbar-brand-custom {
     outline: none !important;
     font-size: 0.9375rem !important;
     color: var(--vibe-slate-800) !important;
-    padding: 0.375rem 0.25rem !important;
+    padding: 0.25rem 0 !important;
 }
 
 .vibe-input-action {
@@ -1072,115 +1065,53 @@ a.navbar-brand-custom {
     gap: 0.75rem !important;
 }
 
-/* Ticket 4: TARIC Code Display Card */
-.vibe-taric-card {
-    background: #FFFFFF !important;
-    border: 1px solid #E2E8F0 !important;
-    border-radius: 8px !important;
-    padding: 16px 24px !important;
-    display: flex !important;
-    justify-content: space-between !important;
-    align-items: center !important;
-    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05) !important;
-    margin-bottom: 1rem !important;
-}
-
-.vibe-taric-code-text {
-    font-family: 'JetBrains Mono', 'SF Mono', 'Consolas', monospace !important;
-    font-size: 24px !important;
-    font-weight: 600 !important;
-    color: #0F172A !important;
-    letter-spacing: 1px !important;
-    line-height: 1.3 !important;
-}
-
-.vibe-taric-actions {
-    display: flex !important;
-    align-items: center !important;
-    gap: 8px !important;
-    flex-shrink: 0 !important;
-}
-
-.vibe-taric-ext-link,
-.vibe-taric-ext-link:visited,
-.vibe-taric-ext-link:active {
-    display: flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    width: 32px !important;
-    height: 32px !important;
+.vibe-taric-pill {
+    background-color: var(--vibe-blue-50) !important;
+    border: none !important;
+    padding: 0.875rem 1.25rem !important;
     border-radius: 6px !important;
-    border: 1px solid #E2E8F0 !important;
-    background: #FFFFFF !important;
-    color: #64748B !important;
-    text-decoration: none !important;
-    transition: all 0.15s ease !important;
-    cursor: pointer !important;
-}
-
-.vibe-taric-ext-link:hover {
-    background: #F8FAFC !important;
-    color: #2563EB !important;
-    border-color: #2563EB !important;
-}
-
-.vibe-taric-copy-btn {
-    display: flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    width: 32px !important;
-    height: 32px !important;
-    border-radius: 6px !important;
-    border: 1px solid #E2E8F0 !important;
-    background: #FFFFFF !important;
-    color: #64748B !important;
-    cursor: pointer !important;
-    transition: all 0.15s ease !important;
-    padding: 0 !important;
-    opacity: 0 !important;
-}
-
-.vibe-taric-card:hover .vibe-taric-copy-btn {
-    opacity: 1 !important;
-}
-
-.vibe-taric-copy-btn:hover {
-    background: #F8FAFC !important;
-    color: #2563EB !important;
-    border-color: #2563EB !important;
-}
-
-.vibe-taric-copy-btn.copied {
-    color: #166534 !important;
-    border-color: #166534 !important;
-    opacity: 1 !important;
-}
-
-/* Compact TARIC card inside chat bubble */
-.vibe-taric-chat-card {
-    background: #FFFFFF !important;
-    border: 1px solid #E2E8F0 !important;
-    border-radius: 6px !important;
-    padding: 0.75rem 1rem !important;
     display: flex !important;
     flex-direction: column !important;
-    gap: 0.375rem !important;
-    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05) !important;
+    align-items: flex-start !important;
+    gap: 0.5rem !important;
+    transition: all 0.2s ease !important;
+    text-decoration: none !important;
 }
 
-.vibe-taric-chat-card .vibe-taric-code-text {
-    font-size: 18px !important;
+.vibe-taric-pill:hover {
+    background-color: var(--vibe-blue-100) !important;
+    text-decoration: none !important;
 }
 
-.vibe-taric-chat-desc {
-    font-size: 0.8125rem !important;
-    color: #334155 !important;
-    line-height: 1.5 !important;
+.vibe-taric-pill,
+.vibe-taric-pill:visited,
+.vibe-taric-pill:active {
+    color: var(--vibe-blue-700) !important;
+}
+
+.vibe-taric-pill .vibe-taric-text {
+    color: #0F172A !important;
+    font-weight: 500 !important;
+    font-size: 16px !important;
+    font-family: var(--font-mono) !important;
+    text-decoration: none !important;
+}
+
+.vibe-taric-pill i {
+    color: var(--vibe-blue-700) !important;
+}
+
+.vibe-taric-pill-desc {
     display: -webkit-box !important;
-    -webkit-line-clamp: 2 !important;
+    -webkit-line-clamp: 3 !important;
     -webkit-box-orient: vertical !important;
     overflow: hidden !important;
+    font-size: 0.75rem !important;
+    color: #2563EB !important;
+    line-height: 1.5 !important;
+    margin-top: 0.125rem !important;
 }
+
 /* Ticket 5.3 / Ticket 9: Primary Result Header - TARIC description styling */
 .vibe-taric-description {
     font-size: 1rem !important;
@@ -1191,9 +1122,15 @@ a.navbar-brand-custom {
     line-height: 1.6 !important;
 }
 
-/* Ticket 9: Consistent 16px vertical rhythm between TARIC card → provisional banner → description */
-.vibe-provisional-banner {
+/* Ticket 9: Consistent 16px vertical rhythm between TARIC pill → description → confidence */
+.vibe-provisional-banner + .vibe-taric-pill-wrapper,
+.vibe-taric-pill-wrapper {
     margin-bottom: 1rem !important;
+}
+
+/* Reduce provisional banner bottom margin for tighter grouping */
+.vibe-provisional-banner {
+    margin-bottom: 0.75rem !important;
 }
 
 .vibe-details-btn {
@@ -1236,17 +1173,18 @@ a.navbar-brand-custom {
 }
 
 .vibe-hero-text {
-    font-size: 2rem !important;
-    font-weight: 800 !important;
+    font-size: 1.25rem !important;
+    font-weight: 700 !important;
     color: var(--vibe-blue-700) !important;
     letter-spacing: 0.025em !important;
+    font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace !important;
 }
 
 .vibe-conf-pill {
     padding: 0.25rem 0.875rem !important;
     border-radius: 6px !important;
-    font-size: 0.75rem !important;
-    font-weight: 600 !important;
+    font-size: 0.7rem !important;
+    font-weight: 700 !important;
     text-transform: uppercase !important;
     display: inline-flex !important;
     align-items: center !important;
@@ -1268,9 +1206,9 @@ a.navbar-brand-custom {
 }
 
 .vibe-conf-low {
-    background: #FEE2E2 !important;
-    color: #991B1B !important;
-    border: 1px solid #FECACA !important;
+    background: var(--vibe-error-surface) !important;
+    color: var(--vibe-error-text) !important;
+    border: 1px solid var(--vibe-error-border) !important;
 }
 
 /* ============================================
@@ -1435,27 +1373,6 @@ a.navbar-brand-custom {
     color: #991B1B;
 }
 
-/* Fallback Key-Value Styles — Ticket 3: unparsable JSON fallback */
-.vibe-reasoning-fallback-row {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    padding: 0.5rem 0;
-}
-
-.vibe-reasoning-fallback-label {
-    font-size: 14px;
-    font-weight: 700;
-    color: #0F172A; /* Slate-900 Bold */
-}
-
-.vibe-reasoning-fallback-value {
-    font-size: 14px;
-    font-weight: 400;
-    color: #334155; /* Slate-700 Regular */
-    line-height: 1.5;
-}
-
 /* Accordion Styles - Ticket 10: Unified card style matching CollapsibleSection */
 .vibe-accordion {
     margin-top: 1rem;
@@ -1465,12 +1382,12 @@ a.navbar-brand-custom {
     background: transparent;
 }
 
-/* Legacy class kept for any residual references — flush style */
+/* Legacy class kept for any residual references — card style now applied inline */
 .vibe-accordion-item {
-    background: #FFFFFF;
+    background: #F8F9FA;
     border-radius: 8px;
     overflow: hidden;
-    border: 1px solid #E2E8F0;
+    border: none;
 }
 
 .vibe-accordion-header {
@@ -1998,15 +1915,14 @@ a.navbar-brand-custom {
     display: flex !important;
     align-items: center !important;
     gap: 0.5rem !important;
-    background: #FEF9C3 !important;
-    border: 1px solid #E2E8F0 !important;
-    border-radius: 8px !important;
+    background: linear-gradient(135deg, #fffbeb, #fef3c7) !important;
+    border: 1px solid #fde68a !important;
+    border-radius: 0.5rem !important;
     padding: 0.625rem 1rem !important;
     margin-bottom: 1rem !important;
     font-size: 14px !important;
     color: #854D0E !important;
     line-height: 1.5 !important;
-    box-shadow: none !important;
 }
 
 .vibe-provisional-banner-title {
@@ -2026,7 +1942,7 @@ a.navbar-brand-custom {
    ============================================ */
 /* Collapsible section header - accessible contrast */
 .collapsible-header-btn {
-    background-color: #FFFFFF !important;
+    background-color: var(--vibe-slate-100) !important;
     color: var(--vibe-slate-900) !important;
     font-weight: 600 !important;
     padding: 0.75rem 1rem !important;
@@ -2041,7 +1957,7 @@ a.navbar-brand-custom {
 }
 
 .collapsible-header-btn:hover {
-    background-color: #F8FAFC !important;
+    background-color: var(--vibe-slate-200) !important;
 }
 
 .collapsible-header-btn span {
@@ -2203,23 +2119,28 @@ a.navbar-brand-custom {
     flex-direction: column !important;
 }
 
+/* Strict 420px width for detail panel wrapper */
 .vibe-batch-detail-col {
-    flex: 1 !important;
+    flex: 0 0 420px !important;
     min-width: 0 !important;
     max-width: 420px !important;
     display: flex !important;
     flex-direction: column !important;
 }
 
+/* Ensure content inside the detail panel never exceeds 420px */
 .vibe-batch-detail-panel {
+    width: 420px !important;
+    max-width: 420px !important;
+    min-width: 0 !important;
+    overflow: hidden !important;
     background: white !important;
     border: 1px solid var(--vibe-slate-200) !important;
     border-radius: var(--radius-lg) !important;
-    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03) !important;
+    box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1) !important;
     display: flex !important;
     flex-direction: column !important;
     height: 100% !important;
-    overflow: hidden !important;
     animation: vibe-slide-in-right 0.3s cubic-bezier(0.4, 0, 0.2, 1) forwards !important;
 }
 
@@ -2229,7 +2150,7 @@ a.navbar-brand-custom {
 }
 
 .vibe-batch-detail-header {
-    padding: 1rem 1.25rem !important;
+    padding: 1.5rem !important;
     border-bottom: 1px solid var(--vibe-slate-200) !important;
     display: flex !important;
     justify-content: space-between !important;
@@ -2272,7 +2193,7 @@ a.navbar-brand-custom {
 .vibe-batch-detail-body {
     flex: 1 !important;
     overflow-y: auto !important;
-    padding: 1.25rem !important;
+    padding: 1rem 1.5rem !important;
 }
 
 .vibe-batch-detail-section {
@@ -2289,17 +2210,19 @@ a.navbar-brand-custom {
 }
 
 .vibe-batch-clarification-alert {
-    background: linear-gradient(135deg, #fffbeb, #fef3c7) !important;
-    border: 1px solid #fde68a !important;
-    border-radius: var(--radius-md) !important;
-    padding: 0.875rem 1rem !important;
-    margin-bottom: 1rem !important;
+    background-color: #FEF9C3 !important;
+    border: 1px solid #FDE68A !important;
+    border-radius: 6px !important;
+    padding: 16px !important;
+    margin-bottom: 0 !important;
+    box-shadow: none !important;
 }
 
 .vibe-batch-clarification-alert p {
-    font-size: 0.8125rem !important;
-    color: #92400e !important;
-    margin: 0 0 0.75rem 0 !important;
+    font-size: 14px !important;
+    font-weight: 400 !important;
+    color: #334155 !important;
+    margin: 0 0 16px 0 !important;
     line-height: 1.5 !important;
 }
 
@@ -2331,15 +2254,24 @@ a.navbar-brand-custom {
     background: var(--vibe-indigo-700) !important;
 }
 
+.vibe-batch-action-warning-primary {
+    background: transparent !important;
+    color: #0F172A !important;
+    border: 1px solid #E2E8F0 !important;
+}
+
+.vibe-batch-action-warning-primary:hover {
+    border-color: #94A3B8 !important;
+}
+
 .vibe-batch-action-secondary {
-    background: white !important;
-    color: var(--vibe-slate-700) !important;
-    border: 1px solid var(--vibe-slate-300) !important;
+    background: transparent !important;
+    color: #334155 !important;
+    border: none !important;
 }
 
 .vibe-batch-action-secondary:hover {
-    background: var(--vibe-slate-50) !important;
-    border-color: var(--vibe-slate-400) !important;
+    background: #F1F5F9 !important;
 }
 
 /* Ghost button style - for Cancel buttons */
@@ -2362,6 +2294,15 @@ a.navbar-brand-custom {
     display: flex !important;
     flex-direction: column !important;
     gap: 0.5rem !important;
+}
+
+/* UI-006: Hierarchy item spacing */
+.vibe-batch-hierarchy > div {
+    margin-bottom: 0.5rem !important; /* 8px between hierarchy lines */
+}
+
+.vibe-batch-hierarchy > div:last-child {
+    margin-bottom: 0 !important;
 }
 
 .vibe-batch-val-row {
@@ -2403,6 +2344,23 @@ a.navbar-brand-custom {
     border: 1px solid #a7f3d0 !important;
 }
 
+.vibe-batch-action-status-badge {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 0.375rem !important;
+    padding: 0.375rem 0.75rem !important;
+    border-radius: 6px !important;
+    font-size: 0.8125rem !important;
+    font-weight: 600 !important;
+    line-height: 1.25 !important;
+    white-space: nowrap !important;
+}
+
+.vibe-batch-action-status-clarification {
+    background-color: #FEF9C3 !important;
+    color: #854D0E !important;
+}
+
 /* ============================================
    ITEM DETAILS - ADD DETAILS CHAT INTERFACE (Ticket 4)
    ============================================ */
@@ -2437,16 +2395,24 @@ a.navbar-brand-custom {
 }
 
 .vibe-batch-details-textarea::placeholder {
-    color: var(--vibe-slate-400) !important;
+    color: #A16207 !important;
 }
 
-/* Add Details alert container - lighter yellow background */
+/* Add Details alert container */
 .vibe-batch-add-details-alert {
-    background: linear-gradient(135deg, #fffbeb, #fef3c7) !important;
-    border: 1px solid #fde68a !important;
+    background-color: #FEF9C3 !important;
+    border: 1px solid #FDE68A !important;
     border-radius: var(--radius-md) !important;
-    padding: 1rem !important;
+    padding: 16px !important;
     margin-bottom: 1rem !important;
+    box-shadow: none !important;
+}
+
+.vibe-batch-add-details-alert p {
+    font-size: 0.8125rem !important;
+    font-weight: 500 !important;
+    color: #854D0E !important;
+    margin: 0 0 0.5rem 0 !important;
 }
 
 /* Resolved State Alert - Success styling */
@@ -2476,26 +2442,73 @@ a.navbar-brand-custom {
     background-color: #EFF6FF !important;
 }
 
-/* Checkbox selection state - uses same active styling per DESIGN.md */
-.review-table-row-selected,
-.review-table-row:has(.form-check-input:checked) {
-    background-color: #EFF6FF !important;
+/* Approved Row State — de-emphasised to push focus to unapproved rows */
+.review-table-row-approved {
+    background-color: #F8FAFC !important;
 }
 
-.review-table-row-selected .form-check-input,
-.review-table-row:has(.form-check-input:checked) .form-check-input {
-    border-color: #2563EB !important;
-    background-color: #2563EB !important;
+.review-table-row-approved td {
+    color: #64748B !important;
 }
 
-/* Ensure checkbox cell doesn't trigger row click */
+/* Checkbox in review table — default cursor prevents pointer on checkbox area */
 .review-table-checkbox {
     cursor: default !important;
 }
 
-/* Prevent HTMX from adding pointer cursor to checkbox Td */
-.review-table-row td:first-child:hover {
-    background-color: inherit !important;
+/* Checkbox column — Action Blue accent when checked */
+.row-approve-checkbox {
+    width: 16px;
+    height: 16px;
+    accent-color: #2563EB;
+    cursor: pointer;
+}
+
+/* "Approve Selected" primary action button */
+.vibe-approve-selected-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.4375rem 0.875rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    border-radius: 6px;
+    border: 1px solid #2563EB;
+    background: #2563EB;
+    color: #ffffff;
+    cursor: pointer;
+    transition: background 0.15s ease, opacity 0.15s ease;
+    white-space: nowrap;
+}
+
+.vibe-approve-selected-btn:hover:not(:disabled) {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+}
+
+.vibe-approve-selected-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+/* "Approve" button in detail panel */
+.vibe-batch-action-approve {
+    background: #2563EB !important;
+    color: #ffffff !important;
+    border: 1px solid #2563EB !important;
+}
+
+.vibe-batch-action-approve:hover {
+    background: #1d4ed8 !important;
+    border-color: #1d4ed8 !important;
+}
+
+.vibe-batch-action-approved {
+    background: #F0FDF4 !important;
+    color: #166534 !important;
+    border: 1px solid #bbf7d0 !important;
+    cursor: not-allowed !important;
+    opacity: 0.8;
 }
 
 /* ============================================
@@ -2559,7 +2572,8 @@ a.navbar-brand-custom {
 }
 
 .vibe-batch-progress-fill.animated {
-    animation: vibe-progress-pulse 2s ease-in-out infinite !important;
+    animation: vibe-progress-slide 2s linear infinite !important;
+    width: 30% !important;
 }
 
 .vibe-batch-progress-fill.success {
@@ -2568,9 +2582,13 @@ a.navbar-brand-custom {
     transition: none !important;
 }
 
-@keyframes vibe-progress-pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.6; }
+@keyframes vibe-progress-slide {
+    0% {
+        transform: translateX(-100%);
+    }
+    100% {
+        transform: translateX(333%);
+    }
 }
 
 .vibe-batch-success-icon {
@@ -2578,6 +2596,73 @@ a.navbar-brand-custom {
     color: #166534 !important;
     margin-bottom: 1.5rem !important;
     line-height: 1 !important;
+}
+
+/* ============================================
+   PROCESSING LOADING STATE — TICKET 4
+   ============================================ */
+.vibe-processing-card {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: center !important;
+    align-self: center !important;
+    padding: 2.5rem 2rem !important;
+    text-align: center !important;
+    background: white !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    border-radius: 8px !important;
+    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05) !important;
+    min-width: 320px !important;
+    max-width: 480px !important;
+    width: 100% !important;
+    margin: 2rem auto !important;
+}
+
+.vibe-processing-card-content {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    gap: 1rem !important;
+}
+
+.vibe-processing-spinner {
+    width: 48px !important;
+    height: 48px !important;
+    border: 3px solid var(--vibe-slate-200) !important;
+    border-top-color: #2563EB !important;
+    border-radius: 50% !important;
+    animation: spin 0.8s linear infinite !important;
+}
+
+.vibe-processing-title {
+    font-size: 16px !important;
+    font-weight: 600 !important;
+    color: #0F172A !important;
+    margin: 0 !important;
+}
+
+.vibe-processing-subtitle {
+    font-size: 14px !important;
+    font-weight: 400 !important;
+    color: #64748B !important;
+    margin: 0 !important;
+}
+
+.vibe-processing-progress-track {
+    width: 100% !important;
+    height: 4px !important;
+    background: #E2E8F0 !important;
+    border-radius: 9999px !important;
+    overflow: hidden !important;
+    margin-top: 0.5rem !important;
+}
+
+.vibe-processing-progress-fill {
+    height: 100% !important;
+    background: #2563EB !important;
+    border-radius: 9999px !important;
+    transition: width 0.5s ease !important;
 }
 
 /* ============================================
@@ -2773,25 +2858,31 @@ a.navbar-brand-custom {
 }
 
 /* ============================================
-   OCR TEXT CONTAINER — EDIT AFFORDANCE (Ticket 2)
+   OCR TEXT CONTAINER — EDIT AFFORDANCE (Ticket 1)
    ============================================ */
 /* Container wrapper with visible border implying input field */
 .ocr-text-container {
-    display: flex !important;
+    display: flex;
     flex-direction: column !important;
     flex: 1 !important;
     position: relative !important;
     border: 1px solid #E2E8F0 !important;
     border-radius: 6px !important;
-    background: #FFFFFF !important;
+    background: #F8FAFC !important;
     transition: border-color 0.15s ease, box-shadow 0.15s ease !important;
     margin: 0.5rem !important;
+    cursor: text !important;
+    padding: 16px !important;
 }
 
-/* Focus state: 2px solid Action Blue ring */
+.ocr-text-container:hover {
+    border-color: #CBD5E1 !important;
+    cursor: text !important;
+}
+
+/* Focus state: design system standard - 2px blue ring */
 .ocr-text-container.focused {
-    border-color: #2563EB !important;
-    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15) !important;
+    box-shadow: 0 0 0 2px #2563EB !important;
 }
 
 /* Edit indicator in header — hidden by default, shown on active */
@@ -2806,11 +2897,30 @@ a.navbar-brand-custom {
     opacity: 1 !important;
 }
 
-/* Floating Save Button */
+/* Content area inside container - flex grow to fill space */
+.ocr-text-container .ocr-text-content {
+    flex: 1 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: auto !important;
+    margin: -16px !important;
+    padding: 16px !important;
+}
+
+/* Action Bar Footer with Save Button (Ticket 1) */
+.ocr-text-container .ocr-action-bar {
+    display: flex !important;
+    justify-content: flex-end !important;
+    align-items: center !important;
+    padding: 0.75rem 1rem !important;
+    margin: 0 -1rem -1rem -1rem !important;
+    border-top: 1px solid #E2E8F0 !important;
+    background: #FFFFFF !important;
+    border-radius: 0 0 6px 6px !important;
+}
+
+/* Save Button - persistent but with disabled state */
 .ocr-save-btn {
-    position: absolute !important;
-    bottom: 0.75rem !important;
-    right: 0.75rem !important;
     display: flex !important;
     align-items: center !important;
     gap: 0.375rem !important;
@@ -2823,22 +2933,13 @@ a.navbar-brand-custom {
     border: none !important;
     cursor: pointer !important;
     transition: all 0.2s ease !important;
-    opacity: 0 !important;
-    transform: translateY(8px) !important;
-    pointer-events: none !important;
-    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3) !important;
+    box-shadow: 0 2px 8px rgba(37, 99, 235, 0.2) !important;
 }
 
-.ocr-save-btn.visible {
-    opacity: 1 !important;
-    transform: translateY(0) !important;
-    pointer-events: auto !important;
-}
-
-.ocr-save-btn:hover {
+.ocr-save-btn:hover:not(:disabled) {
     background: #1d4ed8 !important;
     transform: translateY(-1px) !important;
-    box-shadow: 0 6px 16px rgba(37, 99, 235, 0.4) !important;
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3) !important;
 }
 
 .ocr-save-btn.saving {
@@ -2846,16 +2947,27 @@ a.navbar-brand-custom {
     pointer-events: none !important;
 }
 
+.ocr-save-btn:disabled {
+    opacity: 0.5 !important;
+    cursor: not-allowed !important;
+    transform: none !important;
+    box-shadow: none !important;
+}
+
 /* Markdown preview inside container — inherits cursor text */
 .ocr-text-container .ocr-markdown-preview {
     cursor: text !important;
     border-radius: 6px !important;
+    flex: 1 !important;
+    padding: 0 !important;
 }
 
 /* Raw textarea inside container */
 .ocr-text-container .extracted-text-area {
     border-radius: 6px !important;
     cursor: text !important;
+    flex: 1 !important;
+    padding: 0 !important;
 }
 
 /* ============================================
@@ -3000,6 +3112,196 @@ a.navbar-brand-custom {
 }
 
 /* ============================================
+   REVIEW TABLE — AG GRID STYLING
+   ============================================ */
+
+/* AG Grid Container */
+.ag-grid-container {
+    background: white !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    overflow: hidden !important;
+}
+
+/* Review Table AG Grid Theme */
+.ag-grid-container .ag-theme-alpine {
+    --ag-header-background-color: #F8FAFC !important;
+    --ag-header-foreground-color: #64748B !important;
+    --ag-header-column-separator-color: #E2E8F0 !important;
+    --ag-row-hover-color: #EFF6FF !important;
+    --ag-selected-row-background-color: #EFF6FF !important;
+    --ag-font-size: 13px !important;
+    --ag-row-height: 48px !important;
+    --ag-header-height: 40px !important;
+    --ag-border-color: #E2E8F0 !important;
+    --ag-checkbox-checked-color: #2563EB !important;
+    --ag-background-color: #FFFFFF !important;
+    --ag-foreground-color: #334155 !important;
+    --ag-cell-focus-border: transparent !important;
+    --ag-range-selection-border-color: transparent !important;
+}
+
+/* Header Styling per DESIGN.md */
+.ag-grid-container .ag-theme-alpine .ag-header {
+    background-color: #F8FAFC !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+}
+
+.ag-grid-container .ag-theme-alpine .ag-header-cell {
+    background-color: #F8FAFC !important;
+    padding: 0 12px !important;
+}
+
+.ag-grid-container .ag-theme-alpine .ag-header-cell-text {
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    letter-spacing: 0.05em !important;
+    text-transform: uppercase !important;
+    color: #64748B !important;
+    font-family: 'Inter', system-ui, sans-serif !important;
+}
+
+/* Header hover effect */
+.ag-grid-container .ag-theme-alpine .ag-header-cell:hover {
+    background-color: #F1F5F9 !important;
+}
+
+/* Column resize handle */
+.ag-grid-container .ag-theme-alpine .ag-header-cell-resize {
+    width: 4px !important;
+    background-color: transparent !important;
+    cursor: col-resize !important;
+}
+
+.ag-grid-container .ag-theme-alpine .ag-header-cell-resize:hover {
+    background-color: #2563EB !important;
+}
+
+/* Cell styling */
+.ag-grid-container .ag-theme-alpine .ag-cell {
+    font-size: 13px !important;
+    color: #334155 !important;
+    font-family: 'Inter', system-ui, sans-serif !important;
+    padding: 0 12px !important;
+    line-height: 48px !important;
+    border-right: 1px solid #F1F5F9 !important;
+}
+
+.ag-grid-container .ag-theme-alpine .ag-cell:last-child {
+    border-right: none !important;
+}
+
+/* Description cell - allow text truncation with ellipsis */
+.ag-grid-container .ag-theme-alpine .ag-cell.cell-description {
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+}
+
+/* Monospace font for TARIC codes */
+.ag-grid-container .ag-theme-alpine .ag-cell.cell-monospace {
+    font-family: 'JetBrains Mono', 'SF Mono', monospace !important;
+    color: #4B5563 !important;
+    font-weight: 500 !important;
+}
+
+/* Numeric cells - right aligned */
+.ag-grid-container .ag-theme-alpine .ag-cell.cell-numeric {
+    text-align: right !important;
+    font-family: 'JetBrains Mono', 'SF Mono', monospace !important;
+}
+
+.ag-grid-container .ag-theme-alpine .ag-cell.font-weight-semibold {
+    font-weight: 600 !important;
+}
+
+/* Confidence pill within AG Grid cell */
+.ag-grid-container .ag-theme-alpine .conf-pill {
+    display: inline-flex !important;
+    align-items: center !important;
+    padding: 0.25rem 0.625rem !important;
+    border-radius: 9999px !important;
+    font-size: 11px !important;
+    font-weight: 700 !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.025em !important;
+}
+
+/* Row hover effect */
+.ag-grid-container .ag-theme-alpine .ag-row:hover {
+    background-color: #EFF6FF !important;
+}
+
+.ag-grid-container .ag-theme-alpine .ag-row.ag-row-selected {
+    background-color: #EFF6FF !important;
+    border: none !important;
+    outline: none !important;
+    box-shadow: none !important;
+}
+
+/* Checkbox column */
+.ag-grid-container .ag-theme-alpine .ag-checkbox-input-wrapper {
+    width: 16px !important;
+    height: 16px !important;
+}
+
+.ag-grid-container .ag-theme-alpine .ag-checkbox-input-wrapper.ag-checked::after {
+    color: #2563EB !important;
+}
+
+/* Tooltip styling */
+.ag-grid-container .ag-theme-alpine .ag-tooltip {
+    background-color: #1E293B !important;
+    color: white !important;
+    font-size: 13px !important;
+    padding: 8px 12px !important;
+    border-radius: 6px !important;
+    max-width: 400px !important;
+    line-height: 1.5 !important;
+    box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1) !important;
+}
+
+/* Filter menu styling */
+.ag-grid-container .ag-theme-alpine .ag-menu {
+    border-radius: 8px !important;
+    box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1) !important;
+    border: 1px solid #E2E8F0 !important;
+}
+
+/* Loading overlay */
+.ag-grid-container .ag-theme-alpine .ag-overlay-loading-center {
+    background-color: white !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    padding: 24px !important;
+    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1) !important;
+}
+
+/* Empty state */
+.ag-grid-container .ag-theme-alpine .ag-overlay-no-rows-center {
+    color: #64748B !important;
+    font-size: 14px !important;
+}
+
+/* Cell Editor Styling - per DESIGN.md typography (14px / Regular / Slate-700) */
+.ag-grid-container .ag-theme-alpine .ag-input-field-input {
+    font-size: 14px !important;
+    font-weight: 400 !important;
+    color: #334155 !important;
+    font-family: 'Inter', system-ui, sans-serif !important;
+    padding: 4px 8px !important;
+    border: 2px solid #2563EB !important;
+    border-radius: 4px !important;
+    background-color: #FFFFFF !important;
+    outline: none !important;
+}
+
+.ag-grid-container .ag-theme-alpine .ag-input-field-input:focus {
+    border-color: #1d4ed8 !important;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1) !important;
+}
+
+/* ============================================
    BATCH VERIFY — FORMATTED MARKDOWN PREVIEW
    ============================================ */
 .ocr-markdown-preview {
@@ -3009,15 +3311,24 @@ a.navbar-brand-custom {
     font-family: 'Inter', sans-serif !important;
     font-size: 0.875rem !important;
     line-height: 1.7 !important;
-    color: #1E293B !important;
-    background: #FAFBFC !important;
+    color: #334155 !important;
+    background: #F8FAFC !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 6px !important;
     outline: none !important;
     cursor: text !important;
     caret-color: #2563EB !important;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease !important;
+}
+
+.ocr-markdown-preview:hover {
+    border-color: #CBD5E1 !important;
 }
 
 .ocr-markdown-preview:focus {
-    box-shadow: inset 0 0 0 2px rgba(37, 99, 235, 0.15) !important;
+    border-color: #2563EB !important;
+    box-shadow: 0 0 0 2px #2563EB !important;
+    background: #FFFFFF !important;
 }
 
 .ocr-markdown-preview h1,
@@ -3100,6 +3411,10 @@ a.navbar-brand-custom {
     padding: 0 2rem !important;
 }
 
+.workflow-content {
+    margin-top: 32px !important;
+}
+
 /* ── Verify mode only ────────────────────────────────────────────────────────
    Activate a full-viewport flex layout only when the verification panel is
    present. Using :has() keeps the upload / review screens completely unaffected.
@@ -3133,6 +3448,49 @@ a.navbar-brand-custom {
     max-width: 720px !important;
     margin-left: auto !important;
     margin-right: auto !important;
+}
+
+/* ============================================
+   BATCH REVIEW — AG GRID HEIGHT CHAIN
+   Mirrors the verification-container pattern.
+   AG Grid needs a concrete pixel height at every
+   ancestor — flex: 1 on a child of a block element
+   with no height collapses to 0px.
+   ============================================ */
+
+/* Activate full-viewport flex column when the review table is on screen */
+.batch-container:has(.review-table-card) {
+    min-height: calc(100dvh - 56px) !important;
+    display: flex !important;
+    flex-direction: column !important;
+}
+
+/* #batch-view fills all space below the workflow header */
+.batch-container:has(.review-table-card) #batch-view {
+    flex: 1 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    min-height: 0 !important;
+    margin-top: 0 !important;
+}
+
+/* The white card itself becomes a flex column so the grid area can grow */
+.review-table-card {
+    display: flex !important;
+    flex-direction: column !important;
+    flex: 1 !important;
+    min-height: 0 !important;
+}
+
+/* Progress / title header is pinned — never grows */
+#review-table-header {
+    flex-shrink: 0 !important;
+}
+
+/* AG Grid wrapper must fill its column flex parent (vibe-batch-table-col) */
+.ag-grid-container {
+    flex: 1 !important;
+    min-height: 0 !important;
 }
 
 /* ============================================
@@ -3306,3 +3664,25 @@ a.navbar-brand-custom {
     font-weight: 600 !important;
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06) !important;
 }
+
+/* Summary bar — top header alignment */
+.summary-bar {
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: center !important;
+    flex-wrap: wrap !important;
+    gap: 0.5rem !important;
+}
+
+.summary-bar-left {
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.5rem !important;
+}
+
+.summary-bar-right {
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.5rem !important;
+}
+

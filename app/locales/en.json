@@ -51,7 +51,7 @@
         "value": "Value",
         "duty_rate": "Duty Rate",
         "duty_amount": "Duty €",
-        "clarification_needed": "Clarification Needed",
+        "action_required": "Action Required",
         "yes": "Yes",
         "no": "No",
         "status_success": "Success",
@@ -61,7 +61,7 @@
     },
     "panel": {
         "item_details": "Item Details",
-        "clarification_needed": "Clarification Needed",
+        "action_required": "Action Required",
         "add_details": "Add Details",
         "accept_as_is": "Accept as-is",
         "confidence": "Confidence: ",

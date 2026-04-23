@@ -165,7 +165,8 @@ class ProcessedLineItem(BaseModel):
     user_edited: bool = False
     is_reclassification: bool = False  # Flag to distinguish initial vs reclassification
     reviewed_at: Optional[datetime] = None  # Timestamp when user marked as reviewed
-    
+    approved: bool = False  # Explicitly approved by user via approval workflow
+
 class BatchJob(BaseModel):
     """A batch processing job."""
     job_id: str
@@ -193,3 +194,7 @@ class BatchJob(BaseModel):
     trade_agreement: Optional[str] = None
     manufacturing_location: Optional[str] = None
     trade_direction: Optional[Literal["import", "export"]] = None  # ORIG-013: per-batch trade direction
+
+    # Timing for ETA calculation
+    processing_start_time: Optional[datetime] = None
+    estimated_completion_time: Optional[datetime] = None

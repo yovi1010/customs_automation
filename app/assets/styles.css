@@ -514,7 +514,8 @@
    Batch Processing "Vibe" Styles
    ============================================ */
 .batch-container {
-    max-width: 1200px;
+    max-width: 1600px;
+    width: 100%;
     margin: 0 auto;
     padding: 1.5rem 1rem;
 }
@@ -699,6 +700,9 @@
     border-radius: 8px;
     border: 1px solid #e2e8f0;
     overflow: hidden;
+    max-width: 1600px;
+    margin: 0 auto;
+    width: 100%;
 }
 
 .summary-badge {
@@ -710,20 +714,102 @@
     font-size: 0.75rem;
     font-weight: 700;
     border: 1px solid transparent;
+    transition: all 0.2s ease;
+}
+
+.summary-badge-clickable {
+    cursor: pointer;
+}
+
+.summary-badge-clickable:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+}
+
+.summary-badge-active {
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
 }
 
 .summary-high { background-color: #DCFCE7; color: #166534; border-color: #bbf7d0; }
-.summary-medium { background-color: #fffbeb; color: #d97706; border-color: #fef3c7; }
-.summary-low { background-color: #fef2f2; color: #dc2626; border-color: #fee2e2; }
-.summary-edit { background-color: #ecfeff; color: #0891b2; border-color: #cffafe; }
+.summary-medium { background-color: #FEF9C3; color: #854D0E; border-color: #fde68a; }
+.summary-low { background-color: #FEE2E2; color: #991B1B; border-color: #fca5a5; }
+
+.summary-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    row-gap: 8px;
+    padding: 0.75rem 1rem;
+    border-bottom: 1px solid var(--bs-border-color, #dee2e6);
+}
+
+.summary-bar-left {
+    display: flex;
+    align-items: center;
+}
+
+.summary-bar-right {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+}
 
 .review-table {
     width: 100%;
     font-size: 0.875rem;
+    table-layout: fixed;
+}
+
+.review-table th:first-child,
+.review-table td:first-child {
+    width: 25%;
+}
+
+.review-table th:nth-child(2),
+.review-table td:nth-child(2) {
+    width: 15%;
+}
+
+.review-table th:nth-child(3),
+.review-table td:nth-child(3) {
+    width: 20%;
+}
+
+.review-table th:nth-child(4),
+.review-table td:nth-child(4) {
+    width: 10%;
+}
+
+.review-table th:nth-child(5),
+.review-table td:nth-child(5) {
+    width: 10%;
+}
+
+.review-table th:nth-child(6),
+.review-table td:nth-child(6) {
+    width: 10%;
+}
+
+.review-table th:nth-child(7),
+.review-table td:nth-child(7) {
+    width: 10%;
+}
+
+.review-table th,
+.review-table td {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.review-table th:nth-child(n+6),
+.review-table td:nth-child(n+6) {
+    text-align: right;
 }
 
 .review-table th {
-    background-color: #f8fafc;
+    background-color: #F8FAFC;
     padding: 0.75rem 1rem;
     font-weight: 600;
     color: #64748b;

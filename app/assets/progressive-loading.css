@@ -49,6 +49,7 @@
     animation: table-skeleton-shimmer 1.5s ease-in-out infinite;
 }
 
+
 @keyframes table-skeleton-shimmer {
     0% { background-position: 200% 0; }
     100% { background-position: -200% 0; }
@@ -76,14 +77,25 @@ tr.skeleton-row td {
 }
 
 .progress-bar-fill.animated {
-    background: var(--vibe-blue-600) !important;
-    animation: vibe-progress-pulse 2s ease-in-out infinite !important;
+    background: #2563EB !important;
+    animation: vibe-progress-slide 2s linear infinite !important;
+    width: 30% !important;
 }
 
 .progress-bar-fill {
-    background: var(--vibe-blue-600);
+    background: #2563EB;
     transition: width 0.5s ease;
 }
+
+@keyframes vibe-progress-slide {
+    0% {
+        transform: translateX(-100%);
+    }
+    100% {
+        transform: translateX(333%);
+    }
+}
+
 
 /* Review table header with 8px Rule spacing */
 .review-table-header {
@@ -105,6 +117,74 @@ tr.skeleton-row td {
 .spin {
     animation: spin 1s linear infinite;
     display: inline-block;
+}
+
+/* ============================================
+   PROGRESSIVE LOADING — ROW ENTRY ANIMATIONS
+   ============================================ */
+
+/* Smooth row entry animation when skeleton is replaced with real data */
+@keyframes row-enter {
+    0% {
+        opacity: 0;
+        transform: translateY(-8px);
+        background-color: rgba(37, 99, 235, 0.05);
+    }
+    50% {
+        background-color: rgba(37, 99, 235, 0.02);
+    }
+    100% {
+        opacity: 1;
+        transform: translateY(0);
+        background-color: transparent;
+    }
+}
+
+.row-enter-animation {
+    animation: row-enter 0.3s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+/* Flash highlight for newly added rows */
+@keyframes row-flash {
+    0% {
+        background-color: rgba(37, 99, 235, 0.1);
+    }
+    100% {
+        background-color: transparent;
+    }
+}
+
+.row-flash-highlight {
+    animation: row-flash 0.5s ease-out forwards;
+}
+
+/* Skeleton to data transition */
+.skeleton-row {
+    transition: opacity 0.2s ease-out;
+}
+
+.skeleton-row.fading {
+    opacity: 0;
+}
+
+/* Progress status text updates */
+.review-status-dynamic {
+    transition: all 0.3s ease;
+}
+
+/* Smooth progress bar width transitions */
+.progress-bar-fill {
+    transition: width 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+    will-change: width;
+}
+
+/* Table body transition for smooth updates */
+#review-table-body {
+    transition: opacity 0.15s ease;
+}
+
+#review-table-body.updating {
+    opacity: 0.7;
 }
 
 /* ============================================

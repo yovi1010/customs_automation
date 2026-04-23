@@ -26,11 +26,10 @@ sys.modules["customs_assistant.core.llm_providers"] = MagicMock()
 sys.modules["dotenv"] = MagicMock()
 
 
-def test_build_review_rows_includes_checkbox_attributes():
-    """Test that _build_review_rows creates checkboxes with proper click handling."""
+def test_build_review_rows_structure():
+    """Test that _build_review_rows creates rows with the correct 8-column structure."""
     from app.pages.batch.fasthtml_routes import _build_review_rows
 
-    # Create a simple mock item
     mock_item = {
         "status": "success",
         "description": "Test Item",
@@ -46,26 +45,54 @@ def test_build_review_rows_includes_checkbox_attributes():
 
     assert len(rows) == 1
     row = rows[0]
-
-    # Check row has clickable class but NOT hx_get attributes (those are on the Tr now)
-    # The row should be an Tr element
     assert row.tag == "tr"
 
-    # Get the checkbox cell (first Td)
+    # Row has 8 columns: checkbox, description, taric, clarification, confidence, origin, value, duty
+    assert len(row.children) == 8
+
+    # Second cell (index 1) is the description; index 0 is the checkbox column
+    description_cell = row.children[1]
+    assert description_cell.tag == "td"
+    assert "Test Item" in str(description_cell)
+
+    assert "hx-get" in row.attrs, "Row should have hx-get attribute for side sheet"
+    assert "/batch/item/" in row.attrs["hx-get"], (
+        "hx-get should point to item detail endpoint"
+    )
+
+
+def test_build_review_rows_includes_checkbox_attributes():
+    """Test that _build_review_rows creates checkboxes with proper click handling."""
+    from app.pages.batch.fasthtml_routes import _build_review_rows
+
+    mock_item = {
+        "status": "success",
+        "description": "Test Item",
+        "taric_code": "1234567890",
+        "clarification": None,
+        "classification_confidence": "high",
+        "origin_country": "DE",
+        "invoice_value": 1000,
+        "duty_amount": 100,
+    }
+
+    rows = _build_review_rows("test-job-id", [mock_item], active_idx=None)
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.tag == "tr"
+
     checkbox_cell = row.children[0]
     assert checkbox_cell.tag == "td"
 
-    # Check the checkbox input
     checkbox = checkbox_cell.children[0]
     assert checkbox.tag == "input"
     assert checkbox.attrs.get("type") == "checkbox"
 
-    # Verify checkbox has onclick handler to stop propagation
     onclick = checkbox.attrs.get("onclick", "")
     assert "stopPropagation" in onclick, "Checkbox should stop click propagation"
-    assert "toggleRowSelection" in onclick, "Checkbox should toggle row selection"
+    assert "updateApproveButton" in onclick, "Checkbox should trigger approve button update"
 
-    # Verify the row itself has hx-get for side sheet (FastHTML converts hx_get to hx-get)
     assert "hx-get" in row.attrs, "Row should have hx-get attribute for side sheet"
     assert "/batch/item/" in row.attrs["hx-get"], (
         "hx-get should point to item detail endpoint"
@@ -146,6 +173,7 @@ def test_css_styles_defined():
     assert "review-table-checkbox" in css_content, (
         "review-table-checkbox class should exist"
     )
+
 
 
 if __name__ == "__main__":

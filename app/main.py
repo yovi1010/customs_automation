@@ -15,6 +15,7 @@ for p in paths_to_add:
 from fasthtml.common import *
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.staticfiles import StaticFiles
+from starlette.responses import StreamingResponse
 from customs_assistant.core.logging_config import setup_logging
 from app.i18n import t, set_lang, get_lang
 from app.state import assistant, batch_processor
@@ -98,7 +99,7 @@ hdrs = (
         src="https://cdn.jsdelivr.net/npm/ag-grid-community@32.2.0/dist/ag-grid-community.min.js"
     ),
     Link(rel="stylesheet", href="/assets/styles.css?v=1.4"),
-    Link(rel="stylesheet", href="/assets/custom.css?v=2.3"),
+    Link(rel="stylesheet", href="/assets/custom.css?v=2.6"),
     Link(rel="stylesheet", href="/assets/progressive-loading.css?v=1.0"),
     Script(src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"),
     Script(src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"),
@@ -1181,7 +1182,92 @@ def get(job_id: str):
     return ReviewProgressOob(job_id, job)
 
 
-from starlette.responses import PlainTextResponse
+@rt("/batch/stream/{job_id}")
+async def get(job_id: str):
+    """
+    SSE endpoint for real-time progressive loading of processed items.
+    
+    Streams JSON events as items are processed:
+    - item: A newly processed item (with row HTML)
+    - progress: Progress update (processed/total count, ETA)
+    - complete: Processing complete signal
+    - error: Error message
+    """
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return ""
+    
+    async def event_stream():
+        """Generate SSE events as items are processed."""
+        from app.pages.batch.fasthtml_routes import _build_review_rows
+        last_processed_count = 0
+        last_items_count = 0
+
+        # Send initial state
+        initial_progress = {
+            'processed': job.processed_items,
+            'total': job.total_items,
+            'status': job.status.value,
+            'eta_seconds': None
+        }
+        yield f"event: progress\ndata: {json.dumps(initial_progress)}\n\n"
+
+        while True:
+            job = batch_processor.get_job(job_id)
+            if not job:
+                yield f"event: error\ndata: {json.dumps({'message': 'Job not found'})}\n\n"
+                break
+
+            # Check for new items
+            current_items = job.items
+            current_processed = job.processed_items
+
+            # Send new items
+            if len(current_items) > last_items_count:
+                for i in range(last_items_count, len(current_items)):
+                    item = current_items[i]
+                    item_dict = item.model_dump() if hasattr(item, "model_dump") else item.dict()
+                    rows = _build_review_rows(job_id, [item])
+                    row_html = str(rows[0]) if rows else ""
+                    yield f"event: item\ndata: {json.dumps({'index': i, 'item': item_dict, 'html': row_html})}\n\n"
+                last_items_count = len(current_items)
+            
+            # Send progress update if changed
+            if current_processed != last_processed_count:
+                progress_pct = int((current_processed / max(job.total_items, 1)) * 100)
+                
+                # Calculate ETA
+                eta_seconds = None
+                if job.estimated_completion_time:
+                    eta_seconds = max(0, int((job.estimated_completion_time - datetime.datetime.now()).total_seconds()))
+                
+                progress_data = {
+                    'processed': current_processed, 
+                    'total': job.total_items, 
+                    'percent': progress_pct, 
+                    'status': job.status.value,
+                    'eta_seconds': eta_seconds
+                }
+                yield f"event: progress\ndata: {json.dumps(progress_data)}\n\n"
+                last_processed_count = current_processed
+            
+            # Check completion
+            if job.status in [JobStatus.COMPLETE, JobStatus.ERROR]:
+                yield f"event: complete\ndata: {json.dumps({'status': job.status.value, 'total': job.total_items, 'processed': job.processed_items})}\n\n"
+                break
+            
+            # Wait before checking again
+            await asyncio.sleep(0.5)
+    
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",  # Disable nginx buffering
+        }
+    )
 
 
 @rt("/batch/export/{job_id}/csv")
@@ -1219,6 +1305,57 @@ def get(job_id: str):
 def get():
     """Returns empty content to clear the detail panel container."""
     return ""
+
+
+@rt("/batch/item/{job_id}/approve-selected")
+def post(job_id: str, approve_idx: list[str] | str | None = None):
+    """Bulk-approve checked rows and return an updated tbody."""
+    from app.pages.batch.fasthtml_routes import _build_review_rows
+    from fasthtml.common import Tbody
+
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return ""
+
+    indices: list[int] = []
+    if approve_idx is not None:
+        raw = approve_idx if isinstance(approve_idx, list) else [approve_idx]
+        for v in raw:
+            try:
+                indices.append(int(v))
+            except (ValueError, TypeError):
+                pass
+
+    for i in indices:
+        if 0 <= i < len(job.items):
+            job.items[i].approved = True
+
+    return Tbody(
+        *_build_review_rows(job_id, job.items),
+        id="review-table-body",
+    )
+
+
+@rt("/batch/item/{job_id}/{idx}/approve")
+def post(job_id: str, idx: int):
+    """Approve a single item from its detail panel."""
+    from app.pages.batch.fasthtml_routes import ItemDetailPanel, _build_review_rows
+    from fasthtml.common import Div, Tbody
+
+    job = batch_processor.get_job(job_id)
+    if not job or idx >= len(job.items):
+        return ""
+
+    job.items[idx].approved = True
+
+    return Div(
+        ItemDetailPanel(job_id, idx, job.items[idx]),
+        Tbody(
+            *_build_review_rows(job_id, job.items),
+            id="review-table-body",
+            hx_swap_oob="outerHTML:#review-table-body",
+        ),
+    )
 
 
 @rt("/batch/item/{job_id}/{idx}/detail")
