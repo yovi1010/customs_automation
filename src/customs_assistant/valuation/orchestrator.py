@@ -617,6 +617,10 @@ class ValuationOrchestrator:
                 "Confidence level is LOW. Provide the duty/tax amount for deduction."
             )
 
+        # VAL-306: User-supplied invoice date → cap confidence at MEDIUM
+        if val_input.invoice_date_user_supplied and core_result.confidence == ConfidenceLevel.HIGH:
+            core_result.confidence = ConfidenceLevel.MEDIUM
+
         # Enrich with duty calculation
         return await self._enrich_with_duty(core_result, item_info)
 
