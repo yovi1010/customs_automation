@@ -1,6 +1,7 @@
 import sqlite3
 import os
 import asyncio
+import logging
 from decimal import Decimal, getcontext
 from datetime import date, datetime
 from typing import List, Optional
@@ -13,7 +14,10 @@ from customs_assistant.valuation.historical_goods_models import (
     MethodBResult,
     MethodCResult,
 )
+from customs_assistant.valuation.unit_normalizer import normalize_unit
 from customs_assistant.core.config import get_config
+
+logger = logging.getLogger(__name__)
 
 _QUANTITY_MISMATCH_WARNING = (
     "Warning: Historical match found, but quantities differ. "
@@ -71,13 +75,18 @@ class HistoricalGoodsRepository:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_historical_goods_date ON historical_goods(export_date)")
             conn.commit()
 
-    def _validate_record(self, record: HistoricalGoodRecord):
+    def _validate_record(self, record: HistoricalGoodRecord) -> None:
         """Basic validation for the record."""
         if not record.taric_code or not record.taric_code.isdigit():
             raise ValueError(f"Invalid TARIC code: {record.taric_code}. Must be numeric.")
         if len(record.taric_code) not in [8, 10]:
             # TARIC codes are typically 8 or 10 digits
-            pass # Keep it flexible but could log a warning
+            pass  # Keep it flexible but could log a warning
+
+        # Normalize unit on write
+        normalized_unit, warning = normalize_unit(record.unit)
+        record.unit = normalized_unit
+        record.unit_normalization_warning = warning
 
     async def add_record(self, record: HistoricalGoodRecord) -> str:
         self._validate_record(record)
@@ -142,6 +151,9 @@ class HistoricalGoodsRepository:
         return await asyncio.to_thread(self._find_identical_sync, criteria)
 
     def _find_identical_sync(self, criteria: IdenticalGoodsCriteria) -> Optional[MethodBResult]:
+        # Normalize unit on read
+        normalized_unit, unit_warning = normalize_unit(criteria.unit)
+
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
             query = """
@@ -159,10 +171,11 @@ class HistoricalGoodsRepository:
                 params.append(criteria.commercial_level)
 
             query += """
-                AND unit = ?
+                AND (unit = ? OR UPPER(unit) = UPPER(?))
                 AND export_date BETWEEN ? AND ?
             """
             params.extend([
+                normalized_unit,
                 criteria.unit,
                 criteria.export_date_start.isoformat(),
                 criteria.export_date_end.isoformat()
@@ -189,7 +202,8 @@ class HistoricalGoodsRepository:
                 best_result = MethodBResult(
                     matched_record=record,
                     adjusted_value_eur=record.customs_value_eur,
-                    quantity_mismatch_warning=mismatch_warning
+                    quantity_mismatch_warning=mismatch_warning,
+                    unit_normalization_warning=unit_warning
                 )
 
         return best_result
@@ -200,6 +214,9 @@ class HistoricalGoodsRepository:
     def _find_similar_sync(self, criteria: SimilarGoodsCriteria) -> Optional[MethodCResult]:
         # Relaxed matching: same HS chapter (first 4 digits)
         hs_chapter = criteria.taric_code[:4]
+
+        # Normalize unit on read
+        normalized_unit, unit_warning = normalize_unit(criteria.unit)
 
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
@@ -218,10 +235,11 @@ class HistoricalGoodsRepository:
                 params.append(criteria.commercial_level)
 
             query += """
-                AND unit = ?
+                AND (unit = ? OR UPPER(unit) = UPPER(?))
                 AND export_date BETWEEN ? AND ?
             """
             params.extend([
+                normalized_unit,
                 criteria.unit,
                 criteria.export_date_start.isoformat(),
                 criteria.export_date_end.isoformat()
@@ -251,7 +269,8 @@ class HistoricalGoodsRepository:
                 best_result = MethodCResult(
                     matched_record=record,
                     adjusted_value_eur=record.customs_value_eur,
-                    quantity_mismatch_warning=mismatch_warning
+                    quantity_mismatch_warning=mismatch_warning,
+                    unit_normalization_warning=unit_warning
                 )
 
         return best_result

@@ -22,6 +22,7 @@ class HistoricalGoodRecord:
     commercially_interchangeable: bool = False
     created_at: datetime = field(default_factory=datetime.now)
     id: Optional[str] = None
+    unit_normalization_warning: Optional[str] = None
 
 @dataclass
 class IdenticalGoodsCriteria:
@@ -53,6 +54,7 @@ class MethodBResult:
     adjusted_value_eur: Decimal
     adjustment_factor: Optional[Decimal] = None
     quantity_mismatch_warning: Optional[str] = None
+    unit_normalization_warning: Optional[str] = None
     method: str = "Method B - Identical Goods"
 
 @dataclass
@@ -62,4 +64,5 @@ class MethodCResult:
     adjusted_value_eur: Decimal
     adjustment_factor: Optional[Decimal] = None
     quantity_mismatch_warning: Optional[str] = None
+    unit_normalization_warning: Optional[str] = None
     method: str = "Method C - Similar Goods"
