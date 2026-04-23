@@ -123,7 +123,6 @@ async def test_calculate_method_a_failure_fallback_b(orchestrator, mock_calculat
     mock_historical_repo.find_identical.return_value = MethodBResult(
         matched_record=MagicMock(customs_value_eur=Decimal("110.0"), quantity=Decimal("100")),
         adjusted_value_eur=Decimal("110.0"),
-        adjustment_factor=None,
         quantity_mismatch_warning=None
     )
     
@@ -291,7 +290,6 @@ async def test_calculate_method_f_flexible_b(orchestrator, mock_calculator, mock
             unit="kg"
         ),
         adjusted_value_eur=Decimal("1100"),
-        adjustment_factor=None,
         quantity_mismatch_warning=None
     )
     mock_historical_repo.find_similar.return_value = None
@@ -333,7 +331,6 @@ async def test_calculate_method_f_same_origin_no_warning(orchestrator, mock_calc
             unit="kg"
         ),
         adjusted_value_eur=Decimal("1100"),
-        adjustment_factor=None,
         quantity_mismatch_warning=None
     )
     mock_historical_repo.find_similar.return_value = None

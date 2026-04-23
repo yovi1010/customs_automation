@@ -52,7 +52,6 @@ class MethodBResult:
     """Result for Method B search."""
     matched_record: HistoricalGoodRecord
     adjusted_value_eur: Decimal
-    adjustment_factor: Optional[Decimal] = None
     quantity_mismatch_warning: Optional[str] = None
     unit_normalization_warning: Optional[str] = None
     method: str = "Method B - Identical Goods"
@@ -62,7 +61,7 @@ class MethodCResult:
     """Result for Method C search."""
     matched_record: HistoricalGoodRecord
     adjusted_value_eur: Decimal
-    adjustment_factor: Optional[Decimal] = None
     quantity_mismatch_warning: Optional[str] = None
     unit_normalization_warning: Optional[str] = None
     method: str = "Method C - Similar Goods"
+
