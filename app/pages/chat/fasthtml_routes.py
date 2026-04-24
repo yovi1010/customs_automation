@@ -1133,9 +1133,9 @@ def ValuationState(data):
                             Tr(
                                 Td(s.get("label"), cls="small"),
                                 Td(
-                                    Badge(
+                                    Span(
                                         s.get("category"),
-                                        cls=f"bg-{'blue-100 text-blue-700' if s.get('category') == 'addition' else 'slate-100 text-slate-700'}",
+                                        cls=f"badge bg-{'blue-100 text-blue-700' if s.get('category') == 'addition' else 'slate-100 text-slate-700'}",
                                     )
                                 ),
                                 Td(
