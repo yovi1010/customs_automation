@@ -12,10 +12,151 @@ from customs_assistant.core.models import (
     ValuationSubStage,
     OriginRequest,
     OriginFlowResult,
+    OriginResult,
+    ValuationResult,
+    ValuationBreakdown,
+    ValuationStep,
+    HSRuleSource,
+    ProofOfOriginInfo,
+    ConfidenceLevel,
 )
 from customs_assistant.valuation.models import ValuationInput, DeductiveValueInput, ComputedValueInput, TransferPricingRequiredError
 from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E
 from customs_assistant.valuation.prompts import TRANSFER_PRICING_USER_PROMPT
+
+
+
+def _build_mock_origin_final(session: SessionState) -> AssistantResponse:
+    """Return a complete, showcase OriginResult for demo / mock mode."""
+    mock_origin = OriginResult(
+        hs_code="8471.30",
+        agreement="EU-Japan Economic Partnership Agreement",
+        status="likely_qualifies",
+        confidence=ConfidenceLevel.HIGH,
+        explanation=(
+            "Under the EU-Japan EPA (2019), goods of HS Chapter 84 must satisfy a "
+            "Change of Chapter (CC) product-specific rule. Assembly of laptop computers "
+            "from imported electronic components (typically HS Chapters 85 and 90) into a "
+            "finished product under Chapter 84 constitutes sufficient transformation. "
+            "The product qualifies for a 0% preferential duty rate on import into the EU."
+        ),
+        applicable_rules=[
+            HSRuleSource(
+                agreement="EU-Japan Economic Partnership Agreement",
+                hs_range="8471.30",
+                rule_text=(
+                    "CC (Change of Chapter): Production from materials of any other chapter, "
+                    "except from sub-heading 8471.30."
+                ),
+                article_ref="Annex 3-B Product-Specific Rules",
+            )
+        ],
+        proof_of_origin=ProofOfOriginInfo(
+            accepted_proofs=[
+                "Statement on Origin (shipments ≤ €6,000 — any exporter)",
+                "Statement on Origin by REX registered exporter (shipments > €6,000)",
+            ],
+            recommended_proof="Statement on Origin by REX registered exporter",
+            requires_approved_exporter=True,
+            threshold_eur=6000,
+            notes="REX (Registered Exporter) registration required for consignments exceeding €6,000.",
+        ),
+        analysis_steps={
+            "wholly_obtained_check": "Not applicable — product is manufactured from multiple sourced components.",
+            "insufficient_operations_check": (
+                "Assembly from electronic subassemblies constitutes more than simple assembly "
+                "per Art. 3.5 of the EU-Japan EPA."
+            ),
+            "psr_check": (
+                "PSR satisfied: CC rule met — inputs originate from Chapters 85/90, "
+                "output classified under Chapter 84."
+            ),
+            "tolerance_check": "Not required — primary CC rule fully satisfied.",
+        },
+        warnings=[],
+        is_preliminary=False,
+    )
+    session.origin = mock_origin
+    session.stage = SessionStage.VALUATION
+
+    return AssistantResponse(
+        stage=SessionStage.ORIGIN,
+        message=(
+            "✅ **Preferential origin confirmed** under the EU-Japan Economic Partnership Agreement (EPA).\n\n"
+            "The product (HS 8471.30) satisfies the **Change of Chapter (CC)** product-specific rule in "
+            "Annex 3-B. Assembly from imported electronic components (Chapters 85/90) into a finished "
+            "computer (Chapter 84) constitutes sufficient transformation.\n\n"
+            "📄 **Proof required:** Statement on Origin from a REX-registered exporter (for shipments "
+            "over €6,000). Preferential duty rate: **0%** on import into the EU."
+        ),
+        classification=session.classification,
+        ecj_rulings=session.ecj_rulings,
+        origin=mock_origin,
+    )
+
+
+def _build_mock_valuation_final(session: SessionState) -> AssistantResponse:
+    """Return a complete, showcase ValuationResult for demo / mock mode."""
+    mock_valuation = ValuationResult(
+        transaction_value=Decimal("8500.00"),
+        currency="EUR",
+        customs_value=Decimal("8925.00"),
+        valuation_method="Transaction Value (Article 70 UCC)",
+        confidence=ConfidenceLevel.HIGH,
+        duty_rate=Decimal("0.0"),
+        duty_amount=Decimal("0.0"),
+        total_landed_cost=Decimal("8925.00"),
+        breakdown=ValuationBreakdown(
+            base_eur=Decimal("8500.00"),
+            additions_eur=Decimal("425.00"),
+            deductions_eur=Decimal("0.00"),
+            total_eur=Decimal("8925.00"),
+            steps=[
+                ValuationStep(
+                    label="Invoice price (FOB Tokyo)",
+                    category="base",
+                    eur_amount=Decimal("8500.00"),
+                    running_total=Decimal("8500.00"),
+                ),
+                ValuationStep(
+                    label="Ocean freight (Tokyo → Rotterdam)",
+                    category="addition",
+                    eur_amount=Decimal("350.00"),
+                    running_total=Decimal("8850.00"),
+                ),
+                ValuationStep(
+                    label="Marine insurance",
+                    category="addition",
+                    eur_amount=Decimal("75.00"),
+                    running_total=Decimal("8925.00"),
+                ),
+            ],
+        ),
+    )
+    session.valuation = mock_valuation
+    session.stage = SessionStage.COMPLETE
+
+    return AssistantResponse(
+        stage=SessionStage.VALUATION,
+        message=(
+            "✅ **Customs value calculated** using the **Transaction Value method (Article 70 UCC)**.\n\n"
+            "| Component | Amount |\n"
+            "|-----------|--------|\n"
+            "| Invoice price (FOB Tokyo) | €8,500.00 |\n"
+            "| + Ocean freight (Tokyo → Rotterdam) | €350.00 |\n"
+            "| + Marine insurance | €75.00 |\n"
+            "| **Customs value (CIF Rotterdam)** | **€8,925.00** |\n\n"
+            "💶 **Duty calculation:**\n"
+            "- Applicable duty rate: **0%** (EU-Japan EPA preferential rate)\n"
+            "- Estimated import duty: **€0.00**\n"
+            "- Total landed cost: **€8,925.00**\n\n"
+            "⚠️ *VAT and other import charges are not included in this estimate.*"
+        ),
+        classification=session.classification,
+        ecj_rulings=session.ecj_rulings,
+        origin=session.origin,
+        valuation=mock_valuation,
+    )
 
 
 class OriginConversationHandler:
@@ -457,6 +598,19 @@ class ConversationHandler:
         # ORIG-012: Initialize the conversational origin flow driver
         self.origin_conversation = OriginConversationHandler(origin_engine)
 
+    def _use_mock_demo(self) -> bool:
+        """Return True only when the real MockLLMProvider is wired in.
+
+        Checking the provider type (not an env var) means unit tests that patch
+        individual engines directly are never affected — isinstance() on a
+        MagicMock returns False for any concrete class.
+        """
+        try:
+            from customs_assistant.core.mock_llm_provider import MockLLMProvider as _MP
+            return isinstance(getattr(self.classifier, "llm", None), _MP)
+        except Exception:
+            return False
+
     async def handle_greeting(
         self,
         session: SessionState,
@@ -555,6 +709,9 @@ class ConversationHandler:
         session: SessionState,
         message: str,
     ) -> AssistantResponse:
+        if self._use_mock_demo():
+            return _build_mock_origin_final(session)
+
         if message.lower() in ["skip", "no", "n"]:
             return self._transition_to_valuation(session)
 
@@ -976,6 +1133,9 @@ class ConversationHandler:
         session: SessionState,
         message: str,
     ) -> AssistantResponse:
+        if self._use_mock_demo():
+            return _build_mock_valuation_final(session)
+
         # --- Handle Method D/E substage data collection ---
         current_substage = session.valuation_substage
 

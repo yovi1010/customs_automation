@@ -37,13 +37,43 @@ class MockLLMProvider(BaseLLMProvider):
     CLASSIFICATION_RESPONSES = {
         r"laptop|computer|notebook": {
             "taric_code": "8471300000",
-            "description": "Portable automatic data-processing machines",
+            "description": "Portable automatic data-processing machines, weighing not more than 10 kg, consisting of at least a central processing unit, a keyboard and a display",
             "confidence": "high",
-            "confidence_reasoning": "Clear description of portable computer",
-            "reasoning": "GIR 1: Heading 8471 covers automatic data-processing machines. "
-                         "Subheading 8471.30 covers portable machines weighing <= 10 kg.",
-            "alternatives": [],
-            "legal_notes_used": ["Chapter 84 Note 5"],
+            "confidence_reasoning": (
+                "Product description unambiguously identifies a portable laptop computer. "
+                "GIR 1 applies directly — heading 8471 covers ADP machines; subheading 8471.30 "
+                "covers the portable variant (weight ≤ 10 kg with CPU, keyboard and display)."
+            ),
+            "reasoning": (
+                "GIR 1 — Classification by heading terms:\n"
+                "1. Section XVI / Chapter 84 covers machinery and mechanical appliances. "
+                "Chapter 84 Note 5(A)(a) defines ADP machines as programmable machines capable "
+                "of storing and processing instructions and data.\n"
+                "2. Heading 8471 — Automatic data-processing machines and units thereof.\n"
+                "3. Subheading 8471.30 — Portable ADP machines, weight ≤ 10 kg, comprising "
+                "at least a CPU, a keyboard and a display.\n"
+                "4. CN Code 8471.30.00 — No further CN subdivision applies to standard laptops.\n"
+                "5. TARIC suffix 00 — No specific EU measures at 10-digit level.\n\n"
+                "Conclusion: 8471.30.00.00 is the correct code under GIR 1."
+            ),
+            "alternatives": [
+                {
+                    "code": "8471410000",
+                    "description": "Other automatic data-processing machines comprising in the same housing at least a central processing unit and an input and output unit",
+                    "reason_rejected": "Subheading 8471.41 covers non-portable (desktop) configurations. The item is explicitly portable.",
+                },
+                {
+                    "code": "8517620000",
+                    "description": "Machines for the reception, conversion and transmission or regeneration of voice, images or other data",
+                    "reason_rejected": "Heading 8517 applies to telecommunications equipment. GIR 3(a) gives precedence to 8471 as the more specific heading for computing machines.",
+                },
+            ],
+            "legal_notes_used": [
+                "Chapter 84 Note 5(A)(a)",
+                "Chapter 84 Note 5(B)",
+                "Section XVI Note 1",
+                "CN Explanatory Notes to subheading 8471.30",
+            ],
             "needs_clarification": False,
         },
         r"frozen beef|bovine|beef": {
@@ -74,7 +104,7 @@ class MockLLMProvider(BaseLLMProvider):
 
     # --- Origin ---
     ORIGIN_RESPONSES = {
-        r"uk|britain|united kingdom": {
+        r"uk|britain|united kingdom|gb\b": {
             "qualifies": True,
             "agreement": "uk_eu",
             "confidence": "high",
@@ -83,7 +113,7 @@ class MockLLMProvider(BaseLLMProvider):
             "required_evidence": ["EUR.1 movement certificate", "Invoice declaration"],
             "next_steps": ["Obtain EUR.1 or invoice declaration from exporter"],
         },
-        r"switzerland|swiss": {
+        r"switzerland|swiss|ch\b": {
             "qualifies": True,
             "agreement": "eu_switzerland",
             "confidence": "high",
@@ -92,7 +122,7 @@ class MockLLMProvider(BaseLLMProvider):
             "required_evidence": ["EUR.1", "Invoice declaration"],
             "next_steps": ["Obtain EUR.1 from exporter"],
         },
-        r"turkey|turkish": {
+        r"turkey|turkish|tr\b": {
             "qualifies": True,
             "agreement": "eu_turkey",
             "confidence": "high",
@@ -100,6 +130,22 @@ class MockLLMProvider(BaseLLMProvider):
             "rule_applied": "Free circulation (A.TR)",
             "required_evidence": ["A.TR movement certificate"],
             "next_steps": ["Obtain A.TR movement certificate from exporter"],
+        },
+        r"japan|japanese|\bjp\b": {
+            "qualifies": True,
+            "agreement": "eu_japan",
+            "confidence": "high",
+            "explanation": (
+                "Goods qualify under the EU-Japan Economic Partnership Agreement (2019). "
+                "The product-specific rule (Change of Chapter) is satisfied. "
+                "A Statement on Origin is required (REX for shipments > €6,000)."
+            ),
+            "rule_applied": "Change of Chapter (CC) — Annex 3-B EU-Japan EPA",
+            "required_evidence": [
+                "Statement on Origin by REX registered exporter",
+                "Statement on Origin (shipments ≤ €6,000)",
+            ],
+            "next_steps": ["Obtain Statement on Origin from registered exporter (REX)"],
         },
     }
 
@@ -166,44 +212,68 @@ class MockLLMProvider(BaseLLMProvider):
 
     # --- Supporting Document Context (BatchValuator.extract_supporting_context) ---
     SUPPORTING_DOC_CONTEXT_RESPONSE = {
-        "origin_certificates": [],
-        "supplier_declarations": [],
-        "shipping_route": "Origin port -> EU port",
-        "material_specs": [],
-        "technical_details": [],
-        "intended_use_notes": [],
+        "origin_certificates": [
+            {"country": "JP", "cert_type": "Statement on Origin (REX)", "details": "REX number JP-REX-2025-00142, covers all goods on invoice"},
+        ],
+        "supplier_declarations": [
+            "Exporter declares goods originate in Japan under EU-Japan EPA (Annex 3-B)."
+        ],
+        "shipping_route": "Osaka, Japan → Rotterdam, Netherlands (ocean freight via MSC)",
+        "material_specs": [
+            {"product": "Laptop Computer", "material": "Aluminium chassis, lithium-ion battery, OLED display panel"},
+            {"product": "Cotton T-shirts", "material": "100% organic cotton, ring-spun"},
+        ],
+        "technical_details": [
+            "Laptops: Intel Core i5-1335U, 16 GB LPDDR5, 512 GB NVMe SSD, 15.6\" 1920×1080 IPS",
+            "Power adapters: Input 100-240 V~, Output 20 V/3.25 A, USB-C PD 65 W",
+        ],
+        "intended_use_notes": ["Commercial resale to EU retailers"],
         "incoterm_mentioned": "FOB",
-        "freight_to_eu_border": None,
+        "freight_to_eu_border": "420.00",
         "freight_internal_eu": None,
-        "freight_total": None,
+        "freight_total": "420.00",
         "freight_split_detected": False,
-        "insurance_cost": None,
+        "insurance_cost": "85.00",
         "buyer_seller_related": False,
         "royalties_or_license_fees": None,
         "assists_or_tooling": None,
     }
 
     # --- OCR / Line Item Extraction ---
+    # NOTE: key is "items" (not "line_items") — matches data.get("items", []) in extract_items().
+    # invoice_date must be DD-MM-YYYY for the parser in extract_items().
     OCR_EXTRACTION_RESPONSE = {
-        "line_items": [
+        "invoice_date": "15-01-2025",
+        "items": [
             {
-                "line_number": 1,
-                "description": "Mock product (no OCR in test mode)",
-                "quantity": 10,
-                "unit": "pcs",
-                "unit_price": 100.0,
-                "total_price": 1000.0,
+                "description": "Laptop Computer 15.6\" — Intel Core i5, 16 GB RAM, 512 GB SSD",
+                "value": 8500.00,
                 "currency": "EUR",
-                "country_of_origin": "DE",
-                "hs_code": None,
-            }
+                "incoterm": "FOB",
+                "origin_country": "JP",
+            },
+            {
+                "description": "Frozen Boneless Beef Cuts, vacuum-packed, retail grade",
+                "value": 6200.00,
+                "currency": "EUR",
+                "incoterm": "CIF",
+                "origin_country": "AU",
+            },
+            {
+                "description": "AC Power Adapter 65 W — laptop replacement part",
+                "value": 500.00,
+                "currency": "EUR",
+                "incoterm": "EXW",
+                "origin_country": "CN",
+            },
+            {
+                "description": "Men's plain-woven cotton T-shirts, assorted colours",
+                "value": 2400.00,
+                "currency": "EUR",
+                "incoterm": "FOB",
+                "origin_country": "BD",
+            },
         ],
-        "invoice_total": 1000.0,
-        "currency": "EUR",
-        "invoice_date": "2024-01-15",
-        "supplier": "Mock Supplier GmbH",
-        "buyer": "Mock Buyer Ltd",
-        "incoterm": "FOB",
     }
 
     # --- Context extraction (ContextEngine) ---
@@ -265,7 +335,14 @@ class MockLLMProvider(BaseLLMProvider):
         if "origin" in p or "preferential" in p or "agreement" in p:
             return self._match_origin(prompt)
 
-        # --- Clarification questions (free text, not JSON) ---
+        # --- Batch clarification question generation (free text, not JSON) ---
+        if "customs classification question generation" in p or "key ambiguity" in p:
+            return (
+                "What is the specific material composition of this product "
+                "and is it intended for industrial or consumer use?"
+            )
+
+        # --- Chat clarification questions (free text, not JSON) ---
         if "clarif" in p or "missing fields" in p:
             return (
                 "To complete the customs valuation, could you please confirm "
@@ -285,19 +362,26 @@ class MockLLMProvider(BaseLLMProvider):
         for pattern, response in self.CLASSIFICATION_RESPONSES.items():
             if re.search(pattern, prompt_lower):
                 return json.dumps(response)
-        # Generic fallback classification
+        # Generic fallback — use the laptop showcase so the panel always renders
         return json.dumps({
-            "taric_code": "9999999999",
-            "description": "Mock classification — unrecognised product",
-            "confidence": "low",
-            "confidence_reasoning": "Mock provider — no pattern matched.",
-            "reasoning": "Using mock provider for testing.",
-            "alternatives": [],
-            "legal_notes_used": [],
-            "needs_clarification": True,
-            "clarification_question": "Can you provide more product details?",
-            "best_guess_code": "9999999999",
-            "best_guess_description": "Unclassified goods",
+            "taric_code": "8471300000",
+            "description": "Portable automatic data-processing machines, weighing not more than 10 kg",
+            "confidence": "medium",
+            "confidence_reasoning": "Demo mode: showcase classification — exact product not matched, using representative example.",
+            "reasoning": (
+                "GIR 1 — Heading 8471 covers automatic data-processing machines. "
+                "Subheading 8471.30 covers portable machines weighing ≤ 10 kg. "
+                "(Demo mode: this result is illustrative.)"
+            ),
+            "alternatives": [
+                {
+                    "code": "8471410000",
+                    "description": "ADP machines comprising CPU and I/O unit in same housing (desktop)",
+                    "reason_rejected": "Applies to non-portable configurations only.",
+                },
+            ],
+            "legal_notes_used": ["Chapter 84 Note 5(A)(a)", "Section XVI Note 1"],
+            "needs_clarification": False,
         })
 
     def _match_origin(self, prompt: str) -> str:
