@@ -1451,23 +1451,30 @@ a.navbar-brand-custom {
     color: #991B1B;
 }
 
-/* Accordion Styles - Ticket 10: Unified card style matching CollapsibleSection */
+/* Accordion Styles - Ticket 2: Flush style per DESIGN.md Section 5 */
 .vibe-accordion {
     margin-top: 1rem;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 0;
     background: transparent;
 }
 
-/* Legacy class kept for any residual references — card style now applied inline */
+/* Ticket 2: Flush accordion items — white bg, no radius, bottom divider between items */
 .vibe-accordion-item {
-    background: #F8F9FA;
-    border-radius: 8px;
+    background: #FFFFFF !important;
+    border-radius: 0 !important;
     overflow: hidden;
-    border: none;
+    border: none !important;
+    border-bottom: 1px solid #E2E8F0 !important;
 }
 
+/* Ticket 2: Last accordion item has no bottom border */
+.vibe-accordion-item:last-child {
+    border-bottom: none !important;
+}
+
+/* Ticket 2: Accordion header — 14px Semi-Bold, #0F172A, no divider on header */
 .vibe-accordion-header {
     width: 100%;
     padding: 0.75rem 1rem;
@@ -1476,24 +1483,30 @@ a.navbar-brand-custom {
     align-items: center;
     background: transparent !important;
     border: none !important;
-    border-bottom: 1px solid #E2E8F0 !important;
-    font-size: 0.8125rem !important;
+    font-size: 14px !important;
     font-weight: 600 !important;
-    color: #1E293B !important;
+    color: #0F172A !important;
     cursor: pointer;
     transition: background 0.2s;
 }
 
 .vibe-accordion-header:hover {
-    background: transparent !important;
+    background: #FFFFFF !important;
 }
 
 .vibe-accordion-header span {
     color: inherit !important;
 }
 
+/* Ticket 2: Chevron icon color per DESIGN.md — Slate-500 */
+.vibe-accordion-header i {
+    color: #64748B !important;
+}
+
+/* Ticket 2: Accordion body — white background */
 .vibe-accordion-content {
     padding: 0;
+    background: #FFFFFF !important;
 }
 
 /* Valuation Tab Styles */

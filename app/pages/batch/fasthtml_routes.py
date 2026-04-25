@@ -131,7 +131,11 @@ def ConfidenceSummary(items, job_id):
 
 
 def FlushAccordion(title: str, content_id: str, content, initially_open: bool = False):
-    """Flush-style accordion (no outer border) per DESIGN.md Section 5."""
+    """Flush-style accordion (no outer border) per DESIGN.md Section 5.
+
+    Ticket 2: White background, flush dividers, 14px Semi-Bold #0F172A titles,
+    #64748B chevron, no double borders.
+    """
     chevron = "bi-chevron-up" if initially_open else "bi-chevron-down"
     body_style = "" if initially_open else "display:none;"
     toggle_js = (
@@ -142,19 +146,21 @@ def FlushAccordion(title: str, content_id: str, content, initially_open: bool = 
     )
     return Div(
         Button(
-            Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;"),
-            I(cls=f"bi {chevron}", style="font-size:0.75rem; color:#94A3B8;"),
+            Span(title, style="font-size:14px; font-weight:600; color:#0F172A;"),
+            I(cls=f"bi {chevron}", style="font-size:0.75rem; color:#64748B;"),
             type="button",
             onclick=toggle_js,
+            cls="vibe-accordion-header",
             style=(
                 "width:100%; display:flex; justify-content:space-between; align-items:center;"
                 "padding:0.75rem 0; background:transparent;"
-                "border:none; border-bottom:1px solid #E2E8F0; cursor:pointer;"
+                "border:none; cursor:pointer;"
                 "outline:none; box-shadow:none;"
             ),
         ),
-        Div(content, id=content_id, style=body_style),
-        style="margin-bottom:1rem;",
+        Div(content, id=content_id, cls="vibe-accordion-content", style=body_style + " background:#FFFFFF; max-width:100%; overflow-wrap:break-word;"),
+        cls="vibe-accordion-item",
+        style="background:#FFFFFF; border:none; border-radius:0; border-bottom:1px solid #E2E8F0;",
     )
 
 
@@ -287,19 +293,21 @@ def ItemDetailPanel(
         )
         return Div(
             Button(
-                Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;"),
-                I(cls="bi bi-chevron-down", style="font-size:0.75rem; color:#94A3B8; flex-shrink:0;"),
+                Span(title, style="font-size:14px; font-weight:600; color:#0F172A;"),
+                I(cls="bi bi-chevron-down", style="font-size:0.75rem; color:#64748B; flex-shrink:0;"),
                 type="button",
                 onclick=toggle_js,
+                cls="vibe-accordion-header",
                 style=(
                     "width:100%; display:flex; justify-content:space-between; align-items:center;"
                     "padding:0.75rem 1rem; background:transparent;"
-                    "border:none; border-bottom:1px solid #E2E8F0; cursor:pointer;"
+                    "border:none; cursor:pointer;"
                     "outline:none; box-shadow:none;"
                 )
             ),
-            Div(content, id=acc_id, style="display:none; max-width:100%; overflow-wrap:break-word;"),
-            style="background:transparent; border:none; border-bottom:1px solid #E2E8F0; overflow:hidden; margin-bottom:1rem;"
+            Div(content, id=acc_id, cls="vibe-accordion-content", style="display:none; background:#FFFFFF; max-width:100%; overflow-wrap:break-word;"),
+            cls="vibe-accordion-item",
+            style="background:#FFFFFF; border:none; border-radius:0; border-bottom:1px solid #E2E8F0;"
         )
 
     def _hierarchy_item(label, code, description, is_last=False):
