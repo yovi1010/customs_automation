@@ -1122,6 +1122,84 @@ a.navbar-brand-custom {
     line-height: 1.6 !important;
 }
 
+/* Ticket 1: TARIC code typography — monospace stack per DESIGN.md */
+.vibe-taric-code-text {
+    font-family: var(--font-mono) !important;
+    font-size: 1.5rem !important;
+    font-weight: 700 !important;
+    color: #0F172A !important;
+    letter-spacing: -0.01em !important;
+    line-height: 1.2 !important;
+}
+
+/* Ticket 1: TARIC card container */
+.vibe-taric-card {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 0.75rem !important;
+}
+
+/* Ticket 1: Action icon row — fixes overlap bug */
+.vibe-taric-actions {
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.25rem !important;
+    flex-shrink: 0 !important;
+}
+
+/* Ticket 1: Ghost button base for both Copy and Link icons */
+.vibe-taric-ext-link,
+.vibe-taric-copy-btn {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: 2rem !important;
+    height: 2rem !important;
+    padding: 0 !important;
+    border: none !important;
+    border-radius: var(--radius-sm) !important;
+    background: transparent !important;
+    color: #64748B !important;
+    cursor: pointer !important;
+    text-decoration: none !important;
+    transition: background 0.15s ease, color 0.15s ease !important;
+    font-size: 0.875rem !important;
+    line-height: 1 !important;
+}
+
+/* Ticket 1: Ghost button hover — darken icon, subtle background */
+.vibe-taric-ext-link:hover,
+.vibe-taric-copy-btn:hover {
+    background: #F8FAFC !important;
+    color: #0F172A !important;
+}
+
+.vibe-taric-ext-link:focus-visible,
+.vibe-taric-copy-btn:focus-visible {
+    outline: 2px solid var(--vibe-blue-600) !important;
+    outline-offset: 1px !important;
+}
+
+/* Ticket 1: Copied state for copy icon */
+.vibe-taric-copy-btn.copied {
+    color: var(--vibe-success-text) !important;
+    background: var(--vibe-success-surface) !important;
+}
+
+/* Ticket 1: Chat bubble TARIC card */
+.vibe-taric-chat-card {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 0.25rem !important;
+}
+
+.vibe-taric-chat-desc {
+    font-size: 0.875rem !important;
+    color: var(--vibe-slate-600) !important;
+    line-height: 1.5 !important;
+}
+
 /* Ticket 9: Consistent 16px vertical rhythm between TARIC pill → description → confidence */
 .vibe-provisional-banner + .vibe-taric-pill-wrapper,
 .vibe-taric-pill-wrapper {
