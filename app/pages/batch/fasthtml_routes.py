@@ -35,9 +35,9 @@ if batch_files not in db.t:
 
 def WorkflowHeader(active_step="upload"):
     steps = [
-        ("upload", "Upload Docs"),
-        ("verify", "OCR Verify"),
-        ("review", "Result Review"),
+        ("upload", t("batch.upload_docs")),
+        ("verify", t("batch.ocr_verify")),
+        ("review", t("batch.result_review")),
     ]
     step_elements = []
     for i, (key, label) in enumerate(steps):
@@ -174,19 +174,19 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
     if agreement_conditions_met is True or preference_eligible is True:
         conditions_indicator = Div(
             I(cls="bi bi-check-circle-fill", style="color:#166534; font-size:0.875rem; margin-right:0.5rem;"),
-            Span("Yes", style="font-size:0.875rem; color:#166534; font-weight:500;"),
+            Span(t("table.yes"), style="font-size:0.875rem; color:#166534; font-weight:500;"),
             cls="d-flex align-items-center",
         )
     elif agreement_conditions_met is False or preference_eligible is False:
         conditions_indicator = Div(
             I(cls="bi bi-x-circle-fill", style="color:#991B1B; font-size:0.875rem; margin-right:0.5rem;"),
-            Span("No", style="font-size:0.875rem; color:#991B1B; font-weight:500;"),
+            Span(t("table.no"), style="font-size:0.875rem; color:#991B1B; font-weight:500;"),
             cls="d-flex align-items-center",
         )
     else:
         conditions_indicator = Div(
             I(cls="bi bi-question-circle-fill", style="color:#64748B; font-size:0.875rem; margin-right:0.5rem;"),
-            Span("Unknown", style="font-size:0.875rem; color:#64748B; font-weight:500;"),
+            Span(t("table.status_pending"), style="font-size:0.875rem; color:#64748B; font-weight:500;"),
             cls="d-flex align-items-center",
         )
 
@@ -213,7 +213,7 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
     )
 
     return FlushAccordion(
-        "Origin Assessment",
+        t("panel.origin_assessment"),
         "origin-assessment-accordion",
         accordion_content,
         initially_open=False,
@@ -379,13 +379,13 @@ def ItemDetailPanel(
 
     # Determine origin status display
     if origin_status == "likely_qualifies":
-        qual_text, qual_cls = "✓ LIKELY QUALIFIES", "vibe-origin-qualifies"
+        qual_text, qual_cls = t("status.likely_qualifies"), "vibe-origin-qualifies"
     elif origin_status == "likely_does_not_qualify":
-        qual_text, qual_cls = "✗ LIKELY DOES NOT QUALIFY", "vibe-origin-not-qualifies"
+        qual_text, qual_cls = t("status.likely_not_qualifies"), "vibe-origin-not-qualifies"
     elif origin_status == "requires_more_info":
-        qual_text, qual_cls = "? REQUIRES MORE INFORMATION", "vibe-origin-unknown"
+        qual_text, qual_cls = t("status.requires_info"), "vibe-origin-unknown"
     else:
-        qual_text, qual_cls = "PENDING", "vibe-origin-unknown"
+        qual_text, qual_cls = t("status.pending"), "vibe-origin-unknown"
 
     origin_content = Div(
         Div(
@@ -418,7 +418,7 @@ def ItemDetailPanel(
     return Div(
         Div(
             Div(
-                H5("Item Details", cls="vibe-batch-detail-title"),
+                H5(t("panel.item_details"), cls="vibe-batch-detail-title"),
                 Button(
                     I(cls="bi bi-x"),
                     cls="vibe-batch-detail-close",
@@ -459,14 +459,14 @@ def ItemDetailPanel(
                         Div(
                             Button(
                                 I(cls="bi bi-check-circle me-1"),
-                                "Accept as-is",
+                                t("panel.accept_as_is"),
                                 cls="vibe-batch-action-btn vibe-batch-action-secondary",
                                 hx_post=f"/batch/item/{job_id}/{idx}/accept",
                                 hx_target="#detail-panel-container",
                             ),
                             Button(
                                 I(cls="bi bi-plus-circle me-1"),
-                                "Add Details",
+                                t("panel.add_details"),
                                 cls="vibe-batch-action-btn vibe-batch-action-warning-primary",
                                 hx_post=f"/batch/item/{job_id}/{idx}/add-details",
                                 hx_target="#detail-panel-container",
@@ -484,24 +484,24 @@ def ItemDetailPanel(
                 Div(
                     Div(
                         P(
-                            "Provide additional details to clarify this item:",
+                            t("panel.add_details"),
                         ),
                         Textarea(
                             name="additional_details",
-                            placeholder="Describe the product material, function, intended use, or any other relevant details...",
+                            placeholder=t("panel.add_details_placeholder"),
                             cls="vibe-batch-details-textarea",
                             rows="4",
                         ),
                         Div(
                             Button(
-                                "Cancel",
+                                t("btn.cancel"),
                                 cls="vibe-batch-action-btn vibe-batch-action-ghost",
                                 hx_post=f"/batch/item/{job_id}/{idx}/detail",
                                 hx_target="#detail-panel-container",
                             ),
                             Button(
                                 I(cls="bi bi-check-circle me-1"),
-                                "Submit",
+                                t("btn.submit"),
                                 cls="vibe-batch-action-btn vibe-batch-action-warning-primary",
                                 hx_post=f"/batch/item/{job_id}/{idx}/submit-details",
                                 hx_target="#detail-panel-container",
@@ -521,11 +521,11 @@ def ItemDetailPanel(
                     Div(
                         Div(
                             I(cls="bi bi-check-circle-fill me-2"),
-                            Span("Resolved", cls="fw-semibold"),
+                            Span(t("table.status_success"), cls="fw-semibold"),
                             style="color:#166534; font-weight:600;"
                         ),
                         P(
-                            "This item has been accepted as-is.",
+                            t("panel.item_accepted"),
                             style="font-size:0.8125rem; color:#64748B; margin:0;"
                         ),
                         cls="text-center py-3"
@@ -534,16 +534,16 @@ def ItemDetailPanel(
                 )
                 if is_resolved
                 else None,
-                make_flush_accordion("Classification Hierarchy", hierarchy_content, f"hierarchy-{job_id}-{idx}")
+                make_flush_accordion(t("panel.classification_hierarchy"), hierarchy_content, f"hierarchy-{job_id}-{idx}")
                 if hierarchy_content
                 else None,
-                make_flush_accordion("Valuation & Duty", valuation_content, f"valuation-{job_id}-{idx}"),
-                make_flush_accordion("Origin", origin_content, f"origin-{job_id}-{idx}"),
+                make_flush_accordion(t("panel.valuation_duty"), valuation_content, f"valuation-{job_id}-{idx}"),
+                make_flush_accordion(t("panel.origin"), origin_content, f"origin-{job_id}-{idx}"),
                 _build_origin_assessment_accordion(d),
                 Div(
                     Div(
                         I(cls="bi bi-check-circle-fill me-1"),
-                        "Reviewed",
+                        t("table.status_success"),
                         cls="vibe-batch-reviewed-badge",
                     ),
                     cls="mb-3"
@@ -553,7 +553,7 @@ def ItemDetailPanel(
                 Div(
                     Button(
                         I(cls="bi bi-check-circle me-1"),
-                        "Mark as Reviewed",
+                        t("panel.mark_reviewed"),
                         cls="vibe-batch-action-btn vibe-batch-action-primary w-100",
                         hx_post=f"/batch/item/{job_id}/{idx}/review",
                         hx_target="#detail-panel-container",
@@ -562,7 +562,7 @@ def ItemDetailPanel(
                     else None,
                     Button(
                         I(cls="bi bi-check-all me-1"),
-                        "Approved" if is_approved else "Approve",
+                        t("table.approved") if is_approved else t("table.approve"),
                         cls=f"vibe-batch-action-btn {'vibe-batch-action-approved' if is_approved else 'vibe-batch-action-approve'} w-100 mt-2",
                         hx_post=f"/batch/item/{job_id}/{idx}/approve",
                         hx_target="#detail-panel-container",
@@ -670,7 +670,7 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                 clarification_cell = Td(
                     Div(
                         I(cls="bi bi-check-circle-fill me-1 text-emerald-600"),
-                        Span("Resolved", cls="text-emerald-700 fw-medium"),
+                        Span(t("table.status_success"), cls="text-emerald-700 fw-medium"),
                         cls="d-flex align-items-center gap-1",
                     ),
                     cls="text-truncate",
@@ -680,7 +680,7 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                 clarification_cell = Td(
                     Div(
                         I(cls="bi bi-exclamation-triangle-fill me-1"),
-                        Span("Clarification Needed", cls="fw-medium"),
+                        Span(t("table.clarification_needed"), cls="fw-medium"),
                         cls="vibe-batch-action-status-badge vibe-batch-action-status-clarification d-flex align-items-center gap-1",
                     ),
                     cls="text-truncate",
@@ -1092,7 +1092,7 @@ def ReviewTable(
                         Div(
                             Button(
                                 I(cls="bi bi-check-all me-1"),
-                                "Approve Selected",
+                                t("batch.approve_selected"),
                                 id="approve-selected-btn",
                                 cls="vibe-approve-selected-btn",
                                 disabled=True,
@@ -1103,21 +1103,21 @@ def ReviewTable(
                             ),
                             A(
                                 I(cls="bi bi-download me-1"),
-                                "CSV",
+                                t("results.csv"),
                                 cls="vibe-batch-export-btn",
                                 href=f"/batch/export/{job_id}/csv",
                                 download=True,
                             ),
                             A(
                                 I(cls="bi bi-download me-1"),
-                                "Excel",
+                                t("batch.excel"),
                                 cls="vibe-batch-export-btn",
                                 href=f"/batch/export/{job_id}/excel",
                                 download=True,
                             ),
                             A(
                                 I(cls="bi bi-download me-1"),
-                                "XML",
+                                t("results.xml"),
                                 cls="vibe-batch-export-btn",
                                 href=f"/batch/export/{job_id}/xml",
                                 download=True,
@@ -1697,7 +1697,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
         Div(
             Div(
                 Div(
-                    H3("Verify Documents", cls="h5 font-semibold mb-0"),
+                    H3(t("ocr.verify_docs"), cls="h5 font-semibold mb-0"),
                     Span(
                         f"{files.index(active_file) + 1}/{len(files)}",
                         cls="badge bg-indigo-100 text-primary ms-2 fw-bold",
@@ -1707,7 +1707,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                 ),
                 Button(
                     I(cls="bi bi-check-circle me-2"),
-                    "Confirm & Process",
+                    t("ocr.confirm_process"),
                     hx_post=f"/batch/process/confirmed",
                     hx_target="#batch-view",
                     hx_include="[name='ocr_text']",
@@ -1721,17 +1721,17 @@ if (!window.__pdfDragHandlers[{fid}]) {{
             Div(
                 Div(
                     Button(
-                        "Side by Side",
+                        t("ocr.side_by_side"),
                         cls="seg-btn active",
                         onclick="(function(btn){document.querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.removeProperty('display');r.style.removeProperty('display')})(this)",
                     ),
                     Button(
-                        "Document Only",
+                        t("ocr.doc_only"),
                         cls="seg-btn",
                         onclick="(function(btn){document.querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.removeProperty('display');r.style.setProperty('display','none','important')})(this)",
                     ),
                     Button(
-                        "Text Only",
+                        t("ocr.text_only"),
                         cls="seg-btn",
                         onclick="(function(btn){document.querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.setProperty('display','none','important');r.style.removeProperty('display')})(this)",
                     ),
@@ -1740,7 +1740,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                 Div(
                     Span(
                         I(cls="bi bi-check-circle-fill me-1"),
-                        "OCR Complete",
+                        t("ocr.complete"),
                         cls="badge bg-emerald-100 text-emerald-700",
                     ),
                     cls="ms-auto",
@@ -1772,8 +1772,8 @@ def OcrLoadingContainer():
     return Div(
         Div(
             Div(cls="vibe-batch-spinner"),
-            H3("Running OCR...", cls="h4 font-semibold mb-2"),
-            P("Extracting text from documents", cls="text-slate-500 mb-5"),
+            H3(t("ocr.running_short"), cls="h4 font-semibold mb-2"),
+            P(t("ocr.running"), cls="text-slate-500 mb-5"),
             Div(
                 Div(cls="vibe-batch-progress-fill animated", style="width: 30%"),
                 cls="vibe-batch-progress-track",
@@ -1816,13 +1816,13 @@ def UploadProgressContainer(
     # Icon: spinning circle while in-progress; static checkmark on success
     if success:
         icon = I(cls="bi bi-check-circle-fill vibe-batch-success-icon")
-        title = "Complete!"
+        title = t("status.complete")
         title_style = "color: #166534;"
         fill_cls = "vibe-batch-progress-fill success"
         progress = 100
     else:
         icon = Div(cls="vibe-batch-spinner")
-        title = "Processing documents..."
+        title = t("status.processing_docs")
         title_style = ""
         fill_cls = (
             "vibe-batch-progress-fill animated"
@@ -1912,7 +1912,7 @@ def FileQueueList():
         Div(
             Div(
                 Div(
-                    H4("Uploaded Files", cls="h6 font-bold mb-0 text-slate-900"),
+                    H4(t("upload.uploaded_files"), cls="h6 font-bold mb-0 text-slate-900"),
                     Span(
                         f"1 invoice + {len(files) - 1} supporting doc(s)"
                         if len(files) > 1
@@ -1974,7 +1974,7 @@ def UploadZone():
             H3(t("upload.drag_drop"), cls="h5 font-bold mb-2 text-slate-900"),
             P(t("upload.supports_formats"), cls="text-slate-500 small mb-5"),
             Span(
-                "Select Files",
+                t("upload.select_files"),
                 cls="vibe-btn-primary px-6 py-3",
                 style="cursor: pointer;",
                 onclick="event.stopPropagation(); document.getElementById('file-input').click()",
@@ -2181,7 +2181,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                     Div(
                         Button(
                             I(cls="bi bi-check-all me-1"),
-                            "Approve Selected",
+                            t("batch.approve_selected"),
                             id="approve-selected-btn",
                             cls="vibe-approve-selected-btn",
                             disabled=True,

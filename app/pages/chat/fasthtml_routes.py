@@ -356,10 +356,13 @@ def WelcomeCard(tab: str = "classification", oob: bool = False):
         Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
         Div(
             P(f"👋 {title}", cls="font-semibold text-slate-900 mb-2"),
-            P(body, cls="text-slate-600 mb-3"),
+            P(
+                t("chat.describe_product"),
+                cls="text-slate-600 mb-3",
+            ),
             P(prompt, cls="font-medium text-slate-900"),
             P(
-                "Describe it in detail (material, function, intended use) or upload an image.",
+                t("chat.ask_describe"),
                 cls="text-xs text-slate-500 mt-1 italic",
             ),
             cls="vibe-welcome-card",
@@ -426,18 +429,18 @@ def ChatMessage(msg):
             Div(
                 Div(
                     I(cls="bi bi-check-circle-fill text-success me-2"),
-                    Span("Classification Complete", cls="font-medium text-slate-900"),
+                    Span(t("msg.classification_complete"), cls="font-medium text-slate-900"),
                     cls="flex items-center gap-2 mb-2",
                 ),
                 P(
-                    "Based on your description, here is the suggested classification:",
+                    t("msg.suggested_classification"),
                     cls="vibe-classification-intro mb-3",
                 ),
                 Div(
                     Span(taric, cls="vibe-taric-code-text"),
                     Div(desc, cls="vibe-taric-chat-desc"),
                     Button(
-                        "View Details →",
+                        t("btn.view_details"),
                         cls="vibe-details-btn",
                         onclick="event.preventDefault(); htmx.ajax('GET', '/chat/tabs/classification', {target: '#results-panel', swap: 'innerHTML'}); document.querySelectorAll('.vibe-tab-btn').forEach(b => b.classList.remove('active')); document.querySelector('[onclick*=\\'/chat/tabs/classification\\']').classList.add('active');",
                     ),
@@ -484,7 +487,7 @@ def ChatLoading(msg_id):
                 Span(cls="vibe-analyzing-dot"),
                 cls="vibe-analyzing-dots",
             ),
-            "Analyzing...",
+            t("chat.analyzing"),
             cls="vibe-analyzing-bubble",
         ),
         cls="vibe-msg animate-in",
@@ -527,13 +530,13 @@ def TabButton(label, icon_cls, active=False, url=None, target=None, swap=None):
         I(cls=f"bi {icon_cls}"),
         label,
         cls=cls,
-        onclick=f"vibeTabClick(event, this, '{tab_key}', '{url}', '{target}', '{swap}', '{placeholder}')",
+        onclick=f"vibeTabClick(event, this, '{tab_key}', '{url}', '{target}', '{swap}', '{t('chat.placeholder')}')",
     )
 
 
 def CarryoverInlinePrompt(tab: str, taric: str, desc: str = ""):
     """Inline prompt shown in the results panel when switching tabs with existing classification data."""
-    tab_labels = {"origin": "Origin", "valuation": "Customs Value"}
+    tab_labels = {"origin": t("tabs.origin"), "valuation": t("tabs.valuation")}
     tab_label = tab_labels.get(tab, tab)
 
     return Div(
@@ -546,17 +549,17 @@ def CarryoverInlinePrompt(tab: str, taric: str, desc: str = ""):
                     ),
                     Div(
                         P(
-                            "Carry over existing data?",
+                            t("panel.carryover_title"),
                             cls="vibe-inline-prompt-title mb-1",
                         ),
                         Div(
-                            "Active classification: ",
+                            t("panel.active_classification"),
                             Span(taric, cls="vibe-inline-taric-pill"),
                             Span(f" — {desc}" if desc else "", cls="text-slate-500"),
                             cls="vibe-inline-meta",
                         ),
                         P(
-                            f"Do you want to use this classification for the {tab_label} assessment, or start a fresh one?",
+                            t("panel.carryover_body").format(tab_label=tab_label),
                             cls="vibe-inline-body mb-4",
                         ),
                     ),
@@ -564,13 +567,13 @@ def CarryoverInlinePrompt(tab: str, taric: str, desc: str = ""):
                 ),
                 Div(
                     Button(
-                        "Use this TARIC code",
+                        t("btn.use_taric"),
                         cls="vibe-inline-btn vibe-inline-btn-primary",
                         onclick="vibeInlineUseExisting()",
                         type="button",
                     ),
                     Button(
-                        "Start fresh",
+                        t("btn.start_fresh"),
                         cls="vibe-inline-btn vibe-inline-btn-secondary",
                         onclick="vibeInlineStartFresh()",
                         type="button",
@@ -829,7 +832,7 @@ def ClassificationState(data):
         )
         accordions.append(
             Accordion(
-                f"Legal Precedents (ECJ) — {len(ecj_rulings)} Available",
+                f"{t('results.legal_precedents_ecj')} — {len(ecj_rulings)}",
                 ecj_content,
                 "acc-ecj",
                 icon=NotStr(
@@ -880,7 +883,7 @@ def ClassificationState(data):
         )
         accordions.append(
             Accordion(
-                f"BTI Decisions — {len(bti_refs)} Found",
+                f"{t('results.bti_decisions')} — {len(bti_refs)}",
                 bti_content,
                 "acc-bti",
                 icon=NotStr(
@@ -944,12 +947,12 @@ def ClassificationState(data):
     if confidence_label != "HIGH":
         needs_clarification = c.get("needs_clarification", False)
         if needs_clarification:
-            banner_suffix = "— Answer chat questions to refine classification"
+            banner_suffix = t("msg.refine_classification")
         else:
-            banner_suffix = "Classification confidence is low"
+            banner_suffix = t("msg.low_confidence")
         provisional_banner = Div(
             I(cls="bi bi-exclamation-triangle-fill me-2"),
-            Span("Provisional Match", cls="vibe-provisional-banner-title"),
+            Span(t("results.provisional_match"), cls="vibe-provisional-banner-title"),
             Span(
                 banner_suffix,
                 cls="vibe-provisional-banner-text",
@@ -993,17 +996,17 @@ def ClassificationState(data):
             ),
             # Collapsible: Classification Reasoning
             CollapsibleSection(
-                "Classification Reasoning", "sec-reasoning", reasoning_body
+                t("results.classification_reasoning"), "sec-reasoning", reasoning_body
             )
             if reasoning
             else None,
             # Collapsible: Classification Hierarchy
             CollapsibleSection(
-                "Classification Hierarchy", "sec-hierarchy", hierarchy_body
+                t("panel.classification_hierarchy"), "sec-hierarchy", hierarchy_body
             ),
             # Collapsible: Alternatives Considered
             CollapsibleSection(
-                "Alternatives Considered", "sec-alternatives", alternatives_body
+                t("results.alternatives"), "sec-alternatives", alternatives_body
             )
             if alternatives
             else None,
@@ -1032,24 +1035,24 @@ def OriginState(data):
     # any serialized results that predate the schema change.
     status = o.get('status')
     if status == 'likely_qualifies':
-        qual_text, qual_cls = "✓ LIKELY QUALIFIES", "vibe-origin-qualifies"
+        qual_text, qual_cls = t("status.likely_qualifies"), "vibe-origin-qualifies"
     elif status == 'likely_does_not_qualify':
-        qual_text, qual_cls = "✗ LIKELY DOES NOT QUALIFY", "vibe-origin-not-qualifies"
+        qual_text, qual_cls = t("status.likely_not_qualifies"), "vibe-origin-not-qualifies"
     elif status == 'requires_more_info':
-        qual_text, qual_cls = "? REQUIRES MORE INFORMATION", "vibe-origin-unknown"
+        qual_text, qual_cls = t("status.requires_info"), "vibe-origin-unknown"
     else:
         # Legacy fallback for pre-ORIG-002 serialised results
         qual = o.get('qualifies_preferential')
         if qual is True:
-            qual_text, qual_cls = "✓ QUALIFIES FOR PREFERENCE", "vibe-origin-qualifies"
+            qual_text, qual_cls = t("status.qualifies_preference"), "vibe-origin-qualifies"
         elif qual is False:
-            qual_text, qual_cls = "✗ DOES NOT QUALIFY", "vibe-origin-not-qualifies"
+            qual_text, qual_cls = t("status.does_not_qualify"), "vibe-origin-not-qualifies"
         else:
-            qual_text, qual_cls = "? UNKNOWN — Insufficient data", "vibe-origin-unknown"
+            qual_text, qual_cls = t("status.unknown_insufficient"), "vibe-origin-unknown"
 
     return Div(
         Div(
-            P("Preferential Origin Analysis", cls="vibe-section-header"),
+            P(t("panel.origin_pref_analysis"), cls="vibe-section-header"),
             Div(
                 Div(Div(qual_text, cls=f"vibe-origin-badge {qual_cls}"), cls="mb-4"),
                 P(
@@ -1057,7 +1060,7 @@ def OriginState(data):
                     cls="text-slate-700 mb-4",
                 ),
                 Div(
-                    H6("Applicable Rules", cls="font-semibold text-sm mb-2"),
+                    H6(t("results.applicable_rules"), cls="font-semibold text-sm mb-2"),
                     *[
                         Div(
                             P(
@@ -1094,18 +1097,18 @@ def ValuationState(data):
 
     return Div(
         Div(
-            P("Customs Value Assessment", cls="vibe-section-header"),
+            P(t("panel.customs_value_assessment"), cls="vibe-section-header"),
             Div(
                 Div(
                     Div(
-                        Div("Valuation Method", cls="vibe-valuation-label"),
+                        Div(t("panel.valuation_method_label"), cls="vibe-valuation-label"),
                         Div(
                             v.get("valuation_method", "N/A"), cls="vibe-valuation-value"
                         ),
                         cls="vibe-valuation-card",
                     ),
                     Div(
-                        Div("Final Customs Value (EUR)", cls="vibe-valuation-label"),
+                        Div(t("panel.final_customs_value"), cls="vibe-valuation-label"),
                         Div(
                             f"€{v.get('customs_value', 0):,.2f}",
                             cls="vibe-valuation-value text-blue-600",
@@ -1116,14 +1119,14 @@ def ValuationState(data):
                 ),
                 Hr(),
                 H6(
-                    "Audit Trail: Calculation Steps",
+                    t("panel.audit_trail"),
                     cls="font-semibold text-slate-800 mb-3",
                 ),
                 Table(
                     Thead(
                         Tr(
-                            Th("Description"),
-                            Th("Type"),
+                            Th(t("lbl.description")),
+                            Th(t("table.status")),
                             Th("Amount (EUR)"),
                             cls="text-slate-500 small uppercase",
                         )
@@ -1235,10 +1238,10 @@ def render_chat_page():
                 # Chat Header
                 Div(
                     Div(
-                        H3("Investigation", cls="vibe-panel-title"),
+                        H3(t("landing.investigate"), cls="vibe-panel-title"),
                         Div(
                             Span(cls="vibe-status-dot"),
-                            "Session Active",
+                            t("status.session_active"),
                             cls="vibe-session-status",
                         ),
                         cls="d-flex align-items-center gap-3",
@@ -1295,8 +1298,9 @@ def render_chat_page():
                         Input(
                             id="user-input",
                             name="content",
-                            placeholder="Describe the product to classify or drop a file...",
+                            placeholder=t("chat.placeholder"),
                             cls="vibe-input",
+                            data_awaiting_msg=t("chat.awaiting_selection"),
                             hx_on_keydown="if(event.key=='Enter'){ document.getElementById('send-trigger').click(); event.preventDefault(); }",
                         ),
                         # Send Button — JS handles multipart submission
@@ -1329,7 +1333,7 @@ def render_chat_page():
                     Div(
                         Div(
                             TabButton(
-                                "Classification",
+                                t("tabs.classification"),
                                 "bi-box",
                                 active=True,
                                 url="/chat/tabs/classification",
@@ -1337,14 +1341,14 @@ def render_chat_page():
                                 swap="innerHTML",
                             ),
                             TabButton(
-                                "Origin",
+                                t("tabs.origin"),
                                 "bi-globe",
                                 url="/chat/tabs/origin",
                                 target="#results-panel",
                                 swap="innerHTML",
                             ),
                             TabButton(
-                                "Customs Value",
+                                t("tabs.valuation"),
                                 "bi-currency-euro",
                                 url="/chat/tabs/valuation",
                                 target="#results-panel",
@@ -1355,7 +1359,7 @@ def render_chat_page():
                         ),
                         A(
                             I(cls="bi bi-download me-1"),
-                            "Export",
+                            t("btn.export"),
                             cls="vibe-export-btn",
                             href="/chat/export",
                             download="customs_audit_trail.json",
@@ -1373,7 +1377,16 @@ def render_chat_page():
             ),
             cls="vibe-split-view",
         ),
-        # Carryover inline prompt — rendered inside results panel
+        # Inject translated strings for JS components
+        Script(
+            NotStr(
+                f"window._vibeTabPlaceholders = {{"
+                f"classification: {repr(t('chat.placeholder'))},"
+                f"origin: {repr(t('chat.placeholder_origin'))},"
+                f"valuation: {repr(t('chat.placeholder_valuation'))}"
+                f"}};"
+            )
+        ),
         # Auto-scroll + attachment management + inline prompt JS
         Script(
             NotStr("""
@@ -1562,7 +1575,7 @@ def render_chat_page():
                     var sendBtn = document.getElementById('send-trigger');
                     if (chatInput) {
                         chatInput.disabled = true;
-                        chatInput.placeholder = 'Awaiting selection...';
+                        chatInput.placeholder = chatInput.dataset.awaitingMsg || 'Awaiting selection...';
                     }
                     if (sendBtn) sendBtn.disabled = true;
 
@@ -1647,12 +1660,8 @@ def render_chat_page():
                 if (chatInput) {
                     chatInput.disabled = false;
                     var tabKey = document.getElementById('active-tab').value || 'classification';
-                    var placeholders = {
-                        classification: 'Describe the product to classify or drop a file...',
-                        origin: 'Describe the product or provide a TARIC code to check its origin...',
-                        valuation: 'Describe the product or provide an invoice value to calculate duties...'
-                    };
-                    chatInput.placeholder = placeholders[tabKey] || placeholders.classification;
+                    var placeholders = window._vibeTabPlaceholders || {};
+                    chatInput.placeholder = placeholders[tabKey] || placeholders.classification || '';
                 }
                 if (sendBtn) sendBtn.disabled = false;
             }
