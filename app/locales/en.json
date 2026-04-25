@@ -2,7 +2,8 @@
     "nav": {
         "home": "Home",
         "settings": "Settings",
-        "batch_mode": "Batch Mode"
+        "batch_mode": "Batch Mode",
+        "investigate": "Investigation"
     },
     "btn": {
         "submit": "Submit",
@@ -10,7 +11,11 @@
         "classify": "Classify",
         "export": "Export",
         "cancel": "Cancel",
-        "confirm": "Confirm"
+        "confirm": "Confirm",
+        "view_details": "View Details →",
+        "use_taric": "Use this TARIC code",
+        "start_fresh": "Start fresh",
+        "try_again": "Try Again"
     },
     "lbl": {
         "taric_code": "TARIC Code",
@@ -19,15 +24,36 @@
         "reasoning": "Reasoning",
         "description": "Description"
     },
+    "status": {
+        "likely_qualifies": "✓ LIKELY QUALIFIES",
+        "likely_not_qualifies": "✗ LIKELY DOES NOT QUALIFY",
+        "requires_info": "? REQUIRES MORE INFORMATION",
+        "pending": "PENDING",
+        "primary": "Primary",
+        "supporting": "Supporting",
+        "complete": "Complete!",
+        "processing_docs": "Processing documents...",
+        "qualifies_preference": "✓ QUALIFIES FOR PREFERENCE",
+        "does_not_qualify": "✗ DOES NOT QUALIFY",
+        "unknown_insufficient": "? UNKNOWN — Insufficient data",
+        "session_active": "Session Active"
+    },
     "msg": {
         "processing": "Processing...",
-        "classification_complete": "Classification complete",
-        "no_file": "No file selected"
+        "classification_complete": "Classification Complete",
+        "no_file": "No file selected",
+        "refine_classification": "— Answer chat questions to refine classification",
+        "low_confidence": "Classification confidence is low",
+        "suggested_classification": "Based on your description, here is the suggested classification:",
+        "system_prefix": "System: ",
+        "analysis_started": " analysis started for "
     },
     "err": {
         "upload_failed": "Upload failed",
         "invalid_format": "Invalid format",
-        "generic": "An error occurred"
+        "generic": "An error occurred",
+        "something_went_wrong": "Something went wrong",
+        "processing_error": "We encountered an error while processing your request."
     },
     "table": {
         "item": "Item",
@@ -54,10 +80,13 @@
         "action_required": "Action Required",
         "yes": "Yes",
         "no": "No",
-        "status_success": "Success",
+        "status_success": "Resolved",
         "status_error": "Error",
         "status_warning": "Warning",
-        "status_pending": "Pending"
+        "status_pending": "Pending",
+        "clarification_needed": "Clarification Needed",
+        "approve": "Approve",
+        "approved": "Approved"
     },
     "panel": {
         "item_details": "Item Details",
@@ -81,7 +110,20 @@
         "errors_clarifications": "Errors / Clarifications",
         "mark_reviewed": "Mark as Reviewed",
         "tip_edit": "Tip: Edit values directly in the table—changes save automatically.",
-        "item_analysis": "Item Analysis"
+        "item_analysis": "Item Analysis",
+        "carryover_title": "Carry over existing data?",
+        "active_classification": "Active classification: ",
+        "carryover_body": "Do you want to use this classification for the {tab_label} assessment, or start a fresh one?",
+        "add_details_placeholder": "Describe the product material, function, intended use, or any other relevant details...",
+        "item_accepted": "This item has been accepted as-is.",
+        "classification_hierarchy": "Classification Hierarchy",
+        "origin": "Origin",
+        "origin_assessment": "Origin Assessment",
+        "origin_pref_analysis": "Preferential Origin Analysis",
+        "customs_value_assessment": "Customs Value Assessment",
+        "valuation_method_label": "Valuation Method",
+        "final_customs_value": "Final Customs Value (EUR)",
+        "audit_trail": "Audit Trail: Calculation Steps"
     },
     "upload": {
         "drag_drop": "Drag and Drop Invoices",
@@ -93,7 +135,9 @@
         "start_processing": "Start Processing",
         "primary_invoice": "Primary Invoice",
         "supporting_doc": "Supporting Doc",
-        "set_primary": "Set as Primary"
+        "set_primary": "Set as Primary",
+        "uploaded_files": "Uploaded Files",
+        "context_placeholder": "Add any specific instructions or context for these documents..."
     },
     "header": {
         "title": "Customs Assistant",
@@ -103,6 +147,7 @@
     "tabs": {
         "classification": "Classification",
         "origin": "Origin",
+        "valuation": "Valuation",
         "ecj": "ECJ",
         "bti": "BTI"
     },
@@ -143,7 +188,10 @@
         "searching_bti": "Searching for BTI decisions...",
         "new_conversation": "New",
         "clear_image": "Clear",
-        "back": "Back"
+        "back": "Back",
+        "awaiting_selection": "Awaiting selection...",
+        "placeholder_origin": "Describe the product or provide a TARIC code to check its origin...",
+        "placeholder_valuation": "Describe the product or provide an invoice value to calculate duties..."
     },
     "ocr": {
         "complete": "OCR Complete",
@@ -162,12 +210,13 @@
         "edit_tip": "Edit directly to correct OCR errors",
         "processing": "Processing documents...",
         "running": "Running OCR to extract text",
+        "running_short": "Running OCR...",
         "issues": "Potential Issues Detected",
         "review_tip": "Please review and correct the extracted text if needed."
     },
     "results": {
         "classification_reasoning": "Classification Reasoning",
-        "alternatives": "Alternatives",
+        "alternatives": "Alternatives Considered",
         "relevant_rulings": "Relevant Ruling(s)",
         "no_rulings": "No relevant rulings found.",
         "no_ecj_found": "No relevant ECJ rulings found for this classification.",
@@ -188,7 +237,9 @@
         "error": "Error:",
         "origin_appear": "Origin analysis will appear when you specify a country.",
         "ecj_appear": "Relevant rulings will appear after classification.",
-        "bti_appear": "BTI decisions will appear after classification."
+        "bti_appear": "BTI decisions will appear after classification.",
+        "provisional_match": "Provisional Match",
+        "legal_precedents_ecj": "Legal Precedents (ECJ)"
     },
     "origin": {
         "skipped": "Origin check was skipped by user.",
@@ -206,5 +257,14 @@
         "duty_amount": "Duty Amount",
         "preferential": "Preferential",
         "no_data": "No duty calculation data available."
+    },
+    "batch": {
+        "upload_docs": "Upload Docs",
+        "ocr_verify": "OCR Verify",
+        "result_review": "Result Review",
+        "approve_selected": "Approve Selected",
+        "excel": "Excel",
+        "summary": "Summary:",
+        "review_extracted": "Review {total} Extracted Items"
     }
 }
