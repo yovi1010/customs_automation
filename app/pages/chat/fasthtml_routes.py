@@ -619,6 +619,7 @@ def LoadingState():
 def Accordion(title, content, id, icon=None):
     # Ticket 10: unified card style matching CollapsibleSection
     # Ticket 12: optional SVG icon replaces native emoji; outline/box-shadow reset removes blue focus border
+    # Ticket 2: flush accordion — no outer border, 1px bottom divider between items, white background
     toggle_js = (
         f"var b=document.getElementById('{id}');"
         f"var i=this.querySelector('i');"
@@ -628,30 +629,32 @@ def Accordion(title, content, id, icon=None):
     title_el = (
         Div(
             icon,
-            Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;"),
+            Span(title, style="font-size:14px; font-weight:600; color:#0F172A;"),
             style="display:flex; align-items:center; gap:0.5rem;",
         )
         if icon
-        else Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;")
+        else Span(title, style="font-size:14px; font-weight:600; color:#0F172A;")
     )
     return Div(
         Button(
             title_el,
             I(
                 cls="bi bi-chevron-down",
-                style="font-size:0.75rem; color:#94A3B8; flex-shrink:0;",
+                style="font-size:0.75rem; color:#64748B; flex-shrink:0;",
             ),
             type="button",
             onclick=toggle_js,
+            cls="vibe-accordion-header",
             style=(
                 "width:100%; display:flex; justify-content:space-between; align-items:center;"
                 "padding:0.75rem 1rem; background:transparent;"
-                "border:none; border-bottom:1px solid #E2E8F0; cursor:pointer;"
+                "border:none; cursor:pointer;"
                 "outline:none; box-shadow:none;"
             ),
         ),
-        Div(content, id=id, style="display:none;"),
-        style="background:#F8F9FA; border-radius:8px; overflow:hidden;",
+        Div(content, id=id, cls="vibe-accordion-content", style="display:none; background:#FFFFFF; max-width:100%; overflow-wrap:break-word;"),
+        cls="vibe-accordion-item",
+        style="background:#FFFFFF; border:none; border-radius:0; border-bottom:1px solid #E2E8F0;",
     )
 
 
