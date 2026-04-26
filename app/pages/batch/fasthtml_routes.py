@@ -39,11 +39,18 @@ def WorkflowHeader(active_step="upload"):
         ("verify", t("batch.ocr_verify")),
         ("review", t("batch.result_review")),
     ]
+    active_idx = next(i for i, (k, _) in enumerate(steps) if k == active_step)
     step_elements = []
     for i, (key, label) in enumerate(steps):
-        is_active = key == active_step
-        dot_cls = "vibe-step-dot-active" if is_active else "vibe-step-dot-pending"
-        text_cls = "vibe-step-text-active" if is_active else "vibe-step-text-pending"
+        if i == active_idx:
+            dot_cls = "vibe-step-dot-active"
+            text_cls = "vibe-step-text-active"
+        elif i < active_idx:
+            dot_cls = "vibe-step-dot-completed"
+            text_cls = "vibe-step-text-completed"
+        else:
+            dot_cls = "vibe-step-dot-pending"
+            text_cls = "vibe-step-text-pending"
 
         step_elements.append(
             Div(
@@ -1777,22 +1784,20 @@ if (!window.__pdfDragHandlers[{fid}]) {{
 
 def OcrLoadingContainer():
     """Loading container shown before OCR processing starts."""
-    return Div(
+    return (
         Div(
-            Div(cls="vibe-batch-spinner"),
-            H3(t("ocr.running_short"), cls="h4 font-semibold mb-2"),
-            P(t("ocr.running"), cls="text-slate-500 mb-5"),
             Div(
-                Div(cls="vibe-batch-progress-fill animated", style="width: 30%"),
-                cls="vibe-batch-progress-track",
+                Div(cls="vibe-batch-spinner"),
+                H2("Running OCR...", cls="h4 font-semibold mb-2"),
+                P("This usually takes a few seconds.", cls="text-slate-500 mb-5"),
+                cls="vibe-batch-processing-card",
             ),
-            # animate-in omitted — same flicker fix as UploadProgressContainer
-            cls="vibe-batch-processing-card",
+            id="upload-progress-container",
+            hx_get="/batch/ocr/run",
+            hx_trigger="every 1s",
+            hx_swap="outerHTML",
         ),
-        id="upload-progress-container",
-        hx_get="/batch/ocr/run",
-        hx_trigger="every 1s",
-        hx_swap="outerHTML",
+        WorkflowHeader("verify"),
     )
 
 
