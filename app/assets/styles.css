@@ -836,7 +836,7 @@
     font-weight: 700;
     text-transform: uppercase;
     padding: 0.125rem 0.5rem;
-    border-radius: 0.25rem;
+    border-radius: 6px;
 }
 
 .conf-high { background-color: #DCFCE7; color: #166534; }
