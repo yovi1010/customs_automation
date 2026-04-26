@@ -1788,8 +1788,8 @@ def OcrLoadingContainer():
         Div(
             Div(
                 Div(cls="vibe-batch-spinner"),
-                H2("Running OCR...", cls="h4 font-semibold mb-2"),
-                P("This usually takes a few seconds.", cls="text-slate-500 mb-5"),
+                H2(t("ocr.running_short"), cls="h4 font-semibold mb-2"),
+                P(t("ocr.running"), cls="text-slate-500 mb-5"),
                 cls="vibe-batch-processing-card",
             ),
             id="upload-progress-container",
