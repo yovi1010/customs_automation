@@ -1263,18 +1263,6 @@ def OcrTextPanel(ocr_text: str) -> object:
                 ),
                 cls="ocr-text-content",
             ),
-            # Action Bar with persistent Save Button (disabled by default)
-            Div(
-                Button(
-                    I(cls="bi bi-check-circle me-1"),
-                    "Save Changes",
-                    cls="ocr-save-btn",
-                    id="ocr-save-btn",
-                    type="button",
-                    disabled=True,
-                ),
-                cls="ocr-action-bar",
-            ),
             cls="ocr-text-container",
             id="structured-view",
             style="display: flex; flex-direction: column; flex: 1;",
@@ -1284,8 +1272,6 @@ def OcrTextPanel(ocr_text: str) -> object:
     var preview = document.getElementById('ocr-markdown-preview');
     var hidden  = document.getElementById('ocr-text-hidden');
     var container = document.getElementById('structured-view');
-    var saveBtn = document.getElementById('ocr-save-btn');
-    var editIndicator = document.getElementById('edit-indicator');
 
     function renderMd(source) {
         if (!preview) return;
@@ -1306,46 +1292,26 @@ def OcrTextPanel(ocr_text: str) -> object:
     }
     init();
 
-    function updateSaveButton(enabled) {
-        if (saveBtn) {
-            saveBtn.disabled = !enabled;
-        }
-    }
-
     function showFocusState() {
         if (container) container.classList.add('focused');
-        if (editIndicator) editIndicator.classList.add('active');
     }
 
     function hideFocusState() {
         if (container) container.classList.remove('focused');
-        if (editIndicator) editIndicator.classList.remove('active');
     }
 
     if (preview) {
         preview.addEventListener('focus', showFocusState);
         preview.addEventListener('input', function() {
             if (hidden) hidden.value = preview.innerText;
-            updateSaveButton(true);
         });
         preview.addEventListener('blur', hideFocusState);
-    }
-
-    if (saveBtn) {
-        saveBtn.addEventListener('click', function() {
-            saveBtn.classList.add('saving');
-            setTimeout(function() {
-                updateSaveButton(false);
-                saveBtn.classList.remove('saving');
-            }, 500);
-        });
     }
 
     document.addEventListener('input', function(e) {
         if (e.target && e.target.id === 'ocr-text-raw') {
             if (hidden) hidden.value = e.target.value;
             renderMd(e.target.value);
-            updateSaveButton(true);
         }
     });
 })();
@@ -1370,18 +1336,6 @@ def OcrTextPanel(ocr_text: str) -> object:
                 ),
                 cls="ocr-text-content",
             ),
-            # Action Bar with persistent Save Button (disabled by default)
-            Div(
-                Button(
-                    I(cls="bi bi-check-circle me-1"),
-                    "Save Changes",
-                    cls="ocr-save-btn",
-                    id="ocr-save-btn-raw",
-                    type="button",
-                    disabled=True,
-                ),
-                cls="ocr-action-bar",
-            ),
             cls="ocr-text-container",
             id="raw-view",
             style="display: none; flex-direction: column; flex: 1;",
@@ -1390,25 +1344,15 @@ def OcrTextPanel(ocr_text: str) -> object:
 (function() {
     var rawTextarea = document.getElementById('ocr-text-raw');
     var container = document.getElementById('raw-view');
-    var saveBtn = document.getElementById('ocr-save-btn-raw');
     var hidden = document.getElementById('ocr-text-hidden-raw');
     var preview = document.getElementById('ocr-markdown-preview');
-    var editIndicator = document.getElementById('edit-indicator');
-
-    function updateSaveButton(enabled) {
-        if (saveBtn) {
-            saveBtn.disabled = !enabled;
-        }
-    }
 
     function showFocusState() {
         if (container) container.classList.add('focused');
-        if (editIndicator) editIndicator.classList.add('active');
     }
 
     function hideFocusState() {
         if (container) container.classList.remove('focused');
-        if (editIndicator) editIndicator.classList.remove('active');
     }
 
     if (rawTextarea) {
@@ -1418,19 +1362,8 @@ def OcrTextPanel(ocr_text: str) -> object:
             if (preview && typeof marked !== 'undefined') {
                 preview.innerHTML = marked.parse(rawTextarea.value);
             }
-            updateSaveButton(true);
         });
         rawTextarea.addEventListener('blur', hideFocusState);
-    }
-
-    if (saveBtn) {
-        saveBtn.addEventListener('click', function() {
-            saveBtn.classList.add('saving');
-            setTimeout(function() {
-                updateSaveButton(false);
-                saveBtn.classList.remove('saving');
-            }, 500);
-        });
     }
 })();
 """),
@@ -1498,7 +1431,7 @@ def OcrVerificationPanel(active_file_id: int, extracted_text: str = "") -> objec
                     Span(f["filename"], cls="pdf-viewer-filename"),
                     Div(
                         Button(
-                            "‹",
+                            I(cls="bi bi-chevron-left", style="font-size: 0.75rem;"),
                             cls="pdf-zoom-btn",
                             type="button",
                             data_file_id=str(fid),
@@ -1509,7 +1442,7 @@ def OcrVerificationPanel(active_file_id: int, extracted_text: str = "") -> objec
                         Span(" / ", cls="text-slate-400 mx-1"),
                         Span("—", id=f"pdf-page-count-{fid}"),
                         Button(
-                            "›",
+                            I(cls="bi bi-chevron-right", style="font-size: 0.75rem;"),
                             cls="pdf-zoom-btn",
                             type="button",
                             data_file_id=str(fid),
@@ -1520,7 +1453,7 @@ def OcrVerificationPanel(active_file_id: int, extracted_text: str = "") -> objec
                     ),
                     Div(
                         Button(
-                            "−",
+                            I(cls="bi bi-dash", style="font-size: 0.75rem;"),
                             cls="pdf-zoom-btn",
                             type="button",
                             data_file_id=str(fid),
@@ -1528,7 +1461,7 @@ def OcrVerificationPanel(active_file_id: int, extracted_text: str = "") -> objec
                         ),
                         Span("100%", id=f"pdf-zoom-level-{fid}", cls="pdf-zoom-level"),
                         Button(
-                            "+",
+                            I(cls="bi bi-plus", style="font-size: 0.75rem;"),
                             cls="pdf-zoom-btn",
                             type="button",
                             data_file_id=str(fid),
