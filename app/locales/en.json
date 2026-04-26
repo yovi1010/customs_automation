@@ -209,7 +209,7 @@
         "placeholder": "OCR text will appear here...",
         "edit_tip": "Edit directly to correct OCR errors",
         "processing": "Processing documents...",
-        "running": "Running OCR to extract text",
+        "running": "This usually takes a few seconds.",
         "running_short": "Running OCR...",
         "issues": "Potential Issues Detected",
         "review_tip": "Please review and correct the extracted text if needed."

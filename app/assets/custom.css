@@ -1893,6 +1893,11 @@ a.navbar-brand-custom {
     border: 1px solid var(--vibe-slate-200) !important;
 }
 
+.vibe-step-dot-completed {
+    background-color: var(--vibe-success-text) !important;
+    color: white !important;
+}
+
 .vibe-step-label {
     font-size: 0.875rem !important;
     font-weight: 600 !important;
