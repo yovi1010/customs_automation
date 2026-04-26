@@ -319,13 +319,15 @@ def ItemDetailPanel(
 
     def _hierarchy_item(label, code, description, is_last=False):
         """Render a single hierarchy level with Chat UI styling (vertical tree layout)."""
-        line_color = "#93c5fd" if is_last else "#CBD5E1"
+        line_color = "#E2E8F0"
         label_style = "font-size:0.875rem; font-weight:600; color:#1d4ed8;" if is_last else "font-size:0.875rem; font-weight:600; color:#1E293B;"
         box_style = "padding:0.125rem 0.375rem;"
         if is_last:
             box_style += " background:#eff6ff; border-radius:4px;"
 
         desc_el = (
+            Span(f" — {description}", style="color:#64748B; font-weight:600; font-size:0.875rem;")
+            if description and is_last else
             Span(f" — {description}", style="color:#64748B; font-weight:400; font-size:0.875rem;")
             if description else None
         )
@@ -371,17 +373,17 @@ def ItemDetailPanel(
     valuation_content = Div(
         Div(
             Div("Invoice Value", style="font-size:12px; font-weight:500; color:#64748B;"),
-            Div(f"€ {invoice_value}", style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"),
+            Div(f"€ {invoice_value}", style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace; text-align:right;"),
             style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #F1F5F9;"
         ),
         Div(
             Div("Duty Rate", style="font-size:12px; font-weight:500; color:#64748B;"),
-            Div(duty_rate_display, style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"),
+            Div(duty_rate_display, style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace; text-align:right;"),
             style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #F1F5F9;"
         ),
         Div(
             Div("Duty Amount", style="font-size:12px; font-weight:500; color:#64748B;"),
-            Div(duty_amount_display, style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace;"),
+            Div(duty_amount_display, style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace; text-align:right;"),
             style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0;"
         ),
         style="padding:0.25rem 0;"
@@ -1150,7 +1152,7 @@ def ReviewTable(
                     cls="vibe-batch-table-col",
                 ),
                 # Detail panel container (inline side panel)
-                Div(id="detail-panel-container", cls="vibe-batch-detail-col"),
+                Div(P("Select an item to view details", style="color: #64748B; text-align: center; margin: auto; padding: 2rem;"), id="detail-panel-container", cls="vibe-batch-detail-col"),
                 cls="vibe-batch-review-layout",
             ),
             cls="review-table-card animate-in workflow-content",
@@ -1957,8 +1959,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     # Build summary section
     if is_processing:
         summary_section = Div(
-            Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
-            Span(f"Processing item {processed_count + 1} of {total_items}...", cls="text-slate-500 small"),
+            Span("Select an item to view details", cls="text-slate-500 small"),
             cls="d-flex align-items-center",
         )
     else:
@@ -1966,7 +1967,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
 
     # Progress header content
     if is_processing:
-        heading_text = f"Processing {total_items} items..."
+        heading_text = f"Reviewing {total_items} items"
         progress_bar = Div(
             Div(
                 cls="progress-bar-fill animated" if processed_count == 0 else "progress-bar-fill",
@@ -2051,23 +2052,13 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             // Update status text with ETA
             const statusSpan = document.querySelector('.review-status-dynamic');
             if (statusSpan) {{
-                let statusText = `Processing item ${{processed + 1}} of ${{total}}`;
-                if (etaSeconds && etaSeconds > 0) {{
-                    const mins = Math.floor(etaSeconds / 60);
-                    const secs = etaSeconds % 60;
-                    if (mins > 0) {{
-                        statusText += ` (~${{mins}}m ${{secs}}s remaining)`;
-                    }} else {{
-                        statusText += ` (~${{secs}}s remaining)`;
-                    }}
-                }}
-                statusSpan.textContent = statusText;
+                statusSpan.textContent = 'Select an item to view details';
             }}
             
             // Update header count
             const headerTitle = document.querySelector('#review-heading');
             if (headerTitle) {{
-                headerTitle.textContent = `Processing ${{total}} items...`;
+                headerTitle.textContent = `Reviewing ${{total}} items`;
             }}
         }});
         
@@ -2117,9 +2108,9 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                 Div(
                     Div(
                         H3(heading_text, cls="h5 font-semibold mb-0 me-3", id="review-heading"),
-                        Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
+                        Span("Summary:", cls="small fw-bold text-slate-700 me-2") if not is_processing else None,
                         Span(
-                            f"Processing item {processed_count + 1} of {total_items}...",
+                            "Select an item to view details",
                             cls="text-slate-500 small review-status-dynamic"
                         ) if is_processing else summary_section,
                         cls="summary-bar-left",
@@ -2148,7 +2139,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                 ),
                 cls="vibe-batch-table-col",
             ),
-            Div(id="detail-panel-container", cls="vibe-batch-detail-col"),
+            Div(P("Select an item to view details", style="color: #64748B; text-align: center; margin: auto; padding: 2rem;"), id="detail-panel-container", cls="vibe-batch-detail-col"),
             cls="vibe-batch-review-layout",
         ),
         sse_script if sse_script else None,
