@@ -2272,6 +2272,7 @@ a.navbar-brand-custom {
     text-overflow: ellipsis !important;
     white-space: nowrap !important;
     max-width: 280px !important;
+    font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace !important;
 }
 
 .vibe-batch-detail-close {
@@ -3277,7 +3278,7 @@ a.navbar-brand-custom {
     display: inline-flex !important;
     align-items: center !important;
     padding: 0.25rem 0.625rem !important;
-    border-radius: 9999px !important;
+    border-radius: 6px !important;
     font-size: 11px !important;
     font-weight: 700 !important;
     text-transform: uppercase !important;

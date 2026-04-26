@@ -105,7 +105,7 @@ def render_landing():
             .mode-btn {
                 width: 100% !important;
                 padding: 0.75rem 0 !important;
-                background-color: #0f172a !important;
+                background-color: #2563EB !important;
                 color: white !important;
                 border-radius: 6px !important;
                 font-weight: 500 !important;
@@ -117,8 +117,8 @@ def render_landing():
                 z-index: 10;
                 border: none;
             }
-            .investigate-card:hover .mode-btn { background-color: #2563EB !important; }
-            .batch-card:hover .mode-btn { background-color: #166534 !important; }
+            .investigate-card:hover .mode-btn { background-color: #1d4ed8 !important; }
+            .batch-card:hover .mode-btn { background-color: #1d4ed8 !important; }
             
             .mode-btn i { transition: transform 0.2s ease; }
             .mode-btn:hover i { transform: translateX(4px); }
