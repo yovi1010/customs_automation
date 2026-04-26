@@ -2889,7 +2889,8 @@ a.navbar-brand-custom {
     display: flex !important;
     align-items: center !important;
     justify-content: space-between !important;
-    padding: 1rem 1.5rem !important;
+    padding: 1rem !important;
+    padding-left: 1rem !important;
     border-bottom: 1px solid #E2E8F0 !important;
     background: white !important;
 }
@@ -2897,7 +2898,7 @@ a.navbar-brand-custom {
 .verification-toolbar {
     display: flex !important;
     align-items: center !important;
-    padding: 0.5rem 1.5rem !important;
+    padding: 0.5rem 1rem !important;
     border-bottom: 1px solid #E2E8F0 !important;
     background: #F8FAFC !important;
     font-size: 0.8125rem !important;
@@ -3009,53 +3010,6 @@ a.navbar-brand-custom {
     overflow: auto !important;
     margin: -16px !important;
     padding: 16px !important;
-}
-
-/* Action Bar Footer with Save Button (Ticket 1) */
-.ocr-text-container .ocr-action-bar {
-    display: flex !important;
-    justify-content: flex-end !important;
-    align-items: center !important;
-    padding: 0.75rem 1rem !important;
-    margin: 0 -1rem -1rem -1rem !important;
-    border-top: 1px solid #E2E8F0 !important;
-    background: #FFFFFF !important;
-    border-radius: 0 0 6px 6px !important;
-}
-
-/* Save Button - persistent but with disabled state */
-.ocr-save-btn {
-    display: flex !important;
-    align-items: center !important;
-    gap: 0.375rem !important;
-    padding: 0.5rem 0.875rem !important;
-    border-radius: 6px !important;
-    font-size: 0.8125rem !important;
-    font-weight: 600 !important;
-    background: #2563EB !important;
-    color: white !important;
-    border: none !important;
-    cursor: pointer !important;
-    transition: all 0.2s ease !important;
-    box-shadow: 0 2px 8px rgba(37, 99, 235, 0.2) !important;
-}
-
-.ocr-save-btn:hover:not(:disabled) {
-    background: #1d4ed8 !important;
-    transform: translateY(-1px) !important;
-    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3) !important;
-}
-
-.ocr-save-btn.saving {
-    background: #166534 !important;
-    pointer-events: none !important;
-}
-
-.ocr-save-btn:disabled {
-    opacity: 0.5 !important;
-    cursor: not-allowed !important;
-    transform: none !important;
-    box-shadow: none !important;
 }
 
 /* Markdown preview inside container — inherits cursor text */
@@ -3613,8 +3567,8 @@ a.navbar-brand-custom {
     align-items: center !important;
     justify-content: space-between !important;
     padding: 0.5rem 1rem !important;
-    background: #FFFFFF !important;
-    border-bottom: 1px solid #E2E8F0 !important;
+    background: transparent !important;
+    border-bottom: none !important;
     flex-shrink: 0 !important;
     gap: 0.5rem !important;
 }
@@ -3640,36 +3594,35 @@ a.navbar-brand-custom {
 .pdf-zoom-controls {
     display: flex !important;
     align-items: center !important;
-    gap: 0.5rem !important;
+    gap: 0.25rem !important;
 }
 
 .pdf-zoom-btn {
     width: 28px !important;
     height: 28px !important;
-    border: 1px solid #E2E8F0 !important;
-    border-radius: 6px !important;
-    background: #FFFFFF !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: transparent !important;
     color: #334155 !important;
-    font-size: 1rem !important;
-    font-weight: 600 !important;
+    font-size: 0.75rem !important;
     cursor: pointer !important;
     display: flex !important;
     align-items: center !important;
     justify-content: center !important;
     padding: 0 !important;
     line-height: 1 !important;
-    transition: background 0.15s, border-color 0.15s !important;
+    transition: color 0.15s !important;
 }
 
 .pdf-zoom-btn:hover {
-    background: #F1F5F9 !important;
-    border-color: #CBD5E1 !important;
+    background: transparent !important;
+    color: #0F172A !important;
 }
 
 .pdf-zoom-level {
-    font-size: 0.8125rem !important;
-    color: #475569 !important;
-    min-width: 42px !important;
+    font-size: 0.75rem !important;
+    color: #64748B !important;
+    min-width: 36px !important;
     text-align: center !important;
 }
 
