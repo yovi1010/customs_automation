@@ -105,12 +105,17 @@ def map_ocr_to_origin_request(
     # partner_country: prefer country_of_dispatch (more specific for origin)
     partner_country = ocr_fields.country_of_dispatch or ocr_fields.seller_country or ""
 
-    # proof_of_origin_available: if proof detected, set to True
+    # proof_of_origin_available:
+    #   True  = proof document detected in OCR
+    #   False = no proof document found in OCR (verified absent)
+    #   None  = not yet known (should not happen after OCR mapping)
     proof_available: Optional[bool] = None
     proof_type: Optional[str] = None
     if ocr_fields.proof_type_detected:
         proof_available = True
         proof_type = ocr_fields.proof_type_detected
+    else:
+        proof_available = False
 
     # manufacturing_description: concatenate description + notes
     manufacturing_parts = []
