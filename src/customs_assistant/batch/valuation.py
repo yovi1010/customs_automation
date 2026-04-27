@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Optional
 
 from customs_assistant.batch.models import ProcessedLineItem, BatchJob, SupportingDocContext, ConfidenceLevel, ItemStatus
-from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator, METHOD_AWAITING_D, METHOD_AWAITING_E
 from customs_assistant.valuation.models import ValuationInput, TransportInvoiceExtraction
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_valuation_config
@@ -170,6 +170,10 @@ JSON ONLY. No markdown."""
 
         lines.append("---")
 
+        # ── Valuation method ──────────────────────────────────────────────
+        if item.valuation_method_used and item.valuation_method_used not in ("Failed",):
+            lines.append(f"**Method used**: {item.valuation_method_used}")
+
         # ── Duty calculation ────────────────────────────────────────────
         if item.preference_eligible:
             lines.append(f"**{t('breakdown.duty_rate', language)}**: 0.0% ({t('breakdown.preferential', language)}: {item.preference_agreement})")
@@ -292,12 +296,25 @@ JSON ONLY. No markdown."""
         )
         
         item.customs_value = float(val_result.customs_value)
-        item.valuation_confidence = ConfidenceLevel.HIGH if val_result.valuation_method != "Failed" else ConfidenceLevel.LOW
-        
+        item.valuation_method_used = val_result.valuation_method
+        item.valuation_confidence = ConfidenceLevel.HIGH if val_result.valuation_method not in ("Failed", METHOD_AWAITING_D, METHOD_AWAITING_E) else ConfidenceLevel.LOW
+
         if val_result.valuation_method == "Failed":
             item.status = ItemStatus.ERROR
             item.error_message = t("valuation.failed", lang=lang)
-            logger.error(f"Item {item.line_number}: Valuation failed — marking as ERROR to prevent 0-duty declaration")
+            logger.error(f"Item {item.line_number}: All valuation methods (A-F) exhausted — marking as ERROR to prevent 0-duty declaration")
+            return item
+
+        # AUDIT-007: Methods D/E require data not available in batch — flag for human input
+        if val_result.valuation_method in (METHOD_AWAITING_D, METHOD_AWAITING_E):
+            item.status = ItemStatus.REQUIRES_INPUT
+            item.error_message = val_result.fallback_reason
+            item.customs_value = None
+            logger.warning(
+                f"Item {item.line_number}: {val_result.valuation_method} — "
+                f"Methods A/B/C exhausted, but D/E data not available in batch context. "
+                f"Flagged for human review."
+            )
             return item
         
         if item.preference_eligible:
