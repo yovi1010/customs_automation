@@ -768,62 +768,17 @@ class ConversationHandler:
         # ORIG-012: Delegate to the conversational origin handler
         return await self.origin_conversation.handle_turn(session, message)
 
-    async def _run_origin_determination(
-        self, session: SessionState
-    ) -> AssistantResponse:
-        ctx = session.conversation_context
-
-        question_parts = []
-        if ctx.target_market:
-            question_parts.append(f"Importing to {ctx.target_market}")
-        if ctx.source_country:
-            question_parts.append(f"from {ctx.source_country}")
-        if ctx.trade_agreement:
-            question_parts.append(f"under {ctx.trade_agreement}")
-        if ctx.manufacturing_location:
-            question_parts.append(f"manufactured in {ctx.manufacturing_location}")
-        if ctx.bill_of_materials:
-            question_parts.append(f"BOM: {ctx.bill_of_materials}")
-
-        question = (
-            ". ".join(question_parts) if question_parts else "General origin inquiry"
-        )
-
-        hs_code_6 = (
-            session.classification.taric_code[:6] if session.classification else None
-        )
-
-        origin_result = await self.origin_engine.query(
-            hs_code=hs_code_6,
-            question=question,
-            language=session.language,
-        )
-        session.origin = origin_result
-
-        msg = self.response_formatter.format_origin_result(origin_result)
-
-        return self._transition_to_valuation(session, msg)
-
     def _transition_to_valuation(
         self, session: SessionState, prefix_msg: str = ""
     ) -> AssistantResponse:
+        """Transition to valuation stage."""
         session.stage = SessionStage.VALUATION
         session.valuation_substage = ValuationSubStage.ASK_VALUE
 
         if session.language == "bg":
-            prompt = (
-                "Нека изчислим митническата стойност и митата.\n\n"
-                "**Каква е стойността на фактурата и валутата?**\n\n"
-                "_Например: '5000 EUR' или '$12,500'_\n\n"
-                "_Напишете 'skip', за да приключите без оценка._"
-            )
+            prompt = "Нека изчислим митническата стойност и митата.\n\n**Каква е стойността на фактурата и валутата?**\n\n_Например: '5000 EUR' или '$12,500'_\n\n_Напишете 'skip', за да приключите без оценка._"
         else:
-            prompt = (
-                "Now let's calculate the customs value and duties.\n\n"
-                "**What is the invoice value and currency?**\n\n"
-                "_For example: '5000 EUR' or '$12,500'_\n\n"
-                "_Type 'skip' to finish without valuation._"
-            )
+            prompt = "Now let's calculate the customs value and duties.\n\n**What is the invoice value and currency?**\n\n_For example: '5000 EUR' or '$12,500'_\n\n_Type 'skip' to finish without valuation._"
 
         return AssistantResponse(
             stage=SessionStage.VALUATION,
