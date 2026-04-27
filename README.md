@@ -68,7 +68,7 @@ print(result.taric_code)  # 0202305090
 print(result.ecj_rulings)  # Relevant court decisions
 
 # Determine origin
-origin = await assistant.determine_origin(
+origin = await assistant.query_origin(
     hs_code="020230",
     agreement="eu_uk_tca",
     question="Can I get preferential treatment if beef is from UK?"

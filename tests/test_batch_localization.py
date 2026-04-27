@@ -51,7 +51,7 @@ async def test_process_single_item_passes_language():
     ))
 
     # Mock origin determination to avoid errors
-    processor.classifier.assistant.determine_origin = AsyncMock(return_value=MagicMock(
+    processor.classifier.assistant.query_origin = AsyncMock(return_value=MagicMock(
         qualifies_preferential=False,
         agreement="None",
         explanation="None",
@@ -106,7 +106,7 @@ async def test_process_single_item_language_override():
     ))
 
     # Mock other calls... (same as above)
-    processor.classifier.assistant.determine_origin = AsyncMock(return_value=MagicMock(
+    processor.classifier.assistant.query_origin = AsyncMock(return_value=MagicMock(
         qualifies_preferential=False,
         agreement="None", confidence=ConfidenceLevel.HIGH
     ))

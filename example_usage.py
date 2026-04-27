@@ -63,7 +63,7 @@ async def main():
     print("\n🌍 Example 3: Check origin under EU-UK TCA")
     print("-" * 40)
     
-    origin = await assistant.determine_origin(
+    origin = await assistant.query_origin(
         hs_code=result.taric_code[:6],
         question="Can beef from the UK qualify for preferential treatment under EU-UK TCA?",
     )
