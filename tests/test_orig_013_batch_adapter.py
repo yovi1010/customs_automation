@@ -213,7 +213,6 @@ class TestImportBatchNoProof:
         assert captured_requests[0].proof_of_origin_available is False
         assert len(captured_requests) == 2  # consult_offered → non_preferential
         assert result.iterations == 2
-        assert result.iterations == 2  # consult_offered → non_preferential
 
 
 # ---------------------------------------------------------------------------
