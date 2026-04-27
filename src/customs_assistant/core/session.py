@@ -5,6 +5,7 @@ Session management and main CustomsAssistant orchestrator.
 import uuid
 import logging
 import threading
+import warnings
 from typing import Optional
 from datetime import datetime, timedelta
 
@@ -209,11 +210,30 @@ class CustomsAssistant:
         """Search for relevant ECJ rulings."""
         return await self.ecj_search.search(taric_code, product_description)
     
+    async def query_origin(
+        self,
+        hs_code: str,
+        question: str,
+        language: str = "en",
+    ) -> OriginResult:
+        """Directly query origin without session management.
+
+        Uses OriginEngine.query() for a lightweight origin check.
+        For the full state-machine origin workflow, use process_message()
+        with the origin tab.
+        """
+        return await self.origin_engine.query(hs_code, question, language=language)
+
     async def determine_origin(
         self,
         hs_code: str,
         question: str,
         language: str = "en",
     ) -> OriginResult:
-        """Directly determine origin without session."""
-        return await self.origin_engine.query(hs_code, question, language=language)
+        """Deprecated: Use query_origin() instead."""
+        warnings.warn(
+            "CustomsAssistant.determine_origin() is deprecated, use query_origin() instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return await self.query_origin(hs_code, question, language=language)

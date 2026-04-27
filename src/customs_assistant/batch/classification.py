@@ -261,7 +261,7 @@ class BatchClassifier:
             logger.debug(f"Item {item.line_number} -> Origin query: {origin_q[:300]}")
 
             origin_result = await retry_async(
-                self.assistant.determine_origin,
+                self.assistant.query_origin,
                 hs_code,
                 origin_q,
                 language=lang
