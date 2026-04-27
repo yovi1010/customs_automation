@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Optional
 
 from customs_assistant.batch.models import ProcessedLineItem, BatchJob, SupportingDocContext, ConfidenceLevel, ItemStatus
-from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator, METHOD_AWAITING_D, METHOD_AWAITING_E
 from customs_assistant.valuation.models import ValuationInput, TransportInvoiceExtraction
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_valuation_config
@@ -297,7 +297,7 @@ JSON ONLY. No markdown."""
         
         item.customs_value = float(val_result.customs_value)
         item.valuation_method_used = val_result.valuation_method
-        item.valuation_confidence = ConfidenceLevel.HIGH if val_result.valuation_method not in ("Failed", "Awaiting Method D Data", "Awaiting Method E Data") else ConfidenceLevel.LOW
+        item.valuation_confidence = ConfidenceLevel.HIGH if val_result.valuation_method not in ("Failed", METHOD_AWAITING_D, METHOD_AWAITING_E) else ConfidenceLevel.LOW
 
         if val_result.valuation_method == "Failed":
             item.status = ItemStatus.ERROR
@@ -306,7 +306,7 @@ JSON ONLY. No markdown."""
             return item
 
         # AUDIT-007: Methods D/E require data not available in batch — flag for human input
-        if val_result.valuation_method in ("Awaiting Method D Data", "Awaiting Method E Data"):
+        if val_result.valuation_method in (METHOD_AWAITING_D, METHOD_AWAITING_E):
             item.status = ItemStatus.REQUIRES_INPUT
             item.error_message = val_result.fallback_reason
             item.customs_value = None
