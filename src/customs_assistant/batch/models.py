@@ -137,6 +137,7 @@ class ProcessedLineItem(BaseModel):
     origin_confidence: Optional[ConfidenceLevel] = None
     origin_flow_status: Optional[str] = None  # OriginFlowResult.status from batch adapter (ORIG-013)
     missing_information: List[str] = Field(default_factory=list)  # Fields needing human review
+    requires_proof_review: bool = False  # AUDIT-005: True when OCR missed proof but preference may apply
     
     # Valuation
     invoice_value: Optional[float] = None

@@ -344,6 +344,9 @@ class BatchClassifier:
             if flow_result.origin_result.confidence:
                 item.origin_confidence = flow_result.origin_result.confidence
 
+        # Map OCR proof uncertainty flag
+        item.requires_proof_review = batch_result.proof_ocr_uncertainty
+
         logger.debug(
             f"Item {item.line_number} <- Batch origin result: "
             f"status={flow_result.status}, "
