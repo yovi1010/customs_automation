@@ -38,6 +38,24 @@ from customs_assistant.origin.core_article_store import CoreArticleStore
 
 logger = logging.getLogger(__name__)
 
+
+def _has_country_signal(text: str) -> bool:
+    """Return True if the text contains a meaningful country reference.
+
+    Filters out texts that only contain "unknown" or generic terms
+    without a real country name. This is used to short-circuit the LLM
+    call when the origin country is UNKNOWN (AUDIT-006).
+    """
+    text_lower = text.lower()
+    known_tokens = {"unknown", "country", "import", "importing", "export", "exporting",
+                    "to", "from", "under", "for", "auto-detect", "preferential", "treatment"}
+    words = set(text_lower.replace(".", "").replace(",", "").split())
+    meaningful = words - known_tokens
+    return len(meaningful) > 1 or (
+        len(meaningful) == 1 and "unknown" not in meaningful
+    )
+
+
 # ============================================================================
 # EU-Turkey Customs Union domain logic (ORIG-003)
 # ============================================================================
@@ -270,6 +288,29 @@ class OriginEngine:
 
         # Extract agreement from question (returns tuple: primary_agreement, warnings)
         agreement, disambiguation_warnings = self._extract_agreement(question)
+
+        # AUDIT-006: Short-circuit when no agreement can be identified and
+        # the question contains no meaningful country signal (e.g. "UNKNOWN").
+        # Feeding garbage like "Importing from UNKNOWN" to the LLM wastes tokens
+        # and produces low-confidence guesses.
+        if agreement is None:
+            question_lower = question.lower()
+            if "unknown" in question_lower or not _has_country_signal(question):
+                logger.warning(
+                    f"query() short-circuited: no agreement identified and "
+                    f"no country signal in question. hs_code={hs_code}"
+                )
+                return OriginResult(
+                    hs_code=hs_code,
+                    agreement="",
+                    status="requires_more_info",
+                    explanation=(
+                        "Insufficient information: the country of origin could not be "
+                        "determined from the provided data. Please provide a valid "
+                        "country of origin to check for preferential trade agreements."
+                    ),
+                    confidence=ConfidenceLevel.LOW,
+                )
 
         # ORIG-003: EU-Turkey Customs Union routing
         # Industrial goods (Ch 25-97, excl. ECSC steel) under the Customs Union
