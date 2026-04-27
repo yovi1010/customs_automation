@@ -168,7 +168,14 @@ class ProcessedLineItem(BaseModel):
     approved: bool = False  # Explicitly approved by user via approval workflow
 
 class BatchJob(BaseModel):
-    """A batch processing job."""
+    """A batch processing job.
+
+    Origin checking behaviour (when check_origin=True):
+    All items are routed through OriginBatchProcessor (ORIG-013 state-machine
+    flow). If trade_direction is not set at job creation, classify_item()
+    defaults it to "import" and logs a warning. Setting trade_direction
+    explicitly is recommended to avoid this fallback.
+    """
     job_id: str
     status: JobStatus = JobStatus.PROCESSING
     language: str = "en"
@@ -193,7 +200,7 @@ class BatchJob(BaseModel):
     target_market: Optional[str] = None
     trade_agreement: Optional[str] = None
     manufacturing_location: Optional[str] = None
-    trade_direction: Optional[Literal["import", "export"]] = None  # ORIG-013: per-batch trade direction
+    trade_direction: Optional[Literal["import", "export"]] = None  # Defaults to "import" if None and check_origin is True (see classify_item)
 
     # Timing for ETA calculation
     processing_start_time: Optional[datetime] = None
