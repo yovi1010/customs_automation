@@ -21,6 +21,7 @@ class ItemStatus(str, Enum):
     WARNING = "warning"  # Processed with issues (e.g. placeholder TARIC code)
     ERROR = "error"      # Failed to process
     REVIEWED = "reviewed"  # Manually reviewed and confirmed by user
+    REQUIRES_INPUT = "requires_input"  # AUDIT-007: Needs human-provided data (e.g. Methods D/E)
 
 class SupportingDocContext(BaseModel):
     """Structured metadata extracted from supporting documents (one-time LLM extraction)."""
@@ -150,6 +151,7 @@ class ProcessedLineItem(BaseModel):
     duty_amount: Optional[float] = None
     duty_breakdown: Optional[str] = None  # Markdown string explaining calculation
     valuation_confidence: Optional[ConfidenceLevel] = None
+    valuation_method_used: Optional[str] = None  # AUDIT-007: e.g. "A", "B", "C", "D", "E", "F"
     
     # Overall status
     status: ItemStatus = ItemStatus.PENDING
