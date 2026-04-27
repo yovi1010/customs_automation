@@ -855,3 +855,79 @@ class TestBuildOcrFieldsFromContext:
         assert req.proof_of_origin_available is True
         assert req.proof_of_origin_type == "EUR.1"
         assert req.manufacturing_description == "Electronic component"
+
+
+# ---------------------------------------------------------------------------
+# AUDIT-005: Flag possible OCR false-negatives on proof documents
+# ---------------------------------------------------------------------------
+
+
+class TestProofOcrUncertaintyFlag:
+    """AUDIT-005: proof_ocr_uncertainty is set when OCR misses proof but preference is possible."""
+
+    def test_no_proof_with_agreement_sets_flag(self):
+        """No proof in OCR + non_preferential + agreement exists → proof_ocr_uncertainty=True."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            side_effect=[
+                _flow_result("consult_offered", trade_direction="import", agreement="EU-Japan EPA"),
+                _flow_result("non_preferential", trade_direction="import", agreement="EU-Japan EPA"),
+            ]
+        )
+        processor = OriginBatchProcessor(engine)
+
+        ocr_fields = OcrDocumentFields(seller_country="Japan")
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="import",
+                hs_code="6204.42",
+            )
+        )
+
+        assert result.proof_ocr_uncertainty is True
+        assert result.flow_result.status == "non_preferential"
+        assert result.flow_result.agreement == "EU-Japan EPA"
+
+    def test_proof_detected_does_not_set_flag(self):
+        """Proof detected in OCR → preferential → proof_ocr_uncertainty=False."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            return_value=_flow_result("preferential", trade_direction="import", agreement="EU-Japan EPA"),
+        )
+        processor = OriginBatchProcessor(engine)
+
+        ocr_fields = OcrDocumentFields(
+            proof_type_detected="EUR.1",
+            seller_country="Japan",
+        )
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="import",
+                hs_code="6204.42",
+            )
+        )
+
+        assert result.proof_ocr_uncertainty is False
+        assert result.flow_result.status == "preferential"
+
+    def test_no_agreement_does_not_set_flag(self):
+        """No agreement for partner country (e.g. USA) → no false alarm."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            return_value=_flow_result("no_agreement", trade_direction="import"),
+        )
+        processor = OriginBatchProcessor(engine)
+
+        ocr_fields = OcrDocumentFields(seller_country="United States")
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="import",
+                hs_code="8471.30",
+            )
+        )
+
+        assert result.proof_ocr_uncertainty is False
+        assert result.flow_result.status == "no_agreement"

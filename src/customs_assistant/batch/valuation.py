@@ -186,6 +186,15 @@ JSON ONLY. No markdown."""
                 f"{val_result.customs_value:,.2f} × {rate/100:.4f} = **{amount:,.2f} {ccy}**"
             )
 
+        # AUDIT-005: Warning when OCR may have missed a proof document for a preference-eligible country
+        if item.requires_proof_review:
+            lines.append(
+                "⚠️ **Proof review recommended:** No certificate of origin was detected in the "
+                "uploaded documents, but a preferential trade agreement exists with the country of "
+                "origin. If a valid proof of origin is available, the duty rate may be 0%. "
+                "Please verify with your supplier."
+            )
+
         return "\n\n".join(lines)
 
     async def valuate_item(self, item: ProcessedLineItem, job: Optional[BatchJob] = None, language: Optional[str] = None) -> ProcessedLineItem:

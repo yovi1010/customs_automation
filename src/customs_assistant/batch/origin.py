@@ -160,6 +160,7 @@ class OriginBatchItemResult(BaseModel):
     auto_resolved: bool = False  # Whether the auto-resolve loop completed to a final state
     missing_information: list[str] = Field(default_factory=list)  # Fields still needed for human review
     iterations: int = 0  # Number of determine_origin() calls made
+    proof_ocr_uncertainty: bool = False  # AUDIT-005: True when no proof in OCR but a preference agreement exists
 
 
 # ---------------------------------------------------------------------------
@@ -290,12 +291,19 @@ class OriginBatchProcessor:
                 "no_agreement",
                 "conditions_not_met",
             ):
+                # AUDIT-005: Flag if no proof in OCR but a preference agreement exists
+                proof_ocr_uncertainty = (
+                    flow_result.status == "non_preferential"
+                    and not ocr_fields.proof_type_detected
+                    and bool(flow_result.agreement)
+                )
                 return OriginBatchItemResult(
                     flow_result=flow_result,
                     ocr_fields_used=ocr_fields,
                     auto_resolved=True,
                     missing_information=[],
                     iterations=iterations,
+                    proof_ocr_uncertainty=proof_ocr_uncertainty,
                 )
 
             # --- Intermediate: proof_required (import flow) ---
@@ -362,12 +370,21 @@ class OriginBatchProcessor:
             "conditions_met_need_proof",
         )
 
+        # AUDIT-005: Flag if the final result is non_preferential with an agreement
+        # but no proof was detected in OCR
+        proof_ocr_uncertainty = (
+            flow_result.status == "non_preferential"
+            and not request.proof_of_origin_available
+            and bool(flow_result.agreement)
+        )
+
         return OriginBatchItemResult(
             flow_result=flow_result,
             ocr_fields_used=ocr_fields,
             auto_resolved=auto_resolved,
             missing_information=missing_information,
             iterations=iterations,
+            proof_ocr_uncertainty=proof_ocr_uncertainty,
         )
 
     # ------------------------------------------------------------------
