@@ -156,6 +156,9 @@ class BatchClassifier:
         lang = language or (job.language if job else "en")
         sup = job.supporting_context if job else None
         
+        # AUDIT-008: Check if ECJ should be searched
+        include_ecj = job.include_ecj_rulings if job else True
+        
         item_context_parts = []
         if sup:
             for spec in (sup.material_specs or []):
@@ -194,6 +197,8 @@ class BatchClassifier:
         item.classification_confidence = cl_result.confidence
         item.legal_notes = cl_result.legal_notes_used
         item.alternatives = cl_result.alternatives
+        if include_ecj:
+            item.ecj_rulings = cl_result.ecj_rulings
 
         # Surface clarification question to the user when we only have a best-guess
         if cl_result.needs_clarification and cl_result.clarification_question:

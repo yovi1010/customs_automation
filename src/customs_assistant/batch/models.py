@@ -7,7 +7,7 @@ from datetime import datetime, date
 from enum import Enum
 from pydantic import BaseModel, Field
 
-from customs_assistant.core.models import ConfidenceLevel, ClassificationResult, OriginResult, Alternative
+from customs_assistant.core.models import ConfidenceLevel, ClassificationResult, OriginResult, Alternative, ECJRuling
 
 class JobStatus(str, Enum):
     PROCESSING = "processing"
@@ -127,6 +127,7 @@ class ProcessedLineItem(BaseModel):
     classification_confidence: Optional[ConfidenceLevel] = None
     legal_notes: List[str] = Field(default_factory=list)
     alternatives: List[Alternative] = Field(default_factory=list)
+    ecj_rulings: List[ECJRuling] = Field(default_factory=list)  # AUDIT-008: Relevant ECJ court rulings
     
     # Origin
     origin_country: Optional[str] = None
@@ -208,3 +209,6 @@ class BatchJob(BaseModel):
     # Timing for ETA calculation
     processing_start_time: Optional[datetime] = None
     estimated_completion_time: Optional[datetime] = None
+
+    # ECJ rulings (AUDIT-008): include in output; disable for perf-sensitive runs
+    include_ecj_rulings: bool = True

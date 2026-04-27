@@ -199,6 +199,13 @@ JSON ONLY. No markdown."""
                 "Please verify with your supplier."
             )
 
+        # AUDIT-008: ECJ rulings attached to this item
+        if item.ecj_rulings:
+            lines.append("")
+            lines.append("**📜 Relevant ECJ Rulings:**")
+            for ruling in item.ecj_rulings[:3]:
+                lines.append(f"- **{ruling.case_number}**: {ruling.summary[:200]}")
+
         return "\n\n".join(lines)
 
     async def valuate_item(self, item: ProcessedLineItem, job: Optional[BatchJob] = None, language: Optional[str] = None) -> ProcessedLineItem:
