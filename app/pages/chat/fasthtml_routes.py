@@ -310,6 +310,7 @@ if messages not in db.t:
         timestamp=str,
         data=str,  # JSON string for structured data
         image_base64=str,  # For multi-modal input processing
+        module=str,
         pk="id",
     )
 else:

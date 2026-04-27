@@ -1,0 +1,129 @@
+"""Tests for AUDIT-007: Method D/E cascade in batch valuation."""
+
+import pytest
+from decimal import Decimal
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from customs_assistant.batch.valuation import BatchValuator
+from customs_assistant.batch.models import ProcessedLineItem, BatchJob, ItemStatus, ConfidenceLevel
+from customs_assistant.valuation.models import ValuationInput
+
+
+def _make_item(**overrides) -> ProcessedLineItem:
+    defaults = dict(
+        line_number=1,
+        description="Test item",
+        invoice_value=1000.0,
+        currency="EUR",
+        taric_code="8471300000",
+        origin_country="US",
+        quantity=10,
+        unit="pcs",
+    )
+    defaults.update(overrides)
+    return ProcessedLineItem(**defaults)
+
+
+def _make_orchestrator(method: str, **extra) -> MagicMock:
+    orchestrator = MagicMock()
+    result = MagicMock(
+        customs_value=950.0,
+        transaction_value=1000.0,
+        valuation_method=method,
+        currency="EUR",
+        duty_rate=5.0,
+        duty_amount=50.0,
+        notes=[],
+        breakdown=None,
+        fallback_reason=extra.get("fallback_reason", ""),
+    )
+    orchestrator.calculate = AsyncMock(return_value=result)
+    return orchestrator
+
+
+@pytest.mark.asyncio
+async def test_method_a_success():
+    """Method A succeeds → method_used = 'A', status = SUCCESS."""
+    valuator = BatchValuator(_make_orchestrator("Method A"))
+    item = _make_item()
+    job = BatchJob(job_id="test", trade_direction="import")
+    result = await valuator.valuate_item(item, job=job)
+    assert result.valuation_method_used == "Method A"
+    assert result.status != ItemStatus.ERROR
+    assert result.customs_value == 950.0
+
+
+@pytest.mark.asyncio
+async def test_method_b_success():
+    """Method B succeeds → method_used = 'B', status = SUCCESS."""
+    valuator = BatchValuator(_make_orchestrator("Method B"))
+    item = _make_item()
+    job = BatchJob(job_id="test", trade_direction="import")
+    result = await valuator.valuate_item(item, job=job)
+    assert result.valuation_method_used == "Method B"
+    assert result.status != ItemStatus.ERROR
+    assert result.customs_value == 950.0
+
+
+@pytest.mark.asyncio
+async def test_method_c_success():
+    """Method C succeeds → method_used = 'C', status = SUCCESS."""
+    valuator = BatchValuator(_make_orchestrator("Method C"))
+    item = _make_item()
+    job = BatchJob(job_id="test", trade_direction="import")
+    result = await valuator.valuate_item(item, job=job)
+    assert result.valuation_method_used == "Method C"
+    assert result.status != ItemStatus.ERROR
+    assert result.customs_value == 950.0
+
+
+@pytest.mark.asyncio
+async def test_methods_a_to_e_all_exhausted_sets_requires_input():
+    """Methods A–E all fail → status = REQUIRES_INPUT, NOT ERROR."""
+    valuator = BatchValuator(_make_orchestrator(
+        "Awaiting Method D Data",
+        fallback_reason="Methods A/B/C exhausted, Method D requires resale price.",
+    ))
+    item = _make_item()
+    job = BatchJob(job_id="test", trade_direction="import")
+    result = await valuator.valuate_item(item, job=job)
+    assert result.status == ItemStatus.REQUIRES_INPUT
+    assert result.customs_value is None
+    assert "Awaiting Method D Data" in (result.valuation_method_used or "")
+    assert result.error_message is not None
+
+
+@pytest.mark.asyncio
+async def test_methods_a_to_e_method_e_requires_input():
+    """Method E sentinel → status = REQUIRES_INPUT, NOT ERROR."""
+    valuator = BatchValuator(_make_orchestrator(
+        "Awaiting Method E Data",
+        fallback_reason="Methods A/B/C exhausted, Method E requires fabrication data.",
+    ))
+    item = _make_item()
+    job = BatchJob(job_id="test", trade_direction="import")
+    result = await valuator.valuate_item(item, job=job)
+    assert result.status == ItemStatus.REQUIRES_INPUT
+    assert result.customs_value is None
+
+
+@pytest.mark.asyncio
+async def test_all_methods_fail_sets_error():
+    """All methods A-F exhausted → status = ERROR."""
+    valuator = BatchValuator(_make_orchestrator("Failed"))
+    item = _make_item()
+    job = BatchJob(job_id="test", trade_direction="import")
+    result = await valuator.valuate_item(item, job=job)
+    assert result.status == ItemStatus.ERROR
+    assert result.customs_value == 950.0  # Set before the failed check
+
+
+@pytest.mark.asyncio
+async def test_duty_breakdown_includes_method():
+    """Duty breakdown markdown includes the method used."""
+    valuator = BatchValuator(_make_orchestrator("Method A"))
+    item = _make_item()
+    job = BatchJob(job_id="test", trade_direction="import")
+    result = await valuator.valuate_item(item, job=job)
+    assert result.duty_breakdown is not None
+    assert "Method A" in result.duty_breakdown or "Method used" in result.duty_breakdown

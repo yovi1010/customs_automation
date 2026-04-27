@@ -7,7 +7,7 @@ from datetime import datetime, date
 from enum import Enum
 from pydantic import BaseModel, Field
 
-from customs_assistant.core.models import ConfidenceLevel, ClassificationResult, OriginResult, Alternative
+from customs_assistant.core.models import ConfidenceLevel, ClassificationResult, OriginResult, Alternative, ECJRuling
 
 class JobStatus(str, Enum):
     PROCESSING = "processing"
@@ -21,6 +21,7 @@ class ItemStatus(str, Enum):
     WARNING = "warning"  # Processed with issues (e.g. placeholder TARIC code)
     ERROR = "error"      # Failed to process
     REVIEWED = "reviewed"  # Manually reviewed and confirmed by user
+    REQUIRES_INPUT = "requires_input"  # AUDIT-007: Needs human-provided data (e.g. Methods D/E)
 
 class SupportingDocContext(BaseModel):
     """Structured metadata extracted from supporting documents (one-time LLM extraction)."""
@@ -126,6 +127,7 @@ class ProcessedLineItem(BaseModel):
     classification_confidence: Optional[ConfidenceLevel] = None
     legal_notes: List[str] = Field(default_factory=list)
     alternatives: List[Alternative] = Field(default_factory=list)
+    ecj_rulings: List[ECJRuling] = Field(default_factory=list)  # AUDIT-008: Relevant ECJ court rulings
     
     # Origin
     origin_country: Optional[str] = None
@@ -137,6 +139,7 @@ class ProcessedLineItem(BaseModel):
     origin_confidence: Optional[ConfidenceLevel] = None
     origin_flow_status: Optional[str] = None  # OriginFlowResult.status from batch adapter (ORIG-013)
     missing_information: List[str] = Field(default_factory=list)  # Fields needing human review
+    requires_proof_review: bool = False  # AUDIT-005: True when OCR missed proof but preference may apply
     
     # Valuation
     invoice_value: Optional[float] = None
@@ -149,6 +152,7 @@ class ProcessedLineItem(BaseModel):
     duty_amount: Optional[float] = None
     duty_breakdown: Optional[str] = None  # Markdown string explaining calculation
     valuation_confidence: Optional[ConfidenceLevel] = None
+    valuation_method_used: Optional[str] = None  # AUDIT-007: e.g. "A", "B", "C", "D", "E", "F"
     
     # Overall status
     status: ItemStatus = ItemStatus.PENDING
@@ -168,7 +172,14 @@ class ProcessedLineItem(BaseModel):
     approved: bool = False  # Explicitly approved by user via approval workflow
 
 class BatchJob(BaseModel):
-    """A batch processing job."""
+    """A batch processing job.
+
+    Origin checking behaviour (when check_origin=True):
+    All items are routed through OriginBatchProcessor (ORIG-013 state-machine
+    flow). If trade_direction is not set at job creation, classify_item()
+    defaults it to "import" and logs a warning. Setting trade_direction
+    explicitly is recommended to avoid this fallback.
+    """
     job_id: str
     status: JobStatus = JobStatus.PROCESSING
     language: str = "en"
@@ -193,8 +204,11 @@ class BatchJob(BaseModel):
     target_market: Optional[str] = None
     trade_agreement: Optional[str] = None
     manufacturing_location: Optional[str] = None
-    trade_direction: Optional[Literal["import", "export"]] = None  # ORIG-013: per-batch trade direction
+    trade_direction: Optional[Literal["import", "export"]] = None  # Defaults to "import" if None and check_origin is True (see classify_item)
 
     # Timing for ETA calculation
     processing_start_time: Optional[datetime] = None
     estimated_completion_time: Optional[datetime] = None
+
+    # ECJ rulings (AUDIT-008): include in output; disable for perf-sensitive runs
+    include_ecj_rulings: bool = True
