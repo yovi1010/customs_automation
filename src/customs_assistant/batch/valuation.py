@@ -302,15 +302,18 @@ JSON ONLY. No markdown."""
             BatchItemWrapper(item)
         )
         
-        item.customs_value = float(val_result.customs_value)
-        item.valuation_method_used = val_result.valuation_method
-        item.valuation_confidence = ConfidenceLevel.HIGH if val_result.valuation_method not in ("Failed", METHOD_AWAITING_D, METHOD_AWAITING_E) else ConfidenceLevel.LOW
-
         if val_result.valuation_method == "Failed":
             item.status = ItemStatus.ERROR
             item.error_message = t("valuation.failed", lang=lang)
+            item.customs_value = None
+            item.valuation_method_used = val_result.valuation_method
+            item.valuation_confidence = ConfidenceLevel.LOW
             logger.error(f"Item {item.line_number}: All valuation methods (A-F) exhausted — marking as ERROR to prevent 0-duty declaration")
             return item
+
+        item.customs_value = float(val_result.customs_value)
+        item.valuation_method_used = val_result.valuation_method
+        item.valuation_confidence = ConfidenceLevel.HIGH if val_result.valuation_method not in ("Failed", METHOD_AWAITING_D, METHOD_AWAITING_E) else ConfidenceLevel.LOW
 
         # AUDIT-007: Methods D/E require data not available in batch — flag for human input
         if val_result.valuation_method in (METHOD_AWAITING_D, METHOD_AWAITING_E):
