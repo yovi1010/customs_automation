@@ -23,8 +23,12 @@ def mock_deps():
         yield
 
 
-def _run_classify(classifier, item, job, ecj_rulings):
-    """Helper: set up classify mock and run classify_item."""
+async def _run_classify(classifier, item, job, ecj_rulings):
+    """Helper: set up classify mock and run classify_item.
+
+    BatchJob.check_origin defaults to False, so _process_origin_batch
+    is never reached — no origin patching needed.
+    """
     mock_result = ClassificationResult(
         taric_code="1234567890",
         taric_code_formatted="1234.56.78.90",
@@ -35,11 +39,7 @@ def _run_classify(classifier, item, job, ecj_rulings):
         needs_clarification=False,
     )
     classifier.assistant.classifier.classify = AsyncMock(return_value=mock_result)
-    classifier.assistant.classifier.classify.return_value.needs_clarification = False
-
-    with patch.object(classifier, "_process_origin_batch", new_callable=AsyncMock) as mock_origin:
-        mock_origin.return_value = item
-        return classifier.classify_item(item, job=job)
+    return await classifier.classify_item(item, job=job)
 
 
 @pytest.mark.asyncio
