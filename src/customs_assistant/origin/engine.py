@@ -51,9 +51,7 @@ def _has_country_signal(text: str) -> bool:
                     "to", "from", "under", "for", "auto-detect", "preferential", "treatment"}
     words = set(text_lower.replace(".", "").replace(",", "").split())
     meaningful = words - known_tokens
-    return len(meaningful) > 1 or (
-        len(meaningful) == 1 and "unknown" not in meaningful
-    )
+    return len(meaningful) >= 1
 
 
 # ============================================================================
