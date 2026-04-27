@@ -43,3 +43,21 @@ def test_no_run_origin_determination():
             pytest.fail(
                 "Legacy _run_origin_determination() still exists in conversation.py"
             )
+
+
+def test_no_duplicate_method_definitions():
+    """Assert no method is defined twice in ConversationHandler."""
+    tree = _read_source(
+        "src/customs_assistant/core/conversation.py"
+    )
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            seen: dict[str, int] = {}
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if item.name in seen:
+                        pytest.fail(
+                            f"{node.name}.{item.name}() defined at both line "
+                            f"{seen[item.name]} and line {item.lineno}"
+                        )
+                    seen[item.name] = item.lineno

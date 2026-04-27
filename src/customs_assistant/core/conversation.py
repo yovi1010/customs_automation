@@ -768,28 +768,6 @@ class ConversationHandler:
         # ORIG-012: Delegate to the conversational origin handler
         return await self.origin_conversation.handle_turn(session, message)
 
-    def _transition_to_valuation(
-        self, session: SessionState, prefix_msg: str = ""
-    ) -> AssistantResponse:
-        """Transition to valuation stage."""
-        session.stage = SessionStage.VALUATION
-        session.valuation_substage = ValuationSubStage.ASK_VALUE
-
-        if session.language == "bg":
-            prompt = "Нека изчислим митническата стойност и митата.\n\n**Каква е стойността на фактурата и валутата?**\n\n_Например: '5000 EUR' или '$12,500'_\n\n_Напишете 'skip', за да приключите без оценка._"
-        else:
-            prompt = "Now let's calculate the customs value and duties.\n\n**What is the invoice value and currency?**\n\n_For example: '5000 EUR' or '$12,500'_\n\n_Type 'skip' to finish without valuation._"
-
-        return AssistantResponse(
-            stage=SessionStage.VALUATION,
-            message=prefix_msg,
-            classification=session.classification,
-            ecj_rulings=session.ecj_rulings,
-            origin=session.origin,
-            needs_input=True,
-            input_prompt=prompt,
-        )
-
     def _build_method_d_question(self, language: str) -> str:
         """Build prompt asking for Method D (Deductive Value) data."""
         if language == "bg":
