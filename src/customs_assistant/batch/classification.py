@@ -227,7 +227,6 @@ class BatchClassifier:
                 logger.warning(
                     f"Item {item.line_number}: No BatchJob provided, using default trade_direction='import'"
                 )
-                from customs_assistant.batch.models import BatchJob
                 job = BatchJob(job_id="", trade_direction="import")
             elif not job.trade_direction:
                 logger.warning(
