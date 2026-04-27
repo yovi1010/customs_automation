@@ -120,14 +120,18 @@ class TestImportBatchEUR1Detected:
 
 
 class TestImportBatchNoProof:
-    """Ticket test #2: Import with no proof for Japan → auto-declines consult → non_preferential."""
+    """Ticket test #2: Import with no proof for Japan → auto-declines consult → non_preferential.
+
+    With AUDIT-004, map_ocr_to_origin_request() sets proof_of_origin_available=False
+    immediately when no proof is detected, so the import flow skips the
+    proof_required step and goes directly to consult_offered.
+    """
 
     def test_non_preferential_when_no_proof_detected(self):
-        """No proof detected → proof_required → consult_offered → non_preferential."""
+        """No proof detected → consult_offered → non_preferential (2 iterations)."""
         engine = _make_engine()
         engine.determine_origin = AsyncMock(
             side_effect=[
-                _flow_result("proof_required", trade_direction="import"),
                 _flow_result("consult_offered", trade_direction="import"),
                 _flow_result("non_preferential", trade_direction="import"),
             ]
@@ -147,6 +151,7 @@ class TestImportBatchNoProof:
         assert result.flow_result.status == "non_preferential"
         assert result.auto_resolved is True
         assert result.missing_information == []
+        assert result.iterations == 2  # AUDIT-004: proof_required skipped → one less iteration
 
     def test_consult_auto_declined_in_batch(self):
         """Batch mode auto-declines consult (no human available) → consult_if_no_proof=False."""
@@ -156,7 +161,6 @@ class TestImportBatchNoProof:
         async def capture_and_return(req: OriginRequest) -> OriginFlowResult:
             captured_requests.append(req.model_copy(deep=True))
             responses = [
-                _flow_result("proof_required", trade_direction="import"),
                 _flow_result("consult_offered", trade_direction="import"),
                 _flow_result("non_preferential", trade_direction="import"),
             ]
@@ -174,19 +178,19 @@ class TestImportBatchNoProof:
             )
         )
 
-        # Third call should have consult_if_no_proof=False (auto-declined)
-        assert len(captured_requests) == 3
-        assert captured_requests[2].consult_if_no_proof is False
+        # Second call should have consult_if_no_proof=False (auto-declined)
+        assert len(captured_requests) == 2
+        assert captured_requests[1].consult_if_no_proof is False
 
     def test_no_proof_sets_proof_available_false(self):
-        """When proof_required status is hit without OCR proof, sets proof_of_origin_available=False."""
+        """First request already has proof_of_origin_available=False from map_ocr (AUDIT-004)."""
         engine = _make_engine()
         captured_requests: list[OriginRequest] = []
 
         async def capture_and_return(req: OriginRequest) -> OriginFlowResult:
             captured_requests.append(req.model_copy(deep=True))
             responses = [
-                _flow_result("proof_required", trade_direction="import"),
+                _flow_result("consult_offered", trade_direction="import"),
                 _flow_result("non_preferential", trade_direction="import"),
             ]
             idx = len(captured_requests) - 1
@@ -196,7 +200,7 @@ class TestImportBatchNoProof:
         processor = OriginBatchProcessor(engine)
 
         ocr_fields = OcrDocumentFields(seller_country="Japan")
-        _run(
+        result = _run(
             processor.process_item(
                 ocr_fields=ocr_fields,
                 trade_direction="import",
@@ -204,8 +208,12 @@ class TestImportBatchNoProof:
             )
         )
 
-        # Second call should have proof_of_origin_available=False
-        assert captured_requests[1].proof_of_origin_available is False
+        # First request should already have proof_of_origin_available=False
+        # from map_ocr_to_origin_request() (AUDIT-004)
+        assert captured_requests[0].proof_of_origin_available is False
+        assert len(captured_requests) == 2  # consult_offered → non_preferential
+        assert result.iterations == 2
+        assert result.iterations == 2  # consult_offered → non_preferential
 
 
 # ---------------------------------------------------------------------------
@@ -563,11 +571,11 @@ class TestOcrFieldMapping:
             assert req.proof_of_origin_available is True, f"Failed for {proof_type}"
             assert req.proof_of_origin_type == proof_type
 
-    def test_no_proof_type_gives_none_available(self):
-        """No proof type in OCR → proof_of_origin_available remains None."""
+    def test_no_proof_type_gives_false_available(self):
+        """No proof type in OCR → proof_of_origin_available is False (AUDIT-004)."""
         ocr = OcrDocumentFields(seller_country="Canada")
         req = map_ocr_to_origin_request(ocr, trade_direction="import", hs_code="8471.30")
-        assert req.proof_of_origin_available is None
+        assert req.proof_of_origin_available is False
         assert req.proof_of_origin_type is None
 
     def test_bom_component_list_mapped_directly(self):
