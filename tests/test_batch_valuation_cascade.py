@@ -115,7 +115,9 @@ async def test_all_methods_fail_sets_error():
     job = BatchJob(job_id="test", trade_direction="import")
     result = await valuator.valuate_item(item, job=job)
     assert result.status == ItemStatus.ERROR
-    assert result.customs_value == 950.0  # Set before the failed check
+    assert result.customs_value is None
+    assert result.duty_rate is None
+    assert result.duty_amount is None
 
 
 @pytest.mark.asyncio
