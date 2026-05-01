@@ -2110,7 +2110,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             Div(
                 Div(
                     Div(
-                        H3(heading_text, cls="h5 font-semibold mb-0 me-3" if not is_processing else "vibe-header-processing-heading mb-0 me-3", id="review-heading"),
+                        H3(heading_text, cls="h5 font-semibold mb-0 me-3", id="review-heading") if not is_processing else None,
                         Span("Summary:", cls="small fw-bold text-slate-700 me-2") if not is_processing else None,
                         summary_section,
                         cls="summary-bar-left",

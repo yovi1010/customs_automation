@@ -3778,14 +3778,6 @@ a.navbar-brand-custom {
     color: #64748B !important;
 }
 
-/* Header processing heading — matches summary-bar context */
-.vibe-header-processing-heading {
-    font-size: 16px !important;
-    font-weight: 500 !important;
-    color: #64748B !important;
-    margin: 0 !important;
-}
-
 /* Completed review heading — Section Header per DESIGN.md: 16px, Semi-bold, Slate-900 */
 .vibe-header-completed-heading,
 .summary-bar-left .h5.font-semibold {
