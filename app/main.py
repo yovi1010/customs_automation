@@ -1303,8 +1303,8 @@ def get(job_id: str):
 
 @rt("/batch/item/clear-detail")
 def get():
-    """Returns empty content to clear the detail panel container."""
-    return ""
+    """Returns hidden detail panel container to clear and hide the side panel."""
+    return Div(id="detail-panel-container", style="display:none;", hx_swap_oob="true")
 
 
 @rt("/batch/item/{job_id}/approve-selected")
