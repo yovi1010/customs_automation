@@ -613,11 +613,11 @@ def SkeletonRow():
 
 
 def ConfidencePill(conf, is_skeleton=False):
-    """Generate confidence pill or skeleton."""
+    """Generate confidence badge or skeleton."""
     if is_skeleton:
         return Span(cls="skeleton-badge")
     cls = (
-        f"conf-pill conf-{conf}"
+        f"conf-badge conf-badge-{conf}"
         if conf in ["high", "medium", "low"]
         else "badge bg-secondary"
     )
@@ -917,7 +917,7 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             suppressMenu: true,
             cellRenderer: function(params) {{
                 const conf = (params.value || 'medium').toLowerCase();
-                return '<span class="conf-pill conf-' + conf + '">' + conf.toUpperCase() + '</span>';
+                return '<span class="conf-badge conf-badge-' + conf + '">' + conf.toUpperCase() + '</span>';
             }}
         }},
         {{

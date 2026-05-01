@@ -3273,16 +3273,32 @@ a.navbar-brand-custom {
     font-weight: 600 !important;
 }
 
-/* Confidence pill within AG Grid cell */
-.ag-grid-container .ag-theme-alpine .conf-pill {
+/* Confidence badge within AG Grid cell */
+.ag-grid-container .ag-theme-alpine .conf-badge {
     display: inline-flex !important;
     align-items: center !important;
-    padding: 0.25rem 0.625rem !important;
-    border-radius: 6px !important;
-    font-size: 11px !important;
-    font-weight: 700 !important;
+    justify-content: center !important;
+    padding: 4px 8px !important;
+    border-radius: 4px !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
     text-transform: uppercase !important;
-    letter-spacing: 0.025em !important;
+    letter-spacing: 0.05em !important;
+}
+
+.ag-grid-container .ag-theme-alpine .conf-badge-high {
+    background-color: #DCFCE7 !important;
+    color: #166534 !important;
+}
+
+.ag-grid-container .ag-theme-alpine .conf-badge-medium {
+    background-color: #FEF9C3 !important;
+    color: #854D0E !important;
+}
+
+.ag-grid-container .ag-theme-alpine .conf-badge-low {
+    background-color: #FEE2E2 !important;
+    color: #991B1B !important;
 }
 
 /* Row hover effect */
