@@ -831,17 +831,21 @@
 
 /* Row hover now handled in custom.css with review-table-row class */
 
-.conf-pill {
-    font-size: 0.625rem;
-    font-weight: 700;
+.conf-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: 600;
     text-transform: uppercase;
-    padding: 0.125rem 0.5rem;
-    border-radius: 6px;
+    letter-spacing: 0.05em;
 }
 
-.conf-high { background-color: #DCFCE7; color: #166534; }
-.conf-medium { background-color: #FEF9C3; color: #854D0E; }
-.conf-low { background-color: #FEE2E2; color: #991B1B; }
+.conf-badge-high { background-color: #DCFCE7; color: #166534; }
+.conf-badge-medium { background-color: #FEF9C3; color: #854D0E; }
+.conf-badge-low { background-color: #FEE2E2; color: #991B1B; }
 
 .verification-container {
     background: white;
