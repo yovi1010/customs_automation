@@ -1102,7 +1102,7 @@ def ReviewTable(
                         cls="vibe-processing-card",
                     ) if not is_complete else Div(
                         Div(
-                            H3(f"Review {total} Extracted Items", cls="h5 font-semibold mb-0 me-3"),
+                            H3(f"{total} items require review", cls="h5 font-semibold mb-0 me-3"),
                             Span("Summary:", cls="small fw-bold text-slate-700 me-2"),
                             ConfidenceSummary(items, job_id),
                             cls="summary-bar-left",
@@ -1969,7 +1969,8 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     # Build summary section
     if is_processing:
         summary_section = Div(
-            Span("Select an item to view details", cls="text-slate-500 small"),
+            Div(cls="vibe-header-spinner"),
+            Span(f"Processing items ({processed_count} of {total_items})...", cls="vibe-header-processing-text"),
             cls="d-flex align-items-center",
         )
     else:
@@ -1977,7 +1978,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
 
     # Progress header content
     if is_processing:
-        heading_text = f"Reviewing {total_items} items"
+        heading_text = f"Processing items"
         progress_bar = Div(
             Div(
                 cls="progress-bar-fill animated" if processed_count == 0 else "progress-bar-fill",
@@ -1985,17 +1986,9 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             ),
             cls="progress-bar-container w-100 mb-0",
         )
-        status_text = Div(
-            Span(
-                I(cls="bi bi-arrow-repeat me-1 spin"),
-                f"Processed {processed_count} of {total_items}",
-                cls="text-blue-600 fw-medium small",
-            )
-        )
     else:
-        heading_text = f"Review {total_items} Extracted Items"
+        heading_text = f"{total_items} items require review"
         progress_bar = None
-        status_text = None
 
     # SSE-powered progressive loading script
     sse_script = Script(f"""
@@ -2059,16 +2052,16 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                 progressFill.classList.remove('animated');
             }}
             
-            // Update status text with ETA
-            const statusSpan = document.querySelector('.review-status-dynamic');
+            // Update processing status text
+            const statusSpan = document.querySelector('.vibe-header-processing-text');
             if (statusSpan) {{
-                statusSpan.textContent = 'Select an item to view details';
+                statusSpan.textContent = `Processing items (${{processed}} of ${{total}})...`;
             }}
             
             // Update header count
             const headerTitle = document.querySelector('#review-heading');
             if (headerTitle) {{
-                headerTitle.textContent = `Reviewing ${{total}} items`;
+                headerTitle.textContent = `Processing items`;
             }}
         }});
         
@@ -2117,12 +2110,9 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             Div(
                 Div(
                     Div(
-                        H3(heading_text, cls="h5 font-semibold mb-0 me-3", id="review-heading"),
+                        H3(heading_text, cls="h5 font-semibold mb-0 me-3", id="review-heading") if not is_processing else None,
                         Span("Summary:", cls="small fw-bold text-slate-700 me-2") if not is_processing else None,
-                        Span(
-                            "Select an item to view details",
-                            cls="text-slate-500 small review-status-dynamic"
-                        ) if is_processing else summary_section,
+                        summary_section,
                         cls="summary-bar-left",
                     ),
                     Div(
