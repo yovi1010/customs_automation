@@ -1153,7 +1153,7 @@ def ReviewTable(
                     cls="vibe-batch-table-col",
                 ),
                 # Detail panel container (inline side panel)
-                Div(id="detail-panel-container", cls="vibe-batch-detail-col", style="display:none;"),
+                Div(id="detail-panel-container", style="display:none;"),
                 cls="vibe-batch-review-layout",
             ),
             Script("""
@@ -2149,7 +2149,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                 ),
                 cls="vibe-batch-table-col",
             ),
-            Div(id="detail-panel-container", cls="vibe-batch-detail-col", style="display:none;"),
+            Div(id="detail-panel-container", style="display:none;"),
             cls="vibe-batch-review-layout",
         ),
         Script("""
