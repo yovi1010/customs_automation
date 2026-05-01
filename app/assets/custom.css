@@ -3745,6 +3745,7 @@ a.navbar-brand-custom {
     align-items: center !important;
     flex-wrap: wrap !important;
     gap: 0.5rem !important;
+    padding: 16px 16px !important;
 }
 
 .summary-bar-left {
@@ -3757,5 +3758,39 @@ a.navbar-brand-custom {
     display: flex !important;
     align-items: center !important;
     gap: 0.5rem !important;
+}
+
+/* Header spinner — 16px circular, Slate-500 */
+.vibe-header-spinner {
+    width: 16px !important;
+    height: 16px !important;
+    border: 2px solid #E2E8F0 !important;
+    border-top-color: #64748B !important;
+    border-radius: 50% !important;
+    animation: spin 0.8s linear infinite !important;
+    flex-shrink: 0 !important;
+}
+
+/* Header processing text — 16px, weight 500, Slate-500 */
+.vibe-header-processing-text {
+    font-size: 16px !important;
+    font-weight: 500 !important;
+    color: #64748B !important;
+}
+
+/* Header processing heading — matches summary-bar context */
+.vibe-header-processing-heading {
+    font-size: 16px !important;
+    font-weight: 500 !important;
+    color: #64748B !important;
+    margin: 0 !important;
+}
+
+/* Completed review heading — Section Header per DESIGN.md: 16px, Semi-bold, Slate-900 */
+.vibe-header-completed-heading,
+.summary-bar-left .h5.font-semibold {
+    font-size: 16px !important;
+    font-weight: 600 !important;
+    color: #0F172A !important;
 }
 
