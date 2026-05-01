@@ -592,6 +592,7 @@ def ItemDetailPanel(
             cls="vibe-batch-detail-panel",
         ),
         id="detail-panel-container",
+        cls="vibe-batch-detail-col",
         hx_swap_oob="true",
     )
 
@@ -1152,9 +1153,18 @@ def ReviewTable(
                     cls="vibe-batch-table-col",
                 ),
                 # Detail panel container (inline side panel)
-                Div(P("Select an item to view details", style="color: #64748B; text-align: center; margin: auto; padding: 2rem;"), id="detail-panel-container", cls="vibe-batch-detail-col"),
+                Div(id="detail-panel-container", cls="vibe-batch-detail-col", style="display:none;"),
                 cls="vibe-batch-review-layout",
             ),
+            Script("""
+                document.body.addEventListener('htmx:afterSwap', function(e) {
+                    if (e.detail.target && e.detail.target.id === 'detail-panel-container') {
+                        setTimeout(function() {
+                            if (window.reviewGridApi) window.reviewGridApi.sizeColumnsToFit();
+                        }, 50);
+                    }
+                });
+            """),
             cls="review-table-card animate-in workflow-content",
             id="review-table-container",
         ),
@@ -2139,9 +2149,18 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                 ),
                 cls="vibe-batch-table-col",
             ),
-            Div(P("Select an item to view details", style="color: #64748B; text-align: center; margin: auto; padding: 2rem;"), id="detail-panel-container", cls="vibe-batch-detail-col"),
+            Div(id="detail-panel-container", cls="vibe-batch-detail-col", style="display:none;"),
             cls="vibe-batch-review-layout",
         ),
+        Script("""
+            document.body.addEventListener('htmx:afterSwap', function(e) {
+                if (e.detail.target && e.detail.target.id === 'detail-panel-container') {
+                    setTimeout(function() {
+                        if (window.reviewGridApi) window.reviewGridApi.sizeColumnsToFit();
+                    }, 50);
+                }
+            });
+        """),
         sse_script if sse_script else None,
         cls="review-table-card animate-in workflow-content",
         id="review-table-container",

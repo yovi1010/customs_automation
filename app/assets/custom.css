@@ -2217,7 +2217,7 @@ a.navbar-brand-custom {
 }
 
 .vibe-batch-table-col {
-    flex: 2 !important;
+    flex: 1 1 auto !important;
     min-width: 0 !important;
     display: flex !important;
     flex-direction: column !important;
