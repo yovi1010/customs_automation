@@ -393,15 +393,15 @@ def WelcomeCard(tab: str = "classification", oob: bool = False):
 def ChatHistoryContent(module: str = "classification", session_id: str = ""):
     """Render full chat area content (welcome card + messages) for a given module and session."""
     if session_id:
-        all_session = list(get_session_messages(session_id))
+        module_msgs = list(get_session_module_messages(session_id, module))
     else:
-        all_session = list(messages())
-    module_msgs = [
-        m
-        for m in all_session
-        if (m.get("module") or "classification") == module
-        and m.get("content") != "welcome"
-    ]
+        module_msgs = [
+            m
+            for m in messages()
+            if (m.get("module") or "classification") == module
+            and m.get("content") != "welcome"
+        ]
+    module_msgs = [m for m in module_msgs if m.get("content") != "welcome"]
     return Div(
         WelcomeCard(module),
         *[ChatMessage(m) for m in module_msgs],
@@ -1244,15 +1244,15 @@ def ClassificationContent():
 def render_chat_page(session_id: str = ""):
     """Complete Chat View Layout using Vibe UI."""
     if session_id:
-        all_msgs = list(get_session_messages(session_id))
+        history = list(get_session_module_messages(session_id, "classification"))
     else:
-        all_msgs = list(messages())
-    history = [
-        m
-        for m in all_msgs
-        if (m.get("module") or "classification") == "classification"
-        and m.get("content") != "welcome"
-    ]
+        history = [
+            m
+            for m in messages()
+            if (m.get("module") or "classification") == "classification"
+            and m.get("content") != "welcome"
+        ]
+    history = [m for m in history if m.get("content") != "welcome"]
 
     return Div(
         # Split View

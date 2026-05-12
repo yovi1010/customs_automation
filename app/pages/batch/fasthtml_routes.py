@@ -1450,10 +1450,7 @@ def OcrVerificationPanel(active_file_id: int, extracted_text: str = "", session_
     OCR text for non-active files is pre-warmed in the background so the
     right-panel HTMX swap is served from cache.
     """
-    if session_id:
-        files = list(get_session_batch_files(session_id))
-    else:
-        files = list(batch_files())
+    files = list(get_session_batch_files(session_id or "legacy"))
     if not files:
         return Div("No files to verify")
 
@@ -1923,10 +1920,7 @@ def FileQueueItem(f):
 
 def FileQueueList(session_id: str = ""):
     """Component rendering the entire queue of uploaded files."""
-    if session_id:
-        files = list(get_session_batch_files(session_id))
-    else:
-        files = list(batch_files())
+    files = list(get_session_batch_files(session_id or "legacy"))
     submit_disabled = len(files) == 0
 
     if not files:

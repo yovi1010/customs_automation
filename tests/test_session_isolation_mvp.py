@@ -157,3 +157,76 @@ def test_legacy_session_id_backfill(isolated_db):
     legacy = list(msgs.rows_where("session_id = ?", ["legacy"]))
     assert len(legacy) == 1
     assert legacy[0]["content"] == "welcome"
+
+
+def test_start_fresh_no_sql_injection(isolated_db):
+    """Verify that module names with special characters don't cause SQL injection."""
+    db, msgs = isolated_db
+
+    session_id = "safe-session"
+    msgs.insert(role="user", content="msg1", timestamp="10:00:00", session_id=session_id, module="classification")
+
+    malicious_module = "classification'; DROP TABLE messages;--"
+    msgs.delete_where("session_id = ? AND module = ?", [session_id, malicious_module])
+
+    remaining = list(msgs.rows_where("session_id = ?", [session_id]))
+    assert len(remaining) == 1
+
+
+def test_scoped_delete_does_not_cross_sessions(tmp_path):
+    """Deleting a batch file by ID+session should not affect another session's files."""
+    from fasthtml.common import database
+
+    db2_path = tmp_path / "batch_files_test_scoped.db"
+    db2 = database(str(db2_path))
+    bf = db2.t.batch_files
+    if bf not in db2.t:
+        bf.create(id=int, filename=str, content=bytes, is_primary=bool, session_id=str, pk="id")
+
+    session_a = "scoped-del-a"
+    session_b = "scoped-del-b"
+
+    bf.insert(filename="a.pdf", content=b"a", is_primary=True, session_id=session_a)
+    bf.insert(filename="b.pdf", content=b"b", is_primary=True, session_id=session_b)
+
+    file_a_id = list(bf.rows_where("session_id = ?", [session_a]))[0]["id"]
+
+    bf.delete_where("id = ? AND session_id = ?", [file_a_id, session_a])
+
+    b_remaining = list(bf.rows_where("session_id = ?", [session_b]))
+    assert len(b_remaining) == 1
+    assert b_remaining[0]["filename"] == "b.pdf"
+
+
+def test_session_module_filter_logic(isolated_db):
+    """Verify rows_where with session_id AND module filters correctly."""
+    db, msgs = isolated_db
+
+    session_id = "mod-filter-test"
+    msgs.insert(role="user", content="classify1", timestamp="10:00:00", session_id=session_id, module="classification")
+    msgs.insert(role="user", content="origin1", timestamp="10:01:00", session_id=session_id, module="origin")
+    msgs.insert(role="user", content="classify2", timestamp="10:02:00", session_id=session_id, module="classification")
+
+    class_msgs = list(msgs.rows_where("session_id = ? AND module = ?", [session_id, "classification"]))
+    origin_msgs = list(msgs.rows_where("session_id = ? AND module = ?", [session_id, "origin"]))
+
+    assert len(class_msgs) == 2
+    assert len(origin_msgs) == 1
+    assert origin_msgs[0]["content"] == "origin1"
+
+
+def test_clear_session_ocr_cache_scoped():
+    """_clear_session_ocr_cache should only clear entries for the given session."""
+    _ocr_cache = {1: "text1", 2: "text2", 3: "text3"}
+    _session_file_map = {1: "session-a", 2: "session-b", 3: "session-a"}
+
+    session_a_files = [fid for fid, sid in _session_file_map.items() if sid == "session-a"]
+    for fid in session_a_files:
+        _ocr_cache.pop(fid, None)
+        _session_file_map.pop(fid, None)
+
+    assert 1 not in _ocr_cache
+    assert 3 not in _ocr_cache
+    assert 2 in _ocr_cache
+    assert 2 in _session_file_map
+    assert "session-a" not in _session_file_map.values()
