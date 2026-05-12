@@ -26,6 +26,7 @@ from app.pages.chat.fasthtml_routes import (
     ChatMessage,
     ChatLoading,
     messages,
+    get_session_messages,
     ClassificationState,
     LoadingState,
     ValuationState,
@@ -38,6 +39,7 @@ from app.pages.batch.fasthtml_routes import (
     render_batch_page,
     FileQueueList,
     batch_files,
+    get_session_batch_files,
     UploadProgressContainer,
     OcrLoadingContainer,
     ReviewTable,
@@ -53,13 +55,22 @@ import datetime
 import asyncio
 import json
 import base64
+import uuid
 from starlette.datastructures import UploadFile
 from starlette.responses import PlainTextResponse, Response, RedirectResponse
 
 
+# -- Session ID Initialization Hook --
+async def ensure_session_id(session):
+    """Ensure every session has a unique session_id for data isolation."""
+    if not session.get("session_id"):
+        session["session_id"] = str(uuid.uuid4())
+
+
 # -- Language Detection Hook --
 async def set_lang_hook(session):
-    """FastHTML before-ware to set language from session."""
+    """FastHTML before-ware to set language from session and ensure session_id exists."""
+    await ensure_session_id(session)
     lang = session.get("lang", "bg")
     set_lang(lang)
 
@@ -140,6 +151,17 @@ window.switchVerifyTab = function(fileId, idx, total) {
 
 # OCR text cache: file_id → extracted text, cleared on file delete or session reset
 _ocr_cache: dict[int, str] = {}
+_session_file_map: dict[int, str] = {}
+
+
+def _clear_session_ocr_cache(session_id: str):
+    """Clear OCR cache entries belonging to a specific session."""
+    file_ids_to_clear = [
+        fid for fid, sid in _session_file_map.items() if sid == session_id
+    ]
+    for fid in file_ids_to_clear:
+        _ocr_cache.pop(fid, None)
+        _session_file_map.pop(fid, None)
 
 # Initialize FastHTML app
 # live=False prevents the common Starlette/Uvicorn WebSocket disconnect RuntimeError on Windows.
@@ -270,32 +292,27 @@ async def post(request, lang: str, session):
 
 
 @rt("/session/clear")
-async def post():
-    # Clear Chat History DB
-    messages.delete_where()
-    # Insert welcome message
+async def post(session):
+    session_id = session.get("session_id") or ""
+    messages.delete_where("session_id = ?", [session_id])
     import datetime
 
     messages.insert(
         role="assistant",
         content="welcome",
         timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
+        session_id=session_id,
     )
 
-    # Clear Batch Files DB
-    batch_files.delete_where()
+    batch_files.delete_where("session_id = ?", [session_id])
 
-    # Clear OCR cache
-    _ocr_cache.clear()
+    _clear_session_ocr_cache(session_id)
 
-    # Clear memory-based batch jobs
     batch_processor.clear_jobs()
 
-    # Reset Assistant/Chat Session if specific to this instance
     if hasattr(app, "chat_session_id"):
         del app.chat_session_id
 
-    # Redirect back to home
     return RedirectResponse(url="/", status_code=303)
 
 
@@ -305,12 +322,14 @@ async def get():
 
 
 @rt("/chat")
-async def get_chat():
-    return layout(render_chat_page(), show_back=True)
+async def get_chat(session):
+    session_id = session.get("session_id") or ""
+    return layout(render_chat_page(session_id=session_id), show_back=True)
 
 
 @rt("/chat/message")
-async def post(request):
+async def post(request, session):
+    session_id = session.get("session_id") or ""
     content_type = request.headers.get("content-type", "")
 
     if "multipart/form-data" in content_type:
@@ -356,6 +375,7 @@ async def post(request):
         image_base64=image_base64_list[0] if image_base64_list else None,
         timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
         module=active_tab,
+        session_id=session_id,
     )
     user_bubble = ChatMessage(user_msg)
 
@@ -364,6 +384,7 @@ async def post(request):
         content="...",  # Placeholder text
         timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
         module=active_tab,
+        session_id=session_id,
     )
 
     # Return user bubble and a loading state for the assistant
@@ -371,16 +392,17 @@ async def post(request):
 
 
 @rt("/chat/process/{msg_id}")
-async def get(msg_id: int):
+async def get(msg_id: int, session):
     try:
+        http_session_id = session.get("session_id") or ""
         # Find the placeholder message
         placeholder_msg = messages.get(msg_id)
         if not placeholder_msg:
             return "Message not found"
 
         # Get the preceding user message to process it
-        # We look for the latest 'user' message in the DB
-        all_msgs = list(messages())
+        # We look for the latest 'user' message scoped to this session
+        all_msgs = list(get_session_messages(http_session_id or "legacy"))
         user_msg = None
         for m in reversed(all_msgs):
             if m["role"] == "user":
@@ -544,7 +566,8 @@ async def get(msg_id: int):
 
 
 @rt("/chat/upload")
-async def post(file: UploadFile):
+async def post(file: UploadFile, session):
+    session_id = session.get("session_id") or ""
     if not file or not file.filename:
         return ""
 
@@ -568,6 +591,7 @@ async def post(file: UploadFile):
         image_base64=image_base64,
         timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
         module=upload_module,
+        session_id=session_id,
     )
     user_bubble = ChatMessage(user_msg)
 
@@ -577,6 +601,7 @@ async def post(file: UploadFile):
         content="...",
         timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
         module=upload_module,
+        session_id=session_id,
     )
 
     return user_bubble, ChatLoading(assistant_placeholder["id"])
@@ -597,20 +622,22 @@ _VALID_MODULES = {"classification", "origin", "valuation"}
 
 
 @rt("/chat/history")
-def get(module: str = "classification"):
+def get(module: str = "classification", session=None):
     """Return the chat area content for a given module (used by tab-switch JS)."""
     if module not in _VALID_MODULES:
         module = "classification"
-    return ChatHistoryContent(module)
+    session_id = (session or {}).get("session_id", "") if session else ""
+    return ChatHistoryContent(module, session_id=session_id)
 
 
 @rt("/chat/start-fresh")
-async def post(module: str = "classification"):
+async def post(module: str = "classification", session=None):
     """Clear messages for a module and return a fresh chat area (welcome card only)."""
+    session_id = (session or {}).get("session_id", "") if session else ""
     if module not in _VALID_MODULES:
         module = "classification"
-    messages.delete_where(f"module = '{module}'")
-    return ChatHistoryContent(module)
+    messages.delete_where("session_id = ? AND module = ?", [session_id or "legacy", module])
+    return ChatHistoryContent(module, session_id=session_id)
 
 
 # -- Vibe Chat Tabs --
@@ -670,14 +697,15 @@ def _build_panel_inner(tab_content, active_tab="classification"):
 
 
 @rt("/chat/tabs/classification")
-def get():
+def get(session=None):
     from app.pages.chat.fasthtml_routes import (
         ClassificationContent,
         ClassificationState,
+        get_session_messages,
     )
 
-    # Check for the latest classification in messages
-    all_msgs = list(messages())
+    session_id = (session or {}).get("session_id", "") if session else ""
+    all_msgs = list(get_session_messages(session_id or "legacy"))
     for m in reversed(all_msgs):
         if m.get("data") and m["role"] == "assistant":
             data = json.loads(m["data"])
@@ -687,10 +715,11 @@ def get():
 
 
 @rt("/chat/tabs/origin")
-def get():
-    from app.pages.chat.fasthtml_routes import OriginState
+def get(session=None):
+    from app.pages.chat.fasthtml_routes import OriginState, get_session_messages
 
-    all_msgs = list(messages())
+    session_id = (session or {}).get("session_id", "") if session else ""
+    all_msgs = list(get_session_messages(session_id or "legacy"))
 
     # Check if we have origin data
     for m in reversed(all_msgs):
@@ -780,10 +809,11 @@ def get():
 
 
 @rt("/chat/tabs/valuation")
-def get():
-    from app.pages.chat.fasthtml_routes import ValuationState
+def get(session=None):
+    from app.pages.chat.fasthtml_routes import ValuationState, get_session_messages
 
-    all_msgs = list(messages())
+    session_id = (session or {}).get("session_id", "") if session else ""
+    all_msgs = list(get_session_messages(session_id or "legacy"))
 
     for m in reversed(all_msgs):
         if m.get("data") and m["role"] == "assistant":
@@ -872,9 +902,10 @@ def get():
 
 
 @rt("/chat/export")
-def get():
+def get(session=None):
     """Export audit trail as JSON download."""
-    all_msgs = list(messages())
+    session_id = (session or {}).get("session_id", "") if session else ""
+    all_msgs = list(get_session_messages(session_id or "legacy"))
 
     # Find the latest response with classification data
     resp_data = None
@@ -934,49 +965,51 @@ def get():
 
 
 @rt("/batch")
-async def get_batch():
-    return layout(render_batch_page())
+async def get_batch(session):
+    session_id = session.get("session_id") or ""
+    return layout(render_batch_page(session_id=session_id))
 
 
 @rt("/batch/upload")
-async def post(files: list[UploadFile]):
+async def post(files: list[UploadFile], session):
+    session_id = session.get("session_id") or ""
     for f in files:
         if f.filename:
             content = await f.read()
-            # Make it primary if it's the first file
-            is_first = len(list(batch_files())) == 0
+            existing = list(get_session_batch_files(session_id))
+            is_first = len(existing) == 0
             batch_files.insert(
-                filename=f.filename, content=content, is_primary=is_first
+                filename=f.filename, content=content, is_primary=is_first, session_id=session_id
             )
-    return FileQueueList()
+    return FileQueueList(session_id=session_id)
 
 
 @rt("/batch/file/{id}/delete")
-def delete(id: int):
+def delete(id: int, session):
+    session_id = session.get("session_id") or ""
     _ocr_cache.pop(id, None)
-    batch_files.delete(id)
-    # Check if primary was deleted, and if so, make the next first file primary
-    remaining = list(batch_files())
+    _session_file_map.pop(id, None)
+    batch_files.delete_where("id = ? AND session_id = ?", [id, session_id])
+    remaining = list(get_session_batch_files(session_id))
     if remaining and not any(f["is_primary"] for f in remaining):
         batch_files.update({"is_primary": True}, remaining[0]["id"])
-    return FileQueueList()
+    return FileQueueList(session_id=session_id)
 
 
 @rt("/batch/file/{id}/primary")
-def post(id: int):
-    # Set all files to False
-    for f in batch_files():
+def post(id: int, session):
+    session_id = session.get("session_id") or ""
+    existing = list(get_session_batch_files(session_id))
+    for f in existing:
         batch_files.update({"is_primary": False}, f["id"])
-    # Set chosen file to True
     batch_files.update({"is_primary": True}, id)
-    # Return the entire file queue list to re-render all items
-    # (since all badges need to update when primary changes)
-    return FileQueueList()
+    return FileQueueList(session_id=session_id)
 
 
 @rt("/batch/process")
-async def post():
-    files = list(batch_files())
+async def post(session):
+    session_id = session.get("session_id") or ""
+    files = list(get_session_batch_files(session_id))
     if not files:
         return "No files in queue"
 
@@ -1004,8 +1037,9 @@ async def post():
 
 
 @rt("/batch/ocr/run")
-async def get():
-    files = list(batch_files())
+async def get(session):
+    session_id = session.get("session_id") or ""
+    files = list(get_session_batch_files(session_id))
     if not files:
         return "No files in queue"
     primary_file = next((f for f in files if f["is_primary"]), files[0])
@@ -1024,14 +1058,16 @@ async def get():
         text_data, _, _ = await ingestion.ocr_document(tmp_name)
         os.unlink(tmp_name)
         _ocr_cache[primary_file["id"]] = text_data
+        _session_file_map[primary_file["id"]] = session_id
     except Exception as e:
         text_data = f"Failed extracting text natively: {e}\n\n[You may still edit this manually based on the PDF view to the left.]"
 
-    return OcrVerificationPanel(primary_file["id"], extracted_text=text_data)
+    return OcrVerificationPanel(primary_file["id"], extracted_text=text_data, session_id=session_id)
 
 
 @rt("/batch/process/confirmed")
-async def post(request):
+async def post(request, session):
+    session_id = session.get("session_id") or ""
     # After user hits "Confirm & Process" on OCR screen
     form = await request.form()
     ocr_text = form.get("ocr_text", "")
@@ -1048,7 +1084,7 @@ async def post(request):
 
     summary_text = "\n".join(summary_parts)
 
-    files = list(batch_files())
+    files = list(get_session_batch_files(session_id))
     primary_file = next((f for f in files if f["is_primary"]), files[0])
     ext = primary_file["filename"].split(".")[-1].lower()
 
@@ -1076,13 +1112,10 @@ async def post(request):
 
 
 @rt("/batch/verify/{file_id}")
-async def get(file_id: int):
-    """Tab-switch: return only the OCR text panel for the requested file.
-
-    The PDF viewer is already in the DOM (pre-rendered on initial load) and is
-    shown/hidden instantly by client-side JS — no full panel re-render, no blink.
-    """
-    files = list(batch_files())
+async def get(file_id: int, session):
+    """Tab-switch: return only the OCR text panel for the requested file."""
+    session_id = session.get("session_id") or ""
+    files = list(get_session_batch_files(session_id))
     active_file = next((f for f in files if f["id"] == file_id), None)
     if not active_file:
         return "File not found"
@@ -1105,6 +1138,7 @@ async def get(file_id: int):
                 text_data, _, _ = await ingestion.ocr_document(tmp_name)
                 os.unlink(tmp_name)
                 _ocr_cache[file_id] = text_data
+                _session_file_map[file_id] = session_id
             except Exception as e:
                 text_data = f"Failed extracting text natively: {e}"
         else:

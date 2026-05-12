@@ -308,13 +308,13 @@ if messages not in db.t:
         role=str,
         content=str,
         timestamp=str,
-        data=str,  # JSON string for structured data
-        image_base64=str,  # For multi-modal input processing
+        data=str,
+        image_base64=str,
         module=str,
+        session_id=str,
         pk="id",
     )
 else:
-    # Manual migration for existing database
     cols = [c.name for c in messages.columns]
     if "data" not in cols:
         db.execute("ALTER TABLE messages ADD COLUMN data TEXT")
@@ -324,9 +324,21 @@ else:
         db.execute(
             "ALTER TABLE messages ADD COLUMN module TEXT DEFAULT 'classification'"
         )
-# Mock some data if the table is empty
-if not list(messages()):
-    messages.insert(role="assistant", content="welcome", timestamp="19:00:00")
+    if "session_id" not in cols:
+        db.execute("ALTER TABLE messages ADD COLUMN session_id TEXT")
+        db.execute("UPDATE messages SET session_id = 'legacy' WHERE session_id IS NULL")
+
+
+def get_session_messages(session_id: str):
+    """Return all messages for a given session, ordered by id."""
+    return messages.rows_where("session_id = ?", [session_id], order_by="id")
+
+
+def get_session_module_messages(session_id: str, module: str):
+    """Return messages for a session filtered by module, ordered by id."""
+    return messages.rows_where(
+        "session_id = ? AND module = ?", [session_id, module], order_by="id"
+    )
 
 _TAB_WELCOME_COPY = {
     "classification": (
@@ -378,14 +390,18 @@ def WelcomeCard(tab: str = "classification", oob: bool = False):
     return card
 
 
-def ChatHistoryContent(module: str = "classification"):
-    """Render full chat area content (welcome card + messages) for a given module."""
-    module_msgs = [
-        m
-        for m in messages()
-        if (m.get("module") or "classification") == module
-        and m.get("content") != "welcome"
-    ]
+def ChatHistoryContent(module: str = "classification", session_id: str = ""):
+    """Render full chat area content (welcome card + messages) for a given module and session."""
+    if session_id:
+        module_msgs = list(get_session_module_messages(session_id, module))
+    else:
+        module_msgs = [
+            m
+            for m in messages()
+            if (m.get("module") or "classification") == module
+            and m.get("content") != "welcome"
+        ]
+    module_msgs = [m for m in module_msgs if m.get("content") != "welcome"]
     return Div(
         WelcomeCard(module),
         *[ChatMessage(m) for m in module_msgs],
@@ -1225,14 +1241,18 @@ def ClassificationContent():
     )
 
 
-def render_chat_page():
+def render_chat_page(session_id: str = ""):
     """Complete Chat View Layout using Vibe UI."""
-    history = [
-        m
-        for m in messages()
-        if (m.get("module") or "classification") == "classification"
-        and m.get("content") != "welcome"
-    ]
+    if session_id:
+        history = list(get_session_module_messages(session_id, "classification"))
+    else:
+        history = [
+            m
+            for m in messages()
+            if (m.get("module") or "classification") == "classification"
+            and m.get("content") != "welcome"
+        ]
+    history = [m for m in history if m.get("content") != "welcome"]
 
     return Div(
         # Split View
