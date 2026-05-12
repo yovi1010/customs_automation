@@ -30,7 +30,17 @@ CardBody = lambda *c, **kwargs: Div(
 db = database("data/batch_files.db")
 batch_files = db.t.batch_files
 if batch_files not in db.t:
-    batch_files.create(id=int, filename=str, content=bytes, is_primary=bool, pk="id")
+    batch_files.create(id=int, filename=str, content=bytes, is_primary=bool, session_id=str, pk="id")
+else:
+    cols = [c.name for c in batch_files.columns]
+    if "session_id" not in cols:
+        db.execute("ALTER TABLE batch_files ADD COLUMN session_id TEXT")
+        db.execute("UPDATE batch_files SET session_id = 'legacy' WHERE session_id IS NULL")
+
+
+def get_session_batch_files(session_id: str):
+    """Return all batch files for a given session, ordered by id."""
+    return batch_files.rows_where("session_id = ?", [session_id], order_by="id")
 
 
 def WorkflowHeader(active_step="upload"):
@@ -1432,7 +1442,7 @@ def OcrTextPanel(ocr_text: str) -> object:
     )
 
 
-def OcrVerificationPanel(active_file_id: int, extracted_text: str = "") -> object:
+def OcrVerificationPanel(active_file_id: int, extracted_text: str = "", session_id: str = "") -> object:
     """Side-by-side verification panel with file tabs.
 
     PDF viewers for ALL files are pre-rendered (hidden) so tab switches are
@@ -1440,7 +1450,7 @@ def OcrVerificationPanel(active_file_id: int, extracted_text: str = "") -> objec
     OCR text for non-active files is pre-warmed in the background so the
     right-panel HTMX swap is served from cache.
     """
-    files = list(batch_files())
+    files = list(get_session_batch_files(session_id or "legacy"))
     if not files:
         return Div("No files to verify")
 
@@ -1908,9 +1918,9 @@ def FileQueueItem(f):
     )
 
 
-def FileQueueList():
+def FileQueueList(session_id: str = ""):
     """Component rendering the entire queue of uploaded files."""
-    files = list(batch_files())
+    files = list(get_session_batch_files(session_id or "legacy"))
     submit_disabled = len(files) == 0
 
     if not files:
@@ -2219,12 +2229,12 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     )
 
 
-def render_batch_page():
+def render_batch_page(session_id: str = ""):
     return Div(
         WorkflowHeader("upload"),
         Div(
             Div(UploadZone(), id="upload-section"),
-            FileQueueList(),
+            FileQueueList(session_id=session_id),
             id="batch-view",
             cls="workflow-content",
         ),
