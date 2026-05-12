@@ -1,7 +1,7 @@
 ---
 description: Reviews code for bugs, security, and best practices
 mode: subagent
-model: deepseek/deepseek-v4-pro
+model: ollama/glm-5.1
 temperature: 0.1
 permission:
   read: allow
