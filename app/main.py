@@ -16,6 +16,7 @@ from fasthtml.common import *
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.staticfiles import StaticFiles
 from starlette.responses import StreamingResponse
+from app.errors import friendly_error
 from customs_assistant.core.logging_config import setup_logging
 from app.i18n import t, set_lang, get_lang
 from app.state import assistant, batch_processor
@@ -547,12 +548,12 @@ async def get(msg_id: int, session):
 
         return tuple(updates)
     except Exception as e:
-        logger.error(f"Error in /chat/process/{msg_id}: {str(e)}", exc_info=True)
-        error_msg = (
-            f"Sorry, I encountered an error while processing your request: {str(e)}"
+        error_msg, cid = friendly_error(
+            e, extra_context="/chat/process/{msg_id}"
         )
+        logger.error(f"Error in /chat/process/{msg_id}: {error_msg}", exc_info=True)
         messages.update({"content": error_msg}, msg_id)
-        return ChatMessage(messages.get(msg_id)), ErrorState(str(e))
+        return ChatMessage(messages.get(msg_id)), ErrorState(error_msg, cid)
 
 
 @rt("/chat/details/{msg_id}")
@@ -972,16 +973,21 @@ async def get_batch(session):
 
 @rt("/batch/upload")
 async def post(files: list[UploadFile], session):
-    session_id = session.get("session_id") or ""
-    for f in files:
-        if f.filename:
-            content = await f.read()
-            existing = list(get_session_batch_files(session_id))
-            is_first = len(existing) == 0
-            batch_files.insert(
-                filename=f.filename, content=content, is_primary=is_first, session_id=session_id
-            )
-    return FileQueueList(session_id=session_id)
+    try:
+        session_id = session.get("session_id") or ""
+        for f in files:
+            if f.filename:
+                content = await f.read()
+                existing = list(get_session_batch_files(session_id))
+                is_first = len(existing) == 0
+                batch_files.insert(
+                    filename=f.filename, content=content, is_primary=is_first, session_id=session_id
+                )
+        return FileQueueList(session_id=session_id)
+    except Exception as e:
+        user_msg, cid = friendly_error(e, extra_context="/batch/upload")
+        logger.error(f"Error in /batch/upload: {user_msg}", exc_info=True)
+        return ErrorState(user_msg, cid)
 
 
 @rt("/batch/file/{id}/delete")
@@ -1008,32 +1014,37 @@ def post(id: int, session):
 
 @rt("/batch/process")
 async def post(session):
-    session_id = session.get("session_id") or ""
-    files = list(get_session_batch_files(session_id))
-    if not files:
-        return "No files in queue"
+    try:
+        session_id = session.get("session_id") or ""
+        files = list(get_session_batch_files(session_id))
+        if not files:
+            return "No files in queue"
 
-    primary_file = next((f for f in files if f["is_primary"]), files[0])
+        primary_file = next((f for f in files if f["is_primary"]), files[0])
 
-    ext = primary_file["filename"].split(".")[-1].lower()
-    needs_ocr = ext in ("pdf", "png", "jpg", "jpeg", "gif", "webp")
-    if needs_ocr:
-        # Show elegant pulsing loading container which auto triggers /batch/ocr/run
-        return OcrLoadingContainer()
+        ext = primary_file["filename"].split(".")[-1].lower()
+        needs_ocr = ext in ("pdf", "png", "jpg", "jpeg", "gif", "webp")
+        if needs_ocr:
+            # Show elegant pulsing loading container which auto triggers /batch/ocr/run
+            return OcrLoadingContainer()
 
-    invoice = UploadedInvoice(
-        filename=primary_file["filename"],
-        file_type=ext,
-        raw_content=primary_file["content"],
-        additional_context="Processed via FastHTML Batch",
-    )
+        invoice = UploadedInvoice(
+            filename=primary_file["filename"],
+            file_type=ext,
+            raw_content=primary_file["content"],
+            additional_context="Processed via FastHTML Batch",
+        )
 
-    job_id = batch_processor.submit_job(
-        invoice, origin_config={"check_origin": False}, language=get_lang()
-    )
+        job_id = batch_processor.submit_job(
+            invoice, origin_config={"check_origin": False}, language=get_lang()
+        )
 
-    # Replace the batch view content with the progress container
-    return UploadProgressContainer(job_id)
+        # Replace the batch view content with the progress container
+        return UploadProgressContainer(job_id)
+    except Exception as e:
+        user_msg, cid = friendly_error(e, extra_context="/batch/process")
+        logger.error(f"Error in /batch/process: {user_msg}", exc_info=True)
+        return ErrorState(user_msg, cid)
 
 
 @rt("/batch/ocr/run")
@@ -1060,7 +1071,8 @@ async def get(session):
         _ocr_cache[primary_file["id"]] = text_data
         _session_file_map[primary_file["id"]] = session_id
     except Exception as e:
-        text_data = f"Failed extracting text natively: {e}\n\n[You may still edit this manually based on the PDF view to the left.]"
+        user_msg, _ = friendly_error(e, extra_context="/batch/ocr/run")
+        text_data = f"{user_msg}\n\n[You may still edit this manually based on the PDF view to the left.]"
 
     return OcrVerificationPanel(primary_file["id"], extracted_text=text_data, session_id=session_id)
 
@@ -1140,7 +1152,8 @@ async def get(file_id: int, session):
                 _ocr_cache[file_id] = text_data
                 _session_file_map[file_id] = session_id
             except Exception as e:
-                text_data = f"Failed extracting text natively: {e}"
+                user_msg, _ = friendly_error(e, extra_context="/batch/verify/{file_id}")
+                text_data = user_msg
         else:
             text_data = "No preview available for this file type."
 
@@ -1237,61 +1250,74 @@ async def get(job_id: str):
         last_processed_count = 0
         last_items_count = 0
 
-        # Send initial state
-        initial_progress = {
-            'processed': job.processed_items,
-            'total': job.total_items,
-            'status': job.status.value,
-            'eta_seconds': None
-        }
-        yield f"event: progress\ndata: {json.dumps(initial_progress)}\n\n"
+        try:
+            # Send initial state
+            initial_progress = {
+                'processed': job.processed_items,
+                'total': job.total_items,
+                'status': job.status.value,
+                'eta_seconds': None
+            }
+            yield f"event: progress\ndata: {json.dumps(initial_progress)}\n\n"
 
-        while True:
-            job = batch_processor.get_job(job_id)
-            if not job:
-                yield f"event: error\ndata: {json.dumps({'message': 'Job not found'})}\n\n"
-                break
+            while True:
+                job = batch_processor.get_job(job_id)
+                if not job:
+                    user_msg, _ = friendly_error(
+                        RuntimeError("Job not found"), extra_context="/batch/stream/{job_id}"
+                    )
+                    yield f"event: error\ndata: {json.dumps({'message': user_msg})}\n\n"
+                    break
 
-            # Check for new items
-            current_items = job.items
-            current_processed = job.processed_items
+                # Check for new items
+                current_items = job.items
+                current_processed = job.processed_items
 
-            # Send new items
-            if len(current_items) > last_items_count:
-                for i in range(last_items_count, len(current_items)):
-                    item = current_items[i]
-                    item_dict = item.model_dump() if hasattr(item, "model_dump") else item.dict()
-                    rows = _build_review_rows(job_id, [item])
-                    row_html = str(rows[0]) if rows else ""
-                    yield f"event: item\ndata: {json.dumps({'index': i, 'item': item_dict, 'html': row_html})}\n\n"
-                last_items_count = len(current_items)
-            
-            # Send progress update if changed
-            if current_processed != last_processed_count:
-                progress_pct = int((current_processed / max(job.total_items, 1)) * 100)
+                # Send new items
+                if len(current_items) > last_items_count:
+                    for i in range(last_items_count, len(current_items)):
+                        item = current_items[i]
+                        item_dict = item.model_dump() if hasattr(item, "model_dump") else item.dict()
+                        try:
+                            rows = _build_review_rows(job_id, [item])
+                            row_html = str(rows[0]) if rows else ""
+                        except Exception as row_exc:
+                            user_msg, _ = friendly_error(
+                                row_exc, extra_context="/batch/stream/{job_id} _build_review_rows"
+                            )
+                            row_html = f"<tr><td colspan='99'>{user_msg}</td></tr>"
+                        yield f"event: item\ndata: {json.dumps({'index': i, 'item': item_dict, 'html': row_html})}\n\n"
+                    last_items_count = len(current_items)
                 
-                # Calculate ETA
-                eta_seconds = None
-                if job.estimated_completion_time:
-                    eta_seconds = max(0, int((job.estimated_completion_time - datetime.datetime.now()).total_seconds()))
+                # Send progress update if changed
+                if current_processed != last_processed_count:
+                    progress_pct = int((current_processed / max(job.total_items, 1)) * 100)
+                    
+                    # Calculate ETA
+                    eta_seconds = None
+                    if job.estimated_completion_time:
+                        eta_seconds = max(0, int((job.estimated_completion_time - datetime.datetime.now()).total_seconds()))
+                    
+                    progress_data = {
+                        'processed': current_processed, 
+                        'total': job.total_items, 
+                        'percent': progress_pct, 
+                        'status': job.status.value,
+                        'eta_seconds': eta_seconds
+                    }
+                    yield f"event: progress\ndata: {json.dumps(progress_data)}\n\n"
+                    last_processed_count = current_processed
                 
-                progress_data = {
-                    'processed': current_processed, 
-                    'total': job.total_items, 
-                    'percent': progress_pct, 
-                    'status': job.status.value,
-                    'eta_seconds': eta_seconds
-                }
-                yield f"event: progress\ndata: {json.dumps(progress_data)}\n\n"
-                last_processed_count = current_processed
-            
-            # Check completion
-            if job.status in [JobStatus.COMPLETE, JobStatus.ERROR]:
-                yield f"event: complete\ndata: {json.dumps({'status': job.status.value, 'total': job.total_items, 'processed': job.processed_items})}\n\n"
-                break
-            
-            # Wait before checking again
-            await asyncio.sleep(0.5)
+                # Check completion
+                if job.status in [JobStatus.COMPLETE, JobStatus.ERROR]:
+                    yield f"event: complete\ndata: {json.dumps({'status': job.status.value, 'total': job.total_items, 'processed': job.processed_items})}\n\n"
+                    break
+                
+                # Wait before checking again
+                await asyncio.sleep(0.5)
+        except Exception as e:
+            user_msg, _ = friendly_error(e, extra_context="/batch/stream/{job_id}")
+            yield f"event: error\ndata: {json.dumps({'message': user_msg})}\n\n"
     
     return StreamingResponse(
         event_stream(),

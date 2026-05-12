@@ -734,8 +734,24 @@ def CollapsibleSection(title, content_id, content, initially_open=True):
     )
 
 
-def ErrorState(error_message):
-    """Component to show a friendly error state in the results panel."""
+def ErrorState(error_message: str, correlation_id: str = ""):
+    """Component to show a friendly error state in the results panel.
+
+    Args:
+        error_message: Already-sanitized user-facing message.
+        correlation_id: Short ID the user can quote when reporting the issue.
+    """
+    correlation_block = None
+    if correlation_id:
+        correlation_block = Div(
+            P(
+                Span("Error code: ", cls="text-xs text-red-800 uppercase mb-1 text-start"),
+                Span(correlation_id, cls="text-xs font-monospace fw-bold text-red-900"),
+                cls="text-start mb-2",
+            ),
+            cls="mb-4 w-100",
+        )
+
     return Div(
         Div(
             I(
@@ -744,20 +760,10 @@ def ErrorState(error_message):
             ),
             H3("Something went wrong", cls="fw-bold text-slate-900 mb-2"),
             P(
-                "We encountered an error while processing your request.",
+                error_message,
                 cls="text-slate-600 mb-4",
             ),
-            Div(
-                P(
-                    Strong("Technical Details:"),
-                    cls="text-xs text-red-800 uppercase mb-1 text-start",
-                ),
-                Div(
-                    error_message,
-                    cls="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900 font-monospace text-start",
-                ),
-                cls="mb-6 w-100",
-            ),
+            correlation_block,
             Button(
                 "Try Again", cls="vibe-details-btn", onclick="window.location.reload()"
             ),
