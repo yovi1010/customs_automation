@@ -156,6 +156,9 @@ class BatchClassifier:
         lang = language or (job.language if job else "en")
         sup = job.supporting_context if job else None
         
+        # AUDIT-008: Check if ECJ should be searched
+        include_ecj = job.include_ecj_rulings if job else True
+        
         item_context_parts = []
         if sup:
             for spec in (sup.material_specs or []):
@@ -194,6 +197,8 @@ class BatchClassifier:
         item.classification_confidence = cl_result.confidence
         item.legal_notes = cl_result.legal_notes_used
         item.alternatives = cl_result.alternatives
+        if include_ecj:
+            item.ecj_rulings = cl_result.ecj_rulings
 
         # Surface clarification question to the user when we only have a best-guess
         if cl_result.needs_clarification and cl_result.clarification_question:
@@ -221,61 +226,19 @@ class BatchClassifier:
             )
             item.origin_confidence = ConfidenceLevel.LOW
             item.origin_reasoning = "Origin could not be determined: HS code classification failed. Please provide more details and reclassify."
-        elif job and job.trade_direction:
-            # ORIG-013: Use the new document-driven batch flow when trade_direction is set
-            item = await self._process_origin_batch(item, job, hs_code, lang)
         else:
-            if not item.origin_country:
-                item.origin_country = "UNKNOWN"
-                item.origin_confidence = ConfidenceLevel.LOW
-                item.clarification_needed = (item.clarification_needed or "") + "; Origin country not found in invoice - must be provided for accurate duty calculation"
-                logger.warning(f"Item {item.line_number}: Origin country not extracted, flagged for review")
-
-            target = (job.target_market if job else None) or "EU"
-            agreement = (job.trade_agreement if job else None) or "auto-detect"
-            manufacturing = (job.manufacturing_location if job else None) or "unknown"
-
-            origin_q = t("origin.query_template", lang=lang).format(
-                origin=item.origin_country,
-                target=target,
-                agreement=agreement,
-                manufacturing=manufacturing
-            )
-
-            if sup:
-                origin_extras = []
-                for cert in (sup.origin_certificates or []):
-                    origin_extras.append(f"Origin certificate found: {cert.get('cert_type', '?')} for country {cert.get('country', '?')}: {cert.get('details', '')}")
-                for decl in (sup.supplier_declarations or []):
-                    origin_extras.append(f"Supplier declaration: {decl}")
-                if sup.shipping_route:
-                    origin_extras.append(f"Shipping route: {sup.shipping_route}")
-                if origin_extras:
-                    origin_q += "\n\nEvidence from supporting documents:\n" + "\n".join(origin_extras)
-
-            logger.debug(f"Item {item.line_number} -> Origin input: "
-                        f"hs_code={hs_code}, origin_country={item.origin_country}, "
-                        f"target={target}, agreement={agreement}, "
-                        f"query_length={len(origin_q)}, "
-                        f"has_doc_evidence={'Evidence from supporting' in origin_q}")
-            logger.debug(f"Item {item.line_number} -> Origin query: {origin_q[:300]}")
-
-            origin_result = await retry_async(
-                self.assistant.determine_origin,
-                hs_code,
-                origin_q,
-                language=lang
-            )
-            item.preference_eligible = origin_result.qualifies_preferential
-            item.preference_agreement = origin_result.agreement
-            item.origin_reasoning = origin_result.explanation
-            item.origin_confidence = origin_result.confidence
-            
-            logger.debug(f"Item {item.line_number} <- Origin result: "
-                        f"preferential={origin_result.qualifies_preferential}, "
-                        f"agreement={origin_result.agreement}, "
-                        f"confidence={origin_result.confidence}, "
-                        f"explanation='{origin_result.explanation[:200]}'")
+            # Default trade_direction to "import" if not set
+            if job is None:
+                logger.warning(
+                    f"Item {item.line_number}: No BatchJob provided, using default trade_direction='import'"
+                )
+                job = BatchJob(job_id="", trade_direction="import")
+            elif not job.trade_direction:
+                logger.warning(
+                    f"Item {item.line_number}: trade_direction not set, defaulting to 'import'"
+                )
+                job.trade_direction = "import"
+            item = await self._process_origin_batch(item, job, hs_code, lang)
 
         item.required_documents = self._get_required_documents(
             item.preference_eligible or False,
@@ -385,6 +348,9 @@ class BatchClassifier:
             item.origin_rule = ", ".join(flow_result.origin_result.conditions) if flow_result.origin_result.conditions else None
             if flow_result.origin_result.confidence:
                 item.origin_confidence = flow_result.origin_result.confidence
+
+        # Map OCR proof uncertainty flag
+        item.requires_proof_review = batch_result.proof_ocr_uncertainty
 
         logger.debug(
             f"Item {item.line_number} <- Batch origin result: "

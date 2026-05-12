@@ -19,7 +19,7 @@ async def test_origin_engine_language():
         with patch('customs_assistant.origin.engine.get_llm_provider', return_value=mock_llm):
             engine = OriginEngine()
             try:
-                await engine.query(hs_code="1234.56", question="test", language="bg")
+                await engine.query(hs_code="1234.56", question="test importing from Japan under EU-Japan EPA", language="bg")
             except Exception:
                 pass
 

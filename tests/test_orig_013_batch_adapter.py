@@ -120,14 +120,18 @@ class TestImportBatchEUR1Detected:
 
 
 class TestImportBatchNoProof:
-    """Ticket test #2: Import with no proof for Japan → auto-declines consult → non_preferential."""
+    """Ticket test #2: Import with no proof for Japan → auto-declines consult → non_preferential.
+
+    With AUDIT-004, map_ocr_to_origin_request() sets proof_of_origin_available=False
+    immediately when no proof is detected, so the import flow skips the
+    proof_required step and goes directly to consult_offered.
+    """
 
     def test_non_preferential_when_no_proof_detected(self):
-        """No proof detected → proof_required → consult_offered → non_preferential."""
+        """No proof detected → consult_offered → non_preferential (2 iterations)."""
         engine = _make_engine()
         engine.determine_origin = AsyncMock(
             side_effect=[
-                _flow_result("proof_required", trade_direction="import"),
                 _flow_result("consult_offered", trade_direction="import"),
                 _flow_result("non_preferential", trade_direction="import"),
             ]
@@ -147,6 +151,7 @@ class TestImportBatchNoProof:
         assert result.flow_result.status == "non_preferential"
         assert result.auto_resolved is True
         assert result.missing_information == []
+        assert result.iterations == 2  # AUDIT-004: proof_required skipped → one less iteration
 
     def test_consult_auto_declined_in_batch(self):
         """Batch mode auto-declines consult (no human available) → consult_if_no_proof=False."""
@@ -156,7 +161,6 @@ class TestImportBatchNoProof:
         async def capture_and_return(req: OriginRequest) -> OriginFlowResult:
             captured_requests.append(req.model_copy(deep=True))
             responses = [
-                _flow_result("proof_required", trade_direction="import"),
                 _flow_result("consult_offered", trade_direction="import"),
                 _flow_result("non_preferential", trade_direction="import"),
             ]
@@ -174,19 +178,19 @@ class TestImportBatchNoProof:
             )
         )
 
-        # Third call should have consult_if_no_proof=False (auto-declined)
-        assert len(captured_requests) == 3
-        assert captured_requests[2].consult_if_no_proof is False
+        # Second call should have consult_if_no_proof=False (auto-declined)
+        assert len(captured_requests) == 2
+        assert captured_requests[1].consult_if_no_proof is False
 
     def test_no_proof_sets_proof_available_false(self):
-        """When proof_required status is hit without OCR proof, sets proof_of_origin_available=False."""
+        """First request already has proof_of_origin_available=False from map_ocr (AUDIT-004)."""
         engine = _make_engine()
         captured_requests: list[OriginRequest] = []
 
         async def capture_and_return(req: OriginRequest) -> OriginFlowResult:
             captured_requests.append(req.model_copy(deep=True))
             responses = [
-                _flow_result("proof_required", trade_direction="import"),
+                _flow_result("consult_offered", trade_direction="import"),
                 _flow_result("non_preferential", trade_direction="import"),
             ]
             idx = len(captured_requests) - 1
@@ -196,7 +200,7 @@ class TestImportBatchNoProof:
         processor = OriginBatchProcessor(engine)
 
         ocr_fields = OcrDocumentFields(seller_country="Japan")
-        _run(
+        result = _run(
             processor.process_item(
                 ocr_fields=ocr_fields,
                 trade_direction="import",
@@ -204,8 +208,11 @@ class TestImportBatchNoProof:
             )
         )
 
-        # Second call should have proof_of_origin_available=False
-        assert captured_requests[1].proof_of_origin_available is False
+        # First request should already have proof_of_origin_available=False
+        # from map_ocr_to_origin_request() (AUDIT-004)
+        assert captured_requests[0].proof_of_origin_available is False
+        assert len(captured_requests) == 2  # consult_offered → non_preferential
+        assert result.iterations == 2
 
 
 # ---------------------------------------------------------------------------
@@ -563,11 +570,11 @@ class TestOcrFieldMapping:
             assert req.proof_of_origin_available is True, f"Failed for {proof_type}"
             assert req.proof_of_origin_type == proof_type
 
-    def test_no_proof_type_gives_none_available(self):
-        """No proof type in OCR → proof_of_origin_available remains None."""
+    def test_no_proof_type_gives_false_available(self):
+        """No proof type in OCR → proof_of_origin_available is False (AUDIT-004)."""
         ocr = OcrDocumentFields(seller_country="Canada")
         req = map_ocr_to_origin_request(ocr, trade_direction="import", hs_code="8471.30")
-        assert req.proof_of_origin_available is None
+        assert req.proof_of_origin_available is False
         assert req.proof_of_origin_type is None
 
     def test_bom_component_list_mapped_directly(self):
@@ -848,3 +855,183 @@ class TestBuildOcrFieldsFromContext:
         assert req.proof_of_origin_available is True
         assert req.proof_of_origin_type == "EUR.1"
         assert req.manufacturing_description == "Electronic component"
+
+
+# ---------------------------------------------------------------------------
+# AUDIT-005: Flag possible OCR false-negatives on proof documents
+# ---------------------------------------------------------------------------
+
+
+class TestProofOcrUncertaintyFlag:
+    """AUDIT-005: proof_ocr_uncertainty is set when OCR misses proof but preference is possible."""
+
+    def test_no_proof_with_agreement_sets_flag(self):
+        """No proof in OCR + non_preferential + agreement exists → proof_ocr_uncertainty=True."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            side_effect=[
+                _flow_result("consult_offered", trade_direction="import", agreement="EU-Japan EPA"),
+                _flow_result("non_preferential", trade_direction="import", agreement="EU-Japan EPA"),
+            ]
+        )
+        processor = OriginBatchProcessor(engine)
+
+        ocr_fields = OcrDocumentFields(seller_country="Japan")
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="import",
+                hs_code="6204.42",
+            )
+        )
+
+        assert result.proof_ocr_uncertainty is True
+        assert result.flow_result.status == "non_preferential"
+        assert result.flow_result.agreement == "EU-Japan EPA"
+
+    def test_proof_detected_does_not_set_flag(self):
+        """Proof detected in OCR → preferential → proof_ocr_uncertainty=False."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            return_value=_flow_result("preferential", trade_direction="import", agreement="EU-Japan EPA"),
+        )
+        processor = OriginBatchProcessor(engine)
+
+        ocr_fields = OcrDocumentFields(
+            proof_type_detected="EUR.1",
+            seller_country="Japan",
+        )
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="import",
+                hs_code="6204.42",
+            )
+        )
+
+        assert result.proof_ocr_uncertainty is False
+        assert result.flow_result.status == "preferential"
+
+    def test_no_agreement_does_not_set_flag(self):
+        """No agreement for partner country (e.g. USA) → no false alarm."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            return_value=_flow_result("no_agreement", trade_direction="import"),
+        )
+        processor = OriginBatchProcessor(engine)
+
+        ocr_fields = OcrDocumentFields(seller_country="United States")
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="import",
+                hs_code="8471.30",
+            )
+        )
+
+        assert result.proof_ocr_uncertainty is False
+        assert result.flow_result.status == "no_agreement"
+
+
+# ---------------------------------------------------------------------------
+# AUDIT-005: Integration test — mixed OCR quality across batch items
+# ---------------------------------------------------------------------------
+
+
+class TestProofReviewIntegration:
+    """AUDIT-005: requires_proof_review surfaces correctly on ProcessedLineItem
+    when _process_origin_batch is called with items of varying OCR quality."""
+
+    @pytest.mark.asyncio
+    async def test_flagged_items_appear_in_review_subset(self):
+        """Three items with mixed OCR quality: only the no-proof + agreement item is flagged."""
+        from unittest.mock import patch
+        from customs_assistant.batch.classification import BatchClassifier
+        from customs_assistant.batch.models import BatchJob, ProcessedLineItem, SupportingDocContext
+
+        classifier = BatchClassifier()
+
+        # ------------------------------------------------------------------ #
+        # Item 1: Japan, no proof in OCR → non_preferential + agreement
+        #         → requires_proof_review=True
+        # ------------------------------------------------------------------ #
+        engine_no_proof = _make_engine()
+        engine_no_proof.determine_origin = AsyncMock(
+            side_effect=[
+                _flow_result("consult_offered", trade_direction="import", agreement="EU-Japan EPA"),
+                _flow_result("non_preferential", trade_direction="import", agreement="EU-Japan EPA"),
+            ]
+        )
+        job_no_proof = BatchJob(
+            job_id="integration_test",
+            check_origin=True,
+            trade_direction="import",
+        )
+        item1 = ProcessedLineItem(
+            line_number=1,
+            description="Textiles from Japan",
+            taric_code="6204421000",
+            origin_country="Japan",
+        )
+        with patch.object(classifier, "_get_origin_processor", return_value=OriginBatchProcessor(engine_no_proof)):
+            result1 = await classifier._process_origin_batch(item1, job_no_proof, "620442", "en")
+
+        # ------------------------------------------------------------------ #
+        # Item 2: Japan, EUR.1 proof detected → preferential
+        #         → requires_proof_review=False
+        # ------------------------------------------------------------------ #
+        engine_with_proof = _make_engine()
+        engine_with_proof.determine_origin = AsyncMock(
+            return_value=_flow_result("preferential", trade_direction="import", agreement="EU-Japan EPA")
+        )
+        job_with_proof = BatchJob(
+            job_id="integration_test",
+            check_origin=True,
+            trade_direction="import",
+            supporting_context=SupportingDocContext(
+                origin_certificates=[{"cert_type": "EUR.1", "country": "Japan", "details": ""}]
+            ),
+        )
+        item2 = ProcessedLineItem(
+            line_number=2,
+            description="Textiles from Japan (EUR.1 provided)",
+            taric_code="6204421000",
+            origin_country="Japan",
+        )
+        with patch.object(classifier, "_get_origin_processor", return_value=OriginBatchProcessor(engine_with_proof)):
+            result2 = await classifier._process_origin_batch(item2, job_with_proof, "620442", "en")
+
+        # ------------------------------------------------------------------ #
+        # Item 3: USA, no proof, no agreement → no false alarm
+        #         → requires_proof_review=False
+        # ------------------------------------------------------------------ #
+        engine_no_agreement = _make_engine()
+        engine_no_agreement.determine_origin = AsyncMock(
+            return_value=_flow_result("no_agreement", trade_direction="import")
+        )
+        job_usa = BatchJob(
+            job_id="integration_test",
+            check_origin=True,
+            trade_direction="import",
+        )
+        item3 = ProcessedLineItem(
+            line_number=3,
+            description="Electronics from USA",
+            taric_code="8471301000",
+            origin_country="United States",
+        )
+        with patch.object(classifier, "_get_origin_processor", return_value=OriginBatchProcessor(engine_no_agreement)):
+            result3 = await classifier._process_origin_batch(item3, job_usa, "847130", "en")
+
+        # ------------------------------------------------------------------ #
+        # Assert flagged subset
+        # ------------------------------------------------------------------ #
+        all_items = [result1, result2, result3]
+        review_needed = [item for item in all_items if item.requires_proof_review]
+
+        assert len(review_needed) == 1
+        assert review_needed[0].line_number == 1
+
+        assert result1.requires_proof_review is True
+        assert result2.requires_proof_review is False
+        assert result3.requires_proof_review is False

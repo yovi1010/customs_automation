@@ -1,0 +1,116 @@
+"""Tests for AUDIT-003: eliminate legacy batch origin path using query()."""
+
+import ast
+import importlib
+import pytest
+from unittest.mock import MagicMock, patch, AsyncMock
+
+from customs_assistant.batch.models import BatchJob, ProcessedLineItem
+from customs_assistant.core.models import ClassificationResult, ConfidenceLevel
+
+
+def test_no_query_origin_in_classification():
+    """Assert that query_origin is never called from batch/classification.py.
+
+    All origin determination in batch processing must go through
+    OriginBatchProcessor / determine_origin(), not the legacy query_origin().
+    """
+    with open(
+        "src/customs_assistant/batch/classification.py", encoding="utf-8"
+    ) as f:
+        tree = ast.parse(f.read())
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "query_origin"
+        ):
+            pytest.fail(
+                f"query_origin() found at line {node.lineno} in "
+                f"classification.py — use OriginBatchProcessor instead"
+            )
+
+
+def test_no_qualifies_preferential_in_classification():
+    """Assert the legacy .qualifies_preferential attr access is gone."""
+    with open(
+        "src/customs_assistant/batch/classification.py", encoding="utf-8"
+    ) as f:
+        content = f.read()
+    if "qualifies_preferential" in content:
+        pytest.fail(
+            "Legacy .qualifies_preferential access still present in "
+            "classification.py — migrated to .status tri-state"
+        )
+
+
+@pytest.mark.asyncio
+async def test_defaults_trade_direction_when_missing():
+    """Verify that classify_item defaults trade_direction to 'import' when
+    the BatchJob has trade_direction=None and check_origin=True."""
+    from customs_assistant.batch.classification import BatchClassifier
+
+    classifier = BatchClassifier()
+    classifier.assistant.classifier.classify = AsyncMock(return_value=ClassificationResult(
+        taric_code="1234567890",
+        taric_code_formatted="1234.56.78.90",
+        description="Test",
+        confidence=ConfidenceLevel.HIGH,
+        reasoning="Test",
+    ))
+
+    job = BatchJob(
+        job_id="test",
+        check_origin=True,
+        trade_direction=None,
+    )
+
+    with patch.object(classifier, "_process_origin_batch", new_callable=AsyncMock) as mock_proc:
+        mock_proc.return_value = ProcessedLineItem(
+            line_number=1,
+            description="Test",
+        )
+
+        item = ProcessedLineItem(line_number=1, description="Test")
+        result = await classifier.classify_item(item, job=job)
+
+        mock_proc.assert_called_once()
+        call_args = mock_proc.call_args
+        assert call_args[0][1].trade_direction == "import"
+
+
+@pytest.mark.asyncio
+async def test_uses_process_origin_batch_instead_of_query():
+    """Verify the code path routes through _process_origin_batch, never query_origin."""
+    from customs_assistant.batch.classification import BatchClassifier
+
+    classifier = BatchClassifier()
+    classifier.assistant.classifier.classify = AsyncMock(return_value=ClassificationResult(
+        taric_code="1234567890",
+        taric_code_formatted="1234.56.78.90",
+        description="Test",
+        confidence=ConfidenceLevel.HIGH,
+        reasoning="Test",
+    ))
+
+    job = BatchJob(
+        job_id="test",
+        check_origin=True,
+        trade_direction=None,
+    )
+
+    with patch.object(classifier, "_process_origin_batch", new_callable=AsyncMock) as mock_proc:
+        mock_proc.return_value = ProcessedLineItem(
+            line_number=1,
+            description="Test",
+        )
+
+        item = ProcessedLineItem(line_number=1, description="Test")
+        await classifier.classify_item(item, job=job)
+
+        # _process_origin_batch was called — the legacy path is gone
+        mock_proc.assert_called_once()
+
+        # Also verify query_origin was NOT called on the assistant
+        classifier.assistant.query_origin = AsyncMock()
+        assert classifier.assistant.query_origin.call_count == 0

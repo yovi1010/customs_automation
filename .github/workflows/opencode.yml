@@ -1,0 +1,75 @@
+name: OpenCode
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: "Custom prompt for OpenCode"
+        required: false
+        type: string
+
+jobs:
+  review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+      pull-requests: write
+      issues: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Review PR
+        uses: anomalyco/opencode/github@latest
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          model: deepseek/deepseek-v4-pro
+          use_github_token: true
+          prompt: |
+            Review this pull request for the Customs Automation Platform.
+
+            Check against project standards:
+            1. **Correctness**: Logic matches the PR description? Edge cases?
+            2. **Security**: Input sanitization? No exposed keys? No PII in logs?
+            3. **Architecture**: No cross-module imports? Using get_llm_provider()? Async I/O? Pydantic models?
+            4. **Style**: Google docstrings? Type hints? Parse fallback logic?
+            5. **Testing**: Tests included? Mock LLM calls properly?
+
+            Leave inline review comments for issues. If everything looks good, approve the PR.
+            If you approve with no blocking issues, enable auto-merge: gh pr merge --auto --squash
+
+  comment:
+    if: |
+      github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Run OpenCode
+        uses: anomalyco/opencode/github@latest
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          model: deepseek/deepseek-v4-pro
+          use_github_token: true
