@@ -12,7 +12,8 @@ from abc import ABC, abstractmethod
 from typing import Optional
 
 from customs_assistant.core.models import LLMProvider
-from customs_assistant.core.config import ModelConfig
+from customs_assistant.core.config import ModelConfig, get_config
+from customs_assistant.core.utils import retry_async, with_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +82,30 @@ class BaseLLMProvider(ABC):
         """Clean up resources."""
         pass
 
+    @staticmethod
+    async def _call_with_retry(
+        coro_func,
+        *args,
+    ) -> str:
+        """Run an async LLM call with retry and timeout.
+
+        Args:
+            coro_func: An async callable (e.g. a provider's internal API call).
+            *args: Positional args forwarded to *coro_func*.
+
+        Returns:
+            The string response from the LLM.
+
+        Raises:
+            asyncio.TimeoutError: If the call exceeds the configured timeout.
+            The last exception: If all retries are exhausted.
+        """
+        timeout = get_config().llm_timeout_seconds
+        return await with_timeout(
+            retry_async(coro_func, *args, max_retries=3, base_delay=1.0),
+            seconds=timeout,
+        )
+
 
 class OpenAIProvider(BaseLLMProvider):
     """OpenAI API provider (GPT-4o, GPT-5-mini, etc.)."""
@@ -103,55 +128,50 @@ class OpenAIProvider(BaseLLMProvider):
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
-        
-        # Use Responses API for GPT-5 models or if tools are present
-        if "gpt-5" in self.model.lower() or tools:
-            # Responses API configuration
-            kwargs = {
-                "model": self.model,
-                "input": messages,
-                "max_output_tokens": max_tokens,
-            }
-            
-            if tools:
-                kwargs["tools"] = tools
-                
-            if json_mode:
-                # Responses API might not support response_format in this SDK version
-                # Rely on system prompt for JSON structure
-                pass
 
-            try:
-                response = await self.client.responses.create(**kwargs)
-                return response.output_text
-            except Exception:
-                # Fallback or re-raise. If specific error (e.g. param not supported), we might fail.
-                # But since we verified Responses API works for gpt-5-mini, we should trust it.
-                raise
-        
-        # Legacy Chat Completions API
-        kwargs = {
+        if "gpt-5" in self.model.lower() or tools:
+            return await self._call_with_retry(self._generate_responses, messages, max_tokens, json_mode, tools)
+
+        return await self._call_with_retry(self._generate_chat, messages, temperature, max_tokens, json_mode, tools)
+
+    async def _generate_responses(
+        self,
+        messages: list[dict],
+        max_tokens: int,
+        json_mode: bool,
+        tools: Optional[list],
+    ) -> str:
+        kwargs: dict = {
+            "model": self.model,
+            "input": messages,
+            "max_output_tokens": max_tokens,
+        }
+        if tools:
+            kwargs["tools"] = tools
+        if json_mode:
+            pass
+        response = await self.client.responses.create(**kwargs)
+        return response.output_text
+
+    async def _generate_chat(
+        self,
+        messages: list[dict],
+        temperature: float,
+        max_tokens: int,
+        json_mode: bool,
+        tools: Optional[list],
+    ) -> str:
+        kwargs: dict = {
             "model": self.model,
             "messages": messages,
             "max_completion_tokens": max_tokens,
         }
-        
-        # GPT-5 check here is redundant if we handled it above, but safe to keep 
-        # for non-GPT-5 models that arguably shouldn't use temperature? 
-        # Actually standard reasoning models (o1) don't support temp, but older GPT-4 do.
         if "gpt-5" not in self.model.lower() and "o1" not in self.model.lower():
             kwargs["temperature"] = temperature
-        
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
-            
         if tools:
-            # Start of Chat Completions tools support (standard function calling)
-            # transform "web_search" to something else? 
-            # No, if we are here, it's NOT gpt-5, so web_search likely fails anyway.
-            # We simply pass it through.
             kwargs["tools"] = tools
-        
         response = await self.client.chat.completions.create(**kwargs)
         return response.choices[0].message.content
     
@@ -211,7 +231,19 @@ class AnthropicProvider(BaseLLMProvider):
         json_mode: bool = False,
         tools: Optional[list] = None,
     ) -> str:
-        kwargs = {
+        if tools:
+            logger.warning("Tools passed to AnthropicProvider but not yet implemented")
+        return await self._call_with_retry(self._generate_anthropic, prompt, system, temperature, max_tokens, json_mode)
+
+    async def _generate_anthropic(
+        self,
+        prompt: str,
+        system: Optional[str],
+        temperature: float,
+        max_tokens: int,
+        json_mode: bool,
+    ) -> str:
+        kwargs: dict = {
             "model": self.model,
             "max_tokens": max_tokens,
             "temperature": temperature,
@@ -219,12 +251,6 @@ class AnthropicProvider(BaseLLMProvider):
         }
         if system:
             kwargs["system"] = system
-            
-        # Helper logging since Anthropic tools support isn't fully implemented here yet
-        if tools:
-            logger.warning("Tools passed to AnthropicProvider but not yet implemented")
-
-        
         response = await self.client.messages.create(**kwargs)
         return response.content[0].text
     
@@ -275,11 +301,20 @@ class GoogleProvider(BaseLLMProvider):
         json_mode: bool = False,
         tools: Optional[list] = None,
     ) -> str:
+        return await self._call_with_retry(self._generate_google, prompt, system, temperature, max_tokens, json_mode, tools)
+
+    async def _generate_google(
+        self,
+        prompt: str,
+        system: Optional[str],
+        temperature: float,
+        max_tokens: int,
+        json_mode: bool,
+        tools: Optional[list],
+    ) -> str:
         from google.genai import types
 
-        # Build all config kwargs upfront — do NOT use post-init attribute assignment,
-        # as the google-genai Pydantic model may silently ignore those.
-        config_kwargs = {
+        config_kwargs: dict = {
             "temperature": temperature,
             "max_output_tokens": max_tokens,
         }
@@ -292,7 +327,6 @@ class GoogleProvider(BaseLLMProvider):
 
         config = types.GenerateContentConfig(**config_kwargs)
 
-        # google-genai uses sync API; run in thread for proper async
         response = await asyncio.to_thread(
             self.client.models.generate_content,
             model=self.model,
