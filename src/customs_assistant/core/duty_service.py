@@ -104,6 +104,13 @@ class TaricDutyService:
     async def check_declarable(self, taric_code: str) -> bool:
         """
         Check if the TARIC code is declarable (leaf node) using goodsDescrForWs.
+
+        Uses namespace-tolerant XML parsing via defusedxml to avoid silent
+        breakage when DG TAXUD changes namespace prefixes.
+
+        Returns:
+            True if the code is declarable, False otherwise. Fails closed on
+            any parse or network error.
         """
         today = datetime.now().strftime("%Y-%m-%d")
         xml = f"""<?xml version="1.0" encoding="UTF-8"?>
@@ -131,19 +138,37 @@ class TaricDutyService:
 
             if response.status_code != 200:
                 logger.warning(f"Failed to check declarable status for {taric_code}")
-                return False  # Safer to assume not declarable if check fails
+                return False
 
-            # Simple check for <declarable>true</declarable> (namespace agnostic)
-            if (
-                "<declarable>true</declarable>" in response.text
-                or "declarable>true<" in response.text
-            ):
-                return True
-            return False
+            return self._parse_declarable(response.text)
 
         except Exception as e:
             logger.error(f"Error checking declarable status: {e}")
-            return False  # Fail closed to prevent invalid codes
+            return False
+
+    @staticmethod
+    def _parse_declarable(xml_content: str) -> bool:
+        """Parse SOAP XML and check for declarable=true using namespace-tolerant XPath.
+
+        Args:
+            xml_content: Raw SOAP response body.
+
+        Returns:
+            True if a ``<declarable>`` element with text ``true`` is found,
+            False otherwise (including on parse failure — fail closed).
+        """
+        try:
+            root = ET.fromstring(xml_content)
+        except ET.ParseError:
+            logger.warning("Malformed XML response in declarable check; failing closed")
+            logger.debug("Raw response: %s", xml_content[:500])
+            return False
+
+        for elem in root.iter():
+            tag_local = elem.tag.split("}")[-1] if "}" in elem.tag else elem.tag
+            if tag_local == "declarable" and (elem.text or "").strip().lower() == "true":
+                return True
+        return False
 
     async def check_exists(self, taric_code: str) -> bool:
         """
