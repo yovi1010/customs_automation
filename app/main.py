@@ -12,6 +12,25 @@ for p in paths_to_add:
     if p not in sys.path:
         sys.path.insert(0, p)
 
+# --- Session secret guard ---
+_CUSTOMS_ENV = os.getenv("CUSTOMS_ENV", "dev").lower()
+_SESSION_SECRET = os.getenv("SESSION_SECRET")
+
+if _CUSTOMS_ENV in ("prod", "demo") and not _SESSION_SECRET:
+    sys.stderr.write(
+        "\n!!! FATAL: SESSION_SECRET is not set. !!!\n"
+        "In prod/demo environments, session forgery is a security risk.\n"
+        "Set SESSION_SECRET before starting the server.\n\n"
+    )
+    sys.exit(1)
+
+if not _SESSION_SECRET:
+    _SESSION_SECRET = "customs-assistant-dev-secret"
+    logging.warning(
+        "SESSION_SECRET not set -- using dev fallback. "
+        "Set SESSION_SECRET in production!"
+    )
+
 from fasthtml.common import *
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.staticfiles import StaticFiles
@@ -171,7 +190,7 @@ app, rt = fast_app(
     live=False,
     static_path="app",
     before=Beforeware(set_lang_hook),
-    secret_key=os.environ.get("SESSION_SECRET", "customs-assistant-dev-secret"),
+    secret_key=_SESSION_SECRET,
 )
 
 
