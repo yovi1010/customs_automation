@@ -155,6 +155,11 @@ class CustomsConfig(BaseModel):
         default=int(os.getenv("CUSTOMS_LLM_TIMEOUT_SECONDS", "30"))
     )
 
+    # TARIC dataset version ( stamped into every result for audit)
+    taric_version: str = Field(
+        default=os.getenv("CUSTOMS_TARIC_VERSION", "2026-01-01")
+    )
+
     # ECB Exchange Rates
     ecb: ECBConfig = Field(default_factory=ECBConfig)
 
