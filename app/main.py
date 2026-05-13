@@ -37,6 +37,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.responses import StreamingResponse
 from app.errors import friendly_error
 from app.db.safe_delete import safe_delete
+from app.uploads import validate_upload, UploadValidationError
 from customs_assistant.core.logging_config import setup_logging
 from app.i18n import t, set_lang, get_lang
 from app.state import assistant, batch_processor
@@ -994,14 +995,26 @@ async def get_batch(session):
 async def post(files: list[UploadFile], session):
     try:
         session_id = session.get("session_id") or ""
+        existing = list(get_session_batch_files(session_id))
+        current_session_bytes = sum(len(f.get("content", b"")) for f in existing)
+
         for f in files:
             if f.filename:
                 content = await f.read()
-                existing = list(get_session_batch_files(session_id))
+                try:
+                    validated = validate_upload(f.filename, content, current_session_bytes)
+                except UploadValidationError as e:
+                    logger.warning("Upload rejected: %s", e)
+                    return ErrorState(str(e), "upload-error")
+                current_session_bytes += validated.size_bytes
                 is_first = len(existing) == 0
                 batch_files.insert(
-                    filename=f.filename, content=content, is_primary=is_first, session_id=session_id
+                    filename=validated.filename,
+                    content=validated.content,
+                    is_primary=is_first,
+                    session_id=session_id,
                 )
+                existing.append({"filename": validated.filename, "content": validated.content})
         return FileQueueList(session_id=session_id)
     except Exception as e:
         user_msg, cid = friendly_error(e, extra_context="/batch/upload")

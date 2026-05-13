@@ -1,0 +1,220 @@
+"""File upload validation for the Customs Automation Platform.
+
+Provides MIME-type sniffing, size caps, and filename safety checks
+to prevent malicious uploads (renamed executables, path traversal, etc.).
+
+Uses ``python-magic-bin`` for cross-platform MIME detection so that
+``libmagic`` does not need to be installed separately on the host OS.
+"""
+
+import logging
+import os
+import re
+from dataclasses import field
+from pydantic import BaseModel
+from typing import Optional
+
+import magic
+
+logger = logging.getLogger(__name__)
+
+MAX_FILE_SIZE_MB = int(os.getenv("CUSTOMS_MAX_FILE_SIZE_MB", "25"))
+MAX_SESSION_SIZE_MB = int(os.getenv("CUSTOMS_MAX_SESSION_SIZE_MB", "100"))
+
+ALLOWED_MIME_EXTENSIONS: dict[str, set[str]] = {
+    "application/pdf": {".pdf"},
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {".xlsx"},
+    "application/vnd.ms-excel": {".xlsx", ".xls"},
+    "application/vnd.ms-excel.sheet.macroEnabled.12": {".xlsm"},
+    "text/csv": {".csv"},
+    "text/plain": {".csv", ".txt"},
+    "image/png": {".png"},
+    "image/jpeg": {".jpg", ".jpeg"},
+    "image/gif": {".gif"},
+    "image/webp": {".webp"},
+}
+
+# MIME types that indicate an executable payload — never allowed regardless of extension
+BLOCKED_EXECUTABLE_MIMES: set[str] = {
+    "application/x-dosexec",
+    "application/x-msdownload",
+    "application/x-executable",
+    "application/x-elf",
+    "application/x-sh",
+    "application/x-bat",
+    "application/x-csh",
+}
+
+# Flat set of allowed extensions for quick lookup
+ALLOWED_EXTENSIONS: set[str] = {ext for exts in ALLOWED_MIME_EXTENSIONS.values() for ext in exts}
+
+# Dangerous double extensions: reject if filename ends with these
+DANGEROUS_DOUBLE_EXTENSIONS = {
+    ".pdf.exe", ".pdf.scr", ".pdf.bat", ".pdf.cmd", ".pdf.ps1",
+    ".xlsx.exe", ".xlsx.scr", ".xlsx.bat", ".xlsx.cmd",
+    ".csv.exe", ".csv.scr",
+}
+
+# Pattern to detect path traversal in filenames
+_TRAVERSAL_PATTERN = re.compile(r"(\.\.)|[/\\]")
+
+
+class UploadValidationError(ValueError):
+    """Raised when a file fails validation."""
+
+
+class ValidatedUpload(BaseModel):
+    """A file that has passed all validation checks.
+
+    Attributes:
+        filename: Sanitised filename (original basename, no path components).
+        content: Raw file bytes.
+        mime_type: MIME type detected by libmagic.
+        size_bytes: Size of the file in bytes.
+    """
+
+    filename: str
+    content: bytes
+    mime_type: str
+    size_bytes: int
+
+
+def validate_upload(
+    filename: str,
+    content_bytes: bytes,
+    current_session_bytes: int = 0,
+) -> ValidatedUpload:
+    """Validate an uploaded file for MIME-type, size, and filename safety.
+
+    Args:
+        filename: Original filename from the upload request.
+        content_bytes: Raw file content.
+        current_session_bytes: Total bytes already stored in the session
+            (used to enforce aggregate cap).
+
+    Returns:
+        A ``ValidatedUpload`` on success.
+
+    Raises:
+        UploadValidationError: If any check fails.
+    """
+    _check_filename(filename)
+    _check_traversal(filename)
+    _check_double_extension(filename)
+    _check_extension(filename)
+
+    size_bytes = len(content_bytes)
+    _check_file_size(size_bytes)
+    _check_session_size(size_bytes, current_session_bytes)
+
+    detected_mime = _sniff_mime(content_bytes)
+    _check_mime_extension_match(detected_mime, filename)
+
+    return ValidatedUpload(
+        filename=filename,
+        content=content_bytes,
+        mime_type=detected_mime,
+        size_bytes=size_bytes,
+    )
+
+
+def _check_filename(filename: str) -> None:
+    """Reject empty filenames."""
+    if not filename or not filename.strip():
+        raise UploadValidationError("Filename is empty.")
+
+
+def _check_extension(filename: str) -> None:
+    """Reject files without an allowed extension."""
+    ext = _get_extension(filename)
+    if ext not in ALLOWED_EXTENSIONS:
+        raise UploadValidationError(
+            f"File extension '{ext}' is not allowed. "
+            f"Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}"
+        )
+
+
+def _check_double_extension(filename: str) -> None:
+    """Reject dangerous double extensions like .pdf.exe."""
+    lower = filename.lower()
+    for danger in DANGEROUS_DOUBLE_EXTENSIONS:
+        if lower.endswith(danger):
+            raise UploadValidationError(
+                f"Double extension '{danger}' is not allowed."
+            )
+
+
+def _check_traversal(filename: str) -> None:
+    """Reject path traversal attempts (.., /, \\) in filenames."""
+    if _TRAVERSAL_PATTERN.search(filename):
+        raise UploadValidationError(
+            f"Filename contains path traversal characters: {filename}"
+        )
+
+
+def _check_file_size(size_bytes: int) -> None:
+    """Reject files exceeding the per-file size cap."""
+    max_bytes = MAX_FILE_SIZE_MB * 1024 * 1024
+    if size_bytes > max_bytes:
+        raise UploadValidationError(
+            f"File size {size_bytes / (1024*1024):.1f} MB exceeds the "
+            f"{MAX_FILE_SIZE_MB} MB per-file limit."
+        )
+
+
+def _check_session_size(new_bytes: int, current_bytes: int) -> None:
+    """Reject if the aggregate upload would exceed the session cap."""
+    max_bytes = MAX_SESSION_SIZE_MB * 1024 * 1024
+    if current_bytes + new_bytes > max_bytes:
+        raise UploadValidationError(
+            f"Session upload total would exceed the "
+            f"{MAX_SESSION_SIZE_MB} MB session limit "
+            f"({(current_bytes + new_bytes) / (1024*1024):.1f} MB)."
+        )
+
+
+def _sniff_mime(content_bytes: bytes) -> str:
+    """Detect MIME type from file content using libmagic."""
+    try:
+        return magic.from_buffer(content_bytes, mime=True)
+    except Exception:
+        logger.warning("MIME sniffing failed; falling back to 'application/octet-stream'")
+        return "application/octet-stream"
+
+
+def _check_mime_extension_match(detected_mime: str, filename: str) -> None:
+    """Reject if MIME type indicates an executable payload, or doesn't match extension.
+
+    For example, a .pdf file whose content is detected as application/x-dosexec
+    will be rejected.
+    """
+    if detected_mime in BLOCKED_EXECUTABLE_MIMES:
+        raise UploadValidationError(
+            f"Executable content detected (MIME: {detected_mime}) in file '{filename}'. "
+            f"Executable uploads are not allowed."
+        )
+
+    if detected_mime == "application/octet-stream":
+        return
+
+    allowed_exts = ALLOWED_MIME_EXTENSIONS.get(detected_mime)
+    ext = _get_extension(filename)
+
+    if allowed_exts is not None:
+        if ext not in allowed_exts:
+            raise UploadValidationError(
+                f"MIME type '{detected_mime}' does not match file extension '{ext}'."
+            )
+    else:
+        if ext not in ALLOWED_EXTENSIONS:
+            raise UploadValidationError(
+                f"Unrecognized MIME type '{detected_mime}' with extension '{ext}'."
+            )
+
+
+def _get_extension(filename: str) -> str:
+    """Extract lowercase extension from filename, including the dot."""
+    dot_idx = filename.rfind(".")
+    if dot_idx == -1:
+        return ""
+    return filename[dot_idx:].lower()
