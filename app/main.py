@@ -36,6 +36,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.staticfiles import StaticFiles
 from starlette.responses import StreamingResponse
 from app.errors import friendly_error
+from app.db.safe_delete import safe_delete
 from customs_assistant.core.logging_config import setup_logging
 from app.i18n import t, set_lang, get_lang
 from app.state import assistant, batch_processor
@@ -314,7 +315,7 @@ async def post(request, lang: str, session):
 @rt("/session/clear")
 async def post(session):
     session_id = session.get("session_id") or ""
-    messages.delete_where("session_id = ?", [session_id])
+    safe_delete(messages, session_id)
     import datetime
 
     messages.insert(
@@ -324,7 +325,7 @@ async def post(session):
         session_id=session_id,
     )
 
-    batch_files.delete_where("session_id = ?", [session_id])
+    safe_delete(batch_files, session_id)
 
     _clear_session_ocr_cache(session_id)
 
@@ -655,7 +656,7 @@ async def post(module: str = "classification", session=None):
     session_id = (session or {}).get("session_id", "") if session else ""
     if module not in _VALID_MODULES:
         module = "classification"
-    messages.delete_where("session_id = ? AND module = ?", [session_id or "legacy", module])
+    safe_delete(messages, session_id or "legacy", ("module = ?", [module]))
     return ChatHistoryContent(module, session_id=session_id)
 
 
@@ -1012,7 +1013,7 @@ def delete(id: int, session):
     session_id = session.get("session_id") or ""
     _ocr_cache.pop(id, None)
     _session_file_map.pop(id, None)
-    batch_files.delete_where("id = ? AND session_id = ?", [id, session_id])
+    safe_delete(batch_files, session_id, ("id = ?", [id]))
     remaining = list(get_session_batch_files(session_id))
     if remaining and not any(f["is_primary"] for f in remaining):
         batch_files.update({"is_primary": True}, remaining[0]["id"])
