@@ -237,21 +237,52 @@ After the PR is merged:
    git pull --rebase origin <base-branch>
    ```
 
-2. Delete the remote ticket branch:
+2. Delete the local ticket branch:
+   ```bash
+   git branch -d ticket-<id>
+   # If git refuses (e.g. unmerged commits on remote), force-delete:
+   git branch -D ticket-<id>
+   ```
+
+3. Delete the remote ticket branch:
    ```bash
    git push origin --delete ticket-<id>
    ```
 
-3. Delete the local ticket branch:
+4. Prune stale remote-tracking refs:
    ```bash
-   git branch -d ticket-<id>
+   git remote prune origin
    ```
+
+**Why this matters:** Leaving ticket branches around creates clutter and can confuse future branch detection. Always clean up after merge.
+
+---
+
+### Step 10: Final Branch Cleanup (After All Tickets)
+
+After **all** ticket PRs in the entire `/ticket` invocation have been merged, perform a final sweep:
+
+```bash
+# From the base branch
+git checkout <base-branch>
+git pull --rebase origin <base-branch>
+
+# Delete any remaining local ticket branches
+for branch in $(git branch --list 'ticket-*'); do
+    git branch -D "$branch"
+done
+
+# Prune stale remote-tracking references
+git remote prune origin
+```
+
+This ensures no stale ticket branches remain after the batch is complete.
 
 ---
 
 ## 5. Phase Transition (Between Sequential Groups)
 
-After all PRs in a phase are merged and cleanup is done:
+After all PRs in a phase are merged and per-ticket cleanup (step 9) is done:
 
 1. Switch to the base branch and pull the latest:
    ```bash
@@ -265,14 +296,15 @@ After all PRs in a phase are merged and cleanup is done:
 
 ## 6. Summary Report
 
-After all phases are complete, produce a final summary table:
+After all phases are complete and all ticket branches cleaned up, produce a final summary table:
 
-| Ticket | Base Branch | PR # | State | Review Rounds |
-|--------|-------------|------|-------|---------------|
-| MVP-101 | master | #171 | Merged | 2 |
-| MVP-102 | master | #172 | Merged | 1 |
+| Ticket | Base Branch | PR # | State | Review Rounds | Branch Cleaned |
+|--------|-------------|------|-------|---------------|-----------------|
+| MVP-101 | master | #171 | Merged | 2 | Yes |
+| MVP-102 | master | #172 | Merged | 1 | Yes |
 
 Include:
 - Total tickets implemented
 - Total review feedback rounds processed
+- Confirmation that all ticket branches (local + remote) were deleted
 - Any warnings or manual follow-ups needed

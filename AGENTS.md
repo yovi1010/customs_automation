@@ -113,3 +113,20 @@ This repo uses git worktrees:
 - `chat-flow/` - worktree for chat interface branch
 
 When implementing a ticket, create the branch in the appropriate worktree based on which part of the codebase is being changed.
+
+## Ticket Workflow
+
+When implementing a ticket:
+
+1. **Understand**: Read AGENTS.md and DESIGN.md. Identify the affected domain module. Determine the correct worktree.
+2. **Branch**: Create a branch named `ticket-<id>` from the current worktree's base branch.
+3. **Implement**: Follow all coding standards from AGENTS.md — async-first, strict typing, Pydantic models, Google docstrings, `get_llm_provider()` for LLM calls, no cross-module imports.
+4. **Review**: Invoke @code-reviewer to review your implementation. Wait for its report and fix all issues.
+5. **Test**: Run `pytest` from the project root. Fix any failures and re-run until all pass.
+6. **PR**: Commit with a message like `ticket-<id>: <brief description>`. Push the branch. Create a PR with `gh pr create --title "ticket-<id>: <description>" --body "Closes #<id>"`.
+7. **Cleanup**: After all tickets are implemented and their PRs are merged, delete the local and remote ticket branches:
+   ```bash
+   git branch -D ticket-<id>
+   git push origin --delete ticket-<id>   # only if remote branch still exists
+   git remote prune origin
+   ```
