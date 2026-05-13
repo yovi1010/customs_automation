@@ -122,6 +122,14 @@ class ClassificationResult(BaseModel):
     needs_clarification: bool = False
     clarification_question: Optional[str] = None
 
+    # Lineage / audit fields (MVP-107)
+    model_provider: str = Field(default="", description="LLM provider used (e.g. openai)")
+    model_id: str = Field(default="", description="LLM model identifier (e.g. gpt-5-mini)")
+    prompt_sha: str = Field(default="", description="SHA-256[:12] of the system prompt")
+    taric_version: str = Field(default="", description="TARIC dataset version date")
+    decided_at: datetime = Field(default_factory=datetime.now, description="Timestamp of decision")
+    correlation_id: str = Field(default="", description="Session correlation ID")
+
 
 class LegalContext(BaseModel):
     """Complete legal backing for a classification decision."""
@@ -328,6 +336,15 @@ class OriginResult(BaseModel):
         description="Origin determination requires full BOM and supplier declarations for final assessment",
     )
 
+    # Lineage / audit fields (MVP-107)
+    model_provider: str = Field(default="", description="LLM provider used (e.g. openai)")
+    model_id: str = Field(default="", description="LLM model identifier (e.g. gpt-5-mini)")
+    prompt_sha: str = Field(default="", description="SHA-256[:12] of the system prompt")
+    taric_version: str = Field(default="", description="TARIC dataset version date")
+    agreement_version: Optional[str] = Field(default=None, description="Trade agreement version")
+    decided_at: datetime = Field(default_factory=datetime.now, description="Timestamp of decision")
+    correlation_id: str = Field(default="", description="Session correlation ID")
+
     @computed_field  # type: ignore[misc]
     @property
     def qualifies_preferential(self) -> Optional[bool]:
@@ -445,6 +462,14 @@ class ValuationResult(BaseModel):
     # Detailed calculation info
     exchange_rate_used: Optional[Decimal] = None
     breakdown: Optional[ValuationBreakdown] = None
+
+    # Lineage / audit fields (MVP-107)
+    model_provider: str = Field(default="", description="LLM provider used (e.g. openai)")
+    model_id: str = Field(default="", description="LLM model identifier (e.g. gpt-5-mini)")
+    prompt_sha: str = Field(default="", description="SHA-256[:12] of the system prompt")
+    taric_version: str = Field(default="", description="TARIC dataset version date")
+    decided_at: datetime = Field(default_factory=datetime.now, description="Timestamp of decision")
+    correlation_id: str = Field(default="", description="Session correlation ID")
 
 
 class InvoiceAnalysis(BaseModel):

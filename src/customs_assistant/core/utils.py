@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import logging
 from typing import Any, Callable, Coroutine, TypeVar, Collection
 
@@ -144,3 +145,15 @@ async def with_timeout(coro: Coroutine[Any, Any, T], seconds: int) -> T:
         ``asyncio.TimeoutError`` if *coro* doesn't complete in time.
     """
     return await asyncio.wait_for(coro, timeout=seconds)
+
+
+def compute_prompt_sha(prompt_text: str) -> str:
+    """Compute a short SHA-256 fingerprint of a prompt string.
+
+    Args:
+        prompt_text: The full system prompt text.
+
+    Returns:
+        The first 12 hex characters of the SHA-256 digest.
+    """
+    return hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()[:12]
