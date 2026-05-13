@@ -551,7 +551,6 @@ async def get(msg_id: int, session):
         error_msg, cid = friendly_error(
             e, extra_context="/chat/process/{msg_id}"
         )
-        logger.error(f"Error in /chat/process/{msg_id}: {error_msg}", exc_info=True)
         messages.update({"content": error_msg}, msg_id)
         return ChatMessage(messages.get(msg_id)), ErrorState(error_msg, cid)
 
@@ -986,7 +985,6 @@ async def post(files: list[UploadFile], session):
         return FileQueueList(session_id=session_id)
     except Exception as e:
         user_msg, cid = friendly_error(e, extra_context="/batch/upload")
-        logger.error(f"Error in /batch/upload: {user_msg}", exc_info=True)
         return ErrorState(user_msg, cid)
 
 
@@ -1043,7 +1041,6 @@ async def post(session):
         return UploadProgressContainer(job_id)
     except Exception as e:
         user_msg, cid = friendly_error(e, extra_context="/batch/process")
-        logger.error(f"Error in /batch/process: {user_msg}", exc_info=True)
         return ErrorState(user_msg, cid)
 
 

@@ -70,11 +70,10 @@ def log_error(
         extra_context: Optional extra context string (e.g. endpoint path).
     """
     log = logger_instance or logger
-    tb = traceback.format_exc()
+    tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
     ctx = f" [{extra_context}]" if extra_context else ""
     log.error(
         f"Error code: {correlation_id}{ctx}\n{tb}",
-        exc_info=False,  # Already captured above to avoid double tracebacks
     )
 
 

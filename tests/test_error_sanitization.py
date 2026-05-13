@@ -143,6 +143,28 @@ class TestFriendlyError:
 # Integration tests for route-level error handling
 # ---------------------------------------------------------------------------
 
+_skip_if_no_fasthtml = pytest.mark.skipif(
+    not pytest.importorskip("fasthtml", reason="fasthtml not installed"),
+    reason="Requires fasthtml package",
+)
+
+
+def _can_import_fasthtml() -> bool:
+    try:
+        import fasthtml  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _can_import_app_main() -> bool:
+    try:
+        import app.main  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 @pytest.fixture
 def mock_assistant_process_error():
     """Mock assistant.process_message to raise a simulated LLM error."""
@@ -152,6 +174,7 @@ def mock_assistant_process_error():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(not _can_import_fasthtml(), reason="Requires fasthtml package")
 async def test_chat_process_does_not_leak_traceback(mock_assistant_process_error):
     """MVP-102 acceptance test.
 
@@ -200,6 +223,7 @@ async def test_chat_process_does_not_leak_traceback(mock_assistant_process_error
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(not _can_import_fasthtml(), reason="Requires fasthtml package")
 async def test_batch_process_does_not_leak_traceback():
     """When batch_processor.submit_job raises, the response must be sanitized."""
     from app.errors import friendly_error
@@ -217,6 +241,7 @@ async def test_batch_process_does_not_leak_traceback():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(not _can_import_fasthtml(), reason="Requires fasthtml package")
 async def test_batch_stream_sanitizes_sse_error():
     """SSE error events must contain sanitized messages, never tracebacks."""
     import json
