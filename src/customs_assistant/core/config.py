@@ -150,6 +150,11 @@ class CustomsConfig(BaseModel):
         default=int(os.getenv("CUSTOMS_METHOD_BC_DAYS", "90"))
     )
 
+    # LLM timeout (seconds per call)
+    llm_timeout_seconds: int = Field(
+        default=int(os.getenv("CUSTOMS_LLM_TIMEOUT_SECONDS", "30"))
+    )
+
     # ECB Exchange Rates
     ecb: ECBConfig = Field(default_factory=ECBConfig)
 

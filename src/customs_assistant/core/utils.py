@@ -1,30 +1,146 @@
 import asyncio
 import logging
+from typing import Any, Callable, Coroutine, TypeVar, Collection
 
 logger = logging.getLogger(__name__)
 
+T = TypeVar("T")
 
-async def retry_async(coro_func, *args, max_retries: int = 3, base_delay: float = 1.0, **kwargs):
+DEFAULT_RETRYABLE_EXCEPTIONS: tuple[type[Exception], ...] = ()
+
+RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+
+
+async def retry_async(
+    coro_func: Callable[..., Coroutine[Any, Any, T]],
+    *args: Any,
+    max_retries: int = 3,
+    base_delay: float = 1.0,
+    retryable_exceptions: Collection[type[Exception]] = (),
+    **kwargs: Any,
+) -> T:
+    """Retry an async function with exponential backoff.
+
+    Args:
+        coro_func: Async callable to invoke.
+        *args: Positional arguments forwarded to *coro_func*.
+        max_retries: Maximum number of attempts (including the first).
+        base_delay: Starting backoff delay in seconds (doubles each retry).
+        retryable_exceptions: Additional exception types that should trigger a
+            retry.  The function also retries on built-in transient signals
+            (429 / 5xx HTTP status codes, ``httpx.TimeoutException``, etc.).
+        **kwargs: Keyword arguments forwarded to *coro_func*.
+
+    Returns:
+        The return value of *coro_func* on the first successful attempt.
+
+    Raises:
+        The last exception encountered after all retries are exhausted.
     """
-    Retry an async function with exponential backoff.
-    Handles transient LLM errors like rate limits, timeouts, etc.
-    """
-    last_exception = None
+    retryable_set = set(retryable_exceptions)
+    last_exception: Exception | None = None
+
     for attempt in range(max_retries):
         try:
             return await coro_func(*args, **kwargs)
         except Exception as e:
             last_exception = e
-            error_str = str(e).lower()
-            # Only retry on transient errors
-            is_transient = any(x in error_str for x in [
-                'rate limit', 'timeout', 'connection', '429', '503', '502', '500',
-                'temporarily', 'overloaded', 'capacity', 'internal_server_error',
-                'service unavailable'
-            ])
-            if not is_transient or attempt == max_retries - 1:
+
+            if _is_retryable(e, retryable_set) and attempt < max_retries - 1:
+                delay = base_delay * (2**attempt)
+                logger.warning(
+                    "Transient error (attempt %d/%d): %s. Retrying in %.1fs…",
+                    attempt + 1,
+                    max_retries,
+                    e,
+                    delay,
+                )
+                await asyncio.sleep(delay)
+            else:
                 raise
-            delay = base_delay * (2 ** attempt)
-            logger.warning(f"Transient error (attempt {attempt + 1}/{max_retries}): {e}. Retrying in {delay}s...")
-            await asyncio.sleep(delay)
+
     raise last_exception
+
+
+def _is_retryable(
+    exc: Exception,
+    extra_types: set[type[Exception]],
+) -> bool:
+    """Determine whether an exception represents a transient failure.
+
+    Checks for:
+    - ``httpx.TimeoutException``
+    - OpenAI ``RateLimitError`` and ``APIStatusError`` (429 / 5xx)
+    - Anthropic ``RateLimitError`` and ``APIStatusError``
+    - Google ``genai_errors`` where applicable
+    - ``ConnectionError`` / ``OSError`` subclasses
+    - Any type explicitly passed in *extra_types*
+    """
+    exc_type = type(exc)
+
+    if exc_type in extra_types or issubclass(exc_type, tuple(extra_types)):
+        return True
+
+    if issubclass(exc_type, (ConnectionError, OSError)):
+        return True
+
+    # Generic check: any exception with a status_code in the retryable range
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int) and status in RETRYABLE_STATUS_CODES:
+        return True
+
+    exc_name = exc_type.__module__ + "." + exc_type.__qualname__
+
+    # httpx TimeoutException
+    if "httpx" in exc_name and "timeout" in exc_name.lower():
+        return True
+
+    # OpenAI errors
+    if "openai" in exc_name:
+        status = getattr(exc, "status_code", None)
+        if "RateLimitError" in exc_name:
+            return True
+        if "APIStatusError" in exc_name and status in RETRYABLE_STATUS_CODES:
+            return True
+
+    # Anthropic errors
+    if "anthropic" in exc_name:
+        status = getattr(exc, "status_code", None)
+        if "RateLimitError" in exc_name:
+            return True
+        if "APIStatusError" in exc_name and status in RETRYABLE_STATUS_CODES:
+            return True
+
+    # Fallback: inspect error message for known transient keywords
+    error_str = str(exc).lower()
+    return any(
+        kw in error_str
+        for kw in (
+            "rate limit",
+            "timeout",
+            "429",
+            "503",
+            "502",
+            "500",
+            "temporarily",
+            "overloaded",
+            "capacity",
+            "service unavailable",
+        )
+    )
+
+
+async def with_timeout(coro: Coroutine[Any, Any, T], seconds: int) -> T:
+    """Wrap a coroutine with an overall timeout.
+
+    Args:
+        coro: The awaitable to wrap.
+        seconds: Maximum wall-clock time in seconds.
+
+    Returns:
+        The return value of *coro*.
+
+    Raises:
+        ``asyncio.TimeoutError`` if *coro* doesn't complete in time.
+    """
+    return await asyncio.wait_for(coro, timeout=seconds)

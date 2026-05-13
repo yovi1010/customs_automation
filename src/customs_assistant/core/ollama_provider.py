@@ -15,10 +15,13 @@ Speed: Depends on your hardware (GPU recommended)
 
 import os
 import json
+import asyncio
 import logging
 from typing import Optional
 
 from customs_assistant.core.llm_providers import BaseLLMProvider
+from customs_assistant.core.config import get_config
+from customs_assistant.core.utils import retry_async, with_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -74,38 +77,43 @@ class OllamaProvider(BaseLLMProvider):
         tools: Optional[list] = None,
     ) -> str:
         """Generate response using Ollama API."""
-        import asyncio
-        
-        messages = []
+        return await self._call_with_retry(
+            self._generate_ollama, prompt, system, temperature, max_tokens, json_mode,
+        )
+
+    async def _generate_ollama(
+        self,
+        prompt: str,
+        system: Optional[str],
+        temperature: float,
+        max_tokens: int,
+        json_mode: bool,
+    ) -> str:
+        messages: list[dict] = []
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
-        
-        # Build options
-        options = {
+
+        options: dict = {
             "temperature": temperature,
             "num_predict": max_tokens,
         }
-        
-        # For JSON mode, add format constraint (Ollama supports this)
         format_param = "json" if json_mode else None
-        
+
+        def _generate():
+            kwargs: dict = {
+                "model": self.model,
+                "messages": messages,
+                "options": options,
+                "stream": False,
+            }
+            if format_param:
+                kwargs["format"] = format_param
+            return self.client.chat(**kwargs)
+
         try:
-            # Ollama client is synchronous, run in thread
-            def _generate():
-                kwargs = {
-                    "model": self.model,
-                    "messages": messages,
-                    "options": options,
-                    "stream": False,
-                }
-                if format_param:
-                    kwargs["format"] = format_param
-                return self.client.chat(**kwargs)
-            
             response = await asyncio.to_thread(_generate)
             return response["message"]["content"]
-            
         except Exception as e:
             logger.error(f"Ollama generation failed: {e}")
             raise
