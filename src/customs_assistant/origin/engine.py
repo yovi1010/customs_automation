@@ -3,6 +3,7 @@ Origin Determination Engine
 Simplified version for unified customs assistant.
 """
 
+import asyncio
 import os
 import re
 import json
@@ -24,6 +25,7 @@ from customs_assistant.core.models import (
     ChapterToleranceInfo,
     OriginRequest,
     OriginFlowResult,
+    NonPreferentialResult,
 )
 from customs_assistant.origin.non_preferential_lite import determine_non_preferential_origin
 from customs_assistant.core.llm_providers import get_llm_provider
@@ -1133,6 +1135,46 @@ RULES:
     # ORIG-009: Trade-direction-aware entry point
     # =========================================================================
 
+    async def _run_non_pref_alongside(
+        self,
+        request: OriginRequest,
+        label_prefix: str,
+    ) -> NonPreferentialResult:
+        """Run non-preferential origin assessment (MVP-206 always-run).
+
+        Called alongside preferential determination so that
+        ``OriginFlowResult.non_preferential_result`` is populated regardless
+        of whether preferential status is confirmed.
+
+        Args:
+            request: The origin request with product/country info.
+            label_prefix: Context label (e.g. "import" or "export").
+
+        Returns:
+            NonPreferentialResult from the Art. 60 LLM call.
+        """
+        try:
+            return await determine_non_preferential_origin(
+                product_description=f"HS {request.hs_code} ({label_prefix}) from/to {request.partner_country}",
+                hs_code=request.hs_code,
+                manufacturing_description=request.manufacturing_description or "",
+                bom=str(request.bom_provided) if request.bom_provided else None,
+                source_country=request.partner_country or None,
+            )
+        except Exception as e:
+            logger.warning("Non-preferential origin assessment failed: %s", e)
+            return NonPreferentialResult(
+                origin_country="undetermined",
+                origin_country_name="Undetermined",
+                rule_applied="Art. 60 — assessment failed",
+                processing_assessment="LLM call failed",
+                is_substantial=False,
+                confidence="low",
+                confidence_reasoning=f"Assessment failed: {e}",
+                explanation="Non-preferential origin could not be determined due to a technical error.",
+                art_61_check="",
+            )
+
     async def determine_origin(self, request: OriginRequest) -> OriginFlowResult:
         """Top-level entry point for structured origin determination.
 
@@ -1236,6 +1278,9 @@ RULES:
                     ),
                 )
 
+            # MVP-206: Run non-preferential alongside preferential confirmation
+            np_result = await self._run_non_pref_alongside(request, "import")
+
             # Direct transport confirmed → preferential
             if request.direct_transport:
                 return OriginFlowResult(
@@ -1249,6 +1294,7 @@ RULES:
                         f"travelled directly from {request.partner_country}. "
                         "Preferential tariff treatment applies."
                     ),
+                    non_preferential_result=np_result,
                 )
 
             # Goods transited through third country → preferential with warning
@@ -1268,6 +1314,7 @@ RULES:
                     f"did not travel directly from {request.partner_country}. "
                     f"{transport_warning}"
                 ),
+                non_preferential_result=np_result,
             )
 
         # Step 3b — No proof, consult not yet answered
@@ -1320,10 +1367,14 @@ RULES:
                 else ""
             )
         )
-        origin_result = await self.query(
-            hs_code=request.hs_code,
-            question=question,
-            language=request.language or "en",
+        # MVP-206: Run non-preferential alongside PSR analysis
+        origin_result, np_result = await asyncio.gather(
+            self.query(
+                hs_code=request.hs_code,
+                question=question,
+                language=request.language or "en",
+            ),
+            self._run_non_pref_alongside(request, "import"),
         )
         if origin_result.status == "likely_qualifies":
             flow_status = "preferential"
@@ -1341,6 +1392,7 @@ RULES:
             origin_result=origin_result,
             warnings=all_warnings,
             explanation=origin_result.explanation,
+            non_preferential_result=np_result,
         )
 
     async def _export_flow(self, request: OriginRequest) -> OriginFlowResult:
@@ -1419,10 +1471,14 @@ RULES:
                 else ""
             )
         )
-        origin_result = await self.query(
-            hs_code=request.hs_code,
-            question=question,
-            language=request.language or "en",
+        # MVP-206: Run non-preferential alongside PSR analysis
+        origin_result, np_result = await asyncio.gather(
+            self.query(
+                hs_code=request.hs_code,
+                question=question,
+                language=request.language or "en",
+            ),
+            self._run_non_pref_alongside(request, "export"),
         )
 
         # Step 2: requires_more_info - propagate with next_field if available
@@ -1498,6 +1554,7 @@ RULES:
                     f"Goods qualify for preferential origin under {agreement_name} "
                     "and proof of origin is available. Preferential treatment can be claimed at destination."
                 ),
+                non_preferential_result=np_result,
             )
 
         # Step 4b: No proof → non_preferential
