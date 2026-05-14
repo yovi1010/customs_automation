@@ -65,6 +65,9 @@ class ValuationSubStage(str, Enum):
     ASK_DEDUCTIONS = "ask_deductions"
     ASK_RELATIONSHIP = "ask_relationship"
     ASK_TRANSFER_PRICING = "ask_transfer_pricing"
+    ASK_ASSISTS_CHECK = "ask_assists_check"  # MVP-207: Art. 71(1)(b)(ii)
+    ASK_ROYALTIES_CHECK = "ask_royalties_check"  # MVP-207: Art. 71(1)(c)
+    ASK_RELATED_PARTY_CHECK = "ask_related_party_check"  # MVP-207: Art. 71(1)(a)
     ASK_METHOD_D = "ask_method_d"
     ASK_METHOD_E = "ask_method_e"
     CALCULATE = "calculate"
@@ -459,6 +462,32 @@ class RegulatoryWarning(BaseModel):
 # ============================================================================
 
 
+class ValuationCondition(BaseModel):
+    """A single valuation condition check (Art. 71 UCC).
+
+    Records the user's answer to one of the three condition questions,
+    along with the monetary value (if applicable) and an optional note
+    for the audit trail.
+    """
+
+    condition_type: str = Field(
+        ...,
+        description="One of 'assists', 'royalties', or 'related_party'",
+    )
+    applies: bool = Field(
+        ...,
+        description="Whether this condition applies to the transaction",
+    )
+    value: Optional[Decimal] = Field(
+        default=None,
+        description="Monetary value (EUR) if applicable. None for related_party.",
+    )
+    note: str = Field(
+        default="",
+        description="Optional explanation or justification for the audit trail",
+    )
+
+
 class ValuationStep(BaseModel):
     """A single step in the customs value calculation audit trail."""
 
@@ -506,6 +535,12 @@ class ValuationResult(BaseModel):
 
     # Duty expression (specific/compound duties parsed from TARIC)
     duty_expression: Optional["DutyExpression"] = Field(default=None, description="Parsed DutyExpression for specific/compound duties")
+
+    # MVP-207: Valuation conditions audit trail
+    valuation_conditions: list["ValuationCondition"] = Field(
+        default_factory=list,
+        description="Recorded answers to assists/royalties/related-party checks (Art. 71 UCC)",
+    )
 
     # Lineage / audit fields (MVP-107)
     model_provider: str = Field(default="", description="LLM provider used (e.g. openai)")
@@ -563,6 +598,14 @@ class ConversationContext(BaseModel):
     invoice_value: Optional[float] = None
     currency: str = "EUR"
     incoterm: Optional[str] = None
+
+    # MVP-207: Valuation conditions (Art. 71 UCC)
+    assists_applies: Optional[bool] = None
+    assists_value: Optional[Decimal] = None
+    royalties_applies: Optional[bool] = None
+    royalties_value: Optional[Decimal] = None
+    related_party: Optional[bool] = None
+    related_party_justified: Optional[bool] = None
 
     # Method D/E data collection (stored as dicts, deserialized in conversation handler)
     method_d_data: Optional[dict] = None

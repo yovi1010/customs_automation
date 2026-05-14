@@ -847,7 +847,205 @@ class ConversationHandler:
         if not session.item.country_of_origin:
             return self._ask_for_origin(session)
 
+        # After transfer pricing, check assists
+        return self._ask_assists_check(session)
+
+    def _handle_assists_check(
+        self, session: SessionState, message: str
+    ) -> AssistantResponse:
+        """MVP-207: Handle user's response to the assists question (Art. 71(1)(b)(ii))."""
+        ctx = session.conversation_context
+        msg = message.lower().strip()
+
+        # Use startswith to handle compound responses like "yes, 5000 EUR"
+        applies = msg.startswith(("yes", "y"))
+
+        ctx.assists_applies = applies
+
+        if applies:
+            import re
+            value_match = re.search(r"(\d+(?:\.\d+)?)", message.replace(",", ""))
+            assists_value = Decimal(value_match.group(1)) if value_match else None
+            ctx.assists_value = assists_value
+        else:
+            ctx.assists_value = Decimal("0")
+
+        session.valuation_substage = ValuationSubStage.ASK_ROYALTIES_CHECK
+        from customs_assistant.valuation.conditions import ROYALTIES_QUESTION
+
+        return AssistantResponse(
+            stage=SessionStage.VALUATION,
+            message="",
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            origin=session.origin,
+            needs_input=True,
+            input_prompt=ROYALTIES_QUESTION,
+        )
+
+    def _handle_royalties_check(
+        self, session: SessionState, message: str
+    ) -> AssistantResponse:
+        """MVP-207: Handle user's response to the royalties question (Art. 71(1)(c))."""
+        ctx = session.conversation_context
+        msg = message.lower().strip()
+
+        applies = msg.startswith(("yes", "y"))
+
+        ctx.royalties_applies = applies
+
+        if applies:
+            import re
+            value_match = re.search(r"(\d+(?:\.\d+)?)", message.replace(",", ""))
+            royalties_value = Decimal(value_match.group(1)) if value_match else None
+            ctx.royalties_value = royalties_value
+        else:
+            ctx.royalties_value = Decimal("0")
+
+        session.valuation_substage = ValuationSubStage.ASK_RELATED_PARTY_CHECK
+        from customs_assistant.valuation.conditions import RELATED_PARTY_QUESTION
+
+        return AssistantResponse(
+            stage=SessionStage.VALUATION,
+            message="",
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            origin=session.origin,
+            needs_input=True,
+            input_prompt=RELATED_PARTY_QUESTION,
+        )
+
+    async def _handle_related_party_check(
+        self, session: SessionState, message: str
+    ) -> AssistantResponse:
+        """MVP-207: Handle user's response to the related-party question (Art. 70(3)(a)).
+
+        After recording the answer, builds a ValuationInput with all three
+        condition answers injected (assists, royalties, related-party) and
+        triggers the full valuation calculation.
+        """
+        ctx = session.conversation_context
+        msg = message.lower().strip()
+
+        is_related = msg.startswith(("yes", "y"))
+        ctx.related_party = is_related
+
+        if is_related:
+            # Detect whether the user indicates the price is acceptable.
+            # Keywords cover: "transfer pricing study", "arm's length",
+            # "price not influenced", "circumstances of the sale",
+            # "acceptable price", "justified", "independent"
+            justified = any(
+                keyword in message.lower()
+                for keyword in (
+                    "circumstances",
+                    "justif",
+                    "independent",
+                    "arm's length",
+                    "transfer pricing",
+                    "price is acceptable",
+                    "price acceptable",
+                    "not influenced",
+                    "not affected",
+                )
+            )
+            ctx.related_party_justified = justified
+        else:
+            ctx.related_party_justified = None
+
+        session.valuation_substage = None
+
+        if not session.item.country_of_origin:
+            return self._ask_for_origin(session)
+
+        # Build ValuationInput with all three condition answers injected
+        val_input = self._build_val_input_with_conditions(session)
+
+        # Run valuation calculation with condition-enriched input
         return await self._run_valuation_calculation(session, val_input)
+
+    def _build_val_input_with_conditions(
+        self, session: SessionState
+    ) -> ValuationInput:
+        """Build ValuationInput from session state, injecting condition answers.
+
+        Populates:
+        - additions.assists from conversation_context.assists_value
+        - additions.royalties from conversation_context.royalties_value
+        - buyer_seller_related / relationship_justified from context
+        """
+        ctx = session.conversation_context
+        val_input = self._get_or_create_valuation_input(session)
+
+        if ctx.assists_applies and ctx.assists_value:
+            val_input.additions.assists = ctx.assists_value
+
+        if ctx.royalties_applies and ctx.royalties_value:
+            val_input.additions.royalties = ctx.royalties_value
+
+        val_input.buyer_seller_related = ctx.related_party or False
+        val_input.relationship_justified = ctx.related_party_justified or False
+
+        return val_input
+
+    def _populate_condition_audit(
+        self, val_result: ValuationResult, session: SessionState
+    ) -> None:
+        """MVP-207: Record valuation condition answers on the result.
+
+        Reads the conversation context for assists, royalties, and related-party
+        answers and appends them to ``val_result.valuation_conditions`` as
+        ``ValuationCondition`` instances for the audit trail.
+        """
+        from customs_assistant.core.models import ValuationCondition
+
+        ctx = session.conversation_context
+        conditions: list[ValuationCondition] = []
+
+        if ctx.assists_applies is not None:
+            note = (
+                f"Assists {'apply' if ctx.assists_applies else 'do not apply'} "
+                f"(Art. 71(1)(b)(ii))."
+            )
+            if ctx.assists_value:
+                note += f" Value: {ctx.assists_value} EUR."
+            conditions.append(ValuationCondition(
+                condition_type="assists",
+                applies=ctx.assists_applies,
+                value=ctx.assists_value,
+                note=note,
+            ))
+
+        if ctx.royalties_applies is not None:
+            note = (
+                f"Royalties {'are' if ctx.royalties_applies else 'are not'} "
+                f"a condition of sale (Art. 71(1)(c))."
+            )
+            if ctx.royalties_value:
+                note += f" Value: {ctx.royalties_value} EUR."
+            conditions.append(ValuationCondition(
+                condition_type="royalties",
+                applies=ctx.royalties_applies,
+                value=ctx.royalties_value,
+                note=note,
+            ))
+
+        if ctx.related_party is not None:
+            justified = ctx.related_party_justified
+            if ctx.related_party and justified:
+                note = "Related-party relationship confirmed and price justified. Method A may apply (Art. 70(3)(a))."
+            elif ctx.related_party and not justified:
+                note = "Related-party relationship confirmed but price NOT justified. Method A blocked (Art. 70(3)(a))."
+            else:
+                note = "Parties are not related. Method A applies."
+            conditions.append(ValuationCondition(
+                condition_type="related_party",
+                applies=ctx.related_party,
+                note=note,
+            ))
+
+        if conditions:
+            val_result.valuation_conditions = conditions
 
     async def _handle_method_d_substage(
         self, session: SessionState, message: str
@@ -1049,6 +1247,21 @@ class ConversationHandler:
             is_preferential,
         )
 
+    def _ask_assists_check(self, session: SessionState) -> AssistantResponse:
+        """MVP-207: Start the three-condition valuation check (assists, royalties, related party)."""
+        from customs_assistant.valuation.conditions import ASSISTS_QUESTION
+
+        session.valuation_substage = ValuationSubStage.ASK_ASSISTS_CHECK
+        return AssistantResponse(
+            stage=SessionStage.VALUATION,
+            message="",
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            origin=session.origin,
+            needs_input=True,
+            input_prompt=ASSISTS_QUESTION,
+        )
+
     def _ask_for_origin(self, session: SessionState) -> AssistantResponse:
         msg = "I need to know the **Country of Origin** to calculate duties correctly. Please specify it (e.g. China, UK)."
         return AssistantResponse(
@@ -1080,6 +1293,16 @@ class ConversationHandler:
 
         if current_substage == ValuationSubStage.ASK_TRANSFER_PRICING:
             return await self._handle_transfer_pricing_substage(session, message)
+
+        # MVP-207: Valuation condition substages
+        if current_substage == ValuationSubStage.ASK_ASSISTS_CHECK:
+            return self._handle_assists_check(session, message)
+
+        if current_substage == ValuationSubStage.ASK_ROYALTIES_CHECK:
+            return self._handle_royalties_check(session, message)
+
+        if current_substage == ValuationSubStage.ASK_RELATED_PARTY_CHECK:
+            return await self._handle_related_party_check(session, message)
 
         if message.lower() in ["skip", "no", "n"]:
             session.stage = SessionStage.COMPLETE
@@ -1197,6 +1420,9 @@ class ConversationHandler:
         val_result = await self.valuation_orchestrator.calculate(
             val_input, session.item
         )
+
+        # MVP-207: Populate valuation condition audit trail from conversation context
+        self._populate_condition_audit(val_result, session)
 
         # --- Detect Method D/E sentinel results ---
         if val_result.valuation_method == METHOD_AWAITING_D:
