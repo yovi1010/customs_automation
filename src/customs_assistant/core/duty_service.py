@@ -7,11 +7,40 @@ import logging
 import asyncio
 import httpx
 import defusedxml.ElementTree as ET
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, List
 
+from customs_assistant.core.models import RegulatoryWarning
+
 logger = logging.getLogger(__name__)
+
+
+# Measure type IDs that require regulatory warnings (MVP-203)
+ADD_MEASURE_TYPES = {552, 554}
+QUOTA_MEASURE_TYPES = {122, 123}
+PROHIBITION_MEASURE_TYPES = {277, 410, 430, 477}
+REGULATORY_MEASURE_TYPES = ADD_MEASURE_TYPES | QUOTA_MEASURE_TYPES | PROHIBITION_MEASURE_TYPES
+
+MEASURE_TYPE_LABELS: dict[int, str] = {
+    552: "Anti-dumping duty",
+    554: "Countervailing duty",
+    122: "Tariff-rate quota",
+    123: "Tariff-rate quota",
+    277: "Prohibition/restriction",
+    410: "Prohibition/restriction",
+    430: "Prohibition/restriction",
+    477: "Prohibition/restriction",
+}
+
+
+@dataclass
+class DutyResult:
+    """Result of a duty rate query including regulatory warnings."""
+
+    rate: Optional[float] = None
+    warnings: List[RegulatoryWarning] = field(default_factory=list)
 
 # TARIC SOAP API Endpoint
 TARIC_API_URL = "https://ec.europa.eu/taxation_customs/dds2/taric/services/goods"
@@ -100,6 +129,117 @@ class TaricDutyService:
                     await asyncio.sleep(1)
 
         return None
+
+    async def get_duty_rate_with_warnings(
+        self, taric_code: str, origin_country: str
+    ) -> DutyResult:
+        """
+        Fetch the applicable duty rate and regulatory warnings for ADD/CVD,
+        quotas, and prohibitions.
+
+        Args:
+            taric_code: 10-digit TARIC code.
+            origin_country: ISO 3166-1 alpha-2 country code.
+
+        Returns:
+            DutyResult with rate and regulatory_warnings fields.
+        """
+        rate = await self.get_duty_rate(taric_code, origin_country)
+
+        warnings: List[RegulatoryWarning] = []
+        if taric_code and len(taric_code) >= 10:
+            try:
+                warnings = await self._fetch_regulatory_warnings(taric_code, origin_country)
+            except Exception as e:
+                logger.warning(f"Failed to fetch regulatory warnings for {taric_code}: {e}")
+
+        return DutyResult(rate=rate, warnings=warnings)
+
+    async def _fetch_regulatory_warnings(
+        self, taric_code: str, origin_country: str
+    ) -> List[RegulatoryWarning]:
+        """
+        Scan TARIC measures for anti-dumping, quota, and prohibition types.
+
+        Args:
+            taric_code: 10-digit TARIC code.
+            origin_country: ISO 3166-1 alpha-2 country code.
+
+        Returns:
+            List of RegulatoryWarning for any flagged measure types.
+        """
+        soap_body = self._build_soap_request_measures(taric_code, origin_country)
+        headers = {
+            "Content-Type": "text/xml;charset=UTF-8",
+            "User-Agent": "CustomsAssistant/1.0",
+        }
+
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(
+                    TARIC_API_URL, content=soap_body, headers=headers, timeout=15
+                )
+
+            if response.status_code != 200:
+                logger.warning(f"Failed to fetch measures for warnings: {response.status_code}")
+                return []
+
+            return self._parse_regulatory_warnings(response.text)
+
+        except Exception as e:
+            logger.warning(f"Error fetching regulatory warnings: {e}")
+            return []
+
+    @staticmethod
+    def _parse_regulatory_warnings(xml_content: str) -> List[RegulatoryWarning]:
+        """Parse SOAP measures response and extract regulatory warnings.
+
+        Scans for measure blocks with type IDs matching ADD/CVD, quotas,
+        and prohibitions.
+
+        Args:
+            xml_content: Raw SOAP XML response body.
+
+        Returns:
+            List of RegulatoryWarning for any flagged measure types.
+        """
+        warnings: List[RegulatoryWarning] = []
+        seen_type_ids: set[int] = set()
+
+        try:
+            root = ET.fromstring(xml_content)
+        except ET.ParseError:
+            logger.warning("Malformed XML in regulatory warnings parse")
+            return []
+
+        for measure in root.iter():
+            if measure.tag.endswith("measure"):
+                measure_type_id = _find_int(measure, "measureTypeId")
+                if measure_type_id is None:
+                    continue
+
+                if measure_type_id not in REGULATORY_MEASURE_TYPES:
+                    continue
+
+                if measure_type_id in seen_type_ids:
+                    continue
+
+                seen_type_ids.add(measure_type_id)
+
+                oj_ref = _find_text(measure, "regulationOjRef") or _find_text(measure, "measureOjRef")
+
+                manufacturer_required = measure_type_id in ADD_MEASURE_TYPES
+
+                label = MEASURE_TYPE_LABELS.get(measure_type_id, f"Measure type {measure_type_id}")
+
+                warnings.append(RegulatoryWarning(
+                    measure_type_id=measure_type_id,
+                    label=label,
+                    regulation_oj_ref=oj_ref,
+                    manufacturer_required=manufacturer_required,
+                ))
+
+        return warnings
 
     async def check_declarable(self, taric_code: str) -> bool:
         """
@@ -367,3 +507,22 @@ class TaricDutyService:
         elif isinstance(node, list):
             for item in node:
                 self._extract_codes_recursive(item, prefix, results)
+
+
+def _find_text(node, tag_name: str) -> Optional[str]:
+    """Find text content of a child element by tag name suffix (namespace-tolerant)."""
+    for elem in node.iter():
+        if elem.tag.endswith(tag_name) and elem.text:
+            return elem.text.strip()
+    return None
+
+
+def _find_int(node, tag_name: str) -> Optional[int]:
+    """Find an integer-valued child element by tag name suffix."""
+    text = _find_text(node, tag_name)
+    if text is not None:
+        try:
+            return int(text)
+        except (ValueError, TypeError):
+            pass
+    return None

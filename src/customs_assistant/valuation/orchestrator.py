@@ -1007,7 +1007,22 @@ class ValuationOrchestrator:
             return result
 
         try:
-            duty_rate_float = await self.duty_service.get_duty_rate(taric_code, origin_country)
+            duty_result = await self.duty_service.get_duty_rate_with_warnings(taric_code, origin_country)
+            duty_rate_float = duty_result.rate
+
+            # Surface regulatory warnings (ADD/CVD, quotas, prohibitions)
+            if duty_result.warnings:
+                result.regulatory_warnings = duty_result.warnings
+                for w in duty_result.warnings:
+                    msg = (
+                        f"WARNING: {w.label} (measure type {w.measure_type_id}) applies to "
+                        f"TARIC {taric_code} / Origin {origin_country}"
+                    )
+                    if w.regulation_oj_ref:
+                        msg += f" — OJ Ref: {w.regulation_oj_ref}"
+                    if w.manufacturer_required:
+                        msg += ". Manufacturer name REQUIRED for declaration."
+                    result.notes.append(msg)
 
             if duty_rate_float == -1.0:
                 # Specific / compound duty detected — cannot auto-calculate, flag for manual review

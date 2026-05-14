@@ -417,6 +417,20 @@ class OriginFlowResult(BaseModel):
 
 
 # ============================================================================
+# Regulatory Warning Models (MVP-203)
+# ============================================================================
+
+
+class RegulatoryWarning(BaseModel):
+    """A regulatory warning surfaced from TARIC measures (ADD/CVD, quotas, restrictions)."""
+
+    measure_type_id: int = Field(..., description="TARIC measure type ID (e.g. 552 for anti-dumping)")
+    label: str = Field(..., description="Human-readable label for the measure type")
+    regulation_oj_ref: Optional[str] = Field(default=None, description="OJ reference for the regulation")
+    manufacturer_required: bool = Field(default=False, description="Whether a manufacturer name is required for declaration")
+
+
+# ============================================================================
 # Valuation Models
 # ============================================================================
 
@@ -462,6 +476,9 @@ class ValuationResult(BaseModel):
     # Detailed calculation info
     exchange_rate_used: Optional[Decimal] = None
     breakdown: Optional[ValuationBreakdown] = None
+
+    # Regulatory warnings (ADD/CVD, quotas, prohibitions)
+    regulatory_warnings: list[RegulatoryWarning] = Field(default_factory=list)
 
     # Lineage / audit fields (MVP-107)
     model_provider: str = Field(default="", description="LLM provider used (e.g. openai)")
