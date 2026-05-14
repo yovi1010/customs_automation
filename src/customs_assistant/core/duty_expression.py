@@ -9,7 +9,7 @@ The parser extracts structured ``DutyExpression`` objects from the
 ``<measure_components>`` elements in a TARIC SOAP response.  This replaces
 the previous sentinel ``-1.0`` that was returned for any non-percentage duty.
 
-MVP scope (CA-301 subset):
+MVP scope (MVP-204):
 - Parse and display the expression string.
 - Auto-compute only when user-provided quantity matches the duty unit.
 - No Meursing codes (deferred).
@@ -20,7 +20,7 @@ from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +75,8 @@ QUALIFIER_UNITS: dict[str, str] = {
 
 
 class DutyExpression(BaseModel):
+    model_config = ConfigDict(use_enum_values=True)
+
     duty_type: DutyType = Field(..., description="Whether the duty is ad valorem, specific, or compound")
     advalorem_pct: Optional[Decimal] = Field(
         default=None,
@@ -90,9 +92,6 @@ class DutyExpression(BaseModel):
         description="Human-readable unit, e.g. '/100 kg'. None for ad valorem duties.",
     )
     raw_text: Optional[str] = Field(default=None, description="Original duty expression text from TARIC")
-
-    class Config:
-        use_enum_values = True
 
 
 def _find_text_in_element(node: Any, tag_name: str) -> Optional[str]:

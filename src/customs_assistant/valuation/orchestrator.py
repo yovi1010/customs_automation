@@ -8,8 +8,9 @@ Orchestrates the customs valuation process, handling:
 
 import logging
 import json
+import hashlib
 from decimal import Decimal
-from datetime import date, timedelta, datetime
+from datetime import date, timedelta, datetime, timezone
 from typing import Optional, List, Dict, Any, Union
 
 from customs_assistant.core.models import (
@@ -88,6 +89,12 @@ class ValuationOrchestrator:
         self._llm_provider = llm_provider
         self._config = get_valuation_config()
         self._app_config = get_config()
+        self._model_provider = self._config.provider.value
+        self._model_id = self._config.model
+        self._taric_version = self._app_config.taric_version
+        self._prompt_sha = hashlib.sha256(
+            INVOICE_ANALYSIS_PROMPT.encode("utf-8")
+        ).hexdigest()[:12]
 
     @property
     def llm_provider(self):
@@ -434,18 +441,21 @@ class ValuationOrchestrator:
             try:
                 val_input = self._create_valuation_input(input_data)
             except ValueError as e:
-                # VAL-106: base price missing/zero — cannot proceed.
-                return self._create_failure_result(str(e))
+                result = self._create_failure_result(str(e))
+                self._stamp_result(result)
+                return result
         else:
             val_input = input_data
 
         # VAL-106: Guard against zero/negative base_price passed directly
         # (e.g. from batch flow or conversation handler)
         if val_input.base_price is not None and val_input.base_price <= 0:
-            return self._create_failure_result(
+            result = self._create_failure_result(
                 "BLOCKED: Invoice base price could not be determined from the document. "
                 "Please provide the total invoice value manually."
             )
+            self._stamp_result(result)
+            return result
             
         # Enrich with Incoterm Preprocessor (adds freight/insurance based on Incoterm)
         val_input = self.incoterm_preprocessor.enrich(val_input)
@@ -605,6 +615,11 @@ class ValuationOrchestrator:
                         "profit & general expenses, and transport/insurance to the EU border."
                     ),
                     notes=["Method order: E applied before D per declarant request (UCC Art. 74(1))."],
+                    model_provider=self._model_provider,
+                    model_id=self._model_id,
+                    prompt_sha=self._prompt_sha,
+                    taric_version=self._taric_version,
+                    decided_at=datetime.now(timezone.utc),
                 )
             else:
                 core_result = ValuationResult(
@@ -620,6 +635,11 @@ class ValuationOrchestrator:
                         "or type 'skip' to try Method E."
                     ),
                     notes=[],
+                    model_provider=self._model_provider,
+                    model_id=self._model_id,
+                    prompt_sha=self._prompt_sha,
+                    taric_version=self._taric_version,
+                    decided_at=datetime.now(timezone.utc),
                 )
 
         # --- Method F: Fall-back / Reasonable Means (UCC Article 74(3)) ---
@@ -664,6 +684,7 @@ class ValuationOrchestrator:
             core_result.confidence = ConfidenceLevel.MEDIUM
 
         # Enrich with duty calculation
+        self._stamp_result(core_result)
         return await self._enrich_with_duty(core_result, item_info)
 
     async def calculate_method_d(
@@ -768,6 +789,7 @@ class ValuationOrchestrator:
             ],
         )
 
+        self._stamp_result(result)
         return await self._enrich_with_duty(result, item_info)
 
     async def calculate_method_e(
@@ -868,6 +890,7 @@ class ValuationOrchestrator:
             ],
         )
 
+        self._stamp_result(result)
         return await self._enrich_with_duty(result, item_info)
 
     async def calculate_method_f(
@@ -950,6 +973,7 @@ class ValuationOrchestrator:
                 "Manual valuation is required per UCC Articles 74(2)-(3)."
             )
 
+        self._stamp_result(core_result)
         return await self._enrich_with_duty(core_result, item_info)
 
     async def extract_method_d_data(self, user_response: str) -> DeductiveValueInput:
@@ -1031,14 +1055,15 @@ class ValuationOrchestrator:
 
                     expr = duty_result.duty_expression
                     display = display_duty_expression(expr)
+                    guidance = format_duty_expression_with_guidance(expr)
+                    guidance_suffix = guidance.split(" — ", 1)[-1] if " — " in guidance else "Manual duty calculation required."
                     result.duty_rate = Decimal("-1")
                     result.duty_amount = None
                     result.total_landed_cost = None
                     result.duty_expression = duty_result.duty_expression
                     result.notes.append(
                         f"Specific duty detected for TARIC {taric_code}, Origin {origin_country}: "
-                        f"{display}. "
-                        f"{format_duty_expression_with_guidance(expr).split(' — ')[-1] if ' — ' in format_duty_expression_with_guidance(expr) else 'Manual duty calculation required.'}"
+                        f"{display}. {guidance_suffix}"
                     )
                 else:
                     # Fallback: no structured expression parsed
@@ -1132,7 +1157,12 @@ class ValuationOrchestrator:
             customs_value=final_value,
             valuation_method=historical_result.method,
             notes=notes,
-            fallback_reason=None
+            fallback_reason=None,
+            model_provider=self._model_provider,
+            model_id=self._model_id,
+            prompt_sha=self._prompt_sha,
+            taric_version=self._taric_version,
+            decided_at=datetime.now(timezone.utc),
         )
 
     def _append_origin_mismatch_warning(
@@ -1218,6 +1248,13 @@ class ValuationOrchestrator:
             fallback_reason=reason,
             notes=[reason]
         )
+
+    def _stamp_result(self, result: ValuationResult) -> None:
+        result.model_provider = self._model_provider
+        result.model_id = self._model_id
+        result.prompt_sha = self._prompt_sha
+        result.taric_version = self._taric_version
+        result.decided_at = datetime.now(timezone.utc)
 
     async def generate_valuation_response(self, result: ValuationResult) -> str:
         """

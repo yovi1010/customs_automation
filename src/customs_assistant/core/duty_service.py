@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional, List
 
 from customs_assistant.core.models import RegulatoryWarning
-from customs_assistant.core.duty_expression import DutyExpression
+from customs_assistant.core.duty_expression import DutyExpression, DutyType, parse_all_duty_expressions
 
 logger = logging.getLogger(__name__)
 
@@ -207,8 +207,6 @@ class TaricDutyService:
         to extract structured DutyExpression data.  Returns None if only
         ad valorem duties are found or if the request fails.
         """
-        from customs_assistant.core.duty_expression import parse_all_duty_expressions
-
         soap_body = self._build_soap_request_measures(taric_code, origin_country)
         headers = {
             "Content-Type": "text/xml;charset=UTF-8",
@@ -230,7 +228,7 @@ class TaricDutyService:
                 return None
 
             for expr in expressions:
-                if expr.duty_type in ("specific", "compound"):
+                if expr.duty_type in (DutyType.SPECIFIC, DutyType.COMPOUND):
                     return expr
 
             return None

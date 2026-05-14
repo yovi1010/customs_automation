@@ -481,7 +481,7 @@ class ValuationResult(BaseModel):
     regulatory_warnings: list[RegulatoryWarning] = Field(default_factory=list)
 
     # Duty expression (specific/compound duties parsed from TARIC)
-    duty_expression: Optional[Any] = Field(default=None, description="Parsed DutyExpression for specific/compound duties")
+    duty_expression: Optional["DutyExpression"] = Field(default=None, description="Parsed DutyExpression for specific/compound duties")
 
     # Lineage / audit fields (MVP-107)
     model_provider: str = Field(default="", description="LLM provider used (e.g. openai)")
@@ -590,3 +590,13 @@ class AssistantResponse(BaseModel):
     valuation: Optional[ValuationResult] = None
     needs_input: bool = False
     input_prompt: Optional[str] = None
+
+
+# Resolve forward references — DutyExpression is defined in core.duty_expression
+# to avoid circular imports, but ValuationResult references it via a forward string.
+def _rebuild_models() -> None:
+    from customs_assistant.core.duty_expression import DutyExpression
+    ValuationResult.model_rebuild()
+
+
+_rebuild_models()
