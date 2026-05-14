@@ -784,6 +784,11 @@ def ClassificationState(data):
     reasoning = c.get("reasoning", "")
     confidence = c.get("confidence", "low")
 
+    model_id = c.get("model_id", "") or ""
+    taric_version = c.get("taric_version", "") or ""
+    decided_at_raw = c.get("decided_at", "") or ""
+    decided_at = str(decided_at_raw)[:19] if decided_at_raw else ""
+
     # Standardize confidence label (handle Enum or string)
     conf_val = getattr(confidence, "value", str(confidence)).lower()
     confidence_label = conf_val.upper()
@@ -1038,6 +1043,13 @@ def ClassificationState(data):
             else None,
             # ECJ / BTI accordions
             Div(*accordions, cls="vibe-accordion") if accordions else None,
+            Div(
+                Span(
+                    f"{model_id} · TARIC {taric_version} · {decided_at}" if model_id or taric_version or decided_at else "",
+                    cls="vibe-lineage-footer-text",
+                ),
+                cls="vibe-lineage-footer",
+            ) if model_id or taric_version else None,
             cls="vibe-result-inner animate-in",
         ),
         cls="vibe-panel-content",
@@ -1055,6 +1067,11 @@ def OriginState(data):
             P("Origin analysis not yet performed.", cls="text-muted p-8"),
             id="result-content",
         )
+
+    model_id = o.get("model_id", "") or ""
+    taric_version = o.get("taric_version", "") or ""
+    decided_at_raw = o.get("decided_at", "") or ""
+    decided_at = str(decided_at_raw)[:19] if decided_at_raw else ""
 
     # ORIG-002: Render tri-state status badge.
     # "status" is the canonical field; fall back to legacy qualifies_preferential for
@@ -1102,6 +1119,13 @@ def OriginState(data):
                 )
                 if o.get("applicable_rules")
                 else None,
+                Div(
+                    Span(
+                        f"{model_id} · TARIC {taric_version} · {decided_at}" if model_id or taric_version or decided_at else "",
+                        cls="vibe-lineage-footer-text",
+                    ),
+                    cls="vibe-lineage-footer",
+                ) if model_id or taric_version else None,
                 cls="vibe-result-inner animate-in",
             ),
         ),
@@ -1117,6 +1141,11 @@ def ValuationState(data):
             P("Valuation result not yet available.", cls="text-muted p-8"),
             id="result-content",
         )
+
+    model_id = v.get("model_id", "") or ""
+    taric_version = v.get("taric_version", "") or ""
+    decided_at_raw = v.get("decided_at", "") or ""
+    decided_at = str(decided_at_raw)[:19] if decided_at_raw else ""
 
     breakdown = v.get("breakdown", {})
     steps = breakdown.get("steps", [])
@@ -1198,6 +1227,13 @@ def ValuationState(data):
                         else "mt-6 p-4 bg-amber-50 border border-amber-200 rounded-lg flex justify-between items-center"
                     ),
                 ),
+                Div(
+                    Span(
+                        f"{model_id} · TARIC {taric_version} · {decided_at}" if model_id or taric_version or decided_at else "",
+                        cls="vibe-lineage-footer-text",
+                    ),
+                    cls="vibe-lineage-footer",
+                ) if model_id or taric_version else None,
                 cls="vibe-result-inner animate-in",
             ),
         ),

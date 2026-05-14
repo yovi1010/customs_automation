@@ -970,6 +970,33 @@ def get(session=None):
             "bti_decisions": c.get("bti_references", []),
             "ecj_rulings": ecj,
         },
+        "lineage": {
+            "classification": {
+                "model_provider": c.get("model_provider", ""),
+                "model_id": c.get("model_id", ""),
+                "prompt_sha": c.get("prompt_sha", ""),
+                "taric_version": c.get("taric_version", ""),
+                "decided_at": c.get("decided_at", ""),
+                "correlation_id": c.get("correlation_id", ""),
+            },
+            "origin": {
+                "model_provider": origin.get("model_provider", "") if origin else "",
+                "model_id": origin.get("model_id", "") if origin else "",
+                "prompt_sha": origin.get("prompt_sha", "") if origin else "",
+                "taric_version": origin.get("taric_version", "") if origin else "",
+                "agreement_version": origin.get("agreement_version", "") if origin else "",
+                "decided_at": origin.get("decided_at", "") if origin else "",
+                "correlation_id": origin.get("correlation_id", "") if origin else "",
+            } if origin else None,
+            "valuation": {
+                "model_provider": valuation.get("model_provider", "") if valuation else "",
+                "model_id": valuation.get("model_id", "") if valuation else "",
+                "prompt_sha": valuation.get("prompt_sha", "") if valuation else "",
+                "taric_version": valuation.get("taric_version", "") if valuation else "",
+                "decided_at": valuation.get("decided_at", "") if valuation else "",
+                "correlation_id": valuation.get("correlation_id", "") if valuation else "",
+            } if valuation else None,
+        },
     }
     if origin:
         audit["origin"] = origin

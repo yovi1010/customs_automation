@@ -2,9 +2,11 @@
 TARIC Classifier - One-shot classification with clarification flow.
 """
 
+import hashlib
 import json
 import logging
 import re
+from datetime import datetime, timezone
 from typing import Optional
 
 from customs_assistant.classification.context import ContextEngine
@@ -15,7 +17,7 @@ from customs_assistant.core.models import (
     Item, ClassificationResult, Alternative, ConfidenceLevel, ClarificationRequest, ECJRuling
 )
 from customs_assistant.core.llm_providers import get_llm_provider, BaseLLMProvider
-from customs_assistant.core.config import get_classification_config
+from customs_assistant.core.config import get_classification_config, get_config
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +162,12 @@ class TARICClassifier:
         self.ecj_search = ECJSearchEngine()
         self.duty_service = TaricDutyService()
         self._children_cache: dict[str, list[tuple[str, str]]] = {}
+        self._model_provider = config.provider.value
+        self._model_id = config.model
+        self._taric_version = get_config().taric_version
+        self._prompt_sha = hashlib.sha256(
+            CLASSIFICATION_SYSTEM_PROMPT.encode("utf-8")
+        ).hexdigest()[:12]
         logger.info(f"Initialized classifier with {config.provider.value}/{config.model}")
     
     async def classify(self, item: Item) -> ClassificationResult:
@@ -250,7 +258,15 @@ class TARICClassifier:
             result.ecj_rulings = ecj_rulings
             logger.info(f"Attached {len(ecj_rulings)} ECJ rulings for code {result.taric_code}")
 
+        self._stamp_result(result)
         return result
+
+    def _stamp_result(self, result: ClassificationResult) -> None:
+        result.model_provider = self._model_provider
+        result.model_id = self._model_id
+        result.prompt_sha = self._prompt_sha
+        result.taric_version = self._taric_version
+        result.decided_at = datetime.now(timezone.utc)
     
     async def classify_with_cn_refinement(self, item: Item) -> ClassificationResult:
         """
@@ -308,8 +324,10 @@ Respond with JSON:
             temperature=0.1,
             json_mode=True,
         )
-        
-        return self._parse_response(response)
+
+        result = self._parse_response(response)
+        self._stamp_result(result)
+        return result
 
     async def _validate_and_refine(self, item: Item, initial_result: ClassificationResult, context: str) -> ClassificationResult:
         """
