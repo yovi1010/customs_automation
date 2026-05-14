@@ -25,6 +25,7 @@ from customs_assistant.core.models import (
     OriginRequest,
     OriginFlowResult,
 )
+from customs_assistant.origin.non_preferential_lite import determine_non_preferential_origin
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_origin_config, get_config
 from customs_assistant.origin.rules_data import (
@@ -1166,6 +1167,15 @@ RULES:
 
         agreement_slug, warnings = self._resolve_agreement(request)
         if agreement_slug is None:
+            # MVP-206: Run non-preferential origin assessment alongside
+            np_result = await determine_non_preferential_origin(
+                product_description=f"HS {request.hs_code} from {request.partner_country}",
+                hs_code=request.hs_code,
+                manufacturing_description=request.manufacturing_description or "",
+                bom=str(request.bom_provided) if request.bom_provided else None,
+                source_country=request.partner_country or None,
+                language=request.language or "en",
+            )
             return OriginFlowResult(
                 status="no_agreement",
                 trade_direction="import",
@@ -1174,6 +1184,7 @@ RULES:
                     f"No preferential agreement with {request.partner_country}. "
                     "Non-preferential origin applies."
                 ),
+                non_preferential_result=np_result.to_dict(),
             )
 
         agreement_name = AGREEMENT_NAMES.get(agreement_slug, agreement_slug)

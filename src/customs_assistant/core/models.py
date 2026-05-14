@@ -414,6 +414,10 @@ class OriginFlowResult(BaseModel):
     accepted_proofs: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     explanation: str = ""
+    non_preferential_result: Optional[dict] = Field(
+        default=None,
+        description="MVP-206: Non-preferential origin result (Art. 60 LLM assessment)",
+    )
 
 
 # ============================================================================
