@@ -200,7 +200,12 @@ class TestApportionAuto:
 
 
 class TestAuditStepRecordsMethod:
-    """Tests that the apportionment method is recorded in the audit trail."""
+    """Tests that the apportionment method is recorded in the audit trail.
+
+    The orchestrator must insert a ValuationStep of category
+    'apportionment_method' into core_result.breakdown.steps when
+    multi-line apportionment is applied.
+    """
 
     def test_audit_step_records_method(self):
         """
@@ -208,7 +213,7 @@ class TestAuditStepRecordsMethod:
         ValuationStep of category 'apportionment_method'.
         """
         step = ValuationStep(
-            label="Freight apportionment (weight method) across 3 lines",
+            label="Freight apportionment (weight method, 3 lines)",
             category="apportionment_method",
             original_amount=Decimal("1000.00"),
             original_currency="EUR",
@@ -232,7 +237,7 @@ class TestAuditStepRecordsMethod:
                 running_total=Decimal("10000"),
             ),
             ValuationStep(
-                label="Freight apportioned (weight, 3 lines)",
+                label="Freight apportionment (weight method, 3 lines)",
                 category="apportionment_method",
                 original_amount=Decimal("1000"),
                 original_currency="EUR",
@@ -252,3 +257,99 @@ class TestAuditStepRecordsMethod:
         apportionment_steps = [s for s in breakdown.steps if s.category == "apportionment_method"]
         assert len(apportionment_steps) == 1
         assert "weight" in apportionment_steps[0].label
+
+    @pytest.mark.asyncio
+    async def test_orchestrator_inserts_apportionment_step_into_breakdown(self):
+        """
+        MVP-202 audit fix: When the orchestrator processes multi-line items
+        with apportionment, it must insert a ValuationStep of category
+        'apportionment_method' into core_result.breakdown.steps.
+        """
+        from datetime import date as date_type
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+        from customs_assistant.valuation.models import (
+            Additions,
+            Deductions,
+            ValuationInput,
+            LineItemApportionment,
+        )
+        from customs_assistant.core.models import Item
+
+        val_input = ValuationInput(
+            base_price=Decimal("10000"),
+            currency="EUR",
+            invoice_date=date_type(2025, 1, 15),
+            incoterm="CIF",
+            additions=Additions(
+                transport_to_border=Decimal("600"),
+                insurance=Decimal("200"),
+                loading_charges=Decimal("100"),
+                brokerage_fees=Decimal("100"),
+            ),
+            deductions=Deductions(),
+            line_items=[
+                LineItemApportionment(gross_weight=Decimal("100"), line_value=Decimal("5000")),
+                LineItemApportionment(gross_weight=Decimal("300"), line_value=Decimal("15000")),
+                LineItemApportionment(gross_weight=Decimal("600"), line_value=Decimal("30000")),
+            ],
+        )
+
+        item_info = Item(
+            description="Laptop",
+            taric_code="8471300000",
+            country_of_origin="CN",
+        )
+
+        mock_calc_result = ValuationResult(
+            transaction_value=Decimal("10000"),
+            currency="EUR",
+            customs_value=Decimal("11000"),
+            valuation_method="Transaction Value (Article 70)",
+            breakdown=ValuationBreakdown(
+                base_eur=Decimal("10000"),
+                additions_eur=Decimal("1000"),
+                deductions_eur=Decimal("0"),
+                total_eur=Decimal("11000"),
+                steps=[
+                    ValuationStep(
+                        label="Invoice value (transaction price)",
+                        category="base",
+                        eur_amount=Decimal("10000"),
+                        running_total=Decimal("10000"),
+                    ),
+                    ValuationStep(
+                        label="Additions",
+                        category="addition",
+                        eur_amount=Decimal("1000"),
+                        running_total=Decimal("11000"),
+                    ),
+                ],
+            ),
+        )
+
+        calc_mock = MagicMock()
+        calc_mock.calculate = AsyncMock(return_value=mock_calc_result)
+
+        orchestrator = ValuationOrchestrator(calculator=calc_mock)
+
+        with patch.object(orchestrator, "_enrich_with_duty", new_callable=AsyncMock) as mock_duty:
+            mock_duty.side_effect = lambda r, i: r
+
+            result = await orchestrator.calculate(val_input, item_info)
+
+        assert result.breakdown is not None
+        apportionment_steps = [
+            s for s in result.breakdown.steps
+            if s.category == "apportionment_method"
+        ]
+        assert len(apportionment_steps) == 1, (
+            f"Expected exactly 1 apportionment_method step, got {len(apportionment_steps)}: "
+            f"{[s.label for s in result.breakdown.steps]}"
+        )
+        step = apportionment_steps[0]
+        assert "weight" in step.label
+        assert "3 lines" in step.label
+        assert step.eur_amount > Decimal("0")
+        assert step.running_total == result.breakdown.base_eur
