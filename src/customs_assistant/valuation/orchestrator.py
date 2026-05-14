@@ -1049,14 +1049,31 @@ class ValuationOrchestrator:
                     result.notes.append(msg)
 
             if duty_rate_float == -1.0:
-                # Specific / compound duty detected — cannot auto-calculate, flag for manual review
-                result.duty_rate = Decimal("-1")
-                result.duty_amount = None
-                result.total_landed_cost = None
-                result.notes.append(
-                    f"WARNING: Non-percentage (specific) duty detected for TARIC {taric_code}, "
-                    f"Origin {origin_country}. Manual duty calculation required."
-                )
+                # Specific / compound duty — use DutyExpression if available
+                if duty_result.duty_expression:
+                    from customs_assistant.core.duty_expression import display_duty_expression, format_duty_expression_with_guidance
+
+                    expr = duty_result.duty_expression
+                    display = display_duty_expression(expr)
+                    guidance = format_duty_expression_with_guidance(expr)
+                    guidance_suffix = guidance.split(" — ", 1)[-1] if " — " in guidance else "Manual duty calculation required."
+                    result.duty_rate = Decimal("-1")
+                    result.duty_amount = None
+                    result.total_landed_cost = None
+                    result.duty_expression = duty_result.duty_expression
+                    result.notes.append(
+                        f"Specific duty detected for TARIC {taric_code}, Origin {origin_country}: "
+                        f"{display}. {guidance_suffix}"
+                    )
+                else:
+                    # Fallback: no structured expression parsed
+                    result.duty_rate = Decimal("-1")
+                    result.duty_amount = None
+                    result.total_landed_cost = None
+                    result.notes.append(
+                        f"WARNING: Non-percentage (specific) duty detected for TARIC {taric_code}, "
+                        f"Origin {origin_country}. Manual duty calculation required."
+                    )
             elif duty_rate_float is not None:
                 result.duty_rate = Decimal(str(duty_rate_float))
                 result.duty_amount = result.customs_value * (result.duty_rate / Decimal("100"))

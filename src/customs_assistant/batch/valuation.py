@@ -331,12 +331,18 @@ JSON ONLY. No markdown."""
             item.duty_rate = 0.0
             item.duty_amount = 0.0
         elif val_result.duty_rate is not None and float(val_result.duty_rate) == -1.0:
-            # Specific (non-%) duty — flag for manual review rather than showing 0%
+            # Specific (non-%) duty — check for structured duty expression
             item.duty_rate = -1.0
             item.duty_amount = None
+            if val_result.duty_expression:
+                from customs_assistant.core.duty_expression import display_duty_expression
+                display = display_duty_expression(val_result.duty_expression)
+                msg = f"Specific duty applies: {display} — please calculate manually"
+            else:
+                msg = "Specific duty applies — please calculate manually (duty is not a simple % of customs value)"
             existing = item.clarification_needed or ""
             sep = "; " if existing else ""
-            item.clarification_needed = existing + sep + "Specific duty applies — please calculate manually (duty is not a simple % of customs value)"
+            item.clarification_needed = existing + sep + msg
         elif val_result.duty_rate is None:
             item.duty_rate = None
             item.duty_amount = None

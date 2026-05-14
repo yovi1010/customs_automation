@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Optional, List
 
 from customs_assistant.core.models import RegulatoryWarning
+from customs_assistant.core.duty_expression import DutyExpression, DutyType, parse_all_duty_expressions
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,7 @@ class DutyResult:
 
     rate: Optional[float] = None
     warnings: List[RegulatoryWarning] = field(default_factory=list)
+    duty_expression: Optional[DutyExpression] = None
 
 # TARIC SOAP API Endpoint
 TARIC_API_URL = "https://ec.europa.eu/taxation_customs/dds2/taric/services/goods"
@@ -134,26 +136,32 @@ class TaricDutyService:
         self, taric_code: str, origin_country: str
     ) -> DutyResult:
         """
-        Fetch the applicable duty rate and regulatory warnings for ADD/CVD,
-        quotas, and prohibitions.
+        Fetch the applicable duty rate, duty expression, and regulatory warnings.
 
         Args:
             taric_code: 10-digit TARIC code.
             origin_country: ISO 3166-1 alpha-2 country code.
 
         Returns:
-            DutyResult with rate and regulatory_warnings fields.
+            DutyResult with rate, duty_expression, and warnings fields.
         """
         rate = await self.get_duty_rate(taric_code, origin_country)
 
         warnings: List[RegulatoryWarning] = []
+        duty_expression: Optional[DutyExpression] = None
+
         if taric_code and len(taric_code) >= 10:
             try:
                 warnings = await self._fetch_regulatory_warnings(taric_code, origin_country)
             except Exception as e:
                 logger.warning(f"Failed to fetch regulatory warnings for {taric_code}: {e}")
 
-        return DutyResult(rate=rate, warnings=warnings)
+            try:
+                duty_expression = await self._fetch_duty_expression(taric_code, origin_country)
+            except Exception as e:
+                logger.warning(f"Failed to fetch duty expression for {taric_code}: {e}")
+
+        return DutyResult(rate=rate, warnings=warnings, duty_expression=duty_expression)
 
     async def _fetch_regulatory_warnings(
         self, taric_code: str, origin_country: str
@@ -189,6 +197,45 @@ class TaricDutyService:
         except Exception as e:
             logger.warning(f"Error fetching regulatory warnings: {e}")
             return []
+
+    async def _fetch_duty_expression(
+        self, taric_code: str, origin_country: str
+    ) -> Optional[DutyExpression]:
+        """Fetch and parse specific/compound duty expressions from TARIC.
+
+        Performs a SOAP request for measures and parses measure_components
+        to extract structured DutyExpression data.  Returns None if only
+        ad valorem duties are found or if the request fails.
+        """
+        soap_body = self._build_soap_request_measures(taric_code, origin_country)
+        headers = {
+            "Content-Type": "text/xml;charset=UTF-8",
+            "User-Agent": "CustomsAssistant/1.0",
+        }
+
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(
+                    TARIC_API_URL, content=soap_body, headers=headers, timeout=15
+                )
+
+            if response.status_code != 200:
+                logger.warning(f"Failed to fetch measures for duty expression: {response.status_code}")
+                return None
+
+            expressions = parse_all_duty_expressions(response.text)
+            if not expressions:
+                return None
+
+            for expr in expressions:
+                if expr.duty_type in (DutyType.SPECIFIC, DutyType.COMPOUND):
+                    return expr
+
+            return None
+
+        except Exception as e:
+            logger.warning(f"Error fetching duty expression: {e}")
+            return None
 
     @staticmethod
     def _parse_regulatory_warnings(xml_content: str) -> List[RegulatoryWarning]:
