@@ -9,7 +9,7 @@ Validates that:
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from customs_assistant.core.models import OriginRequest, OriginFlowResult, NonPreferentialResult
+from customs_assistant.core.models import OriginRequest, OriginFlowResult, NonPreferentialResult, OriginResult, ConfidenceLevel
 from customs_assistant.origin.engine import OriginEngine
 from customs_assistant.origin.non_preferential_lite import (
     _parse_non_pref_response,
@@ -175,3 +175,135 @@ class TestNonPreferentialInImportFlow:
         assert result.status == "no_agreement"
         assert result.non_preferential_result is not None
         assert result.non_preferential_result.origin_country == "KP"
+
+
+class TestNonPreferentialAlwaysRuns:
+    """MVP-206 audit fix: non-preferential must run alongside preferential.
+
+    The ticket requires determine_non_preferential_origin to be called in
+    ALL branches, not just the no-agreement branch.  These tests verify
+    that preferential-confirmation paths also populate non_preferential_result.
+    """
+
+    def _mock_np_result(self) -> NonPreferentialResult:
+        return NonPreferentialResult(
+            origin_country="DE",
+            origin_country_name="Germany",
+            rule_applied="Art. 60 — last substantial processing",
+            processing_assessment="Assembly in Germany qualifies as substantial.",
+            is_substantial=True,
+            confidence="medium",
+            confidence_reasoning="Manufacturing details partially known",
+            explanation="Non-preferential origin: DE (substantial processing under Art. 60).",
+            art_61_check="Simple repackaging not applicable.",
+        )
+
+    @pytest.mark.asyncio
+    async def test_import_flow_preferential_with_proof_includes_np(self) -> None:
+        """Import flow: proof available, direct transport confirmed → preferential
+        must include non_preferential_result."""
+        engine = _make_engine()
+        mock_np = AsyncMock(return_value=self._mock_np_result())
+
+        request = OriginRequest(
+            trade_direction="import",
+            hs_code="8471.30",
+            partner_country="KR",
+            proof_of_origin_available=True,
+            direct_transport=True,
+        )
+        with patch("customs_assistant.origin.engine.determine_non_preferential_origin", mock_np):
+            with patch.object(engine, "_resolve_agreement", return_value=("eu_korea", [])):
+                result = await engine._import_flow(request)
+
+        assert result.status == "preferential", f"Expected preferential, got {result.status}"
+        assert result.non_preferential_result is not None
+        assert result.non_preferential_result.origin_country == "DE"
+        mock_np.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_import_flow_preferential_indirect_transport_includes_np(self) -> None:
+        """Import flow: proof available, indirect transport → preferential with warning
+        must include non_preferential_result."""
+        engine = _make_engine()
+        mock_np = AsyncMock(return_value=self._mock_np_result())
+
+        request = OriginRequest(
+            trade_direction="import",
+            hs_code="8471.30",
+            partner_country="KR",
+            proof_of_origin_available=True,
+            direct_transport=False,
+        )
+        with patch("customs_assistant.origin.engine.determine_non_preferential_origin", mock_np):
+            with patch.object(engine, "_resolve_agreement", return_value=("eu_korea", [])):
+                result = await engine._import_flow(request)
+
+        assert result.status == "preferential"
+        assert result.non_preferential_result is not None
+        assert result.non_preferential_result.origin_country == "DE"
+        mock_np.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_import_flow_consult_passes_psr_includes_np(self) -> None:
+        """Import flow: user accepts consult → PSR analysis returns likely_qualifies
+        → preferential must include non_preferential_result."""
+        engine = _make_engine()
+        mock_np = AsyncMock(return_value=self._mock_np_result())
+
+        mock_origin_result = OriginResult(
+            hs_code="8471.30",
+            agreement="EU-South Korea Free Trade Agreement",
+            status="likely_qualifies",
+            confidence=ConfidenceLevel.MEDIUM,
+            explanation="PSR met",
+        )
+
+        request = OriginRequest(
+            trade_direction="import",
+            hs_code="8471.30",
+            partner_country="KR",
+            proof_of_origin_available=False,
+            consult_if_no_proof=True,
+            manufacturing_description="Assembly in Korea",
+        )
+        with patch("customs_assistant.origin.engine.determine_non_preferential_origin", mock_np):
+            with patch.object(engine, "_resolve_agreement", return_value=("eu_korea", [])):
+                with patch.object(engine, "query", new_callable=AsyncMock, return_value=mock_origin_result):
+                    result = await engine._import_flow(request)
+
+        assert result.status == "preferential"
+        assert result.non_preferential_result is not None
+        mock_np.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_export_flow_preferential_with_proof_includes_np(self) -> None:
+        """Export flow: PSR passes + proof available → preferential
+        must include non_preferential_result."""
+        engine = _make_engine()
+        mock_np = AsyncMock(return_value=self._mock_np_result())
+
+        mock_origin_result = OriginResult(
+            hs_code="8471.30",
+            agreement="EU-South Korea Free Trade Agreement",
+            status="likely_qualifies",
+            confidence=ConfidenceLevel.MEDIUM,
+            explanation="PSR met",
+        )
+
+        request = OriginRequest(
+            trade_direction="export",
+            hs_code="8471.30",
+            partner_country="KR",
+            proof_of_origin_available=True,
+            manufacturing_description="Manufactured in EU",
+        )
+        with patch("customs_assistant.origin.engine.determine_non_preferential_origin", mock_np):
+            with patch.object(engine, "_resolve_agreement", return_value=("eu_korea", [])):
+                with patch.object(engine, "query", new_callable=AsyncMock, return_value=mock_origin_result):
+                    result = await engine._export_flow(request)
+
+        assert result.status == "preferential"
+        assert result.non_preferential_result is not None
+        assert result.non_preferential_result.origin_country == "DE"
+        mock_np.assert_awaited_once()
