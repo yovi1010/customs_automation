@@ -50,6 +50,7 @@ class OriginSubStage(str, Enum):
     ASK_AGREEMENT = "ask_agreement"
     ASK_PROOF = "ask_proof"  # ORIG-012: Proof check sub-stage
     ASK_CONSULT = "ask_consult"  # ORIG-012: Consult prompt for import
+    ASK_DIRECT_TRANSPORT = "ask_direct_transport"  # MVP-205: Direct transport question
     ASK_MANUFACTURING = "ask_manufacturing"
     ASK_BOM = "ask_bom"
     ASK_INPUT_HS_CODES = "ask_input_hs_codes"  # ORIG-017: Input HS codes for CTH/CTSH rules
@@ -387,6 +388,7 @@ class OriginRequest(BaseModel):
     input_hs_codes: Optional[list[str]] = None
     exw_price: Optional[Decimal] = None
     consult_if_no_proof: Optional[bool] = None  # Import only: user chose "Consult"
+    direct_transport: Optional[bool] = None  # MVP-205: Direct transport from partner country to EU
     language: Optional[str] = None  # Language for PSR analysis (defaults to "en")
 
 
@@ -403,6 +405,7 @@ class OriginFlowResult(BaseModel):
         "non_preferential",  # Final: no preferential treatment available/chosen
         "preferential",  # Final: preferential origin confirmed
         "consult_offered",  # Import: no proof — user can opt in to consult
+        "direct_transport_required",  # MVP-205: Ask if goods traveled directly
         "conditions_met_need_proof",  # Export: PSR passed, physical proof still required
         "conditions_not_met",  # Export: PSR analysis failed
         "requires_more_info",  # Incomplete data (partner_country, BOM, inputs …)
@@ -591,6 +594,7 @@ class ConversationContext(BaseModel):
     trade_direction: Optional[Literal["import", "export"]] = None
     proof_of_origin_available: Optional[bool] = None
     consult_if_no_proof: Optional[bool] = None
+    direct_transport: Optional[bool] = None  # MVP-205: Direct transport from partner country to EU
     input_hs_codes: Optional[list[str]] = None
     exw_price: Optional[Decimal] = None
 
