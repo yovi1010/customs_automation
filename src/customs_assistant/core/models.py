@@ -414,6 +414,30 @@ class OriginFlowResult(BaseModel):
     accepted_proofs: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     explanation: str = ""
+    non_preferential_result: Optional["NonPreferentialResult"] = Field(
+        default=None,
+        description="MVP-206: Non-preferential origin result (Art. 60 LLM assessment)",
+    )
+
+
+class NonPreferentialResult(BaseModel):
+    """Result of a non-preferential origin assessment (UCC Art. 60).
+
+    Determines origin based on where the last substantial, economically
+    justified processing or working took place.
+    """
+
+    origin_country: str = "undetermined"
+    origin_country_name: str = "Undetermined"
+    rule_applied: str = "Art. 60 — last substantial processing"
+    processing_assessment: str = ""
+    is_substantial: bool = False
+    confidence: str = "low"
+    confidence_reasoning: str = ""
+    explanation: str = ""
+    art_61_check: str = ""
+
+
 
 
 # ============================================================================
