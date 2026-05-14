@@ -6,9 +6,11 @@ Simplified version for unified customs assistant.
 import os
 import re
 import json
+import hashlib
 import sqlite3
 import threading
 import logging
+from datetime import datetime, timezone
 from typing import Optional, Tuple, List
 
 from customs_assistant.core.models import (
@@ -24,7 +26,7 @@ from customs_assistant.core.models import (
     OriginFlowResult,
 )
 from customs_assistant.core.llm_providers import get_llm_provider
-from customs_assistant.core.config import get_origin_config
+from customs_assistant.core.config import get_origin_config, get_config
 from customs_assistant.origin.rules_data import (
     get_agreement_rules,
     CumulationType,
@@ -37,6 +39,13 @@ from customs_assistant.origin.rules_data import (
 from customs_assistant.origin.core_article_store import CoreArticleStore
 
 logger = logging.getLogger(__name__)
+
+
+ORIGIN_SYSTEM_PROMPT = (
+    "You are an EU customs origin specialist. "
+    "Apply the mandatory four-step origin determination methodology strictly. "
+    "Never skip a step. Output only valid JSON — no prose outside the JSON block."
+)
 
 
 def _has_country_signal(text: str) -> bool:
@@ -218,6 +227,12 @@ class OriginEngine:
         self._core_store: Optional[CoreArticleStore] = None
         config = get_origin_config()
         self.llm = get_llm_provider(config=config)
+        self._model_provider = config.provider.value
+        self._model_id = config.model
+        self._taric_version = get_config().taric_version
+        self._prompt_sha = hashlib.sha256(
+            ORIGIN_SYSTEM_PROMPT.encode("utf-8")
+        ).hexdigest()[:12]
         logger.info(
             f"Initialized origin engine with {config.provider.value}/{config.model}"
         )
@@ -308,6 +323,11 @@ class OriginEngine:
                         "country of origin to check for preferential trade agreements."
                     ),
                     confidence=ConfidenceLevel.LOW,
+                    model_provider=self._model_provider,
+                    model_id=self._model_id,
+                    prompt_sha=self._prompt_sha,
+                    taric_version=self._taric_version,
+                    decided_at=datetime.now(timezone.utc),
                 )
 
         # ORIG-003: EU-Turkey Customs Union routing
@@ -497,6 +517,11 @@ class OriginEngine:
             insufficient_operations=insufficient_ops[:5],  # Limit to top 5 relevant
             warnings=warnings,
             is_preliminary=True,
+            model_provider=self._model_provider,
+            model_id=self._model_id,
+            prompt_sha=self._prompt_sha,
+            taric_version=self._taric_version,
+            decided_at=datetime.now(timezone.utc),
         )
 
     def _build_customs_union_result(self, hs_code: str) -> OriginResult:
@@ -552,6 +577,11 @@ class OriginEngine:
                 "are covered by separate preferential origin rules.",
             ],
             is_preliminary=False,
+            model_provider=self._model_provider,
+            model_id=self._model_id,
+            prompt_sha=self._prompt_sha,
+            taric_version=self._taric_version,
+            decided_at=datetime.now(timezone.utc),
         )
 
     def _extract_agreement(self, text: str) -> Tuple[Optional[str], List[str]]:
@@ -969,11 +999,7 @@ class OriginEngine:
             else "Not specified — consider all relevant agreements"
         )
 
-        system_prompt = (
-            "You are an EU customs origin specialist. "
-            "Apply the mandatory four-step origin determination methodology strictly. "
-            "Never skip a step. Output only valid JSON — no prose outside the JSON block."
-        )
+        system_prompt = ORIGIN_SYSTEM_PROMPT
 
         prompt = f"""Determine preferential origin eligibility using the strict four-step methodology below.
 

@@ -1857,7 +1857,20 @@ a.navbar-brand-custom {
     font-weight: 600 !important;
     display: flex !important;
     align-items: center !important;
-    transition: color 0.2s !important;
+    gap: 0.5rem !important;
+}
+
+.vibe-lineage-footer {
+    padding: 0.5rem 1rem;
+    margin-top: 0.5rem;
+    border-top: 1px solid #E2E8F0;
+}
+
+.vibe-lineage-footer-text {
+    font-size: 0.6875rem;
+    color: #94A3B8;
+    font-family: 'JetBrains Mono', 'Courier New', monospace;
+    user-select: none;
 }
 
 .vibe-back-link:hover {
