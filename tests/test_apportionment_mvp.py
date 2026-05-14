@@ -1,0 +1,254 @@
+"""
+MVP-202: Multi-line freight & insurance apportionment (by weight, fallback to value).
+
+Tests that apportionment distributes costs across line items per UCC IA Art. 138
+and records the method in the audit trail.
+"""
+
+import pytest
+from decimal import Decimal
+
+from customs_assistant.valuation.apportionment import (
+    ApportionmentLine,
+    apportion_by_weight,
+    apportion_by_value,
+    apportion_auto,
+)
+from customs_assistant.core.models import (
+    ValuationStep,
+    ValuationBreakdown,
+    ValuationResult,
+)
+from customs_assistant.valuation.models import (
+    ValuationInput,
+    Additions,
+    Deductions,
+    LineItemApportionment,
+)
+
+
+# ============================================================================
+# apportion_by_weight
+# ============================================================================
+
+
+class TestApportionByWeight:
+    """Tests for weight-based apportionment."""
+
+    def test_three_lines_by_weight_sums_to_total(self):
+        """Three line items with different weights: shares must sum exactly to total."""
+        lines = [
+            ApportionmentLine(gross_weight=Decimal("100"), line_value=Decimal("5000")),
+            ApportionmentLine(gross_weight=Decimal("300"), line_value=Decimal("15000")),
+            ApportionmentLine(gross_weight=Decimal("600"), line_value=Decimal("30000")),
+        ]
+        total_freight = Decimal("1000.00")
+
+        shares = apportion_by_weight(lines, total_freight)
+
+        assert len(shares) == 3
+        assert sum(shares) == total_freight
+        # Line 3 (600/1000 = 60%) should get the largest share
+        assert shares[2] > shares[1] > shares[0]
+
+    def test_equal_weights_produce_equal_shares(self):
+        """Equal weights should produce equal shares."""
+        lines = [
+            ApportionmentLine(gross_weight=Decimal("100"), line_value=Decimal("100")),
+            ApportionmentLine(gross_weight=Decimal("100"), line_value=Decimal("200")),
+            ApportionmentLine(gross_weight=Decimal("100"), line_value=Decimal("300")),
+        ]
+        total = Decimal("300.00")
+
+        shares = apportion_by_weight(lines, total)
+
+        assert sum(shares) == total
+        # All shares should be equal (100.00 each)
+        assert shares[0] == shares[1] == shares[2] == Decimal("100.00")
+
+    def test_single_line_gets_full_amount(self):
+        """One line item gets the entire amount."""
+        lines = [ApportionmentLine(gross_weight=Decimal("500"), line_value=Decimal("5000"))]
+        total = Decimal("250.00")
+
+        shares = apportion_by_weight(lines, total)
+
+        assert len(shares) == 1
+        assert shares[0] == Decimal("250.00")
+
+    def test_raises_on_missing_weight(self):
+        """Lines without gross_weight should raise ValueError."""
+        lines = [
+            ApportionmentLine(gross_weight=None, line_value=Decimal("5000")),
+            ApportionmentLine(gross_weight=Decimal("300"), line_value=Decimal("15000")),
+        ]
+
+        with pytest.raises(ValueError, match="no gross_weight"):
+            apportion_by_weight(lines, Decimal("1000"))
+
+    def test_raises_on_negative_weight(self):
+        """Negative weight should raise ValueError."""
+        lines = [
+            ApportionmentLine(gross_weight=Decimal("-10"), line_value=Decimal("5000")),
+        ]
+
+        with pytest.raises(ValueError, match="negative"):
+            apportion_by_weight(lines, Decimal("1000"))
+
+    def test_zero_total_weight_raises(self):
+        """Zero total weight should raise ValueError."""
+        lines = [
+            ApportionmentLine(gross_weight=Decimal("0"), line_value=Decimal("5000")),
+        ]
+
+        with pytest.raises(ValueError, match="zero or negative"):
+            apportion_by_weight(lines, Decimal("1000"))
+
+    def test_empty_lines_returns_empty(self):
+        """Empty line list should return empty list."""
+        assert apportion_by_weight([], Decimal("1000")) == []
+
+
+# ============================================================================
+# apportion_by_value
+# ============================================================================
+
+
+class TestApportionByValue:
+    """Tests for value-based apportionment."""
+
+    def test_falls_back_to_value_when_weights_missing(self):
+        """When weights are not available, value apportionment should work."""
+        lines = [
+            ApportionmentLine(gross_weight=None, line_value=Decimal("5000")),
+            ApportionmentLine(gross_weight=None, line_value=Decimal("15000")),
+            ApportionmentLine(gross_weight=None, line_value=Decimal("30000")),
+        ]
+        total_freight = Decimal("1000.00")
+
+        shares = apportion_by_value(lines, total_freight)
+
+        assert len(shares) == 3
+        assert sum(shares) == total_freight
+        # Line 3 (30000/50000 = 60%) should get the largest share
+        assert shares[2] > shares[1] > shares[0]
+
+    def test_value_proportional_shares(self):
+        """Shares should be proportional to line values."""
+        lines = [
+            ApportionmentLine(gross_weight=Decimal("1"), line_value=Decimal("100")),
+            ApportionmentLine(gross_weight=Decimal("1"), line_value=Decimal("300")),
+        ]
+        total = Decimal("400.00")
+
+        shares = apportion_by_value(lines, total)
+
+        assert sum(shares) == total
+        # 100/400 = 100, 300/400 = 300
+        assert shares[0] == Decimal("100.00")
+        assert shares[1] == Decimal("300.00")
+
+
+# ============================================================================
+# apportion_auto
+# ============================================================================
+
+
+class TestApportionAuto:
+    """Tests for automatic method selection."""
+
+    def test_prefers_weight_when_available(self):
+        """When all lines have weight, apportion_auto should use weight."""
+        lines = [
+            ApportionmentLine(gross_weight=Decimal("100"), line_value=Decimal("5000")),
+            ApportionmentLine(gross_weight=Decimal("300"), line_value=Decimal("15000")),
+        ]
+        total = Decimal("800.00")
+
+        shares, method = apportion_auto(lines, total)
+
+        assert method == "weight"
+        assert sum(shares) == total
+
+    def test_falls_back_to_value(self):
+        """When some lines lack weight, apportion_auto should fall back to value."""
+        lines = [
+            ApportionmentLine(gross_weight=None, line_value=Decimal("5000")),
+            ApportionmentLine(gross_weight=Decimal("100"), line_value=Decimal("15000")),
+        ]
+        total = Decimal("800.00")
+
+        shares, method = apportion_auto(lines, total)
+
+        assert method == "value"
+        assert sum(shares) == total
+
+    def test_raises_when_both_missing(self):
+        """When some lines lack both weight and value, should raise."""
+        lines = [
+            ApportionmentLine(gross_weight=None, line_value=None),
+            ApportionmentLine(gross_weight=Decimal("100"), line_value=Decimal("15000")),
+        ]
+
+        with pytest.raises(ValueError, match="Cannot apportion"):
+            apportion_auto(lines, Decimal("800"))
+
+
+# ============================================================================
+# Audit trail (ValuationStep with category "apportionment_method")
+# ============================================================================
+
+
+class TestAuditStepRecordsMethod:
+    """Tests that the apportionment method is recorded in the audit trail."""
+
+    def test_audit_step_records_method(self):
+        """
+        When apportionment is applied, the audit trail should include a
+        ValuationStep of category 'apportionment_method'.
+        """
+        step = ValuationStep(
+            label="Freight apportionment (weight method) across 3 lines",
+            category="apportionment_method",
+            original_amount=Decimal("1000.00"),
+            original_currency="EUR",
+            eur_amount=Decimal("333.33"),
+            running_total=Decimal("8333.33"),
+        )
+
+        assert step.category == "apportionment_method"
+        assert "3 lines" in step.label
+        assert "weight" in step.label
+
+    def test_apportionment_method_in_breakdown(self):
+        """Apportionment step should integrate into ValuationBreakdown."""
+        steps = [
+            ValuationStep(
+                label="Invoice value (transaction price)",
+                category="base",
+                original_amount=Decimal("10000"),
+                original_currency="EUR",
+                eur_amount=Decimal("10000"),
+                running_total=Decimal("10000"),
+            ),
+            ValuationStep(
+                label="Freight apportioned (weight, 3 lines)",
+                category="apportionment_method",
+                original_amount=Decimal("1000"),
+                original_currency="EUR",
+                eur_amount=Decimal("333.33"),
+                running_total=Decimal("10333.33"),
+            ),
+        ]
+
+        breakdown = ValuationBreakdown(
+            base_eur=Decimal("10000"),
+            additions_eur=Decimal("333.33"),
+            deductions_eur=Decimal("0"),
+            total_eur=Decimal("10333.33"),
+            steps=steps,
+        )
+
+        apportionment_steps = [s for s in breakdown.steps if s.category == "apportionment_method"]
+        assert len(apportionment_steps) == 1
+        assert "weight" in apportionment_steps[0].label

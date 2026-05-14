@@ -24,6 +24,17 @@ class TransferPricingRequiredError(Exception):
         self.valuation_input = valuation_input
 
 
+class LineItemApportionment(BaseModel):
+    """Per-line share of apportioned auxiliary costs (UCC IA Art. 138).
+
+    One instance per invoice line; the ``apportioned_amounts`` on the
+    parent hold the distributed values.
+    """
+
+    gross_weight: Optional[Decimal] = None
+    line_value: Optional[Decimal] = None
+
+
 class Additions(BaseModel):
     """
     Costs to be added to the price actually paid or payable (Article 71 UCC).
@@ -79,6 +90,16 @@ class ValuationInput(BaseModel):
     warnings: List[str] = Field(default_factory=list)
     requires_human_review: bool = False
     invoice_date_user_supplied: bool = Field(default=False, description="True when the invoice date was provided manually by the user (not extracted by LLM).")
+    line_items: Optional[List[LineItemApportionment]] = Field(
+        default=None,
+        description="Multi-line item data for cost apportionment (UCC IA Art. 138). "
+                    "When present with >1 entry, freight/insurance/etc. are apportioned "
+                    "rather than applied in full to every line.",
+    )
+    apportionment_method: Optional[str] = Field(
+        default=None,
+        description="Method used for apportionment: 'weight', 'value', or None (single-line).",
+    )
 
 class MethodNotApplicable(BaseModel):
     reason: str
