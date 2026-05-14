@@ -480,6 +480,9 @@ class ValuationResult(BaseModel):
     # Regulatory warnings (ADD/CVD, quotas, prohibitions)
     regulatory_warnings: list[RegulatoryWarning] = Field(default_factory=list)
 
+    # Duty expression (specific/compound duties parsed from TARIC)
+    duty_expression: Optional[Any] = Field(default=None, description="Parsed DutyExpression for specific/compound duties")
+
     # Lineage / audit fields (MVP-107)
     model_provider: str = Field(default="", description="LLM provider used (e.g. openai)")
     model_id: str = Field(default="", description="LLM model identifier (e.g. gpt-5-mini)")
