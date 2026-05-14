@@ -14,6 +14,7 @@ from customs_assistant.valuation.models import (
 from customs_assistant.valuation.historical_goods_models import (
     MethodBResult, MethodCResult, HistoricalGoodRecord
 )
+from customs_assistant.core.duty_service import DutyResult
 
 @pytest.fixture
 def mock_calculator():
@@ -33,6 +34,7 @@ def mock_historical_repo():
 def mock_duty_service():
     service = MagicMock()
     service.get_duty_rate = AsyncMock()
+    service.get_duty_rate_with_warnings = AsyncMock()
     service.check_declarable = AsyncMock()
     service.check_exists = AsyncMock()
     service.get_valid_children = AsyncMock()
@@ -173,7 +175,7 @@ async def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_
     )
 
     # Duty service returns 5%
-    mock_duty_service.get_duty_rate.return_value = 5.0
+    mock_duty_service.get_duty_rate_with_warnings.return_value = DutyResult(rate=5.0, warnings=[])
 
     result = await orchestrator.calculate(input_data, item_info)
 
@@ -182,7 +184,7 @@ async def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_
     assert result.duty_amount == Decimal("5.0")  # 100 * 0.05
     assert result.total_landed_cost == Decimal("105.0")
 
-    mock_duty_service.get_duty_rate.assert_called_with("1234567890", "CN")
+    mock_duty_service.get_duty_rate_with_warnings.assert_called_with("1234567890", "CN")
 
 @pytest.mark.asyncio
 async def test_calculate_missing_origin_blocks_duty(orchestrator, mock_calculator):
@@ -360,7 +362,7 @@ async def test_calculate_method_d_basic(orchestrator, mock_duty_service):
     item_info = MagicMock()
     item_info.taric_code = "1234567890"
     item_info.country_of_origin = "CN"
-    mock_duty_service.get_duty_rate.return_value = 5.0
+    mock_duty_service.get_duty_rate_with_warnings.return_value = DutyResult(rate=5.0, warnings=[])
 
     result = await orchestrator.calculate_method_d(val_input, deductive_input, item_info)
 
@@ -405,7 +407,7 @@ async def test_calculate_method_e_basic(orchestrator, mock_duty_service):
     item_info = MagicMock()
     item_info.taric_code = "1234567890"
     item_info.country_of_origin = "CN"
-    mock_duty_service.get_duty_rate.return_value = 5.0
+    mock_duty_service.get_duty_rate_with_warnings.return_value = DutyResult(rate=5.0, warnings=[])
 
     result = await orchestrator.calculate_method_e(val_input, computed_input, item_info)
 
@@ -434,7 +436,7 @@ async def test_calculate_method_e_pct_profit(orchestrator, mock_duty_service):
     item_info = MagicMock()
     item_info.taric_code = "1234567890"
     item_info.country_of_origin = "CN"
-    mock_duty_service.get_duty_rate.return_value = 5.0
+    mock_duty_service.get_duty_rate_with_warnings.return_value = DutyResult(rate=5.0, warnings=[])
 
     result = await orchestrator.calculate_method_e(val_input, computed_input, item_info)
 
@@ -557,7 +559,7 @@ async def test_ddp_without_deduction_adds_low_confidence_warning(orchestrator, m
         customs_value=Decimal("1000"),
         valuation_method="Transaction Value",
     )
-    mock_duty_service.get_duty_rate.return_value = 5.0
+    mock_duty_service.get_duty_rate_with_warnings.return_value = DutyResult(rate=5.0, warnings=[])
 
     result = await orchestrator.calculate(input_data, item_info)
 
@@ -586,7 +588,7 @@ async def test_ddp_with_deduction_no_low_confidence_warning(orchestrator, mock_c
         customs_value=Decimal("920"),
         valuation_method="Transaction Value",
     )
-    mock_duty_service.get_duty_rate.return_value = 5.0
+    mock_duty_service.get_duty_rate_with_warnings.return_value = DutyResult(rate=5.0, warnings=[])
 
     result = await orchestrator.calculate(input_data, item_info)
 
@@ -770,7 +772,7 @@ async def test_confidence_low_when_price_manually_provided(orchestrator, mock_ca
         customs_value=Decimal("1000"),
         valuation_method="Transaction Value",
     )
-    mock_duty_service.get_duty_rate.return_value = None
+    mock_duty_service.get_duty_rate_with_warnings.return_value = DutyResult(rate=None, warnings=[])
 
     result = await orchestrator.calculate(input_data, item_info)
 
@@ -796,7 +798,7 @@ async def test_specific_duty_sets_total_landed_cost_none(orchestrator, mock_duty
     item_info.taric_code = "0201100020"
     item_info.country_of_origin = "US"
 
-    mock_duty_service.get_duty_rate.return_value = -1.0
+    mock_duty_service.get_duty_rate_with_warnings.return_value = DutyResult(rate=-1.0, warnings=[])
 
     enriched = await orchestrator._enrich_with_duty(result, item_info)
 
@@ -820,7 +822,7 @@ async def test_ad_valorem_duty_calculates_total_landed_cost(orchestrator, mock_d
     item_info.taric_code = "1234567890"
     item_info.country_of_origin = "CN"
 
-    mock_duty_service.get_duty_rate.return_value = 5.0
+    mock_duty_service.get_duty_rate_with_warnings.return_value = DutyResult(rate=5.0, warnings=[])
 
     enriched = await orchestrator._enrich_with_duty(result, item_info)
 
