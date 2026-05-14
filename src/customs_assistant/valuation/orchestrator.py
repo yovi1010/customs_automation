@@ -679,6 +679,15 @@ class ValuationOrchestrator:
                 "Confidence level is LOW. Provide the duty/tax amount for deduction."
             )
 
+        # MVP-202: Insert apportionment audit step into breakdown if applicable
+        if apportioned_share is not None and core_result and core_result.breakdown:
+            core_result.breakdown.steps.insert(0, ValuationStep(
+                label=f"Freight apportionment ({method} method, {len(val_input.line_items)} lines)",
+                category="apportionment_method",
+                eur_amount=apportioned_share,
+                running_total=core_result.breakdown.base_eur,
+            ))
+
         # VAL-306: User-supplied invoice date → cap confidence at MEDIUM
         if val_input.invoice_date_user_supplied and core_result.confidence == ConfidenceLevel.HIGH:
             core_result.confidence = ConfidenceLevel.MEDIUM
