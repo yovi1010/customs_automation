@@ -25,6 +25,7 @@ dependencies = [
     "duckdb>=0.10.0",
     "mistralai>=1.0.0",
     "defusedxml",
+    "python-magic-bin>=0.4.4",
     "python-fasthtml",
 ]
 
