@@ -1203,17 +1203,60 @@ RULES:
                 explanation=f"Agreement found: {agreement_name}. Preferential treatment requires valid proof of origin.",
             )
 
-        # Step 3a — Proof exists → preferential immediately (no PSR needed)
+        # Step 3a — Proof exists → check direct transport before confirming preferential
         if request.proof_of_origin_available:
+            # MVP-205: Direct transport question (UCC Art. 71(1) condition)
+            if request.direct_transport is None:
+                return OriginFlowResult(
+                    status="direct_transport_required",
+                    trade_direction="import",
+                    agreement=agreement_name,
+                    next_field="direct_transport",
+                    next_question=(
+                        f"Did the goods travel directly from {request.partner_country} to the EU? "
+                        "Direct transport (or transhipment without entering customs) is required "
+                        "for preferential origin to apply."
+                    ),
+                    accepted_proofs=accepted_proofs,
+                    warnings=warnings,
+                    explanation=(
+                        "Under most EU FTAs, goods must be transported directly from the partner "
+                        "country to the EU customs territory. Transit through third countries "
+                        "requires non-manipulation evidence."
+                    ),
+                )
+
+            # Direct transport confirmed → preferential
+            if request.direct_transport:
+                return OriginFlowResult(
+                    status="preferential",
+                    trade_direction="import",
+                    agreement=agreement_name,
+                    accepted_proofs=accepted_proofs,
+                    warnings=warnings,
+                    explanation=(
+                        f"Proof of origin is available under {agreement_name} and goods "
+                        f"travelled directly from {request.partner_country}. "
+                        "Preferential tariff treatment applies."
+                    ),
+                )
+
+            # Goods transited through third country → preferential with warning
+            transport_warning = (
+                "Preferential status conditional on non-manipulation evidence "
+                "(single transport doc / customs certificate). "
+                "Verify before declaring."
+            )
             return OriginFlowResult(
                 status="preferential",
                 trade_direction="import",
                 agreement=agreement_name,
                 accepted_proofs=accepted_proofs,
-                warnings=warnings,
+                warnings=warnings + [transport_warning],
                 explanation=(
-                    f"Proof of origin is available under {agreement_name}. "
-                    "Preferential tariff treatment applies."
+                    f"Proof of origin is available under {agreement_name}, but goods "
+                    f"did not travel directly from {request.partner_country}. "
+                    f"{transport_warning}"
                 ),
             )
 

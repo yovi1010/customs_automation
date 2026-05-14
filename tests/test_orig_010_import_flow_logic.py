@@ -161,6 +161,7 @@ class TestImportNorwayProofTrue:
             hs_code="8471.30",
             partner_country="Norway",
             proof_of_origin_available=True,
+            direct_transport=True,
         )
         result = _run(engine._import_flow(req))
         assert result.status == "preferential"
@@ -174,6 +175,7 @@ class TestImportNorwayProofTrue:
             hs_code="8471.30",
             partner_country="Norway",
             proof_of_origin_available=True,
+            direct_transport=True,
         )
         result = _run(engine._import_flow(req))
         assert result.status == "preferential"
@@ -187,6 +189,7 @@ class TestImportNorwayProofTrue:
             hs_code="8471.30",
             partner_country="Norway",
             proof_of_origin_available=True,
+            direct_transport=True,
         )
         result = _run(engine._import_flow(req))
         assert result.origin_result is None

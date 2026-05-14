@@ -269,6 +269,10 @@ class OriginConversationHandler:
                 # User answers consult question (import only)
                 ctx.consult_if_no_proof = _parse_bool(msg_lower)
 
+            case OriginSubStage.ASK_DIRECT_TRANSPORT:
+                # MVP-205: User answers whether goods travelled directly
+                ctx.direct_transport = _parse_bool(msg_lower)
+
             case OriginSubStage.ASK_MANUFACTURING:
                 ctx.manufacturing_location = message.strip()
 
@@ -337,6 +341,7 @@ class OriginConversationHandler:
             input_hs_codes=ctx.input_hs_codes,
             exw_price=ctx.exw_price,
             consult_if_no_proof=ctx.consult_if_no_proof,
+            direct_transport=ctx.direct_transport,  # MVP-205
             language=session.language,  # ORIG-018: Pass session language
         )
 
@@ -394,6 +399,18 @@ class OriginConversationHandler:
                     origin=session.origin,
                     needs_input=True,
                     input_prompt=prompt,
+                )
+
+            case "direct_transport_required":
+                session.origin_substage = OriginSubStage.ASK_DIRECT_TRANSPORT
+                return AssistantResponse(
+                    stage=SessionStage.ORIGIN,
+                    message="",
+                    classification=session.classification,
+                    ecj_rulings=session.ecj_rulings,
+                    origin=session.origin,
+                    needs_input=True,
+                    input_prompt=result.next_question or "Did the goods travel directly from the partner country to the EU?",
                 )
 
             case (
@@ -458,6 +475,9 @@ class OriginConversationHandler:
         elif next_field == "consult_if_no_proof":
             session.origin_substage = OriginSubStage.ASK_CONSULT
             prompt = self._build_consult_question(result, session.language)
+        elif next_field == "direct_transport":
+            session.origin_substage = OriginSubStage.ASK_DIRECT_TRANSPORT
+            prompt = result.next_question or "Did the goods travel directly from the partner country to the EU?"
         else:
             # Default to BOM if unknown
             session.origin_substage = OriginSubStage.ASK_BOM
