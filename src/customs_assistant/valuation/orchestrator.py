@@ -28,8 +28,13 @@ from customs_assistant.valuation.models import (
     DeductiveValueInput,
     ComputedValueInput,
     TransferPricingRequiredError,
+    LineItemApportionment,
 )
 from customs_assistant.valuation.calculator import ValuationCalculator
+from customs_assistant.valuation.apportionment import (
+    ApportionmentLine,
+    apportion_auto,
+)
 from customs_assistant.valuation.historical_goods import HistoricalGoodsRepository
 from customs_assistant.valuation.historical_goods_models import (
     HistoricalGoodRecord,
@@ -444,6 +449,42 @@ class ValuationOrchestrator:
             
         # Enrich with Incoterm Preprocessor (adds freight/insurance based on Incoterm)
         val_input = self.incoterm_preprocessor.enrich(val_input)
+
+        # MVP-202: Multi-line apportionment (UCC IA Art. 138)
+        # When >1 line item, apportion freight/insurance/loading/brokerage
+        # proportionally instead of applying the full amount to each line.
+        apportioned_share: Optional[Decimal] = None
+        if val_input.line_items and len(val_input.line_items) > 1:
+            apportioned_share, method = self._apportion_costs_for_line(
+                val_input, line_index=0
+            )
+            val_input.apportionment_method = method
+            if apportioned_share is not None:
+                # Redistribute additions to this line's share
+                total_additions = (
+                    val_input.additions.transport_to_border
+                    + val_input.additions.insurance
+                    + val_input.additions.loading_charges
+                    + val_input.additions.brokerage_fees
+                )
+                # Replace total costs with this line's proportionate share
+                if total_additions > 0:
+                    val_input.additions.transport_to_border = apportioned_share * (
+                        val_input.additions.transport_to_border / total_additions
+                    ) if total_additions > 0 and val_input.additions.transport_to_border > 0 else Decimal("0")
+                    val_input.additions.insurance = apportioned_share * (
+                        val_input.additions.insurance / total_additions
+                    ) if total_additions > 0 and val_input.additions.insurance > 0 else Decimal("0")
+                    val_input.additions.loading_charges = apportioned_share * (
+                        val_input.additions.loading_charges / total_additions
+                    ) if total_additions > 0 and val_input.additions.loading_charges > 0 else Decimal("0")
+                    val_input.additions.brokerage_fees = apportioned_share * (
+                        val_input.additions.brokerage_fees / total_additions
+                    ) if total_additions > 0 and val_input.additions.brokerage_fees > 0 else Decimal("0")
+                val_input.warnings.append(
+                    f"Apportionment applied: {method} method — costs distributed "
+                    f"across {len(val_input.line_items)} line items per UCC IA Art. 138."
+                )
 
         # VAL-301: DDP without eu_duties_taxes deduction → lower confidence
         ddp_deduction_pending = val_input.ddp_deduction_pending
@@ -1084,6 +1125,57 @@ class ValuationOrchestrator:
                 "Warning: Method F applied using historical goods from a different "
                 "country of origin. This carries high audit risk. Human validation required."
             )
+
+    @staticmethod
+    def _apportion_costs_for_line(
+        val_input: ValuationInput,
+        line_index: int = 0,
+    ) -> tuple[Optional[Decimal], str]:
+        """Apportion auxiliary costs across multi-line items for a specific line.
+
+        Uses apportion_auto (weight priority, value fallback) to distribute
+        the sum of transport_to_border, insurance, loading_charges, and
+        brokerage_fees proportionally.
+
+        Args:
+            val_input: The ValuationInput with line_items populated.
+            line_index: Which line to compute the share for (0-based).
+
+        Returns:
+            Tuple of (share_amount, method_name). share_amount is None if
+            apportionment was not possible.
+        """
+        from decimal import Decimal as _Decimal
+
+        auxiliary_total = (
+            val_input.additions.transport_to_border
+            + val_input.additions.insurance
+            + val_input.additions.loading_charges
+            + val_input.additions.brokerage_fees
+        )
+
+        if auxiliary_total <= 0 or not val_input.line_items:
+            return None, "none"
+
+        apportion_lines = [
+            ApportionmentLine(
+                gross_weight=line.gross_weight,
+                line_value=line.line_value,
+            )
+            for line in val_input.line_items
+        ]
+
+        try:
+            shares, method = apportion_auto(apportion_lines, auxiliary_total)
+        except ValueError as exc:
+            logger.warning(f"Apportionment failed ({exc}); using full costs for all lines")
+            return None, "none"
+
+        if line_index >= len(shares):
+            logger.warning(f"line_index {line_index} out of range for {len(shares)} shares")
+            return None, method
+
+        return shares[line_index], method
 
     def _create_failure_result(self, reason: str) -> ValuationResult:
         """Create a placeholder result when valuation fails completely."""
