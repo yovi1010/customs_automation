@@ -438,6 +438,32 @@ class RegulatoryWarning(BaseModel):
 # ============================================================================
 
 
+class ValuationCondition(BaseModel):
+    """A single valuation condition check (Art. 71 UCC).
+
+    Records the user's answer to one of the three condition questions,
+    along with the monetary value (if applicable) and an optional note
+    for the audit trail.
+    """
+
+    condition_type: str = Field(
+        ...,
+        description="One of 'assists', 'royalties', or 'related_party'",
+    )
+    applies: bool = Field(
+        ...,
+        description="Whether this condition applies to the transaction",
+    )
+    value: Optional[Decimal] = Field(
+        default=None,
+        description="Monetary value (EUR) if applicable. None for related_party.",
+    )
+    note: str = Field(
+        default="",
+        description="Optional explanation or justification for the audit trail",
+    )
+
+
 class ValuationStep(BaseModel):
     """A single step in the customs value calculation audit trail."""
 
@@ -487,7 +513,7 @@ class ValuationResult(BaseModel):
     duty_expression: Optional["DutyExpression"] = Field(default=None, description="Parsed DutyExpression for specific/compound duties")
 
     # MVP-207: Valuation conditions audit trail
-    valuation_conditions: list[dict] = Field(
+    valuation_conditions: list["ValuationCondition"] = Field(
         default_factory=list,
         description="Recorded answers to assists/royalties/related-party checks (Art. 71 UCC)",
     )

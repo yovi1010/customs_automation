@@ -854,37 +854,22 @@ class ConversationHandler:
         self, session: SessionState, message: str
     ) -> AssistantResponse:
         """MVP-207: Handle user's response to the assists question (Art. 71(1)(b)(ii))."""
-        from customs_assistant.valuation.conditions import ValuationCondition
-
         ctx = session.conversation_context
         msg = message.lower().strip()
 
-        applies = msg in ("yes", "y", "true", "1")
+        # Use startswith to handle compound responses like "yes, 5000 EUR"
+        applies = msg.startswith(("yes", "y"))
 
         ctx.assists_applies = applies
 
         if applies:
-            # Try to parse a numeric value from the message
             import re
             value_match = re.search(r"(\d+(?:\.\d+)?)", message.replace(",", ""))
             assists_value = Decimal(value_match.group(1)) if value_match else None
             ctx.assists_value = assists_value
-
-            condition = ValuationCondition(
-                condition_type="assists",
-                applies=True,
-                value=assists_value,
-                note="User confirmed assists apply" + (f" (value: {assists_value} EUR)" if assists_value else " (value not specified)"),
-            )
         else:
             ctx.assists_value = Decimal("0")
-            condition = ValuationCondition(
-                condition_type="assists",
-                applies=False,
-                note="User confirmed no assists apply",
-            )
 
-        # Proceed to royalties check
         session.valuation_substage = ValuationSubStage.ASK_ROYALTIES_CHECK
         from customs_assistant.valuation.conditions import ROYALTIES_QUESTION
 
@@ -902,12 +887,10 @@ class ConversationHandler:
         self, session: SessionState, message: str
     ) -> AssistantResponse:
         """MVP-207: Handle user's response to the royalties question (Art. 71(1)(c))."""
-        from customs_assistant.valuation.conditions import ValuationCondition
-
         ctx = session.conversation_context
         msg = message.lower().strip()
 
-        applies = msg in ("yes", "y", "true", "1")
+        applies = msg.startswith(("yes", "y"))
 
         ctx.royalties_applies = applies
 
@@ -916,23 +899,9 @@ class ConversationHandler:
             value_match = re.search(r"(\d+(?:\.\d+)?)", message.replace(",", ""))
             royalties_value = Decimal(value_match.group(1)) if value_match else None
             ctx.royalties_value = royalties_value
-
-            condition = ValuationCondition(
-                condition_type="royalties",
-                applies=True,
-                value=royalties_value,
-                note="User confirmed royalties/license fees apply as condition of sale"
-                + (f" (value: {royalties_value} EUR)" if royalties_value else " (value not specified)"),
-            )
         else:
             ctx.royalties_value = Decimal("0")
-            condition = ValuationCondition(
-                condition_type="royalties",
-                applies=False,
-                note="User confirmed no royalties/license fees apply as condition of sale",
-            )
 
-        # Proceed to related-party check
         session.valuation_substage = ValuationSubStage.ASK_RELATED_PARTY_CHECK
         from customs_assistant.valuation.conditions import RELATED_PARTY_QUESTION
 
@@ -958,11 +927,28 @@ class ConversationHandler:
         ctx = session.conversation_context
         msg = message.lower().strip()
 
-        is_related = msg in ("yes", "y", "true", "1")
+        is_related = msg.startswith(("yes", "y"))
         ctx.related_party = is_related
 
         if is_related:
-            justified = "circumstances" in msg or "justif" in message.lower() or "independent" in message.lower()
+            # Detect whether the user indicates the price is acceptable.
+            # Keywords cover: "transfer pricing study", "arm's length",
+            # "price not influenced", "circumstances of the sale",
+            # "acceptable price", "justified", "independent"
+            justified = any(
+                keyword in message.lower()
+                for keyword in (
+                    "circumstances",
+                    "justif",
+                    "independent",
+                    "arm's length",
+                    "transfer pricing",
+                    "price is acceptable",
+                    "price acceptable",
+                    "not influenced",
+                    "not affected",
+                )
+            )
             ctx.related_party_justified = justified
         else:
             ctx.related_party_justified = None
@@ -1008,48 +994,55 @@ class ConversationHandler:
         """MVP-207: Record valuation condition answers on the result.
 
         Reads the conversation context for assists, royalties, and related-party
-        answers and appends them to ``val_result.valuation_conditions`` for the
-        audit trail.
+        answers and appends them to ``val_result.valuation_conditions`` as
+        ``ValuationCondition`` instances for the audit trail.
         """
-        ctx = session.conversation_context
+        from customs_assistant.core.models import ValuationCondition
 
-        conditions: list[dict] = []
+        ctx = session.conversation_context
+        conditions: list[ValuationCondition] = []
 
         if ctx.assists_applies is not None:
-            conditions.append({
-                "condition_type": "assists",
-                "applies": ctx.assists_applies,
-                "value": str(ctx.assists_value) if ctx.assists_value else None,
-                "article": "Art. 71(1)(b)(ii)",
-                "note": f"Assists {'apply' if ctx.assists_applies else 'do not apply'}."
-                + (f" Value: {ctx.assists_value} EUR." if ctx.assists_value else ""),
-            })
+            note = (
+                f"Assists {'apply' if ctx.assists_applies else 'do not apply'} "
+                f"(Art. 71(1)(b)(ii))."
+            )
+            if ctx.assists_value:
+                note += f" Value: {ctx.assists_value} EUR."
+            conditions.append(ValuationCondition(
+                condition_type="assists",
+                applies=ctx.assists_applies,
+                value=ctx.assists_value,
+                note=note,
+            ))
 
         if ctx.royalties_applies is not None:
-            conditions.append({
-                "condition_type": "royalties",
-                "applies": ctx.royalties_applies,
-                "value": str(ctx.royalties_value) if ctx.royalties_value else None,
-                "article": "Art. 71(1)(c)",
-                "note": f"Royalties {'are' if ctx.royalties_applies else 'are not'} a condition of sale."
-                + (f" Value: {ctx.royalties_value} EUR." if ctx.royalties_value else ""),
-            })
+            note = (
+                f"Royalties {'are' if ctx.royalties_applies else 'are not'} "
+                f"a condition of sale (Art. 71(1)(c))."
+            )
+            if ctx.royalties_value:
+                note += f" Value: {ctx.royalties_value} EUR."
+            conditions.append(ValuationCondition(
+                condition_type="royalties",
+                applies=ctx.royalties_applies,
+                value=ctx.royalties_value,
+                note=note,
+            ))
 
         if ctx.related_party is not None:
             justified = ctx.related_party_justified
             if ctx.related_party and justified:
-                note = "Related-party relationship confirmed and price justified. Method A may apply."
+                note = "Related-party relationship confirmed and price justified. Method A may apply (Art. 70(3)(a))."
             elif ctx.related_party and not justified:
-                note = "Related-party relationship confirmed but price NOT justified. Method A blocked."
+                note = "Related-party relationship confirmed but price NOT justified. Method A blocked (Art. 70(3)(a))."
             else:
                 note = "Parties are not related. Method A applies."
-            conditions.append({
-                "condition_type": "related_party",
-                "applies": ctx.related_party,
-                "justified": justified,
-                "article": "Art. 70(3)(a)",
-                "note": note,
-            })
+            conditions.append(ValuationCondition(
+                condition_type="related_party",
+                applies=ctx.related_party,
+                note=note,
+            ))
 
         if conditions:
             val_result.valuation_conditions = conditions
