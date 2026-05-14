@@ -52,6 +52,9 @@ def safe_delete(
         params.extend(where_params)
 
     full_where = " AND ".join(parts)
-    count = table.delete_where(full_where, params)
-    logger.info("safe_delete: %s rows deleted from %s where %s", count, table, full_where)
-    return int(count)
+    db = table.db
+    count_sql = f"SELECT COUNT(*) FROM [{table.name}] WHERE {full_where}"
+    count_before = list(db.execute(count_sql, params))[0][0]
+    table.delete_where(full_where, params)
+    logger.info("safe_delete: %s rows deleted from %s where %s", count_before, table.name, full_where)
+    return count_before

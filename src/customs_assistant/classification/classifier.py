@@ -103,6 +103,36 @@ If clarification is needed (AND user has not refused to provide info), include B
 
 
 
+CHILD_DISAMBIGUATION_PROMPT = """You are classifying a product into the EU TARIC nomenclature.
+
+## Product Description
+{description}
+
+## 8-digit CN Code
+{code_8}
+
+## Valid 10-digit TARIC children under this CN code
+{children_list}
+
+## Instructions
+Select the single most appropriate 10-digit TARIC code from the list above for this product.
+Respond with ONLY a JSON object:
+```json
+{{
+    "selected_code": "XXXXXXXXXX",
+    "reasoning": "Brief reasoning for your choice"
+}}
+```
+
+If none of the codes clearly match, respond with:
+```json
+{{
+    "selected_code": null,
+    "reasoning": "Why no code is a clear match"
+}}
+```"""
+
+
 class TARICClassifier:
     """
     One-shot TARIC classifier with clarification support.
@@ -129,6 +159,7 @@ class TARICClassifier:
         self.bti_search = BTISearchEngine()
         self.ecj_search = ECJSearchEngine()
         self.duty_service = TaricDutyService()
+        self._children_cache: dict[str, list[tuple[str, str]]] = {}
         logger.info(f"Initialized classifier with {config.provider.value}/{config.model}")
     
     async def classify(self, item: Item) -> ClassificationResult:
@@ -188,6 +219,11 @@ class TARICClassifier:
         result = self._parse_response(response)
 
         # Validate and Refine if necessary
+        if result.taric_code and not result.needs_clarification:
+            # Resolve last 2 digits if LLM defaulted to '00' suffix
+            if result.taric_code.endswith("00"):
+                result = await self._resolve_additional_digits(item, result)
+
         if result.taric_code and not result.needs_clarification:
             # Check if declarable
             is_valid = await self.duty_service.check_declarable(result.taric_code)
@@ -363,6 +399,161 @@ Respond with JSON:
             initial_result.confidence = ConfidenceLevel.LOW
             # Don't append technical message to user-visible reasoning
             return initial_result
+
+    async def _resolve_additional_digits(
+        self,
+        item: Item,
+        result: ClassificationResult,
+    ) -> ClassificationResult:
+        """
+        After LLM produces an 8-digit code (padded to 10 with '00'),
+        resolve the last 2 digits by enumerating declarable 10-digit children
+        via SOAP. Handles three scenarios:
+
+        - 0 children → code is already a leaf at 8 digits; append '00'.
+        - 1 child → use the single child code directly.
+        - Multiple children → ask LLM to disambiguate. If LLM cannot,
+          return all candidates with MEDIUM confidence for user selection.
+
+        Results are cached per 8-digit code for the session.
+
+        Args:
+            item: The original Item (for product description in disambiguation).
+            result: The ClassificationResult parsed from the LLM response.
+
+        Returns:
+            Updated ClassificationResult with resolved 10-digit code.
+        """
+        code = result.taric_code.strip()
+        if not code or len(code) < 8:
+            return result
+
+        code_8 = code[:8]
+
+        # Check session cache first
+        if code_8 in self._children_cache:
+            children = self._children_cache[code_8]
+            logger.info(f"Cache hit for 8-digit prefix {code_8}: {len(children)} children")
+        else:
+            children = await self.duty_service.get_valid_children(code_8, max_results=30)
+            self._children_cache[code_8] = children
+            logger.info(f"SOAP lookup for 8-digit prefix {code_8}: {len(children)} children found")
+
+        if len(children) == 0:
+            # No children → 8-digit code is already a leaf, append '00'
+            logger.info(f"No 10-digit children for {code_8}; appending '00' suffix")
+            result.taric_code = code_8 + "00"
+            result.taric_code_formatted = (
+                f"{code_8[:4]}.{code_8[4:6]}.{code_8[6:8]}.00"
+            )
+            return result
+
+        if len(children) == 1:
+            # Single child → use it
+            resolved_code, resolved_desc = children[0]
+            logger.info(f"Single child for {code_8}: using {resolved_code}")
+            result.taric_code = resolved_code
+            result.taric_code_formatted = (
+                f"{resolved_code[:4]}.{resolved_code[4:6]}."
+                f"{resolved_code[6:8]}.{resolved_code[8:10]}"
+            )
+            if resolved_desc and "description extraction failed" not in resolved_desc:
+                result.description = resolved_desc
+            return result
+
+        # Multiple children → disambiguate with LLM
+        children_list = "\n".join(
+            f"- {code_10}: {desc}" for code_10, desc in children
+        )
+        prompt = CHILD_DISAMBIGUATION_PROMPT.format(
+            description=item.description,
+            code_8=code_8,
+            children_list=children_list,
+        )
+        try:
+            response = await self.llm.generate(
+                prompt=prompt,
+                system="You are a TARIC code disambiguator. Output only valid JSON.",
+                temperature=0.0,
+                json_mode=True,
+            )
+            parsed = self._parse_disambiguation_response(response, children)
+            if parsed:
+                resolved_code, resolved_desc = parsed
+                logger.info(f"LLM disambiguated {code_8} → {resolved_code}")
+                result.taric_code = resolved_code
+                result.taric_code_formatted = (
+                    f"{resolved_code[:4]}.{resolved_code[4:6]}."
+                    f"{resolved_code[6:8]}.{resolved_code[8:10]}"
+                )
+                if resolved_desc and "description extraction failed" not in resolved_desc:
+                    result.description = resolved_desc
+                return result
+        except Exception as e:
+            logger.warning(f"LLM disambiguation failed for {code_8}: {e}")
+
+        # LLM could not disambiguate: return all candidates with MEDIUM confidence
+        logger.info(
+            f"Could not disambiguate {code_8}; returning {len(children)} "
+            f"candidates for user selection"
+        )
+        children_codes = [code_10 for code_10, _ in children]
+        result.confidence = ConfidenceLevel.MEDIUM
+        result.confidence_reasoning = (
+            f"Multiple 10-digit TARIC codes exist under {code_8}: "
+            f"{', '.join(children_codes)}. "
+            "Please select the correct one."
+        )
+        result.alternatives = [
+            Alternative(code=c, description=d, reason_rejected="Pending user selection")
+            for c, d in children[1:]
+        ]
+        resolved_code, resolved_desc = children[0]
+        result.taric_code = resolved_code
+        result.taric_code_formatted = (
+            f"{resolved_code[:4]}.{resolved_code[4:6]}."
+            f"{resolved_code[6:8]}.{resolved_code[8:10]}"
+        )
+        if resolved_desc and "description extraction failed" not in resolved_desc:
+            result.description = resolved_desc
+        return result
+
+    @staticmethod
+    def _parse_disambiguation_response(
+        response: str,
+        children: list[tuple[str, str]],
+    ) -> Optional[tuple[str, str]]:
+        """Parse LLM disambiguation response and match to a valid child.
+
+        Args:
+            response: Raw LLM response text.
+            children: List of (code, description) tuples from get_valid_children.
+
+        Returns:
+            Tuple of (code, description) if a valid match is found, else None.
+        """
+        valid_codes = {code for code, _ in children}
+        try:
+            data = json.loads(response)
+            selected = data.get("selected_code")
+            if selected:
+                selected = str(selected).replace(".", "").strip()
+                if selected in valid_codes:
+                    for code, desc in children:
+                        if code == selected:
+                            return (code, desc)
+        except json.JSONDecodeError:
+            pass
+
+        json_match = re.search(r'"selected_code"\s*:\s*"(\d{10})"', response)
+        if json_match:
+            code = json_match.group(1)
+            if code in valid_codes:
+                for c, desc in children:
+                    if c == code:
+                        return (code, desc)
+
+        return None
 
     async def _generate_candidates(self, description: str, prefix: str, context: str) -> tuple[list[tuple[str, str]], bool]:
         """
