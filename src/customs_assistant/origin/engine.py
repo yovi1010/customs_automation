@@ -1174,7 +1174,6 @@ RULES:
                 manufacturing_description=request.manufacturing_description or "",
                 bom=str(request.bom_provided) if request.bom_provided else None,
                 source_country=request.partner_country or None,
-                language=request.language or "en",
             )
             return OriginFlowResult(
                 status="no_agreement",
@@ -1184,7 +1183,7 @@ RULES:
                     f"No preferential agreement with {request.partner_country}. "
                     "Non-preferential origin applies."
                 ),
-                non_preferential_result=np_result.to_dict(),
+                non_preferential_result=np_result,
             )
 
         agreement_name = AGREEMENT_NAMES.get(agreement_slug, agreement_slug)
@@ -1330,6 +1329,14 @@ RULES:
         # Step 1: Agreement check
         agreement_slug, warnings = self._resolve_agreement(request)
         if agreement_slug is None:
+            # MVP-206: Run non-preferential origin assessment alongside
+            np_result = await determine_non_preferential_origin(
+                product_description=f"HS {request.hs_code} exported to {request.partner_country}",
+                hs_code=request.hs_code,
+                manufacturing_description=request.manufacturing_description or "",
+                bom=str(request.bom_provided) if request.bom_provided else None,
+                source_country=request.partner_country or None,
+            )
             return OriginFlowResult(
                 status="no_agreement",
                 trade_direction="export",
@@ -1338,6 +1345,7 @@ RULES:
                     f"No preferential agreement with {request.partner_country}. "
                     "Preferential origin cannot be granted."
                 ),
+                non_preferential_result=np_result,
             )
 
         agreement_name = AGREEMENT_NAMES.get(agreement_slug, agreement_slug)

@@ -22,6 +22,7 @@ from typing import Optional
 
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_config
+from customs_assistant.core.models import NonPreferentialResult
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +38,7 @@ justified processing or working** took place, provided that:
 
 1. The processing resulted in a new product or represented an **important
    stage of manufacture**; AND
-2. The processing was **economally justified** (not a minimal operation
+2. The processing was **economically justified** (not a minimal operation
    such as simple assembly, repackaging, or preservation).
 
 ## Minimal operations that do NOT confer origin (Art. 61)
@@ -87,76 +88,30 @@ Never fabricate manufacturing details. Only use what is provided.
 """
 
 
-class NonPreferentialResult:
-    """Result of a non-preferential origin assessment (Art. 60)."""
-
-    __slots__ = (
-        "origin_country",
-        "origin_country_name",
-        "rule_applied",
-        "processing_assessment",
-        "is_substantial",
-        "confidence",
-        "confidence_reasoning",
-        "explanation",
-        "art_61_check",
-    )
-
-    def __init__(
-        self,
-        origin_country: str,
-        origin_country_name: str,
-        rule_applied: str,
-        processing_assessment: str,
-        is_substantial: bool,
-        confidence: str,
-        confidence_reasoning: str,
-        explanation: str,
-        art_61_check: str = "",
-    ):
-        self.origin_country = origin_country
-        self.origin_country_name = origin_country_name
-        self.rule_applied = rule_applied
-        self.processing_assessment = processing_assessment
-        self.is_substantial = is_substantial
-        self.confidence = confidence
-        self.confidence_reasoning = confidence_reasoning
-        self.explanation = explanation
-        self.art_61_check = art_61_check
-
-    def to_dict(self) -> dict:
-        return {
-            "origin_country": self.origin_country,
-            "origin_country_name": self.origin_country_name,
-            "rule_applied": self.rule_applied,
-            "processing_assessment": self.processing_assessment,
-            "is_substantial": self.is_substantial,
-            "confidence": self.confidence,
-            "confidence_reasoning": self.confidence_reasoning,
-            "explanation": self.explanation,
-            "art_61_check": self.art_61_check,
-        }
+def _extract_fenced_json(raw: str) -> Optional[str]:
+    """Extract JSON from ```json ... ``` fenced blocks if present."""
+    match = re.search(r"```(?:json)?\s*\n?(.*?)\n?```", raw, re.DOTALL)
+    return match.group(1).strip() if match else None
 
 
 def _parse_non_pref_response(raw: str) -> NonPreferentialResult:
     """Parse the LLM JSON response into a NonPreferentialResult.
 
-    Uses JSON parsing first, falls back to regex extraction.
+    Handles fenced JSON blocks, raw JSON, and falls back to regex extraction.
     """
-    # Try JSON parse first
+    # Try fenced JSON first (providers sometimes wrap JSON in fences)
+    fenced = _extract_fenced_json(raw)
+    if fenced:
+        try:
+            data = json.loads(fenced)
+            return NonPreferentialResult(**data)
+        except (json.JSONDecodeError, ValueError):
+            pass
+
+    # Try raw JSON parse
     try:
         data = json.loads(raw)
-        return NonPreferentialResult(
-            origin_country=str(data.get("origin_country", "undetermined")),
-            origin_country_name=str(data.get("origin_country_name", "Undetermined")),
-            rule_applied=str(data.get("rule_applied", "Art. 60 — last substantial processing")),
-            processing_assessment=str(data.get("processing_assessment", "")),
-            is_substantial=bool(data.get("is_substantial", False)),
-            confidence=str(data.get("confidence", "low")),
-            confidence_reasoning=str(data.get("confidence_reasoning", "")),
-            explanation=str(data.get("explanation", "")),
-            art_61_check=str(data.get("art_61_check", "")),
-        )
+        return NonPreferentialResult(**data)
     except (json.JSONDecodeError, ValueError):
         pass
 
@@ -192,7 +147,6 @@ async def determine_non_preferential_origin(
     manufacturing_description: str = "",
     bom: Optional[str] = None,
     source_country: Optional[str] = None,
-    language: str = "en",
 ) -> NonPreferentialResult:
     """Determine non-preferential origin via UCC Art. 60 (LLM assessment).
 
@@ -207,7 +161,6 @@ async def determine_non_preferential_origin(
         manufacturing_description: What processes were applied and where.
         bom: Optional bill of materials description.
         source_country: Country of raw materials / components.
-        language: Language for the response.
 
     Returns:
         NonPreferentialResult with the origin assessment.

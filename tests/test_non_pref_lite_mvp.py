@@ -9,21 +9,28 @@ Validates that:
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from customs_assistant.core.models import OriginRequest, OriginFlowResult
+from customs_assistant.core.models import OriginRequest, OriginFlowResult, NonPreferentialResult
 from customs_assistant.origin.engine import OriginEngine
 from customs_assistant.origin.non_preferential_lite import (
-    NonPreferentialResult,
     _parse_non_pref_response,
     determine_non_preferential_origin,
 )
 
 
 def _make_engine() -> OriginEngine:
-    config = MagicMock()
-    config.llm_provider = "mock"
-    config.llm_model = "mock"
-    config.language = "en"
-    return OriginEngine(config)
+    """Create an OriginEngine with LLM calls mocked."""
+    mock_llm = AsyncMock()
+    mock_llm.generate = AsyncMock(return_value="{}")
+    with patch("customs_assistant.origin.engine.get_llm_provider", return_value=mock_llm):
+        with patch("customs_assistant.origin.engine.get_origin_config") as mock_get_config:
+            mock_config = MagicMock()
+            mock_config.provider = MagicMock()
+            mock_config.provider.value = "mock"
+            mock_config.model = "mock-model"
+            mock_get_config.return_value = mock_config
+            with patch("customs_assistant.origin.engine.get_config") as mock_app_config:
+                mock_app_config.return_value.taric_version = "2026-01-01"
+                return OriginEngine()
 
 
 def _run(coro):
@@ -167,4 +174,4 @@ class TestNonPreferentialInImportFlow:
 
         assert result.status == "no_agreement"
         assert result.non_preferential_result is not None
-        assert result.non_preferential_result["origin_country"] == "KP"
+        assert result.non_preferential_result.origin_country == "KP"
