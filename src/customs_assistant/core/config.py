@@ -160,6 +160,14 @@ class CustomsConfig(BaseModel):
         default=os.getenv("CUSTOMS_TARIC_VERSION", "2026-01-01")
     )
 
+    # File upload validation
+    max_file_size_mb: int = Field(
+        default=int(os.getenv("CUSTOMS_MAX_FILE_SIZE_MB", "25"))
+    )
+    max_session_size_mb: int = Field(
+        default=int(os.getenv("CUSTOMS_MAX_SESSION_SIZE_MB", "100"))
+    )
+
     # ECB Exchange Rates
     ecb: ECBConfig = Field(default_factory=ECBConfig)
 

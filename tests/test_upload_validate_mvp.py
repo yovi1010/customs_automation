@@ -13,9 +13,16 @@ from app.uploads.validate import (
     validate_upload,
     ValidatedUpload,
     UploadValidationError,
-    MAX_FILE_SIZE_MB,
-    MAX_SESSION_SIZE_MB,
 )
+from customs_assistant.core.config import set_config, CustomsConfig
+
+
+@pytest.fixture(autouse=True)
+def reset_config():
+    """Reset config to defaults before each test."""
+    set_config(CustomsConfig())
+    yield
+    set_config(CustomsConfig())
 
 
 # --- Fixtures ---
@@ -45,7 +52,8 @@ def test_rejects_exe_renamed_pdf() -> None:
 
 def test_rejects_25mb_plus_1() -> None:
     """A file that is 1 byte over the per-file cap should be rejected."""
-    too_big = b"%PDF-1.4\n" + b"A" * (MAX_FILE_SIZE_MB * 1024 * 1024 + 1)
+    cfg = CustomsConfig()
+    too_big = b"%PDF-1.4\n" + b"A" * (cfg.max_file_size_mb * 1024 * 1024 + 1)
     with pytest.raises(UploadValidationError, match="exceeds"):
         validate_upload("huge.pdf", too_big)
 
@@ -89,7 +97,8 @@ def test_rejects_session_size_overflow() -> None:
     """Aggregate session size cap should be enforced."""
     # current_session_bytes is just under the cap; adding even 1 byte over
     # a small file should fail if it pushes total over.
-    almost_full = (MAX_SESSION_SIZE_MB * 1024 * 1024) - 10
+    cfg = CustomsConfig()
+    almost_full = (cfg.max_session_size_mb * 1024 * 1024) - 10
     with pytest.raises(UploadValidationError, match="session"):
         validate_upload("doc.pdf", VALID_PDF_BYTES, current_session_bytes=almost_full)
 

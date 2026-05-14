@@ -8,18 +8,14 @@ Uses ``python-magic-bin`` for cross-platform MIME detection so that
 """
 
 import logging
-import os
 import re
-from dataclasses import field
-from pydantic import BaseModel
-from typing import Optional
 
 import magic
+from pydantic import BaseModel
+
+from customs_assistant.core.config import get_config
 
 logger = logging.getLogger(__name__)
-
-MAX_FILE_SIZE_MB = int(os.getenv("CUSTOMS_MAX_FILE_SIZE_MB", "25"))
-MAX_SESSION_SIZE_MB = int(os.getenv("CUSTOMS_MAX_SESSION_SIZE_MB", "100"))
 
 ALLOWED_MIME_EXTENSIONS: dict[str, set[str]] = {
     "application/pdf": {".pdf"},
@@ -154,21 +150,21 @@ def _check_traversal(filename: str) -> None:
 
 def _check_file_size(size_bytes: int) -> None:
     """Reject files exceeding the per-file size cap."""
-    max_bytes = MAX_FILE_SIZE_MB * 1024 * 1024
+    max_bytes = get_config().max_file_size_mb * 1024 * 1024
     if size_bytes > max_bytes:
         raise UploadValidationError(
             f"File size {size_bytes / (1024*1024):.1f} MB exceeds the "
-            f"{MAX_FILE_SIZE_MB} MB per-file limit."
+            f"{get_config().max_file_size_mb} MB per-file limit."
         )
 
 
 def _check_session_size(new_bytes: int, current_bytes: int) -> None:
     """Reject if the aggregate upload would exceed the session cap."""
-    max_bytes = MAX_SESSION_SIZE_MB * 1024 * 1024
+    max_bytes = get_config().max_session_size_mb * 1024 * 1024
     if current_bytes + new_bytes > max_bytes:
         raise UploadValidationError(
             f"Session upload total would exceed the "
-            f"{MAX_SESSION_SIZE_MB} MB session limit "
+            f"{get_config().max_session_size_mb} MB session limit "
             f"({(current_bytes + new_bytes) / (1024*1024):.1f} MB)."
         )
 
