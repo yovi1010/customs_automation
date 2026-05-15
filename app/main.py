@@ -80,6 +80,7 @@ import base64
 import uuid
 from starlette.datastructures import UploadFile
 from starlette.responses import PlainTextResponse, Response, RedirectResponse
+from app.components.banner import demo_banner, build_footer
 
 
 # -- Session ID Initialization Hook --
@@ -294,11 +295,21 @@ def create_header(show_back: bool = False):
     )
 
 
+from app.components.banner import demo_banner, build_footer
+
+
 def layout(*c, show_back: bool = False):
     """Base layout function that wraps all page content."""
-    return Main(
-        create_header(show_back=show_back), Div(*c, id="main-content"), cls="p-0"
-    )
+    banner = demo_banner()
+    footer = build_footer()
+    children = []
+    if banner:
+        children.append(banner)
+    children.append(create_header(show_back=show_back))
+    children.append(Div(*c, id="main-content"))
+    if footer:
+        children.append(footer)
+    return Main(*children, cls="p-0")
 
 
 # -- Routes --
