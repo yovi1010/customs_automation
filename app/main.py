@@ -1389,18 +1389,14 @@ async def get(job_id: str):
 
 @rt("/batch/export/{job_id}/csv")
 def get(job_id: str):
+    from customs_assistant.batch.export import generate_csv as gen_csv
+
     job = batch_processor.get_job(job_id)
     if not job:
         return "Job not found"
-    csv_data = (
-        "line_number,description,taric_code,confidence,origin_country,invoice_value\n"
-    )
-    for item in job.items:
-        d = item.model_dump() if hasattr(item, "model_dump") else item.dict()
-        conf = d.get("classification_confidence", "N/A")
-        if hasattr(conf, "value"):
-            conf = conf.value
-        csv_data += f"{d.get('line_number', '')},{d.get('description', '')},{d.get('taric_code', '')},{conf},{d.get('origin_country', '')},{d.get('invoice_value', '')}\n"
+    csv_data = gen_csv(job.items)
+    if not csv_data:
+        return "Job has no items"
     return PlainTextResponse(
         content=csv_data,
         media_type="text/csv",
@@ -1581,22 +1577,19 @@ def post(job_id: str, idx: int, additional_details: str = ""):
 
 @rt("/batch/export/{job_id}/excel")
 def get(job_id: str):
-    """Excel export - uses CSV with Excel MIME type as simple implementation."""
+    """Excel export — real .xlsx via openpyxl with Items + Decision Audit sheets."""
+    from customs_assistant.batch.export import generate_excel as gen_xlsx
+
     job = batch_processor.get_job(job_id)
     if not job:
         return "Job not found"
 
-    # Create CSV content
-    csv_data = "line_number,description,taric_code,confidence,origin_country,invoice_value,duty_rate,duty_amount\n"
-    for item in job.items:
-        d = item.model_dump() if hasattr(item, "model_dump") else item.dict()
-        conf = d.get("classification_confidence", "N/A")
-        if hasattr(conf, "value"):
-            conf = conf.value
-        csv_data += f"{d.get('line_number', '')},{d.get('description', '')},{d.get('taric_code', '')},{conf},{d.get('origin_country', '')},{d.get('invoice_value', '')},{d.get('duty_rate', 'BLOCKED')},{d.get('duty_amount', 'BLOCKED')}\n"
+    excel_bytes = gen_xlsx(job.items)
+    if not excel_bytes:
+        return "Job has no items"
 
-    return PlainTextResponse(
-        content=csv_data,
+    return Response(
+        content=excel_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={
             "Content-Disposition": f'attachment; filename="results_{job_id}.xlsx"'
