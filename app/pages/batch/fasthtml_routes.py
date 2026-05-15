@@ -1,5 +1,6 @@
 from fasthtml.common import *
 from app.i18n import t
+from customs_assistant.core.config import get_config
 from customs_assistant.batch.models import (
     BatchJob,
     ProcessedLineItem,
@@ -1143,12 +1144,26 @@ def ReviewTable(
                                 href=f"/batch/export/{job_id}/excel",
                                 download=True,
                             ),
-                            A(
-                                I(cls="bi bi-download me-1"),
-                                t("results.xml"),
-                                cls="vibe-batch-export-btn",
-                                href=f"/batch/export/{job_id}/xml",
-                                download=True,
+                            *(
+                                [
+                                    A(
+                                        I(cls="bi bi-download me-1"),
+                                        t("results.xml"),
+                                        cls="vibe-batch-export-btn",
+                                        href=f"/batch/export/{job_id}/xml",
+                                        download=True,
+                                    ),
+                                ]
+                                if getattr(get_config(), "feature_xml_export", False)
+                                else [
+                                    Span(
+                                        I(cls="bi bi-file-earmark-code me-1"),
+                                        t("results.xml"),
+                                        cls="vibe-batch-export-btn disabled",
+                                        title="XML export — Q3 roadmap",
+                                        style="opacity:0.5;cursor:not-allowed;text-decoration:none;",
+                                    ),
+                                ]
                             ),
                             cls="summary-bar-right",
                         ),
