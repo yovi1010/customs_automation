@@ -3,6 +3,7 @@ from app.i18n import t
 import json
 import re
 from pathlib import Path
+import uuid
 
 
 def get_taric_url(taric_code, lang="en"):
@@ -774,6 +775,72 @@ def ErrorState(error_message: str, correlation_id: str = ""):
     )
 
 
+def FeedbackWidget(decision_id: str, decision_type: str):
+    """Render a thumbs-up/down feedback widget with optional comment field.
+
+    Args:
+        decision_id: Unique identifier for the decision (e.g. taric_code for classification).
+        decision_type: One of 'classification', 'origin', 'valuation'.
+    """
+    widget_id = f"fb-{decision_id.replace('.', '-')}-{decision_type}"
+    return Div(
+        Div(
+            Span("Was this useful?", style="font-size:0.8125rem; font-weight:600; color:#334155; margin-right:0.5rem;"),
+            Button(
+                I(cls="bi bi-hand-thumbs-up-fill"),
+                type="button",
+                cls="vibe-feedback-btn vibe-feedback-up",
+                style="background:none; border:1px solid #E2E8F0; border-radius:6px; padding:4px 10px; cursor:pointer; color:#64748B; margin-right:4px; transition:all 0.15s;",
+                onclick=(
+                    f"vibeFeedback('{decision_id}','{decision_type}','up','{widget_id}')"
+                ),
+                title="Thumbs up — this was useful",
+            ),
+            Button(
+                I(cls="bi bi-hand-thumbs-down-fill"),
+                type="button",
+                cls="vibe-feedback-btn vibe-feedback-down",
+                style="background:none; border:1px solid #E2E8F0; border-radius:6px; padding:4px 10px; cursor:pointer; color:#64748B; margin-right:8px; transition:all 0.15s;",
+                onclick=(
+                    f"vibeFeedback('{decision_id}','{decision_type}','down','{widget_id}')"
+                ),
+                title="Thumbs down — this was not useful",
+            ),
+            id=f"{widget_id}-buttons",
+            style="display:flex; align-items:center;",
+        ),
+        Div(
+            Input(
+                type="text",
+                name="comment",
+                placeholder="Optional comment...",
+                id=f"{widget_id}-comment",
+                style="flex:1; min-width:0; border:1px solid #E2E8F0; border-radius:6px; padding:6px 10px; font-size:0.8125rem; color:#334155;",
+            ),
+            Button(
+                "Submit",
+                type="button",
+                cls="btn btn-sm btn-outline-secondary",
+                style="margin-left:8px; font-size:0.75rem;",
+                onclick=(
+                    f"vibeFeedback('{decision_id}','{decision_type}',"
+                    f"document.getElementById('{widget_id}-sentiment').value,"
+                    f"'{widget_id}')"
+                ),
+            ),
+            id=f"{widget_id}-comment-area",
+            style="display:none; margin-top:8px;",
+        ),
+        Input(type="hidden", id=f"{widget_id}-sentiment", value=""),
+        Div(
+            id=f"{widget_id}-thanks",
+            style="display:none; font-size:0.8125rem; color:#166534; font-weight:500;",
+        ),
+        id=widget_id,
+        style="border-top:1px solid #E2E8F0; padding:12px 0 0 0; margin-top:12px;",
+    )
+
+
 def ClassificationState(data):
     c = data.get("classification", {})
     ecj_rulings = data.get("ecj_rulings", [])
@@ -1050,11 +1117,11 @@ def ClassificationState(data):
                 ),
                 cls="vibe-lineage-footer",
             ) if model_id or taric_version else None,
+            FeedbackWidget(decision_id=taric, decision_type="classification"),
             cls="vibe-result-inner animate-in",
         ),
         cls="vibe-panel-content",
         id="result-content",
-        # Store classification identifiers so the inline prompt JS can read them via dataset
         data_taric_code=taric,
         data_taric_desc=desc,
     )
@@ -1126,6 +1193,10 @@ def OriginState(data):
                     ),
                     cls="vibe-lineage-footer",
                 ) if model_id or taric_version else None,
+                FeedbackWidget(
+                    decision_id=o.get("hs_code", o.get("agreement", "origin-unknown")),
+                    decision_type="origin",
+                ),
                 cls="vibe-result-inner animate-in",
             ),
         ),
@@ -1234,6 +1305,10 @@ def ValuationState(data):
                     ),
                     cls="vibe-lineage-footer",
                 ) if model_id or taric_version else None,
+                FeedbackWidget(
+                    decision_id=str(v.get("customs_value", "valuation-unknown")),
+                    decision_type="valuation",
+                ),
                 cls="vibe-result-inner animate-in",
             ),
         ),
@@ -1742,6 +1817,56 @@ def render_chat_page(session_id: str = ""):
                         btn.classList.remove('copied');
                     }, 1500);
                 });
+            }
+
+            function vibeFeedback(decisionId, decisionType, sentiment, widgetId) {
+                var commentEl = document.getElementById(widgetId + '-comment');
+                var comment = commentEl ? commentEl.value : '';
+                var sentimentInput = document.getElementById(widgetId + '-sentiment');
+                if (sentimentInput) sentimentInput.value = sentiment;
+
+                var body = 'decision_id=' + encodeURIComponent(decisionId)
+                    + '&decision_type=' + encodeURIComponent(decisionType)
+                    + '&sentiment=' + encodeURIComponent(sentiment)
+                    + '&comment=' + encodeURIComponent(comment);
+
+                fetch('/feedback', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                    body: body
+                }).then(function(r) {
+                    if (r.ok) {
+                        var btns = document.getElementById(widgetId + '-buttons');
+                        var thanks = document.getElementById(widgetId + '-thanks');
+                        var cArea = document.getElementById(widgetId + '-comment-area');
+                        if (btns) btns.style.display = 'none';
+                        if (cArea) cArea.style.display = 'none';
+                        if (thanks) {
+                            thanks.textContent = sentiment === 'up'
+                                ? 'Thanks for the feedback!'
+                                : 'Thanks — we will improve this.';
+                            thanks.style.display = 'block';
+                        }
+                    }
+                });
+
+                /* Highlight the clicked button */
+                var upBtn = btns ? btns.querySelector('.vibe-feedback-up') : null;
+                var downBtn = btns ? btns.querySelector('.vibe-feedback-down') : null;
+                if (sentiment === 'up' && upBtn) {
+                    upBtn.style.color = '#166534';
+                    upBtn.style.borderColor = '#166534';
+                    upBtn.style.background = '#DCFCE7';
+                } else if (sentiment === 'down') {
+                    if (downBtn) {
+                        downBtn.style.color = '#991B1B';
+                        downBtn.style.borderColor = '#991B1B';
+                        downBtn.style.background = '#FEE2E2';
+                    }
+                    /* Expand comment area when thumbs-down */
+                    var ca = document.getElementById(widgetId + '-comment-area');
+                    if (ca) ca.style.display = 'flex';
+                }
             }
         """)
         ),
