@@ -4,6 +4,8 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
+from customs_assistant.core.models import ValuationBreakdown, ValuationResult  # noqa: F401  re-export
+
 
 class TransferPricingRequiredError(Exception):
     """

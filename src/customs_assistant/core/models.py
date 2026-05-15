@@ -666,6 +666,8 @@ class AssistantResponse(BaseModel):
 # Resolve forward references — DutyExpression is defined in core.duty_expression
 # to avoid circular imports, but ValuationResult references it via a forward string.
 def _rebuild_models() -> None:
+    from customs_assistant.core.duty_expression import DutyExpression  # noqa: F811
+
     ValuationResult.model_rebuild()
 
 

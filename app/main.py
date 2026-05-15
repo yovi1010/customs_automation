@@ -1370,20 +1370,21 @@ async def get(job_id: str):
         """Generate SSE events as items are processed."""
         last_processed_count = 0
         last_items_count = 0
+        current_job: BatchJob | None = job
 
         try:
             # Send initial state
             initial_progress = {
-                'processed': job.processed_items,
-                'total': job.total_items,
-                'status': job.status.value,
+                'processed': current_job.processed_items,
+                'total': current_job.total_items,
+                'status': current_job.status.value,
                 'eta_seconds': None
             }
             yield f"event: progress\ndata: {json.dumps(initial_progress)}\n\n"
 
             while True:
-                job = batch_processor.get_job(job_id)
-                if not job:
+                current_job = batch_processor.get_job(job_id)
+                if not current_job:
                     user_msg, _ = friendly_error(
                         RuntimeError("Job not found"), extra_context="/batch/stream/{job_id}"
                     )
@@ -1391,8 +1392,8 @@ async def get(job_id: str):
                     break
 
                 # Check for new items
-                current_items = job.items
-                current_processed = job.processed_items
+                current_items = current_job.items
+                current_processed = current_job.processed_items
 
                 # Send new items
                 if len(current_items) > last_items_count:
@@ -1412,26 +1413,26 @@ async def get(job_id: str):
 
                 # Send progress update if changed
                 if current_processed != last_processed_count:
-                    progress_pct = int((current_processed / max(job.total_items, 1)) * 100)
+                    progress_pct = int((current_processed / max(current_job.total_items, 1)) * 100)
 
                     # Calculate ETA
                     eta_seconds = None
-                    if job.estimated_completion_time:
-                        eta_seconds = max(0, int((job.estimated_completion_time - datetime.datetime.now()).total_seconds()))
+                    if current_job.estimated_completion_time:
+                        eta_seconds = max(0, int((current_job.estimated_completion_time - datetime.datetime.now()).total_seconds()))
 
                     progress_data = {
                         'processed': current_processed,
-                        'total': job.total_items,
+                        'total': current_job.total_items,
                         'percent': progress_pct,
-                        'status': job.status.value,
+                        'status': current_job.status.value,
                         'eta_seconds': eta_seconds
                     }
                     yield f"event: progress\ndata: {json.dumps(progress_data)}\n\n"
                     last_processed_count = current_processed
 
                 # Check completion
-                if job.status in [JobStatus.COMPLETE, JobStatus.ERROR]:
-                    yield f"event: complete\ndata: {json.dumps({'status': job.status.value, 'total': job.total_items, 'processed': job.processed_items})}\n\n"
+                if current_job.status in [JobStatus.COMPLETE, JobStatus.ERROR]:
+                    yield f"event: complete\ndata: {json.dumps({'status': current_job.status.value, 'total': current_job.total_items, 'processed': current_job.processed_items})}\n\n"
                     break
 
                 # Wait before checking again
