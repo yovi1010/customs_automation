@@ -27,6 +27,7 @@ dependencies = [
     "defusedxml",
     "python-magic-bin>=0.4.4",
     "python-fasthtml",
+    "reportlab>=4.0",
 ]
 
 [project.optional-dependencies]
