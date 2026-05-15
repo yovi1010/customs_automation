@@ -87,6 +87,116 @@ class MockLLMProvider(BaseLLMProvider):
             "legal_notes_used": ["Chapter 2 Note 1"],
             "needs_clarification": False,
         },
+        r"steel|rebar|reinforcing bar|concrete steel": {
+            "taric_code": "7214200000",
+            "description": "Bars and rods, hot-rolled, of iron or non-alloy steel, containing indentations, ribs, grooves or other deformations produced during the rolling process (concrete reinforcing bars)",
+            "confidence": "high",
+            "confidence_reasoning": (
+                "Product description clearly identifies hot-rolled steel reinforcing bars (rebar). "
+                "GIR 1 — heading 7214 covers hot-rolled bars of iron/steel. Subheading 7214.20 "
+                "covers bars with indentations/ribs/grooves. Regulatory warning: ADD/CVD may apply for CN-origin steel."
+            ),
+            "reasoning": (
+                "GIR 1:\n"
+                "1. Chapter 72 covers iron and steel products.\n"
+                "2. Heading 7214 — Hot-rolled bars of iron/steel, containing indentations etc.\n"
+                "3. Subheading 7214.20 — With indentations, ribs, grooves (rebar).\n"
+                "4. TARIC 7214.20.00.00 — No further CN subdivision.\n\n"
+                "WARNING: Anti-dumping and countervailing duties likely apply to Chinese-origin steel. "
+                "Check EU Regulation 2016/1319 as amended."
+            ),
+            "alternatives": [
+                {
+                    "code": "7213910000",
+                    "description": "Hot-rolled wire rod of circular cross-section, diameter < 14mm",
+                    "reason_rejected": "Wire rod (< 14mm diameter) falls under 7213. This product is rebar (>= 14mm).",
+                },
+            ],
+            "legal_notes_used": ["Chapter 72 Note 1(m)", "Regulation (EU) 2016/1319 (ADD/CVD)"],
+            "needs_clarification": False,
+        },
+        r"wine|cabernet|chardonnay|sparkling": {
+            "taric_code": "2204217800",
+            "description": "Wine of fresh grapes, in containers of ≤ 2 litres (excluding sparkling)",
+            "confidence": "high",
+            "confidence_reasoning": (
+                "Bottled grape wine (750ml, still or semi-sparkling) falls under heading 2204. "
+                "Subheading 2204.21 covers wine in containers ≤ 2 litres. "
+                "EU-Chile FTA provides 0% preferential duty with proof of origin."
+            ),
+            "reasoning": (
+                "GIR 1:\n"
+                "1. Chapter 22 covers beverages, spirits and vinegar.\n"
+                "2. Heading 2204 — Wine of fresh grapes.\n"
+                "3. Subheading 2204.21 — In containers of ≤ 2 litres.\n"
+                "4. CN Code depends on alcohol content and type.\n\n"
+                "EU-Chile Association Agreement: 0% preferential duty applies with valid proof of origin "
+                "(EUR.1 or registered exporter statement)."
+            ),
+            "alternatives": [
+                {
+                    "code": "2204100000",
+                    "description": "Sparkling wine of fresh grapes",
+                    "reason_rejected": "Only applies if the product is genuinely sparkling (>3 bar CO2).",
+                },
+            ],
+            "legal_notes_used": ["Chapter 22 Note 1", "EU-Chile AA Annex II"],
+            "needs_clarification": False,
+        },
+        r"t-shirt|tshirt|knitted cotton|textile|garment": {
+            "taric_code": "6109100000",
+            "description": "T-shirts, singlets and other vests, knitted, of cotton",
+            "confidence": "high",
+            "confidence_reasoning": (
+                "Product is clearly a knitted cotton T-shirt. GIR 1 — heading 6109 covers "
+                "knitted T-shirts. EBA (Everything But Arms) provides duty-free access for "
+                "Bangladesh-origin goods in chapter 61."
+            ),
+            "reasoning": (
+                "GIR 1:\n"
+                "1. Chapter 61 covers knitted articles of apparel.\n"
+                "2. Heading 6109 — T-shirts, singlets and other vests, knitted.\n"
+                "3. Subheading 6109.10 — Of cotton.\n\n"
+                "Origin: EBA scheme grants duty-free access for BD-origin textiles. "
+                "Double transformation rule: yarn must originate in BD or EU, and "
+                "knitting/dyeing must occur in BD."
+            ),
+            "alternatives": [],
+            "legal_notes_used": ["Chapter 61 Note 1", "EBA Regulation (EU) 2021/771"],
+            "needs_clarification": False,
+        },
+        r"battery|lithium-ion|battery pack": {
+            "taric_code": "8507600000",
+            "description": "Lithium-ion batteries, of a kind used as the primary source of electrical power for electrically powered vehicles",
+            "confidence": "medium",
+            "confidence_reasoning": (
+                "Product description mentions lithium-ion battery pack for electric bicycle. "
+                "Heading 8507 covers electric accumulators. Subheading 8507.60 covers Li-ion. "
+                "However, GIR 3(b) may apply — if specifically designed for e-bikes, heading 8711 "
+                "parts classification could be argued. Classification depends on intended use."
+            ),
+            "reasoning": (
+                "GIR 1 — heading 8507 covers electric accumulators.\n"
+                "GIR 3(b) analysis: If the battery is presented as a stand-alone accumulator (not "
+                "specifically designed as a part of an e-bike), 8507.60 applies.\n"
+                "If sold as a dedicated replacement part for e-bikes of 8711, GIR 3(b) may reclassify "
+                "under heading 8711 as parts.\n\n"
+                "NEEDS CLARIFICATION: Is this a general-purpose Li-ion battery or a dedicated e-bike component?"
+            ),
+            "alternatives": [
+                {
+                    "code": "8711900000",
+                    "description": "Parts and accessories of electric cycles (e-bikes)",
+                    "reason_rejected": "Only applies if the battery is a dedicated e-bike part. Generic Li-ion batteries fall under 8507.",
+                },
+            ],
+            "legal_notes_used": ["Chapter 85 Note 5", "Chapter 87 Note 2", "GIR 3(b)"],
+            "needs_clarification": True,
+            "clarification_question": "Is this battery specifically designed for electric bicycles, or is it a general-purpose lithium-ion battery pack?",
+            "clarification_reason": "Classification depends on whether the battery is a dedicated e-bike part or a general accumulator.",
+            "best_guess_code": "8507600000",
+            "best_guess_description": "Lithium-ion accumulators (standalone)",
+        },
         r"part|component|accessory": {
             "taric_code": "0000000000",
             "description": "Unknown — needs clarification",
@@ -147,6 +257,72 @@ class MockLLMProvider(BaseLLMProvider):
                 "Statement on Origin (shipments ≤ €6,000)",
             ],
             "next_steps": ["Obtain Statement on Origin from registered exporter (REX)"],
+        },
+        r"chile|chilean|cl\b": {
+            "qualifies": True,
+            "agreement": "eu_chile",
+            "confidence": "high",
+            "explanation": (
+                "Goods qualify under the EU-Chile Association Agreement. "
+                "Wine (ch.22), textiles (ch.61/62), and most industrial goods receive 0% "
+                "preferential duty with a valid EUR.1 or registered exporter statement."
+            ),
+            "rule_applied": "Wholly obtained (WO) or Change of Chapter (CC)",
+            "required_evidence": ["EUR.1 movement certificate", "Invoice declaration (REX)"],
+            "next_steps": ["Obtain EUR.1 or invoice declaration from exporter"],
+        },
+        r"bangladesh|bangladeshi|bd\b": {
+            "qualifies": True,
+            "agreement": "eba",
+            "confidence": "high",
+            "explanation": (
+                "Goods qualify under the EBA (Everything But Arms) scheme for LDCs. "
+                "Bangladesh-origin textiles (ch.61/62) receive duty-free access. "
+                "Double transformation rule applies: yarn must originate in BD or EU, "
+                "and knitting/dyeing must occur in BD."
+            ),
+            "rule_applied": "Double transformation — EBA Regulation (EU) 2021/771",
+            "required_evidence": [
+                "Origin declaration (registered exporter, REX number)",
+                "Proof of fabric origin (supplier declarations)",
+            ],
+            "next_steps": [
+                "Confirm yarn origin meets double transformation rule",
+                "Obtain REX number from Bangladeshi exporter",
+            ],
+        },
+        r"china|chinese|cn\b": {
+            "qualifies": False,
+            "agreement": "none",
+            "confidence": "high",
+            "explanation": (
+                "No preferential trade agreement between the EU and China applies to this product. "
+                "MFN (Most Favoured Nation) duty rates apply. "
+                "WARNING: Anti-dumping/countervailing duties may apply to certain Chinese products "
+                "(steel, aluminium, batteries, etc.)."
+            ),
+            "rule_applied": "MFN duty rate applies — no preference available",
+            "required_evidence": [],
+            "next_steps": [
+                "Check for applicable ADD/CVD measures on the TARIC database",
+                "Confirm correct CN code and duty rate",
+            ],
+        },
+        r"brazil|brazilian|br\b": {
+            "qualifies": False,
+            "agreement": "none",
+            "confidence": "high",
+            "explanation": (
+                "Brazil is GSP-graduated for chapter 02 (meat). No preferential tariff applies. "
+                "MFN duty applies, which for frozen boneless beef is a specific rate (EUR/kg). "
+                "Check for any sanitary/phytosanitary import conditions."
+            ),
+            "rule_applied": "GSP graduated (Chapter 02) — MFN rate applies",
+            "required_evidence": ["Veterinary certificate", "Catch certificate (if applicable)"],
+            "next_steps": [
+                "Confirm MFN duty rate for specific HS code",
+                "Verify SPS import conditions for Brazilian beef",
+            ],
         },
     }
 

@@ -1,0 +1,43 @@
+{
+  "invoice_number": "INV-BD-2026-0015",
+  "invoice_date": "18-02-2026",
+  "seller": {
+    "name": "Dhaka Garments Export Ltd.",
+    "address": "136 Gulshan Avenue, Dhaka 1212, Bangladesh",
+    "country": "BD"
+  },
+  "buyer": {
+    "name": "ModaEurop Sp. z o.o.",
+    "address": "ul. Marszałkowska 42, 00-648 Warsaw, Poland",
+    "country": "PL"
+  },
+  "currency": "EUR",
+  "incoterm": "FOB",
+  "items": [
+    {
+      "description": "Men's cotton knitted T-shirts, single jersey, 150 GSM, assorted colours (navy, white, black), size M-XXL",
+      "hs_code_hint": "6109.10",
+      "quantity": 5000,
+      "unit": "pcs",
+      "unit_price": 2.80,
+      "total_price": 14000.00,
+      "origin_country": "BD",
+      "notes": "EBA (Everything But Arms) preference. Double transformation rule: yarn EU or BD + knitting + dyeing in BD."
+    },
+    {
+      "description": "Women's woven cotton trousers (jeans), 100% cotton twill, assorted sizes",
+      "hs_code_hint": "6204.62",
+      "quantity": 3000,
+      "unit": "pcs",
+      "unit_price": 4.50,
+      "total_price": 13500.00,
+      "origin_country": "BD",
+      "notes": "EBA applies. Chapter-specific rule for ch.62: fabric must originate or meet value tolerance."
+    }
+  ],
+  "additional_costs": {
+    "freight_to_eu_border": 2800.00,
+    "insurance": 220.00,
+    "other": 0
+  }
+}
