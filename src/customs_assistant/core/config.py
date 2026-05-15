@@ -168,6 +168,11 @@ class CustomsConfig(BaseModel):
         default=int(os.getenv("CUSTOMS_MAX_SESSION_SIZE_MB", "100"))
     )
 
+    # Feature flags
+    feature_xml_export: bool = Field(
+        default=os.getenv("CUSTOMS_FEATURE_XML_EXPORT", "false").lower() == "true"
+    )
+
     # ECB Exchange Rates
     ecb: ECBConfig = Field(default_factory=ECBConfig)
 

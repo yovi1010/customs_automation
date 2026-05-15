@@ -1406,9 +1406,16 @@ def get(job_id: str):
 
 @rt("/batch/export/{job_id}/xml")
 def get(job_id: str):
-    # Stub for XML
+    from customs_assistant.core.config import get_config
+
+    if not getattr(get_config(), "feature_xml_export", False):
+        return PlainTextResponse(
+            content="XML export is not available in this build. Planned for Q3 2026.",
+            media_type="text/plain",
+            status_code=404,
+        )
     return PlainTextResponse(
-        content="<results>Coming Soon</results>",
+        content="<results>Not yet implemented</results>",
         media_type="application/xml",
         headers={"Content-Disposition": f'attachment; filename="results_{job_id}.xml"'},
     )
