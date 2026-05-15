@@ -167,11 +167,6 @@ tr.skeleton-row td {
     opacity: 0;
 }
 
-/* Progress status text updates */
-.review-status-dynamic {
-    transition: all 0.3s ease;
-}
-
 /* Smooth progress bar width transitions */
 .progress-bar-fill {
     transition: width 0.4s cubic-bezier(0.4, 0, 0.2, 1);
