@@ -13,8 +13,9 @@ from datetime import datetime
 from typing import Optional
 
 from openpyxl import Workbook
-from openpyxl.styles import Font, numbers
+from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.worksheet import Worksheet
 from customs_assistant.batch.models import ProcessedLineItem
 
 
@@ -97,7 +98,8 @@ _AUDIT_HEADER_ORDER = [
 ]
 
 
-def _write_sheet(ws, header_order: list[str], rows: list[dict], currency_cols: set[str] | None = None, percent_cols: set[str] | None = None, date_cols: set[str] | None = None) -> None:
+def _write_sheet(ws: Worksheet, header_order: list[str], rows: list[dict], currency_cols: set[str] | None = None, percent_cols: set[str] | None = None, date_cols: set[str] | None = None) -> None:
+    """Write headers and data rows to an openpyxl worksheet with typed columns."""
     if currency_cols is None:
         currency_cols = set()
     if percent_cols is None:
