@@ -1,0 +1,43 @@
+{
+  "invoice_number": "INV-US-2026-0001",
+  "invoice_date": "15-01-2026",
+  "seller": {
+    "name": "TechPort Global LLC",
+    "address": "450 Innovation Drive, San Jose, CA 95134, United States",
+    "country": "US"
+  },
+  "buyer": {
+    "name": "EuroDistrib BV",
+    "address": "Keizersgracht 123, 1015 Amsterdam, Netherlands",
+    "country": "NL"
+  },
+  "currency": "EUR",
+  "incoterm": "FOB",
+  "items": [
+    {
+      "description": "Laptop Computer 15.6\" — Intel Core i5-1345U, 16 GB LPDDR5, 512 GB NVMe SSD, IPS display, portable (weight 1.7 kg)",
+      "hs_code_hint": "8471.30",
+      "quantity": 50,
+      "unit": "pcs",
+      "unit_price": 650.00,
+      "total_price": 32500.00,
+      "origin_country": "US",
+      "notes": "Portable ADP machine, weight <= 10 kg, comprising CPU + keyboard + display"
+    },
+    {
+      "description": "USB-C Power Adapter 65W — replacement/accessory for same laptops",
+      "hs_code_hint": "8504.40",
+      "quantity": 50,
+      "unit": "pcs",
+      "unit_price": 25.00,
+      "total_price": 1250.00,
+      "origin_country": "CN",
+      "notes": "Separately invoiced accessory; may fall under 8504.40.90 or be classified with the laptop under GIR 3(b)"
+    }
+  ],
+  "additional_costs": {
+    "freight_to_eu_border": 420.00,
+    "insurance": 85.00,
+    "other": 0
+  }
+}

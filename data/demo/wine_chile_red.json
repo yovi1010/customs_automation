@@ -1,0 +1,53 @@
+{
+  "invoice_number": "INV-CL-2026-0077",
+  "invoice_date": "10-02-2026",
+  "seller": {
+    "name": "Viña del Pacifico S.A.",
+    "address": "Av. Vitacura 5600, Vitacura, Santiago, Chile",
+    "country": "CL"
+  },
+  "buyer": {
+    "name": "Vins d'Europe SARL",
+    "address": "14 Rue de la Paix, 75002 Paris, France",
+    "country": "FR"
+  },
+  "currency": "EUR",
+  "incoterm": "CIF",
+  "items": [
+    {
+      "description": "Red wine, Cabernet Sauvignon, bottled 750ml, 13.5% ABV, vintage 2023",
+      "hs_code_hint": "2204.21",
+      "quantity": 2400,
+      "unit": "btl",
+      "unit_price": 4.50,
+      "total_price": 10800.00,
+      "origin_country": "CL",
+      "notes": "EU-Chile FTA applies. Preferential duty = 0% with proof of origin."
+    },
+    {
+      "description": "White wine, Chardonnay, bottled 750ml, 12.5% ABV, vintage 2024",
+      "hs_code_hint": "2204.21",
+      "quantity": 1600,
+      "unit": "btl",
+      "unit_price": 3.80,
+      "total_price": 6080.00,
+      "origin_country": "CL",
+      "notes": "EU-Chile FTA applies. Preferential duty = 0% with proof of origin."
+    },
+    {
+      "description": "Sparkling wine, Brut, bottled 750ml, 12% ABV, NV",
+      "hs_code_hint": "2204.10",
+      "quantity": 600,
+      "unit": "btl",
+      "unit_price": 8.50,
+      "total_price": 5100.00,
+      "origin_country": "CL",
+      "notes": "Sparkling wine. Check if EU-Chile FTA covers 2204.10 specifically."
+    }
+  ],
+  "additional_costs": {
+    "freight_to_eu_border": 2200.00,
+    "insurance": 180.00,
+    "other": 75.00
+  }
+}

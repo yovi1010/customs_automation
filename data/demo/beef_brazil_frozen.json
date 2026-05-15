@@ -1,0 +1,33 @@
+{
+  "invoice_number": "INV-BR-2026-0042",
+  "invoice_date": "22-01-2026",
+  "seller": {
+    "name": "RioFrio Carnes Export Ltda",
+    "address": "Av. Presidente Vargas 800, Rio de Janeiro, RJ 20071, Brazil",
+    "country": "BR"
+  },
+  "buyer": {
+    "name": "EU Fresh Imports GmbH",
+    "address": "Hafenstrasse 12, 20457 Hamburg, Germany",
+    "country": "DE"
+  },
+  "currency": "EUR",
+  "incoterm": "CIF",
+  "items": [
+    {
+      "description": "Frozen boneless beef cuts, vacuum-packed, hindquarter, retail grade",
+      "hs_code_hint": "0202.30",
+      "quantity": 20000,
+      "unit": "kg",
+      "unit_price": 4.10,
+      "total_price": 82000.00,
+      "origin_country": "BR",
+      "notes": "GSP graduated for chapter 02. Specific duty rate applies (EUR/kg). No preferential tariff available."
+    }
+  ],
+  "additional_costs": {
+    "freight_to_eu_border": 0,
+    "insurance": 0,
+    "other": 0
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "invoice_number": "INV-CN-2026-0108",
+  "invoice_date": "05-02-2026",
+  "seller": {
+    "name": "Hebei Steel & Wire Products Co., Ltd.",
+    "address": "88 Jianshe Road, Shijiazhuang, Hebei 050000, China",
+    "country": "CN"
+  },
+  "buyer": {
+    "name": "EuroConstruct BV",
+    "address": "Boulevard Industriel 45, 1000 Brussels, Belgium",
+    "country": "BE"
+  },
+  "currency": "EUR",
+  "incoterm": "FOB",
+  "items": [
+    {
+      "description": "Steel concrete reinforcing bars (rebar), hot-rolled, diameter 12 mm, grade B500B",
+      "hs_code_hint": "7214.20",
+      "quantity": 50000,
+      "unit": "kg",
+      "unit_price": 0.52,
+      "total_price": 26000.00,
+      "origin_country": "CN",
+      "notes": "Anti-dumping duty applicable (Reg. EU 2016/1319 as amended). Countervailing duty may also apply."
+    },
+    {
+      "description": "Steel wire rod, hot-rolled, diameter 5.5 mm, grade SAE 1008",
+      "hs_code_hint": "7213.91",
+      "quantity": 30000,
+      "unit": "kg",
+      "unit_price": 0.48,
+      "total_price": 14400.00,
+      "origin_country": "CN",
+      "notes": "AD/CVD risk. Check for concurrent measures on wire rod from China."
+    }
+  ],
+  "additional_costs": {
+    "freight_to_eu_border": 3800.00,
+    "insurance": 150.00,
+    "other": 0
+  }
+}

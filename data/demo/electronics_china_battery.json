@@ -1,0 +1,33 @@
+{
+  "invoice_number": "INV-CN-2026-0203",
+  "invoice_date": "01-03-2026",
+  "seller": {
+    "name": "Shenzhen PowerTech Co., Ltd.",
+    "address": "88 Keji Road, Nanshan District, Shenzhen, Guangdong 518000, China",
+    "country": "CN"
+  },
+  "buyer": {
+    "name": "Nordic Energy Solutions Oy",
+    "address": "Hietalahdenranta 12, 00180 Helsinki, Finland",
+    "country": "FI"
+  },
+  "currency": "EUR",
+  "incoterm": "FOB",
+  "items": [
+    {
+      "description": "Lithium-ion battery pack, 48V 20Ah, for electric bicycle propulsion",
+      "hs_code_hint": "8507.60",
+      "quantity": 200,
+      "unit": "pcs",
+      "unit_price": 85.00,
+      "total_price": 17000.00,
+      "origin_country": "CN",
+      "notes": "Classification ambiguity: 8507.60 (Li-ion battery) if standalone; could fall under 8711 e-bike parts if intended for specific use. GIR 3(b) analysis needed. No preference for CN origin."
+    }
+  ],
+  "additional_costs": {
+    "freight_to_eu_border": 1600.00,
+    "insurance": 95.00,
+    "other": 0
+  }
+}
