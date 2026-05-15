@@ -3,6 +3,7 @@
 
 import re
 import sys
+
 sys.path.insert(0, "app/pages")
 
 # Minimal reproduction of the parsing logic

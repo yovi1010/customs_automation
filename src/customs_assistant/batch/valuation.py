@@ -3,16 +3,21 @@ import logging
 import re
 from datetime import date
 from decimal import Decimal
-from typing import Optional
 
-from customs_assistant.batch.models import ProcessedLineItem, BatchJob, SupportingDocContext, ConfidenceLevel, ItemStatus
-from customs_assistant.valuation.orchestrator import ValuationOrchestrator, METHOD_AWAITING_D, METHOD_AWAITING_E
-from customs_assistant.valuation.models import ValuationInput, TransportInvoiceExtraction
-from customs_assistant.core.llm_providers import get_llm_provider
-from customs_assistant.core.config import get_valuation_config
-from customs_assistant.core.utils import retry_async
-from customs_assistant.batch.classification import generate_clarification_prompt_llm
 from app.i18n import t
+from customs_assistant.batch.classification import generate_clarification_prompt_llm
+from customs_assistant.batch.models import (
+    BatchJob,
+    ConfidenceLevel,
+    ItemStatus,
+    ProcessedLineItem,
+    SupportingDocContext,
+)
+from customs_assistant.core.config import get_valuation_config
+from customs_assistant.core.llm_providers import get_llm_provider
+from customs_assistant.core.utils import retry_async
+from customs_assistant.valuation.models import TransportInvoiceExtraction, ValuationInput
+from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E, ValuationOrchestrator
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +25,7 @@ logger = logging.getLogger(__name__)
 class BatchValuator:
     """Handles valuation, duty calculation, and clarification for batch items."""
 
-    def __init__(self, valuation_orchestrator: Optional[ValuationOrchestrator] = None):
+    def __init__(self, valuation_orchestrator: ValuationOrchestrator | None = None):
         self.valuation_orchestrator = valuation_orchestrator or ValuationOrchestrator()
 
     async def extract_supporting_context(self, additional_context_text: str) -> SupportingDocContext:
@@ -208,7 +213,7 @@ JSON ONLY. No markdown."""
 
         return "\n\n".join(lines)
 
-    async def valuate_item(self, item: ProcessedLineItem, job: Optional[BatchJob] = None, language: Optional[str] = None) -> ProcessedLineItem:
+    async def valuate_item(self, item: ProcessedLineItem, job: BatchJob | None = None, language: str | None = None) -> ProcessedLineItem:
         """Process valuation natively for a classified item."""
         lang = language or (job.language if job else "en")
         sup = job.supporting_context if job else None
@@ -281,7 +286,7 @@ JSON ONLY. No markdown."""
             quantity=Decimal(str(item.quantity)) if item.quantity is not None else None,
             unit=item.unit
         )
-        
+
         # Merge transport invoice data if available on the job
         if job and job.transport_data:
             try:
@@ -298,10 +303,10 @@ JSON ONLY. No markdown."""
                 self.description = i.description
 
         val_result = await self.valuation_orchestrator.calculate(
-            val_input, 
+            val_input,
             BatchItemWrapper(item)
         )
-        
+
         if val_result.valuation_method == "Failed":
             item.status = ItemStatus.ERROR
             item.error_message = t("valuation.failed", lang=lang)
@@ -326,7 +331,7 @@ JSON ONLY. No markdown."""
                 f"Flagged for human review."
             )
             return item
-        
+
         if item.preference_eligible:
             item.duty_rate = 0.0
             item.duty_amount = 0.0
@@ -352,7 +357,7 @@ JSON ONLY. No markdown."""
         else:
             item.duty_rate = float(val_result.duty_rate)
             item.duty_amount = float(val_result.duty_amount) if val_result.duty_amount is not None else None
-        
+
         item.duty_breakdown = self._generate_duty_breakdown(val_result, item, language=lang)
 
         if item.is_reclassification:
@@ -361,5 +366,5 @@ JSON ONLY. No markdown."""
         else:
             if item.classification_confidence == ConfidenceLevel.LOW or item.origin_confidence == ConfidenceLevel.LOW:
                 item.clarification_needed = await generate_clarification_prompt_llm(item)
-        
+
         return item

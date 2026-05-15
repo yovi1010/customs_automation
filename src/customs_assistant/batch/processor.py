@@ -4,26 +4,25 @@ Batch processing orchestration.
 
 import asyncio
 import logging
-import uuid
 import threading
+import uuid
 from datetime import date, datetime, timedelta
-from typing import Dict, Optional
 
+from customs_assistant.batch.aggregator import ResultAggregator
+from customs_assistant.batch.classification import BatchClassifier
 from customs_assistant.batch.models import (
     BatchJob,
-    ProcessedLineItem,
-    UploadedInvoice,
-    JobStatus,
     ConfidenceLevel,
     ItemStatus,
+    JobStatus,
+    ProcessedLineItem,
+    UploadedInvoice,
 )
-from customs_assistant.core.session import CustomsAssistant
-from customs_assistant.core.config import get_settings
 from customs_assistant.batch.ocr import DocumentExtractor
-from customs_assistant.batch.classification import BatchClassifier
-from customs_assistant.batch.valuation import BatchValuator
-from customs_assistant.batch.aggregator import ResultAggregator
 from customs_assistant.batch.rate_limiter import RateLimiter
+from customs_assistant.batch.valuation import BatchValuator
+from customs_assistant.core.config import get_settings
+from customs_assistant.core.session import CustomsAssistant
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +32,7 @@ class BatchProcessor:
     Orchestrates batch processing of invoices.
     """
 
-    def __init__(self, requests_per_minute: Optional[int] = None):
+    def __init__(self, requests_per_minute: int | None = None):
         """
         Initialize batch processor.
 
@@ -42,7 +41,7 @@ class BatchProcessor:
                                  (CUSTOMS_BATCH_RPM env var, default 30).
                                  Increase for paid API tiers.
         """
-        self.jobs: Dict[str, BatchJob] = {}
+        self.jobs: dict[str, BatchJob] = {}
         self._lock = threading.Lock()
         self.assistant = CustomsAssistant()
 
@@ -77,7 +76,7 @@ class BatchProcessor:
     def submit_job(
         self,
         invoice: UploadedInvoice,
-        origin_config: Optional[dict] = None,
+        origin_config: dict | None = None,
         language: str = "en",
     ) -> str:
         """
@@ -130,7 +129,7 @@ class BatchProcessor:
             finally:
                 loop.close()
 
-    def get_job(self, job_id: str) -> Optional[BatchJob]:
+    def get_job(self, job_id: str) -> BatchJob | None:
         """Get job status and results."""
         with self._lock:
             job = self.jobs.get(job_id)
@@ -138,7 +137,7 @@ class BatchProcessor:
                 job.last_accessed = datetime.now()
             return job
 
-    def update_item(self, job_id: str, line_number: int, updates: Dict) -> bool:
+    def update_item(self, job_id: str, line_number: int, updates: dict) -> bool:
         """Update a specific line item (user edit)."""
         with self._lock:
             job = self.jobs.get(job_id)
@@ -305,8 +304,8 @@ class BatchProcessor:
     async def _process_single_item(
         self,
         item: ProcessedLineItem,
-        job: Optional[BatchJob] = None,
-        language: Optional[str] = None,
+        job: BatchJob | None = None,
+        language: str | None = None,
     ):
         """Process a single line item: Classify -> ECJ -> Origin -> Valuation."""
         # Note: the `assistant` object passed to inner classifiers is created

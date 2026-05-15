@@ -8,6 +8,7 @@ Usage:
 
 import argparse
 import logging
+
 from customs_assistant.classification.bti_loader import BTIDatabase
 
 logging.basicConfig(
@@ -20,14 +21,14 @@ def main():
     parser.add_argument('--csv-dir', required=True, help='Directory containing BTI CSV files')
     parser.add_argument('--db-path', default='data/bti.duckdb', help='Path to DuckDB database')
     parser.add_argument('--force-reload', action='store_true', help='Force reload even if table exists')
-    
+
     args = parser.parse_args()
-    
+
     # Initialize and load
     db = BTIDatabase(args.db_path)
     try:
         db.load_csvs(args.csv_dir, force_reload=args.force_reload)
-        
+
         # Show stats
         stats = db.get_stats()
         print("\n" + "="*50)

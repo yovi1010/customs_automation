@@ -8,12 +8,12 @@ and the old prompt had no structured methodology step record.
 Run with:  python tests/reproductions/repro_orig_002.py
 """
 
-import sys
 import os
+import sys
 
 sys.path.insert(0, os.path.abspath("src"))
 
-from customs_assistant.core.models import OriginResult, ConfidenceLevel
+from customs_assistant.core.models import ConfidenceLevel, OriginResult
 
 
 def test_old_behaviour_missing():

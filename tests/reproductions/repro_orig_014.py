@@ -11,11 +11,9 @@ Test Cases:
 This script reproduces the ORIG-014 bug and validates the fix.
 """
 
-import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
-import pytest
-
+from customs_assistant.core.conversation import OriginConversationHandler
 from customs_assistant.core.models import (
     ClassificationResult,
     ConfidenceLevel,
@@ -23,7 +21,6 @@ from customs_assistant.core.models import (
     SessionStage,
     SessionState,
 )
-from customs_assistant.core.conversation import OriginConversationHandler
 from customs_assistant.origin.engine import OriginEngine
 
 

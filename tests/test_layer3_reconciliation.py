@@ -5,19 +5,19 @@ Tests apply_transport_data() and calculate_from_reconciliation(),
 including the conservative fallback when no split is detected.
 """
 
-import pytest
-from decimal import Decimal
 from datetime import date
+from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 
-from customs_assistant.valuation.orchestrator import ValuationOrchestrator
-from customs_assistant.valuation.models import (
-    ValuationInput,
-    TransportInvoiceExtraction,
-)
-from customs_assistant.valuation.reconciliation import ReconciliationResult
-from customs_assistant.core.models import InvoiceAnalysis, ConfidenceLevel, Item
+import pytest
 
+from customs_assistant.core.models import ConfidenceLevel, InvoiceAnalysis, Item
+from customs_assistant.valuation.models import (
+    TransportInvoiceExtraction,
+    ValuationInput,
+)
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+from customs_assistant.valuation.reconciliation import ReconciliationResult
 
 # ============================================================================
 # Fixtures

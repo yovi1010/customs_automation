@@ -5,26 +5,23 @@ Tests orchestrator.apply_transport_data, calculate_from_reconciliation,
 and BatchValuator transport merging.
 """
 
-import pytest
-from decimal import Decimal
 from datetime import date
-from unittest.mock import MagicMock, AsyncMock, patch
+from decimal import Decimal
+from unittest.mock import AsyncMock, MagicMock
 
-from customs_assistant.valuation.models import (
-    ValuationInput,
-    TransportInvoiceExtraction,
-    TransportLeg,
-    Additions,
-    Deductions,
-)
-from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+import pytest
+
 from customs_assistant.core.models import (
+    ConfidenceLevel,
     InvoiceAnalysis,
     ValuationResult,
-    ConfidenceLevel,
-    ValuationBreakdown,
 )
-
+from customs_assistant.valuation.models import (
+    TransportInvoiceExtraction,
+    TransportLeg,
+    ValuationInput,
+)
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator
 
 # ============================================================================
 # Fixtures
@@ -246,8 +243,8 @@ class TestBatchValuatorTransport:
     @pytest.mark.asyncio
     async def test_transport_data_merged_in_batch(self):
         """BatchValuator should merge job.transport_data into ValuationInput."""
+        from customs_assistant.batch.models import BatchJob, ProcessedLineItem
         from customs_assistant.batch.valuation import BatchValuator
-        from customs_assistant.batch.models import ProcessedLineItem, BatchJob, SupportingDocContext
 
         mock_orch = MagicMock()
         mock_orch.calculate = AsyncMock(return_value=ValuationResult(
@@ -294,8 +291,8 @@ class TestBatchValuatorTransport:
     @pytest.mark.asyncio
     async def test_no_transport_data_skips_merge(self):
         """Without transport_data on job, apply_transport_data should not be called."""
+        from customs_assistant.batch.models import BatchJob, ProcessedLineItem
         from customs_assistant.batch.valuation import BatchValuator
-        from customs_assistant.batch.models import ProcessedLineItem, BatchJob
 
         mock_orch = MagicMock()
         mock_orch.calculate = AsyncMock(return_value=ValuationResult(

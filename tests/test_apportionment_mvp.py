@@ -5,27 +5,27 @@ Tests that apportionment distributes costs across line items per UCC IA Art. 138
 and records the method in the audit trail.
 """
 
-import pytest
 from decimal import Decimal
 
-from customs_assistant.valuation.apportionment import (
-    ApportionmentLine,
-    apportion_by_weight,
-    apportion_by_value,
-    apportion_auto,
-)
+import pytest
+
 from customs_assistant.core.models import (
-    ValuationStep,
     ValuationBreakdown,
     ValuationResult,
+    ValuationStep,
+)
+from customs_assistant.valuation.apportionment import (
+    ApportionmentLine,
+    apportion_auto,
+    apportion_by_value,
+    apportion_by_weight,
 )
 from customs_assistant.valuation.models import (
-    ValuationInput,
     Additions,
     Deductions,
     LineItemApportionment,
+    ValuationInput,
 )
-
 
 # ============================================================================
 # apportion_by_weight
@@ -268,14 +268,8 @@ class TestAuditStepRecordsMethod:
         from datetime import date as date_type
         from unittest.mock import AsyncMock, MagicMock, patch
 
-        from customs_assistant.valuation.orchestrator import ValuationOrchestrator
-        from customs_assistant.valuation.models import (
-            Additions,
-            Deductions,
-            ValuationInput,
-            LineItemApportionment,
-        )
         from customs_assistant.core.models import Item
+        from customs_assistant.valuation.orchestrator import ValuationOrchestrator
 
         val_input = ValuationInput(
             base_price=Decimal("10000"),

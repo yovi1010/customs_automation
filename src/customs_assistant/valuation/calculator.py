@@ -4,16 +4,10 @@ Calculates customs value according to EU Customs Code (UCC) valuation methods.
 """
 
 import logging
-from typing import Optional, Union, Any
 from decimal import Decimal
 
-from customs_assistant.valuation.models import (
-    ValuationInput,
-    ValuationResult,
-    MethodNotApplicable,
-    ValuationBreakdown
-)
 from customs_assistant.valuation.currency_service import CurrencyService
+from customs_assistant.valuation.models import MethodNotApplicable, ValuationBreakdown, ValuationInput, ValuationResult
 
 logger = logging.getLogger(__name__)
 
@@ -25,10 +19,10 @@ class ValuationCalculator:
     This calculator primarily implements Method A (Transaction Value).
     Other methods are orchestrated by the ValuationOrchestrator.
     """
-    
+
     def __init__(
         self,
-        currency_service: Optional[CurrencyService] = None,
+        currency_service: CurrencyService | None = None,
     ):
         """
         Initialize the calculator.
@@ -37,11 +31,11 @@ class ValuationCalculator:
             currency_service: Service for currency conversion (required for Method A)
         """
         self.currency_service = currency_service or CurrencyService()
-    
+
     async def calculate(
         self,
         input_data: ValuationInput,
-    ) -> Union[ValuationResult, MethodNotApplicable]:
+    ) -> ValuationResult | MethodNotApplicable:
         """
         Calculate customs value.
         """
@@ -51,7 +45,7 @@ class ValuationCalculator:
         # Enrichment is now handled by Orchestrator
         return await self._calculate_method_a(input_data)
 
-    async def _calculate_method_a(self, input: ValuationInput) -> Union[ValuationResult, MethodNotApplicable]:
+    async def _calculate_method_a(self, input: ValuationInput) -> ValuationResult | MethodNotApplicable:
         """
         Calculate Transaction Value (Method A).
         """
@@ -59,7 +53,7 @@ class ValuationCalculator:
 
         if not self.currency_service:
             raise ValueError("CurrencyService is required for Method A calculation")
-            
+
         # 1. Related party check
         if input.buyer_seller_related and not input.relationship_justified:
             return MethodNotApplicable(

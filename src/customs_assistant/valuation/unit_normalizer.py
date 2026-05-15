@@ -5,7 +5,6 @@ queries match regardless of case/format differences (e.g. "kg" vs "KG" vs
 "kilogram").
 """
 
-from typing import Optional, Tuple
 
 _UNIT_CANONICAL: dict[str, str] = {
     # Mass
@@ -124,7 +123,7 @@ _NON_STANDARD_WARNING_TEMPLATE = (
 )
 
 
-def normalize_unit(unit: str) -> Tuple[str, Optional[str]]:
+def normalize_unit(unit: str) -> tuple[str, str | None]:
     """Normalize a unit string to its canonical form.
 
     Args:

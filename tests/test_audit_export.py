@@ -1,9 +1,13 @@
-import pytest
-from customs_assistant.export.audit_trail import AuditTrailExporter
 from customs_assistant.core.models import (
-    ClassificationResult, ConfidenceLevel, Alternative, 
-    LegalContext, BTIDecision, ECJRuling
+    Alternative,
+    BTIDecision,
+    ClassificationResult,
+    ConfidenceLevel,
+    ECJRuling,
+    LegalContext,
 )
+from customs_assistant.export.audit_trail import AuditTrailExporter
+
 
 def test_audit_trail_to_markdown():
     # Setup test data
@@ -18,7 +22,7 @@ def test_audit_trail_to_markdown():
         ],
         legal_notes_used=["GIR 1", "GIR 6"]
     )
-    
+
     legal_context = LegalContext(
         bti_decisions=[
             BTIDecision(
@@ -41,10 +45,10 @@ def test_audit_trail_to_markdown():
         gir_rules_applied=["GIR 1", "GIR 6"],
         audit_summary="Final audit summary."
     )
-    
+
     # Run exporter
     md_content = AuditTrailExporter.to_markdown(classification, legal_context)
-    
+
     # Verify content
     assert "# Customs Classification Audit Trail" in md_content
     assert "8211920000" in md_content

@@ -2,28 +2,30 @@
 Tests for TARIC classifier.
 """
 
-import pytest
 from unittest.mock import MagicMock, patch
-from customs_assistant.core.models import Item, ConfidenceLevel
+
+import pytest
+
 from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.classification.context import ContextEngine
+from customs_assistant.core.models import ConfidenceLevel, Item
 
 
 class TestContextEngine:
     """Test context retrieval."""
-    
+
     def test_identify_chapters_meat(self):
         """Should identify Chapter 02 for meat products."""
         engine = ContextEngine()
         chapters = engine.identify_likely_chapters("frozen boneless beef cuts")
         assert "02" in chapters
-    
+
     def test_identify_chapters_electronics(self):
         """Should identify Chapter 84/85 for electronics."""
         engine = ContextEngine()
         chapters = engine.identify_likely_chapters("laptop computer")
         assert "84" in chapters or "85" in chapters
-    
+
     def test_identify_chapters_clothing(self):
         """Should identify Chapter 61/62 for clothing."""
         engine = ContextEngine()
@@ -33,13 +35,13 @@ class TestContextEngine:
 
 class TestClassifierParsing:
     """Test response parsing."""
-    
+
     @patch("customs_assistant.classification.classifier.BTISearchEngine")
     @patch("customs_assistant.classification.classifier.ECJSearchEngine")
     def test_parse_valid_json(self, mock_ecj, mock_bti):
         """Should parse valid JSON response."""
         classifier = TARICClassifier(llm_provider=MagicMock())
-        
+
         response = '''```json
 {
     "taric_code": "0202305090",
@@ -51,20 +53,20 @@ class TestClassifierParsing:
     "needs_clarification": false
 }
 ```'''
-        
+
         result = classifier._parse_response(response)
-        
+
         assert result.taric_code == "0202305090"
         assert result.taric_code_formatted == "0202.30.50.90"
         assert result.confidence == ConfidenceLevel.HIGH
         assert not result.needs_clarification
-    
+
     @patch("customs_assistant.classification.classifier.BTISearchEngine")
     @patch("customs_assistant.classification.classifier.ECJSearchEngine")
     def test_parse_clarification_request(self, mock_ecj, mock_bti):
         """Should detect clarification request."""
         classifier = TARICClassifier(llm_provider=MagicMock())
-        
+
         response = '''```json
 {
     "needs_clarification": true,
@@ -72,9 +74,9 @@ class TestClassifierParsing:
     "clarification_reason": "The classification depends on preservation method"
 }
 ```'''
-        
+
         result = classifier._parse_response(response)
-        
+
         assert result.needs_clarification
         assert "fresh or frozen" in result.clarification_question
 
@@ -83,11 +85,11 @@ class TestClassifierParsing:
 async def test_classifier_end_to_end():
     """Integration test for full classification (requires API key)."""
     pytest.skip("Requires API key - run manually")
-    
+
     classifier = TARICClassifier()
     item = Item(description="frozen boneless beef cuts for retail sale")
-    
+
     result = await classifier.classify(item)
-    
+
     assert result.taric_code.startswith("0202")
     assert result.confidence in [ConfidenceLevel.HIGH, ConfidenceLevel.MEDIUM]

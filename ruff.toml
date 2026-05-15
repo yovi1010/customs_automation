@@ -1,0 +1,31 @@
+target-version = "py311"
+line-length = 120
+
+[lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "UP",   # pyupgrade
+    "B",    # flake8-bugbear
+    "SIM",  # flake8-simplify
+    "TCH",  # flake8-type-checking
+    "RUF",  # ruff-specific rules
+]
+ignore = [
+    "E501",   # line too long (handled by formatter)
+    "B008",   # function call in default argument
+    "B905",   # zip without strict
+    "F403",   # star import used (FastHTML convention)
+    "F405",   # name may be undefined from star imports (FastHTML convention)
+    "SIM108", # ternary operator (if-else is sometimes clearer)
+    "RUF012", # mutable class defaults
+]
+
+[lint.isort]
+known-first-party = ["customs_assistant", "app"]
+
+[format]
+quote-style = "double"
+indent-style = "space"

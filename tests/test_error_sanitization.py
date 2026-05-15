@@ -4,17 +4,17 @@ Ensures that raw exception tracebacks are never leaked to the UI.
 All exceptions are mapped to friendly messages with short correlation IDs.
 """
 
-import pytest
 import re
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.errors import (
-    generate_correlation_id,
-    friendly_message,
     friendly_error,
+    friendly_message,
+    generate_correlation_id,
     log_error,
 )
-
 
 # ---------------------------------------------------------------------------
 # Unit tests for app/errors.py
@@ -186,7 +186,6 @@ async def test_chat_process_does_not_leak_traceback(mock_assistant_process_error
     - The raw exception text (e.g. 'openai.RateLimitError')
     - A Python traceback
     """
-    from fasthtml.common import FT
     from app.main import get
 
     # Rebuild the route function reference — in FastHTML the rt-decorated
@@ -245,6 +244,7 @@ async def test_batch_process_does_not_leak_traceback():
 async def test_batch_stream_sanitizes_sse_error():
     """SSE error events must contain sanitized messages, never tracebacks."""
     import json
+
     from app.errors import friendly_error
 
     exc = ConnectionError("Failed to connect to Mistral API")

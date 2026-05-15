@@ -5,27 +5,26 @@ Tests the extraction prompt schema, validation logic, and classification.
 LLM calls are mocked — these test the processing logic, not the LLM itself.
 """
 
-import pytest
 import json
 from decimal import Decimal
-from unittest.mock import MagicMock, AsyncMock, patch, PropertyMock
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from customs_assistant.valuation.ingestion import (
+    EU_COUNTRIES,
+    EU_ENTRY_POINTS,
+    TRANSPORT_INVOICE_SCHEMA,
     DocumentIngestion,
     TransportIngestionResult,
-    TRANSPORT_INVOICE_SCHEMA,
-    EU_ENTRY_POINTS,
-    EU_COUNTRIES,
 )
 from customs_assistant.valuation.models import (
     TransportInvoiceExtraction,
-    TransportLeg,
 )
 from customs_assistant.valuation.reconciliation import (
     DocumentType,
     classify_document,
 )
-
 
 # ============================================================================
 # Fixtures

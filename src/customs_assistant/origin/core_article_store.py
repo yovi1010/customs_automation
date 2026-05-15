@@ -15,10 +15,9 @@ Situational articles (direct transport, territoriality, accounting segregation,
 specific processing requirements) remain in ChromaDB and are retrieved via RAG.
 """
 
-import sqlite3
 import logging
+import sqlite3
 import threading
-from typing import Optional
 
 from customs_assistant.origin.rules_data import AGREEMENT_RULES, CumulationType
 
@@ -152,7 +151,7 @@ class CoreArticleStore:
         self,
         agreement_slug: str,
         article_type: str,
-    ) -> Optional[str]:
+    ) -> str | None:
         """
         Retrieve a single core article by agreement and type.
 

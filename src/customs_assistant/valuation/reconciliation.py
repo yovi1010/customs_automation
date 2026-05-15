@@ -5,13 +5,12 @@ Handles invoice + packing list matching and merging.
 
 import json
 import logging
-from enum import Enum
-from typing import Optional
-from pydantic import BaseModel, Field
-from difflib import SequenceMatcher
-
 import os
+from difflib import SequenceMatcher
+from enum import Enum
+
 from mistralai import Mistral
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
@@ -44,19 +43,20 @@ async def process_shipment_documents(file_paths: list[str]) -> "ReconciliationRe
         ReconciliationResult with merged data and any issues
     """
     import asyncio
+
     from customs_assistant.valuation.ingestion import DocumentIngestion
-    
+
     ingestion = DocumentIngestion()
     invoice_data = None
     packing_data = None
     transport_data = None
     issues = []
-    
+
     for path in file_paths:
         # First pass: OCR + classify
         markdown, _pages, _per_page = await ingestion.ocr_document(path)
         doc_type = await asyncio.to_thread(classify_document, markdown)
-        
+
         if doc_type == DocumentType.INVOICE:
             if invoice_data is not None:
                 issues.append(f"Multiple invoices detected - using first one, ignoring {path}")
@@ -82,7 +82,7 @@ async def process_shipment_documents(file_paths: list[str]) -> "ReconciliationRe
                 transport_data = transport_extracted
         else:
             issues.append(f"Could not classify document: {path}")
-    
+
     if invoice_data is None:
         return ReconciliationResult(
             mergedItems=[],
@@ -91,13 +91,13 @@ async def process_shipment_documents(file_paths: list[str]) -> "ReconciliationRe
             totalGrossWeight=0,
             issues=["No invoice found in uploaded documents"]
         )
-    
+
     result = reconcile_documents(invoice_data, packing_data, additional_issues=issues)
-    
+
     # Attach transport data to the result if available
     if transport_data is not None:
         result.transport_data = transport_data
-    
+
     return result
 
 
@@ -167,7 +167,7 @@ class ReconciliationResult(BaseModel):
     totalGrossWeight: float = 0.0
     currency: str = ""
     issues: list[str] = Field(default_factory=list)
-    transport_data: Optional[dict] = Field(
+    transport_data: dict | None = Field(
         default=None,
         description="Extracted transport invoice data (raw dict from LLM extraction), if a transport document was provided"
     )
@@ -249,10 +249,10 @@ def classify_document(markdown: str) -> DocumentType:
         messages=[{"role": "user", "content": CLASSIFICATION_PROMPT.format(markdown=markdown[:3000])}],
         max_tokens=20
     )
-    
+
     result = response.choices[0].message.content.strip().upper().replace(" ", "_")
     logger.debug("Classification LLM raw response: '%s' (from %d chars of input)", result, min(len(markdown), 3000))
-    
+
     # Check most specific types first (order matters for substring matches)
     _TYPE_MAP = [
         ("TRANSPORT_INVOICE", DocumentType.TRANSPORT_INVOICE),
@@ -426,14 +426,14 @@ RULES:
 Document:
 {markdown}
 """
-    
+
     response = await asyncio.to_thread(
         _get_client().chat.complete,
         model="mistral-small-latest",
         messages=[{"role": "user", "content": prompt}],
         response_format=PACKING_LIST_SCHEMA
     )
-    
+
     data = json.loads(response.choices[0].message.content)
     return PackingListData(**data)
 
@@ -451,7 +451,7 @@ def similarity_score(s1: str, s2: str) -> float:
 
 def reconcile_documents(
     invoice_data: dict,
-    packing_data: Optional[PackingListData] = None,
+    packing_data: PackingListData | None = None,
     match_threshold: float = 0.5,
     additional_issues: list[str] = None
 ) -> ReconciliationResult:
@@ -464,10 +464,10 @@ def reconcile_documents(
         packingListNumber=packing_data.documentNumber if packing_data else "",
         currency=invoice_data.get("header", {}).get("currency", "")
     )
-    
+
     if additional_issues:
         result.issues.extend(additional_issues)
-    
+
     # If no packing list, return invoice data only with warning
     if packing_data is None:
         invoice_items = invoice_data.get("items", [])
@@ -485,29 +485,29 @@ def reconcile_documents(
         result.totalValue = sum(item.totalValue for item in result.mergedItems)
         result.issues.append("No packing list provided - weight data missing")
         return result
-    
+
     invoice_items = invoice_data.get("items", [])
     packing_items = list(packing_data.items)  # copy to track unmatched
-    
+
     matched_packing_indices = set()
-    
+
     for inv_item in invoice_items:
         inv_desc = inv_item.get("description", "")
         best_match = None
         best_score = 0.0
         best_idx = -1
-        
+
         # Find best matching packing item
         for idx, pack_item in enumerate(packing_items):
             if idx in matched_packing_indices:
                 continue
-            
+
             score = similarity_score(inv_desc, pack_item.description)
             if score > best_score:
                 best_score = score
                 best_match = pack_item
                 best_idx = idx
-        
+
         if best_score >= match_threshold and best_match:
             # Matched!
             matched_packing_indices.add(best_idx)
@@ -528,17 +528,17 @@ def reconcile_documents(
                 result.issues.append(
                     f"Low confidence match ({best_score:.0%}) for '{inv_desc}'"
                 )
-    
+
     # Find unmatched packing items
     for idx, pack_item in enumerate(packing_items):
         if idx not in matched_packing_indices:
             result.unmatchedPackingItems.append(pack_item.model_dump())
-    
+
     # Calculate totals
     result.totalValue = sum(item.totalValue for item in result.mergedItems)
     result.totalNetWeight = sum(item.netWeight for item in result.mergedItems)
     result.totalGrossWeight = sum(item.grossWeight for item in result.mergedItems)
-    
+
     # Add warnings
     if result.unmatchedInvoiceItems:
         result.issues.append(
@@ -548,5 +548,5 @@ def reconcile_documents(
         result.issues.append(
             f"{len(result.unmatchedPackingItems)} packing list item(s) have no matching value data"
         )
-    
+
     return result

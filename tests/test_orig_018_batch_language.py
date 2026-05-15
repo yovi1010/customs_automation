@@ -7,17 +7,14 @@ Covers:
 """
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
-
-import pytest
+from unittest.mock import AsyncMock, MagicMock
 
 from customs_assistant.batch.origin import (
-    OriginBatchProcessor,
     OcrDocumentFields,
+    OriginBatchProcessor,
     map_ocr_to_origin_request,
 )
 from customs_assistant.core.models import OriginRequest
-
 
 # ---------------------------------------------------------------------------
 # Helpers

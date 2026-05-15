@@ -7,14 +7,13 @@ total_landed_cost and duty_amount are set to None (unknown), not to
 customs_value or Decimal("0"), which would misleadingly imply zero duty.
 """
 
-import asyncio
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from customs_assistant.core.models import ValuationResult
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
-from customs_assistant.core.models import ValuationResult, Item
 
 
 def _make_orchestrator():

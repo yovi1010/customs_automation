@@ -2,18 +2,18 @@
 Service to fetch duty rates from the EU TARIC database.
 """
 
+import asyncio
 import json
 import logging
-import asyncio
-import httpx
-import defusedxml.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, List
 
-from customs_assistant.core.models import RegulatoryWarning
+import defusedxml.ElementTree as ET
+import httpx
+
 from customs_assistant.core.duty_expression import DutyExpression, DutyType, parse_all_duty_expressions
+from customs_assistant.core.models import RegulatoryWarning
 
 logger = logging.getLogger(__name__)
 
@@ -40,9 +40,9 @@ MEASURE_TYPE_LABELS: dict[int, str] = {
 class DutyResult:
     """Result of a duty rate query including regulatory warnings."""
 
-    rate: Optional[float] = None
-    warnings: List[RegulatoryWarning] = field(default_factory=list)
-    duty_expression: Optional[DutyExpression] = None
+    rate: float | None = None
+    warnings: list[RegulatoryWarning] = field(default_factory=list)
+    duty_expression: DutyExpression | None = None
 
 # TARIC SOAP API Endpoint
 TARIC_API_URL = "https://ec.europa.eu/taxation_customs/dds2/taric/services/goods"
@@ -81,7 +81,7 @@ class TaricDutyService:
 
     async def get_duty_rate(
         self, taric_code: str, origin_country: str
-    ) -> Optional[float]:
+    ) -> float | None:
         """
         Fetch the applicable duty rate for a TARIC code and origin country.
         """
@@ -147,8 +147,8 @@ class TaricDutyService:
         """
         rate = await self.get_duty_rate(taric_code, origin_country)
 
-        warnings: List[RegulatoryWarning] = []
-        duty_expression: Optional[DutyExpression] = None
+        warnings: list[RegulatoryWarning] = []
+        duty_expression: DutyExpression | None = None
 
         if taric_code and len(taric_code) >= 10:
             try:
@@ -165,7 +165,7 @@ class TaricDutyService:
 
     async def _fetch_regulatory_warnings(
         self, taric_code: str, origin_country: str
-    ) -> List[RegulatoryWarning]:
+    ) -> list[RegulatoryWarning]:
         """
         Scan TARIC measures for anti-dumping, quota, and prohibition types.
 
@@ -200,7 +200,7 @@ class TaricDutyService:
 
     async def _fetch_duty_expression(
         self, taric_code: str, origin_country: str
-    ) -> Optional[DutyExpression]:
+    ) -> DutyExpression | None:
         """Fetch and parse specific/compound duty expressions from TARIC.
 
         Performs a SOAP request for measures and parses measure_components
@@ -238,7 +238,7 @@ class TaricDutyService:
             return None
 
     @staticmethod
-    def _parse_regulatory_warnings(xml_content: str) -> List[RegulatoryWarning]:
+    def _parse_regulatory_warnings(xml_content: str) -> list[RegulatoryWarning]:
         """Parse SOAP measures response and extract regulatory warnings.
 
         Scans for measure blocks with type IDs matching ADD/CVD, quotas,
@@ -250,7 +250,7 @@ class TaricDutyService:
         Returns:
             List of RegulatoryWarning for any flagged measure types.
         """
-        warnings: List[RegulatoryWarning] = []
+        warnings: list[RegulatoryWarning] = []
         seen_type_ids: set[int] = set()
 
         try:
@@ -425,7 +425,7 @@ class TaricDutyService:
 """
         return xml.strip()
 
-    def _parse_duty_rate(self, xml_content: str) -> Optional[float]:
+    def _parse_duty_rate(self, xml_content: str) -> float | None:
         """
         Parse the SOAP response to find the applicable duty rate.
 
@@ -473,7 +473,7 @@ class TaricDutyService:
 
     async def get_valid_children(
         self, prefix: str, max_results: int = 10
-    ) -> List[tuple[str, str]]:
+    ) -> list[tuple[str, str]]:
         """
         Get valid 10-digit TARIC codes under a given prefix from the local cache.
 
@@ -494,7 +494,7 @@ class TaricDutyService:
         try:
             # Running file I/O in thread to avoid blocking loop
             def read_json():
-                with open(cache_file, "r", encoding="utf-8") as f:
+                with open(cache_file, encoding="utf-8") as f:
                     return json.load(f)
 
             data = await asyncio.to_thread(read_json)
@@ -528,7 +528,7 @@ class TaricDutyService:
             logger.error(f"Error reading TARIC cache: {e}")
             return []
 
-    def _extract_codes_recursive(self, node: dict, prefix: str, results: List[str]):
+    def _extract_codes_recursive(self, node: dict, prefix: str, results: list[str]):
         """Recursively extract codes from TARIC JSON tree."""
         if isinstance(node, dict):
             name = node.get("name", "")
@@ -556,7 +556,7 @@ class TaricDutyService:
                 self._extract_codes_recursive(item, prefix, results)
 
 
-def _find_text(node, tag_name: str) -> Optional[str]:
+def _find_text(node, tag_name: str) -> str | None:
     """Find text content of a child element by tag name suffix (namespace-tolerant)."""
     for elem in node.iter():
         if elem.tag.endswith(tag_name) and elem.text:
@@ -564,7 +564,7 @@ def _find_text(node, tag_name: str) -> Optional[str]:
     return None
 
 
-def _find_int(node, tag_name: str) -> Optional[int]:
+def _find_int(node, tag_name: str) -> int | None:
     """Find an integer-valued child element by tag name suffix."""
     text = _find_text(node, tag_name)
     if text is not None:

@@ -13,16 +13,15 @@ Covers:
 """
 
 import asyncio
-import sys
 import os
-from unittest.mock import AsyncMock, MagicMock, patch
+import sys
+from unittest.mock import MagicMock
 
 import pytest
 
 sys.path.insert(0, os.path.abspath("src"))
 
-from customs_assistant.core.models import OriginResult, ConfidenceLevel
-
+from customs_assistant.core.models import ConfidenceLevel, OriginResult
 
 # ---------------------------------------------------------------------------
 # OriginResult schema

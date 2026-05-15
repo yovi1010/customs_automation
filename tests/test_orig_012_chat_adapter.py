@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from customs_assistant.core.conversation import OriginConversationHandler
 from customs_assistant.core.models import (
     ClassificationResult,
     ConfidenceLevel,
@@ -23,8 +24,6 @@ from customs_assistant.core.models import (
     SessionStage,
     SessionState,
 )
-from customs_assistant.core.conversation import OriginConversationHandler
-
 
 # ---------------------------------------------------------------------------
 # Helpers

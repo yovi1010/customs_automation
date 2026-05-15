@@ -1,11 +1,11 @@
 """Tests for OriginEngine.query() short-circuit on UNKNOWN/empty country inputs."""
 
+from unittest.mock import AsyncMock, patch
+
 import pytest
-from unittest.mock import AsyncMock, patch, MagicMock
 
+from customs_assistant.core.models import ConfidenceLevel, OriginResult
 from customs_assistant.origin.engine import OriginEngine, _has_country_signal
-from customs_assistant.core.models import OriginResult, ConfidenceLevel
-
 
 # ---------------------------------------------------------------------------
 # _has_country_signal unit tests

@@ -7,8 +7,7 @@ produces deterministic fingerprints.
 import hashlib
 from datetime import datetime
 
-import pytest
-
+from customs_assistant.core.config import get_config
 from customs_assistant.core.models import (
     ClassificationResult,
     ConfidenceLevel,
@@ -16,8 +15,6 @@ from customs_assistant.core.models import (
     ValuationResult,
 )
 from customs_assistant.core.utils import compute_prompt_sha
-from customs_assistant.core.config import get_config
-
 
 # ---------------------------------------------------------------------------
 # compute_prompt_sha

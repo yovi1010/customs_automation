@@ -1,16 +1,15 @@
 """Tests for real .xlsx export (MVP-302)."""
 
 import io
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-import pytest
 from openpyxl import load_workbook
 
-from customs_assistant.batch.export import generate_excel, generate_csv
+from customs_assistant.batch.export import generate_csv, generate_excel
 from customs_assistant.batch.models import (
-    ProcessedLineItem,
-    ItemStatus,
     ConfidenceLevel,
+    ItemStatus,
+    ProcessedLineItem,
 )
 
 
@@ -36,7 +35,7 @@ def _make_items() -> list[ProcessedLineItem]:
             valuation_method_used="A",
             valuation_confidence=ConfidenceLevel.HIGH,
             classification_reasoning="Classified under heading 0202...",
-            reviewed_at=datetime(2026, 5, 15, 10, 30, 0, tzinfo=timezone.utc),
+            reviewed_at=datetime(2026, 5, 15, 10, 30, 0, tzinfo=UTC),
         ),
         ProcessedLineItem(
             line_number=2,

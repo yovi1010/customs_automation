@@ -7,8 +7,9 @@ Verify:
 3. Custom scrollbars: 6px width, transparent track, #CBD5E1 thumb, 4px radius, #94A3B8 hover.
 """
 
-import pytest
 from pathlib import Path
+
+import pytest
 
 CSS_PATH = Path(__file__).resolve().parents[2] / "app" / "assets" / "custom.css"
 

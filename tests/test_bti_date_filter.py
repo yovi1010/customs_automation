@@ -4,9 +4,11 @@ Tests for BTI date-range filtering (CLS-005).
 Tests the min_issue_date parameter for BTI search methods.
 """
 
-import pytest
 from datetime import date, timedelta
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
+
+import pytest
+
 from customs_assistant.classification.bti_search import BTISearchEngine
 
 

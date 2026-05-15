@@ -10,8 +10,8 @@ evaluates to False.
 from decimal import Decimal
 from unittest.mock import MagicMock
 
+from customs_assistant.core.models import ValuationResult
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
-from customs_assistant.core.models import ValuationResult, Item
 
 
 def _make_orchestrator():

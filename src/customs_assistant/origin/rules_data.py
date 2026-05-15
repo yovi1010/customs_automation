@@ -12,9 +12,8 @@ customs-correct assessments.
 """
 
 from enum import Enum
-from typing import Optional
-from pydantic import BaseModel, Field
 
+from pydantic import BaseModel, Field
 
 # ============================================================================
 # Enums
@@ -49,7 +48,7 @@ class ToleranceRule(BaseModel):
     Deprecated: Use ToleranceRules with chapter-specific rules instead.
     """
     general_percent: float = Field(description="General tolerance % of ex-works price")
-    textile_percent: Optional[float] = Field(default=None, description="Textile-specific tolerance %")
+    textile_percent: float | None = Field(default=None, description="Textile-specific tolerance %")
     weight_based: bool = Field(default=False, description="Whether tolerance can be weight-based")
     notes: str = Field(default="")
 
@@ -73,7 +72,7 @@ class ToleranceRules(BaseModel):
     )
     notes: str = Field(default="", description="General notes applicable to all rules")
 
-    def get_rule_for_chapter(self, chapter: int) -> Optional[ChapterToleranceRule]:
+    def get_rule_for_chapter(self, chapter: int) -> ChapterToleranceRule | None:
         """Get the applicable tolerance rule for a given HS chapter (2-digit)."""
         for rule in self.rules:
             for chapter_range in rule.chapters:
@@ -104,7 +103,7 @@ class CumulationRule(BaseModel):
     """Cumulation provisions for an agreement."""
     cumulation_type: CumulationType
     partner_countries: list[str] = Field(default_factory=list)
-    diagonal_zone: Optional[str] = Field(default=None, description="E.g., 'PEM zone', 'SAP'")
+    diagonal_zone: str | None = Field(default=None, description="E.g., 'PEM zone', 'SAP'")
     requires_supplier_declaration: bool = Field(default=True)
     notes: str = Field(default="")
 
@@ -112,8 +111,8 @@ class CumulationRule(BaseModel):
 class ProofRequirements(BaseModel):
     """Proof of origin requirements."""
     accepted_proofs: list[ProofOfOriginType]
-    approved_exporter_threshold_eur: Optional[int] = Field(
-        default=6000, 
+    approved_exporter_threshold_eur: int | None = Field(
+        default=6000,
         description="Value threshold above which approved exporter status needed"
     )
     rex_applicable: bool = Field(default=False)
@@ -154,14 +153,14 @@ STANDARD_INSUFFICIENT_OPERATIONS = [
 # ============================================================================
 
 AGREEMENT_RULES: dict[str, AgreementRules] = {
-    
+
     "pem_2023": AgreementRules(
         agreement_slug="pem_2023",
         agreement_name="PEM Convention (2023 Transitional Rules)",
         cumulation=CumulationRule(
             cumulation_type=CumulationType.DIAGONAL,
             partner_countries=[
-                "EU", "EFTA (Switzerland, Norway, Iceland, Liechtenstein)", 
+                "EU", "EFTA (Switzerland, Norway, Iceland, Liechtenstein)",
                 "Turkey", "Albania", "Bosnia and Herzegovina", "North Macedonia",
                 "Montenegro", "Serbia", "Kosovo", "Moldova", "Georgia", "Ukraine",
                 "Faroe Islands", "Egypt", "Israel", "Jordan", "Lebanon", "Morocco",
@@ -181,7 +180,7 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
-                ProofOfOriginType.EUR1, 
+                ProofOfOriginType.EUR1,
                 ProofOfOriginType.EUR_MED,
                 ProofOfOriginType.STATEMENT_ON_INVOICE
             ],
@@ -200,7 +199,7 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
             "Returnable packaging not counted in origin assessment",
         ]
     ),
-    
+
     # ORIG-007: PEM Original Convention rules. Both pem_original and pem_2023
     # are legally valid and run in parallel — parties choose which to apply.
     # Key differences from pem_2023: bilateral cumulation (no diagonal), EUR.1 only
@@ -286,7 +285,7 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
             "Full cumulation provisions for certain products may apply",
         ]
     ),
-    
+
     "ceta": AgreementRules(
         agreement_slug="ceta",
         agreement_name="EU-Canada Comprehensive Economic and Trade Agreement",
@@ -320,7 +319,7 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
             "Importer's knowledge provision allows claiming without exporter statement",
         ]
     ),
-    
+
     "eu_japan": AgreementRules(
         agreement_slug="eu_japan",
         agreement_name="EU-Japan Economic Partnership Agreement",
@@ -355,7 +354,7 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
             "Tolerance applies per non-originating material, not aggregate",
         ]
     ),
-    
+
     "eu_switzerland": AgreementRules(
         agreement_slug="eu_switzerland",
         agreement_name="EU-Switzerland Free Trade Agreement (via PEM)",
@@ -636,7 +635,7 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
 # Lookup Functions
 # ============================================================================
 
-def get_agreement_rules(agreement_slug: str) -> Optional[AgreementRules]:
+def get_agreement_rules(agreement_slug: str) -> AgreementRules | None:
     """Get rules for a specific agreement."""
     return AGREEMENT_RULES.get(agreement_slug)
 
@@ -651,7 +650,7 @@ def get_cumulation_summary(agreement_slug: str) -> str:
     rules = AGREEMENT_RULES.get(agreement_slug)
     if not rules:
         return "Agreement not found."
-    
+
     cum = rules.cumulation
     if cum.cumulation_type == CumulationType.BILATERAL:
         return f"Bilateral cumulation between {' and '.join(cum.partner_countries)}."
@@ -662,7 +661,7 @@ def get_cumulation_summary(agreement_slug: str) -> str:
     return "No cumulation permitted."
 
 
-def get_tolerance_summary(agreement_slug: str, chapter: Optional[int] = None) -> str:
+def get_tolerance_summary(agreement_slug: str, chapter: int | None = None) -> str:
     """Get human-readable tolerance summary for an agreement.
 
     Args:

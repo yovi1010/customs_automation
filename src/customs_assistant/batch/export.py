@@ -10,12 +10,12 @@ Excel export uses openpyxl directly for proper .xlsx format with:
 import csv
 import io
 from datetime import datetime
-from typing import Optional
 
 from openpyxl import Workbook
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
+
 from customs_assistant.batch.models import ProcessedLineItem
 
 

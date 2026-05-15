@@ -5,8 +5,8 @@ Enriches valuation input based on Incoterms logic.
 
 from decimal import Decimal
 
-from customs_assistant.valuation.models import ValuationInput
 from customs_assistant.valuation.eu_locations import is_eu_location
+from customs_assistant.valuation.models import ValuationInput
 
 
 class IncotermPreprocessor:

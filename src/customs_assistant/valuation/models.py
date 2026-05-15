@@ -1,8 +1,8 @@
-from decimal import Decimal
 from datetime import date
-from typing import Optional, Union, List
+from decimal import Decimal
+from typing import Optional
+
 from pydantic import BaseModel, Field
-from customs_assistant.core.models import ValuationResult, ValuationBreakdown
 
 
 class TransferPricingRequiredError(Exception):
@@ -31,8 +31,8 @@ class LineItemApportionment(BaseModel):
     parent hold the distributed values.
     """
 
-    gross_weight: Optional[Decimal] = None
-    line_value: Optional[Decimal] = None
+    gross_weight: Decimal | None = None
+    line_value: Decimal | None = None
 
 
 class Additions(BaseModel):
@@ -69,34 +69,34 @@ class ValuationInput(BaseModel):
     base_price: Decimal = Field(ge=0)
     currency: str
     invoice_date: date
-    incoterm: Optional[str] = None
-    incoterm_named_place: Optional[str] = None
-    quantity: Optional[Decimal] = None
-    unit: Optional[str] = None
-    freight_to_eu_border: Optional[Decimal] = None
-    freight_internal_eu: Optional[Decimal] = None
+    incoterm: str | None = None
+    incoterm_named_place: str | None = None
+    quantity: Decimal | None = None
+    unit: str | None = None
+    freight_to_eu_border: Decimal | None = None
+    freight_internal_eu: Decimal | None = None
     freight_split_detected: bool = False
-    insurance_cost: Optional[Decimal] = None
+    insurance_cost: Decimal | None = None
     insurance_estimated: bool = False
     additions: Additions = Field(default_factory=Additions)
     deductions: Deductions = Field(default_factory=Deductions)
     buyer_seller_related: bool = False
     relationship_justified: bool = False
-    manual_customs_value: Optional[Decimal] = None
-    manual_method_details: Optional[str] = None
+    manual_customs_value: Decimal | None = None
+    manual_method_details: str | None = None
     reverse_d_e: bool = Field(default=False, description="If True, apply Method E before Method D per UCC Art. 74(1)")
     ddp_deduction_pending: bool = Field(default=False, description="True if DDP incoterm detected and eu_duties_taxes deduction is missing (Art. 72(e))")
-    commercial_level: Optional[str] = Field(default=None, description="Commercial level of transaction: wholesale, retail, distributor, end_user. None if undetermined.")
-    warnings: List[str] = Field(default_factory=list)
+    commercial_level: str | None = Field(default=None, description="Commercial level of transaction: wholesale, retail, distributor, end_user. None if undetermined.")
+    warnings: list[str] = Field(default_factory=list)
     requires_human_review: bool = False
     invoice_date_user_supplied: bool = Field(default=False, description="True when the invoice date was provided manually by the user (not extracted by LLM).")
-    line_items: Optional[List[LineItemApportionment]] = Field(
+    line_items: list[LineItemApportionment] | None = Field(
         default=None,
         description="Multi-line item data for cost apportionment (UCC IA Art. 138). "
                     "When present with >1 entry, freight/insurance/etc. are apportioned "
                     "rather than applied in full to every line.",
     )
-    apportionment_method: Optional[str] = Field(
+    apportionment_method: str | None = Field(
         default=None,
         description="Method used for apportionment: 'weight', 'value', or None (single-line).",
     )
@@ -131,7 +131,7 @@ class ComputedValueInput(BaseModel):
     cost_of_materials: Decimal = Field(ge=0, description="Cost of materials used in production")
     cost_of_fabrication: Decimal = Field(default=Decimal(0), ge=0, description="Cost of fabrication/processing")
     profit_general_expenses: Decimal = Field(default=Decimal(0), ge=0, description="Profit and general expenses (absolute amount)")
-    profit_general_expenses_pct: Optional[Decimal] = Field(
+    profit_general_expenses_pct: Decimal | None = Field(
         default=None, ge=0, le=100,
         description="Profit & general expenses as percentage of (materials + fabrication). Used if absolute amount unknown."
     )
@@ -157,7 +157,7 @@ class TransportLeg(BaseModel):
     destination: str = Field(description="Ending point of this leg")
     amount: Decimal = Field(ge=0, description="Cost for this leg in the document's currency")
     currency: str = Field(default="EUR", description="ISO currency code")
-    is_pre_eu_entry: Optional[bool] = Field(
+    is_pre_eu_entry: bool | None = Field(
         default=None,
         description=(
             "True if this leg ends at or before the EU entry point, "
@@ -182,15 +182,15 @@ class TransportInvoiceExtraction(BaseModel):
     currency: str = Field(default="EUR", description="Primary currency of the transport invoice")
 
     # Leg breakdown (empty if lump-sum)
-    legs: List[TransportLeg] = Field(default_factory=list, description="Individual transport legs, if itemized")
+    legs: list[TransportLeg] = Field(default_factory=list, description="Individual transport legs, if itemized")
 
     # Totals
     total_amount: Decimal = Field(default=Decimal(0), ge=0, description="Total freight amount on the invoice")
-    freight_to_eu_border: Optional[Decimal] = Field(
+    freight_to_eu_border: Decimal | None = Field(
         default=None, ge=0,
         description="Sum of legs up to and including EU entry point (None if not determinable)"
     )
-    freight_internal_eu: Optional[Decimal] = Field(
+    freight_internal_eu: Decimal | None = Field(
         default=None, ge=0,
         description="Sum of legs from EU entry point to final destination (None if not determinable)"
     )
@@ -200,11 +200,11 @@ class TransportInvoiceExtraction(BaseModel):
     )
 
     # Metadata
-    eu_entry_point: Optional[str] = Field(
+    eu_entry_point: str | None = Field(
         default=None,
         description="The identified EU entry point (e.g. 'Rotterdam', 'Piraeus', 'Hamburg')"
     )
-    origin_location: Optional[str] = Field(default=None, description="Shipment origin (e.g. 'Shanghai')")
-    final_destination: Optional[str] = Field(default=None, description="Final delivery destination")
-    validation_issues: List[str] = Field(default_factory=list)
+    origin_location: str | None = Field(default=None, description="Shipment origin (e.g. 'Shanghai')")
+    final_destination: str | None = Field(default=None, description="Final delivery destination")
+    validation_issues: list[str] = Field(default_factory=list)
     requires_human_review: bool = False

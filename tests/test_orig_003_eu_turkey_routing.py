@@ -1,15 +1,15 @@
 """
 Tests for ORIG-003: EU-Turkey Customs Union vs. Origin Routing
 """
-import sys
 import asyncio
+import sys
 import unittest
-from unittest.mock import MagicMock, AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 sys.path.append('src')
 
-from customs_assistant.origin.engine import is_eu_turkey_customs_union, OriginEngine
 from customs_assistant.core.models import ConfidenceLevel
+from customs_assistant.origin.engine import OriginEngine, is_eu_turkey_customs_union
 
 
 class TestIsEuTurkeyCustomsUnion(unittest.TestCase):

@@ -6,7 +6,6 @@ Schema: user_feedback (id, session_id, decision_id, decision_type, sentiment, co
 
 import datetime
 import logging
-from typing import Optional
 
 from fasthtml.common import database
 
@@ -72,9 +71,9 @@ def insert_feedback(
 
 
 def get_feedback(
-    decision_id: Optional[str] = None,
-    decision_type: Optional[str] = None,
-    session_id: Optional[str] = None,
+    decision_id: str | None = None,
+    decision_type: str | None = None,
+    session_id: str | None = None,
     limit: int = 100,
 ) -> list[dict]:
     """Query feedback entries with optional filters.

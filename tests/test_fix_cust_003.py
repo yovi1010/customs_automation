@@ -1,7 +1,10 @@
-import pytest
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
 from customs_assistant.core.models import ClassificationResult, ConfidenceLevel
+
 
 @pytest.mark.asyncio
 async def test_item_taric_code_populated():

@@ -9,7 +9,7 @@ Covers:
 
 import datetime
 import os
-import tempfile
+
 import pytest
 
 os.environ.setdefault("CUSTOMS_USE_MOCK_LLM", "true")
@@ -39,7 +39,7 @@ def feedback_db(tmp_path):
 
 def test_post_feedback_persists_with_decision_id(feedback_db):
     """Core test: feedback persists with a decision_id to the SQLite table."""
-    db, feedback = feedback_db
+    _db, feedback = feedback_db
 
     feedback.insert(
         session_id="test-session-001",
@@ -63,7 +63,7 @@ def test_post_feedback_persists_with_decision_id(feedback_db):
 
 def test_feedback_thumbs_down(feedback_db):
     """Thumbs-down feedback persists correctly."""
-    db, feedback = feedback_db
+    _db, feedback = feedback_db
 
     feedback.insert(
         session_id="test-session-002",
@@ -115,8 +115,9 @@ def test_feedback_stats(feedback_db):
 
 def test_feedback_widget_renders():
     """FeedbackWidget component produces valid HTML with decision_id and type."""
-    from app.pages.chat.fasthtml_routes import FeedbackWidget
     from fastcore.xml import to_xml
+
+    from app.pages.chat.fasthtml_routes import FeedbackWidget
 
     widget = FeedbackWidget(decision_id="8471300000", decision_type="classification")
     html = to_xml(widget)
@@ -129,8 +130,9 @@ def test_feedback_widget_renders():
 
 def test_feedback_widget_valuation():
     """FeedbackWidget works for valuation decision_type."""
-    from app.pages.chat.fasthtml_routes import FeedbackWidget
     from fastcore.xml import to_xml
+
+    from app.pages.chat.fasthtml_routes import FeedbackWidget
 
     widget = FeedbackWidget(decision_id="5000.0", decision_type="valuation")
     html = to_xml(widget)
@@ -142,8 +144,9 @@ def test_insert_feedback_module_function(tmp_path):
     """Test the insert_feedback function from the db module."""
     db_path = str(tmp_path / "test_feedback2.db")
 
-    import app.db.feedback as fb_mod
     from fasthtml.common import database
+
+    import app.db.feedback as fb_mod
 
     test_db = database(db_path)
     test_table = test_db.t.user_feedback

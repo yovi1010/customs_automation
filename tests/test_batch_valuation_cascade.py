@@ -1,12 +1,11 @@
 """Tests for AUDIT-007: Method D/E cascade in batch valuation."""
 
-import pytest
-from decimal import Decimal
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
+from customs_assistant.batch.models import BatchJob, ItemStatus, ProcessedLineItem
 from customs_assistant.batch.valuation import BatchValuator
-from customs_assistant.batch.models import ProcessedLineItem, BatchJob, ItemStatus, ConfidenceLevel
-from customs_assistant.valuation.models import ValuationInput
 
 
 def _make_item(**overrides) -> ProcessedLineItem:

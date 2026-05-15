@@ -6,16 +6,17 @@ references adjustment_factor in result notes. After fix: it emits
 quantity comparison notes referencing UCC IA Art. 141, and
 adjustment_factor is removed from MethodBResult/MethodCResult.
 """
-from decimal import Decimal
-from datetime import date
-from unittest.mock import MagicMock
 import dataclasses
+from datetime import date
+from decimal import Decimal
+from unittest.mock import MagicMock
 
 from customs_assistant.valuation.historical_goods_models import (
-    HistoricalGoodRecord, MethodBResult, MethodCResult,
+    HistoricalGoodRecord,
+    MethodBResult,
+    MethodCResult,
 )
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
-from customs_assistant.core.models import ValuationResult
 
 
 def make_orchestrator():

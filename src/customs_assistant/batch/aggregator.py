@@ -1,14 +1,13 @@
 import logging
-from typing import List, Union
 
-from customs_assistant.batch.models import BatchJob, ProcessedLineItem, ItemStatus, JobStatus
+from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
 
 logger = logging.getLogger(__name__)
 
 class ResultAggregator:
     """Aggregates and summarizes batch job results."""
 
-    def aggregate(self, job: BatchJob, results: List[Union[ProcessedLineItem, Exception]]) -> BatchJob:
+    def aggregate(self, job: BatchJob, results: list[ProcessedLineItem | Exception]) -> BatchJob:
         """
         Process the results of all line items, count success/warnings/errors,
         and update the batch job status accordingly.
@@ -41,7 +40,7 @@ class ResultAggregator:
         job.processed_items = success_count
         job.status = JobStatus.COMPLETE
         logger.info(f"Job {job.job_id} complete. {success_count} successful, {warning_count} warnings, {error_count} errors (total: {job.total_items}).")
-        
+
         return job
 
     def generate_summary(self, job: BatchJob) -> str:

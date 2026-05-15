@@ -10,11 +10,11 @@ Validates that ``validate_upload`` correctly:
 import pytest
 
 from app.uploads.validate import (
-    validate_upload,
-    ValidatedUpload,
     UploadValidationError,
+    ValidatedUpload,
+    validate_upload,
 )
-from customs_assistant.core.config import set_config, CustomsConfig
+from customs_assistant.core.config import CustomsConfig, set_config
 
 
 @pytest.fixture(autouse=True)

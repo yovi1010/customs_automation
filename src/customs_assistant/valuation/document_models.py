@@ -4,9 +4,8 @@ Each model corresponds to a DocumentType and defines the fields that the
 LLM extraction pipeline should populate.
 """
 
-from typing import Optional
-from pydantic import BaseModel, Field
 
+from pydantic import BaseModel, Field
 
 # ============================================================================
 # 1. CMR — Road Consignment Note
@@ -56,7 +55,7 @@ class BillOfLadingExtraction(BaseModel):
     number_of_packages: int = 0
     date_of_issue: str = ""             # YYYY-MM-DD
     freight_payable_at: str = ""        # "ORIGIN" or "DESTINATION"
-    declared_value_for_customs: Optional[float] = None
+    declared_value_for_customs: float | None = None
     # Derived
     eu_entry_port: str = ""
     eu_entry_country: str = ""
@@ -79,7 +78,7 @@ class AirWaybillExtraction(BaseModel):
     gross_weight_kg: float = 0.0
     chargeable_weight_kg: float = 0.0
     number_of_pieces: int = 0
-    declared_value_for_customs: Optional[float] = None
+    declared_value_for_customs: float | None = None
     declared_value_currency: str = ""
     date_of_issue: str = ""             # YYYY-MM-DD
     # Derived

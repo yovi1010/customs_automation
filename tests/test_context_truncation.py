@@ -4,8 +4,10 @@ Tests for context truncation behavior (CLS-003).
 Tests the section notes truncation limit and warning mechanism.
 """
 
-import pytest
 from unittest.mock import AsyncMock, patch
+
+import pytest
+
 from customs_assistant.classification.context import ContextEngine
 
 

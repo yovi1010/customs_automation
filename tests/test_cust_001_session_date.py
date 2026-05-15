@@ -1,8 +1,8 @@
-import pytest
-import sys
 import os
-from unittest.mock import MagicMock, AsyncMock, patch
-from datetime import date
+import sys
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 # Ensure src is in path
 sys.path.insert(0, os.path.abspath("src"))
@@ -13,8 +13,8 @@ with patch("customs_assistant.classification.classifier.TARICClassifier"), \
      patch("customs_assistant.origin.engine.OriginEngine"), \
      patch("customs_assistant.valuation.orchestrator.ValuationOrchestrator"):
 
-    from customs_assistant.core.session import CustomsAssistant, SessionStage
     from customs_assistant.core.models import ValuationResult
+    from customs_assistant.core.session import CustomsAssistant, SessionStage
 
 @pytest.mark.asyncio
 async def test_session_date_import_fix():

@@ -6,11 +6,11 @@ regardless of unit case/format differences (e.g. "kg" vs "KG" vs
 "kilogram") and that non-standard units emit a warning.
 """
 import asyncio
-import pytest
+import sqlite3
 from datetime import date, timedelta
 from decimal import Decimal
-import os
-import sqlite3
+
+import pytest
 
 from customs_assistant.valuation.historical_goods import HistoricalGoodsRepository
 from customs_assistant.valuation.historical_goods_models import (
@@ -18,7 +18,6 @@ from customs_assistant.valuation.historical_goods_models import (
     IdenticalGoodsCriteria,
     SimilarGoodsCriteria,
 )
-from customs_assistant.valuation.unit_normalizer import normalize_unit
 
 
 @pytest.fixture

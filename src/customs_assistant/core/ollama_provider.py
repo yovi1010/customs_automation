@@ -13,15 +13,12 @@ Quality: Varies by model - llama3.2 or qwen2.5 recommended for JSON tasks
 Speed: Depends on your hardware (GPU recommended)
 """
 
-import os
-import json
 import asyncio
+import json
 import logging
-from typing import Optional
+import os
 
 from customs_assistant.core.llm_providers import BaseLLMProvider
-from customs_assistant.core.config import get_config
-from customs_assistant.core.utils import retry_async, with_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +35,7 @@ class OllamaProvider(BaseLLMProvider):
     To use with structured output, ensure the model supports
     JSON mode or use system prompts to enforce JSON responses.
     """
-    
+
     def __init__(
         self,
         model: str = "llama3.2",
@@ -52,11 +49,11 @@ class OllamaProvider(BaseLLMProvider):
                 "Ollama Python client not installed. "
                 "Install with: pip install ollama"
             )
-        
+
         self.model = model
         self.base_url = base_url or os.getenv("OLLAMA_HOST", "http://localhost:11434")
         self.timeout = timeout
-        
+
         # Initialize client with custom base URL if provided
         if base_url:
             from ollama import Client
@@ -64,17 +61,17 @@ class OllamaProvider(BaseLLMProvider):
         else:
             import ollama as client_module
             self.client = client_module
-        
+
         logger.info(f"Initialized Ollama provider with model={model}, url={self.base_url}")
-    
+
     async def generate(
         self,
         prompt: str,
-        system: Optional[str] = None,
+        system: str | None = None,
         temperature: float = 0.1,
         max_tokens: int = 4096,
         json_mode: bool = False,
-        tools: Optional[list] = None,
+        tools: list | None = None,
     ) -> str:
         """Generate response using Ollama API."""
         return await self._call_with_retry(
@@ -84,7 +81,7 @@ class OllamaProvider(BaseLLMProvider):
     async def _generate_ollama(
         self,
         prompt: str,
-        system: Optional[str],
+        system: str | None,
         temperature: float,
         max_tokens: int,
         json_mode: bool,
@@ -117,36 +114,36 @@ class OllamaProvider(BaseLLMProvider):
         except Exception as e:
             logger.error(f"Ollama generation failed: {e}")
             raise
-    
+
     async def generate_with_image(
         self,
         prompt: str,
         image_base64: str,
-        system: Optional[str] = None,
+        system: str | None = None,
         temperature: float = 0.1,
         json_mode: bool = False,
     ) -> str:
         """Generate response with image using Ollama vision models."""
         import asyncio
-        
+
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
-        
+
         # Ollama supports images in the message content
         messages.append({
             "role": "user",
             "content": prompt,
             "images": [image_base64]  # Ollama expects base64 string
         })
-        
+
         options = {
             "temperature": temperature,
             "num_predict": 4096,
         }
-        
+
         format_param = "json" if json_mode else None
-        
+
         try:
             def _generate():
                 kwargs = {
@@ -158,18 +155,18 @@ class OllamaProvider(BaseLLMProvider):
                 if format_param:
                     kwargs["format"] = format_param
                 return self.client.chat(**kwargs)
-            
+
             response = await asyncio.to_thread(_generate)
             return response["message"]["content"]
-            
+
         except Exception as e:
             logger.error(f"Ollama vision generation failed: {e}")
             raise
-    
+
     async def generate_json(
         self,
         prompt: str,
-        system: Optional[str] = None,
+        system: str | None = None,
         temperature: float = 0.0,
         max_tokens: int = 4096,
     ) -> dict:
@@ -202,22 +199,21 @@ class OllamaProvider(BaseLLMProvider):
 def check_ollama_available(base_url: str = None) -> bool:
     """Check if Ollama server is running."""
     import urllib.request
-    import socket
-    
+
     url = (base_url or os.getenv("OLLAMA_HOST", "http://localhost:11434")) + "/api/tags"
     try:
         req = urllib.request.Request(url, method="GET")
         with urllib.request.urlopen(req, timeout=5) as resp:
             return resp.status == 200
-    except (urllib.error.URLError, socket.timeout):
+    except (TimeoutError, urllib.error.URLError):
         return False
 
 
 def list_ollama_models(base_url: str = None) -> list:
     """List available Ollama models."""
-    import urllib.request
     import json as json_mod
-    
+    import urllib.request
+
     url = (base_url or os.getenv("OLLAMA_HOST", "http://localhost:11434")) + "/api/tags"
     try:
         req = urllib.request.Request(url, method="GET")

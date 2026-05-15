@@ -1,8 +1,7 @@
 import logging
 import re
-from typing import List, Optional
 
-from customs_assistant.batch.models import PageInfo, DocumentChunk
+from customs_assistant.batch.models import DocumentChunk, PageInfo
 from customs_assistant.core.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -12,8 +11,8 @@ class DocumentChunker:
 
     def __init__(
         self,
-        max_chars_per_chunk: Optional[int] = None,
-        overlap_pages: Optional[int] = None,
+        max_chars_per_chunk: int | None = None,
+        overlap_pages: int | None = None,
     ):
         """
         Args:
@@ -34,7 +33,7 @@ class DocumentChunker:
         """Returns True if len(text) exceeds max_chars_per_chunk."""
         return len(text) > self.max_chars_per_chunk
 
-    def split_pages(self, text: str, source: str) -> List[PageInfo]:
+    def split_pages(self, text: str, source: str) -> list[PageInfo]:
         """
         Split text into pages depending on source.
         Always returns at least one page.
@@ -88,7 +87,7 @@ class DocumentChunker:
             for i, p in enumerate(pages_text)
         ]
 
-    def _make_chunk(self, index: int, pages: List[PageInfo]) -> DocumentChunk:
+    def _make_chunk(self, index: int, pages: list[PageInfo]) -> DocumentChunk:
         return DocumentChunk(
             chunk_index=index,
             total_chunks=0,
@@ -99,41 +98,41 @@ class DocumentChunker:
             is_overlap_end=False
         )
 
-    def create_chunks(self, pages: List[PageInfo]) -> List[DocumentChunk]:
+    def create_chunks(self, pages: list[PageInfo]) -> list[DocumentChunk]:
         """Group pages into chunks, respecting max_chars_per_chunk."""
         if not pages:
             return []
 
         chunks = []
         current_chunk_pages = []
-        
+
         i = 0
         while i < len(pages):
             page = pages[i]
-            
+
             if not current_chunk_pages:
                 current_chunk_pages.append(page)
                 i += 1
                 continue
-                
+
             current_chars = sum(p.char_count for p in current_chunk_pages)
             if current_chars + page.char_count > self.max_chars_per_chunk:
                 # Flush current
                 chunks.append(self._make_chunk(len(chunks), current_chunk_pages))
-                
+
                 # Start new chunk with overlap
                 overlap_count = min(self.overlap_pages, len(current_chunk_pages))
                 # Ensure we consumed at least one page that is NOT in overlap, so that we advance
                 if overlap_count == len(current_chunk_pages):
                     overlap_count = max(0, len(current_chunk_pages) - 1)
-                
+
                 if overlap_count > 0:
                     current_chunk_pages = current_chunk_pages[len(current_chunk_pages) - overlap_count:]
                 else:
                     current_chunk_pages = []
-                
+
                 current_chars = sum(p.char_count for p in current_chunk_pages)
-                # If the new `page` still doesn't fit with overlaps, we must just add it, 
+                # If the new `page` still doesn't fit with overlaps, we must just add it,
                 # so that next round we flush it and make progress.
                 if current_chars + page.char_count > self.max_chars_per_chunk:
                     current_chunk_pages.append(page)
@@ -141,10 +140,10 @@ class DocumentChunker:
             else:
                 current_chunk_pages.append(page)
                 i += 1
-                
+
         if current_chunk_pages:
             chunks.append(self._make_chunk(len(chunks), current_chunk_pages))
-            
+
         # Update total chunks & overlap flags
         for idx, chunk in enumerate(chunks):
             chunk.total_chunks = len(chunks)
@@ -155,7 +154,7 @@ class DocumentChunker:
         all_covered = set()
         for chunk in chunks:
             all_covered.update(range(chunk.start_page, chunk.end_page + 1))
-        
+
         expected_pages = set(range(1, len(pages) + 1))
         assert all_covered == expected_pages, \
             f"Page coverage gap! Expected pages 1-{len(pages)}, covered: {sorted(all_covered)}"

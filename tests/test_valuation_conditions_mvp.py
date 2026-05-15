@@ -8,27 +8,27 @@ Validates that:
 - Condition audit trail uses Pydantic ValuationCondition models.
 """
 
-import pytest
 from decimal import Decimal
-from datetime import date
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
+from customs_assistant.core.conversation import ConversationHandler
+from customs_assistant.core.models import (
+    ConversationContext,
+    Item,
+    SessionStage,
+    SessionState,
+    ValuationCondition,
+    ValuationResult,
+    ValuationSubStage,
+)
 from customs_assistant.valuation.conditions import (
     ASSISTS_QUESTION,
-    ROYALTIES_QUESTION,
     RELATED_PARTY_QUESTION,
+    ROYALTIES_QUESTION,
 )
-from customs_assistant.valuation.models import Additions, ValuationInput
-from customs_assistant.core.models import (
-    ValuationSubStage,
-    ConversationContext,
-    ValuationCondition,
-    SessionState,
-    SessionStage,
-    Item,
-    ValuationResult,
-)
-from customs_assistant.core.conversation import ConversationHandler
+from customs_assistant.valuation.models import Additions
 
 
 class TestValuationConditionModel:

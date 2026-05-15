@@ -7,15 +7,14 @@ Validates that:
 - ConversationContext and OriginRequest carry the direct_transport field.
 """
 
+from unittest.mock import MagicMock, patch
+
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
 
 from customs_assistant.core.models import (
     ConversationContext,
-    OriginFlowResult,
     OriginRequest,
     OriginSubStage,
-    SessionStage,
 )
 from customs_assistant.origin.engine import OriginEngine
 

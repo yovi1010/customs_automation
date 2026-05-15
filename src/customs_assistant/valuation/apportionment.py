@@ -12,8 +12,7 @@ to the first line(s) to prevent accumulation error.
 """
 
 import logging
-from decimal import Decimal, ROUND_HALF_UP, getcontext
-from typing import Optional
+from decimal import ROUND_HALF_UP, Decimal, getcontext
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +30,8 @@ class ApportionmentLine:
 
     def __init__(
         self,
-        gross_weight: Optional[Decimal] = None,
-        line_value: Optional[Decimal] = None,
+        gross_weight: Decimal | None = None,
+        line_value: Decimal | None = None,
     ):
         self.gross_weight = gross_weight
         self.line_value = line_value

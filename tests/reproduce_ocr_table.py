@@ -1,8 +1,8 @@
-import sys
+import base64
 import os
+import sys
 import unittest
 from unittest.mock import MagicMock, patch
-import base64
 
 # Add src to path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../src')))

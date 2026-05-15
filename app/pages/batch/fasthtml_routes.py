@@ -1,14 +1,14 @@
+import json
+
 from fasthtml.common import *
+
 from app.i18n import t
-from customs_assistant.core.config import get_config
 from customs_assistant.batch.models import (
     BatchJob,
-    ProcessedLineItem,
     ItemStatus,
-    ConfidenceLevel,
     JobStatus,
 )
-import json
+from customs_assistant.core.config import get_config
 
 # Bootstrap Helper Components
 Card = lambda *c, **kwargs: Div(
@@ -1693,7 +1693,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                 Button(
                     I(cls="bi bi-check-circle me-2"),
                     t("ocr.confirm_process"),
-                    hx_post=f"/batch/process/confirmed",
+                    hx_post="/batch/process/confirmed",
                     hx_target="#batch-view",
                     hx_include="[name='ocr_text']",
                     cls="vibe-btn-action fw-semibold",
@@ -2003,7 +2003,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
 
     # Progress header content
     if is_processing:
-        heading_text = f"Processing items"
+        heading_text = "Processing items"
         progress_bar = Div(
             Div(
                 cls="progress-bar-fill animated" if processed_count == 0 else "progress-bar-fill",

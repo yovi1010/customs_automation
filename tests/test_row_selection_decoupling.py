@@ -9,8 +9,8 @@ This test verifies:
 5. Checkbox selection works independently
 """
 
-import sys
 import os
+import sys
 
 # Add project root and src to python path
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -18,8 +18,9 @@ SRC_DIR = os.path.join(ROOT_DIR, "src")
 sys.path.insert(0, ROOT_DIR)
 sys.path.insert(0, SRC_DIR)
 
+from unittest.mock import MagicMock
+
 import pytest
-from unittest.mock import MagicMock, patch
 
 # Mock heavy dependencies before importing
 sys.modules["customs_assistant.core.llm_providers"] = MagicMock()
@@ -152,7 +153,7 @@ def test_css_styles_defined():
     """Test that required CSS classes exist in custom.css."""
     css_path = os.path.join(ROOT_DIR, "app", "assets", "custom.css")
 
-    with open(css_path, "r") as f:
+    with open(css_path) as f:
         css_content = f.read()
 
     # Check for required CSS classes per DESIGN.md

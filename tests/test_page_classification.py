@@ -1,12 +1,13 @@
 """
 Tests for page-level classification of multi-document PDFs.
 """
+from unittest.mock import patch
+
 import pytest
-from unittest.mock import patch, MagicMock, AsyncMock
+
 from customs_assistant.valuation.reconciliation import (
-    classify_pages,
-    classify_document,
     DocumentType,
+    classify_pages,
 )
 
 

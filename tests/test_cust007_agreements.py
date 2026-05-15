@@ -1,13 +1,13 @@
 import sys
-import os
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 # Ensure we can import from src
 sys.path.append('src')
 
-from customs_assistant.origin.rules_data import get_agreement_rules, ProofOfOriginType
-from customs_assistant.origin.engine import AGREEMENT_ALIASES, AGREEMENT_NAMES, OriginEngine
+from customs_assistant.origin.engine import OriginEngine
+from customs_assistant.origin.rules_data import ProofOfOriginType, get_agreement_rules
+
 
 class TestCust007Agreements(unittest.TestCase):
 

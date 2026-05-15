@@ -1,10 +1,11 @@
 """Tests for AUDIT-008: ECJ rulings propagation in batch output."""
 
-import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from customs_assistant.batch.models import ProcessedLineItem, BatchJob
+import pytest
+
 from customs_assistant.batch.classification import BatchClassifier
+from customs_assistant.batch.models import BatchJob, ProcessedLineItem
 from customs_assistant.core.models import ClassificationResult, ConfidenceLevel, ECJRuling
 
 

@@ -13,24 +13,18 @@ Covers:
 import asyncio
 from unittest.mock import MagicMock
 
-import pytest
-
-from customs_assistant.origin.rules_data import (
-    AgreementRules,
-    CumulationType,
-    PEM_PARALLEL_SLUGS,
-    PEM_PARALLEL_WARNING,
-    ProofOfOriginType,
-    get_agreement_rules,
-    get_all_agreement_slugs,
-)
 from customs_assistant.origin.engine import (
     AGREEMENT_ALIASES,
     AGREEMENT_NAMES,
     OriginEngine,
 )
-from customs_assistant.core.models import ConfidenceLevel
-
+from customs_assistant.origin.rules_data import (
+    PEM_PARALLEL_SLUGS,
+    PEM_PARALLEL_WARNING,
+    CumulationType,
+    get_agreement_rules,
+    get_all_agreement_slugs,
+)
 
 # ---------------------------------------------------------------------------
 # Constants

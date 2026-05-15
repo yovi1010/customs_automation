@@ -1,7 +1,9 @@
-import pytest
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from customs_assistant.classification.ecj_search import ECJSearchEngine
+
 
 class TestTaricFormatting:
     """Tests for TARIC code formatting in ECJSearchEngine."""

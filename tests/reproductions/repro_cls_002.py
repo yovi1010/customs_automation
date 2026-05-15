@@ -1,7 +1,9 @@
-import asyncio
-import pytest
 from unittest.mock import AsyncMock, patch
+
+import pytest
+
 from customs_assistant.classification.context import ContextEngine
+
 
 @pytest.mark.asyncio
 async def test_identify_chapters_via_llm_success():

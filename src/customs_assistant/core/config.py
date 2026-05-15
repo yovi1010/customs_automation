@@ -5,9 +5,9 @@ Define all models, providers, and settings here.
 
 import os
 from enum import Enum
-from typing import Optional
-from pydantic import BaseModel, Field
+
 from dotenv import load_dotenv
+from pydantic import BaseModel, Field
 
 load_dotenv()
 
@@ -58,7 +58,7 @@ class CustomsConfig(BaseModel):
     - CUSTOMS_ORIGIN_PROVIDER=openai
     - CUSTOMS_ORIGIN_MODEL=gpt-5-mini
     """
-    
+
     # Classification task (TARIC code determination)
     classification: ModelConfig = Field(
         default_factory=lambda: ModelConfig(
@@ -68,14 +68,14 @@ class CustomsConfig(BaseModel):
             max_tokens=4096,
         )
     )
-    
+
     # ECJ ruling search mode
     # LOCAL: uses local embeddings (cheap, fast, recommended)
     # LLM: uses LLM web search (expensive, real-time)
     ecj_search_mode: ECJSearchMode = Field(
         default=ECJSearchMode(os.getenv("CUSTOMS_ECJ_MODE", "local"))
     )
-    
+
     # ECJ LLM search config (only used when ecj_search_mode=LLM)
     # Google: uses native search grounding
     # OpenAI/Anthropic: uses manual URL fetching (fallback)
@@ -87,7 +87,7 @@ class CustomsConfig(BaseModel):
             max_tokens=4096,
         )
     )
-    
+
     # Origin determination
     origin: ModelConfig = Field(
         default_factory=lambda: ModelConfig(
@@ -97,7 +97,7 @@ class CustomsConfig(BaseModel):
             max_tokens=3072,
         )
     )
-    
+
     # Valuation (invoice extraction)
     valuation: ModelConfig = Field(
         default_factory=lambda: ModelConfig(
@@ -107,7 +107,7 @@ class CustomsConfig(BaseModel):
             max_tokens=8192,
         )
     )
-    
+
     # Data paths
     data_path: str = Field(
         default=os.getenv(
@@ -115,26 +115,26 @@ class CustomsConfig(BaseModel):
             os.path.join(os.path.dirname(__file__), "..", "data")
         )
     )
-    
+
     # Logging
     log_level: str = Field(default=os.getenv("CUSTOMS_LOG_LEVEL", "INFO"))
     log_dir: str = Field(default=os.getenv("CUSTOMS_LOG_DIR", "logs"))
-    
+
     # Rate limiting for batch processing
     # Default 30 RPM (Paid Tier)
     # Increase for paid API tiers (e.g., 60 for standard paid, 300+ for high-volume)
     batch_requests_per_minute: int = Field(
         default=int(os.getenv("CUSTOMS_BATCH_RPM", "30"))
     )
-    
+
     # Chunking settings
     chunk_max_chars: int = Field(default=int(os.getenv("CUSTOMS_CHUNK_MAX_CHARS", "30000")))
     chunk_overlap_pages: int = Field(default=int(os.getenv("CUSTOMS_CHUNK_OVERLAP_PAGES", "1")))
     chunk_dedup_similarity: float = Field(default=float(os.getenv("CUSTOMS_CHUNK_DEDUP_SIMILARITY", "0.9")))
     chunking_enabled: bool = Field(default=os.getenv("CUSTOMS_CHUNKING_ENABLED", "false").lower() == "true")
-    
+
     # Mistral API Key (for OCR)
-    mistral_api_key: Optional[str] = Field(
+    mistral_api_key: str | None = Field(
         default=os.getenv("MISTRAL_API_KEY")
     )
 
@@ -178,7 +178,7 @@ class CustomsConfig(BaseModel):
 
 
 # Global config instance
-_config: Optional[CustomsConfig] = None
+_config: CustomsConfig | None = None
 
 
 def get_config() -> CustomsConfig:

@@ -1,8 +1,11 @@
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
-from unittest.mock import MagicMock, patch, AsyncMock
+
+from customs_assistant.batch.models import BatchJob, ProcessedLineItem, UploadedInvoice
 from customs_assistant.batch.processor import BatchProcessor
-from customs_assistant.batch.models import UploadedInvoice, ProcessedLineItem, BatchJob
-from customs_assistant.core.models import Item, ClassificationResult, ConfidenceLevel
+from customs_assistant.core.models import ClassificationResult, ConfidenceLevel, Item
+
 
 @pytest.fixture
 def mock_invoice():

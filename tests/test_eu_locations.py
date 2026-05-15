@@ -5,11 +5,11 @@ Unit tests for centralized EU location reference data (VAL-309).
 from pathlib import Path
 
 from customs_assistant.valuation.eu_locations import (
-    is_eu_location,
-    EU_PORTS,
     EU_AIRPORTS,
     EU_BORDER_CROSSINGS,
     EU_ENTRY_POINTS,
+    EU_PORTS,
+    is_eu_location,
 )
 
 

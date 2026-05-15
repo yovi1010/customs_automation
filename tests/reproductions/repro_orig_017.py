@@ -11,20 +11,17 @@ Test Cases:
 This script tests the new ASK_INPUT_HS_CODES substage implementation.
 """
 
-import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
-import pytest
-
+from customs_assistant.core.conversation import OriginConversationHandler
 from customs_assistant.core.models import (
     ClassificationResult,
     ConfidenceLevel,
+    OriginFlowResult,
     OriginSubStage,
     SessionStage,
     SessionState,
-    OriginFlowResult,
 )
-from customs_assistant.core.conversation import OriginConversationHandler
 from customs_assistant.origin.engine import OriginEngine
 
 
