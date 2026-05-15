@@ -293,9 +293,14 @@ def create_header(show_back: bool = False):
         ),
         cls="vibe-header",
     )
-
-
 from app.components.banner import demo_banner, build_footer
+from app.db.feedback import insert_feedback, get_feedback, get_feedback_stats
+from app.admin.feedback import (
+    render_feedback_login,
+    render_feedback_dashboard,
+    _check_auth,
+    ADMIN_PASSWORD,
+)
 
 
 def layout(*c, show_back: bool = False):
@@ -347,6 +352,56 @@ async def post(session):
         del app.chat_session_id
 
     return RedirectResponse(url="/", status_code=303)
+
+
+@rt("/feedback")
+async def post(request, session):
+    """Handle feedback submission from the per-result widget."""
+    form = await request.form()
+    decision_id = form.get("decision_id", "")
+    decision_type = form.get("decision_type", "")
+    sentiment = form.get("sentiment", "")
+    comment = form.get("comment", "")
+
+    if not decision_id or sentiment not in ("up", "down"):
+        return PlainTextResponse("Invalid feedback data", status_code=400)
+
+    session_id = session.get("session_id", "") or str(uuid.uuid4())
+    insert_feedback(
+        session_id=session_id,
+        decision_id=decision_id,
+        decision_type=decision_type,
+        sentiment=sentiment,
+        comment=comment or "",
+    )
+    return PlainTextResponse("OK", status_code=200)
+
+
+@rt("/admin/feedback")
+def get(session=None):
+    """Admin feedback review page (password-gated)."""
+    if not ADMIN_PASSWORD:
+        return PlainTextResponse(
+            "CUSTOMS_ADMIN_PASSWORD not set. Set this environment variable to enable the feedback admin.",
+            status_code=403,
+        )
+    if session and _check_auth(session):
+        return layout(render_feedback_dashboard(), show_back=False)
+    return layout(render_feedback_login(), show_back=False)
+
+
+@rt("/admin/feedback/login")
+async def post(request, session):
+    """Process admin login attempt."""
+    form = await request.form()
+    password = form.get("password", "")
+    if password == ADMIN_PASSWORD:
+        session["admin_auth"] = True
+        return render_feedback_dashboard()
+    return Div(
+        P("Invalid password. Try again.", cls="text-danger small mt-2"),
+        id="admin-content",
+    )
 
 
 @rt("/")
