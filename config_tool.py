@@ -9,46 +9,47 @@ Usage:
 """
 
 import sys
+
 from customs_assistant.core.config import get_config
 
 
 def show_config():
     """Display current configuration."""
     config = get_config()
-    
+
     print("=" * 70)
     print("CUSTOMS ASSISTANT - Current Configuration")
     print("=" * 70)
-    
+
     print("\n📋 CLASSIFICATION (TARIC Code)")
     print(f"   Provider: {config.classification.provider.value}")
     print(f"   Model: {config.classification.model}")
     print(f"   Temperature: {config.classification.temperature}")
     print(f"   Max Tokens: {config.classification.max_tokens}")
-    
+
     print("\n⚖️  ECJ RULING SEARCH")
     print(f"   Provider: {config.ecj_search.provider.value}")
     print(f"   Model: {config.ecj_search.model}")
     print(f"   Temperature: {config.ecj_search.temperature}")
     print(f"   Max Tokens: {config.ecj_search.max_tokens}")
-    
+
     print("\n🌍 ORIGIN DETERMINATION")
     print(f"   Provider: {config.origin.provider.value}")
     print(f"   Model: {config.origin.model}")
     print(f"   Temperature: {config.origin.temperature}")
     print(f"   Max Tokens: {config.origin.max_tokens}")
-    
+
     print("\n💰 VALUATION")
     print(f"   Provider: {config.valuation.provider.value}")
     print(f"   Model: {config.valuation.model}")
     print(f"   Temperature: {config.valuation.temperature}")
     print(f"   Max Tokens: {config.valuation.max_tokens}")
-    
+
     print("\n📁 DATA & LOGGING")
     print(f"   Data Path: {config.data_path}")
     print(f"   Log Level: {config.log_level}")
     print(f"   Log Dir: {config.log_dir}")
-    
+
     print("\n" + "=" * 70)
     print("To change settings, edit your .env file or set environment variables:")
     print("  CUSTOMS_CLASSIFICATION_PROVIDER=openai")
@@ -61,19 +62,19 @@ def show_models():
     print("=" * 70)
     print("AVAILABLE MODELS")
     print("=" * 70)
-    
+
     print("\n🤖 OpenAI")
     print("   Fast & Cost-effective:")
     print("     - gpt-5-mini        (Recommended for most tasks)")
     print("   High Performance:")
     print("     - o1-mini           (Advanced reasoning)")
-    
+
     print("\n🧠 Anthropic")
     print("   Fast:")
     print("     - claude-sonnet-4-20250514  (Recommended)")
     print("   High Performance:")
     print("     - claude-opus-4-20250514    (Most capable)")
-    
+
     print("\n🔍 Google")
     print("   Fast & Free Tier:")
     print("     - gemini-2.0-flash   (Recommended, has web search)")
@@ -81,7 +82,7 @@ def show_models():
     print("   High Performance:")
     print("     - gemini-1.5-pro")
     print("     - gemini-2.0-pro")
-    
+
     print("\n💡 Recommendations:")
     print("   Classification: gpt-5-mini or claude-sonnet-4")
     print("   ECJ Search: gemini-2.0-flash (only provider with web search)")

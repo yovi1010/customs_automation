@@ -13,11 +13,9 @@ This script validates that the ORIG-015 implementation correctly asks for trade
 direction instead of silently defaulting to import.
 """
 
-import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
-import pytest
-
+from customs_assistant.core.conversation import OriginConversationHandler
 from customs_assistant.core.models import (
     ClassificationResult,
     ConfidenceLevel,
@@ -25,7 +23,6 @@ from customs_assistant.core.models import (
     SessionStage,
     SessionState,
 )
-from customs_assistant.core.conversation import OriginConversationHandler
 from customs_assistant.origin.engine import OriginEngine
 
 

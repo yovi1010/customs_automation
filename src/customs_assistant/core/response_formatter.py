@@ -1,9 +1,12 @@
-import logging
-from typing import Optional
 from customs_assistant.core.models import (
-    AssistantResponse, ClassificationResult, OriginResult,
-    ECJRuling, SessionState, SessionStage
+    AssistantResponse,
+    ClassificationResult,
+    ECJRuling,
+    OriginResult,
+    SessionStage,
+    SessionState,
 )
+
 
 class ResponseFormatter:
     """Formats assistant responses and results for display."""
@@ -11,8 +14,8 @@ class ResponseFormatter:
     def build_final_response(
         self,
         session: SessionState,
-        duty_rate: Optional[float] = None,
-        duty_details: Optional[dict] = None,
+        duty_rate: float | None = None,
+        duty_details: dict | None = None,
         origin_country: str = "",
         is_preferential: bool = False,
     ) -> AssistantResponse:
@@ -53,7 +56,7 @@ _Данните за митото са блокирани — изисква с�
 _Започнете нова сесия за анализ на друг продукт._
 """
             else:
-                msg = f"""## ✅ Анализът е завършен
+                msg = """## ✅ Анализът е завършен
 
 _Започнете нова сесия за анализ на друг продукт._
 """
@@ -90,11 +93,11 @@ _Duty calculation is blocked — country of origin is required or TARIC duty loo
 _Start a new session to analyze another product._
 """
             else:
-                msg = f"""## ✅ Analysis Complete
+                msg = """## ✅ Analysis Complete
 
 _Start a new session to analyze another product._
 """
-        
+
         return AssistantResponse(
             stage=SessionStage.COMPLETE,
             message=msg,
@@ -103,7 +106,7 @@ _Start a new session to analyze another product._
             origin=session.origin,
             valuation=session.valuation,
         )
-    
+
     def format_classification_result(
         self,
         result: ClassificationResult,
@@ -111,22 +114,22 @@ _Start a new session to analyze another product._
     ) -> str:
         """Format classification result for display."""
         lines = [
-            f"## Classification Result",
-            f"",
+            "## Classification Result",
+            "",
             f"**TARIC Code:** {result.taric_code_formatted}",
             f"**Description:** {result.description}",
             f"**Confidence:** {result.confidence.value}",
-            f"",
-            f"### Reasoning",
+            "",
+            "### Reasoning",
             result.reasoning,
         ]
-        
+
         if result.alternatives:
             lines.append("")
             lines.append("### Alternatives Considered")
             for alt in result.alternatives:
                 lines.append(f"- {alt.code}: {alt.description} - {alt.reason_rejected}")
-        
+
         if ecj_rulings:
             lines.append("")
             lines.append("### Relevant ECJ Rulings")
@@ -136,31 +139,31 @@ _Start a new session to analyze another product._
                 if ruling.url:
                     lines.append(f"  [Read more]({ruling.url})")
         return "\n".join(lines)
-    
+
     def format_origin_result(self, result: OriginResult) -> str:
         """Format origin result for display."""
         lines = [
-            f"## Origin Determination",
-            f"",
+            "## Origin Determination",
+            "",
             f"**HS Code:** {result.hs_code}",
             f"**Agreement:** {result.agreement}",
             f"**Status:** {result.status.replace('_', ' ').title()}",
             f"**Confidence:** {result.confidence.value}",
-            f"",
-            f"### Explanation",
+            "",
+            "### Explanation",
             result.explanation,
         ]
-        
+
         if result.applicable_rules:
             lines.append("")
             lines.append("### Applicable Rules")
             for rule in result.applicable_rules:
                 lines.append(f"- {rule.hs_range}: {rule.rule_text[:150]}...")
-        
+
         if result.conditions:
             lines.append("")
             lines.append("### Conditions to Meet")
             for cond in result.conditions:
                 lines.append(f"- {cond}")
-        
+
         return "\n".join(lines)

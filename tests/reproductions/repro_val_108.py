@@ -6,15 +6,14 @@ ConfidenceLevel.LOW when the base price was manually provided after
 extraction failure. Before the fix, only a text note was appended.
 """
 
-import asyncio
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from customs_assistant.valuation.orchestrator import ValuationOrchestrator
-from customs_assistant.core.models import ConfidenceLevel, Item
+from customs_assistant.core.models import ConfidenceLevel
 from customs_assistant.valuation.models import ValuationInput
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator
 
 
 def _make_item(origin="CN", taric="1234567890"):

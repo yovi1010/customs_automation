@@ -1,6 +1,9 @@
+from unittest.mock import patch
+
 import pytest
-from unittest.mock import MagicMock, patch
+
 from customs_assistant.valuation.ingestion import DocumentIngestion
+
 
 @pytest.fixture
 def ingestion():

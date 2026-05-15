@@ -4,16 +4,16 @@ Searches for relevant customs classification rulings from EUR-Lex and CURIA.
 Supports both Google (with native search) and OpenAI (with manual URL fetching).
 """
 
+import asyncio
 import json
 import logging
 import re
-import httpx
-from typing import Optional, List, Dict, Any
-import asyncio
 
-from customs_assistant.core.models import ECJRuling, ConfidenceLevel, LLMProvider
-from customs_assistant.core.llm_providers import get_llm_provider, BaseLLMProvider, GoogleProvider
-from customs_assistant.core.config import get_ecj_config, get_config, ECJSearchMode
+import httpx
+
+from customs_assistant.core.config import ECJSearchMode, get_config, get_ecj_config
+from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
+from customs_assistant.core.models import ConfidenceLevel, ECJRuling, LLMProvider
 
 # Schema for structured output
 RULING_SCHEMA = {
@@ -79,7 +79,7 @@ class ECJSearchEngine:
     - LLM mode: Google Gemini with native search grounding
     - LLM mode: OpenAI/Anthropic with web search
     """
-    
+
     def __init__(self, llm_provider: BaseLLMProvider = None, mode: ECJSearchMode = None):
         """
         Initialize the ECJ search engine.
@@ -92,9 +92,9 @@ class ECJSearchEngine:
         self._config = None
         self._mode = mode or get_config().ecj_search_mode
         self._local_searcher = None
-        
+
         logger.info(f"ECJ Search Engine initialized in {self._mode.value} mode")
-    
+
     @property
     def provider(self) -> BaseLLMProvider:
         """Lazy load the LLM provider."""
@@ -103,14 +103,14 @@ class ECJSearchEngine:
             self._provider = get_llm_provider(config=self._config)
             logger.info(f"Initialized ECJ search with {self._config.provider.value}/{self._config.model}")
         return self._provider
-    
+
     @property
     def config(self):
         """Get the config (lazy load)."""
         if self._config is None:
             self._config = get_ecj_config()
         return self._config
-    
+
     async def search(
         self,
         taric_code: str,
@@ -131,17 +131,17 @@ class ECJSearchEngine:
         # Route to local search if configured
         if self._mode == ECJSearchMode.LOCAL:
             return await self._search_local(taric_code, product_description, max_results)
-        
+
         # Extract HS heading (first 4 digits)
         hs_heading = taric_code[:4] if taric_code else ""
-        
+
         # Build search prompt
         prompt = ECJ_SEARCH_PROMPT.format(
             taric_code=self._format_taric(taric_code),
             product_description=product_description,
             hs_heading=hs_heading,
         )
-        
+
         try:
             # Use different search strategies based on provider
             if self.config.provider == LLMProvider.GOOGLE:
@@ -149,11 +149,11 @@ class ECJSearchEngine:
             else:
                 # OpenAI or Anthropic - use web search via LLM
                 return await self._search_with_llm(prompt, hs_heading, max_results)
-            
+
         except Exception as e:
             logger.error(f"ECJ search failed: {e}")
             return []
-    
+
     async def _search_local(
         self,
         taric_code: str,
@@ -167,18 +167,18 @@ class ECJSearchEngine:
         if self._local_searcher is None:
             from customs_assistant.classification.ecj_local_search import ECJLocalSearch
             self._local_searcher = ECJLocalSearch()
-            
+
         # Build search query from product description and TARIC code
         search_query = f"{product_description} customs classification {taric_code[:4] if taric_code else ''}"
-        
+
         try:
             # Pass HS code for hybrid search boosting
             results = await self._local_searcher.search(
-                search_query, 
+                search_query,
                 top_k=max_results,
                 hs_code=taric_code,  # Enable HS code boosting
             )
-            
+
             # Convert local results to ECJRuling format
             rulings = []
             for r in results:
@@ -195,14 +195,14 @@ class ECJSearchEngine:
                     gri_applied=None,
                 )
                 rulings.append(ruling)
-            
+
             logger.info(f"Local ECJ search returned {len(rulings)} results")
             return rulings
-            
+
         except Exception as e:
             logger.error(f"Local ECJ search failed: {e}")
             return []
-    
+
     def _similarity_to_confidence(self, similarity: float) -> ConfidenceLevel:
         """Convert similarity score to confidence level."""
         if similarity >= 0.5:
@@ -211,13 +211,13 @@ class ECJSearchEngine:
             return ConfidenceLevel.MEDIUM
         else:
             return ConfidenceLevel.LOW
-    
+
     async def _search_with_google(
-        self, 
-        prompt: str, 
-        hs_heading: str, 
+        self,
+        prompt: str,
+        hs_heading: str,
         max_results: int
-    ) -> List[ECJRuling]:
+    ) -> list[ECJRuling]:
         """
         Search using Google Gemini.
         Strategy: Try Search Grounding first. If Rate Limited (429), fall back to standard text generation.
@@ -226,7 +226,7 @@ class ECJSearchEngine:
         if self.config.provider != LLMProvider.GOOGLE:
             logger.error("Google provider required for native search")
             return []
-            
+
         try:
             from google.genai import types
             # Ensure client exists
@@ -237,9 +237,9 @@ class ECJSearchEngine:
         except ImportError:
             logger.error("google-genai SDK not installed")
             return []
-        
+
         model_name = self.config.model
-        
+
         # Configuration WITH Search
         tools_search = [types.Tool(google_search=types.GoogleSearch())]
         config_search = types.GenerateContentConfig(
@@ -264,7 +264,7 @@ class ECJSearchEngine:
         # --- Attempt 1: Try with Search Grounding (with exponential backoff for 429) ---
         max_retries = 3
         base_delay = 1.0  # seconds
-        
+
         for attempt in range(max_retries):
             try:
                 logger.info(f"Attempting Gemini Search Grounding (attempt {attempt + 1}/{max_retries})...")
@@ -289,7 +289,7 @@ class ECJSearchEngine:
                     else:
                         logger.warning("⚠️ Search Grounding Quota Exceeded after all retries. Switching to Standard Generation mode.")
                 else:
-                    # If it's a different error (like Auth), we might still want to try standard, 
+                    # If it's a different error (like Auth), we might still want to try standard,
                     # but let's log specifically.
                     logger.error(f"Search Grounding failed with error: {e}")
                 break  # Don't retry for non-429 errors
@@ -298,22 +298,22 @@ class ECJSearchEngine:
         # We reach here if the try block failed or raised an exception
         try:
             logger.info("Falling back to internal knowledge (Standard LLM generation)...")
-            
+
             # Slightly modify prompt to acknowledge no search
             fallback_prompt = prompt + "\n\n(Note: access to live search is unavailable. Please rely on your training data regarding ECJ case law.)"
-            
+
             response = client.models.generate_content(
                 model=model_name,
                 contents=fallback_prompt,
                 config=config_standard
             )
-            
+
             if response and hasattr(response, 'text'):
                 return await self._parse_structured_response(response.text)
-                
+
         except Exception as e:
             logger.error(f"Standard generation also failed: {e}")
-            
+
         return []
 
     async def _check_url_liveness(self, url: str) -> bool:
@@ -333,23 +333,23 @@ class ECJSearchEngine:
             data = json.loads(json_str)
         except json.JSONDecodeError as e:
             logger.error(f"Failed to parse JSON response: {e}")
-            logger.error(f"Raw response start: {json_str[:500]}") 
+            logger.error(f"Raw response start: {json_str[:500]}")
             return []
 
         try:
             rulings_data = data.get("rulings", [])
-            
+
             rulings = []
             for r in rulings_data:
                 url = r.get("url", "")
-                
+
                 # Validation check
                 is_live = True
                 if url:
                     is_live = await self._check_url_liveness(url)
                     if not is_live:
                          r["relevance"] += " [Warning: URL validity check failed]"
-                
+
                 ruling = ECJRuling(
                     case_number=r.get("case_number", "Unknown"),
                     title=r.get("title", ""),
@@ -358,27 +358,27 @@ class ECJSearchEngine:
                     summary=r.get("summary", ""),
                     relevance=r.get("relevance", ""),
                     legal_principle=f"{r.get('legal_principle', '')} (GRI: {r.get('gri_applied', 'N/A')})",
-                    url=url if is_live else None, 
+                    url=url if is_live else None,
                     confidence_score=float(r.get("confidence_score", 0.0))
                 )
                 rulings.append(ruling)
             return rulings
-            
+
         except Exception as e:
             logger.error(f"Schema validation/parsing failed: {e}")
             return []
-    
+
     async def _search_with_llm(
-        self, 
-        prompt: str, 
-        hs_heading: str, 
+        self,
+        prompt: str,
+        hs_heading: str,
         max_results: int
-    ) -> List[ECJRuling]:
+    ) -> list[ECJRuling]:
         """
         Search using OpenAI/Anthropic with web search instruction.
         The LLM will use its knowledge and reasoning to find relevant cases.
         """
-        
+
         # Enhanced prompt that guides the LLM to search its knowledge
         search_prompt = f"""{prompt}
 
@@ -393,11 +393,11 @@ If you don't have specific case information, provide general guidance on:
 - Key factors customs authorities consider
 
 Return your findings in JSON format as specified."""
-        
+
         # Prepare tools if supported by provider
         tools = None
         if self.config.provider == LLMProvider.OPENAI:
-            # Enable native web search for OpenAI models if available 
+            # Enable native web search for OpenAI models if available
             # (e.g. gpt-5-mini, gpt-4o-search)
             tools = [{"type": "web_search"}]
 
@@ -408,15 +408,15 @@ Return your findings in JSON format as specified."""
             json_mode=True, # Force JSON even in fallback
             tools=tools,
         )
-        
+
         # Legacy parser handles unstructured but JSON-containing strings better
         return self._parse_response(response_text, [])[:max_results]
-    
+
     def _format_taric(self, code: str) -> str:
         """Format TARIC code as XXXX.XX.XX.XX."""
         code = code.replace(".", "").replace(" ", "").ljust(10, "0")[:10]
         return f"{code[:4]}.{code[4:6]}.{code[6:8]}.{code[8:10]}"
-    
+
     def _parse_response(self, response: str, sources: list[dict]) -> list[ECJRuling]:
         """Legacy parser for non-structured responses (OpenAI/Anthropic)."""
         # Extract JSON from response
@@ -430,18 +430,18 @@ Return your findings in JSON format as specified."""
                 json_str = json_match.group(0)
             else:
                 return []
-        
+
         try:
             data = json.loads(json_str)
             rulings_data = data.get("rulings", [])
         except json.JSONDecodeError:
             return []
-        
+
         rulings = []
         for r in rulings_data:
             if not isinstance(r, dict):
                 continue
-            
+
             ruling = ECJRuling(
                 case_number=r.get("case_number", "Unknown"),
                 title=r.get("title", ""),
@@ -452,12 +452,12 @@ Return your findings in JSON format as specified."""
                 legal_principle=r.get("legal_principle"),
                 url=r.get("url"),
                 # Default low confidence for regex scraped results
-                confidence_score=0.5 
+                confidence_score=0.5
             )
             rulings.append(ruling)
-        
+
         return rulings
-    
+
     async def search_by_keyword(
         self,
         keywords: list[str],
@@ -474,14 +474,14 @@ Return your findings in JSON format as specified."""
             List of relevant rulings
         """
         keyword_str = " ".join(keywords)
-        
+
         # Build a synthetic search using the main search method
         prompt = ECJ_SEARCH_PROMPT.format(
             taric_code="",
             product_description=keyword_str,
             hs_heading="",
         )
-        
+
         try:
             if self.config.provider == LLMProvider.GOOGLE:
                 rulings = await self._search_with_google(prompt, "", max_results)
@@ -491,13 +491,13 @@ Return your findings in JSON format as specified."""
         except Exception as e:
             logger.error(f"ECJ keyword search failed: {e}")
             return []
-    
+
     def close(self):
         """Close resources (httpx client)."""
         if hasattr(self, '_http_client') and self._http_client:
             self._http_client.close()
             logger.info("ECJSearchEngine: httpx client closed")
-    
+
     def __del__(self):
         """Destructor to ensure cleanup."""
         self.close()

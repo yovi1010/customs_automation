@@ -1,10 +1,16 @@
-import pytest
-from unittest.mock import MagicMock, AsyncMock
 from decimal import Decimal
-from datetime import date
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from customs_assistant.core.models import ConfidenceLevel, InvoiceAnalysis, Item
+from customs_assistant.valuation.models import (
+    ValuationBreakdown,
+    ValuationInput,
+    ValuationResult,
+)
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
-from customs_assistant.valuation.models import ValuationInput, Additions, MethodNotApplicable, ValuationResult, ValuationBreakdown
-from customs_assistant.core.models import InvoiceAnalysis, ConfidenceLevel, Item
+
 
 @pytest.fixture
 def mock_currency_service():
@@ -27,7 +33,7 @@ def orchestrator(mock_calculator):
 @pytest.mark.asyncio
 async def test_orchestrator_creates_input_from_analysis(orchestrator, mock_calculator):
     """Verify that InvoiceAnalysis is correctly converted to ValuationInput and enriched."""
-    
+
     # Setup InvoiceAnalysis with EXW (requires additions)
     analysis = InvoiceAnalysis(
         base_price=1000.0,
@@ -39,9 +45,9 @@ async def test_orchestrator_creates_input_from_analysis(orchestrator, mock_calcu
         unit="kg",
         confidence=ConfidenceLevel.HIGH
     )
-    
+
     item = Item(description="Test Widget", taric_code="123456", country_of_origin="CN")
-    
+
     # Mock calculator response
     breakdown = ValuationBreakdown(
         base_eur=Decimal("1100.0"),
@@ -58,38 +64,38 @@ async def test_orchestrator_creates_input_from_analysis(orchestrator, mock_calcu
         exchange_rate_used=Decimal(1.1),
         breakdown=breakdown
     )
-    
+
     # Execute
     result = await orchestrator.calculate(analysis, item)
-    
+
     # Verify calculator was called with ValuationInput
     args, _ = mock_calculator.calculate.call_args
     val_input = args[0]
-    
+
     assert isinstance(val_input, ValuationInput)
     assert val_input.base_price == Decimal("1000.0")
     assert val_input.currency == "USD"
     assert val_input.incoterm == "EXW"
-    
+
     # Verify mapping of detected additions
-    # Note: "freight cost" mapping depends on implementation. 
+    # Note: "freight cost" mapping depends on implementation.
     # In my impl, "freight cost" -> "freight_to_eu_border" (if exact match not guaranteed, check logic)
-    # Re-reading orchestrator logic: 
+    # Re-reading orchestrator logic:
     # norm_key = key.lower().replace(" ", "_").replace("-", "_")
     # "freight cost" -> "freight_to_eu_border"
     # ValuationInput has fields strictly defined in Additions model, NOT arbitrary fields.
     # Additions model has: transport_to_border, insurance, etc.
-    # "freight_to_eu_border" is NOT in Additions model. 
+    # "freight_to_eu_border" is NOT in Additions model.
     # "freight_to_eu_border" is on ValuationInput root? Yes line 41 of models.py.
     # BUT `_create_valuation_input` maps `detected_additions` to `additions` attributes.
     # So "freight cost" -> "freight_to_eu_border" attribute on `additions`? `Additions` does NOT have `freight_to_eu_border`.
     # `Additions` has `transport_to_border`.
     # So if the LLM output "transport to border": 50.0, it would work.
     # If LLM output "freight cost", and I didn't map it to `transport_to_border`, it gets ignored by `setattr` if not present.
-    
+
     # Let's adjust the test case to match a valid field for Additions model
     # Additions fields: transport_to_border, insurance, loading_charges, ...
-    
+
     # Adjust test expectation to check `enrich` occurred.
     # logic: IncotermPreprocessor.enrich checks `input_data.freight_to_eu_border`.
     # AND `ValuationInput` has `freight_to_eu_border` at root.
@@ -97,10 +103,10 @@ async def test_orchestrator_creates_input_from_analysis(orchestrator, mock_calcu
     # It DOES NOT map to root fields like `freight_to_eu_border`.
     # This is a POTENTIAL BUG in my implementation or understanding.
     # models.py: ValuationInput has `freight_to_eu_border`.
-    # orchestrator.py: 
+    # orchestrator.py:
     #   if hasattr(additions, norm_key): setattr(additions, norm_key, val)
     # It does NOT assign to `input_data` root.
-    
+
     # So if I want to test enrichment using `freight_to_eu_border`, I should ensure `ValuationInput` gets it.
     # If the LLM returns "freight cost", `additions` doesn't have it.
     # I should probably update `orchestrator.py` to also map root fields if they exist on ValuationInput?
@@ -121,7 +127,7 @@ async def test_enrichment_logic_called(orchestrator, mock_calculator):
         confidence=ConfidenceLevel.HIGH
     )
     item = MagicMock()
-    
+
     # Mock calculator response
     breakdown = ValuationBreakdown(
         base_eur=Decimal("1100.0"),
@@ -138,14 +144,14 @@ async def test_enrichment_logic_called(orchestrator, mock_calculator):
         exchange_rate_used=Decimal(1.1),
         breakdown=breakdown
     )
-    
+
     await orchestrator.calculate(analysis, item)
-    
+
     val_input = mock_calculator.calculate.call_args[0][0]
-    
+
     # Check manual addition was mapped
     assert val_input.additions.transport_to_border == Decimal("50.0")
-    
+
     # Check enrichment: EXW should trigger insurance estimation
     # 1000 * 0.003 = 3.0
     assert val_input.additions.insurance == Decimal("3.15")

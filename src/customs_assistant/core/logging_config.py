@@ -25,40 +25,40 @@ def setup_logging(log_level=logging.DEBUG, log_dir: str = None):
         log_dir: Custom log directory (default: ./logs)
     """
     global LOGS_DIR, LOG_FILE
-    
+
     if log_dir:
         LOGS_DIR = Path(log_dir)
         LOGS_DIR.mkdir(exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         LOG_FILE = LOGS_DIR / f"customs_assistant_{timestamp}.log"
-    
+
     # Create formatter
     formatter = logging.Formatter(
         fmt='%(asctime)s | %(levelname)-8s | %(name)s | %(message)s',
         datefmt='%Y-%m-%d %H:%M:%S'
     )
-    
+
     # File handler - logs everything
     file_handler = logging.FileHandler(LOG_FILE, mode='a', encoding='utf-8')
     file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(formatter)
-    
+
     # Console handler - only INFO and above
     console_handler = logging.StreamHandler()
     console_handler.setLevel(logging.INFO)
     console_handler.setFormatter(formatter)
-    
+
     # Root logger configuration
     root_logger = logging.getLogger()
     root_logger.setLevel(log_level)
-    
+
     # Clear existing handlers to avoid duplicates
     root_logger.handlers.clear()
     root_logger.addHandler(file_handler)
     root_logger.addHandler(console_handler)
-    
+
     logging.info(f"Logging initialized. Log file: {LOG_FILE}")
-    
+
     return LOG_FILE
 
 

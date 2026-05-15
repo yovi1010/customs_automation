@@ -4,18 +4,17 @@ Search for relevant Binding Tariff Information decisions.
 """
 
 import logging
-from typing import List, Optional
-from datetime import datetime, timedelta, date
+from datetime import date, timedelta
 
-from customs_assistant.core.models import BTIDecision
 from customs_assistant.classification.bti_loader import BTIDatabase
+from customs_assistant.core.models import BTIDecision
 
 logger = logging.getLogger(__name__)
 
 
 class BTISearchEngine:
     """Search engine for BTI decisions."""
-    
+
     def __init__(self, db_path: str = "data/bti.duckdb", read_only: bool = True):
         """
         Initialize BTI search engine.
@@ -25,14 +24,14 @@ class BTISearchEngine:
             read_only: Open database in read-only mode
         """
         self.db = BTIDatabase(db_path, read_only=read_only)
-    
+
     def search_by_code(
         self,
         hs_code: str,
         limit: int = 10,
         only_valid: bool = True,
-        min_issue_date: Optional[str] = "auto"
-    ) -> List[BTIDecision]:
+        min_issue_date: str | None = "auto"
+    ) -> list[BTIDecision]:
         """
         Search BTI decisions by HS/TARIC code.
 
@@ -97,7 +96,7 @@ class BTISearchEngine:
 
             try:
                 results = self.db.conn.execute(query, params).fetchall()
-                
+
                 if results:
                     logger.info(f"Found {len(results)} BTI decisions for code search: {code} (Original: {hs_code})")
                     bti_list = []
@@ -120,15 +119,15 @@ class BTISearchEngine:
                         except Exception as e:
                             logger.error(f"Error mapping BTI row {row}: {e}")
                     return bti_list
-                    
+
             except Exception as e:
                 logger.warning(f"Error querying BTI table: {e}")
                 return []
-        
+
         logger.info(f"No BTI decisions found for code: {hs_code} (tried {candidates})")
         return []
 
-    def _resolve_min_date(self, min_issue_date: Optional[str]) -> Optional[str]:
+    def _resolve_min_date(self, min_issue_date: str | None) -> str | None:
         """
         Resolve min_issue_date parameter to a date string.
 
@@ -151,12 +150,12 @@ class BTISearchEngine:
 
     def search_by_keywords(
         self,
-        keywords: List[str],
-        hs_prefix: Optional[str] = None,
+        keywords: list[str],
+        hs_prefix: str | None = None,
         limit: int = 10,
         only_valid: bool = True,
-        min_issue_date: Optional[str] = "auto"
-    ) -> List[BTIDecision]:
+        min_issue_date: str | None = "auto"
+    ) -> list[BTIDecision]:
         """
         Search BTI decisions by keywords in description or keywords field.
 
@@ -222,15 +221,15 @@ class BTISearchEngine:
 
         query += " ORDER BY DATE_OF_ISSUE DESC LIMIT ?"
         params.append(limit)
-        
+
         try:
             results = self.db.conn.execute(query, params).fetchall()
         except Exception as e:
             logger.warning(f"Error querying BTI table (might not exist): {e}")
             return []
-        
+
         logger.info(f"Found {len(results)} BTI decisions for keywords: {keywords}")
-        
+
         bti_list = []
         for row in results:
             try:
@@ -250,10 +249,10 @@ class BTISearchEngine:
                 ))
             except Exception as e:
                 logger.error(f"Error mapping BTI row {row}: {e}")
-        
+
         return bti_list
-    
-    def get_by_reference(self, bti_reference: str) -> Optional[BTIDecision]:
+
+    def get_by_reference(self, bti_reference: str) -> BTIDecision | None:
         """
         Get specific BTI decision by reference number.
         
@@ -281,10 +280,10 @@ class BTISearchEngine:
                 FROM bti
                 WHERE BTI_REFERENCE = ?
             """, [bti_reference]).fetchone()
-            
+
             if not result:
                 return None
-            
+
             try:
                 return BTIDecision(
                     bti_reference=str(result[0]) if result[0] else "",

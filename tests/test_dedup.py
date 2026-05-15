@@ -1,7 +1,7 @@
-import pytest
 from customs_assistant.batch.chunked_extractor import ChunkedExtractor
 from customs_assistant.batch.chunker import DocumentChunker
-from customs_assistant.batch.models import ChunkResult, InvoiceHeader
+from customs_assistant.batch.models import ChunkResult
+
 
 class DummyLLM:
     def generate(self, prompt, **kwargs):

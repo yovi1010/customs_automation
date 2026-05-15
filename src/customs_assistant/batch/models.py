@@ -2,12 +2,14 @@
 Pydantic models for batch processing.
 """
 
-from typing import Optional, List, Dict, Any, Literal
-from datetime import datetime, date
+from datetime import date, datetime
 from enum import Enum
+from typing import Any, Literal
+
 from pydantic import BaseModel, Field
 
-from customs_assistant.core.models import ConfidenceLevel, ClassificationResult, OriginResult, Alternative, ECJRuling
+from customs_assistant.core.models import Alternative, ConfidenceLevel, ECJRuling
+
 
 class JobStatus(str, Enum):
     PROCESSING = "processing"
@@ -26,28 +28,28 @@ class ItemStatus(str, Enum):
 class SupportingDocContext(BaseModel):
     """Structured metadata extracted from supporting documents (one-time LLM extraction)."""
     # Origin evidence
-    origin_certificates: List[Dict[str, Any]] = Field(default_factory=list, description="e.g. [{country: 'CN', cert_type: 'EUR.1', details: '...'}]")
-    supplier_declarations: List[str] = Field(default_factory=list)
-    shipping_route: Optional[str] = None  # From Bill of Lading
+    origin_certificates: list[dict[str, Any]] = Field(default_factory=list, description="e.g. [{country: 'CN', cert_type: 'EUR.1', details: '...'}]")
+    supplier_declarations: list[str] = Field(default_factory=list)
+    shipping_route: str | None = None  # From Bill of Lading
 
     # Material & technical info
-    material_specs: List[Dict[str, str]] = Field(default_factory=list, description="e.g. [{product: '...', material: '95% polyester, 5% elastane'}]")
-    technical_details: List[str] = Field(default_factory=list, description="Technical data sheet info")
-    intended_use_notes: List[str] = Field(default_factory=list, description="Usage context from POs, emails")
+    material_specs: list[dict[str, str]] = Field(default_factory=list, description="e.g. [{product: '...', material: '95% polyester, 5% elastane'}]")
+    technical_details: list[str] = Field(default_factory=list, description="Technical data sheet info")
+    intended_use_notes: list[str] = Field(default_factory=list, description="Usage context from POs, emails")
 
     # Valuation-relevant
-    incoterm_mentioned: Optional[str] = None
-    freight_to_eu_border: Optional[str] = None
-    freight_internal_eu: Optional[str] = None
-    freight_total: Optional[str] = None
+    incoterm_mentioned: str | None = None
+    freight_to_eu_border: str | None = None
+    freight_internal_eu: str | None = None
+    freight_total: str | None = None
     freight_split_detected: bool = False
-    insurance_cost: Optional[str] = None
-    buyer_seller_related: Optional[bool] = None
-    royalties_or_license_fees: Optional[str] = None
-    assists_or_tooling: Optional[str] = None
+    insurance_cost: str | None = None
+    buyer_seller_related: bool | None = None
+    royalties_or_license_fees: str | None = None
+    assists_or_tooling: str | None = None
 
     # Raw summary for fallback injection
-    raw_summary: Optional[str] = None
+    raw_summary: str | None = None
 
 
 class PageInfo(BaseModel):
@@ -62,12 +64,12 @@ class DocumentChunk(BaseModel):
     """A group of consecutive pages to be processed as one unit."""
     chunk_index: int           # 0-based position in chunk sequence
     total_chunks: int          # Total number of chunks (set after all chunks created)
-    pages: List[PageInfo]      # The pages in this chunk
+    pages: list[PageInfo]      # The pages in this chunk
     start_page: int            # First page number (1-based)
     end_page: int              # Last page number (1-based)
     is_overlap_start: bool     # True if first page(s) are overlap from previous chunk
     is_overlap_end: bool       # True if last page(s) are overlap into next chunk
-    
+
     @property
     def text(self) -> str:
         """Concatenated text of all pages"""
@@ -98,8 +100,8 @@ class InvoiceHeader(BaseModel):
 class ChunkResult(BaseModel):
     """Result from a single chunk extraction."""
     chunk_index: int
-    header: Optional[InvoiceHeader] = None
-    items: List[Dict] = Field(default_factory=list)
+    header: InvoiceHeader | None = None
+    items: list[dict] = Field(default_factory=list)
     raw_response: str = ""     # For debugging: the raw LLM output
 
 
@@ -108,67 +110,67 @@ class UploadedInvoice(BaseModel):
     filename: str
     file_type: str  # pdf, csv, xlsx, image
     raw_content: bytes
-    additional_context: Optional[str] = None  # User-provided context (emails, instructions)
-    supporting_docs_context: Optional[str] = None  # Full context incl. transport/other docs (for supporting context extraction)
+    additional_context: str | None = None  # User-provided context (emails, instructions)
+    supporting_docs_context: str | None = None  # Full context incl. transport/other docs (for supporting context extraction)
     upload_timestamp: datetime = Field(default_factory=datetime.now)
     ocr_verified: bool = False  # Whether OCR text was verified by user
-    transport_data: Optional[Dict[str, Any]] = None  # Extracted transport invoice data (from Layer 2 ingestion)
+    transport_data: dict[str, Any] | None = None  # Extracted transport invoice data (from Layer 2 ingestion)
 
 class ProcessedLineItem(BaseModel):
     """A single line item from an invoice with processing results."""
     line_number: int
     description: str
-    
+
     # Classification
-    taric_code: Optional[str] = None
-    taric_description: Optional[str] = None
-    classification_reasoning: Optional[str] = None
-    confidence_reasoning: Optional[str] = None  # Why this confidence level was chosen
-    classification_confidence: Optional[ConfidenceLevel] = None
-    legal_notes: List[str] = Field(default_factory=list)
-    alternatives: List[Alternative] = Field(default_factory=list)
-    ecj_rulings: List[ECJRuling] = Field(default_factory=list)  # AUDIT-008: Relevant ECJ court rulings
-    
+    taric_code: str | None = None
+    taric_description: str | None = None
+    classification_reasoning: str | None = None
+    confidence_reasoning: str | None = None  # Why this confidence level was chosen
+    classification_confidence: ConfidenceLevel | None = None
+    legal_notes: list[str] = Field(default_factory=list)
+    alternatives: list[Alternative] = Field(default_factory=list)
+    ecj_rulings: list[ECJRuling] = Field(default_factory=list)  # AUDIT-008: Relevant ECJ court rulings
+
     # Origin
-    origin_country: Optional[str] = None
-    preference_eligible: Optional[bool] = None
-    preference_agreement: Optional[str] = None
-    origin_rule: Optional[str] = None
-    origin_reasoning: Optional[str] = None
-    required_documents: List[str] = Field(default_factory=list)
-    origin_confidence: Optional[ConfidenceLevel] = None
-    origin_flow_status: Optional[str] = None  # OriginFlowResult.status from batch adapter (ORIG-013)
-    missing_information: List[str] = Field(default_factory=list)  # Fields needing human review
+    origin_country: str | None = None
+    preference_eligible: bool | None = None
+    preference_agreement: str | None = None
+    origin_rule: str | None = None
+    origin_reasoning: str | None = None
+    required_documents: list[str] = Field(default_factory=list)
+    origin_confidence: ConfidenceLevel | None = None
+    origin_flow_status: str | None = None  # OriginFlowResult.status from batch adapter (ORIG-013)
+    missing_information: list[str] = Field(default_factory=list)  # Fields needing human review
     requires_proof_review: bool = False  # AUDIT-005: True when OCR missed proof but preference may apply
-    
+
     # Valuation
-    invoice_value: Optional[float] = None
+    invoice_value: float | None = None
     currency: str = "EUR"
-    quantity: Optional[float] = None
-    unit: Optional[str] = None
-    incoterm: Optional[str] = None
-    customs_value: Optional[float] = None
-    duty_rate: Optional[float] = None
-    duty_amount: Optional[float] = None
-    duty_breakdown: Optional[str] = None  # Markdown string explaining calculation
-    valuation_confidence: Optional[ConfidenceLevel] = None
-    valuation_method_used: Optional[str] = None  # AUDIT-007: e.g. "A", "B", "C", "D", "E", "F"
-    
+    quantity: float | None = None
+    unit: str | None = None
+    incoterm: str | None = None
+    customs_value: float | None = None
+    duty_rate: float | None = None
+    duty_amount: float | None = None
+    duty_breakdown: str | None = None  # Markdown string explaining calculation
+    valuation_confidence: ConfidenceLevel | None = None
+    valuation_method_used: str | None = None  # AUDIT-007: e.g. "A", "B", "C", "D", "E", "F"
+
     # Overall status
     status: ItemStatus = ItemStatus.PENDING
-    error_message: Optional[str] = None
-    
+    error_message: str | None = None
+
     # Clarification for low-confidence items
-    clarification_needed: Optional[str] = None
-    
+    clarification_needed: str | None = None
+
     # Structured additional context (for reclassification)
-    material_info: Optional[str] = None
-    intended_use_info: Optional[str] = None
-    
+    material_info: str | None = None
+    intended_use_info: str | None = None
+
     # Edit tracking
     user_edited: bool = False
     is_reclassification: bool = False  # Flag to distinguish initial vs reclassification
-    reviewed_at: Optional[datetime] = None  # Timestamp when user marked as reviewed
+    reviewed_at: datetime | None = None  # Timestamp when user marked as reviewed
     approved: bool = False  # Explicitly approved by user via approval workflow
 
 class BatchJob(BaseModel):
@@ -187,28 +189,28 @@ class BatchJob(BaseModel):
     last_accessed: datetime = Field(default_factory=datetime.now)
     total_items: int = 0
     processed_items: int = 0
-    items: List[ProcessedLineItem] = Field(default_factory=list)
-    error: Optional[str] = None
+    items: list[ProcessedLineItem] = Field(default_factory=list)
+    error: str | None = None
 
     # Invoice metadata (extracted from document)
-    invoice_date: Optional[date] = None  # Extracted invoice date for FX rate lookup
+    invoice_date: date | None = None  # Extracted invoice date for FX rate lookup
 
     # Structured context from supporting documents (extracted once by LLM)
-    supporting_context: Optional[SupportingDocContext] = None
+    supporting_context: SupportingDocContext | None = None
 
     # Transport invoice data (extracted via Layer 2 ingestion pipeline)
-    transport_data: Optional[Dict[str, Any]] = None
+    transport_data: dict[str, Any] | None = None
 
     # Origin context (collected from user before processing)
     check_origin: bool = False
-    target_market: Optional[str] = None
-    trade_agreement: Optional[str] = None
-    manufacturing_location: Optional[str] = None
-    trade_direction: Optional[Literal["import", "export"]] = None  # Defaults to "import" if None and check_origin is True (see classify_item)
+    target_market: str | None = None
+    trade_agreement: str | None = None
+    manufacturing_location: str | None = None
+    trade_direction: Literal["import", "export"] | None = None  # Defaults to "import" if None and check_origin is True (see classify_item)
 
     # Timing for ETA calculation
-    processing_start_time: Optional[datetime] = None
-    estimated_completion_time: Optional[datetime] = None
+    processing_start_time: datetime | None = None
+    estimated_completion_time: datetime | None = None
 
     # ECJ rulings (AUDIT-008): include in output; disable for perf-sensitive runs
     include_ecj_rulings: bool = True

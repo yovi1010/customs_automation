@@ -2,8 +2,8 @@
 Internationalization — loads translations from JSON locale files.
 """
 
-from contextvars import ContextVar
 import json
+from contextvars import ContextVar
 from pathlib import Path
 
 _LOCALES_DIR = Path(__file__).parent / "locales"
@@ -27,7 +27,7 @@ def set_lang(lang: str):
 def get_lang() -> str:
     """Get the current language for this context, with a fallback to the session."""
     lang = _current_lang.get()
-    
+
     # ContextVar might not propagate correctly across all async/sync boundaries in FastHTML
     # Fallback to checking the current request's session directly if available
     try:
@@ -39,7 +39,7 @@ def get_lang() -> str:
                 return session_lang
     except Exception:
         pass
-        
+
     return lang
 
 def t(key: str, lang: str = None) -> str:

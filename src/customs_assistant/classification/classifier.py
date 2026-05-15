@@ -6,18 +6,20 @@ import hashlib
 import json
 import logging
 import re
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime
 
-from customs_assistant.classification.context import ContextEngine
 from customs_assistant.classification.bti_search import BTISearchEngine
+from customs_assistant.classification.context import ContextEngine
 from customs_assistant.classification.ecj_search import ECJSearchEngine
-from customs_assistant.core.duty_service import TaricDutyService
-from customs_assistant.core.models import (
-    Item, ClassificationResult, Alternative, ConfidenceLevel, ClarificationRequest, ECJRuling
-)
-from customs_assistant.core.llm_providers import get_llm_provider, BaseLLMProvider
 from customs_assistant.core.config import get_classification_config, get_config
+from customs_assistant.core.duty_service import TaricDutyService
+from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
+from customs_assistant.core.models import (
+    Alternative,
+    ClassificationResult,
+    ConfidenceLevel,
+    Item,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +144,7 @@ class TARICClassifier:
     Uses hierarchical context retrieval (only loads relevant chapters)
     but performs classification in a single LLM call.
     """
-    
+
     def __init__(
         self,
         data_path: str = None,
@@ -169,7 +171,7 @@ class TARICClassifier:
             CLASSIFICATION_SYSTEM_PROMPT.encode("utf-8")
         ).hexdigest()[:12]
         logger.info(f"Initialized classifier with {config.provider.value}/{config.model}")
-    
+
     async def classify(self, item: Item) -> ClassificationResult:
         """
         Classify an item into a TARIC code.
@@ -184,7 +186,7 @@ class TARICClassifier:
         context = await self.context_engine.get_classification_context(
             item.description, item.material, item.intended_use
         )
-        
+
         # Build prompt
         supporting_context_line = f"\nAdditional context from supporting documents: {item.additional_context}" if item.additional_context else ""
         prompt = CLASSIFICATION_PROMPT_TEMPLATE.format(
@@ -194,11 +196,11 @@ class TARICClassifier:
             origin_line=f"Country of origin: {item.country_of_origin}" if item.country_of_origin else "",
             context=context,
         ) + supporting_context_line
-        
+
         # Format system prompt with language
         language_name = {"en": "English", "bg": "Bulgarian"}.get(item.language or "en", "English")
         system_prompt = CLASSIFICATION_SYSTEM_PROMPT.format(language=language_name)
-        
+
         logger.debug(f"Classifier input: desc='{item.description[:100]}', "
                     f"material='{item.material}', use='{item.intended_use}', "
                     f"additional_context='{(item.additional_context or '')[:200]}', "
@@ -220,7 +222,7 @@ class TARICClassifier:
                 temperature=0.1,
                 json_mode=True,
             )
-        
+
         logger.debug(f"Classifier raw LLM response: {response[:500]}")
 
         # Parse response
@@ -235,7 +237,7 @@ class TARICClassifier:
         if result.taric_code and not result.needs_clarification:
             # Check if declarable
             is_valid = await self.duty_service.check_declarable(result.taric_code)
-            
+
             if not is_valid:
                 logger.warning(f"Initial code {result.taric_code} is NOT declarable. Attempting refinement...")
                 result = await self._validate_and_refine(item, result, context)
@@ -266,8 +268,8 @@ class TARICClassifier:
         result.model_id = self._model_id
         result.prompt_sha = self._prompt_sha
         result.taric_version = self._taric_version
-        result.decided_at = datetime.now(timezone.utc)
-    
+        result.decided_at = datetime.now(UTC)
+
     async def classify_with_cn_refinement(self, item: Item) -> ClassificationResult:
         """
         Two-step classification: first to 6-digit, then refine with CN notes.
@@ -275,17 +277,17 @@ class TARICClassifier:
         """
         # Step 1: Classify to 6-digit
         result = await self.classify(item)
-        
+
         if result.needs_clarification:
             return result
-        
+
         # Step 2: Get CN context and refine if needed
         hs_code_6 = result.taric_code[:6]
         cn_context = self.context_engine.get_cn_refinement_context(hs_code_6)
-        
+
         if not cn_context:
             return result  # No CN refinement available
-        
+
         # Refine with CN notes
         refine_prompt = f"""Refine this 6-digit HS code to an 8-digit CN code and 10-digit TARIC code.
 
@@ -313,11 +315,11 @@ Respond with JSON:
     "needs_clarification": false
 }}
 ```"""
-        
+
         # Format system prompt with language
         language_name = {"en": "English", "bg": "Bulgarian"}.get(item.language or "en", "English")
         system_prompt = CLASSIFICATION_SYSTEM_PROMPT.format(language=language_name)
-        
+
         response = await self.llm.generate(
             prompt=refine_prompt,
             system=system_prompt,
@@ -349,7 +351,7 @@ Respond with JSON:
                 valid_prefix = sub_code
                 logger.info(f"Found valid prefix: {valid_prefix} (len {length})")
                 break
-        
+
         if not valid_prefix:
             logger.warning("No valid prefix found even at 4 digits.")
             initial_result.confidence = ConfidenceLevel.LOW
@@ -361,7 +363,7 @@ Respond with JSON:
 
         # Ask LLM for candidates
         candidates, llm_fallback_used = await self._generate_candidates(item.description, valid_prefix, context)
-        
+
         final_code = None
         final_desc = None
         for candidate, desc in candidates:
@@ -370,7 +372,7 @@ Respond with JSON:
                 final_code = candidate
                 final_desc = desc
                 break
-        
+
         # 3. Handle Result
         if final_code:
             logger.info(f"Refinement successful: Found valid code {final_code}")
@@ -412,7 +414,7 @@ Respond with JSON:
                     # Log fallback details (not shown to user)
                     logger.info(f"[Fallback] Initial code {code} -> {fallback_code} (prefix: {short_prefix})")
                     return initial_result
-            
+
             logger.warning(f"Generative refinement failed. No valid candidates found for code {code} (prefix: {valid_prefix}).")
             initial_result.confidence = ConfidenceLevel.LOW
             # Don't append technical message to user-visible reasoning
@@ -540,7 +542,7 @@ Respond with JSON:
     def _parse_disambiguation_response(
         response: str,
         children: list[tuple[str, str]],
-    ) -> Optional[tuple[str, str]]:
+    ) -> tuple[str, str] | None:
         """Parse LLM disambiguation response and match to a valid child.
 
         Args:
@@ -588,7 +590,7 @@ Respond with JSON:
         # Step 1: Get valid codes from local cache, trying progressively shorter prefixes
         valid_codes = None
         used_prefix = prefix
-        
+
         for prefix_len in [len(prefix), 8, 6, 4]:
             if prefix_len > len(prefix):
                 continue
@@ -598,18 +600,18 @@ Respond with JSON:
                 used_prefix = check_prefix
                 logger.info(f"Found valid codes using prefix {check_prefix} (original: {prefix})")
                 break
-        
+
         if not valid_codes:
             logger.warning(f"No valid children found in cache for prefix {prefix} or shorter prefixes")
             # Fall back to LLM generation (less reliable)
             llm_candidates = await self._generate_candidates_llm(description, prefix, context)
             return [(code, "Generated code (description extraction failed)") for code in llm_candidates], True
-        
+
         logger.info(f"Found {len(valid_codes)} valid codes under prefix {prefix}: {valid_codes[:5]}...")
-        
+
         if len(valid_codes) == 1:
             return valid_codes, False  # Only one option, return just the code + desc
-        
+
         # Step 2: Ask LLM to rank the valid codes using descriptions
         codes_list = "\n".join([f"- {code}: {desc}" for code, desc in valid_codes])
         prompt = f"""Given this product description:
@@ -628,14 +630,14 @@ Output ONLY a JSON list of the codes (10-digit numbers only) in order of relevan
                 system="You are a TARIC code selector. Output only JSON lists of codes.",
                 temperature=0.1
             )
-            
+
             json_match = re.search(r'\[.*\]', response, re.DOTALL)
             if json_match:
                 ranked = json.loads(json_match.group(0))
                 # Filter to only include codes that are in our valid list
                 valid_code_map = {code: desc for code, desc in valid_codes}
                 ranked_valid = [(c, valid_code_map[c]) for c in ranked if c in valid_code_map]
-                
+
                 if ranked_valid:
                     logger.info(f"LLM ranked {len(ranked_valid)} valid codes, top: {ranked_valid[0][0]}")
                     return ranked_valid, False
@@ -643,14 +645,14 @@ Output ONLY a JSON list of the codes (10-digit numbers only) in order of relevan
                     # LLM returned codes not in our valid set - fall back to unranked
                     logger.warning(f"LLM ranking returned no valid codes (got {ranked[:3]}...), using unranked fallback")
                     return valid_codes, False
-            
+
             logger.warning("Could not parse LLM ranking response, using unranked fallback")
             return valid_codes, False  # Return unranked if parsing fails
-            
+
         except Exception as e:
             logger.error(f"Error ranking candidates: {e}")
             return valid_codes, False
-    
+
     async def _generate_candidates_llm(self, description: str, prefix: str, context: str) -> list[str]:
         """Fallback: Ask LLM to generate candidates (less reliable)."""
         prompt = f"""
@@ -676,20 +678,20 @@ Output ONLY a JSON list of strings, e.g.:
                 system="You are a TARIC code generator. Output only JSON lists.",
                 temperature=0.0
             )
-            
+
             json_match = re.search(r'\[.*\]', response, re.DOTALL)
             if json_match:
                 candidates = json.loads(json_match.group(0))
                 return [str(c) for c in candidates if isinstance(c, (str, int))]
             return []
-            
+
         except Exception as e:
             logger.error(f"Error generating candidates: {e}")
             return []
-    
+
     def _parse_response(self, response: str) -> ClassificationResult:
         """Parse LLM response into ClassificationResult."""
-        
+
         # Extract JSON from response (might be wrapped in markdown)
         json_match = re.search(r'```json\s*(.*?)\s*```', response, re.DOTALL)
         if json_match:
@@ -697,26 +699,26 @@ Output ONLY a JSON list of strings, e.g.:
         else:
             # Try to parse the whole response as JSON
             json_str = response
-        
+
         try:
             logger.debug(f"Attempting JSON parse. First 300 chars: {json_str[:300]}")
             data = json.loads(json_str)
         except json.JSONDecodeError as je:
             # Fallback: try to extract key information using regex
             logger.warning(f"Failed to parse JSON response (error: {je}). Raw first 500 chars: {response[:500]}... Attempting regex fallback.")
-            
+
             # Regex patterns to find TARIC code
             # 1. Look for explicit label "TARIC code:" followed by digits/spaces
             # 2. Look for 10-digit codes
             # 3. Look for 8-digit codes (CN)
-            
+
             # Pattern 1: Explicit label (most reliable if present)
             label_match = re.search(r'(?:TARIC|CN)\s*(?:code|код)?[:\s-]*(\d[\d\s\.]{7,15})', response, re.IGNORECASE)
-            
+
             extracted_code = None
             if label_match:
                 extracted_code = label_match.group(1).replace(".", "").replace(" ", "")
-            
+
             # Pattern 2: detailed formatted code like 8703 40 90 00
             if not extracted_code:
                 fmt_match = re.search(r'\b\d{4}\s\d{2}\s\d{2}\s\d{2}\b', response)
@@ -736,25 +738,25 @@ Output ONLY a JSON list of strings, e.g.:
                 # Pad to 10 if needed (e.g. if 8 digits found)
                 if len(extracted_code) < 10:
                     extracted_code = extracted_code.ljust(10, "0")
-                
+
                 # Truncate if too long (unlikely with regex)
                 extracted_code = extracted_code[:10]
-                
+
                 formatted = f"{extracted_code[:4]}.{extracted_code[4:6]}.{extracted_code[6:8]}.{extracted_code[8:10]}"
-                
+
                 logger.info(f"Regex fallback successful: Extracted {extracted_code}")
-                
+
                 # Attempt to extract description from text
                 # Look for "Description: ..." or just assume the text contains it
                 description = "Predicted TARIC code (description extraction failed)"
-                
+
                 # Try simple regex for description
                 desc_match = re.search(r'(?:(?:best_guess_)?description"?[ \t]*[:\-][ \t]*"?)([^"\n]+)', response, re.IGNORECASE)
                 if not desc_match:
                     desc_match = re.search(r'(?:Description|Item)\s*[:\-]\s*(.+?)(?:\n|$|Reasoning)', response, re.IGNORECASE)
                 if desc_match:
                     description = desc_match.group(1).strip().rstrip('",')
-                
+
                 return ClassificationResult(
                     taric_code=extracted_code,
                     taric_code_formatted=formatted,
@@ -819,19 +821,19 @@ Output ONLY a JSON list of strings, e.g.:
                 clarification_question=clarification_q,
                 confidence_reasoning=confidence_note,
             )
-        
+
         # Parse successful classification
         taric_code = data.get("taric_code", "").replace(".", "").replace(" ", "")
-        
-        # Validate length. If < 8 digits, it might be incomplete. 
+
+        # Validate length. If < 8 digits, it might be incomplete.
         # But we must return 10 chars for formatting.
-        # If the model returned e.g. 330210, it effectively chose the root. 
+        # If the model returned e.g. 330210, it effectively chose the root.
         # We'll pad it, but ideally the model should have been more specific.
         taric_code = taric_code.ljust(10, "0")[:10]
-        
+
         # Format as XXXX.XX.XX.XX
         formatted = f"{taric_code[:4]}.{taric_code[4:6]}.{taric_code[6:8]}.{taric_code[8:10]}"
-        
+
         # Parse alternatives
         alternatives = []
         for alt in data.get("alternatives", []):
@@ -841,13 +843,13 @@ Output ONLY a JSON list of strings, e.g.:
                     description=alt.get("description", ""),
                     reason_rejected=alt.get("reason_rejected", ""),
                 ))
-        
+
         # Parse confidence
         conf_str = data.get("confidence", "medium").lower()
         confidence = ConfidenceLevel.HIGH if conf_str == "high" else (
             ConfidenceLevel.LOW if conf_str == "low" else ConfidenceLevel.MEDIUM
         )
-        
+
         return ClassificationResult(
             taric_code=taric_code,
             taric_code_formatted=formatted,
@@ -859,17 +861,17 @@ Output ONLY a JSON list of strings, e.g.:
             legal_notes_used=data.get("legal_notes_used", []),
             needs_clarification=False,
         )
-    
+
     def close(self):
         """Close resources (BTI database connection)."""
         if hasattr(self, 'bti_search') and self.bti_search:
             self.bti_search.close()
             logger.info("Closed BTI search engine")
-        
+
         if hasattr(self, 'ecj_search') and self.ecj_search:
             self.ecj_search.close()
             logger.info("Closed ECJ search engine")
-            
+
         if hasattr(self, 'llm') and self.llm:
             import asyncio
             # We can't await in sync close, but if this is called from async context (likely) or __del__ (sync)
@@ -880,10 +882,10 @@ Output ONLY a JSON list of strings, e.g.:
                     loop.create_task(self.llm.close())
                 else:
                     # Loop closed, can't clean up async resources gracefully
-                    pass 
+                    pass
             except Exception as e:
                 logger.warning(f"Could not close LLM provider: {e}")
-    
+
     def __del__(self):
         """Cleanup on deletion."""
         try:

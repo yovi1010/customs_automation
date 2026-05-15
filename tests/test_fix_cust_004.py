@@ -1,12 +1,13 @@
-import pytest
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
-from customs_assistant.core.models import (
-    ClassificationResult, ConfidenceLevel, InvoiceAnalysis,
-    ValuationResult as CoreValuationResult, Item
-)
-from customs_assistant.valuation.models import ValuationResult as CalcValuationResult, ValuationInput
 from datetime import date
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from customs_assistant.core.models import ConfidenceLevel, InvoiceAnalysis, Item
+from customs_assistant.core.models import ValuationResult as CoreValuationResult
+from customs_assistant.valuation.models import ValuationInput
+
 
 @pytest.mark.asyncio
 async def test_valuation_prompts_for_origin():

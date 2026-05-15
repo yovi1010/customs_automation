@@ -1,21 +1,22 @@
 
-import pytest
-import os
 import csv
-from pathlib import Path
+
+import pytest
+
 from customs_assistant.classification.bti_loader import BTIDatabase
 from customs_assistant.classification.bti_search import BTISearchEngine
 
+
 class TestBTILogic:
-    
+
     @pytest.fixture
     def bti_data_dir(self, tmp_path):
         """Create a temporary directory with a sample BTI CSV file."""
         csv_dir = tmp_path / "csvs"
         csv_dir.mkdir()
-        
+
         csv_file = csv_dir / "bti_sample.csv"
-        
+
         # Write sample data
         headers = [
             "BTI_REFERENCE", "ISSUING_COUNTRY", "START_DATE_OF_VALIDITY", "END_DATE_OF_VALIDITY",
@@ -23,7 +24,7 @@ class TestBTILogic:
             "INVALIDATION_JUSTIFICATION", "LANGUAGE", "PLACE_OF_ISSUE", "DATE_OF _ISSUE",
             "NAME_AND_ADDRESS", "DESCRIPTION_OF_GOODS", "KEYWORDS"
         ]
-        
+
         data = [
             # Exact match item
             ["DE123", "DE", "2024-01-01", "", "85171300", "Justification 1", "VALID", "", "", "de", "Berlin", "2024-01-01", "", "Smartphone", "phone"],
@@ -32,12 +33,12 @@ class TestBTILogic:
             # Invalid item
             ["IT789", "IT", "2020-01-01", "2021-01-01", "85171300", "Expired", "INVALID", "", "", "it", "Rome", "2020-01-01", "", "Old phone", "phone"]
         ]
-        
+
         with open(csv_file, 'w', newline='', encoding='utf-8') as f:
             writer = csv.writer(f)
             writer.writerow(headers)
             writer.writerows(data)
-            
+
         return csv_dir
 
     @pytest.fixture
@@ -50,13 +51,13 @@ class TestBTILogic:
         db = BTIDatabase(db_path)
         try:
             db.load_csvs(str(bti_data_dir))
-            
+
             stats = db.get_stats()
             assert stats['total_decisions'] == 3
             assert stats['valid_decisions'] == 2 # Only VALID status
             assert stats['countries'] == 3
             assert stats['unique_codes'] == 2 # 85171300 appears twice (one valid, one invalid)
-            
+
         finally:
             db.close()
 
@@ -66,7 +67,7 @@ class TestBTILogic:
         db = BTIDatabase(db_path)
         db.load_csvs(str(bti_data_dir))
         db.close()
-        
+
         # Test Search
         engine = BTISearchEngine(db_path)
         try:
@@ -75,16 +76,16 @@ class TestBTILogic:
             assert len(results) == 1
             assert results[0].bti_reference == "DE123"
             assert results[0].issuing_country == "DE"
-            
+
             # Search partial code
             results = engine.search_by_code("0202")
             assert len(results) == 1
             assert results[0].bti_reference == "FR456"
-            
+
             # Non-existent code
             results = engine.search_by_code("9999")
             assert len(results) == 0
-            
+
         finally:
             engine.close()
 
@@ -94,7 +95,7 @@ class TestBTILogic:
         db = BTIDatabase(db_path)
         db.load_csvs(str(bti_data_dir))
         db.close()
-        
+
         # Test Search
         engine = BTISearchEngine(db_path)
         try:
@@ -102,21 +103,21 @@ class TestBTILogic:
             results = engine.search_by_keywords(["phone"])
             assert len(results) == 1
             assert results[0].bti_reference == "DE123"
-            
+
             # Keyword "meat"
             results = engine.search_by_keywords(["meat"])
             assert len(results) == 1
             assert results[0].description_of_goods == "Frozen beef"
-            
+
             # Case insensitive
             results = engine.search_by_keywords(["SMARTPHONE"])
             assert len(results) == 1
-            
+
             # Multiple results checks (if we had more data)
             # Check including invalid
             results = engine.search_by_keywords(["phone"], only_valid=False, min_issue_date=None)
             assert len(results) == 2 # DE123 and IT789
-            
+
         finally:
             engine.close()
 
@@ -125,17 +126,17 @@ class TestBTILogic:
         db = BTIDatabase(db_path)
         db.load_csvs(str(bti_data_dir))
         db.close()
-        
+
         engine = BTISearchEngine(db_path)
         try:
             # Exists
             bti = engine.get_by_reference("FR456")
             assert bti is not None
             assert bti.issuing_country == "FR"
-            
+
             # Does not exist
             bti = engine.get_by_reference("XX000")
             assert bti is None
-            
+
         finally:
             engine.close()

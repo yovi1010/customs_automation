@@ -7,15 +7,16 @@ Covers the 3 test cases from the ticket:
 3. LLM fallback + original confidence was high → capped to medium
 """
 
-import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
+from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.core.models import (
-    Item,
     ClassificationResult,
     ConfidenceLevel,
+    Item,
 )
-from customs_assistant.classification.classifier import TARICClassifier
 
 
 def _make_classifier() -> TARICClassifier:

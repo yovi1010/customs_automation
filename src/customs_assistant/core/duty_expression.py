@@ -18,7 +18,7 @@ MVP scope (MVP-204):
 import logging
 from decimal import Decimal, InvalidOperation
 from enum import Enum
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -78,30 +78,30 @@ class DutyExpression(BaseModel):
     model_config = ConfigDict(use_enum_values=True)
 
     duty_type: DutyType = Field(..., description="Whether the duty is ad valorem, specific, or compound")
-    advalorem_pct: Optional[Decimal] = Field(
+    advalorem_pct: Decimal | None = Field(
         default=None,
         description="Ad valorem rate as a percentage. None for pure specific duties.",
     )
-    specific_amount: Optional[Decimal] = Field(
+    specific_amount: Decimal | None = Field(
         default=None,
         description="Specific duty monetary amount. None for pure ad valorem duties.",
     )
-    specific_currency: Optional[str] = Field(default=None, description="Currency code, e.g. 'EUR'")
-    specific_unit: Optional[str] = Field(
+    specific_currency: str | None = Field(default=None, description="Currency code, e.g. 'EUR'")
+    specific_unit: str | None = Field(
         default=None,
         description="Human-readable unit, e.g. '/100 kg'. None for ad valorem duties.",
     )
-    raw_text: Optional[str] = Field(default=None, description="Original duty expression text from TARIC")
+    raw_text: str | None = Field(default=None, description="Original duty expression text from TARIC")
 
 
-def _find_text_in_element(node: Any, tag_name: str) -> Optional[str]:
+def _find_text_in_element(node: Any, tag_name: str) -> str | None:
     for elem in node.iter():
         if elem.tag.endswith(tag_name) and elem.text:
             return elem.text.strip()
     return None
 
 
-def parse_duty_expression_from_measure(measure: Any) -> Optional[DutyExpression]:
+def parse_duty_expression_from_measure(measure: Any) -> DutyExpression | None:
     """Parse a single <measure> XML element into a DutyExpression.
 
     Looks for <measure_components> children containing duty_amount,
@@ -110,10 +110,10 @@ def parse_duty_expression_from_measure(measure: Any) -> Optional[DutyExpression]
 
     Returns None if no parseable duty data is found.
     """
-    advalorem_amount: Optional[Decimal] = None
-    specific_amount: Optional[Decimal] = None
-    specific_currency: Optional[str] = None
-    specific_unit: Optional[str] = None
+    advalorem_amount: Decimal | None = None
+    specific_amount: Decimal | None = None
+    specific_currency: str | None = None
+    specific_unit: str | None = None
 
     for component in measure.iter():
         if not (component.tag.endswith("measure_components") or component.tag.endswith("duty_expression")):
@@ -217,7 +217,7 @@ def compute_specific_duty(
     expr: DutyExpression,
     quantity: Decimal,
     quantity_unit: str,
-) -> Optional[Decimal]:
+) -> Decimal | None:
     """Compute the specific duty amount for a given quantity.
 
     Matches the duty's unit against the provided quantity unit.  Returns
@@ -295,7 +295,7 @@ def format_duty_expression_with_guidance(expr: DutyExpression) -> str:
 def _normalize_unit_pair(
     quantity_unit: str,
     duty_unit: str,
-) -> Optional[tuple[Decimal, Decimal]]:
+) -> tuple[Decimal, Decimal] | None:
     """Return conversion factors (qty_factor, duty_factor) for unit matching.
 
     Units in different categories (mass, volume, piece) are incompatible and
@@ -342,10 +342,10 @@ def _normalize_unit_pair(
         ("piece", piece_units),
     ]
 
-    qty_factor: Optional[Decimal] = None
-    duty_factor: Optional[Decimal] = None
-    qty_cat: Optional[str] = None
-    duty_cat: Optional[str] = None
+    qty_factor: Decimal | None = None
+    duty_factor: Decimal | None = None
+    qty_cat: str | None = None
+    duty_cat: str | None = None
 
     for cat_name, cat_units in categories:
         if quantity_unit in cat_units:

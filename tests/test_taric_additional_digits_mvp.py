@@ -6,14 +6,14 @@ the final 2 digits by enumerating declarable 10-digit children.
 """
 
 import json
+from unittest.mock import AsyncMock, patch
+
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
 
 from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.core.models import (
     ClassificationResult,
     ConfidenceLevel,
-    Alternative,
     Item,
 )
 

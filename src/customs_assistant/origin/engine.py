@@ -4,42 +4,39 @@ Simplified version for unified customs assistant.
 """
 
 import asyncio
+import hashlib
+import json
+import logging
 import os
 import re
-import json
-import hashlib
 import sqlite3
 import threading
-import logging
-from datetime import datetime, timezone
-from typing import Optional, Tuple, List
+from datetime import UTC, datetime
 
+from customs_assistant.core.config import get_config, get_origin_config
+from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.models import (
-    OriginResult,
-    HSRuleSource,
     ArticleSource,
+    ChapterToleranceInfo,
     ConfidenceLevel,
     CumulationInfo,
-    ToleranceInfo,
-    ProofOfOriginInfo,
-    ChapterToleranceInfo,
-    OriginRequest,
-    OriginFlowResult,
+    HSRuleSource,
     NonPreferentialResult,
-)
-from customs_assistant.origin.non_preferential_lite import determine_non_preferential_origin
-from customs_assistant.core.llm_providers import get_llm_provider
-from customs_assistant.core.config import get_origin_config, get_config
-from customs_assistant.origin.rules_data import (
-    get_agreement_rules,
-    CumulationType,
-    ProofOfOriginType,
-    ChapterToleranceRule,
-    ToleranceRules,
-    PEM_PARALLEL_SLUGS,
-    PEM_PARALLEL_WARNING,
+    OriginFlowResult,
+    OriginRequest,
+    OriginResult,
+    ProofOfOriginInfo,
+    ToleranceInfo,
 )
 from customs_assistant.origin.core_article_store import CoreArticleStore
+from customs_assistant.origin.non_preferential_lite import determine_non_preferential_origin
+from customs_assistant.origin.rules_data import (
+    PEM_PARALLEL_SLUGS,
+    PEM_PARALLEL_WARNING,
+    CumulationType,
+    ProofOfOriginType,
+    get_agreement_rules,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -227,7 +224,7 @@ class OriginEngine:
         self._db = None
         self._chroma = None
         self._collection = None
-        self._core_store: Optional[CoreArticleStore] = None
+        self._core_store: CoreArticleStore | None = None
         config = get_origin_config()
         self.llm = get_llm_provider(config=config)
         self._model_provider = config.provider.value
@@ -330,7 +327,7 @@ class OriginEngine:
                     model_id=self._model_id,
                     prompt_sha=self._prompt_sha,
                     taric_version=self._taric_version,
-                    decided_at=datetime.now(timezone.utc),
+                    decided_at=datetime.now(UTC),
                 )
 
         # ORIG-003: EU-Turkey Customs Union routing
@@ -524,7 +521,7 @@ class OriginEngine:
             model_id=self._model_id,
             prompt_sha=self._prompt_sha,
             taric_version=self._taric_version,
-            decided_at=datetime.now(timezone.utc),
+            decided_at=datetime.now(UTC),
         )
 
     def _build_customs_union_result(self, hs_code: str) -> OriginResult:
@@ -584,10 +581,10 @@ class OriginEngine:
             model_id=self._model_id,
             prompt_sha=self._prompt_sha,
             taric_version=self._taric_version,
-            decided_at=datetime.now(timezone.utc),
+            decided_at=datetime.now(UTC),
         )
 
-    def _extract_agreement(self, text: str) -> Tuple[Optional[str], List[str]]:
+    def _extract_agreement(self, text: str) -> tuple[str | None, list[str]]:
         """
         Extract agreement reference(s) from text with disambiguation.
 
@@ -606,8 +603,8 @@ class OriginEngine:
             - warnings: List of disambiguation warning messages to show to user
         """
         text_lower = text.lower()
-        warnings: List[str] = []
-        matches: List[str] = []
+        warnings: list[str] = []
+        matches: list[str] = []
 
         # Special case 1: North Korea / DPRK - no FTA exists
         if (
@@ -733,7 +730,7 @@ class OriginEngine:
 
         return rules[:10]  # Limit results
 
-    def _extract_base_code(self, code: str) -> Optional[str]:
+    def _extract_base_code(self, code: str) -> str | None:
         """Extract the base HS code from an 'ex' rule code.
 
         Examples:
@@ -789,7 +786,7 @@ class OriginEngine:
         except ValueError:
             return False
 
-    def _get_hs_chapter(self, hs_code: str) -> Optional[int]:
+    def _get_hs_chapter(self, hs_code: str) -> int | None:
         """Extract 2-digit HS chapter from HS code."""
         if not hs_code:
             return None
@@ -824,7 +821,7 @@ class OriginEngine:
         articles: list[ArticleSource],
         agreement_rules=None,
         hs_code: str = None,
-        agreement: Optional[str] = None,
+        agreement: str | None = None,
     ) -> str:
         """
         Build context string for LLM.
@@ -1626,7 +1623,7 @@ RULES:
 
     def _resolve_agreement(
         self, request: OriginRequest
-    ) -> Tuple[Optional[str], List[str]]:
+    ) -> tuple[str | None, list[str]]:
         """Resolve the agreement slug for a request.
 
         Uses ``request.agreement_slug`` if explicitly set; otherwise extracts

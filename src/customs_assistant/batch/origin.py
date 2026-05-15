@@ -14,14 +14,12 @@ Decision tree for batch:
 
 import logging
 from decimal import Decimal
-from typing import Optional
 
 from pydantic import BaseModel, Field
 
 from customs_assistant.core.models import (
     OriginFlowResult,
     OriginRequest,
-    OriginResult,
 )
 from customs_assistant.origin.engine import OriginEngine
 
@@ -51,14 +49,14 @@ class OcrDocumentFields(BaseModel):
     | Incoterm line (EXW price)              | exw_price                      |
     """
 
-    seller_country: Optional[str] = None
-    country_of_dispatch: Optional[str] = None
-    proof_type_detected: Optional[str] = None  # "EUR.1", "EUR-MED", "REX", "Form A", etc.
-    invoice_description: Optional[str] = None
-    manufacturing_notes: Optional[str] = None
-    bom_component_list: Optional[dict] = None
-    incoterm_exw_price: Optional[Decimal] = None
-    hs_code: Optional[str] = None
+    seller_country: str | None = None
+    country_of_dispatch: str | None = None
+    proof_type_detected: str | None = None  # "EUR.1", "EUR-MED", "REX", "Form A", etc.
+    invoice_description: str | None = None
+    manufacturing_notes: str | None = None
+    bom_component_list: dict | None = None
+    incoterm_exw_price: Decimal | None = None
+    hs_code: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -80,8 +78,8 @@ def map_ocr_to_origin_request(
     ocr_fields: OcrDocumentFields,
     trade_direction: str,
     hs_code: str,
-    agreement_slug: Optional[str] = None,
-    language: Optional[str] = None,
+    agreement_slug: str | None = None,
+    language: str | None = None,
 ) -> OriginRequest:
     """Map OCR-extracted document fields to an OriginRequest.
 
@@ -109,8 +107,8 @@ def map_ocr_to_origin_request(
     #   True  = proof document detected in OCR
     #   False = no proof document found in OCR (verified absent)
     #   None  = not yet known (should not happen after OCR mapping)
-    proof_available: Optional[bool] = None
-    proof_type: Optional[str] = None
+    proof_available: bool | None = None
+    proof_type: str | None = None
     if ocr_fields.proof_type_detected:
         proof_available = True
         proof_type = ocr_fields.proof_type_detected
@@ -196,8 +194,8 @@ class OriginBatchProcessor:
         ocr_fields: OcrDocumentFields,
         trade_direction: str,
         hs_code: str,
-        agreement_slug: Optional[str] = None,
-        language: Optional[str] = None,
+        agreement_slug: str | None = None,
+        language: str | None = None,
     ) -> OriginBatchItemResult:
         """Process a single batch item through the origin determination flow.
 
@@ -230,7 +228,7 @@ class OriginBatchProcessor:
         self,
         items: list[tuple[OcrDocumentFields, str, str]],
         trade_direction: str,
-        language: Optional[str] = None,
+        language: str | None = None,
     ) -> list[OriginBatchItemResult]:
         """Process multiple batch items.
 
@@ -278,7 +276,7 @@ class OriginBatchProcessor:
         request = initial_request.model_copy(deep=True)
         iterations = 0
         missing_information: list[str] = []
-        flow_result: Optional[OriginFlowResult] = None
+        flow_result: OriginFlowResult | None = None
 
         while iterations < self.MAX_ITERATIONS:
             iterations += 1
@@ -474,13 +472,13 @@ class OriginBatchProcessor:
 # ---------------------------------------------------------------------------
 
 def build_ocr_fields_from_context(
-    origin_country: Optional[str] = None,
-    invoice_header: Optional[dict] = None,
-    supporting_context: Optional[dict] = None,
-    description: Optional[str] = None,
-    hs_code: Optional[str] = None,
-    incoterm: Optional[str] = None,
-    invoice_value: Optional[float] = None,
+    origin_country: str | None = None,
+    invoice_header: dict | None = None,
+    supporting_context: dict | None = None,
+    description: str | None = None,
+    hs_code: str | None = None,
+    incoterm: str | None = None,
+    invoice_value: float | None = None,
 ) -> OcrDocumentFields:
     """Build OcrDocumentFields from existing batch processing data.
 

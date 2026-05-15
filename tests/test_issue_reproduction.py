@@ -1,8 +1,11 @@
 import datetime
-import pytest
 from decimal import Decimal
-from unittest.mock import MagicMock, AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
 from customs_assistant.valuation.currency_service import CurrencyService
+
 
 @pytest.fixture
 def service():
@@ -16,7 +19,7 @@ async def test_fallback_logic_mocked(service):
     Simulating: Target 2026-01-21 (Working Day but missing), Available 2026-01-20.
     """
     target_date = datetime.date(2026, 1, 21)
-    
+
     # Mock XML with data only for 2026-01-20
     xml_content = """
         <message:GenericData xmlns:message="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/message" xmlns:generic="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/data/generic">
@@ -30,17 +33,17 @@ async def test_fallback_logic_mocked(service):
             </generic:DataSet>
         </message:GenericData>
     """
-    
+
     with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.content = xml_content.encode('utf-8')
         mock_get.return_value = mock_response
-        
+
         rate, _ = await service._fetch_from_ecb("CAD", target_date)
-        
+
         assert rate == Decimal("1.5000")
-        
+
         # Verify it called with a range
         args, kwargs = mock_get.call_args
         params = kwargs['params']
@@ -72,7 +75,7 @@ async def test_mocked_access_2026_02_11(service):
         mock_response.status_code = 200
         mock_response.content = xml_content.encode('utf-8')
         mock_get.return_value = mock_response
-        
+
         rate, _ = await service._fetch_from_ecb("CAD", target_date)
         assert rate == Decimal("1.5555")
 
@@ -83,9 +86,8 @@ async def test_real_ecb_connectivity(service):
     Real integration test to validate proper access to the data source.
     Verifies that we can reach the ECB API (Status 200) even if data is missing in the test environment.
     """
-    import requests
     target_date = datetime.date(2023, 9, 20)
-    
+
     # Construct URL manually using service config
     config = service.config
     currency = "CAD"
@@ -96,7 +98,7 @@ async def test_real_ecb_connectivity(service):
         "endPeriod": target_date.isoformat(),
         # "detail": "dataonly" # Removed as it might cause empty/issues in some envs, standard query preferred
     }
-    
+
     try:
         async with __import__('httpx').AsyncClient() as client:
             response = await client.get(url, params=params, timeout=10)

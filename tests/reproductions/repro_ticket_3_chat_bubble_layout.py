@@ -7,12 +7,12 @@ Verify:
 3. Assistant bubble: exactly 16px (1rem) padding, 1px solid #E2E8F0 border.
 """
 
-import pytest
 from pathlib import Path
 
+import pytest
 from fasthtml.core import to_xml
-from app.pages.chat.fasthtml_routes import ChatMessage
 
+from app.pages.chat.fasthtml_routes import ChatMessage
 
 CSS_PATH = Path(__file__).resolve().parents[2] / "app" / "assets" / "custom.css"
 

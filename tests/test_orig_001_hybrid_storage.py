@@ -11,18 +11,16 @@ Covers:
 
 import sqlite3
 import threading
-from typing import Optional
 from unittest.mock import MagicMock
 
 import pytest
 
 from customs_assistant.origin.core_article_store import (
-    CoreArticleStore,
     ARTICLE_TYPE_CUMULATION,
     ARTICLE_TYPE_INSUFFICIENT_OPERATIONS,
+    CoreArticleStore,
 )
 from customs_assistant.origin.rules_data import AGREEMENT_RULES
-
 
 # ---------------------------------------------------------------------------
 # Helpers

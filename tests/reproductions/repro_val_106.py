@@ -6,12 +6,13 @@ base_price is None, 0, or negative, instead of silently producing
 a €0 customs declaration.
 """
 import asyncio
-import pytest
 from decimal import Decimal
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
+from customs_assistant.core.models import ConfidenceLevel, InvoiceAnalysis
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
-from customs_assistant.core.models import InvoiceAnalysis, ConfidenceLevel
 
 
 def _make_item(origin="CN", taric="1234567890"):
@@ -108,8 +109,8 @@ async def test_calculate_with_invoice_analysis_blocks_zero_price():
 @pytest.mark.asyncio
 async def test_batch_valuate_item_blocks_zero_invoice_value():
     """BatchValuator.valuate_item must mark item as ERROR when invoice_value is 0."""
+    from customs_assistant.batch.models import ItemStatus, ProcessedLineItem
     from customs_assistant.batch.valuation import BatchValuator
-    from customs_assistant.batch.models import ProcessedLineItem, ItemStatus
 
     valuator = BatchValuator.__new__(BatchValuator)
     item = ProcessedLineItem(

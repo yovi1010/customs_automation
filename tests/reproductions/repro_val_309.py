@@ -8,7 +8,7 @@ Reproduction test: verifies that:
    instead of a hardcoded (and incorrect) list.
 """
 
-from customs_assistant.valuation.eu_locations import is_eu_location, EU_PORTS
+from customs_assistant.valuation.eu_locations import EU_PORTS, is_eu_location
 
 
 def test_felixstowe_is_not_eu():
@@ -58,6 +58,7 @@ def test_prompt_uses_dynamic_eu_ports_list():
     never drift.
     """
     import inspect
+
     from customs_assistant.valuation.ingestion import ValuationIngestionService
 
     source = inspect.getsource(ValuationIngestionService.extract_transport_data)

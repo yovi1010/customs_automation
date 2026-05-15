@@ -1,6 +1,6 @@
+import logging
 import os
 import sys
-import logging
 from pathlib import Path
 
 # Add project root and src to sys.path to ensure imports work correctly
@@ -31,56 +31,53 @@ if not _SESSION_SECRET:
         "Set SESSION_SECRET in production!"
     )
 
+import asyncio
+import base64
+import datetime
+import json
+import uuid
+
 from fasthtml.common import *
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.staticfiles import StaticFiles
-from starlette.responses import StreamingResponse
-from app.errors import friendly_error
+from starlette.datastructures import UploadFile
+from starlette.responses import PlainTextResponse, RedirectResponse, Response, StreamingResponse
+
+from app.components.banner import build_footer, demo_banner
 from app.db.safe_delete import safe_delete
-from app.uploads import validate_upload, UploadValidationError
-from customs_assistant.core.logging_config import setup_logging
-from app.i18n import t, set_lang, get_lang
-from app.state import assistant, batch_processor
-from customs_assistant.batch.models import UploadedInvoice
-from app.pages.landing.routes import render_landing
-from app.pages.chat.fasthtml_routes import (
-    render_chat_page,
-    ChatMessage,
-    ChatLoading,
-    messages,
-    get_session_messages,
-    ClassificationState,
-    LoadingState,
-    ValuationState,
-    OriginState,
-    ErrorState,
-    CarryoverInlinePrompt,
-    ChatHistoryContent,
-)
+from app.errors import friendly_error
+from app.i18n import get_lang, set_lang, t
 from app.pages.batch.fasthtml_routes import (
-    render_batch_page,
     FileQueueList,
-    batch_files,
-    get_session_batch_files,
-    UploadProgressContainer,
+    ItemDetailPanel,
     OcrLoadingContainer,
-    ReviewTable,
+    OcrTextPanel,
+    OcrVerificationPanel,
     ProgressiveReviewTable,
     ReviewProgressOob,
-    OcrVerificationPanel,
-    OcrTextPanel,
-    ItemDetailPanel,
+    UploadProgressContainer,
     _build_review_rows,
+    batch_files,
+    get_session_batch_files,
+    render_batch_page,
 )
-from customs_assistant.batch.models import JobStatus, ItemStatus
-import datetime
-import asyncio
-import json
-import base64
-import uuid
-from starlette.datastructures import UploadFile
-from starlette.responses import PlainTextResponse, Response, RedirectResponse
-from app.components.banner import demo_banner, build_footer
+from app.pages.chat.fasthtml_routes import (
+    CarryoverInlinePrompt,
+    ChatHistoryContent,
+    ChatLoading,
+    ChatMessage,
+    ClassificationState,
+    ErrorState,
+    LoadingState,
+    OriginState,
+    ValuationState,
+    get_session_messages,
+    messages,
+    render_chat_page,
+)
+from app.pages.landing.routes import render_landing
+from app.state import assistant, batch_processor
+from app.uploads import UploadValidationError, validate_upload
+from customs_assistant.batch.models import ItemStatus, JobStatus, UploadedInvoice
+from customs_assistant.core.logging_config import setup_logging
 
 
 # -- Session ID Initialization Hook --
@@ -293,14 +290,13 @@ def create_header(show_back: bool = False):
         ),
         cls="vibe-header",
     )
-from app.components.banner import demo_banner, build_footer
-from app.db.feedback import insert_feedback, get_feedback, get_feedback_stats
 from app.admin.feedback import (
-    render_feedback_login,
-    render_feedback_dashboard,
-    _check_auth,
     ADMIN_PASSWORD,
+    _check_auth,
+    render_feedback_dashboard,
+    render_feedback_login,
 )
+from app.db.feedback import insert_feedback
 
 
 def layout(*c, show_back: bool = False):
@@ -1180,8 +1176,10 @@ async def get(session):
 
     # Extract text using actual Mistral Vision/OCR API
     try:
+        import os
+        import tempfile
+
         from customs_assistant.valuation.ingestion import DocumentIngestion
-        import tempfile, os
 
         ext = primary_file["filename"].split(".")[-1].lower()
         with tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}") as tmp:
@@ -1262,8 +1260,10 @@ async def get(file_id: int, session):
         ext = active_file["filename"].split(".")[-1].lower()
         if ext in ("pdf", "png", "jpg", "jpeg", "gif", "webp"):
             try:
+                import os
+                import tempfile
+
                 from customs_assistant.valuation.ingestion import DocumentIngestion
-                import tempfile, os
 
                 with tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}") as tmp:
                     tmp.write(active_file["content"])
@@ -1334,7 +1334,6 @@ def get(job_id: str):
 @rt("/batch/review/{job_id}")
 def get(job_id: str):
     """Return the ReviewTable fragment for the job - now with progressive loading."""
-    from customs_assistant.batch.models import JobStatus
 
     job = batch_processor.get_job(job_id)
     if not job:
@@ -1366,10 +1365,9 @@ async def get(job_id: str):
     job = batch_processor.get_job(job_id)
     if not job:
         return ""
-    
+
     async def event_stream():
         """Generate SSE events as items are processed."""
-        from app.pages.batch.fasthtml_routes import _build_review_rows
         last_processed_count = 0
         last_items_count = 0
 
@@ -1411,37 +1409,37 @@ async def get(job_id: str):
                             row_html = f"<tr><td colspan='99'>{user_msg}</td></tr>"
                         yield f"event: item\ndata: {json.dumps({'index': i, 'item': item_dict, 'html': row_html})}\n\n"
                     last_items_count = len(current_items)
-                
+
                 # Send progress update if changed
                 if current_processed != last_processed_count:
                     progress_pct = int((current_processed / max(job.total_items, 1)) * 100)
-                    
+
                     # Calculate ETA
                     eta_seconds = None
                     if job.estimated_completion_time:
                         eta_seconds = max(0, int((job.estimated_completion_time - datetime.datetime.now()).total_seconds()))
-                    
+
                     progress_data = {
-                        'processed': current_processed, 
-                        'total': job.total_items, 
-                        'percent': progress_pct, 
+                        'processed': current_processed,
+                        'total': job.total_items,
+                        'percent': progress_pct,
                         'status': job.status.value,
                         'eta_seconds': eta_seconds
                     }
                     yield f"event: progress\ndata: {json.dumps(progress_data)}\n\n"
                     last_processed_count = current_processed
-                
+
                 # Check completion
                 if job.status in [JobStatus.COMPLETE, JobStatus.ERROR]:
                     yield f"event: complete\ndata: {json.dumps({'status': job.status.value, 'total': job.total_items, 'processed': job.processed_items})}\n\n"
                     break
-                
+
                 # Wait before checking again
                 await asyncio.sleep(0.5)
         except Exception as e:
             user_msg, _ = friendly_error(e, extra_context="/batch/stream/{job_id}")
             yield f"event: error\ndata: {json.dumps({'message': user_msg})}\n\n"
-    
+
     return StreamingResponse(
         event_stream(),
         media_type="text/event-stream",
@@ -1496,7 +1494,6 @@ def get():
 @rt("/batch/item/{job_id}/approve-selected")
 def post(job_id: str, approve_idx: list[str] | str | None = None):
     """Bulk-approve checked rows and return an updated tbody."""
-    from app.pages.batch.fasthtml_routes import _build_review_rows
     from fasthtml.common import Tbody
 
     job = batch_processor.get_job(job_id)
@@ -1525,7 +1522,6 @@ def post(job_id: str, approve_idx: list[str] | str | None = None):
 @rt("/batch/item/{job_id}/{idx}/approve")
 def post(job_id: str, idx: int):
     """Approve a single item from its detail panel."""
-    from app.pages.batch.fasthtml_routes import ItemDetailPanel, _build_review_rows
     from fasthtml.common import Div, Tbody
 
     job = batch_processor.get_job(job_id)
@@ -1547,7 +1543,6 @@ def post(job_id: str, idx: int):
 @rt("/batch/item/{job_id}/{idx}/detail")
 def get(job_id: str, idx: int):
     """Return inline side panel for item details, with OOB table row highlighting."""
-    from app.pages.batch.fasthtml_routes import ItemDetailPanel, _build_review_rows
     from fasthtml.common import Div, Tbody
 
     job = batch_processor.get_job(job_id)
@@ -1568,7 +1563,6 @@ def get(job_id: str, idx: int):
 @rt("/batch/item/{job_id}/{idx}/review")
 def post(job_id: str, idx: int):
     """Mark item as reviewed."""
-    from app.pages.batch.fasthtml_routes import ItemDetailPanel
 
     job = batch_processor.get_job(job_id)
     if not job or idx >= len(job.items):
@@ -1584,7 +1578,6 @@ def post(job_id: str, idx: int):
 @rt("/batch/item/{job_id}/{idx}/accept")
 def post(job_id: str, idx: int):
     """Accept item as-is (mark as resolved)."""
-    from app.pages.batch.fasthtml_routes import ItemDetailPanel, _build_review_rows
     from fasthtml.common import Div, Tbody
 
     job = batch_processor.get_job(job_id)
@@ -1610,7 +1603,6 @@ def post(job_id: str, idx: int):
 @rt("/batch/item/{job_id}/{idx}/add-details")
 def post(job_id: str, idx: int):
     """Show the add details chat interface."""
-    from app.pages.batch.fasthtml_routes import ItemDetailPanel
 
     job = batch_processor.get_job(job_id)
     if not job or idx >= len(job.items):
@@ -1623,7 +1615,6 @@ def post(job_id: str, idx: int):
 @rt("/batch/item/{job_id}/{idx}/submit-details")
 def post(job_id: str, idx: int, additional_details: str = ""):
     """Submit additional details and mark as resolved."""
-    from app.pages.batch.fasthtml_routes import ItemDetailPanel, _build_review_rows
     from fasthtml.common import Div, Tbody
 
     job = batch_processor.get_job(job_id)

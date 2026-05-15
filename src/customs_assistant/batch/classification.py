@@ -1,16 +1,15 @@
 import asyncio
 import logging
-from typing import List, Optional
 
-from customs_assistant.batch.models import ProcessedLineItem, BatchJob, ConfidenceLevel
-from customs_assistant.batch.origin import OriginBatchProcessor, OcrDocumentFields, build_ocr_fields_from_context
+from app.i18n import t
+from customs_assistant.batch.models import BatchJob, ConfidenceLevel, ProcessedLineItem
+from customs_assistant.batch.origin import OriginBatchProcessor, build_ocr_fields_from_context
+from customs_assistant.core.config import get_valuation_config
+from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.models import Item
 from customs_assistant.core.session import CustomsAssistant
-from customs_assistant.core.llm_providers import get_llm_provider
-from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.utils import retry_async
 from customs_assistant.origin.engine import OriginEngine
-from app.i18n import t
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +96,7 @@ def generate_clarification_prompt(item: ProcessedLineItem) -> str:
 class BatchClassifier:
     """Handles classification and origin determination for batch processing."""
 
-    def __init__(self, assistant: Optional[CustomsAssistant] = None):
+    def __init__(self, assistant: CustomsAssistant | None = None):
         self.assistant = assistant or CustomsAssistant()
 
     def _get_origin_processor(self) -> OriginBatchProcessor:
@@ -110,26 +109,26 @@ class BatchClassifier:
         )
         return OriginBatchProcessor(engine)
 
-    def _get_required_documents(self, preference_eligible: bool, agreement: str) -> List[str]:
+    def _get_required_documents(self, preference_eligible: bool, agreement: str) -> list[str]:
         """
         Return list of required documents based on origin/preference.
         This is critical for customs compliance - agents need to know what paperwork is required.
         """
         docs = []
-        
+
         if not preference_eligible:
             # No preference - standard documentation
             docs.append("Commercial Invoice")
             docs.append("Packing List")
             return docs
-        
+
         # Preference claimed - need proof of origin
         docs.append("Commercial Invoice")
         docs.append("Packing List")
-        
+
         # Map agreement to specific document requirements
         agreement_lower = (agreement or "").lower()
-        
+
         if "pem" in agreement_lower or "pan-euro-med" in agreement_lower:
             docs.append("EUR-MED Movement Certificate or Origin Declaration")
             docs.append("Supplier's Declaration (if not manufacturer)")
@@ -146,19 +145,19 @@ class BatchClassifier:
             # Generic EU FTA requirements
             docs.append("EUR.1 Movement Certificate or Origin Declaration")
             docs.append("Long-Term Supplier's Declaration (LTSD) if applicable")
-        
+
         docs.append("Transport Documents (Bill of Lading / AWB / CMR)")
-        
+
         return docs
 
-    async def classify_item(self, item: ProcessedLineItem, job: Optional[BatchJob] = None, language: Optional[str] = None) -> ProcessedLineItem:
+    async def classify_item(self, item: ProcessedLineItem, job: BatchJob | None = None, language: str | None = None) -> ProcessedLineItem:
         """Process classification and origin for a single item."""
         lang = language or (job.language if job else "en")
         sup = job.supporting_context if job else None
-        
+
         # AUDIT-008: Check if ECJ should be searched
         include_ecj = job.include_ecj_rulings if job else True
-        
+
         item_context_parts = []
         if sup:
             for spec in (sup.material_specs or []):
@@ -179,7 +178,7 @@ class BatchClassifier:
             language=lang,
             additional_context=item_context_str,
         )
-        
+
         logger.debug(f"Item {item.line_number} -> Classification input: "
                     f"desc='{classification_item.description[:100]}', "
                     f"material='{classification_item.material}', "
@@ -314,10 +313,7 @@ class BatchClassifier:
         if flow_result.status == "preferential":
             item.preference_eligible = True
             item.origin_confidence = ConfidenceLevel.HIGH
-        elif flow_result.status == "non_preferential":
-            item.preference_eligible = False
-            item.origin_confidence = ConfidenceLevel.HIGH
-        elif flow_result.status == "no_agreement":
+        elif flow_result.status == "non_preferential" or flow_result.status == "no_agreement":
             item.preference_eligible = False
             item.origin_confidence = ConfidenceLevel.HIGH
         elif flow_result.status == "conditions_not_met":

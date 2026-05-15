@@ -6,10 +6,16 @@ Validates that:
 - The non_preferential_result dict is populated in the flow result.
 """
 
-import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from customs_assistant.core.models import OriginRequest, OriginFlowResult, NonPreferentialResult, OriginResult, ConfidenceLevel
+import pytest
+
+from customs_assistant.core.models import (
+    ConfidenceLevel,
+    NonPreferentialResult,
+    OriginRequest,
+    OriginResult,
+)
 from customs_assistant.origin.engine import OriginEngine
 from customs_assistant.origin.non_preferential_lite import (
     _parse_non_pref_response,

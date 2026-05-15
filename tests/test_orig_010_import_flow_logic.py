@@ -15,16 +15,12 @@ Covers:
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from customs_assistant.core.models import (
     ConfidenceLevel,
-    OriginFlowResult,
     OriginRequest,
     OriginResult,
 )
 from customs_assistant.origin.engine import OriginEngine
-
 
 # ---------------------------------------------------------------------------
 # Helpers

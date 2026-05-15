@@ -4,9 +4,10 @@ Verify that two browsers (different session cookies) cannot see
 each other's data, even on the same DB.
 """
 
-import pytest
-from pathlib import Path
 import sys
+from pathlib import Path
+
+import pytest
 
 ROOT_DIR = Path(__file__).parent.parent
 if str(ROOT_DIR) not in sys.path:

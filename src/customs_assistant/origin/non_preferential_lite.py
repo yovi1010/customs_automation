@@ -18,10 +18,9 @@ MVP scope (MVP-206):
 import json
 import logging
 import re
-from typing import Optional
 
-from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.config import get_config
+from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.models import NonPreferentialResult
 
 logger = logging.getLogger(__name__)
@@ -88,7 +87,7 @@ Never fabricate manufacturing details. Only use what is provided.
 """
 
 
-def _extract_fenced_json(raw: str) -> Optional[str]:
+def _extract_fenced_json(raw: str) -> str | None:
     """Extract JSON from ```json ... ``` fenced blocks if present."""
     match = re.search(r"```(?:json)?\s*\n?(.*?)\n?```", raw, re.DOTALL)
     return match.group(1).strip() if match else None
@@ -145,8 +144,8 @@ async def determine_non_preferential_origin(
     product_description: str,
     hs_code: str = "",
     manufacturing_description: str = "",
-    bom: Optional[str] = None,
-    source_country: Optional[str] = None,
+    bom: str | None = None,
+    source_country: str | None = None,
 ) -> NonPreferentialResult:
     """Determine non-preferential origin via UCC Art. 60 (LLM assessment).
 

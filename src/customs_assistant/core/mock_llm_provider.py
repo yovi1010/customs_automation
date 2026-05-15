@@ -8,6 +8,7 @@ Set CUSTOMS_USE_MOCK_LLM=true to activate globally.
 import json
 import re
 from typing import Optional
+
 from customs_assistant.core.llm_providers import BaseLLMProvider
 
 # Singleton instance — shared across all get_llm_provider() calls
@@ -291,11 +292,11 @@ class MockLLMProvider(BaseLLMProvider):
     async def generate(
         self,
         prompt: str,
-        system: Optional[str] = None,
+        system: str | None = None,
         temperature: float = 0.1,
         max_tokens: int = 4096,
         json_mode: bool = False,
-        tools: Optional[list] = None,
+        tools: list | None = None,
     ) -> str:
         """Route to the correct mock response based on prompt content."""
         self.call_count += 1
@@ -401,7 +402,7 @@ class MockLLMProvider(BaseLLMProvider):
         self,
         prompt: str,
         image_base64: str,
-        system: Optional[str] = None,
+        system: str | None = None,
         temperature: float = 0.1,
         json_mode: bool = False,
     ) -> str:
@@ -421,7 +422,7 @@ class MockLLMProvider(BaseLLMProvider):
     async def generate_json(
         self,
         prompt: str,
-        system: Optional[str] = None,
+        system: str | None = None,
         temperature: float = 0.0,
         max_tokens: int = 4096,
     ) -> dict:

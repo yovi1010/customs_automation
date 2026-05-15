@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Optional
+
 
 @dataclass
 class HistoricalGoodRecord:
@@ -9,11 +9,11 @@ class HistoricalGoodRecord:
     taric_code: str
     description: str
     country_of_origin: str
-    physical_characteristics: Optional[str] = None
-    quality_grade: Optional[str] = None
-    brand_reputation: Optional[str] = None
+    physical_characteristics: str | None = None
+    quality_grade: str | None = None
+    brand_reputation: str | None = None
     export_date: date = field(default_factory=date.today)
-    commercial_level: Optional[str] = None
+    commercial_level: str | None = None
     quantity: Decimal = Decimal("0")
     unit: str = "kg"
     customs_value_eur: Decimal = Decimal("0")
@@ -21,8 +21,8 @@ class HistoricalGoodRecord:
     source: str = "manual"
     commercially_interchangeable: bool = False
     created_at: datetime = field(default_factory=datetime.now)
-    id: Optional[str] = None
-    unit_normalization_warning: Optional[str] = None
+    id: str | None = None
+    unit_normalization_warning: str | None = None
 
 @dataclass
 class IdenticalGoodsCriteria:
@@ -32,8 +32,8 @@ class IdenticalGoodsCriteria:
     export_date_end: date
     quantity: Decimal
     unit: str
-    country_of_origin: Optional[str] = None
-    commercial_level: Optional[str] = None
+    country_of_origin: str | None = None
+    commercial_level: str | None = None
 
 @dataclass
 class SimilarGoodsCriteria:
@@ -43,8 +43,8 @@ class SimilarGoodsCriteria:
     export_date_end: date
     quantity: Decimal
     unit: str
-    country_of_origin: Optional[str] = None
-    commercial_level: Optional[str] = None
+    country_of_origin: str | None = None
+    commercial_level: str | None = None
     commercially_interchangeable: bool = True
 
 @dataclass
@@ -52,8 +52,8 @@ class MethodBResult:
     """Result for Method B search."""
     matched_record: HistoricalGoodRecord
     adjusted_value_eur: Decimal
-    quantity_mismatch_warning: Optional[str] = None
-    unit_normalization_warning: Optional[str] = None
+    quantity_mismatch_warning: str | None = None
+    unit_normalization_warning: str | None = None
     method: str = "Method B - Identical Goods"
 
 @dataclass
@@ -61,7 +61,7 @@ class MethodCResult:
     """Result for Method C search."""
     matched_record: HistoricalGoodRecord
     adjusted_value_eur: Decimal
-    quantity_mismatch_warning: Optional[str] = None
-    unit_normalization_warning: Optional[str] = None
+    quantity_mismatch_warning: str | None = None
+    unit_normalization_warning: str | None = None
     method: str = "Method C - Similar Goods"
 

@@ -1,10 +1,13 @@
 import datetime
-import pytest
 import os
 import tempfile
 from decimal import Decimal
-from unittest.mock import MagicMock, AsyncMock, patch
-from customs_assistant.valuation.currency_service import CurrencyService, UnsupportedCurrencyError
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from customs_assistant.valuation.currency_service import CurrencyService
+
 
 @pytest.fixture
 def service():

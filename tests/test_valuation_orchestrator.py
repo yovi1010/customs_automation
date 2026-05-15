@@ -1,20 +1,21 @@
-import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from datetime import date
 from decimal import Decimal
-from datetime import date, timedelta
+from unittest.mock import AsyncMock, MagicMock
 
-from customs_assistant.valuation.orchestrator import ValuationOrchestrator, METHOD_AWAITING_D, METHOD_AWAITING_E
-from customs_assistant.core.models import (
-    InvoiceAnalysis, ValuationResult, ConfidenceLevel, Item, ValuationBreakdown
-)
-from customs_assistant.valuation.models import (
-    ValuationInput, MethodNotApplicable, DeductiveValueInput, ComputedValueInput,
-    TransferPricingRequiredError,
-)
-from customs_assistant.valuation.historical_goods_models import (
-    MethodBResult, MethodCResult, HistoricalGoodRecord
-)
+import pytest
+
 from customs_assistant.core.duty_service import DutyResult
+from customs_assistant.core.models import ConfidenceLevel, InvoiceAnalysis, ValuationBreakdown, ValuationResult
+from customs_assistant.valuation.historical_goods_models import HistoricalGoodRecord, MethodBResult
+from customs_assistant.valuation.models import (
+    ComputedValueInput,
+    DeductiveValueInput,
+    MethodNotApplicable,
+    TransferPricingRequiredError,
+    ValuationInput,
+)
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+
 
 @pytest.fixture
 def mock_calculator():
@@ -64,9 +65,9 @@ async def test_analyze_invoice_success(orchestrator, mock_llm_provider):
         "invoice_date": "2023-10-27",
         "missing_fields": []
     }
-    
+
     analysis = await orchestrator.analyze_invoice("Invoice text")
-    
+
     assert analysis.base_price == 1000.0
     assert analysis.currency == "USD"
     assert not analysis.missing_fields
@@ -79,9 +80,9 @@ async def test_analyze_invoice_missing_fields(orchestrator, mock_llm_provider):
         "currency": "USD",
         "missing_fields": ["incoterm"]
     }
-    
+
     analysis = await orchestrator.analyze_invoice("Invoice text")
-    
+
     assert "incoterm" in analysis.missing_fields
     assert analysis.confidence == ConfidenceLevel.MEDIUM
 
@@ -89,7 +90,7 @@ async def test_analyze_invoice_missing_fields(orchestrator, mock_llm_provider):
 async def test_calculate_method_a_success(orchestrator, mock_calculator):
     input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
     item_info = MagicMock()
-    
+
     # Mock calculator returning ValuationResult
     mock_calculator.calculate.return_value = ValuationResult(
         transaction_value=Decimal("100.0"),
@@ -104,9 +105,9 @@ async def test_calculate_method_a_success(orchestrator, mock_calculator):
             total_eur=Decimal("120.0")
         )
     )
-    
+
     result = await orchestrator.calculate(input_data, item_info)
-    
+
     assert result.customs_value == Decimal("120.0")
     assert result.valuation_method == "Transaction Value"
     mock_calculator.calculate.assert_called_once()
@@ -117,19 +118,19 @@ async def test_calculate_method_a_failure_fallback_b(orchestrator, mock_calculat
     item_info = MagicMock()
     item_info.taric_code = "12345678"
     item_info.country_of_origin = "CN"
-    
+
     # Method A fails
     mock_calculator.calculate.return_value = MethodNotApplicable(reason="Rel. party")
-    
+
     # Method B succeeds
     mock_historical_repo.find_identical.return_value = MethodBResult(
         matched_record=MagicMock(customs_value_eur=Decimal("110.0"), quantity=Decimal("100")),
         adjusted_value_eur=Decimal("110.0"),
         quantity_mismatch_warning=None
     )
-    
+
     result = await orchestrator.calculate(input_data, item_info)
-    
+
     assert result.valuation_method == "Method B - Identical Goods"
     assert result.customs_value == Decimal("110.0")
     mock_calculator.calculate.assert_called_once()
@@ -219,13 +220,13 @@ async def test_calculate_missing_origin_blocks_duty(orchestrator, mock_calculato
 async def test_calculate_propagates_warnings_and_breakdown(orchestrator, mock_calculator):
     """Test that preprocessor warnings and breakdown are included in notes."""
     input_data = ValuationInput(
-        base_price=Decimal("1000"), 
-        currency="EUR", 
+        base_price=Decimal("1000"),
+        currency="EUR",
         invoice_date=date.today(),
         warnings=["Some warning"]
     )
     item_info = MagicMock()
-    
+
     mock_calculator.calculate.return_value = ValuationResult(
         transaction_value=Decimal("1000.0"),
         currency="EUR",
@@ -239,9 +240,9 @@ async def test_calculate_propagates_warnings_and_breakdown(orchestrator, mock_ca
             total_eur=Decimal("1150.0")
         )
     )
-    
+
     result = await orchestrator.calculate(input_data, item_info)
-    
+
     assert any("WARNING: Some warning" in note for note in result.notes)
     # Check breakdown field instead of text note
     assert result.breakdown.additions_eur == Decimal("150.0")

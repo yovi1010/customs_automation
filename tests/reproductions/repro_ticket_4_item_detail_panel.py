@@ -10,11 +10,9 @@ Verify:
 5. Accordion content wraps within panel to avoid width expansion.
 """
 
-import pytest
 from fasthtml.core import to_xml
-from app.pages.batch.fasthtml_routes import ItemDetailPanel
-from app.pages.batch.fasthtml_routes import _build_review_grid_script
 
+from app.pages.batch.fasthtml_routes import ItemDetailPanel, _build_review_grid_script
 
 FAKE_ITEM = {
     "taric_code": "8517123456",

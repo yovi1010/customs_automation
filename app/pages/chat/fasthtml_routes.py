@@ -1,9 +1,10 @@
-from fasthtml.common import *
-from app.i18n import t
 import json
 import re
 from pathlib import Path
-import uuid
+
+from fasthtml.common import *
+
+from app.i18n import t
 
 
 def get_taric_url(taric_code, lang="en"):
@@ -1522,9 +1523,9 @@ def render_chat_page(session_id: str = ""):
         Script(
             NotStr(
                 f"window._vibeTabPlaceholders = {{"
-                f"classification: {repr(t('chat.placeholder'))},"
-                f"origin: {repr(t('chat.placeholder_origin'))},"
-                f"valuation: {repr(t('chat.placeholder_valuation'))}"
+                f"classification: {t('chat.placeholder')!r},"
+                f"origin: {t('chat.placeholder_origin')!r},"
+                f"valuation: {t('chat.placeholder_valuation')!r}"
                 f"}};"
             )
         ),

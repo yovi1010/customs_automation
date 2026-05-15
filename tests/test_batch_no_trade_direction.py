@@ -1,9 +1,9 @@
 """Tests for AUDIT-003: eliminate legacy batch origin path using query()."""
 
 import ast
-import importlib
+from unittest.mock import AsyncMock, patch
+
 import pytest
-from unittest.mock import MagicMock, patch, AsyncMock
 
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem
 from customs_assistant.core.models import ClassificationResult, ConfidenceLevel

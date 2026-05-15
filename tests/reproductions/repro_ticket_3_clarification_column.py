@@ -9,8 +9,8 @@ This test verifies:
 5. ItemDetailPanel still shows the full clarification text in the side sheet
 """
 
-import sys
 import os
+import sys
 
 # Add project root and src to python path
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -18,8 +18,9 @@ SRC_DIR = os.path.join(ROOT_DIR, "src")
 sys.path.insert(0, ROOT_DIR)
 sys.path.insert(0, SRC_DIR)
 
+from unittest.mock import MagicMock
+
 import pytest
-from unittest.mock import MagicMock, patch
 
 # Mock heavy dependencies before importing
 sys.modules["customs_assistant.core.llm_providers"] = MagicMock()
@@ -131,8 +132,9 @@ def test_ag_grid_header_renamed():
 
 def test_item_detail_panel_shows_clarification_text():
     """Test that ItemDetailPanel still displays full clarification text in side sheet."""
-    from app.pages.batch.fasthtml_routes import ItemDetailPanel
     from fasthtml.core import to_xml
+
+    from app.pages.batch.fasthtml_routes import ItemDetailPanel
 
     mock_item = {
         "status": "success",

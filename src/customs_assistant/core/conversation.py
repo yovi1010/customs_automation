@@ -1,29 +1,25 @@
-import re
 from datetime import date
 from decimal import Decimal
-from typing import Optional
 
 from customs_assistant.core.models import (
-    Item,
-    SessionState,
-    SessionStage,
     AssistantResponse,
-    OriginSubStage,
-    ValuationSubStage,
-    OriginRequest,
-    OriginFlowResult,
-    OriginResult,
-    ValuationResult,
-    ValuationBreakdown,
-    ValuationStep,
-    HSRuleSource,
-    ProofOfOriginInfo,
     ConfidenceLevel,
+    HSRuleSource,
+    Item,
+    OriginFlowResult,
+    OriginRequest,
+    OriginResult,
+    OriginSubStage,
+    ProofOfOriginInfo,
+    SessionStage,
+    SessionState,
+    ValuationBreakdown,
+    ValuationResult,
+    ValuationStep,
+    ValuationSubStage,
 )
-from customs_assistant.valuation.models import ValuationInput, DeductiveValueInput, ComputedValueInput, TransferPricingRequiredError
+from customs_assistant.valuation.models import TransferPricingRequiredError, ValuationInput
 from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E
-from customs_assistant.valuation.prompts import TRANSFER_PRICING_USER_PROMPT
-
 
 
 def _build_mock_origin_final(session: SessionState) -> AssistantResponse:
@@ -225,7 +221,7 @@ class OriginConversationHandler:
         msg_lower = message.lower().strip()
 
         # Parse boolean answers
-        def _parse_bool(text: str) -> Optional[bool]:
+        def _parse_bool(text: str) -> bool | None:
             if text in ("yes", "y", "true", "1"):
                 return True
             if text in ("no", "n", "false", "0"):
@@ -292,7 +288,7 @@ class OriginConversationHandler:
         # Filter out empty strings
         return [code for code in codes if code]
 
-    def _parse_target_market(self, message: str) -> tuple[Optional[str], Optional[str]]:
+    def _parse_target_market(self, message: str) -> tuple[str | None, str | None]:
         """Parse direction (import/export) and country from message.
 
         ORIG-015: Returns None for direction if not detected, so we can
@@ -301,7 +297,7 @@ class OriginConversationHandler:
         msg_lower = message.lower()
 
         # Detect direction
-        direction: Optional[str] = None
+        direction: str | None = None
         if any(word in msg_lower for word in ["import", "importing", "внос", "внасям"]):
             direction = "import"
         elif any(
@@ -635,7 +631,7 @@ class ConversationHandler:
         self,
         session: SessionState,
         message: str,
-        image_base64: Optional[str] = None,
+        image_base64: str | None = None,
     ) -> AssistantResponse:
         session.stage = SessionStage.CLASSIFICATION
         return await self.handle_classification(session, message, image_base64)
@@ -644,7 +640,7 @@ class ConversationHandler:
         self,
         session: SessionState,
         message: str,
-        image_base64: Optional[str] = None,
+        image_base64: str | None = None,
     ) -> AssistantResponse:
         if session.item is None:
             session.item = Item(
@@ -1386,7 +1382,7 @@ class ConversationHandler:
         return await self._run_valuation_calculation(session, val_input)
 
     async def _run_valuation_calculation(
-        self, session: SessionState, val_input: Optional[ValuationInput] = None
+        self, session: SessionState, val_input: ValuationInput | None = None
     ) -> AssistantResponse:
         if not val_input:
             if session.invoice_analysis:

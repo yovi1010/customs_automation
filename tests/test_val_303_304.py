@@ -1,17 +1,15 @@
-import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
-from decimal import Decimal
 from datetime import date, timedelta
+from decimal import Decimal
+from unittest.mock import AsyncMock, MagicMock
 
-from customs_assistant.valuation.orchestrator import ValuationOrchestrator
-from customs_assistant.core.models import (
-    InvoiceAnalysis, ValuationResult, ConfidenceLevel, Item
-)
+import pytest
+
+from customs_assistant.core.config import CustomsConfig, set_config
+from customs_assistant.core.models import Item
+from customs_assistant.valuation.historical_goods_models import HistoricalGoodRecord, MethodBResult
 from customs_assistant.valuation.models import ValuationInput
-from customs_assistant.valuation.historical_goods_models import (
-    MethodBResult, HistoricalGoodRecord
-)
-from customs_assistant.core.config import set_config, CustomsConfig
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+
 
 @pytest.fixture
 def mock_calculator():
@@ -57,7 +55,7 @@ async def test_val_303_commercial_level_extraction_and_passing(orchestrator, moc
         "commercial_level": "retail",
         "missing_fields": []
     }
-    
+
     # Method A fails to trigger Method B
     mock_calculator.calculate.return_value = MagicMock(reason="Not applicable") # Using simple Mock instead of MethodNotApplicable for simplicity in this test
     # Actually, orchestrator checks: if isinstance(result, ValuationResult): core_result = result
@@ -66,15 +64,15 @@ async def test_val_303_commercial_level_extraction_and_passing(orchestrator, moc
     mock_calculator.calculate.return_value = MethodNotApplicable(reason="Fail")
 
     item_info = Item(description="Test", taric_code="12345678", country_of_origin="CN")
-    
+
     # Analysis
     analysis = await orchestrator.analyze_invoice(" Invoicecontaining retail clues ")
     assert analysis.commercial_level == "retail"
-    
+
     # Calculation
     val_input = orchestrator._create_valuation_input(analysis)
     assert val_input.commercial_level == "retail"
-    
+
     # Mock finding a record
     mock_historical_repo.find_identical.return_value = MethodBResult(
         matched_record=HistoricalGoodRecord(
@@ -83,9 +81,9 @@ async def test_val_303_commercial_level_extraction_and_passing(orchestrator, moc
         ),
         adjusted_value_eur=Decimal("1000")
     )
-    
+
     result = await orchestrator.calculate(val_input, item_info)
-    
+
     # Verify criteria passed to repo
     args, _ = mock_historical_repo.find_identical.call_args
     criteria = args[0]
@@ -102,15 +100,15 @@ async def test_val_303_commercial_level_none_warning(orchestrator, mock_llm_prov
         "commercial_level": None,
         "missing_fields": []
     }
-    
+
     from customs_assistant.valuation.models import MethodNotApplicable
     mock_calculator.calculate.return_value = MethodNotApplicable(reason="Fail")
 
     item_info = Item(description="Test", taric_code="12345678", country_of_origin="CN")
-    
+
     analysis = await orchestrator.analyze_invoice(" Invoice with no clues ")
     val_input = orchestrator._create_valuation_input(analysis)
-    
+
     mock_historical_repo.find_identical.return_value = MethodBResult(
         matched_record=HistoricalGoodRecord(
             taric_code="12345678", description="Match", country_of_origin="CN",
@@ -118,14 +116,14 @@ async def test_val_303_commercial_level_none_warning(orchestrator, mock_llm_prov
         ),
         adjusted_value_eur=Decimal("1000")
     )
-    
+
     result = await orchestrator.calculate(val_input, item_info)
-    
+
     # Verify criteria passed is None
     args, _ = mock_historical_repo.find_identical.call_args
     criteria = args[0]
     assert criteria.commercial_level is None
-    
+
     # Verify warning is present
     assert any("Commercial level could not be determined" in note for note in result.notes)
 
@@ -135,19 +133,19 @@ async def test_val_304_configurable_window(orchestrator, mock_calculator, mock_h
     config = CustomsConfig()
     config.method_b_c_days = 45
     set_config(config)
-    
+
     # Re-init orchestrator to pick up new config (it reads in __init__)
     orchestrator._app_config = config
-    
+
     val_input = ValuationInput(
-        base_price=Decimal("100"), currency="EUR", 
+        base_price=Decimal("100"), currency="EUR",
         invoice_date=date(2024, 1, 1), quantity=Decimal("1"), unit="kg"
     )
     item_info = Item(description="Test", taric_code="12345678", country_of_origin="CN")
-    
+
     from customs_assistant.valuation.models import MethodNotApplicable
     mock_calculator.calculate.return_value = MethodNotApplicable(reason="Fail")
-    
+
     mock_historical_repo.find_identical.return_value = MethodBResult(
         matched_record=HistoricalGoodRecord(
             taric_code="12345678", description="Match", country_of_origin="CN",
@@ -155,9 +153,9 @@ async def test_val_304_configurable_window(orchestrator, mock_calculator, mock_h
         ),
         adjusted_value_eur=Decimal("100")
     )
-    
+
     result = await orchestrator.calculate(val_input, item_info)
-    
+
     # Check window in criteria
     args, _ = mock_historical_repo.find_identical.call_args
     criteria = args[0]
@@ -165,6 +163,6 @@ async def test_val_304_configurable_window(orchestrator, mock_calculator, mock_h
     expected_end = date(2024, 1, 1) + timedelta(days=45)
     assert criteria.export_date_start == expected_start
     assert criteria.export_date_end == expected_end
-    
+
     # Check note
     assert any("Method B/C search window used: ±45 days" in note for note in result.notes)

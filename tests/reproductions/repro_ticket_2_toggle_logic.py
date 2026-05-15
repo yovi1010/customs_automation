@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT_DIR / "src"))
 
 def read_file(filepath):
     """Read file with UTF-8 encoding."""
-    with open(filepath, "r", encoding="utf-8") as f:
+    with open(filepath, encoding="utf-8") as f:
         return f.read()
 
 

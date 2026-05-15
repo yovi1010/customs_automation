@@ -1,11 +1,12 @@
-import pytest
-from unittest.mock import AsyncMock, MagicMock
 from decimal import Decimal
-from datetime import date
+from unittest.mock import AsyncMock
 
-from customs_assistant.valuation.orchestrator import ValuationOrchestrator
-from customs_assistant.core.models import InvoiceAnalysis, ConfidenceLevel
+import pytest
+
+from customs_assistant.core.models import ConfidenceLevel, InvoiceAnalysis
 from customs_assistant.valuation.models import ValuationInput
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+
 
 @pytest.fixture
 def mock_llm_provider():

@@ -6,19 +6,19 @@ Tests that TARIC SOAP responses with measure types 552/554 (ADD/CVD),
 detected and surfaced as RegulatoryWarning instances.
 """
 
-import pytest
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from customs_assistant.core.duty_service import (
-    TaricDutyService,
-    DutyResult,
     ADD_MEASURE_TYPES,
-    QUOTA_MEASURE_TYPES,
     PROHIBITION_MEASURE_TYPES,
+    QUOTA_MEASURE_TYPES,
     REGULATORY_MEASURE_TYPES,
+    DutyResult,
+    TaricDutyService,
 )
 from customs_assistant.core.models import RegulatoryWarning
-
 
 # ---------------------------------------------------------------------------
 # Fixtures: sample SOAP XML responses

@@ -7,21 +7,20 @@ Covers:
 """
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from customs_assistant.core.conversation import OriginConversationHandler
 from customs_assistant.core.models import (
-    SessionState,
-    SessionStage,
-    OriginSubStage,
-    ConversationContext,
     ClassificationResult,
     ConfidenceLevel,
+    ConversationContext,
     OriginRequest,
+    OriginSubStage,
+    SessionStage,
+    SessionState,
 )
-from customs_assistant.core.conversation import OriginConversationHandler
-
 
 # ---------------------------------------------------------------------------
 # Helpers

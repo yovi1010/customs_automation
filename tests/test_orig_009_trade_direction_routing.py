@@ -22,8 +22,6 @@ import json
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from customs_assistant.core.models import (
     ConfidenceLevel,
     OriginFlowResult,
@@ -31,7 +29,6 @@ from customs_assistant.core.models import (
     OriginResult,
 )
 from customs_assistant.origin.engine import OriginEngine
-
 
 # ---------------------------------------------------------------------------
 # Helpers

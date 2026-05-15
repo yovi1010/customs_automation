@@ -8,7 +8,7 @@ import asyncio
 
 import pytest
 
-from customs_assistant.core.utils import retry_async, with_timeout, _is_retryable
+from customs_assistant.core.utils import _is_retryable, retry_async, with_timeout
 
 
 class FakeRateLimitError(Exception):

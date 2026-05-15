@@ -13,23 +13,19 @@ OriginConversationHandler works correctly.
 """
 
 import asyncio
-from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from customs_assistant.core.conversation import OriginConversationHandler
 from customs_assistant.core.models import (
-    AssistantResponse,
     ClassificationResult,
     ConfidenceLevel,
     OriginFlowResult,
-    OriginRequest,
-    OriginResult,
     OriginSubStage,
     SessionStage,
     SessionState,
 )
-from customs_assistant.core.conversation import OriginConversationHandler
 from customs_assistant.origin.engine import OriginEngine
 
 

@@ -15,12 +15,12 @@ The `ValuationOrchestrator` manages this flow, converting `InvoiceAnalysis` -> `
 and generating a final `ValuationResult`.
 """
 
+from datetime import datetime
+from decimal import Decimal
 from enum import Enum
 from typing import Any, Literal, Optional
-from decimal import Decimal
-from pydantic import BaseModel, Field, computed_field
-from datetime import datetime
 
+from pydantic import BaseModel, Field, computed_field
 
 # ============================================================================
 # Enums
@@ -89,13 +89,13 @@ class Item(BaseModel):
     """Product to be classified."""
 
     description: str
-    material: Optional[str] = None
-    intended_use: Optional[str] = None
-    country_of_origin: Optional[str] = None
-    taric_code: Optional[str] = None  # Expected for valuation
-    image_base64: Optional[str] = None  # Optional product image
-    language: Optional[str] = None  # Language for response (e.g., "en", "bg")
-    additional_context: Optional[str] = (
+    material: str | None = None
+    intended_use: str | None = None
+    country_of_origin: str | None = None
+    taric_code: str | None = None  # Expected for valuation
+    image_base64: str | None = None  # Optional product image
+    language: str | None = None  # Language for response (e.g., "en", "bg")
+    additional_context: str | None = (
         None  # Supporting doc context (material specs, intended use, etc.)
     )
 
@@ -115,7 +115,7 @@ class ClassificationResult(BaseModel):
     taric_code_formatted: str = Field(..., description="Formatted: XXXX.XX.XX.XX")
     description: str = Field(..., description="Official code description")
     confidence: ConfidenceLevel
-    confidence_reasoning: Optional[str] = Field(
+    confidence_reasoning: str | None = Field(
         default=None, description="Why this confidence level was chosen"
     )
     reasoning: str = Field(..., description="Step-by-step reasoning citing legal notes")
@@ -124,7 +124,7 @@ class ClassificationResult(BaseModel):
     bti_references: list["BTIDecision"] = Field(default_factory=list)
     ecj_rulings: list["ECJRuling"] = Field(default_factory=list)
     needs_clarification: bool = False
-    clarification_question: Optional[str] = None
+    clarification_question: str | None = None
 
     # Lineage / audit fields (MVP-107)
     model_provider: str = Field(default="", description="LLM provider used (e.g. openai)")
@@ -170,13 +170,13 @@ class BTIDecision(BaseModel):
     nomenclature_code: str  # NOMENCLATURE_CODE
     description_of_goods: str  # DESCRIPTION_OF_GOODS
     classification_justification: str  # CLASSIFICATION_JUSTIFICATION
-    keywords: Optional[str] = None  # KEYWORDS
-    start_date: Optional[str] = None  # START_DATE_OF_VALIDITY
-    end_date: Optional[str] = None  # END_DATE_OF_VALIDITY
-    status: Optional[str] = None  # STATUS
-    language: Optional[str] = None  # LANGUAGE
-    place_of_issue: Optional[str] = None  # PLACE_OF_ISSUE
-    date_of_issue: Optional[str] = None  # DATE_OF_ISSUE
+    keywords: str | None = None  # KEYWORDS
+    start_date: str | None = None  # START_DATE_OF_VALIDITY
+    end_date: str | None = None  # END_DATE_OF_VALIDITY
+    status: str | None = None  # STATUS
+    language: str | None = None  # LANGUAGE
+    place_of_issue: str | None = None  # PLACE_OF_ISSUE
+    date_of_issue: str | None = None  # DATE_OF_ISSUE
 
 
 # ============================================================================
@@ -189,16 +189,16 @@ class ECJRuling(BaseModel):
 
     case_number: str  # e.g., "C-123/20"
     title: str
-    date: Optional[str] = None
+    date: str | None = None
     taric_codes_discussed: list[str] = Field(default_factory=list)
     summary: str
     relevance: str = Field(
         description="Why this ruling is relevant (supports/contradicts)"
     )
-    legal_principle: Optional[str] = Field(
+    legal_principle: str | None = Field(
         default=None, description="Legal principle or OPI rule applied"
     )
-    url: Optional[str] = None
+    url: str | None = None
     confidence_score: float = Field(
         default=0.0, description="Relevance score (0.0-1.0)"
     )
@@ -215,7 +215,7 @@ class HSRuleSource(BaseModel):
     agreement: str
     hs_range: str
     rule_text: str
-    article_ref: Optional[str] = None
+    article_ref: str | None = None
     is_ex_rule: bool = Field(
         default=False,
         description="Whether this is an 'ex' rule - specific exception to general rule",
@@ -237,7 +237,7 @@ class CumulationInfo(BaseModel):
 
     type: str = Field(description="bilateral, diagonal, full, or none")
     partner_countries: list[str] = Field(default_factory=list)
-    zone: Optional[str] = Field(default=None, description="E.g., 'PEM zone'")
+    zone: str | None = Field(default=None, description="E.g., 'PEM zone'")
     notes: str = ""
 
 
@@ -262,7 +262,7 @@ class ToleranceInfo(BaseModel):
     general_percent: float = Field(
         default=0.0, description="Deprecated: use rules instead"
     )
-    textile_percent: Optional[float] = Field(
+    textile_percent: float | None = Field(
         default=None, description="Deprecated: use rules instead"
     )
     applies_to_product: bool = Field(
@@ -272,7 +272,7 @@ class ToleranceInfo(BaseModel):
     rules: list[ChapterToleranceInfo] = Field(
         default_factory=list, description="Chapter-specific tolerance rules"
     )
-    applicable_rule: Optional[ChapterToleranceInfo] = Field(
+    applicable_rule: ChapterToleranceInfo | None = Field(
         default=None,
         description="The specific rule applicable to this product's HS chapter",
     )
@@ -282,9 +282,9 @@ class ProofOfOriginInfo(BaseModel):
     """Proof of origin requirements."""
 
     accepted_proofs: list[str] = Field(default_factory=list)
-    recommended_proof: Optional[str] = None
+    recommended_proof: str | None = None
     requires_approved_exporter: bool = False
-    threshold_eur: Optional[int] = None
+    threshold_eur: int | None = None
     notes: str = ""
 
 
@@ -328,9 +328,9 @@ class OriginResult(BaseModel):
     conditions: list[str] = Field(default_factory=list)  # Conditions to meet
 
     # New fields for customs correctness
-    cumulation: Optional[CumulationInfo] = None
-    tolerance: Optional[ToleranceInfo] = None
-    proof_of_origin: Optional[ProofOfOriginInfo] = None
+    cumulation: CumulationInfo | None = None
+    tolerance: ToleranceInfo | None = None
+    proof_of_origin: ProofOfOriginInfo | None = None
     insufficient_operations: list[str] = Field(default_factory=list)
 
     # Warnings and disclaimers
@@ -345,13 +345,13 @@ class OriginResult(BaseModel):
     model_id: str = Field(default="", description="LLM model identifier (e.g. gpt-5-mini)")
     prompt_sha: str = Field(default="", description="SHA-256[:12] of the system prompt")
     taric_version: str = Field(default="", description="TARIC dataset version date")
-    agreement_version: Optional[str] = Field(default=None, description="Trade agreement version")
+    agreement_version: str | None = Field(default=None, description="Trade agreement version")
     decided_at: datetime = Field(default_factory=datetime.now, description="Timestamp of decision")
     correlation_id: str = Field(default="", description="Session correlation ID")
 
     @computed_field  # type: ignore[misc]
     @property
-    def qualifies_preferential(self) -> Optional[bool]:
+    def qualifies_preferential(self) -> bool | None:
         """Backward-compat mapping of tri-state status to Optional[bool].
 
         Used by batch processing, conversation, UI rendering, and response
@@ -380,16 +380,16 @@ class OriginRequest(BaseModel):
     trade_direction: Literal["import", "export"]
     hs_code: str
     partner_country: str = ""  # Origin country (import) or destination (export)
-    agreement_slug: Optional[str] = None  # Auto-resolved from partner_country if None
-    proof_of_origin_available: Optional[bool] = None
-    proof_of_origin_type: Optional[str] = None
-    manufacturing_description: Optional[str] = None
-    bom_provided: Optional[dict] = None  # Bill of Materials
-    input_hs_codes: Optional[list[str]] = None
-    exw_price: Optional[Decimal] = None
-    consult_if_no_proof: Optional[bool] = None  # Import only: user chose "Consult"
-    direct_transport: Optional[bool] = None  # MVP-205: Direct transport from partner country to EU
-    language: Optional[str] = None  # Language for PSR analysis (defaults to "en")
+    agreement_slug: str | None = None  # Auto-resolved from partner_country if None
+    proof_of_origin_available: bool | None = None
+    proof_of_origin_type: str | None = None
+    manufacturing_description: str | None = None
+    bom_provided: dict | None = None  # Bill of Materials
+    input_hs_codes: list[str] | None = None
+    exw_price: Decimal | None = None
+    consult_if_no_proof: bool | None = None  # Import only: user chose "Consult"
+    direct_transport: bool | None = None  # MVP-205: Direct transport from partner country to EU
+    language: str | None = None  # Language for PSR analysis (defaults to "en")
 
 
 class OriginFlowResult(BaseModel):
@@ -411,10 +411,10 @@ class OriginFlowResult(BaseModel):
         "requires_more_info",  # Incomplete data (partner_country, BOM, inputs …)
     ]
     trade_direction: Literal["import", "export"]
-    agreement: Optional[str] = None
-    next_question: Optional[str] = None  # Human-readable question (Chat renders this)
-    next_field: Optional[str] = None  # Field name to populate next (Batch OCR lookup)
-    origin_result: Optional[OriginResult] = (
+    agreement: str | None = None
+    next_question: str | None = None  # Human-readable question (Chat renders this)
+    next_field: str | None = None  # Field name to populate next (Batch OCR lookup)
+    origin_result: OriginResult | None = (
         None  # Full result when PSR analysis is done
     )
     accepted_proofs: list[str] = Field(default_factory=list)
@@ -456,7 +456,7 @@ class RegulatoryWarning(BaseModel):
 
     measure_type_id: int = Field(..., description="TARIC measure type ID (e.g. 552 for anti-dumping)")
     label: str = Field(..., description="Human-readable label for the measure type")
-    regulation_oj_ref: Optional[str] = Field(default=None, description="OJ reference for the regulation")
+    regulation_oj_ref: str | None = Field(default=None, description="OJ reference for the regulation")
     manufacturer_required: bool = Field(default=False, description="Whether a manufacturer name is required for declaration")
 
 
@@ -481,7 +481,7 @@ class ValuationCondition(BaseModel):
         ...,
         description="Whether this condition applies to the transaction",
     )
-    value: Optional[Decimal] = Field(
+    value: Decimal | None = Field(
         default=None,
         description="Monetary value (EUR) if applicable. None for related_party.",
     )
@@ -496,8 +496,8 @@ class ValuationStep(BaseModel):
 
     label: str  # e.g. "Transport to border", "Insurance"
     category: str  # "base", "addition", "deduction", "subtotal", "conversion"
-    original_amount: Optional[Decimal] = None  # Amount in original currency
-    original_currency: Optional[str] = None  # e.g. "USD"
+    original_amount: Decimal | None = None  # Amount in original currency
+    original_currency: str | None = None  # e.g. "USD"
     eur_amount: Decimal  # Amount converted to EUR
     running_total: Decimal  # Running customs value after this step
 
@@ -519,19 +519,19 @@ class ValuationResult(BaseModel):
     currency: str
     customs_value: Decimal  # Final value for duty calculation
     valuation_method: str = "Transaction Value (Article 70)"
-    fallback_reason: Optional[str] = None
-    confidence: Optional[ConfidenceLevel] = None
+    fallback_reason: str | None = None
+    confidence: ConfidenceLevel | None = None
     notes: list[str] = Field(default_factory=list)
     is_related_party: bool = False
 
     # Duty and landed cost
-    duty_rate: Optional[Decimal] = None
-    duty_amount: Optional[Decimal] = None
-    total_landed_cost: Optional[Decimal] = None
+    duty_rate: Decimal | None = None
+    duty_amount: Decimal | None = None
+    total_landed_cost: Decimal | None = None
 
     # Detailed calculation info
-    exchange_rate_used: Optional[Decimal] = None
-    breakdown: Optional[ValuationBreakdown] = None
+    exchange_rate_used: Decimal | None = None
+    breakdown: ValuationBreakdown | None = None
 
     # Regulatory warnings (ADD/CVD, quotas, prohibitions)
     regulatory_warnings: list[RegulatoryWarning] = Field(default_factory=list)
@@ -557,20 +557,20 @@ class ValuationResult(BaseModel):
 class InvoiceAnalysis(BaseModel):
     """LLM analysis of invoice data."""
 
-    base_price: Optional[float] = None
-    currency: Optional[str] = None
-    invoice_date: Optional[str] = None
-    quantity: Optional[float] = None
-    unit: Optional[str] = None
+    base_price: float | None = None
+    currency: str | None = None
+    invoice_date: str | None = None
+    quantity: float | None = None
+    unit: str | None = None
     detected_additions: dict[str, float] = Field(default_factory=dict)
     detected_deductions: dict[str, float] = Field(default_factory=dict)
-    incoterm: Optional[str] = None
-    incoterm_named_place: Optional[str] = None
+    incoterm: str | None = None
+    incoterm_named_place: str | None = None
     missing_fields: list[str] = Field(default_factory=list)
-    is_related_party: Optional[bool] = None
-    commercial_level: Optional[str] = None
-    manual_customs_value: Optional[Decimal] = None
-    manual_method_details: Optional[str] = None
+    is_related_party: bool | None = None
+    commercial_level: str | None = None
+    manual_customs_value: Decimal | None = None
+    manual_method_details: str | None = None
     confidence: ConfidenceLevel
 
 
@@ -583,42 +583,42 @@ class ConversationContext(BaseModel):
     """Tracks collected information during conversational flow."""
 
     # Origin context
-    target_market: Optional[str] = None
-    source_country: Optional[str] = None
-    trade_agreement: Optional[str] = None
-    manufacturing_location: Optional[str] = None
-    bill_of_materials: Optional[str] = None
-    manufacturing_operations: Optional[str] = None
+    target_market: str | None = None
+    source_country: str | None = None
+    trade_agreement: str | None = None
+    manufacturing_location: str | None = None
+    bill_of_materials: str | None = None
+    manufacturing_operations: str | None = None
 
     # ORIG-012: Trade direction and accumulated origin data
-    trade_direction: Optional[Literal["import", "export"]] = None
-    proof_of_origin_available: Optional[bool] = None
-    consult_if_no_proof: Optional[bool] = None
-    direct_transport: Optional[bool] = None  # MVP-205: Direct transport from partner country to EU
-    input_hs_codes: Optional[list[str]] = None
-    exw_price: Optional[Decimal] = None
+    trade_direction: Literal["import", "export"] | None = None
+    proof_of_origin_available: bool | None = None
+    consult_if_no_proof: bool | None = None
+    direct_transport: bool | None = None  # MVP-205: Direct transport from partner country to EU
+    input_hs_codes: list[str] | None = None
+    exw_price: Decimal | None = None
 
     # Valuation context
-    invoice_value: Optional[float] = None
+    invoice_value: float | None = None
     currency: str = "EUR"
-    incoterm: Optional[str] = None
+    incoterm: str | None = None
 
     # MVP-207: Valuation conditions (Art. 71 UCC)
-    assists_applies: Optional[bool] = None
-    assists_value: Optional[Decimal] = None
-    royalties_applies: Optional[bool] = None
-    royalties_value: Optional[Decimal] = None
-    related_party: Optional[bool] = None
-    related_party_justified: Optional[bool] = None
+    assists_applies: bool | None = None
+    assists_value: Decimal | None = None
+    royalties_applies: bool | None = None
+    royalties_value: Decimal | None = None
+    related_party: bool | None = None
+    related_party_justified: bool | None = None
 
     # Method D/E data collection (stored as dicts, deserialized in conversation handler)
-    method_d_data: Optional[dict] = None
-    method_e_data: Optional[dict] = None
+    method_d_data: dict | None = None
+    method_e_data: dict | None = None
     method_d_e_reversal_requested: bool = False
 
     # Extracted from user messages (for smart suggestions)
     detected_countries: list[str] = Field(default_factory=list)
-    detected_agreement: Optional[str] = None
+    detected_agreement: str | None = None
 
 
 class SessionState(BaseModel):
@@ -627,22 +627,22 @@ class SessionState(BaseModel):
     session_id: str
     language: str = "en"
     stage: SessionStage = SessionStage.GREETING
-    origin_substage: Optional[OriginSubStage] = None
-    valuation_substage: Optional[ValuationSubStage] = None
+    origin_substage: OriginSubStage | None = None
+    valuation_substage: ValuationSubStage | None = None
     conversation_context: ConversationContext = Field(
         default_factory=ConversationContext
     )
-    item: Optional[Item] = None
-    classification: Optional[ClassificationResult] = None
+    item: Item | None = None
+    classification: ClassificationResult | None = None
     ecj_rulings: list[ECJRuling] = Field(default_factory=list)
-    origin: Optional[OriginResult] = None
-    valuation: Optional[ValuationResult] = None
-    invoice_analysis: Optional[InvoiceAnalysis] = None
+    origin: OriginResult | None = None
+    valuation: ValuationResult | None = None
+    invoice_analysis: InvoiceAnalysis | None = None
     messages: list[dict] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=datetime.now)
     updated_at: datetime = Field(default_factory=datetime.now)
     last_accessed: datetime = Field(default_factory=datetime.now)
-    pending_transfer_pricing_input: Optional[Any] = None
+    pending_transfer_pricing_input: Any | None = None
 
 
 # ============================================================================
@@ -655,18 +655,17 @@ class AssistantResponse(BaseModel):
 
     stage: SessionStage
     message: str
-    classification: Optional[ClassificationResult] = None
+    classification: ClassificationResult | None = None
     ecj_rulings: list[ECJRuling] = Field(default_factory=list)
-    origin: Optional[OriginResult] = None
-    valuation: Optional[ValuationResult] = None
+    origin: OriginResult | None = None
+    valuation: ValuationResult | None = None
     needs_input: bool = False
-    input_prompt: Optional[str] = None
+    input_prompt: str | None = None
 
 
 # Resolve forward references — DutyExpression is defined in core.duty_expression
 # to avoid circular imports, but ValuationResult references it via a forward string.
 def _rebuild_models() -> None:
-    from customs_assistant.core.duty_expression import DutyExpression
     ValuationResult.model_rebuild()
 
 

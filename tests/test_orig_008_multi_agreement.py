@@ -11,13 +11,9 @@ Covers:
 - query() propagates disambiguation warnings into OriginResult.warnings
 """
 
-import asyncio
 from unittest.mock import MagicMock, patch
 
-import pytest
-
-from customs_assistant.origin.engine import AGREEMENT_ALIASES, OriginEngine
-
+from customs_assistant.origin.engine import OriginEngine
 
 # ---------------------------------------------------------------------------
 # Helpers

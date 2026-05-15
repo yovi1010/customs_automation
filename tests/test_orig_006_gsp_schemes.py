@@ -10,14 +10,14 @@ Covers:
 """
 
 import pytest
+
+from customs_assistant.origin.engine import AGREEMENT_ALIASES, AGREEMENT_NAMES
 from customs_assistant.origin.rules_data import (
-    get_agreement_rules,
     CumulationType,
     ProofOfOriginType,
+    get_agreement_rules,
     get_cumulation_summary,
 )
-from customs_assistant.origin.engine import AGREEMENT_ALIASES, AGREEMENT_NAMES
-
 
 # ============================================================================
 # GSP Scheme Existence Tests

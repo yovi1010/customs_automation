@@ -1,4 +1,5 @@
 from fasthtml.common import *
+
 from app.i18n import t
 
 

@@ -3,16 +3,15 @@ Multi-provider LLM abstraction layer.
 Supports OpenAI, Anthropic, and Google Gemini.
 """
 
-import os
+import asyncio
 import json
 import logging
-import asyncio
+import os
 import threading
 from abc import ABC, abstractmethod
-from typing import Optional
 
-from customs_assistant.core.models import LLMProvider
 from customs_assistant.core.config import ModelConfig, get_config
+from customs_assistant.core.models import LLMProvider
 from customs_assistant.core.utils import retry_async, with_timeout
 
 logger = logging.getLogger(__name__)
@@ -24,26 +23,26 @@ _search_clients: dict[str, "GoogleProviderWithSearch"] = {}
 
 class BaseLLMProvider(ABC):
     """Abstract base class for LLM providers."""
-    
+
     @abstractmethod
     async def generate(
         self,
         prompt: str,
-        system: Optional[str] = None,
+        system: str | None = None,
         temperature: float = 0.1,
         max_tokens: int = 4096,
         json_mode: bool = False,
-        tools: Optional[list] = None,
+        tools: list | None = None,
     ) -> str:
         """Generate a response from the LLM."""
         pass
-    
+
     @abstractmethod
     async def generate_with_image(
         self,
         prompt: str,
         image_base64: str,
-        system: Optional[str] = None,
+        system: str | None = None,
         temperature: float = 0.1,
         json_mode: bool = False,
     ) -> str:
@@ -53,7 +52,7 @@ class BaseLLMProvider(ABC):
     async def generate_json(
         self,
         prompt: str,
-        system: Optional[str] = None,
+        system: str | None = None,
         temperature: float = 0.0,
         max_tokens: int = 4096,
     ) -> dict:
@@ -109,20 +108,20 @@ class BaseLLMProvider(ABC):
 
 class OpenAIProvider(BaseLLMProvider):
     """OpenAI API provider (GPT-4o, GPT-5-mini, etc.)."""
-    
+
     def __init__(self, model: str = "gpt-5-mini"):
         from openai import AsyncOpenAI
         self.client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
         self.model = model
-    
+
     async def generate(
         self,
         prompt: str,
-        system: Optional[str] = None,
+        system: str | None = None,
         temperature: float = 0.1,
         max_tokens: int = 4096,
         json_mode: bool = False,
-        tools: Optional[list] = None,
+        tools: list | None = None,
     ) -> str:
         messages = []
         if system:
@@ -139,7 +138,7 @@ class OpenAIProvider(BaseLLMProvider):
         messages: list[dict],
         max_tokens: int,
         json_mode: bool,
-        tools: Optional[list],
+        tools: list | None,
     ) -> str:
         kwargs: dict = {
             "model": self.model,
@@ -159,7 +158,7 @@ class OpenAIProvider(BaseLLMProvider):
         temperature: float,
         max_tokens: int,
         json_mode: bool,
-        tools: Optional[list],
+        tools: list | None,
     ) -> str:
         kwargs: dict = {
             "model": self.model,
@@ -174,12 +173,12 @@ class OpenAIProvider(BaseLLMProvider):
             kwargs["tools"] = tools
         response = await self.client.chat.completions.create(**kwargs)
         return response.choices[0].message.content
-    
+
     async def generate_with_image(
         self,
         prompt: str,
         image_base64: str,
-        system: Optional[str] = None,
+        system: str | None = None,
         temperature: float = 0.1,
         json_mode: bool = False,
     ) -> str:
@@ -193,20 +192,20 @@ class OpenAIProvider(BaseLLMProvider):
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_base64}"}}
             ]
         })
-        
+
         kwargs = {
             "model": self.model,
             "messages": messages,
             "max_completion_tokens": 4096,
         }
-        
+
         # GPT-5 reasoning models don't support temperature
         if "gpt-5" not in self.model.lower():
             kwargs["temperature"] = temperature
-        
+
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
-        
+
         response = await self.client.chat.completions.create(**kwargs)
         return response.choices[0].message.content
 
@@ -216,20 +215,20 @@ class OpenAIProvider(BaseLLMProvider):
 
 class AnthropicProvider(BaseLLMProvider):
     """Anthropic API provider (Claude)."""
-    
+
     def __init__(self, model: str = "claude-sonnet-4-20250514"):
         from anthropic import AsyncAnthropic
         self.client = AsyncAnthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
         self.model = model
-    
+
     async def generate(
         self,
         prompt: str,
-        system: Optional[str] = None,
+        system: str | None = None,
         temperature: float = 0.1,
         max_tokens: int = 4096,
         json_mode: bool = False,
-        tools: Optional[list] = None,
+        tools: list | None = None,
     ) -> str:
         if tools:
             logger.warning("Tools passed to AnthropicProvider but not yet implemented")
@@ -238,7 +237,7 @@ class AnthropicProvider(BaseLLMProvider):
     async def _generate_anthropic(
         self,
         prompt: str,
-        system: Optional[str],
+        system: str | None,
         temperature: float,
         max_tokens: int,
         json_mode: bool,
@@ -253,12 +252,12 @@ class AnthropicProvider(BaseLLMProvider):
             kwargs["system"] = system
         response = await self.client.messages.create(**kwargs)
         return response.content[0].text
-    
+
     async def generate_with_image(
         self,
         prompt: str,
         image_base64: str,
-        system: Optional[str] = None,
+        system: str | None = None,
         temperature: float = 0.1,
         json_mode: bool = False,
     ) -> str:
@@ -266,7 +265,7 @@ class AnthropicProvider(BaseLLMProvider):
             {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": image_base64}},
             {"type": "text", "text": prompt}
         ]
-        
+
         kwargs = {
             "model": self.model,
             "max_tokens": 4096,
@@ -275,7 +274,7 @@ class AnthropicProvider(BaseLLMProvider):
         }
         if system:
             kwargs["system"] = system
-        
+
         response = await self.client.messages.create(**kwargs)
         return response.content[0].text
 
@@ -285,32 +284,32 @@ class AnthropicProvider(BaseLLMProvider):
 
 class GoogleProvider(BaseLLMProvider):
     """Google Gemini API provider."""
-    
+
     def __init__(self, model: str = "gemini-2.0-flash"):
         from google import genai
         api_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
         self.client = genai.Client(api_key=api_key)
         self.model = model
-    
+
     async def generate(
         self,
         prompt: str,
-        system: Optional[str] = None,
+        system: str | None = None,
         temperature: float = 0.1,
         max_tokens: int = 4096,
         json_mode: bool = False,
-        tools: Optional[list] = None,
+        tools: list | None = None,
     ) -> str:
         return await self._call_with_retry(self._generate_google, prompt, system, temperature, max_tokens, json_mode, tools)
 
     async def _generate_google(
         self,
         prompt: str,
-        system: Optional[str],
+        system: str | None,
         temperature: float,
         max_tokens: int,
         json_mode: bool,
-        tools: Optional[list],
+        tools: list | None,
     ) -> str:
         from google.genai import types
 
@@ -334,17 +333,18 @@ class GoogleProvider(BaseLLMProvider):
             config=config,
         )
         return response.text
-    
+
     async def generate_with_image(
         self,
         prompt: str,
         image_base64: str,
-        system: Optional[str] = None,
+        system: str | None = None,
         temperature: float = 0.1,
         json_mode: bool = False,
     ) -> str:
-        from google.genai import types
         import base64
+
+        from google.genai import types
 
         config_kwargs = {
             "temperature": temperature,
@@ -359,12 +359,12 @@ class GoogleProvider(BaseLLMProvider):
 
         # Decode base64 to bytes for Gemini
         image_bytes = base64.b64decode(image_base64)
-        
+
         contents = [
             types.Part.from_text(text=prompt),
             types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
         ]
-        
+
         # google-genai uses sync API; run in thread for proper async
         response = await asyncio.to_thread(
             self.client.models.generate_content,
@@ -377,12 +377,12 @@ class GoogleProvider(BaseLLMProvider):
 
 class GoogleProviderWithSearch(GoogleProvider):
     """Google Gemini with Search and URL Context tools enabled."""
-    
+
     async def generate_with_search(
         self,
         prompt: str,
         urls: list[str] = None,
-        system: Optional[str] = None,
+        system: str | None = None,
         temperature: float = 0.1,
     ) -> tuple[str, list[dict]]:
         """Generate with Google Search and optional URL context.
@@ -391,13 +391,13 @@ class GoogleProviderWithSearch(GoogleProvider):
             Tuple of (response_text, sources_used)
         """
         from google.genai import types
-        
+
         tools = [types.Tool(google_search=types.GoogleSearch())]
         if urls:
             tools.append(types.Tool(url_context=types.UrlContext()))
             # Include URLs in prompt
             prompt = f"Reference these URLs if relevant: {', '.join(urls)}\n\n{prompt}"
-        
+
         config = types.GenerateContentConfig(
             temperature=temperature,
             max_output_tokens=4096,
@@ -405,14 +405,14 @@ class GoogleProviderWithSearch(GoogleProvider):
         )
         if system:
             config.system_instruction = system
-        
+
         response = await asyncio.to_thread(
             self.client.models.generate_content,
             model=self.model,
             contents=prompt,
             config=config,
         )
-        
+
         # Extract sources from grounding metadata
         sources = []
         if response.candidates and response.candidates[0].grounding_metadata:
@@ -422,7 +422,7 @@ class GoogleProviderWithSearch(GoogleProvider):
                         "title": chunk.web.title,
                         "url": chunk.web.uri,
                     })
-        
+
         return response.text, sources
 
 
@@ -442,12 +442,12 @@ def get_llm_provider(
     
     For testing without API costs, set CUSTOMS_USE_MOCK_LLM=true
     """
-    
+
     # Check for mock provider via environment variable (highest priority)
     if os.getenv("CUSTOMS_USE_MOCK_LLM", "").lower() in ("true", "1", "yes"):
         from customs_assistant.core.mock_llm_provider import get_mock_instance
         return get_mock_instance()
-    
+
     # Use explicit config if provided
     if config:
         provider = config.provider
@@ -455,12 +455,12 @@ def get_llm_provider(
     else:
         provider = provider or LLMProvider(os.getenv("CUSTOMS_LLM_PROVIDER", "openai"))
         model = model or os.getenv("CUSTOMS_LLM_MODEL", "gpt-5-mini")
-    
+
     cache_key = (provider, model)
     with _clients_lock:
         if cache_key in _clients:
             return _clients[cache_key]
-            
+
         match provider:
             case LLMProvider.OPENAI:
                 client = OpenAIProvider(model=model)
@@ -476,7 +476,7 @@ def get_llm_provider(
                 client = OllamaProvider(model=model)
             case _:
                 raise ValueError(f"Unknown provider: {provider}")
-                
+
         _clients[cache_key] = client
         return client
 
@@ -493,11 +493,11 @@ def get_search_provider(config: ModelConfig = None) -> GoogleProviderWithSearch:
         model = config.model
     else:
         model = os.getenv("CUSTOMS_SEARCH_MODEL", "gemini-2.0-flash")
-    
+
     with _clients_lock:
         if model in _search_clients:
             return _search_clients[model]
-            
+
         client = GoogleProviderWithSearch(model=model)
         _search_clients[model] = client
         return client

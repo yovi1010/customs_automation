@@ -5,8 +5,8 @@ malformed SOAP responses correctly, failing closed on error.
 """
 
 import pytest
-from customs_assistant.core.duty_service import TaricDutyService
 
+from customs_assistant.core.duty_service import TaricDutyService
 
 NAMESPACED_TRUE = """\
 <?xml version="1.0" encoding="UTF-8"?>

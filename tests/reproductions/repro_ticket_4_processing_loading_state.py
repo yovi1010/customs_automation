@@ -8,7 +8,7 @@ sys.path.insert(0, str(ROOT_DIR / "src"))
 
 
 def read_file(filepath):
-    with open(filepath, "r", encoding="utf-8") as f:
+    with open(filepath, encoding="utf-8") as f:
         return f.read()
 
 

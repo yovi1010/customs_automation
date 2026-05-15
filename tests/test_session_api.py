@@ -1,11 +1,12 @@
 """Tests for CustomsAssistant session API: query_origin and deprecation shim."""
 
-import pytest
 import warnings
 from unittest.mock import AsyncMock
 
+import pytest
+
+from customs_assistant.core.models import ConfidenceLevel, OriginResult
 from customs_assistant.core.session import CustomsAssistant
-from customs_assistant.core.models import OriginResult, ConfidenceLevel
 
 
 @pytest.fixture

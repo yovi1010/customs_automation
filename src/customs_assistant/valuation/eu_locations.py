@@ -7,7 +7,6 @@ to determine whether a named place is within the EU customs territory.
 
 import re
 
-
 EU_PORTS: set[str] = {
     # Netherlands
     "rotterdam",

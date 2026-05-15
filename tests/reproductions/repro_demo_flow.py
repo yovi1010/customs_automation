@@ -20,9 +20,8 @@ Exit 0 on success, non-zero on failure.
 import asyncio
 import os
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-
 
 # Ensure project root is on sys.path
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -39,8 +38,6 @@ os.environ["CUSTOMS_USE_MOCK_LLM"] = "true"
 # is synchronous and returns a list; ECJSearchEngine.search is async.
 # close() is synchronous on both.
 import customs_assistant.classification.classifier as _classifier_mod  # noqa: E402
-from customs_assistant.classification.bti_search import BTISearchEngine as _RealBTI  # noqa: E402
-from customs_assistant.classification.ecj_search import ECJSearchEngine as _RealECJ  # noqa: E402
 
 
 class _MockBTI:
@@ -72,12 +69,12 @@ _classifier_mod.ECJSearchEngine = _MockECJ  # type: ignore[attr-defined]
 from customs_assistant.classification.classifier import TARICClassifier  # noqa: E402
 from customs_assistant.core.duty_service import TaricDutyService  # noqa: E402
 from customs_assistant.core.models import (  # noqa: E402
-    Item,
     ClassificationResult,
-    OriginRequest,
-    OriginFlowResult,
-    ValuationResult,
     ConfidenceLevel,
+    Item,
+    OriginFlowResult,
+    OriginRequest,
+    ValuationResult,
 )
 from customs_assistant.origin.engine import OriginEngine  # noqa: E402
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator  # noqa: E402
@@ -222,6 +219,7 @@ async def main() -> None:
 
     try:
         from decimal import Decimal
+
         from customs_assistant.valuation.models import ValuationInput
 
         item_for_val = Item(

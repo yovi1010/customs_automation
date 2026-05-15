@@ -1,12 +1,15 @@
-import requests
 import datetime
+
+import requests
+
 from customs_assistant.core.config import get_ecb_config
+
 
 def debug_live_fetch():
     config = get_ecb_config()
     currency = "CAD"
     date = datetime.date(2023, 9, 20)
-    
+
     # Logic from _fetch_from_ecb
     start_date = date - datetime.timedelta(days=30)
     url = config.api_url.format(currency=currency)
@@ -14,10 +17,10 @@ def debug_live_fetch():
         "startPeriod": start_date.isoformat(),
         "endPeriod": date.isoformat()
     }
-    
+
     print(f"URL: {url}")
     print(f"Params: {params}")
-    
+
     try:
         response = requests.get(url, params=params, timeout=10)
         print(f"Status Code: {response.status_code}")

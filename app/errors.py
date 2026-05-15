@@ -9,7 +9,6 @@ from __future__ import annotations
 import logging
 import traceback
 import uuid
-from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +32,7 @@ def generate_correlation_id() -> str:
     return uuid.uuid4().hex[:6]
 
 
-def friendly_message(exc: Optional[BaseException] = None) -> str:
+def friendly_message(exc: BaseException | None = None) -> str:
     """Return a sanitized, user-facing message for *exc*.
 
     The lookup walks the exception's MRO and uses the first mapping found.
@@ -58,8 +57,8 @@ def friendly_message(exc: Optional[BaseException] = None) -> str:
 def log_error(
     exc: BaseException,
     correlation_id: str,
-    logger_instance: Optional[logging.Logger] = None,
-    extra_context: Optional[str] = None,
+    logger_instance: logging.Logger | None = None,
+    extra_context: str | None = None,
 ) -> None:
     """Log the full exception with a correlation ID.
 
@@ -80,9 +79,9 @@ def log_error(
 def friendly_error(
     exc: BaseException,
     *,
-    correlation_id: Optional[str] = None,
-    logger_instance: Optional[logging.Logger] = None,
-    extra_context: Optional[str] = None,
+    correlation_id: str | None = None,
+    logger_instance: logging.Logger | None = None,
+    extra_context: str | None = None,
 ) -> tuple[str, str]:
     """Return a sanitized user message + log the full traceback.
 

@@ -1,21 +1,20 @@
-import sqlite3
-import os
 import asyncio
 import logging
-from decimal import Decimal, getcontext
+import os
+import sqlite3
 from datetime import date, datetime
-from typing import List, Optional
+from decimal import Decimal
 from uuid import uuid4
 
+from customs_assistant.core.config import get_config
 from customs_assistant.valuation.historical_goods_models import (
     HistoricalGoodRecord,
     IdenticalGoodsCriteria,
-    SimilarGoodsCriteria,
     MethodBResult,
     MethodCResult,
+    SimilarGoodsCriteria,
 )
 from customs_assistant.valuation.unit_normalizer import normalize_unit
-from customs_assistant.core.config import get_config
 
 logger = logging.getLogger(__name__)
 
@@ -147,10 +146,10 @@ class HistoricalGoodsRepository:
             created_at=datetime.fromisoformat(row[15])
         )
 
-    async def find_identical(self, criteria: IdenticalGoodsCriteria) -> Optional[MethodBResult]:
+    async def find_identical(self, criteria: IdenticalGoodsCriteria) -> MethodBResult | None:
         return await asyncio.to_thread(self._find_identical_sync, criteria)
 
-    def _find_identical_sync(self, criteria: IdenticalGoodsCriteria) -> Optional[MethodBResult]:
+    def _find_identical_sync(self, criteria: IdenticalGoodsCriteria) -> MethodBResult | None:
         # Normalize unit on read
         normalized_unit, unit_warning = normalize_unit(criteria.unit)
 
@@ -208,10 +207,10 @@ class HistoricalGoodsRepository:
 
         return best_result
 
-    async def find_similar(self, criteria: SimilarGoodsCriteria) -> Optional[MethodCResult]:
+    async def find_similar(self, criteria: SimilarGoodsCriteria) -> MethodCResult | None:
         return await asyncio.to_thread(self._find_similar_sync, criteria)
 
-    def _find_similar_sync(self, criteria: SimilarGoodsCriteria) -> Optional[MethodCResult]:
+    def _find_similar_sync(self, criteria: SimilarGoodsCriteria) -> MethodCResult | None:
         # Relaxed matching: same HS chapter (first 4 digits)
         hs_chapter = criteria.taric_code[:4]
 
@@ -277,7 +276,7 @@ class HistoricalGoodsRepository:
 
     def _check_quantity_mismatch(
         self, record_quantity: Decimal, query_quantity: Decimal, threshold_pct: float
-    ) -> Optional[str]:
+    ) -> str | None:
         """Check if query and record quantities differ beyond the threshold.
 
         Returns the UCC compliance warning if the difference exceeds threshold_pct,

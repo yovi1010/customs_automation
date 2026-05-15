@@ -7,24 +7,20 @@ import json
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
-from customs_assistant.core.models import (
-    ClassificationResult, 
-    LegalContext
-)
+from customs_assistant.core.models import ClassificationResult, LegalContext
 
 logger = logging.getLogger(__name__)
 
 
 class AuditTrailExporter:
     """Export classification decisions with legal backing."""
-    
+
     @staticmethod
     def to_json(
         classification: ClassificationResult,
         legal_context: LegalContext,
-        output_path: Optional[str] = None
+        output_path: str | None = None
     ) -> str:
         """
         Export audit trail as JSON.
@@ -61,7 +57,7 @@ class AuditTrailExporter:
                 # but usually it's in the session. Here we rely on what's passed.
                 # If classification is strictly ClassificationResult, it doesn't have 'item'.
                 # We might need to adjust if we want product details here.
-                "description": classification.description, 
+                "description": classification.description,
                 "hs_heading": classification.taric_code[:4] if classification.taric_code else ""
             },
             "legal_references": {
@@ -89,17 +85,17 @@ class AuditTrailExporter:
             },
             "audit_summary": legal_context.audit_summary
         }
-        
+
         json_output = json.dumps(audit_data, indent=2, ensure_ascii=False)
-        
+
         if output_path:
             Path(output_path).parent.mkdir(parents=True, exist_ok=True)
             with open(output_path, 'w', encoding='utf-8') as f:
                 f.write(json_output)
             logger.info(f"Audit trail saved to: {output_path}")
-        
+
         return json_output
-    
+
     @staticmethod
     def _format_classification_header(classification: ClassificationResult) -> list[str]:
         return [
@@ -144,7 +140,7 @@ class AuditTrailExporter:
             for gir in legal_context.gir_rules_applied:
                 md_lines.append(f"- {gir}")
             md_lines.append("")
-        
+
         # BTI decisions
         if legal_context.bti_decisions:
             md_lines.extend([
@@ -162,7 +158,7 @@ class AuditTrailExporter:
                     f"**Justification:** {bti.classification_justification}",
                     ""
                 ])
-        
+
         # ECJ rulings
         if legal_context.ecj_rulings:
             md_lines.extend([
@@ -178,7 +174,7 @@ class AuditTrailExporter:
                     f"[View ruling]({ecj.url})",
                     ""
                 ])
-        
+
         # Audit summary
         if legal_context.audit_summary:
             md_lines.extend([
@@ -193,7 +189,7 @@ class AuditTrailExporter:
     def to_markdown(
         classification: ClassificationResult,
         legal_context: LegalContext,
-        output_path: Optional[str] = None
+        output_path: str | None = None
     ) -> str:
         """
         Export audit trail as Markdown.
@@ -209,13 +205,13 @@ class AuditTrailExporter:
         md_lines = AuditTrailExporter._format_classification_header(classification)
         md_lines.extend(AuditTrailExporter._format_alternatives(classification))
         md_lines.extend(AuditTrailExporter._format_legal_context(legal_context))
-        
+
         md_output = "\n".join(md_lines)
-        
+
         if output_path:
             Path(output_path).parent.mkdir(parents=True, exist_ok=True)
             with open(output_path, 'w', encoding='utf-8') as f:
                 f.write(md_output)
             logger.info(f"Audit trail saved to: {output_path}")
-        
+
         return md_output

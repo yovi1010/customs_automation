@@ -2,25 +2,28 @@
 Session management and main CustomsAssistant orchestrator.
 """
 
-import uuid
 import logging
 import threading
+import uuid
 import warnings
-from typing import Optional
 from datetime import datetime, timedelta
 
-from customs_assistant.core.models import (
-    Item, SessionState, SessionStage, AssistantResponse,
-    ClassificationResult, OriginResult, ECJRuling,
-)
 from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.classification.ecj_search import ECJSearchEngine
+from customs_assistant.core.context_extractor import ContextExtractor
+from customs_assistant.core.conversation import ConversationHandler
+from customs_assistant.core.models import (
+    AssistantResponse,
+    ClassificationResult,
+    ECJRuling,
+    Item,
+    OriginResult,
+    SessionStage,
+    SessionState,
+)
+from customs_assistant.core.response_formatter import ResponseFormatter
 from customs_assistant.origin.engine import OriginEngine
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
-
-from customs_assistant.core.conversation import ConversationHandler
-from customs_assistant.core.context_extractor import ContextExtractor
-from customs_assistant.core.response_formatter import ResponseFormatter
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +38,7 @@ class CustomsAssistant:
     3. Origin: Determine preferential origin eligibility
     4. Valuation: Calculate customs value (future)
     """
-    
+
     def __init__(self, data_path: str = None):
         """Initialize the assistant with all engines."""
         self.classifier = TARICClassifier(data_path=data_path)
@@ -56,7 +59,7 @@ class CustomsAssistant:
             context_extractor=self.context_extractor,
             response_formatter=self.response_formatter
         )
-    
+
     def _cleanup_stale_sessions(self, max_age_hours: int = 2):
         """Remove sessions older than max_age_hours."""
         cutoff_time = datetime.now() - timedelta(hours=max_age_hours)
@@ -80,20 +83,20 @@ class CustomsAssistant:
             self.sessions[session_id] = SessionState(session_id=session_id)
             self._session_locks[session_id] = threading.Lock()
         return session_id
-    
-    def get_session(self, session_id: str) -> Optional[SessionState]:
+
+    def get_session(self, session_id: str) -> SessionState | None:
         """Get session by ID."""
         with self._lock:
             session = self.sessions.get(session_id)
             if session:
                 session.last_accessed = datetime.now()
             return session
-    
+
     async def process_message(
         self,
         session_id: str,
         message: str,
-        image_base64: Optional[str] = None,
+        image_base64: str | None = None,
         language: str = "en",
         active_tab: str = "classification",
     ) -> AssistantResponse:
@@ -181,11 +184,11 @@ class CustomsAssistant:
                         stage=session.stage,
                         message="Session complete. Start a new session for another query.",
                     )
-    
+
     # ========================================================================
     # Convenience methods for direct use (without session management)
     # ========================================================================
-    
+
     async def classify(
         self,
         description: str,
@@ -201,7 +204,7 @@ class CustomsAssistant:
             image_base64=image_base64,
         )
         return await self.classifier.classify(item)
-    
+
     async def search_ecj(
         self,
         taric_code: str,
@@ -209,7 +212,7 @@ class CustomsAssistant:
     ) -> list[ECJRuling]:
         """Search for relevant ECJ rulings."""
         return await self.ecj_search.search(taric_code, product_description)
-    
+
     async def query_origin(
         self,
         hs_code: str,

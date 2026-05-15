@@ -21,7 +21,6 @@ import pytest
 
 from customs_assistant.core.models import (
     ConfidenceLevel,
-    OriginFlowResult,
     OriginRequest,
     OriginResult,
 )

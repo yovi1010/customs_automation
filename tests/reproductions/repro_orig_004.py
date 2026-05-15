@@ -8,8 +8,6 @@ Tests:
 4. Context building includes 'ex' rule guidance
 """
 
-import sqlite3
-import threading
 from unittest.mock import MagicMock, patch
 
 import pytest

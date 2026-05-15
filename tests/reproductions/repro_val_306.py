@@ -6,18 +6,16 @@ the orchestrator blocks calculation instead of silently defaulting to
 date.today(), and that missing_fields / confidence are set correctly.
 """
 import asyncio
-import pytest
 from datetime import date
-from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 
-from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+import pytest
+
 from customs_assistant.core.models import (
-    InvoiceAnalysis,
     ConfidenceLevel,
-    Item,
+    InvoiceAnalysis,
 )
-from customs_assistant.valuation.models import ValuationInput
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator
 
 
 def _make_orchestrator():

@@ -7,7 +7,7 @@ auto-resolve loop termination, and bridge function integration.
 
 import asyncio
 from decimal import Decimal
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -18,12 +18,9 @@ from customs_assistant.batch.origin import (
     map_ocr_to_origin_request,
 )
 from customs_assistant.core.models import (
-    ConfidenceLevel,
     OriginFlowResult,
     OriginRequest,
-    OriginResult,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -945,7 +942,6 @@ class TestProofReviewIntegration:
     @pytest.mark.asyncio
     async def test_flagged_items_appear_in_review_subset(self):
         """Three items with mixed OCR quality: only the no-proof + agreement item is flagged."""
-        from unittest.mock import patch
         from customs_assistant.batch.classification import BatchClassifier
         from customs_assistant.batch.models import BatchJob, ProcessedLineItem, SupportingDocContext
 

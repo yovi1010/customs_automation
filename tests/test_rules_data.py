@@ -8,21 +8,21 @@ Or from e2e directory:
     python src/customs_assistant/origin/test_rules_data.py
 """
 
+from customs_assistant.core.models import (
+    ConfidenceLevel,
+    CumulationInfo,
+    OriginResult,
+    ProofOfOriginInfo,
+    ToleranceInfo,
+)
 from customs_assistant.origin.rules_data import (
+    AGREEMENT_RULES,
+    CumulationType,
     get_agreement_rules,
     get_all_agreement_slugs,
     get_cumulation_summary,
-    get_tolerance_summary,
     get_proof_summary,
-    AGREEMENT_RULES,
-    CumulationType,
-)
-from customs_assistant.core.models import (
-    CumulationInfo,
-    ToleranceInfo,
-    ProofOfOriginInfo,
-    OriginResult,
-    ConfidenceLevel,
+    get_tolerance_summary,
 )
 
 
@@ -31,10 +31,10 @@ def test_agreement_rules_data():
     print("=" * 60)
     print("TEST 1: Agreement Rules Data Completeness")
     print("=" * 60)
-    
+
     slugs = get_all_agreement_slugs()
     print(f"\n✓ Found {len(slugs)} agreements: {slugs}")
-    
+
     for slug in slugs:
         rules = get_agreement_rules(slug)
         assert rules is not None, f"Missing rules for {slug}"
@@ -45,7 +45,7 @@ def test_agreement_rules_data():
         print(f"  ✓ {slug}: cumulation={rules.cumulation.cumulation_type.value}, "
               f"tolerance={len(rules.tolerance.rules)} chapter rules, "
               f"proofs={len(rules.proof_requirements.accepted_proofs)}")
-    
+
     print("\n✓ All agreements have complete data")
 
 
@@ -54,13 +54,13 @@ def test_cumulation_types():
     print("\n" + "=" * 60)
     print("TEST 2: Cumulation Types")
     print("=" * 60)
-    
+
     cumulation_types_found = set()
-    
+
     for slug, rules in AGREEMENT_RULES.items():
         ctype = rules.cumulation.cumulation_type
         cumulation_types_found.add(ctype)
-        
+
         if ctype == CumulationType.DIAGONAL:
             assert len(rules.cumulation.partner_countries) > 2, \
                 f"{slug} diagonal should have >2 partners"
@@ -69,7 +69,7 @@ def test_cumulation_types():
                 print(f"    Zone: {rules.cumulation.diagonal_zone}")
         else:
             print(f"  ✓ {slug}: {ctype.value}")
-    
+
     print(f"\n✓ Cumulation types covered: {[t.value for t in cumulation_types_found]}")
 
 
@@ -103,9 +103,9 @@ def test_proof_of_origin_types():
     print("\n" + "=" * 60)
     print("TEST 4: Proof of Origin Types")
     print("=" * 60)
-    
+
     all_proof_types = set()
-    
+
     for slug, rules in AGREEMENT_RULES.items():
         proofs = [p.value for p in rules.proof_requirements.accepted_proofs]
         all_proof_types.update(proofs)
@@ -113,8 +113,8 @@ def test_proof_of_origin_types():
         if rules.proof_requirements.approved_exporter_threshold_eur:
             print(f"    Approved exporter threshold: {rules.proof_requirements.approved_exporter_threshold_eur}€")
         if rules.proof_requirements.rex_applicable:
-            print(f"    REX system applicable")
-    
+            print("    REX system applicable")
+
     print(f"\n✓ Proof types covered: {all_proof_types}")
 
 
@@ -123,16 +123,16 @@ def test_insufficient_operations():
     print("\n" + "=" * 60)
     print("TEST 5: Insufficient Operations")
     print("=" * 60)
-    
+
     for slug, rules in AGREEMENT_RULES.items():
         ops = rules.insufficient_operations
         print(f"  ✓ {slug}: {len(ops)} operations defined")
-        
+
         # Check for common ones that should be in all agreements
         ops_lower = [o.lower() for o in ops]
         assert any('packaging' in o or 'packing' in o for o in ops_lower), \
             f"{slug} should include packaging operations"
-    
+
     print("\n✓ All insufficient operations lists valid")
 
 
@@ -141,21 +141,21 @@ def test_summary_functions():
     print("\n" + "=" * 60)
     print("TEST 6: Summary Functions")
     print("=" * 60)
-    
+
     for slug in get_all_agreement_slugs():
         cum_sum = get_cumulation_summary(slug)
         tol_sum = get_tolerance_summary(slug)
         proof_sum = get_proof_summary(slug)
-        
+
         assert len(cum_sum) > 0, f"Empty cumulation summary for {slug}"
         assert len(tol_sum) > 0, f"Empty tolerance summary for {slug}"
         assert len(proof_sum) > 0, f"Empty proof summary for {slug}"
-        
+
         print(f"\n  {slug}:")
         print(f"    Cumulation: {cum_sum[:80]}...")
         print(f"    Tolerance: {tol_sum[:80]}...")
         print(f"    Proof: {proof_sum[:80]}...")
-    
+
     print("\n✓ All summary functions work")
 
 
@@ -164,7 +164,7 @@ def test_model_instantiation():
     print("\n" + "=" * 60)
     print("TEST 7: Model Instantiation")
     print("=" * 60)
-    
+
     # Test CumulationInfo
     cum = CumulationInfo(
         type="diagonal",
@@ -173,7 +173,7 @@ def test_model_instantiation():
         notes="Diagonal cumulation applies"
     )
     print(f"  ✓ CumulationInfo: {cum.type}, {len(cum.partner_countries)} partners")
-    
+
     # Test ToleranceInfo
     tol = ToleranceInfo(
         general_percent=10.0,
@@ -182,7 +182,7 @@ def test_model_instantiation():
         notes="Standard de minimis"
     )
     print(f"  ✓ ToleranceInfo: {len(tol.rules)} chapter rules, notes='{tol.notes}'")
-    
+
     # Test ProofOfOriginInfo
     proof = ProofOfOriginInfo(
         accepted_proofs=["EUR.1", "EUR-MED", "Origin statement on invoice"],
@@ -191,7 +191,7 @@ def test_model_instantiation():
         notes="EUR.1 for shipments over 6000 EUR"
     )
     print(f"  ✓ ProofOfOriginInfo: {len(proof.accepted_proofs)} proofs, threshold={proof.threshold_eur}")
-    
+
     # Test full OriginResult with new fields (ORIG-002: use status instead of qualifies_preferential)
     result = OriginResult(
         hs_code="8703.23",
@@ -213,7 +213,7 @@ def test_model_instantiation():
     print(f"    - insufficient_operations: {len(result.insufficient_operations)} items")
     print(f"    - warnings: {len(result.warnings)} items")
     print(f"    - is_preliminary: {result.is_preliminary}")
-    
+
     print("\n✓ All models instantiate correctly")
 
 
@@ -222,7 +222,7 @@ def main():
     print("\n" + "=" * 60)
     print("ORIGIN MODULE TEST SUITE")
     print("=" * 60)
-    
+
     try:
         test_agreement_rules_data()
         test_cumulation_types()
@@ -231,11 +231,11 @@ def main():
         test_insufficient_operations()
         test_summary_functions()
         test_model_instantiation()
-        
+
         print("\n" + "=" * 60)
         print("✅ ALL TESTS PASSED")
         print("=" * 60 + "\n")
-        
+
     except AssertionError as e:
         print(f"\n❌ TEST FAILED: {e}")
         raise

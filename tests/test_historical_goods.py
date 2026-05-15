@@ -1,8 +1,8 @@
-import pytest
+import sqlite3
 from datetime import date, timedelta
 from decimal import Decimal
-import os
-import sqlite3
+
+import pytest
 
 from customs_assistant.valuation.historical_goods import HistoricalGoodsRepository
 from customs_assistant.valuation.historical_goods_models import (
@@ -10,6 +10,7 @@ from customs_assistant.valuation.historical_goods_models import (
     IdenticalGoodsCriteria,
     SimilarGoodsCriteria,
 )
+
 
 @pytest.fixture
 def repo(tmp_path):

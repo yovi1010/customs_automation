@@ -9,20 +9,17 @@ Covers:
 - LLM context receives correct chapter-specific tolerance string
 """
 
-import sqlite3
-import threading
 from unittest.mock import MagicMock
 
 import pytest
 
+from customs_assistant.core.models import ChapterToleranceInfo
 from customs_assistant.origin.rules_data import (
     ChapterToleranceRule,
     ToleranceRules,
     get_agreement_rules,
     get_tolerance_summary,
 )
-from customs_assistant.core.models import ChapterToleranceInfo
-
 
 # ---------------------------------------------------------------------------
 # ChapterToleranceRule Model Tests
@@ -332,9 +329,9 @@ class TestOriginEngineChapterSpecificTolerance:
 
     def test_tolerance_info_populated_with_rules(self, monkeypatch):
         """Verify OriginResult includes chapter-specific tolerance rules."""
-        from customs_assistant.origin.engine import OriginEngine
-        from customs_assistant.core.models import ChapterToleranceInfo
         import asyncio
+
+        from customs_assistant.origin.engine import OriginEngine
 
         # Mock LLM to return valid JSON (async)
         async def mock_generate(*args, **kwargs):
@@ -372,8 +369,9 @@ class TestOriginEngineChapterSpecificTolerance:
 
     def test_tolerance_info_different_chapters(self, monkeypatch):
         """Verify different HS chapters get different tolerance rules."""
-        from customs_assistant.origin.engine import OriginEngine
         import asyncio
+
+        from customs_assistant.origin.engine import OriginEngine
 
         # Mock LLM to return valid JSON (async)
         async def mock_generate(*args, **kwargs):

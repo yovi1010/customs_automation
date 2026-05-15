@@ -1,9 +1,12 @@
-import pytest
 import json
-from unittest.mock import MagicMock, patch, AsyncMock
-from customs_assistant.batch.processor import BatchProcessor
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
 from customs_assistant.batch.models import UploadedInvoice
+from customs_assistant.batch.processor import BatchProcessor
 from customs_assistant.core.config import get_settings
+
 
 @pytest.fixture
 def mock_llm_provider():

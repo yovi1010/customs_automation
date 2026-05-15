@@ -3,15 +3,15 @@ Tests for transport document extraction models (Layer 1).
 Validates the data structures used to represent freight invoice extractions.
 """
 
-import pytest
 from decimal import Decimal
 
+import pytest
+
 from customs_assistant.valuation.models import (
-    TransportLeg,
     TransportInvoiceExtraction,
+    TransportLeg,
     ValuationInput,
 )
-
 
 # ============================================================================
 # TransportLeg tests

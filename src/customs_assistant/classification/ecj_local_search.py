@@ -14,17 +14,18 @@ Usage:
     results = await searcher.search("frozen beef cuts for retail sale", top_k=5)
 """
 
+import asyncio
 import json
 import logging
 import os
-import asyncio
-from pathlib import Path
-from typing import Optional, List, Dict, Any
+from dataclasses import asdict, dataclass
 from datetime import datetime
-from dataclasses import dataclass, asdict
+from pathlib import Path
+from typing import Any
+
 import httpx
-from bs4 import BeautifulSoup
 import numpy as np
+from bs4 import BeautifulSoup
 
 logger = logging.getLogger(__name__)
 
@@ -48,18 +49,18 @@ class ECJCase:
     celex: str
     title: str
     date: str
-    subject_matter: List[str]
+    subject_matter: list[str]
     summary: str  # Extracted from ruling
     full_text_url: str
-    embedding: Optional[List[float]] = None
-    
+    embedding: list[float] | None = None
+
     def to_dict(self) -> dict:
         d = asdict(self)
         # Convert embedding to list for JSON serialization
         if d['embedding'] is not None:
             d['embedding'] = list(d['embedding'])
         return d
-    
+
     @classmethod
     def from_dict(cls, d: dict) -> 'ECJCase':
         return cls(**d)
@@ -74,11 +75,11 @@ class ECJLocalSearch:
     - Per-query cost: ~$0.00002 (one embedding)
     - vs LLM search: ~$0.01-0.10 per query
     """
-    
+
     def __init__(
         self,
-        data_dir: Optional[Path] = None,
-        openai_api_key: Optional[str] = None,
+        data_dir: Path | None = None,
+        openai_api_key: str | None = None,
         embedding_model: str = "text-embedding-3-small",
     ):
         """
@@ -91,47 +92,47 @@ class ECJLocalSearch:
         """
         self.data_dir = Path(data_dir or DEFAULT_DATA_DIR)
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        
+
         self.openai_api_key = openai_api_key or os.getenv("OPENAI_API_KEY")
         self.embedding_model = embedding_model
-        
-        self._cases: List[ECJCase] = []
-        self._embeddings: Optional[np.ndarray] = None
+
+        self._cases: list[ECJCase] = []
+        self._embeddings: np.ndarray | None = None
         self._loaded = False
-    
+
     @property
     def index_path(self) -> Path:
         return self.data_dir / "ecj_cases.json"
-    
+
     @property
     def embeddings_path(self) -> Path:
         return self.data_dir / "ecj_embeddings.npy"
-    
+
     @property
     def metadata_path(self) -> Path:
         return self.data_dir / "ecj_metadata.json"
-    
+
     def _load_index(self):
         """Load the index from disk."""
         if self._loaded:
             return
-            
+
         if not self.index_path.exists():
             logger.warning(f"No index found at {self.index_path}. Run --build first.")
             self._loaded = True
             return
-        
+
         logger.info(f"Loading ECJ index from {self.data_dir}")
-        
+
         # Load cases
-        with open(self.index_path, 'r') as f:
+        with open(self.index_path) as f:
             cases_data = json.load(f)
             self._cases = [ECJCase.from_dict(c) for c in cases_data]
-        
+
         # Load embeddings
         if self.embeddings_path.exists():
             self._embeddings = np.load(self.embeddings_path)
-            
+
             # Validate sync between embeddings and metadata
             if self._embeddings is not None and len(self._cases) != self._embeddings.shape[0]:
                 logger.error(
@@ -139,18 +140,18 @@ class ECJLocalSearch:
                     f"{self._embeddings.shape[0]} embeddings. Truncating embeddings to match."
                 )
                 self._embeddings = self._embeddings[:len(self._cases)]
-        
+
         self._loaded = True
         logger.info(f"Loaded {len(self._cases)} cases with embeddings")
-    
+
     async def search(
         self,
         query: str,
         top_k: int = 5,
         min_similarity: float = 0.3,
-        hs_code: Optional[str] = None,
+        hs_code: str | None = None,
         hs_code_boost: float = 0.15,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """
         Search for relevant ECJ rulings using hybrid semantic + HS code matching.
         
@@ -165,22 +166,22 @@ class ECJLocalSearch:
             List of relevant cases with similarity scores
         """
         self._load_index()
-        
+
         if not self._cases or self._embeddings is None:
             logger.warning("No index available. Run --build first.")
             return []
-        
+
         # Get query embedding
         query_embedding = await self._get_embedding(query)
         if query_embedding is None:
             return []
-        
+
         # Compute cosine similarities
         query_vec = np.array(query_embedding)
         similarities = np.dot(self._embeddings, query_vec) / (
             np.linalg.norm(self._embeddings, axis=1) * np.linalg.norm(query_vec)
         )
-        
+
         # Apply HS code boosting if provided
         if hs_code:
             hs_code_clean = hs_code.replace(".", "").replace(" ", "")
@@ -190,12 +191,12 @@ class ECJLocalSearch:
                 hs_code_clean[:4],  # Heading (e.g., "8471")
                 hs_code_clean[:6],  # Subheading (e.g., "847130")
             ]
-            
+
             boost_counts = {prefix: 0 for prefix in hs_prefixes}
             for idx, case in enumerate(self._cases):
                 # Check if any HS prefix appears in the case title or summary
                 text_to_search = (case.title + " " + case.summary).lower()
-                
+
                 # Apply graduated boost based on specificity
                 for i, prefix in enumerate(hs_prefixes):
                     if prefix in text_to_search:
@@ -204,27 +205,27 @@ class ECJLocalSearch:
                         similarities[idx] = min(1.0, similarities[idx] + boost)
                         boost_counts[prefix] += 1
                         break  # Apply only the most specific match
-            
+
             for prefix, count in boost_counts.items():
                 if count > 0:
                     logger.debug(f"Boosted {count} cases for HS match {prefix}")
-        
+
         # Get top-k results above threshold
         top_indices = np.argsort(similarities)[::-1][:top_k * 2]  # Get extra for filtering
-        
+
         results = []
         seen_celex = set()
         for idx in top_indices:
             if similarities[idx] < min_similarity:
                 continue
-                
+
             case = self._cases[idx]
-            
+
             # Avoid duplicate CELEXes from appearing
             if case.celex in seen_celex:
                 continue
             seen_celex.add(case.celex)
-            
+
             results.append({
                 "celex": case.celex,
                 "title": case.title,
@@ -233,18 +234,18 @@ class ECJLocalSearch:
                 "url": case.full_text_url,
                 "similarity": float(similarities[idx]),
             })
-            
+
             if len(results) >= top_k:
                 break
-        
+
         return results
-    
-    async def _get_embedding(self, text: str) -> Optional[List[float]]:
+
+    async def _get_embedding(self, text: str) -> list[float] | None:
         """Get embedding from OpenAI."""
         if not self.openai_api_key:
             logger.error("No OpenAI API key configured")
             return None
-        
+
         async with httpx.AsyncClient() as client:
             response = await client.post(
                 "https://api.openai.com/v1/embeddings",
@@ -258,15 +259,15 @@ class ECJLocalSearch:
             response.raise_for_status()
             data = response.json()
             return data["data"][0]["embedding"]
-    
+
     # =========================================================================
     # Index Building
     # =========================================================================
-    
+
     async def build_index(
         self,
-        subjects: Optional[List[str]] = None,
-        limit: Optional[int] = None,
+        subjects: list[str] | None = None,
+        limit: int | None = None,
         skip_existing: bool = True,
     ) -> int:
         """
@@ -281,43 +282,43 @@ class ECJLocalSearch:
             Number of new cases added
         """
         subjects = subjects or CUSTOMS_SUBJECTS
-        
+
         logger.info("Fetching ECJ cases from SPARQL endpoint...")
         cases_metadata = await self._fetch_cases_sparql(subjects, limit)
         logger.info(f"Found {len(cases_metadata)} cases")
-        
+
         # Load existing cases if doing incremental update
         existing_celex = set()
         if skip_existing and self.index_path.exists():
             self._load_index()
             existing_celex = {c.celex for c in self._cases}
             logger.info(f"Skipping {len(existing_celex)} existing cases")
-        
+
         # Filter to new cases
         new_cases_meta = [c for c in cases_metadata if c['celex'] not in existing_celex]
         logger.info(f"Processing {len(new_cases_meta)} new cases")
-        
+
         if not new_cases_meta:
             logger.info("No new cases to process")
             return 0
-        
+
         # Save a copy of the original cases
         original_cases = list(self._cases)
-        
+
         # Fetch content and create embeddings
         new_cases = []
         for i, meta in enumerate(new_cases_meta):
             logger.info(f"Processing {i+1}/{len(new_cases_meta)}: {meta['celex']}")
-            
+
             # Fetch ruling text
             text = await self._fetch_ruling_text(meta['celex'])
             if not text:
                 logger.warning(f"Could not fetch text for {meta['celex']}")
                 continue
-            
+
             # Extract summary (first ~500 chars of substantive text)
             summary = self._extract_summary(text)
-            
+
             # Create case object
             case = ECJCase(
                 celex=meta['celex'],
@@ -327,17 +328,17 @@ class ECJLocalSearch:
                 summary=summary,
                 full_text_url=f"https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:{meta['celex']}",
             )
-            
+
             # Get embedding
             embed_text = f"{case.title}\n\n{case.summary}"
             embedding = await self._get_embedding(embed_text)
             if embedding:
                 case.embedding = embedding
                 new_cases.append(case)
-            
+
             # Rate limiting - be nice to the APIs
             await asyncio.sleep(0.5)
-            
+
             # Incremental save every 50 cases
             if (len(new_cases) % 50 == 0):
                 # We need to take care not to add the same ones multiple times in self._cases
@@ -346,25 +347,25 @@ class ECJLocalSearch:
                 all_cases = original_cases + new_cases
                 self._save_index(all_cases)
                 logger.info(f"Incremental save: {len(all_cases)} total cases")
-        
+
         # Merge with existing and save
         all_cases = self._cases + new_cases
         self._save_index(all_cases)
-        
+
         logger.info(f"Added {len(new_cases)} new cases. Total: {len(all_cases)}")
         return len(new_cases)
-    
+
     async def _fetch_cases_sparql(
         self,
-        subjects: List[str],
-        limit: Optional[int] = None,
-    ) -> List[Dict[str, Any]]:
+        subjects: list[str],
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
         """Fetch case metadata from SPARQL endpoint."""
-        
+
         # Build subject filter
         subject_values = " ".join(f"<{s}>" for s in subjects)
         limit_clause = f"LIMIT {limit}" if limit else ""
-        
+
         query = f"""
 PREFIX cdm: <http://publications.europa.eu/ontology/cdm#>
 PREFIX cmr: <http://publications.europa.eu/ontology/cdm/cmr#>
@@ -387,7 +388,7 @@ WHERE {{
 ORDER BY DESC(?date)
 {limit_clause}
 """
-        
+
         async with httpx.AsyncClient() as client:
             response = await client.get(
                 SPARQL_ENDPOINT,
@@ -396,7 +397,7 @@ ORDER BY DESC(?date)
             )
             response.raise_for_status()
             data = response.json()
-        
+
         cases = []
         for binding in data["results"]["bindings"]:
             # Prefer expression title, fallback to work title
@@ -410,93 +411,93 @@ ORDER BY DESC(?date)
                 "date": binding.get("date", {}).get("value", "")[:10] if binding.get("date") else "",
                 "subjects": subjects,
             })
-        
+
         return cases
-    
-    async def _fetch_ruling_text(self, celex: str) -> Optional[str]:
+
+    async def _fetch_ruling_text(self, celex: str) -> str | None:
         """Fetch the full text of a ruling from EUR-Lex."""
         url = f"https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:{celex}"
-        
+
         try:
             async with httpx.AsyncClient() as client:
                 response = await client.get(url, timeout=30, follow_redirects=True)
                 if response.status_code != 200:
                     return None
-                
+
                 soup = BeautifulSoup(response.text, 'html.parser')
-                
+
                 # Remove script and style elements
                 for element in soup(['script', 'style', 'nav', 'header', 'footer']):
                     element.decompose()
-                
+
                 # Get text content
                 text = soup.get_text(separator='\n', strip=True)
                 return text
-                
+
         except Exception as e:
             logger.error(f"Error fetching {celex}: {e}")
             return None
-    
+
     def _extract_summary(self, text: str, max_length: int = 1000) -> str:
         """Extract a summary from the ruling text."""
         # Try to find the "Grounds" or "Legal context" section
         lines = text.split('\n')
         summary_lines = []
         in_content = False
-        
+
         for line in lines:
             line = line.strip()
             if not line:
                 continue
-            
+
             # Skip header/navigation content
             if any(skip in line.lower() for skip in ['cookie', 'menu', 'navigation', 'skip to']):
                 continue
-            
+
             # Start capturing after we see substantive content
             if any(start in line for start in ['Grounds', 'Legal context', 'Judgment', 'Opinion']):
                 in_content = True
-            
+
             if in_content or len(summary_lines) > 5:  # Start capturing after initial headers
                 summary_lines.append(line)
-                
+
             if sum(len(l) for l in summary_lines) > max_length:
                 break
-        
+
         summary = ' '.join(summary_lines)
         if len(summary) <= max_length:
             return summary
-        
+
         # Smart truncation: find sentence or word boundary
         truncated = summary[:max_length]
         for sep in ['. ', '! ', '? ']:
             last_sep = truncated.rfind(sep)
             if last_sep > max_length * 0.5:
                 return truncated[:last_sep + 1]
-        
+
         last_space = truncated.rfind(' ')
         if last_space > max_length * 0.6:
             return truncated[:last_space] + "..."
         return truncated + "..."
-    
-    def _save_index(self, cases: List[ECJCase]):
+
+    def _save_index(self, cases: list[ECJCase]):
         """Save the index to disk."""
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        
+
         # Save cases (without embeddings in JSON for readability)
         cases_data = []
         embeddings = []
-        
+
         for case in cases:
             case_dict = case.to_dict()
             if case.embedding:
                 embeddings.append(case.embedding)
                 case_dict['embedding'] = None  # Don't store in JSON
             cases_data.append(case_dict)
-        
+
         with open(self.index_path, 'w') as f:
             json.dump(cases_data, f, indent=2)
-        
+
         # Save embeddings as numpy array
         if embeddings:
             embeddings_arr = np.array(embeddings)
@@ -504,7 +505,7 @@ ORDER BY DESC(?date)
                 f"Cannot save: {len(cases)} cases vs {embeddings_arr.shape[0]} embeddings"
             )
             np.save(self.embeddings_path, embeddings_arr)
-        
+
         # Save metadata
         metadata = {
             "created_at": datetime.now().isoformat(),
@@ -514,23 +515,23 @@ ORDER BY DESC(?date)
         }
         with open(self.metadata_path, 'w') as f:
             json.dump(metadata, f, indent=2)
-        
+
         self._cases = cases
         self._embeddings = np.array(embeddings) if embeddings else None
         self._loaded = True
-        
+
         logger.info(f"Saved index with {len(cases)} cases to {self.data_dir}")
-    
-    def get_stats(self) -> Dict[str, Any]:
+
+    def get_stats(self) -> dict[str, Any]:
         """Get statistics about the index."""
         self._load_index()
-        
+
         if not self.metadata_path.exists():
             return {"status": "no_index"}
-        
-        with open(self.metadata_path, 'r') as f:
+
+        with open(self.metadata_path) as f:
             metadata = json.load(f)
-        
+
         return {
             "status": "ready",
             "num_cases": len(self._cases),
@@ -546,26 +547,26 @@ ORDER BY DESC(?date)
 
 async def main():
     import argparse
-    
+
     parser = argparse.ArgumentParser(description="ECJ Local Search Index Builder")
     parser.add_argument("--build", action="store_true", help="Build/update the index")
     parser.add_argument("--stats", action="store_true", help="Show index statistics")
     parser.add_argument("--search", type=str, help="Search query")
     parser.add_argument("--limit", type=int, help="Limit number of cases (for testing)")
     parser.add_argument("--data-dir", type=str, help="Data directory path")
-    
+
     args = parser.parse_args()
-    
+
     # Configure logging
     logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
-    
+
     data_dir = Path(args.data_dir) if args.data_dir else None
     searcher = ECJLocalSearch(data_dir=data_dir)
-    
+
     if args.stats:
         stats = searcher.get_stats()
         print(json.dumps(stats, indent=2))
-    
+
     elif args.build:
         print("Building ECJ index...")
         print("This will:")
@@ -573,14 +574,14 @@ async def main():
         print("  2. Download ruling text for each case")
         print("  3. Generate OpenAI embeddings")
         print()
-        
+
         count = await searcher.build_index(limit=args.limit)
         print(f"\nDone! Added {count} cases to index.")
-        
+
         stats = searcher.get_stats()
         print(f"Total cases: {stats['num_cases']}")
         print(f"Index location: {stats['data_dir']}")
-    
+
     elif args.search:
         results = await searcher.search(args.search)
         print(f"\nFound {len(results)} relevant cases:\n")
@@ -589,7 +590,7 @@ async def main():
             print(f"           {r['title'][:80]}...")
             print(f"           {r['url']}")
             print()
-    
+
     else:
         parser.print_help()
 

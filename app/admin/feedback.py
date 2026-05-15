@@ -6,7 +6,6 @@ Shows aggregated feedback stats and individual entries.
 """
 
 import os
-from starlette.responses import RedirectResponse
 
 from fasthtml.common import *
 

@@ -6,59 +6,57 @@ Orchestrates the customs valuation process, handling:
 4. Fallback logic when primary methods fail.
 """
 
-import logging
-import json
 import hashlib
+import logging
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from datetime import date, timedelta, datetime, timezone
-from typing import Optional, List, Dict, Any, Union
+from typing import Any
 
+from customs_assistant.core.config import get_config, get_valuation_config
+from customs_assistant.core.duty_service import TaricDutyService
+from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.models import (
-    InvoiceAnalysis,
-    ValuationResult,
-    ValuationBreakdown,
-    ValuationStep,
     ConfidenceLevel,
+    InvoiceAnalysis,
     Item,
+    ValuationBreakdown,
+    ValuationResult,
+    ValuationStep,
 )
-from customs_assistant.valuation.models import (
-    ValuationInput,
-    MethodNotApplicable,
-    Additions,
-    Deductions,
-    DeductiveValueInput,
-    ComputedValueInput,
-    TransferPricingRequiredError,
-    LineItemApportionment,
-)
-from customs_assistant.valuation.calculator import ValuationCalculator
 from customs_assistant.valuation.apportionment import (
     ApportionmentLine,
     apportion_auto,
 )
+from customs_assistant.valuation.calculator import ValuationCalculator
 from customs_assistant.valuation.historical_goods import HistoricalGoodsRepository
 from customs_assistant.valuation.historical_goods_models import (
     HistoricalGoodRecord,
     IdenticalGoodsCriteria,
-    SimilarGoodsCriteria,
     MethodBResult,
-    MethodCResult
+    MethodCResult,
+    SimilarGoodsCriteria,
 )
-from customs_assistant.core.duty_service import TaricDutyService
 from customs_assistant.valuation.incoterm_preprocessor import IncotermPreprocessor
-from customs_assistant.valuation.unit_normalizer import normalize_unit
-from customs_assistant.core.llm_providers import get_llm_provider
-from customs_assistant.core.config import get_valuation_config, get_config
+from customs_assistant.valuation.models import (
+    Additions,
+    ComputedValueInput,
+    Deductions,
+    DeductiveValueInput,
+    MethodNotApplicable,
+    TransferPricingRequiredError,
+    TransportInvoiceExtraction,
+    ValuationInput,
+)
 from customs_assistant.valuation.prompts import (
-    INVOICE_ANALYSIS_PROMPT,
     CLARIFICATION_PROMPT,
-    RELATIONSHIP_ASSESSMENT_PROMPT,
-    TRANSFER_PRICING_USER_PROMPT,
-    MISSING_DATA_EXTRACTION_PROMPT,
+    INVOICE_ANALYSIS_PROMPT,
     METHOD_D_EXTRACTION_PROMPT,
     METHOD_E_EXTRACTION_PROMPT,
+    MISSING_DATA_EXTRACTION_PROMPT,
+    RELATIONSHIP_ASSESSMENT_PROMPT,
+    TRANSFER_PRICING_USER_PROMPT,
 )
-from customs_assistant.valuation.models import TransportInvoiceExtraction
+from customs_assistant.valuation.unit_normalizer import normalize_unit
 
 logger = logging.getLogger(__name__)
 
@@ -75,16 +73,16 @@ class ValuationOrchestrator:
 
     def __init__(
         self,
-        calculator: Optional[ValuationCalculator] = None,
-        historical_repo: Optional[HistoricalGoodsRepository] = None,
-        duty_service: Optional[TaricDutyService] = None,
+        calculator: ValuationCalculator | None = None,
+        historical_repo: HistoricalGoodsRepository | None = None,
+        duty_service: TaricDutyService | None = None,
         llm_provider: Any = None
     ):
         self.calculator = calculator or ValuationCalculator()
         self.historical_repo = historical_repo or HistoricalGoodsRepository()
         self.duty_service = duty_service or TaricDutyService()
         self.incoterm_preprocessor = IncotermPreprocessor()
-        
+
         # Initialize LLM provider lazily if not provided
         self._llm_provider = llm_provider
         self._config = get_valuation_config()
@@ -107,7 +105,7 @@ class ValuationOrchestrator:
         Analyze invoice text using LLM to extract structured data and Identify missing fields.
         """
         prompt = INVOICE_ANALYSIS_PROMPT.format(invoice_text=invoice_text[:15000]) # Truncate if too long
-        
+
         try:
             response_json = await self.llm_provider.generate_json(prompt, temperature=0.0)
             # Normalize and validate JSON
@@ -153,7 +151,7 @@ class ValuationOrchestrator:
             )
 
     @staticmethod
-    def _try_parse_date(date_str: str) -> Optional[date]:
+    def _try_parse_date(date_str: str) -> date | None:
         """Attempt to parse a date string in common formats."""
         for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"):
             try:
@@ -162,7 +160,7 @@ class ValuationOrchestrator:
                 continue
         return None
 
-    async def assess_relationship_justification(self, user_justification: str) -> Dict[str, Any]:
+    async def assess_relationship_justification(self, user_justification: str) -> dict[str, Any]:
         """
         Assess whether a related-party relationship EXISTS using LLM.
 
@@ -189,12 +187,12 @@ class ValuationOrchestrator:
         """
         if not analysis.missing_fields:
             return ""
-            
+
         prompt = CLARIFICATION_PROMPT.format(
             missing_fields=", ".join(analysis.missing_fields),
             context_summary=context_summary
         )
-        
+
         try:
             return await self.llm_provider.generate(prompt, temperature=0.0)
         except Exception as e:
@@ -206,10 +204,10 @@ class ValuationOrchestrator:
         Update analysis with data extracted from user's response.
         """
         prompt = MISSING_DATA_EXTRACTION_PROMPT.format(user_response=user_response)
-        
+
         try:
             updates = await self.llm_provider.generate_json(prompt, temperature=0.0)
-            
+
             # Prepare update dictionary
             update_data = {}
             for field in [
@@ -218,7 +216,7 @@ class ValuationOrchestrator:
             ]:
                 if updates.get(field) is not None:
                     update_data[field] = updates[field]
-            
+
             # Merge nested dictionaries (additions/deductions)
             if updates.get("detected_additions"):
                 current_additions = analysis.detected_additions.copy()
@@ -288,7 +286,7 @@ class ValuationOrchestrator:
             logger.error(f"Error collecting missing data: {e}")
             if "BLOCKED" in str(e) or isinstance(e, TransferPricingRequiredError):
                 raise
-            raise ValueError(f"Failed to process missing data: {str(e)}")
+            raise ValueError(f"Failed to process missing data: {e!s}")
 
     def apply_transport_data(
         self,
@@ -370,7 +368,7 @@ class ValuationOrchestrator:
     def _create_valuation_input(self, analysis: InvoiceAnalysis) -> ValuationInput:
         """Construct ValuationInput from InvoiceAnalysis."""
         # Convert date string to date object
-        inv_date: Optional[date] = None
+        inv_date: date | None = None
         if analysis.invoice_date:
             parsed = ValuationOrchestrator._try_parse_date(str(analysis.invoice_date))
             if parsed is not None:
@@ -393,7 +391,7 @@ class ValuationOrchestrator:
                 norm_key = key.lower().replace(" ", "_").replace("-", "_")
                 if hasattr(additions, norm_key):
                     setattr(additions, norm_key, Decimal(str(val)))
-        
+
         # Map deductions
         deductions = Deductions()
         if analysis.detected_deductions:
@@ -401,7 +399,7 @@ class ValuationOrchestrator:
                 norm_key = key.lower().replace(" ", "_").replace("-", "_")
                 if hasattr(deductions, norm_key):
                     setattr(deductions, norm_key, Decimal(str(val)))
-        
+
         # VAL-106: Block calculation when base price is missing, zero, or negative.
         # A zero/missing price silently produces a €0 customs declaration —
         # a compliance risk exposing importers to post-clearance recovery.
@@ -430,7 +428,7 @@ class ValuationOrchestrator:
 
     async def calculate(
         self,
-        input_data: Union[ValuationInput, InvoiceAnalysis],
+        input_data: ValuationInput | InvoiceAnalysis,
         item_info: Item
     ) -> ValuationResult:
         """
@@ -456,14 +454,14 @@ class ValuationOrchestrator:
             )
             self._stamp_result(result)
             return result
-            
+
         # Enrich with Incoterm Preprocessor (adds freight/insurance based on Incoterm)
         val_input = self.incoterm_preprocessor.enrich(val_input)
 
         # MVP-202: Multi-line apportionment (UCC IA Art. 138)
         # When >1 line item, apportion freight/insurance/loading/brokerage
         # proportionally instead of applying the full amount to each line.
-        apportioned_share: Optional[Decimal] = None
+        apportioned_share: Decimal | None = None
         if val_input.line_items and len(val_input.line_items) > 1:
             apportioned_share, method = self._apportion_costs_for_line(
                 val_input, line_index=0
@@ -508,13 +506,13 @@ class ValuationOrchestrator:
 
         try:
             result = await self.calculator.calculate(val_input)
-            
+
             if isinstance(result, ValuationResult):
                 core_result = result
                 # Ensure notes are populated with extra info if needed
                 if not core_result.notes:
                     core_result.notes = []
-                
+
                 # Add preprocessor warnings to notes
                 for warning in val_input.warnings:
                     core_result.notes.append(f"WARNING: {warning}")
@@ -530,7 +528,7 @@ class ValuationOrchestrator:
             logger.info("Attempting Method B (Identical Goods)...")
             # Ensure we have TARIC code and country from item
             taric_code = getattr(item_info, 'taric_code', None)
-            
+
             if not taric_code:
                  logger.warning("Method B skipped: missing TARIC code.")
             else:
@@ -594,7 +592,7 @@ class ValuationOrchestrator:
                             "Historical match was not filtered by commercial level (wholesale/retail/distributor/end_user). "
                             "UCC compliance requires commercial level comparability."
                         )
-        
+
         # --- Method D/E: Determine order per UCC Art. 74(1) ---
         # When Methods A/B/C fail, the orchestrator signals which method
         # data is needed next. The conversation handler detects the sentinel
@@ -619,7 +617,7 @@ class ValuationOrchestrator:
                     model_id=self._model_id,
                     prompt_sha=self._prompt_sha,
                     taric_version=self._taric_version,
-                    decided_at=datetime.now(timezone.utc),
+                    decided_at=datetime.now(UTC),
                 )
             else:
                 core_result = ValuationResult(
@@ -639,7 +637,7 @@ class ValuationOrchestrator:
                     model_id=self._model_id,
                     prompt_sha=self._prompt_sha,
                     taric_version=self._taric_version,
-                    decided_at=datetime.now(timezone.utc),
+                    decided_at=datetime.now(UTC),
                 )
 
         # --- Method F: Fall-back / Reasonable Means (UCC Article 74(3)) ---
@@ -1060,7 +1058,10 @@ class ValuationOrchestrator:
             if duty_rate_float == -1.0:
                 # Specific / compound duty — use DutyExpression if available
                 if duty_result.duty_expression:
-                    from customs_assistant.core.duty_expression import display_duty_expression, format_duty_expression_with_guidance
+                    from customs_assistant.core.duty_expression import (
+                        display_duty_expression,
+                        format_duty_expression_with_guidance,
+                    )
 
                     expr = duty_result.duty_expression
                     display = display_duty_expression(expr)
@@ -1113,16 +1114,16 @@ class ValuationOrchestrator:
 
     def _convert_historical_result(
         self,
-        historical_result: Union[MethodBResult, MethodCResult],
+        historical_result: MethodBResult | MethodCResult,
         target_currency: str = "EUR",
         invoice_date: date = None,
-        query_qty: Optional[Decimal] = None,
-        query_unit: Optional[str] = None,
+        query_qty: Decimal | None = None,
+        query_unit: str | None = None,
     ) -> ValuationResult:
         """Convert a historical finding into a valuation result, handling currency conversion."""
-        
+
         value_eur = historical_result.adjusted_value_eur
-        
+
         final_value = value_eur
         if target_currency != "EUR" and invoice_date:
             try:
@@ -1132,7 +1133,7 @@ class ValuationOrchestrator:
             except Exception as e:
                 logger.warning(f"Failed to convert historical value to {target_currency}: {e}")
                 target_currency = "EUR"
-        
+
         hist_qty = historical_result.matched_record.quantity
         hist_unit = historical_result.matched_record.unit
         notes = [
@@ -1171,7 +1172,7 @@ class ValuationOrchestrator:
             model_id=self._model_id,
             prompt_sha=self._prompt_sha,
             taric_version=self._taric_version,
-            decided_at=datetime.now(timezone.utc),
+            decided_at=datetime.now(UTC),
         )
 
     def _append_origin_mismatch_warning(
@@ -1200,7 +1201,7 @@ class ValuationOrchestrator:
     def _apportion_costs_for_line(
         val_input: ValuationInput,
         line_index: int = 0,
-    ) -> tuple[Optional[Decimal], str]:
+    ) -> tuple[Decimal | None, str]:
         """Apportion auxiliary costs across multi-line items for a specific line.
 
         Uses apportion_auto (weight priority, value fallback) to distribute
@@ -1215,7 +1216,6 @@ class ValuationOrchestrator:
             Tuple of (share_amount, method_name). share_amount is None if
             apportionment was not possible.
         """
-        from decimal import Decimal as _Decimal
 
         auxiliary_total = (
             val_input.additions.transport_to_border
@@ -1263,7 +1263,7 @@ class ValuationOrchestrator:
         result.model_id = self._model_id
         result.prompt_sha = self._prompt_sha
         result.taric_version = self._taric_version
-        result.decided_at = datetime.now(timezone.utc)
+        result.decided_at = datetime.now(UTC)
 
     async def generate_valuation_response(self, result: ValuationResult) -> str:
         """
@@ -1287,5 +1287,5 @@ Breakdown:
             msg += "\n**Notes:**\n"
             for note in result.notes:
                 msg += f"- {note}\n"
-                
+
         return msg.strip()

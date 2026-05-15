@@ -6,7 +6,6 @@ Validates that:
 - Specific duty computation works when a matching quantity is provided.
 """
 
-import pytest
 from decimal import Decimal
 
 from customs_assistant.core.duty_expression import (
@@ -15,10 +14,8 @@ from customs_assistant.core.duty_expression import (
     compute_specific_duty,
     display_duty_expression,
     format_duty_expression_with_guidance,
-    parse_duty_expression_from_measure,
     parse_all_duty_expressions,
 )
-
 
 # ---------------------------------------------------------------------------
 # XML fixtures for parsing tests

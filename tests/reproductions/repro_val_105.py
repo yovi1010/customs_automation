@@ -5,12 +5,13 @@ Reproduction test: verifies that _enrich_with_duty does NOT default to 0.0
 when TARIC lookup returns None or raises an exception.
 """
 import asyncio
-import pytest
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 
-from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+import pytest
+
 from customs_assistant.core.models import ValuationResult
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator
 
 
 def _make_result() -> ValuationResult:

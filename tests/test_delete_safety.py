@@ -10,9 +10,8 @@ Validates that the ``safe_delete`` wrapper correctly:
 from typing import Any
 
 import pytest
-from unittest.mock import MagicMock
 
-from app.db.safe_delete import safe_delete, UnsafeDeleteError
+from app.db.safe_delete import UnsafeDeleteError, safe_delete
 
 
 class FakeDB:

@@ -7,25 +7,15 @@ import asyncio
 import base64
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Optional
-from pydantic import BaseModel, Field
 
 from mistralai import Mistral
-import os
+from pydantic import BaseModel, Field
 
+from customs_assistant.valuation.eu_locations import EU_ENTRY_POINTS, EU_PORTS
 from customs_assistant.valuation.models import TransportInvoiceExtraction, TransportLeg
-from customs_assistant.valuation.eu_locations import EU_PORTS, EU_ENTRY_POINTS
-from customs_assistant.valuation.document_models import (
-    CMRExtraction,
-    BillOfLadingExtraction,
-    AirWaybillExtraction,
-    OriginCertificateExtraction,
-    CertificateOfOriginExtraction,
-    PhytosanitaryExtraction,
-    InsuranceCertificateExtraction,
-    OtherDocumentExtraction,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -47,8 +37,8 @@ class InvoiceHeader(BaseModel):
     invoiceDate: str = ""
     currency: str = ""
     incoterm: str = ""  # "NOT_FOUND" if missing
-    receiver: Optional[PartyInfo] = None
-    issuer: Optional[PartyInfo] = None
+    receiver: PartyInfo | None = None
+    issuer: PartyInfo | None = None
 
 
 class LineItem(BaseModel):
@@ -260,21 +250,21 @@ class DocumentIngestion:
     1. OCR → markdown (preserves raw content for audit)
     2. LLM → structured JSON (with validation)
     """
-    
-    def __init__(self, api_key: Optional[str] = None):
+
+    def __init__(self, api_key: str | None = None):
         self.api_key = api_key or os.environ.get("MISTRAL_API_KEY")
         if not self.api_key:
             raise ValueError("MISTRAL_API_KEY required")
         self.client = Mistral(api_key=self.api_key)
-    
+
     def _get_document_payload(self, file_path: str) -> dict:
         """Create document payload for Mistral OCR based on file type."""
         path = Path(file_path)
         ext = path.suffix.lower().lstrip('.')
-        
+
         with open(file_path, "rb") as f:
             base64_data = base64.b64encode(f.read()).decode('utf-8')
-        
+
         if ext == 'pdf':
             return {
                 "type": "document_url",
@@ -288,7 +278,7 @@ class DocumentIngestion:
             }
         else:
             raise ValueError(f"Unsupported file type: {ext}. Use PDF, PNG, or JPEG.")
-    
+
     async def ocr_document(self, file_path: str) -> tuple[str, int, list[str]]:
         """
         Run OCR on document and return markdown content with tables embedded.
@@ -300,9 +290,9 @@ class DocumentIngestion:
                 - per_page_markdowns: list of markdown strings, one per page
         """
         logger.info(f"Processing document: {file_path}")
-        
+
         document = self._get_document_payload(file_path)
-        
+
         response = await asyncio.to_thread(
             self.client.ocr.process,
             model="mistral-ocr-latest",
@@ -312,7 +302,7 @@ class DocumentIngestion:
             extract_header=True,
             extract_footer=True
         )
-        
+
         # Build markdown with tables embedded, keeping per-page results
         per_page_markdowns = []
         for page in response.pages:
@@ -323,7 +313,7 @@ class DocumentIngestion:
             page_md = f"{header}\n\n{page.markdown}" if header else page.markdown
             if footer:
                 page_md = f"{page_md}\n\n{footer}"
-            
+
             # Replace table placeholders with actual table content
             if page.tables:
                 for table in page.tables:
@@ -331,15 +321,15 @@ class DocumentIngestion:
                     # Convert HTML table to markdown-friendly format or keep as HTML
                     table_content = f"\n\n<!-- TABLE: {table.id} -->\n{table.content}\n<!-- END TABLE -->\n\n"
                     page_md = page_md.replace(placeholder, table_content)
-            
+
             per_page_markdowns.append(page_md)
-        
+
         markdown = "\n\n".join(per_page_markdowns)
         pages = response.usage_info.pages_processed
-        
+
         logger.info(f"OCR complete: {pages} pages processed")
         return markdown, pages, per_page_markdowns
-    
+
     async def extract_invoice_data(self, markdown: str) -> dict:
         """
         Extract structured invoice data from markdown using LLM.
@@ -359,16 +349,16 @@ IMPORTANT RULES:
 Document content:
 {markdown}
 """
-        
+
         response = await asyncio.to_thread(
             self.client.chat.complete,
             model="mistral-small-latest",
             messages=[{"role": "user", "content": extraction_prompt}],
             response_format=INVOICE_SCHEMA
         )
-        
+
         return json.loads(response.choices[0].message.content)
-    
+
     def validate_extraction(self, extracted: dict, markdown: str) -> tuple[list[str], bool]:
         """
         Validate extracted data and identify issues for human review.
@@ -377,61 +367,61 @@ Document content:
             tuple: (list of issues, requires_human_review flag)
         """
         issues = []
-        
+
         header = extracted.get("header", {})
         totals = extracted.get("totals", {})
         items = extracted.get("items", [])
-        
+
         # Check required header fields
         if not header.get("invoiceNumber"):
             issues.append("MISSING_INVOICE_NUMBER: Could not extract invoice number")
-        
+
         if not header.get("invoiceDate"):
             issues.append("MISSING_INVOICE_DATE: Could not extract invoice date")
-        
+
         if not header.get("currency"):
             issues.append("MISSING_CURRENCY: Currency not found - required for valuation")
-        
+
         # Check incoterm (critical for CIF calculation)
         incoterm = header.get("incoterm", "")
         if incoterm in ("", "NOT_FOUND"):
             issues.append("MISSING_INCOTERM: Delivery terms not found - required for customs value calculation")
         elif incoterm not in ("EXW", "FCA", "CPT", "CIP", "DAP", "DPU", "DDP", "FAS", "FOB", "CFR", "CIF"):
             issues.append(f"INVALID_INCOTERM: '{incoterm}' is not a recognized Incoterm")
-        
+
         # Check freight and insurance (needed for non-CIF terms)
         if totals.get("freightCost", -1) == -1:
             if incoterm in ("EXW", "FCA", "FAS", "FOB"):
                 issues.append(f"MISSING_FREIGHT: Freight cost required for {incoterm} terms but not found")
-        
+
         if totals.get("insuranceCost", -1) == -1:
             if incoterm in ("EXW", "FCA", "FAS", "FOB", "CFR", "CPT"):
                 issues.append("MISSING_INSURANCE: Insurance cost may be needed but not found")
-        
+
         # Verify line item math
         if items:
             calculated_subtotal = sum(item.get("totalAmount", 0) for item in items)
             reported_subtotal = totals.get("subtotal", 0)
-            
+
             if reported_subtotal > 0 and abs(calculated_subtotal - reported_subtotal) > 0.01:
                 issues.append(
                     f"SUBTOTAL_MISMATCH: Line items sum to {calculated_subtotal:.2f}, "
                     f"but document shows {reported_subtotal:.2f}"
                 )
-        
+
         # Check seller/buyer countries (needed for origin/preference)
         issuer = header.get("issuer", {})
         receiver = header.get("receiver", {})
-        
+
         if not issuer.get("country"):
             issues.append("MISSING_SELLER_COUNTRY: Seller country not found - needed for origin determination")
-        
+
         if not receiver.get("country"):
             issues.append("MISSING_BUYER_COUNTRY: Buyer country not found")
-        
+
         requires_review = len(issues) > 0
         return issues, requires_review
-    
+
     async def ingest(self, file_path: str) -> IngestionResult:
         """
         Complete document ingestion pipeline.
@@ -446,13 +436,13 @@ Document content:
         """
         # Step 1: OCR
         markdown, pages, _per_page = await self.ocr_document(file_path)
-        
+
         # Step 2: Extract
         extracted = await self.extract_invoice_data(markdown)
-        
+
         # Step 3: Validate
         issues, requires_review = self.validate_extraction(extracted, markdown)
-        
+
         # Build result
         return IngestionResult(
             raw_markdown=markdown,
@@ -517,8 +507,8 @@ Document content:
 {markdown}
 """
 
-        from customs_assistant.core.llm_providers import get_llm_provider
         from customs_assistant.core.config import get_valuation_config
+        from customs_assistant.core.llm_providers import get_llm_provider
 
         config = get_valuation_config()
         provider = get_llm_provider(config)
@@ -933,7 +923,7 @@ Document content:
 # Convenience Functions
 # ============================================================================
 
-async def ingest_invoice(file_path: str, api_key: Optional[str] = None) -> IngestionResult:
+async def ingest_invoice(file_path: str, api_key: str | None = None) -> IngestionResult:
     """
     Convenience function for invoice ingestion.
     
@@ -956,7 +946,7 @@ async def ingest_invoice(file_path: str, api_key: Optional[str] = None) -> Inges
 
 
 async def ingest_transport_invoice(
-    file_path: str, api_key: Optional[str] = None
+    file_path: str, api_key: str | None = None
 ) -> TransportIngestionResult:
     """
     Convenience function for transport/freight invoice ingestion.

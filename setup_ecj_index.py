@@ -19,8 +19,8 @@ Usage:
     python setup_ecj_index.py --status
 """
 
-import asyncio
 import argparse
+import asyncio
 import logging
 import sys
 from pathlib import Path
@@ -43,7 +43,7 @@ Examples:
     python setup_ecj_index.py --status     # Show current index status
         """
     )
-    
+
     parser.add_argument(
         "--test",
         action="store_true",
@@ -74,20 +74,20 @@ Examples:
         action="store_true",
         help="Verbose output"
     )
-    
+
     args = parser.parse_args()
-    
+
     # Configure logging
     log_level = logging.DEBUG if args.verbose else logging.INFO
     logging.basicConfig(
         level=log_level,
         format='%(asctime)s - %(levelname)s - %(message)s'
     )
-    
+
     # Initialize searcher
     data_dir = Path(args.data_dir) if args.data_dir else None
     searcher = ECJLocalSearch(data_dir=data_dir)
-    
+
     if args.status:
         stats = searcher.get_stats()
         if stats["status"] == "no_index":
@@ -99,51 +99,51 @@ Examples:
             print(f"   Model: {stats['embedding_model']}")
             print(f"   Location: {stats['data_dir']}")
         return
-    
+
     # Determine limit
     limit = args.limit
     if args.test and not limit:
         limit = 10
-    
+
     print("=" * 60)
     print("ECJ Local Search Index Builder")
     print("=" * 60)
     print()
-    
+
     if limit:
         print(f"Mode: {'Test' if args.test else 'Limited'} ({limit} cases)")
     elif args.update:
         print("Mode: Incremental update")
     else:
         print("Mode: Full build (this may take 10-30 minutes)")
-    
+
     print()
     print("This will:")
     print("  1. Query EUR-Lex SPARQL for ECJ customs tariff cases")
     print("  2. Download ruling text for each case")
     print("  3. Generate OpenAI embeddings (~$0.04 for full build)")
     print()
-    
+
     # Check for API key
     import os
     if not os.getenv("OPENAI_API_KEY"):
         print("❌ Error: OPENAI_API_KEY environment variable not set")
         print("   Set it with: export OPENAI_API_KEY='your-key-here'")
         sys.exit(1)
-    
+
     print("Starting index build...")
     print()
-    
+
     try:
         count = await searcher.build_index(
             limit=limit,
             skip_existing=args.update or not args.test,
         )
-        
+
         print()
         print("=" * 60)
         print(f"✅ Done! Added {count} cases to index.")
-        
+
         stats = searcher.get_stats()
         print(f"   Total cases: {stats['num_cases']}")
         print(f"   Index location: {stats['data_dir']}")
@@ -151,7 +151,7 @@ Examples:
         print("To search the index:")
         print("   python -m customs_assistant.classification.ecj_local_search --search 'frozen beef'")
         print()
-        
+
     except Exception as e:
         print(f"❌ Error: {e}")
         logging.exception("Build failed")

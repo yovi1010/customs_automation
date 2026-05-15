@@ -1,8 +1,10 @@
-import pytest
-import pandas as pd
 import io
+
+import pandas as pd
+
 from customs_assistant.batch.export import generate_excel
-from customs_assistant.batch.models import ProcessedLineItem, ConfidenceLevel
+from customs_assistant.batch.models import ConfidenceLevel, ProcessedLineItem
+
 
 def test_generate_excel():
     items = [

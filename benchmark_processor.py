@@ -1,10 +1,11 @@
 import asyncio
-import time
 import logging
-from unittest.mock import AsyncMock, patch
+import time
 from datetime import date
+from unittest.mock import AsyncMock
+
+from src.customs_assistant.batch.models import JobStatus, UploadedInvoice
 from src.customs_assistant.batch.processor import BatchProcessor
-from src.customs_assistant.batch.models import BatchJob, ProcessedLineItem, UploadedInvoice, JobStatus
 
 logging.basicConfig(level=logging.INFO)
 
@@ -44,7 +45,7 @@ async def test_performance():
     end_time = time.time()
     elapsed = end_time - start_time
 
-    print(f"\n--- BENCHMARK RESULTS ---")
+    print("\n--- BENCHMARK RESULTS ---")
     print(f"Processed {num_items} items")
     print(f"Elapsed time: {elapsed:.2f} seconds")
     print(f"Status: {processor.get_job(job_id).status}")

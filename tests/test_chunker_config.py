@@ -1,7 +1,8 @@
 
-import pytest
 from unittest.mock import MagicMock, patch
+
 from customs_assistant.batch.chunker import DocumentChunker
+
 
 def test_document_chunker_uses_config_defaults():
     # Mock settings

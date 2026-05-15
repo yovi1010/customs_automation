@@ -1,3 +1,3 @@
-from app.uploads.validate import validate_upload, ValidatedUpload, UploadValidationError
+from app.uploads.validate import UploadValidationError, ValidatedUpload, validate_upload
 
-__all__ = ["validate_upload", "ValidatedUpload", "UploadValidationError"]
+__all__ = ["UploadValidationError", "ValidatedUpload", "validate_upload"]

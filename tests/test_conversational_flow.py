@@ -2,15 +2,16 @@
 Test the conversational flow changes.
 """
 
-import pytest
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from customs_assistant.core.models import (
-    SessionStage,
-    OriginSubStage,
-    ValuationSubStage,
     ConversationContext,
+    OriginSubStage,
+    SessionStage,
     SessionState,
+    ValuationSubStage,
 )
 from customs_assistant.core.session import CustomsAssistant
 

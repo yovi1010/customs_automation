@@ -2,9 +2,8 @@
 
 import os
 import subprocess
-from typing import Optional
 
-from fasthtml.common import Div, P, Span, Strong
+from fasthtml.common import Div, P, Strong
 
 _CUSTOMS_ENV = os.getenv("CUSTOMS_ENV", "dev").lower()
 
@@ -24,7 +23,7 @@ def _get_git_sha() -> str:
         return "unknown"
 
 
-def demo_banner() -> Optional[Div]:
+def demo_banner() -> Div | None:
     """Persistent header banner when CUSTOMS_ENV=demo.
 
     Returns a warning banner div, or None if not in demo mode.
@@ -40,7 +39,7 @@ def demo_banner() -> Optional[Div]:
     )
 
 
-def build_footer() -> Optional[Div]:
+def build_footer() -> Div | None:
     """Small build-info footer when CUSTOMS_ENV=demo.
 
     Shows 'Demo build · {git_sha} · {taric_version}' or None in dev/prod.
