@@ -1906,6 +1906,11 @@ a.navbar-brand-custom {
     border: 1px solid var(--vibe-slate-200) !important;
 }
 
+.vibe-step-dot-completed {
+    background-color: var(--vibe-success-text) !important;
+    color: white !important;
+}
+
 .vibe-step-label {
     font-size: 0.875rem !important;
     font-weight: 600 !important;
@@ -2225,7 +2230,7 @@ a.navbar-brand-custom {
 }
 
 .vibe-batch-table-col {
-    flex: 2 !important;
+    flex: 1 1 auto !important;
     min-width: 0 !important;
     display: flex !important;
     flex-direction: column !important;
@@ -2280,6 +2285,7 @@ a.navbar-brand-custom {
     text-overflow: ellipsis !important;
     white-space: nowrap !important;
     max-width: 280px !important;
+    font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace !important;
 }
 
 .vibe-batch-detail-close {
@@ -2897,7 +2903,7 @@ a.navbar-brand-custom {
     display: flex !important;
     align-items: center !important;
     justify-content: space-between !important;
-    padding: 1rem 1.5rem !important;
+    padding: 1rem !important;
     border-bottom: 1px solid #E2E8F0 !important;
     background: white !important;
 }
@@ -2905,7 +2911,7 @@ a.navbar-brand-custom {
 .verification-toolbar {
     display: flex !important;
     align-items: center !important;
-    padding: 0.5rem 1.5rem !important;
+    padding: 0.5rem 1rem !important;
     border-bottom: 1px solid #E2E8F0 !important;
     background: #F8FAFC !important;
     font-size: 0.8125rem !important;
@@ -3017,53 +3023,6 @@ a.navbar-brand-custom {
     overflow: auto !important;
     margin: -16px !important;
     padding: 16px !important;
-}
-
-/* Action Bar Footer with Save Button (Ticket 1) */
-.ocr-text-container .ocr-action-bar {
-    display: flex !important;
-    justify-content: flex-end !important;
-    align-items: center !important;
-    padding: 0.75rem 1rem !important;
-    margin: 0 -1rem -1rem -1rem !important;
-    border-top: 1px solid #E2E8F0 !important;
-    background: #FFFFFF !important;
-    border-radius: 0 0 6px 6px !important;
-}
-
-/* Save Button - persistent but with disabled state */
-.ocr-save-btn {
-    display: flex !important;
-    align-items: center !important;
-    gap: 0.375rem !important;
-    padding: 0.5rem 0.875rem !important;
-    border-radius: 6px !important;
-    font-size: 0.8125rem !important;
-    font-weight: 600 !important;
-    background: #2563EB !important;
-    color: white !important;
-    border: none !important;
-    cursor: pointer !important;
-    transition: all 0.2s ease !important;
-    box-shadow: 0 2px 8px rgba(37, 99, 235, 0.2) !important;
-}
-
-.ocr-save-btn:hover:not(:disabled) {
-    background: #1d4ed8 !important;
-    transform: translateY(-1px) !important;
-    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3) !important;
-}
-
-.ocr-save-btn.saving {
-    background: #166534 !important;
-    pointer-events: none !important;
-}
-
-.ocr-save-btn:disabled {
-    opacity: 0.5 !important;
-    cursor: not-allowed !important;
-    transform: none !important;
-    box-shadow: none !important;
 }
 
 /* Markdown preview inside container — inherits cursor text */
@@ -3327,16 +3286,32 @@ a.navbar-brand-custom {
     font-weight: 600 !important;
 }
 
-/* Confidence pill within AG Grid cell */
-.ag-grid-container .ag-theme-alpine .conf-pill {
+/* Confidence badge within AG Grid cell */
+.ag-grid-container .ag-theme-alpine .conf-badge {
     display: inline-flex !important;
     align-items: center !important;
-    padding: 0.25rem 0.625rem !important;
-    border-radius: 9999px !important;
-    font-size: 11px !important;
-    font-weight: 700 !important;
+    justify-content: center !important;
+    padding: 4px 8px !important;
+    border-radius: 4px !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
     text-transform: uppercase !important;
-    letter-spacing: 0.025em !important;
+    letter-spacing: 0.05em !important;
+}
+
+.ag-grid-container .ag-theme-alpine .conf-badge-high {
+    background-color: #DCFCE7 !important;
+    color: #166534 !important;
+}
+
+.ag-grid-container .ag-theme-alpine .conf-badge-medium {
+    background-color: #FEF9C3 !important;
+    color: #854D0E !important;
+}
+
+.ag-grid-container .ag-theme-alpine .conf-badge-low {
+    background-color: #FEE2E2 !important;
+    color: #991B1B !important;
 }
 
 /* Row hover effect */
@@ -3621,8 +3596,8 @@ a.navbar-brand-custom {
     align-items: center !important;
     justify-content: space-between !important;
     padding: 0.5rem 1rem !important;
-    background: #FFFFFF !important;
-    border-bottom: 1px solid #E2E8F0 !important;
+    background: transparent !important;
+    border-bottom: none !important;
     flex-shrink: 0 !important;
     gap: 0.5rem !important;
 }
@@ -3648,36 +3623,35 @@ a.navbar-brand-custom {
 .pdf-zoom-controls {
     display: flex !important;
     align-items: center !important;
-    gap: 0.5rem !important;
+    gap: 0.25rem !important;
 }
 
 .pdf-zoom-btn {
     width: 28px !important;
     height: 28px !important;
-    border: 1px solid #E2E8F0 !important;
-    border-radius: 6px !important;
-    background: #FFFFFF !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: transparent !important;
     color: #334155 !important;
-    font-size: 1rem !important;
-    font-weight: 600 !important;
+    font-size: 0.75rem !important;
     cursor: pointer !important;
     display: flex !important;
     align-items: center !important;
     justify-content: center !important;
     padding: 0 !important;
     line-height: 1 !important;
-    transition: background 0.15s, border-color 0.15s !important;
+    transition: color 0.15s !important;
 }
 
 .pdf-zoom-btn:hover {
-    background: #F1F5F9 !important;
-    border-color: #CBD5E1 !important;
+    background: transparent !important;
+    color: #0F172A !important;
 }
 
 .pdf-zoom-level {
-    font-size: 0.8125rem !important;
-    color: #475569 !important;
-    min-width: 42px !important;
+    font-size: 0.75rem !important;
+    color: #64748B !important;
+    min-width: 36px !important;
     text-align: center !important;
 }
 
@@ -3784,6 +3758,7 @@ a.navbar-brand-custom {
     align-items: center !important;
     flex-wrap: wrap !important;
     gap: 0.5rem !important;
+    padding: 16px 16px !important;
 }
 
 .summary-bar-left {
@@ -3796,5 +3771,31 @@ a.navbar-brand-custom {
     display: flex !important;
     align-items: center !important;
     gap: 0.5rem !important;
+}
+
+/* Header spinner — 16px circular, Slate-500 */
+.vibe-header-spinner {
+    width: 16px !important;
+    height: 16px !important;
+    border: 2px solid #E2E8F0 !important;
+    border-top-color: #64748B !important;
+    border-radius: 50% !important;
+    animation: spin 0.8s linear infinite !important;
+    flex-shrink: 0 !important;
+}
+
+/* Header processing text — 16px, weight 500, Slate-500 */
+.vibe-header-processing-text {
+    font-size: 16px !important;
+    font-weight: 500 !important;
+    color: #64748B !important;
+}
+
+/* Completed review heading — Section Header per DESIGN.md: 16px, Semi-bold, Slate-900 */
+.vibe-header-completed-heading,
+.summary-bar-left .h5.font-semibold {
+    font-size: 16px !important;
+    font-weight: 600 !important;
+    color: #0F172A !important;
 }
 
