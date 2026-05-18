@@ -825,8 +825,60 @@ class TestBuildOcrFieldsFromContext:
         assert "850110" in fields.bom_component_list
         assert fields.input_hs_codes == ["854231", "850110"]
         assert fields.incoterm_exw_price == Decimal("1250.00")
-        assert fields.evidence == ["BOM line: Motor HS 8501.10 from CN"]
+        assert "BOM line: Motor HS 8501.10 from CN" in fields.evidence
+        assert "BOM component: Motor HS 850110 country CN value 18%" in fields.evidence
         assert fields.citations == ["BOM p. 2"]
+
+    def test_expanded_origin_evidence_fields_mapped(self):
+        """Party countries, LTSD proof, input HS, EXW, and transport hints map to OCR fields."""
+        fields = build_ocr_fields_from_context(
+            supporting_context={
+                "origin_certificates": [
+                    {
+                        "cert_type": "LTSD",
+                        "country": "DE",
+                        "details": "Long-term supplier declaration for EU origin",
+                        "citation": "LTSD p. 1",
+                    }
+                ],
+                "seller_country": "Germany",
+                "exporter_country": "Germany",
+                "manufacturer_country": "Poland",
+                "country_of_dispatch": "Germany",
+                "claimed_origin_country": "European Union",
+                "bom_components": [
+                    {
+                        "component": "Circuit board",
+                        "country": "KR",
+                        "hs_code": "8534.00",
+                        "value": "EUR 22.50",
+                        "citation": "BOM p. 2 line 4",
+                    }
+                ],
+                "direct_transport_hint": True,
+                "direct_transport_evidence": [
+                    "Through bill of lading with no transshipment."
+                ],
+                "exw_price": "EUR 800.00",
+            }
+        )
+
+        assert fields.proof_type_detected == "LTSD"
+        assert fields.seller_country == "Germany"
+        assert fields.exporter_country == "Germany"
+        assert fields.manufacturer_country == "Poland"
+        assert fields.claimed_origin_country == "European Union"
+        assert fields.input_hs_codes == ["853400"]
+        assert fields.incoterm_exw_price == Decimal("800.00")
+        assert fields.direct_transport is True
+        assert fields.direct_transport_evidence == [
+            "Through bill of lading with no transshipment."
+        ]
+        assert "Proof type detected: LTSD" in fields.evidence
+        assert "Manufacturer country: Poland" in fields.evidence
+        assert "BOM component: Circuit board HS 853400 country KR value EUR 22.50" in fields.evidence
+        assert "LTSD p. 1" in fields.citations
+        assert "BOM p. 2 line 4" in fields.citations
 
     def test_no_certs_gives_no_proof_type(self):
         """Empty or absent origin_certificates → proof_type_detected is None."""
@@ -982,6 +1034,101 @@ class TestProofOcrUncertaintyFlag:
         assert result.flow_result.status == "no_agreement"
 
 
+class TestOriginEvidenceReviewByException:
+    """Review-by-exception behavior for origin evidence gaps."""
+
+    def test_direct_transport_hint_auto_fills_import_preference(self):
+        """Direct transport evidence lets import proof flow finish preferentially."""
+        engine = _make_engine()
+        captured_requests: list[OriginRequest] = []
+
+        async def capture_and_return(req: OriginRequest) -> OriginFlowResult:
+            captured_requests.append(req.model_copy(deep=True))
+            if len(captured_requests) == 1:
+                return _flow_result(
+                    "direct_transport_required",
+                    trade_direction="import",
+                    next_field="direct_transport",
+                )
+            return _flow_result("preferential", trade_direction="import")
+
+        engine.determine_origin = capture_and_return
+        processor = OriginBatchProcessor(engine)
+        ocr_fields = OcrDocumentFields(
+            seller_country="Norway",
+            proof_type_detected="EUR.1",
+            direct_transport=True,
+            direct_transport_evidence=["Single through transport document."],
+        )
+
+        result = _run(
+            processor.process_item(
+                ocr_fields=ocr_fields,
+                trade_direction="import",
+                hs_code="847130",
+            )
+        )
+
+        assert result.flow_result.status == "preferential"
+        assert result.missing_information == []
+        assert captured_requests[1].direct_transport is True
+
+    def test_missing_direct_transport_requires_review(self):
+        """Missing transport evidence is not forced into a low-confidence qualification."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            return_value=_flow_result(
+                "direct_transport_required",
+                trade_direction="import",
+                next_field="direct_transport",
+            )
+        )
+        processor = OriginBatchProcessor(engine)
+
+        result = _run(
+            processor.process_item(
+                ocr_fields=OcrDocumentFields(
+                    seller_country="Norway",
+                    proof_type_detected="EUR.1",
+                ),
+                trade_direction="import",
+                hs_code="847130",
+            )
+        )
+
+        assert result.flow_result.status == "direct_transport_required"
+        assert result.missing_information == ["direct_transport"]
+        assert result.auto_resolved is False
+
+    def test_export_conditions_met_without_proof_requires_review(self):
+        """Export PSR success without proof evidence stays review-required."""
+        engine = _make_engine()
+        engine.determine_origin = AsyncMock(
+            return_value=_flow_result(
+                "conditions_met_need_proof",
+                trade_direction="export",
+                next_field="proof_of_origin_available",
+            )
+        )
+        processor = OriginBatchProcessor(engine)
+
+        result = _run(
+            processor.process_item(
+                ocr_fields=OcrDocumentFields(
+                    country_of_dispatch="Canada",
+                    manufacturing_notes="Substantial transformation documented.",
+                    bom_component_list={"853400": "Circuit board"},
+                ),
+                trade_direction="export",
+                hs_code="847130",
+            )
+        )
+
+        assert result.flow_result.status == "conditions_met_need_proof"
+        assert result.missing_information == ["proof_of_origin_available"]
+        assert result.auto_resolved is False
+
+
 # ---------------------------------------------------------------------------
 # AUDIT-005: Integration test — mixed OCR quality across batch items
 # ---------------------------------------------------------------------------
@@ -1135,3 +1282,31 @@ async def test_classification_maps_missing_origin_evidence_to_review_required():
     assert "Missing origin data: bom_provided" in (result.clarification_needed or "")
     assert captured_requests[0].partner_country == "Canada"
     assert "Manufacturing location: Sofia" in (captured_requests[0].manufacturing_description or "")
+
+
+@pytest.mark.asyncio
+async def test_classification_only_flow_does_not_call_origin_processor():
+    """Classification-only batch jobs keep origin extraction out of the flow."""
+    from customs_assistant.batch.classification import BatchClassifier
+    from customs_assistant.batch.models import BatchJob, ProcessedLineItem
+    from customs_assistant.core.models import ClassificationResult, ConfidenceLevel
+
+    fake_assistant = MagicMock()
+    fake_assistant.classifier.classify = AsyncMock(return_value=ClassificationResult(
+        taric_code="8471300000",
+        taric_code_formatted="8471.30.00.00",
+        description="Laptop",
+        confidence=ConfidenceLevel.HIGH,
+        reasoning="Test",
+    ))
+    classifier = BatchClassifier(assistant=fake_assistant)
+    job = BatchJob(job_id="classification-only", check_origin=False)
+    item = ProcessedLineItem(line_number=1, description="Laptop")
+
+    with patch.object(classifier, "_get_origin_processor") as get_origin_processor:
+        result = await classifier.classify_item(item, job=job, language="en")
+
+    get_origin_processor.assert_not_called()
+    assert result.taric_code == "8471300000"
+    assert result.preference_eligible is None
+    assert result.origin_review_required is False

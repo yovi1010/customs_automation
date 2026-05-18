@@ -62,19 +62,25 @@ SUPPORTING DOCUMENTS:
 Return a JSON object with these fields (use null if not found):
 {{
     "origin_certificates": [
-        {{"country": "XX", "cert_type": "EUR.1|EUR-MED|REX|Form A|statement on origin|supplier declaration|other", "details": "...", "citation": "page/section if available"}}
+        {{"country": "XX", "cert_type": "EUR.1|EUR-MED|REX|statement on origin|supplier declaration|LTSD|other", "details": "...", "number": "...", "citation": "page/section if available"}}
     ],
-    "supplier_declarations": ["any origin/manufacturing declarations found"],
+    "supplier_declarations": ["any supplier declaration, long-term supplier declaration, or manufacturing declaration found"],
+    "seller_country": "seller country if shown, or null",
+    "exporter_country": "exporter country if shown, or null",
+    "manufacturer_country": "manufacturer country if shown, or null",
     "country_of_dispatch": "country goods are dispatched from, or null",
-    "country_of_origin": "declared country of origin, or null",
+    "country_of_origin": "declared or claimed country of origin, or null",
+    "claimed_origin_country": "claimed preferential origin country if shown, or null",
     "bom_components": [
-        {{"component": "name", "country": "XX or blank", "hs_code": "6+ digit HS if shown", "value": "amount or percent if shown"}}
+        {{"component": "name", "country": "XX or blank", "hs_code": "6+ digit HS if shown", "value": "amount, percent, weight, or quantity if shown", "supplier": "...", "manufacturer": "...", "citation": "page/line if available"}}
     ],
     "input_hs_codes": ["HS codes of non-originating input materials if shown"],
     "exw_price": "EXW/ex-works price amount + currency if identifiable, or null",
     "origin_evidence": ["short origin-relevant evidence snippets, including proof statements and BOM lines"],
     "origin_citations": ["document/page/section references for origin evidence if available"],
     "shipping_route": "origin port -> destination port, carrier info if available",
+    "direct_transport_hint": true/false/null,
+    "direct_transport_evidence": ["bill of lading, route, through-transport, no-transhipment, or customs-control hints"],
     "material_specs": [
         {{"product": "product name/ref", "material": "composition details"}}
     ],
@@ -97,19 +103,25 @@ JSON ONLY. No markdown."""
             response = await retry_async(provider.generate, prompt, json_mode=True)
             data = json.loads(response)
             ctx = SupportingDocContext(
-                origin_certificates=data.get("origin_certificates", []),
-                supplier_declarations=data.get("supplier_declarations", []),
+                origin_certificates=data.get("origin_certificates") or [],
+                supplier_declarations=data.get("supplier_declarations") or [],
+                seller_country=data.get("seller_country"),
+                exporter_country=data.get("exporter_country"),
+                manufacturer_country=data.get("manufacturer_country"),
                 country_of_dispatch=data.get("country_of_dispatch"),
                 country_of_origin=data.get("country_of_origin"),
-                bom_components=data.get("bom_components", []),
-                input_hs_codes=data.get("input_hs_codes", []),
+                claimed_origin_country=data.get("claimed_origin_country"),
+                bom_components=data.get("bom_components") or [],
+                input_hs_codes=data.get("input_hs_codes") or [],
                 exw_price=data.get("exw_price"),
-                origin_evidence=data.get("origin_evidence", []),
-                origin_citations=data.get("origin_citations", []),
+                origin_evidence=data.get("origin_evidence") or [],
+                origin_citations=data.get("origin_citations") or [],
                 shipping_route=data.get("shipping_route"),
-                material_specs=data.get("material_specs", []),
-                technical_details=data.get("technical_details", []),
-                intended_use_notes=data.get("intended_use_notes", []),
+                direct_transport_hint=data.get("direct_transport_hint"),
+                direct_transport_evidence=data.get("direct_transport_evidence") or [],
+                material_specs=data.get("material_specs") or [],
+                technical_details=data.get("technical_details") or [],
+                intended_use_notes=data.get("intended_use_notes") or [],
                 incoterm_mentioned=data.get("incoterm_mentioned"),
                 freight_to_eu_border=data.get("freight_to_eu_border"),
                 freight_internal_eu=data.get("freight_internal_eu"),
