@@ -63,6 +63,9 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Preference Eligible": "Yes" if item.preference_eligible else "No" if item.preference_eligible is not None else "",
             "Agreement": item.preference_agreement or "",
             "Origin Rule": item.origin_rule or "",
+            "Origin Review Required": "Yes" if item.origin_review_required else "No",
+            "Origin Evidence": "; ".join(item.origin_evidence) if item.origin_evidence else "",
+            "Origin Citations": "; ".join(item.origin_citations) if item.origin_citations else "",
             "Valuation Method": item.valuation_method_used or "",
             "Valuation Confidence": item.valuation_confidence.value if item.valuation_confidence else "",
             "Classification Reasoning": item.classification_reasoning or "",
@@ -91,6 +94,8 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Valuation TARIC Version": item.valuation_taric_version or "",
             "Valuation Decided At": item.valuation_decided_at,
             "Valuation Correlation ID": item.valuation_correlation_id or "",
+            "Regulatory Warnings": "; ".join(item.regulatory_warnings) if item.regulatory_warnings else "",
+            "Regulatory Citations": "; ".join(item.regulatory_citations) if item.regulatory_citations else "",
             "Missing Information": "; ".join(item.missing_information) if item.missing_information else "",
             "Clarification Needed": item.clarification_needed or "",
             "Reviewed At": item.reviewed_at,
@@ -118,7 +123,8 @@ _ITEMS_HEADER_ORDER = [
 _AUDIT_HEADER_ORDER = [
     "Line Number", "Description", "TARIC Code", "Confidence",
     "Origin Country", "Origin Flow Status", "Preference Eligible", "Agreement",
-    "Origin Rule", "Valuation Method", "Valuation Confidence",
+    "Origin Rule", "Origin Review Required", "Origin Evidence", "Origin Citations",
+    "Valuation Method", "Valuation Confidence",
     "Classification Reasoning", "Confidence Reasoning", "Origin Reasoning",
     "Classification Decision ID", "Classification Model Provider",
     "Classification Model ID", "Classification Prompt SHA",
@@ -129,7 +135,8 @@ _AUDIT_HEADER_ORDER = [
     "Origin Correlation ID", "Duty Breakdown", "Valuation Decision ID",
     "Valuation Model Provider", "Valuation Model ID", "Valuation Prompt SHA",
     "Valuation TARIC Version", "Valuation Decided At",
-    "Valuation Correlation ID", "Missing Information", "Clarification Needed",
+    "Valuation Correlation ID", "Duty Breakdown", "Regulatory Warnings",
+    "Regulatory Citations", "Missing Information", "Clarification Needed",
     "Reviewed At", "Status",
 ]
 

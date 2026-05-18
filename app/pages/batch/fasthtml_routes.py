@@ -39,6 +39,19 @@ else:
         db.execute("UPDATE batch_files SET session_id = 'legacy' WHERE session_id IS NULL")
 
 
+def get_taric_url(taric_code: str | None, lang: str = "en") -> str | None:
+    """Build a link to the EU TARIC measures page for a given code."""
+    if not taric_code:
+        return None
+    clean = "".join(filter(str.isdigit, taric_code))
+    if not clean:
+        return None
+    return (
+        "https://ec.europa.eu/taxation_customs/dds2/taric/measures.jsp"
+        f"?Taric={clean}&Lang={lang}&GoodsText=&Domain=TARIC&MeasType=&StartPub=&EndPub=&MeasExpr=&DatePicker="
+    )
+
+
 def get_session_batch_files(session_id: str):
     """Return all batch files for a given session, ordered by id."""
     return batch_files.rows_where("session_id = ?", [session_id], order_by="id")
@@ -293,6 +306,9 @@ def ItemDetailPanel(
     duty_rate = d.get("duty_rate")
     duty_amount = d.get("duty_amount")
     origin_country = d.get("origin_country", "N/A")
+    regulatory_warnings = [str(value) for value in d.get("regulatory_warnings", []) if value]
+    regulatory_citations = [str(value) for value in d.get("regulatory_citations", []) if value]
+    taric_measures_url = get_taric_url(taric_code)
 
     # Format duty values — None means duty lookup was blocked
     duty_rate_display = f"{duty_rate:.2f}%" if duty_rate is not None else "⚠️ Pending — Duty Rate Unavailable"
@@ -396,6 +412,34 @@ def ItemDetailPanel(
             Div("Duty Amount", style="font-size:12px; font-weight:500; color:#64748B;"),
             Div(duty_amount_display, style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace; text-align:right;"),
             style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0;"
+        ),
+        Div(
+            Div("Regulatory Measures", style="font-size:12px; font-weight:500; color:#64748B; text-transform:uppercase; margin-bottom:0.5rem;"),
+            Ul(
+                *[
+                    Li(
+                        warning,
+                        style="font-size:13px; color:#854D0E; margin-bottom:0.25rem;",
+                    )
+                    for warning in regulatory_warnings
+                ],
+                style="padding-left:1rem; margin-bottom:0.5rem;",
+            ) if regulatory_warnings else P("No surfaced regulatory measures.", style="font-size:13px; color:#64748B; margin-bottom:0.5rem;"),
+            Div(
+                *[
+                    Div(citation, style="font-size:12px; color:#64748B; margin-bottom:0.25rem;")
+                    for citation in regulatory_citations
+                ],
+                style="margin-bottom:0.5rem;",
+            ) if regulatory_citations else None,
+            A(
+                "Open TARIC measures",
+                href=taric_measures_url,
+                target="_blank",
+                rel="noopener",
+                style="font-size:12px; color:#2563EB; font-weight:500;",
+            ) if taric_measures_url and regulatory_warnings else None,
+            style="padding:0.75rem 0 0; border-top:1px solid #F1F5F9; margin-top:0.75rem;",
         ),
         style="padding:0.25rem 0;"
     )
@@ -1695,7 +1739,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                     t("ocr.confirm_process"),
                     hx_post="/batch/process/confirmed",
                     hx_target="#batch-view",
-                    hx_include="[name='ocr_text']",
+                    hx_include="[name='ocr_text'], #batch-origin-controls input, #batch-origin-controls select",
                     cls="vibe-btn-action fw-semibold",
                 ),
                 cls="verification-header",
@@ -1731,6 +1775,10 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                     cls="ms-auto",
                 ),
                 cls="verification-toolbar",
+            ),
+            Div(
+                BatchOriginControls(),
+                cls="p-3 border-bottom bg-slate-50",
             ),
             # Split View — left holds all pre-rendered PDF panes; JS shows/hides them
             # instantly on tab click. Only the right (OCR text) panel is swapped via HTMX.
@@ -1883,6 +1931,68 @@ def FileQueueItem(f):
     )
 
 
+def BatchOriginControls() -> object:
+    """Controls for optional batch preferential origin checking."""
+    return Div(
+        Div(
+            Input(
+                type="checkbox",
+                id="batch-check-origin",
+                name="check_origin",
+                value="true",
+                cls="form-check-input",
+            ),
+            Label("Check preferential origin", fr="batch-check-origin", cls="form-check-label fw-semibold"),
+            cls="form-check mb-3",
+        ),
+        Div(
+            Div(
+                Label("Trade direction", cls="upload-context-label"),
+                Select(
+                    Option("Import into EU", value="import", selected=True),
+                    Option("Export from EU", value="export"),
+                    name="trade_direction",
+                    cls="form-select",
+                ),
+                cls="col-md-6",
+            ),
+            Div(
+                Label("Trade agreement", cls="upload-context-label"),
+                Input(
+                    type="text",
+                    name="trade_agreement",
+                    placeholder="Optional agreement slug",
+                    cls="form-control",
+                ),
+                cls="col-md-6",
+            ),
+            Div(
+                Label("Target market", cls="upload-context-label"),
+                Input(
+                    type="text",
+                    name="target_market",
+                    placeholder="EU, Canada, Japan...",
+                    cls="form-control",
+                ),
+                cls="col-md-6 mt-3",
+            ),
+            Div(
+                Label("Manufacturing location", cls="upload-context-label"),
+                Input(
+                    type="text",
+                    name="manufacturing_location",
+                    placeholder="Country or facility location",
+                    cls="form-control",
+                ),
+                cls="col-md-6 mt-3",
+            ),
+            cls="row g-3",
+        ),
+        id="batch-origin-controls",
+        cls="mt-3",
+    )
+
+
 def FileQueueList(session_id: str = ""):
     """Component rendering the entire queue of uploaded files."""
     files = list(get_session_batch_files(session_id or "legacy"))
@@ -1915,6 +2025,7 @@ def FileQueueList(session_id: str = ""):
                         cls="upload-context-textarea",
                         defaultValue="This is additional text plus multiple documents for extra usage",
                     ),
+                    BatchOriginControls(),
                     Div(
                         Button(
                             t("upload.start_processing"),
@@ -1925,6 +2036,7 @@ def FileQueueList(session_id: str = ""):
                             disabled=submit_disabled,
                             hx_post="/batch/process",
                             hx_target="#batch-view",
+                            hx_include="#batch-context-input, #batch-origin-controls input, #batch-origin-controls select",
                         ),
                         cls="d-flex",
                     ),

@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from customs_assistant.batch.models import UploadedInvoice
-from customs_assistant.batch.processor import BatchProcessor
+from customs_assistant.batch.ocr import DocumentExtractor
 from customs_assistant.core.config import get_settings
 
 
@@ -24,7 +24,7 @@ def mock_llm_provider():
 @pytest.mark.asyncio
 async def test_extract_items_ocr_verified_skips_extraction(mock_llm_provider):
     """Verify that when ocr_verified is True, it skips extraction and uses additional_context as content."""
-    processor = BatchProcessor()
+    extractor = DocumentExtractor()
 
     invoice = UploadedInvoice(
         filename="test.pdf",
@@ -37,7 +37,7 @@ async def test_extract_items_ocr_verified_skips_extraction(mock_llm_provider):
     with patch("customs_assistant.batch.ocr.get_llm_provider", return_value=mock_llm_provider), \
          patch("customs_assistant.batch.ocr.get_valuation_config"):
 
-        items, invoice_date = await processor.extractor.extract_items(invoice)
+        items, invoice_date = await extractor.extract_items(invoice)
 
         assert len(items) == 1
         assert items[0]["description"] == "Item 1"
@@ -54,7 +54,7 @@ async def test_extract_items_ocr_verified_skips_extraction(mock_llm_provider):
 @pytest.mark.asyncio
 async def test_extract_items_not_ocr_verified_injects_context(mock_llm_provider):
     """Verify that when ocr_verified is False, it performs extraction and injects additional_context."""
-    processor = BatchProcessor()
+    extractor = DocumentExtractor()
 
     invoice = UploadedInvoice(
         filename="test.pdf",
@@ -66,7 +66,7 @@ async def test_extract_items_not_ocr_verified_injects_context(mock_llm_provider)
 
     with patch("customs_assistant.batch.ocr.get_llm_provider", return_value=mock_llm_provider), \
          patch("customs_assistant.batch.ocr.get_valuation_config"), \
-         patch.object(processor.extractor, "_extract_pdf_text", return_value="EXTRACTED PDF TEXT") as mock_extract:
+         patch.object(extractor, "_extract_pdf_text", return_value="EXTRACTED PDF TEXT") as mock_extract:
 
         # Ensure Mistral OCR is not used for this test
         with patch("customs_assistant.batch.ocr.get_settings") as mock_settings:
@@ -74,7 +74,7 @@ async def test_extract_items_not_ocr_verified_injects_context(mock_llm_provider)
             mock_settings.return_value = real_settings
             mock_settings.return_value.mistral_api_key = None
 
-            items, invoice_date = await processor.extractor.extract_items(invoice)
+            items, invoice_date = await extractor.extract_items(invoice)
 
             mock_extract.assert_called_once()
             mock_llm_provider.generate.assert_called_once()
@@ -87,7 +87,7 @@ async def test_extract_items_not_ocr_verified_injects_context(mock_llm_provider)
 @pytest.mark.asyncio
 async def test_extract_items_image_not_ocr_verified_injects_context(mock_llm_provider):
     """Verify that when an image is not ocr_verified, it injects context into generate_with_image."""
-    processor = BatchProcessor()
+    extractor = DocumentExtractor()
 
     invoice = UploadedInvoice(
         filename="test.png",
@@ -100,7 +100,7 @@ async def test_extract_items_image_not_ocr_verified_injects_context(mock_llm_pro
     with patch("customs_assistant.batch.ocr.get_llm_provider", return_value=mock_llm_provider), \
          patch("customs_assistant.batch.ocr.get_valuation_config"):
 
-        items, invoice_date = await processor.extractor.extract_items(invoice)
+        items, invoice_date = await extractor.extract_items(invoice)
 
         mock_llm_provider.generate_with_image.assert_called_once()
         args, kwargs = mock_llm_provider.generate_with_image.call_args

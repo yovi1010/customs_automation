@@ -269,6 +269,8 @@ class BatchProcessor:
                                     result.error_message = (
                                         "Classification failed - placeholder TARIC code"
                                     )
+                                elif result.status == ItemStatus.REQUIRES_INPUT:
+                                    pass
                                 else:
                                     result.status = ItemStatus.SUCCESS
                         logger.info(

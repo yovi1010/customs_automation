@@ -788,6 +788,46 @@ class TestBuildOcrFieldsFromContext:
         )
         assert fields.proof_type_detected == "EUR-MED"
 
+    def test_proof_type_detected_from_supplier_declaration_text(self):
+        """Supplier declaration text maps to a normalized proof type."""
+        fields = build_ocr_fields_from_context(
+            supporting_context={
+                "supplier_declarations": [
+                    "Long-term supplier declaration confirms EU preferential origin."
+                ]
+            }
+        )
+        assert fields.proof_type_detected == "Supplier Declaration"
+
+    def test_dispatch_origin_bom_hs_exw_and_citations_mapped(self):
+        """Supporting origin evidence maps to OCR fields used by the batch adapter."""
+        fields = build_ocr_fields_from_context(
+            supporting_context={
+                "country_of_dispatch": "Japan",
+                "country_of_origin": "JP",
+                "bom_components": [
+                    {
+                        "component": "Motor",
+                        "country": "CN",
+                        "hs_code": "8501.10",
+                        "value": "18%",
+                    }
+                ],
+                "input_hs_codes": ["8542.31"],
+                "exw_price": "EXW EUR 1250.00",
+                "origin_evidence": ["BOM line: Motor HS 8501.10 from CN"],
+                "origin_citations": ["BOM p. 2"],
+            }
+        )
+        assert fields.country_of_dispatch == "Japan"
+        assert fields.seller_country == "JP"
+        assert fields.bom_component_list is not None
+        assert "850110" in fields.bom_component_list
+        assert fields.input_hs_codes == ["854231", "850110"]
+        assert fields.incoterm_exw_price == Decimal("1250.00")
+        assert fields.evidence == ["BOM line: Motor HS 8501.10 from CN"]
+        assert fields.citations == ["BOM p. 2"]
+
     def test_no_certs_gives_no_proof_type(self):
         """Empty or absent origin_certificates → proof_type_detected is None."""
         fields = build_ocr_fields_from_context(supporting_context={"origin_certificates": []})
@@ -852,6 +892,18 @@ class TestBuildOcrFieldsFromContext:
         assert req.proof_of_origin_available is True
         assert req.proof_of_origin_type == "EUR.1"
         assert req.manufacturing_description == "Electronic component"
+
+    def test_map_ocr_to_origin_request_includes_input_hs_codes(self):
+        """Input HS codes extracted from OCR are passed into OriginRequest."""
+        fields = build_ocr_fields_from_context(
+            supporting_context={"input_hs_codes": ["8501.10", "8542.31"]}
+        )
+        req = map_ocr_to_origin_request(
+            fields,
+            trade_direction="export",
+            hs_code="8471.30",
+        )
+        assert req.input_hs_codes == ["850110", "854231"]
 
 
 # ---------------------------------------------------------------------------
@@ -945,7 +997,7 @@ class TestProofReviewIntegration:
         from customs_assistant.batch.classification import BatchClassifier
         from customs_assistant.batch.models import BatchJob, ProcessedLineItem, SupportingDocContext
 
-        classifier = BatchClassifier()
+        classifier = BatchClassifier(assistant=MagicMock())
 
         # ------------------------------------------------------------------ #
         # Item 1: Japan, no proof in OCR → non_preferential + agreement
@@ -1031,3 +1083,55 @@ class TestProofReviewIntegration:
         assert result1.requires_proof_review is True
         assert result2.requires_proof_review is False
         assert result3.requires_proof_review is False
+
+
+@pytest.mark.asyncio
+async def test_classification_maps_missing_origin_evidence_to_review_required():
+    """Missing origin evidence produces a human-review state on the line item."""
+    from customs_assistant.batch.classification import BatchClassifier
+    from customs_assistant.batch.models import BatchJob, ItemStatus, ProcessedLineItem
+    from customs_assistant.core.models import ClassificationResult, ConfidenceLevel
+
+    fake_assistant = MagicMock()
+    fake_assistant.classifier.classify = AsyncMock(return_value=ClassificationResult(
+        taric_code="8471300000",
+        taric_code_formatted="8471.30.00.00",
+        description="Laptop",
+        confidence=ConfidenceLevel.HIGH,
+        reasoning="Test",
+    ))
+    classifier = BatchClassifier(assistant=fake_assistant)
+
+    engine = _make_engine()
+    captured_requests: list[OriginRequest] = []
+
+    async def capture_and_require_more_info(req: OriginRequest) -> OriginFlowResult:
+        captured_requests.append(req.model_copy(deep=True))
+        return _flow_result(
+            "requires_more_info",
+            trade_direction="export",
+            next_field="bom_provided",
+            explanation="BOM evidence is missing.",
+        )
+
+    engine.determine_origin = capture_and_require_more_info
+
+    job = BatchJob(
+        job_id="origin-review",
+        check_origin=True,
+        trade_direction="export",
+        target_market="Canada",
+        manufacturing_location="Sofia",
+    )
+    item = ProcessedLineItem(line_number=1, description="Laptop")
+
+    with patch.object(classifier, "_get_origin_processor", return_value=OriginBatchProcessor(engine)):
+        result = await classifier.classify_item(item, job=job, language="en")
+
+    assert result.status == ItemStatus.REQUIRES_INPUT
+    assert result.origin_flow_status == "review_required"
+    assert result.origin_review_required is True
+    assert result.missing_information == ["bom_provided"]
+    assert "Missing origin data: bom_provided" in (result.clarification_needed or "")
+    assert captured_requests[0].partner_country == "Canada"
+    assert "Manufacturing location: Sofia" in (captured_requests[0].manufacturing_description or "")

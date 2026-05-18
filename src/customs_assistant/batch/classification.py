@@ -2,7 +2,7 @@ import asyncio
 import logging
 
 from app.i18n import t
-from customs_assistant.batch.models import BatchJob, ConfidenceLevel, ProcessedLineItem
+from customs_assistant.batch.models import BatchJob, ConfidenceLevel, ItemStatus, ProcessedLineItem
 from customs_assistant.batch.origin import OriginBatchProcessor, build_ocr_fields_from_context
 from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.llm_providers import get_llm_provider
@@ -282,6 +282,15 @@ class BatchClassifier:
             incoterm=item.incoterm,
             invoice_value=item.invoice_value,
         )
+        if job.trade_direction == "export" and job.target_market:
+            ocr_fields.country_of_dispatch = job.target_market
+        if job.manufacturing_location:
+            location_note = f"Manufacturing location: {job.manufacturing_location}"
+            ocr_fields.manufacturing_notes = (
+                f"{ocr_fields.manufacturing_notes}; {location_note}"
+                if ocr_fields.manufacturing_notes
+                else location_note
+            )
 
         # Determine agreement slug from job config
         agreement_slug = job.trade_agreement or None
@@ -299,6 +308,7 @@ class BatchClassifier:
                 trade_direction=job.trade_direction,
                 hs_code=hs_code,
                 agreement_slug=agreement_slug,
+                language=lang,
             )
         except Exception as e:
             logger.error(f"Item {item.line_number}: Origin batch processing failed: {e}")
@@ -315,6 +325,8 @@ class BatchClassifier:
             ocr_fields.country_of_dispatch or ocr_fields.seller_country or ""
         )
         item.missing_information = batch_result.missing_information
+        item.origin_evidence = ocr_fields.evidence
+        item.origin_citations = ocr_fields.citations
 
         # Map status to preference eligibility
         if flow_result.status == "preferential":
@@ -329,6 +341,9 @@ class BatchClassifier:
         elif flow_result.status == "requires_more_info":
             item.preference_eligible = None  # Cannot determine yet
             item.origin_confidence = ConfidenceLevel.LOW
+            item.origin_flow_status = "review_required"
+            item.origin_review_required = True
+            item.status = ItemStatus.REQUIRES_INPUT
             if batch_result.missing_information:
                 item.clarification_needed = (
                     (item.clarification_needed + "; " if item.clarification_needed else "")

@@ -1,7 +1,7 @@
 """Tests for AUDIT-003: eliminate legacy batch origin path using query()."""
 
 import ast
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -50,14 +50,15 @@ async def test_defaults_trade_direction_when_missing():
     the BatchJob has trade_direction=None and check_origin=True."""
     from customs_assistant.batch.classification import BatchClassifier
 
-    classifier = BatchClassifier()
-    classifier.assistant.classifier.classify = AsyncMock(return_value=ClassificationResult(
+    fake_assistant = MagicMock()
+    fake_assistant.classifier.classify = AsyncMock(return_value=ClassificationResult(
         taric_code="1234567890",
         taric_code_formatted="1234.56.78.90",
         description="Test",
         confidence=ConfidenceLevel.HIGH,
         reasoning="Test",
     ))
+    classifier = BatchClassifier(assistant=fake_assistant)
 
     job = BatchJob(
         job_id="test",
@@ -84,14 +85,15 @@ async def test_uses_process_origin_batch_instead_of_query():
     """Verify the code path routes through _process_origin_batch, never query_origin."""
     from customs_assistant.batch.classification import BatchClassifier
 
-    classifier = BatchClassifier()
-    classifier.assistant.classifier.classify = AsyncMock(return_value=ClassificationResult(
+    fake_assistant = MagicMock()
+    fake_assistant.classifier.classify = AsyncMock(return_value=ClassificationResult(
         taric_code="1234567890",
         taric_code_formatted="1234.56.78.90",
         description="Test",
         confidence=ConfidenceLevel.HIGH,
         reasoning="Test",
     ))
+    classifier = BatchClassifier(assistant=fake_assistant)
 
     job = BatchJob(
         job_id="test",
@@ -112,5 +114,5 @@ async def test_uses_process_origin_batch_instead_of_query():
         mock_proc.assert_called_once()
 
         # Also verify query_origin was NOT called on the assistant
-        classifier.assistant.query_origin = AsyncMock()
-        assert classifier.assistant.query_origin.call_count == 0
+        fake_assistant.query_origin = AsyncMock()
+        assert fake_assistant.query_origin.call_count == 0
