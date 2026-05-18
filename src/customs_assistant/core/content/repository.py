@@ -14,12 +14,15 @@ from customs_assistant.core.content.models import (
     AgreementArticle,
     AgreementCoverage,
     ContentManifest,
+    ContentMetadataValue,
     ContentOriginRule,
     ExplanatoryNote,
     NomenclatureContext,
     OriginCoreRules,
     TaricMeasureRecord,
 )
+
+_INVALID_JSON_VALUE = object()
 
 
 class ContentBundleNotFoundError(RuntimeError):
@@ -447,7 +450,7 @@ class ContentRepository:
     def _load_measure_metadata(
         quota_metadata: str | None,
         restriction_metadata: str | None,
-    ) -> dict[str, str | int | float | bool | None]:
+    ) -> dict[str, ContentMetadataValue]:
         payload = quota_metadata or restriction_metadata
         if not payload:
             return {}
@@ -457,11 +460,34 @@ class ContentRepository:
             return {}
         if not isinstance(decoded, dict):
             return {}
-        normalized: dict[str, str | int | float | bool | None] = {}
+        normalized: dict[str, ContentMetadataValue] = {}
         for key, value in decoded.items():
-            if isinstance(value, (str, int, float, bool)) or value is None:
-                normalized[str(key)] = value
+            json_value = ContentRepository._normalize_json_value(value)
+            if json_value is not _INVALID_JSON_VALUE:
+                normalized[str(key)] = json_value
         return normalized
+
+    @staticmethod
+    def _normalize_json_value(value: object) -> ContentMetadataValue | object:
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            return value
+        if isinstance(value, list):
+            normalized_list: list[ContentMetadataValue] = []
+            for item in value:
+                normalized_item = ContentRepository._normalize_json_value(item)
+                if normalized_item is _INVALID_JSON_VALUE:
+                    continue
+                normalized_list.append(normalized_item)
+            return normalized_list
+        if isinstance(value, dict):
+            normalized_dict: dict[str, ContentMetadataValue] = {}
+            for key, item in value.items():
+                normalized_item = ContentRepository._normalize_json_value(item)
+                if normalized_item is _INVALID_JSON_VALUE:
+                    continue
+                normalized_dict[str(key)] = normalized_item
+            return normalized_dict
+        return _INVALID_JSON_VALUE
 
     def _code_matches(self, hs_code: str, db_code: str) -> bool:
         hs_norm = self._normalize_code(hs_code)
