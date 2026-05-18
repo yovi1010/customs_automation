@@ -13,6 +13,7 @@ Decision tree for batch:
 """
 
 import logging
+import re
 from decimal import Decimal
 
 from pydantic import BaseModel, Field
@@ -57,6 +58,9 @@ class OcrDocumentFields(BaseModel):
     bom_component_list: dict | None = None
     incoterm_exw_price: Decimal | None = None
     hs_code: str | None = None
+    input_hs_codes: list[str] = Field(default_factory=list)
+    evidence: list[str] = Field(default_factory=list)
+    citations: list[str] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -69,6 +73,7 @@ OCR_FIELD_PRIORITY: dict[str, list[str]] = {
     "partner_country": ["country_of_dispatch", "seller_country"],
     "manufacturing_description": ["manufacturing_notes", "invoice_description"],
     "bom_provided": ["bom_component_list"],
+    "input_hs_codes": ["input_hs_codes", "bom_component_list"],
     "exw_price": ["incoterm_exw_price"],
     "proof_of_origin_type": ["proof_type_detected"],
 }
@@ -132,7 +137,7 @@ def map_ocr_to_origin_request(
     # hs_code: prefer OCR-detected, fall back to provided
     effective_hs_code = ocr_fields.hs_code or hs_code
 
-    return OriginRequest(
+    request = OriginRequest(
         trade_direction=trade_direction,
         hs_code=effective_hs_code,
         partner_country=partner_country,
@@ -144,6 +149,9 @@ def map_ocr_to_origin_request(
         exw_price=exw_price,
         language=language or "en",  # ORIG-018: Pass language from batch config (default "en")
     )
+    if ocr_fields.input_hs_codes:
+        request.input_hs_codes = ocr_fields.input_hs_codes
+    return request
 
 
 # ---------------------------------------------------------------------------
@@ -439,6 +447,9 @@ class OriginBatchProcessor:
             return False
 
         if field_name == "input_hs_codes":
+            if ocr_fields.input_hs_codes:
+                request.input_hs_codes = ocr_fields.input_hs_codes
+                return True
             # input_hs_codes can sometimes be derived from BOM component keys
             if ocr_fields.bom_component_list:
                 codes = [
@@ -471,6 +482,155 @@ class OriginBatchProcessor:
 # Helper: Build OcrDocumentFields from batch context
 # ---------------------------------------------------------------------------
 
+PROOF_TYPE_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("EUR-MED", r"\bEUR[\s.-]?MED\b"),
+    ("EUR.1", r"\bEUR[\s.-]?1\b"),
+    ("Form A", r"\bFORM\s+A\b|\bGSP\s+CERTIFICATE\b"),
+    ("REX", r"\bREX\b|registered\s+exporter"),
+    ("Statement on Origin", r"statement\s+on\s+origin|origin\s+declaration"),
+    ("Supplier Declaration", r"supplier'?s?\s+declaration|long[-\s]?term\s+supplier"),
+)
+
+
+def _clean_text(value: object) -> str | None:
+    """Return a stripped string, or None when the value is empty."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _first_text(*values: object) -> str | None:
+    """Return the first non-empty text value."""
+    for value in values:
+        text = _clean_text(value)
+        if text:
+            return text
+    return None
+
+
+def _normalise_hs_code(value: object) -> str | None:
+    """Normalize an HS code to digits, preserving 6 to 10 digit codes."""
+    text = _clean_text(value)
+    if not text:
+        return None
+    digits = re.sub(r"\D", "", text)
+    if 6 <= len(digits) <= 10:
+        return digits
+    return None
+
+
+def _extract_input_hs_codes(values: list[object]) -> list[str]:
+    """Extract unique 6-10 digit HS codes from structured values or text."""
+    codes: list[str] = []
+    for value in values:
+        if isinstance(value, dict):
+            for key in ("hs_code", "input_hs_code", "taric_code", "code"):
+                code = _normalise_hs_code(value.get(key))
+                if code and code not in codes:
+                    codes.append(code)
+            continue
+        text = _clean_text(value)
+        if not text:
+            continue
+        for match in re.findall(r"\b\d{4}[.\s-]?\d{2}(?:[.\s-]?\d{2})?(?:[.\s-]?\d{2})?\b", text):
+            code = _normalise_hs_code(match)
+            if code and code not in codes:
+                codes.append(code)
+    return codes
+
+
+def _parse_decimal_amount(value: object) -> Decimal | None:
+    """Parse the first decimal-looking amount from text."""
+    text = _clean_text(value)
+    if not text:
+        return None
+    match = re.search(r"[-+]?\d[\d\s,]*(?:[.]\d+)?", text)
+    if not match:
+        return None
+    normalized = match.group(0).replace(" ", "").replace(",", "")
+    try:
+        return Decimal(normalized)
+    except Exception:
+        return None
+
+
+def _detect_proof_type(supporting_context: dict | None) -> str | None:
+    """Detect proof type from certificate fields, declarations, evidence, or raw text."""
+    if not supporting_context:
+        return None
+    certs = supporting_context.get("origin_certificates")
+    if isinstance(certs, list):
+        for cert in certs:
+            if isinstance(cert, dict):
+                proof = _first_text(
+                    cert.get("cert_type"),
+                    cert.get("type"),
+                    cert.get("proof_type"),
+                    cert.get("document_type"),
+                    cert.get("details"),
+                )
+            else:
+                proof = _clean_text(cert)
+            if proof:
+                for canonical, pattern in PROOF_TYPE_PATTERNS:
+                    if re.search(pattern, proof, re.IGNORECASE):
+                        return canonical
+                return proof
+
+    text_parts: list[str] = []
+    for key in ("supplier_declarations", "origin_evidence", "origin_citations"):
+        values = supporting_context.get(key)
+        if isinstance(values, list):
+            text_parts.extend(str(v) for v in values if v)
+    raw_summary = supporting_context.get("raw_summary")
+    if raw_summary:
+        text_parts.append(str(raw_summary))
+    search_text = "\n".join(text_parts)
+    for canonical, pattern in PROOF_TYPE_PATTERNS:
+        if re.search(pattern, search_text, re.IGNORECASE):
+            return canonical
+    return None
+
+
+def _build_bom_component_map(supporting_context: dict | None) -> dict | None:
+    """Build OriginRequest BOM data from component lines and supplier declarations."""
+    if not supporting_context:
+        return None
+    components = supporting_context.get("bom_components") or []
+    bom: dict[str, dict[str, str] | str] = {}
+    if isinstance(components, list):
+        for idx, component in enumerate(components, 1):
+            if isinstance(component, dict):
+                code = _normalise_hs_code(
+                    component.get("hs_code")
+                    or component.get("input_hs_code")
+                    or component.get("taric_code")
+                )
+                name = _first_text(
+                    component.get("component"),
+                    component.get("name"),
+                    component.get("description"),
+                ) or f"component_{idx}"
+                key = code or name
+                bom[key] = {
+                    k: str(v)
+                    for k, v in component.items()
+                    if v is not None and str(v).strip()
+                }
+            else:
+                text = _clean_text(component)
+                if text:
+                    code = _normalise_hs_code(text)
+                    bom[code or f"component_{idx}"] = text
+
+    for idx, declaration in enumerate(supporting_context.get("supplier_declarations") or [], 1):
+        text = _clean_text(declaration)
+        if text and any(word in text.lower() for word in ("component", "material", "bom", "input")):
+            bom.setdefault(f"supplier_declaration_{idx}", text)
+
+    return bom or None
+
 def build_ocr_fields_from_context(
     origin_country: str | None = None,
     invoice_header: dict | None = None,
@@ -498,37 +658,83 @@ def build_ocr_fields_from_context(
     Returns:
         OcrDocumentFields populated from available data
     """
-    # Seller country: prefer explicit origin_country, then header
+    # Seller country: prefer explicit origin_country, then header/supporting context.
     seller_country = origin_country or ""
     country_of_dispatch = None
     if invoice_header:
         seller_country = seller_country or invoice_header.get("seller_country", "")
         country_of_dispatch = invoice_header.get("seller_country") or None
+    if supporting_context:
+        seller_country = (
+            seller_country
+            or _clean_text(supporting_context.get("country_of_origin"))
+            or _clean_text(supporting_context.get("seller_country"))
+            or ""
+        )
+        country_of_dispatch = (
+            _clean_text(supporting_context.get("country_of_dispatch"))
+            or _clean_text(supporting_context.get("dispatch_country"))
+            or country_of_dispatch
+            or _clean_text(supporting_context.get("country_of_origin"))
+        )
 
-    # Proof type detection from supporting context certificates
-    proof_type_detected = None
-    if supporting_context and supporting_context.get("origin_certificates"):
-        certs = supporting_context["origin_certificates"]
-        if isinstance(certs, list) and len(certs) > 0:
-            # Take the first detected certificate type
-            first_cert = certs[0]
-            if isinstance(first_cert, dict):
-                proof_type_detected = first_cert.get("cert_type")
-            elif isinstance(first_cert, str):
-                proof_type_detected = first_cert
+    proof_type_detected = _detect_proof_type(supporting_context)
 
     # Manufacturing description from description + supporting context
     invoice_description = description or None
     manufacturing_notes = None
     if supporting_context:
-        tech_details = supporting_context.get("technical_details", [])
-        if isinstance(tech_details, list) and tech_details:
-            manufacturing_notes = "; ".join(tech_details)
+        note_parts: list[str] = []
+        for key in ("technical_details", "origin_evidence", "supplier_declarations"):
+            values = supporting_context.get(key, [])
+            if isinstance(values, list):
+                note_parts.extend(str(v) for v in values if v)
+        manufacturing_notes = "; ".join(note_parts) if note_parts else None
+
+    bom_component_list = _build_bom_component_map(supporting_context)
+    input_hs_codes = _extract_input_hs_codes(
+        [
+            *(supporting_context.get("input_hs_codes", []) if supporting_context else []),
+            *(supporting_context.get("bom_components", []) if supporting_context else []),
+            *(supporting_context.get("supplier_declarations", []) if supporting_context else []),
+            *(supporting_context.get("origin_evidence", []) if supporting_context else []),
+        ]
+    )
 
     # EXW price: only set if incoterm is EXW
     exw_price = None
     if incoterm and incoterm.upper().startswith("EXW") and invoice_value:
         exw_price = Decimal(str(invoice_value))
+    if not exw_price and supporting_context:
+        exw_price = _parse_decimal_amount(supporting_context.get("exw_price"))
+        if not exw_price:
+            incoterm_mentioned = supporting_context.get("incoterm_mentioned")
+            if _clean_text(incoterm_mentioned) and str(incoterm_mentioned).upper().startswith("EXW") and invoice_value:
+                exw_price = Decimal(str(invoice_value))
+        if not exw_price:
+            raw_summary = _clean_text(supporting_context.get("raw_summary"))
+            if raw_summary and re.search(r"\bEXW\b|ex[-\s]?works", raw_summary, re.IGNORECASE):
+                exw_price = _parse_decimal_amount(raw_summary)
+
+    evidence: list[str] = []
+    citations: list[str] = []
+    if supporting_context:
+        for value in supporting_context.get("origin_evidence", []) or []:
+            text = _clean_text(value)
+            if text:
+                evidence.append(text)
+        for value in supporting_context.get("origin_citations", []) or []:
+            text = _clean_text(value)
+            if text:
+                citations.append(text)
+        for cert in supporting_context.get("origin_certificates", []) or []:
+            if isinstance(cert, dict):
+                details = _first_text(cert.get("details"), cert.get("cert_type"), cert.get("number"))
+                citation = _clean_text(cert.get("citation"))
+                if details:
+                    evidence.append(details)
+                if citation:
+                    citations.append(citation)
 
     return OcrDocumentFields(
         seller_country=seller_country or None,
@@ -536,7 +742,10 @@ def build_ocr_fields_from_context(
         proof_type_detected=proof_type_detected,
         invoice_description=invoice_description,
         manufacturing_notes=manufacturing_notes,
-        bom_component_list=None,  # Not currently extracted by OCR pipeline
+        bom_component_list=bom_component_list,
         incoterm_exw_price=exw_price,
         hs_code=hs_code,
+        input_hs_codes=input_hs_codes,
+        evidence=evidence,
+        citations=citations,
     )

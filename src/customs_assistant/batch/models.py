@@ -30,6 +30,13 @@ class SupportingDocContext(BaseModel):
     # Origin evidence
     origin_certificates: list[dict[str, Any]] = Field(default_factory=list, description="e.g. [{country: 'CN', cert_type: 'EUR.1', details: '...'}]")
     supplier_declarations: list[str] = Field(default_factory=list)
+    country_of_dispatch: str | None = None
+    country_of_origin: str | None = None
+    bom_components: list[dict[str, str]] = Field(default_factory=list)
+    input_hs_codes: list[str] = Field(default_factory=list)
+    exw_price: str | None = None
+    origin_evidence: list[str] = Field(default_factory=list)
+    origin_citations: list[str] = Field(default_factory=list)
     shipping_route: str | None = None  # From Bill of Lading
 
     # Material & technical info
@@ -142,6 +149,9 @@ class ProcessedLineItem(BaseModel):
     origin_flow_status: str | None = None  # OriginFlowResult.status from batch adapter (ORIG-013)
     missing_information: list[str] = Field(default_factory=list)  # Fields needing human review
     requires_proof_review: bool = False  # AUDIT-005: True when OCR missed proof but preference may apply
+    origin_review_required: bool = False  # True when missing origin evidence blocks determination
+    origin_evidence: list[str] = Field(default_factory=list)
+    origin_citations: list[str] = Field(default_factory=list)
 
     # Valuation
     invoice_value: float | None = None
@@ -153,6 +163,8 @@ class ProcessedLineItem(BaseModel):
     duty_rate: float | None = None
     duty_amount: float | None = None
     duty_breakdown: str | None = None  # Markdown string explaining calculation
+    regulatory_warnings: list[str] = Field(default_factory=list)
+    regulatory_citations: list[str] = Field(default_factory=list)
     valuation_confidence: ConfidenceLevel | None = None
     valuation_method_used: str | None = None  # AUDIT-007: e.g. "A", "B", "C", "D", "E", "F"
 

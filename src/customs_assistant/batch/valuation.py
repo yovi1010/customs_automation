@@ -3,6 +3,7 @@ import logging
 import re
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 from app.i18n import t
 from customs_assistant.batch.classification import generate_clarification_prompt_llm
@@ -20,6 +21,19 @@ from customs_assistant.valuation.models import TransportInvoiceExtraction, Valua
 from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E, ValuationOrchestrator
 
 logger = logging.getLogger(__name__)
+
+
+def _taric_measures_url(taric_code: str | None) -> str | None:
+    """Build a link to the EU TARIC measures page for a given code."""
+    if not taric_code:
+        return None
+    clean = "".join(filter(str.isdigit, taric_code))
+    if not clean:
+        return None
+    return (
+        "https://ec.europa.eu/taxation_customs/dds2/taric/measures.jsp"
+        f"?Taric={clean}&Lang=en&GoodsText=&Domain=TARIC&MeasType=&StartPub=&EndPub=&MeasExpr=&DatePicker="
+    )
 
 
 class BatchValuator:
@@ -48,9 +62,18 @@ SUPPORTING DOCUMENTS:
 Return a JSON object with these fields (use null if not found):
 {{
     "origin_certificates": [
-        {{"country": "XX", "cert_type": "EUR.1|Form A|supplier declaration|other", "details": "..."}}
+        {{"country": "XX", "cert_type": "EUR.1|EUR-MED|REX|Form A|statement on origin|supplier declaration|other", "details": "...", "citation": "page/section if available"}}
     ],
     "supplier_declarations": ["any origin/manufacturing declarations found"],
+    "country_of_dispatch": "country goods are dispatched from, or null",
+    "country_of_origin": "declared country of origin, or null",
+    "bom_components": [
+        {{"component": "name", "country": "XX or blank", "hs_code": "6+ digit HS if shown", "value": "amount or percent if shown"}}
+    ],
+    "input_hs_codes": ["HS codes of non-originating input materials if shown"],
+    "exw_price": "EXW/ex-works price amount + currency if identifiable, or null",
+    "origin_evidence": ["short origin-relevant evidence snippets, including proof statements and BOM lines"],
+    "origin_citations": ["document/page/section references for origin evidence if available"],
     "shipping_route": "origin port -> destination port, carrier info if available",
     "material_specs": [
         {{"product": "product name/ref", "material": "composition details"}}
@@ -76,6 +99,13 @@ JSON ONLY. No markdown."""
             ctx = SupportingDocContext(
                 origin_certificates=data.get("origin_certificates", []),
                 supplier_declarations=data.get("supplier_declarations", []),
+                country_of_dispatch=data.get("country_of_dispatch"),
+                country_of_origin=data.get("country_of_origin"),
+                bom_components=data.get("bom_components", []),
+                input_hs_codes=data.get("input_hs_codes", []),
+                exw_price=data.get("exw_price"),
+                origin_evidence=data.get("origin_evidence", []),
+                origin_citations=data.get("origin_citations", []),
                 shipping_route=data.get("shipping_route"),
                 material_specs=data.get("material_specs", []),
                 technical_details=data.get("technical_details", []),
@@ -204,6 +234,14 @@ JSON ONLY. No markdown."""
                 "Please verify with your supplier."
             )
 
+        if item.regulatory_warnings:
+            lines.append("")
+            lines.append("**Regulatory measures:**")
+            for idx, warning in enumerate(item.regulatory_warnings):
+                lines.append(f"- {warning}")
+                if idx < len(item.regulatory_citations):
+                    lines.append(f"  Source: {item.regulatory_citations[idx]}")
+
         # AUDIT-008: ECJ rulings attached to this item
         if item.ecj_rulings:
             lines.append("")
@@ -212,6 +250,39 @@ JSON ONLY. No markdown."""
                 lines.append(f"- **{ruling.case_number}**: {ruling.summary[:200]}")
 
         return "\n\n".join(lines)
+
+    def _extract_regulatory_context(
+        self,
+        val_result: Any,
+        item: ProcessedLineItem,
+    ) -> tuple[list[str], list[str]]:
+        """Build user-facing warning and citation strings from valuation results."""
+
+        warnings_out: list[str] = []
+        citations_out: list[str] = []
+        taric_url = _taric_measures_url(item.taric_code)
+
+        for warning in getattr(val_result, "regulatory_warnings", []) or []:
+            measure_type_id = getattr(warning, "measure_type_id", None)
+            label = getattr(warning, "label", None) or "Regulatory measure"
+            oj_ref = getattr(warning, "regulation_oj_ref", None)
+            manufacturer_required = bool(getattr(warning, "manufacturer_required", False))
+
+            detail_parts = [label]
+            if measure_type_id is not None:
+                detail_parts.append(f"(measure type {measure_type_id})")
+            if manufacturer_required:
+                detail_parts.append("manufacturer-specific review required")
+            warnings_out.append(" ".join(detail_parts))
+
+            citation_parts = [label]
+            if oj_ref:
+                citation_parts.append(oj_ref)
+            if taric_url:
+                citation_parts.append(taric_url)
+            citations_out.append(" | ".join(citation_parts))
+
+        return warnings_out, citations_out
 
     async def valuate_item(self, item: ProcessedLineItem, job: BatchJob | None = None, language: str | None = None) -> ProcessedLineItem:
         """Process valuation natively for a classified item."""
@@ -319,6 +390,7 @@ JSON ONLY. No markdown."""
         item.customs_value = float(val_result.customs_value)
         item.valuation_method_used = val_result.valuation_method
         item.valuation_confidence = ConfidenceLevel.HIGH if val_result.valuation_method not in ("Failed", METHOD_AWAITING_D, METHOD_AWAITING_E) else ConfidenceLevel.LOW
+        item.regulatory_warnings, item.regulatory_citations = self._extract_regulatory_context(val_result, item)
 
         # AUDIT-007: Methods D/E require data not available in batch — flag for human input
         if val_result.valuation_method in (METHOD_AWAITING_D, METHOD_AWAITING_E):

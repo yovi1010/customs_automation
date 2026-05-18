@@ -33,11 +33,13 @@ class ResultAggregator:
                 item.status = ItemStatus.WARNING
                 item.error_message = "Classification failed - placeholder TARIC code"
                 warning_count += 1
+            elif item.status == ItemStatus.REQUIRES_INPUT:
+                warning_count += 1
             else:
                 item.status = ItemStatus.SUCCESS
                 success_count += 1
 
-        job.processed_items = success_count
+        job.processed_items = success_count + warning_count + error_count
         job.status = JobStatus.COMPLETE
         logger.info(f"Job {job.job_id} complete. {success_count} successful, {warning_count} warnings, {error_count} errors (total: {job.total_items}).")
 

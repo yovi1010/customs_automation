@@ -183,6 +183,30 @@ def _clear_session_ocr_cache(session_id: str):
         _ocr_cache.pop(fid, None)
         _session_file_map.pop(fid, None)
 
+
+def _form_text(form, key: str) -> str | None:
+    """Read a non-empty string from Starlette form data."""
+    value = form.get(key)
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _batch_origin_config_from_form(form) -> dict[str, object]:
+    """Build batch origin configuration from upload/verification form data."""
+    check_origin = str(form.get("check_origin", "")).lower() in {"1", "true", "on", "yes"}
+    trade_direction = _form_text(form, "trade_direction")
+    if trade_direction not in {"import", "export"}:
+        trade_direction = "import"
+    return {
+        "check_origin": check_origin,
+        "trade_direction": trade_direction,
+        "target_market": _form_text(form, "target_market"),
+        "trade_agreement": _form_text(form, "trade_agreement"),
+        "manufacturing_location": _form_text(form, "manufacturing_location"),
+    }
+
 # Initialize FastHTML app
 # live=False prevents the common Starlette/Uvicorn WebSocket disconnect RuntimeError on Windows.
 app, rt = fast_app(
@@ -1133,8 +1157,9 @@ def post(id: int, session):
 
 
 @rt("/batch/process")
-async def post(session):
+async def post(request, session):
     try:
+        form = await request.form()
         session_id = session.get("session_id") or ""
         files = list(get_session_batch_files(session_id))
         if not files:
@@ -1152,11 +1177,13 @@ async def post(session):
             filename=primary_file["filename"],
             file_type=ext,
             raw_content=primary_file["content"],
-            additional_context="Processed via FastHTML Batch",
+            additional_context=_form_text(form, "context") or "Processed via FastHTML Batch",
         )
 
         job_id = batch_processor.submit_job(
-            invoice, origin_config={"check_origin": False}, language=get_lang()
+            invoice,
+            origin_config=_batch_origin_config_from_form(form),
+            language=get_lang(),
         )
 
         # Replace the batch view content with the progress container
@@ -1204,6 +1231,7 @@ async def post(request, session):
     # After user hits "Confirm & Process" on OCR screen
     form = await request.form()
     ocr_text = form.get("ocr_text", "")
+    origin_config = _batch_origin_config_from_form(form)
 
     # Collect all summary fields (field_...) to ensure user edits are preserved
     summary_parts = []
@@ -1239,7 +1267,7 @@ async def post(request, session):
     )
 
     job_id = batch_processor.submit_job(
-        invoice, origin_config={"check_origin": False}, language=get_lang()
+        invoice, origin_config=origin_config, language=get_lang()
     )
     return UploadProgressContainer(job_id)
 

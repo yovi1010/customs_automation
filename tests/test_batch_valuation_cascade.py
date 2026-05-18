@@ -1,11 +1,13 @@
 """Tests for AUDIT-007: Method D/E cascade in batch valuation."""
 
+from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from customs_assistant.batch.models import BatchJob, ItemStatus, ProcessedLineItem
 from customs_assistant.batch.valuation import BatchValuator
+from customs_assistant.core.models import RegulatoryWarning, ValuationResult
 
 
 def _make_item(**overrides) -> ProcessedLineItem:
@@ -128,3 +130,41 @@ async def test_duty_breakdown_includes_method():
     result = await valuator.valuate_item(item, job=job)
     assert result.duty_breakdown is not None
     assert "Method A" in result.duty_breakdown or "Method used" in result.duty_breakdown
+
+
+@pytest.mark.asyncio
+async def test_regulatory_warnings_propagate_into_batch_item_and_breakdown():
+    """Regulatory warnings from valuation are preserved for review and export."""
+    orchestrator = MagicMock()
+    orchestrator.calculate = AsyncMock(
+        return_value=ValuationResult(
+            transaction_value=Decimal("1000"),
+            currency="EUR",
+            customs_value=Decimal("950"),
+            valuation_method="Method A",
+            duty_rate=Decimal("5"),
+            duty_amount=Decimal("47.50"),
+            regulatory_warnings=[
+                RegulatoryWarning(
+                    measure_type_id=552,
+                    label="Anti-dumping duty",
+                    regulation_oj_ref="OJ L 2023/1234",
+                    manufacturer_required=True,
+                )
+            ],
+        )
+    )
+    valuator = BatchValuator(orchestrator)
+    item = _make_item(taric_code="7213911000")
+    job = BatchJob(job_id="test", trade_direction="import")
+
+    result = await valuator.valuate_item(item, job=job)
+
+    assert result.regulatory_warnings
+    assert "Anti-dumping duty" in result.regulatory_warnings[0]
+    assert "manufacturer-specific review required" in result.regulatory_warnings[0]
+    assert result.regulatory_citations
+    assert "OJ L 2023/1234" in result.regulatory_citations[0]
+    assert "Taric=7213911000" in result.regulatory_citations[0]
+    assert result.duty_breakdown is not None
+    assert "Regulatory measures" in result.duty_breakdown
