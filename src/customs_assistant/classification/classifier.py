@@ -13,6 +13,7 @@ from customs_assistant.classification.context import ContextEngine
 from customs_assistant.classification.ecj_search import ECJSearchEngine
 from customs_assistant.core.config import get_classification_config, get_config
 from customs_assistant.core.duty_service import TaricDutyService
+from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 from customs_assistant.core.models import (
     Alternative,
@@ -260,15 +261,47 @@ class TARICClassifier:
             result.ecj_rulings = ecj_rulings
             logger.info(f"Attached {len(ecj_rulings)} ECJ rulings for code {result.taric_code}")
 
-        self._stamp_result(result)
+        self._stamp_result(result, item)
         return result
 
-    def _stamp_result(self, result: ClassificationResult) -> None:
+    def _stamp_result(self, result: ClassificationResult, item: Item) -> None:
+        """Stamp classification lineage fields on a completed result.
+
+        Args:
+            result: Classification result to mutate.
+            item: Input item used for the classification.
+
+        Returns:
+            None.
+
+        Raises:
+            TypeError: If lineage fields cannot be serialised deterministically.
+        """
         result.model_provider = self._model_provider
         result.model_id = self._model_id
         result.prompt_sha = self._prompt_sha
         result.taric_version = self._taric_version
         result.decided_at = datetime.now(UTC)
+        result.decision_id = compute_decision_id(
+            domain="classification",
+            input_fields={
+                "description": item.description,
+                "material": item.material,
+                "intended_use": item.intended_use,
+                "country_of_origin": item.country_of_origin,
+                "additional_context": item.additional_context,
+            },
+            result_fields={
+                "taric_code": result.taric_code,
+                "description": result.description,
+                "confidence": result.confidence,
+                "needs_clarification": result.needs_clarification,
+            },
+            model_id=result.model_id,
+            prompt_sha=result.prompt_sha,
+            content_version=result.taric_version,
+            decided_at=result.decided_at,
+        )
 
     async def classify_with_cn_refinement(self, item: Item) -> ClassificationResult:
         """
@@ -328,7 +361,7 @@ Respond with JSON:
         )
 
         result = self._parse_response(response)
-        self._stamp_result(result)
+        self._stamp_result(result, item)
         return result
 
     async def _validate_and_refine(self, item: Item, initial_result: ClassificationResult, context: str) -> ClassificationResult:

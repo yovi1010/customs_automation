@@ -776,6 +776,46 @@ def ErrorState(error_message: str, correlation_id: str = ""):
     )
 
 
+def LineageDetails(lineage: dict, title: str, content_id: str):
+    """Render expandable decision lineage details.
+
+    Args:
+        lineage: Serialized result dictionary with lineage fields.
+        title: Section title.
+        content_id: Unique DOM id for the collapsible body.
+
+    Returns:
+        FastHTML component containing lineage rows.
+    """
+    fields = [
+        ("Decision ID", lineage.get("decision_id", "")),
+        ("Model Provider", lineage.get("model_provider", "")),
+        ("Model ID", lineage.get("model_id", "")),
+        ("Prompt SHA", lineage.get("prompt_sha", "")),
+        ("TARIC Version", lineage.get("taric_version", "")),
+        ("Agreement Version", lineage.get("agreement_version", "")),
+        ("Decided At", str(lineage.get("decided_at", ""))[:19]),
+        ("Correlation ID", lineage.get("correlation_id", "")),
+    ]
+    rows = [
+        Div(
+            Span(label, cls="text-xs text-slate-500"),
+            Span(value, cls="text-xs font-monospace text-slate-800 text-break"),
+            style="display:grid; grid-template-columns: 136px 1fr; gap:16px; padding:8px 0; border-bottom:1px solid #E2E8F0;",
+        )
+        for label, value in fields
+        if value
+    ]
+    if not rows:
+        return None
+    return CollapsibleSection(
+        title,
+        content_id,
+        Div(*rows, style="padding:8px 16px 16px 16px;"),
+        initially_open=False,
+    )
+
+
 def FeedbackWidget(decision_id: str, decision_type: str):
     """Render a thumbs-up/down feedback widget with optional comment field.
 
@@ -854,6 +894,7 @@ def ClassificationState(data):
 
     model_id = c.get("model_id", "") or ""
     taric_version = c.get("taric_version", "") or ""
+    decision_id = c.get("decision_id", "") or taric
     decided_at_raw = c.get("decided_at", "") or ""
     decided_at = str(decided_at_raw)[:19] if decided_at_raw else ""
 
@@ -1118,7 +1159,8 @@ def ClassificationState(data):
                 ),
                 cls="vibe-lineage-footer",
             ) if model_id or taric_version else None,
-            FeedbackWidget(decision_id=taric, decision_type="classification"),
+            LineageDetails(c, "Decision Lineage", "sec-classification-lineage"),
+            FeedbackWidget(decision_id=decision_id, decision_type="classification"),
             cls="vibe-result-inner animate-in",
         ),
         cls="vibe-panel-content",
@@ -1138,6 +1180,7 @@ def OriginState(data):
 
     model_id = o.get("model_id", "") or ""
     taric_version = o.get("taric_version", "") or ""
+    decision_id = o.get("decision_id", "") or o.get("hs_code", o.get("agreement", "origin-unknown"))
     decided_at_raw = o.get("decided_at", "") or ""
     decided_at = str(decided_at_raw)[:19] if decided_at_raw else ""
 
@@ -1194,8 +1237,9 @@ def OriginState(data):
                     ),
                     cls="vibe-lineage-footer",
                 ) if model_id or taric_version else None,
+                LineageDetails(o, "Decision Lineage", "sec-origin-lineage"),
                 FeedbackWidget(
-                    decision_id=o.get("hs_code", o.get("agreement", "origin-unknown")),
+                    decision_id=decision_id,
                     decision_type="origin",
                 ),
                 cls="vibe-result-inner animate-in",
@@ -1216,6 +1260,7 @@ def ValuationState(data):
 
     model_id = v.get("model_id", "") or ""
     taric_version = v.get("taric_version", "") or ""
+    decision_id = v.get("decision_id", "") or str(v.get("customs_value", "valuation-unknown"))
     decided_at_raw = v.get("decided_at", "") or ""
     decided_at = str(decided_at_raw)[:19] if decided_at_raw else ""
 
@@ -1306,8 +1351,9 @@ def ValuationState(data):
                     ),
                     cls="vibe-lineage-footer",
                 ) if model_id or taric_version else None,
+                LineageDetails(v, "Decision Lineage", "sec-valuation-lineage"),
                 FeedbackWidget(
-                    decision_id=str(v.get("customs_value", "valuation-unknown")),
+                    decision_id=decision_id,
                     decision_type="valuation",
                 ),
                 cls="vibe-result-inner animate-in",

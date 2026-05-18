@@ -367,6 +367,7 @@ class OriginConversationHandler:
                     confidence="high",
                     explanation=result.explanation,
                     warnings=result.warnings,
+                    correlation_id=session.session_id,
                 )
                 msg = self._format_origin_complete_message(session, result)
                 return self._transition_to_valuation(session, msg)
@@ -419,6 +420,7 @@ class OriginConversationHandler:
                 # Store result
                 if result.origin_result:
                     session.origin = result.origin_result
+                    session.origin.correlation_id = session.session_id
                 else:
                     from customs_assistant.core.models import OriginResult
 
@@ -434,6 +436,7 @@ class OriginConversationHandler:
                         confidence="high",
                         explanation=result.explanation,
                         warnings=result.warnings,
+                        correlation_id=session.session_id,
                     )
                 msg = self._format_origin_complete_message(session, result)
                 return self._transition_to_valuation(session, msg)
@@ -653,6 +656,7 @@ class ConversationHandler:
             session.item.language = session.language
 
         result = await self.classifier.classify(session.item)
+        result.correlation_id = session.session_id
         if result.needs_clarification:
             return AssistantResponse(
                 stage=SessionStage.CLASSIFICATION,
@@ -1436,6 +1440,7 @@ class ConversationHandler:
         val_result = await self.valuation_orchestrator.calculate(
             val_input, session.item
         )
+        val_result.correlation_id = session.session_id
 
         # MVP-207: Populate valuation condition audit trail from conversation context
         self._populate_condition_audit(val_result, session)

@@ -14,6 +14,7 @@ import threading
 from datetime import UTC, datetime
 
 from customs_assistant.core.config import get_config, get_origin_config
+from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.models import (
     ArticleSource,
@@ -237,6 +238,48 @@ class OriginEngine:
             f"Initialized origin engine with {config.provider.value}/{config.model}"
         )
 
+    def _stamp_result(
+        self,
+        result: OriginResult,
+        input_fields: dict[str, object],
+    ) -> OriginResult:
+        """Stamp origin lineage fields on a result.
+
+        Args:
+            result: Origin result to mutate.
+            input_fields: Stable input facts used for the decision.
+
+        Returns:
+            The same result with lineage populated.
+
+        Raises:
+            TypeError: If lineage values cannot be serialised deterministically.
+        """
+        result.model_provider = self._model_provider
+        result.model_id = self._model_id
+        result.prompt_sha = self._prompt_sha
+        result.taric_version = self._taric_version
+        result.decided_at = datetime.now(UTC)
+        content_version = "|".join(
+            part for part in (result.taric_version, result.agreement_version or result.agreement) if part
+        )
+        result.decision_id = compute_decision_id(
+            domain="origin",
+            input_fields=input_fields,
+            result_fields={
+                "hs_code": result.hs_code,
+                "agreement": result.agreement,
+                "status": result.status,
+                "confidence": result.confidence,
+                "missing_information": result.missing_information,
+            },
+            model_id=result.model_id,
+            prompt_sha=result.prompt_sha,
+            content_version=content_version,
+            decided_at=result.decided_at,
+        )
+        return result
+
     @property
     def db(self):
         """Lazy load database connection (thread-safe)."""
@@ -313,7 +356,7 @@ class OriginEngine:
                     f"query() short-circuited: no agreement identified and "
                     f"no country signal in question. hs_code={hs_code}"
                 )
-                return OriginResult(
+                return self._stamp_result(OriginResult(
                     hs_code=hs_code,
                     agreement="",
                     status="requires_more_info",
@@ -323,19 +366,14 @@ class OriginEngine:
                         "country of origin to check for preferential trade agreements."
                     ),
                     confidence=ConfidenceLevel.LOW,
-                    model_provider=self._model_provider,
-                    model_id=self._model_id,
-                    prompt_sha=self._prompt_sha,
-                    taric_version=self._taric_version,
-                    decided_at=datetime.now(UTC),
-                )
+                ), {"hs_code": hs_code, "question": question, "agreement": agreement})
 
         # ORIG-003: EU-Turkey Customs Union routing
         # Industrial goods (Ch 25-97, excl. ECSC steel) under the Customs Union
         # do NOT use origin rules — they use A.TR certificates instead.
         if agreement == "eu_turkey":
             if is_eu_turkey_customs_union(hs_code):
-                return self._build_customs_union_result(hs_code)
+                return self._build_customs_union_result(hs_code, question)
             # Agricultural (Ch 1-24) and ECSC steel products: route to PEM flow
             agreement = "pem_2023"
 
@@ -498,7 +536,7 @@ class OriginEngine:
             "tolerance_check": raw_steps.get("tolerance_check", ""),
         }
 
-        return OriginResult(
+        return self._stamp_result(OriginResult(
             hs_code=hs_code,
             agreement=AGREEMENT_NAMES.get(agreement, agreement)
             if agreement
@@ -517,14 +555,9 @@ class OriginEngine:
             insufficient_operations=insufficient_ops[:5],  # Limit to top 5 relevant
             warnings=warnings,
             is_preliminary=True,
-            model_provider=self._model_provider,
-            model_id=self._model_id,
-            prompt_sha=self._prompt_sha,
-            taric_version=self._taric_version,
-            decided_at=datetime.now(UTC),
-        )
+        ), {"hs_code": hs_code, "question": question, "agreement": agreement})
 
-    def _build_customs_union_result(self, hs_code: str) -> OriginResult:
+    def _build_customs_union_result(self, hs_code: str, question: str = "") -> OriginResult:
         """
         Build a deterministic OriginResult for EU-Turkey Customs Union goods.
 
@@ -532,7 +565,7 @@ class OriginEngine:
         rules — they enter the EU duty-free with an A.TR certificate.
         This bypasses the LLM entirely.
         """
-        return OriginResult(
+        return self._stamp_result(OriginResult(
             hs_code=hs_code,
             agreement=AGREEMENT_NAMES["eu_turkey"],
             status="likely_qualifies",
@@ -577,12 +610,7 @@ class OriginEngine:
                 "are covered by separate preferential origin rules.",
             ],
             is_preliminary=False,
-            model_provider=self._model_provider,
-            model_id=self._model_id,
-            prompt_sha=self._prompt_sha,
-            taric_version=self._taric_version,
-            decided_at=datetime.now(UTC),
-        )
+        ), {"hs_code": hs_code, "question": question, "agreement": "eu_turkey"})
 
     def _extract_agreement(self, text: str) -> tuple[str | None, list[str]]:
         """

@@ -40,6 +40,7 @@ class AuditTrailExporter:
                 "system": "Customs Assistant"
             },
             "classification": {
+                "decision_id": classification.decision_id,
                 "taric_code": classification.taric_code,
                 "confidence": classification.confidence.value,
                 "reasoning": classification.reasoning,
@@ -82,6 +83,17 @@ class AuditTrailExporter:
                     }
                     for ecj in legal_context.ecj_rulings
                 ]
+            },
+            "lineage": {
+                "classification": {
+                    "decision_id": classification.decision_id,
+                    "model_provider": classification.model_provider,
+                    "model_id": classification.model_id,
+                    "prompt_sha": classification.prompt_sha,
+                    "taric_version": classification.taric_version,
+                    "decided_at": classification.decided_at.isoformat(),
+                    "correlation_id": classification.correlation_id,
+                }
             },
             "audit_summary": legal_context.audit_summary
         }

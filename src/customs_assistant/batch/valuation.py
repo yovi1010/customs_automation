@@ -313,12 +313,26 @@ JSON ONLY. No markdown."""
             item.customs_value = None
             item.valuation_method_used = val_result.valuation_method
             item.valuation_confidence = ConfidenceLevel.LOW
+            item.valuation_decision_id = val_result.decision_id
+            item.valuation_model_provider = val_result.model_provider
+            item.valuation_model_id = val_result.model_id
+            item.valuation_prompt_sha = val_result.prompt_sha
+            item.valuation_taric_version = val_result.taric_version
+            item.valuation_decided_at = val_result.decided_at
+            item.valuation_correlation_id = val_result.correlation_id
             logger.error(f"Item {item.line_number}: All valuation methods (A-F) exhausted — marking as ERROR to prevent 0-duty declaration")
             return item
 
         item.customs_value = float(val_result.customs_value)
         item.valuation_method_used = val_result.valuation_method
         item.valuation_confidence = ConfidenceLevel.HIGH if val_result.valuation_method not in ("Failed", METHOD_AWAITING_D, METHOD_AWAITING_E) else ConfidenceLevel.LOW
+        item.valuation_decision_id = val_result.decision_id
+        item.valuation_model_provider = val_result.model_provider
+        item.valuation_model_id = val_result.model_id
+        item.valuation_prompt_sha = val_result.prompt_sha
+        item.valuation_taric_version = val_result.taric_version
+        item.valuation_decided_at = val_result.decided_at
+        item.valuation_correlation_id = val_result.correlation_id
 
         # AUDIT-007: Methods D/E require data not available in batch — flag for human input
         if val_result.valuation_method in (METHOD_AWAITING_D, METHOD_AWAITING_E):

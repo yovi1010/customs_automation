@@ -1020,6 +1020,7 @@ def get(session=None):
             "system": "Customs Assistant (FastHTML)",
         },
         "classification": {
+            "decision_id": c.get("decision_id", ""),
             "taric_code": c.get("taric_code", ""),
             "taric_code_formatted": c.get("taric_code_formatted", ""),
             "description": c.get("description", ""),
@@ -1034,6 +1035,7 @@ def get(session=None):
         },
         "lineage": {
             "classification": {
+                "decision_id": c.get("decision_id", ""),
                 "model_provider": c.get("model_provider", ""),
                 "model_id": c.get("model_id", ""),
                 "prompt_sha": c.get("prompt_sha", ""),
@@ -1042,6 +1044,7 @@ def get(session=None):
                 "correlation_id": c.get("correlation_id", ""),
             },
             "origin": {
+                "decision_id": origin.get("decision_id", "") if origin else "",
                 "model_provider": origin.get("model_provider", "") if origin else "",
                 "model_id": origin.get("model_id", "") if origin else "",
                 "prompt_sha": origin.get("prompt_sha", "") if origin else "",
@@ -1051,6 +1054,7 @@ def get(session=None):
                 "correlation_id": origin.get("correlation_id", "") if origin else "",
             } if origin else None,
             "valuation": {
+                "decision_id": valuation.get("decision_id", "") if valuation else "",
                 "model_provider": valuation.get("model_provider", "") if valuation else "",
                 "model_id": valuation.get("model_id", "") if valuation else "",
                 "prompt_sha": valuation.get("prompt_sha", "") if valuation else "",
