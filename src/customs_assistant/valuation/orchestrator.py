@@ -67,6 +67,13 @@ METHOD_AWAITING_D = "Awaiting Method D Data"
 METHOD_AWAITING_E = "Awaiting Method E Data"
 
 
+def _lineage_text(value: object) -> str | None:
+    """Return a text value only when it is a concrete item fact."""
+    if isinstance(value, str):
+        return value
+    return None
+
+
 class ValuationOrchestrator:
     """
     Main orchestrator for customs valuation.
@@ -1292,9 +1299,11 @@ class ValuationOrchestrator:
             input_fields["valuation_input"] = input_data
         if item_info is not None:
             input_fields["item"] = {
-                "taric_code": getattr(item_info, "taric_code", None),
-                "country_of_origin": getattr(item_info, "country_of_origin", None),
-                "description": getattr(item_info, "description", None),
+                "taric_code": _lineage_text(getattr(item_info, "taric_code", None)),
+                "country_of_origin": _lineage_text(
+                    getattr(item_info, "country_of_origin", None)
+                ),
+                "description": _lineage_text(getattr(item_info, "description", None)),
             }
         result.decision_id = compute_decision_id(
             domain="valuation",

@@ -8,6 +8,8 @@ import hashlib
 from datetime import datetime
 from decimal import Decimal
 
+import pytest
+
 from customs_assistant.core.config import get_config
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.models import (
@@ -95,6 +97,24 @@ def test_decision_id_changes_when_result_changes() -> None:
         decided_at=decided_at,
     )
     assert base != changed
+
+
+def test_decision_id_rejects_unsupported_objects() -> None:
+    """Decision ID hashing should reject arbitrary runtime objects."""
+
+    class UnsupportedAuditValue:
+        """Object without a deterministic lineage representation."""
+
+    with pytest.raises(TypeError, match="Unsupported decision lineage value"):
+        compute_decision_id(
+            domain="valuation",
+            input_fields={"item": UnsupportedAuditValue()},
+            result_fields={"customs_value": Decimal("100.00")},
+            model_id="gpt-5-mini",
+            prompt_sha="abc123def456",
+            content_version="2026-01-01",
+            decided_at=datetime(2026, 5, 18, 9, 0, 0),
+        )
 
 
 # ---------------------------------------------------------------------------

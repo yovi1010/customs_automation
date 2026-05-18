@@ -22,6 +22,13 @@ import asyncio
 import logging
 import os
 
+try:
+    import pytest
+except ImportError:
+    pytest = None
+else:
+    pytestmark = pytest.mark.asyncio
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
@@ -33,40 +40,50 @@ async def test_mock_provider():
     logger.info("=" * 60)
 
     # Force mock provider
+    previous_use_mock = os.environ.get("CUSTOMS_USE_MOCK_LLM")
     os.environ["CUSTOMS_USE_MOCK_LLM"] = "true"
 
-    from customs_assistant.core.llm_providers import get_llm_provider
-    from customs_assistant.core.mock_llm_provider import MockLLMProvider
+    try:
+        from customs_assistant.core.llm_providers import get_llm_provider
+        from customs_assistant.core.mock_llm_provider import MockLLMProvider
 
-    provider = get_llm_provider()
+        provider = get_llm_provider()
 
-    # Verify it's a mock provider
-    if not isinstance(provider, MockLLMProvider):
-        logger.error(f"Expected MockLLMProvider, got {type(provider)}")
-        return False
+        # Verify it's a mock provider
+        if not isinstance(provider, MockLLMProvider):
+            logger.error(f"Expected MockLLMProvider, got {type(provider)}")
+            return False
 
-    # Test classification
-    prompt = """Classify the following item into a TARIC code.
+        # Test classification
+        prompt = """Classify the following item into a TARIC code.
 ## Item Description
 laptop computer portable notebook
 """
-    response = await provider.generate_json(prompt)
-    logger.info(f"Mock classification result: {response.get('taric_code')}")
-    logger.info(f"Confidence: {response.get('confidence')}")
+        response = await provider.generate_json(prompt)
+        logger.info(f"Mock classification result: {response.get('taric_code')}")
+        logger.info(f"Confidence: {response.get('confidence')}")
 
-    # Test origin
-    origin_prompt = """Determine origin for UK manufactured goods
+        # Test origin
+        origin_prompt = """Determine origin for UK manufactured goods
 HS code: 847130
 """
-    origin_response = await provider.generate_json(origin_prompt)
-    logger.info(f"Mock origin result: qualifies={origin_response.get('qualifies')}")
+        origin_response = await provider.generate_json(origin_prompt)
+        logger.info(f"Mock origin result: qualifies={origin_response.get('qualifies')}")
 
-    # Show stats
-    stats = provider.get_stats()
-    logger.info(f"Mock stats: {stats}")
-    logger.info(f"Estimated cost saved: ${stats['estimated_cost_saved']:.4f}")
+        # Show stats
+        stats = provider.get_stats()
+        logger.info(f"Mock stats: {stats}")
+        logger.info(f"Estimated cost saved: ${stats['estimated_cost_saved']:.4f}")
 
-    return True
+        return True
+    finally:
+        from customs_assistant.core.llm_providers import shutdown
+
+        await shutdown()
+        if previous_use_mock is None:
+            os.environ.pop("CUSTOMS_USE_MOCK_LLM", None)
+        else:
+            os.environ["CUSTOMS_USE_MOCK_LLM"] = previous_use_mock
 
 
 async def test_ollama_provider():
@@ -75,10 +92,17 @@ async def test_ollama_provider():
     logger.info("TESTING OLLAMA PROVIDER (Local - Zero Cost)")
     logger.info("=" * 60)
 
+    running_under_pytest = "PYTEST_CURRENT_TEST" in os.environ
+    ollama_enabled = os.getenv("CUSTOMS_TEST_OLLAMA", "").lower() in ("true", "1", "yes")
+    if pytest is not None and running_under_pytest and not ollama_enabled:
+        pytest.skip("Ollama smoke test requires CUSTOMS_TEST_OLLAMA=true")
+
     from customs_assistant.core.ollama_provider import check_ollama_available, list_ollama_models
 
     # Check if Ollama is available
     if not check_ollama_available():
+        if pytest is not None and running_under_pytest:
+            pytest.skip("Ollama is not available at http://localhost:11434")
         logger.warning("Ollama not available at http://localhost:11434")
         logger.info("To use Ollama:")
         logger.info("  1. Install: https://ollama.com")

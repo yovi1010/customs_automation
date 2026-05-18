@@ -57,6 +57,27 @@ def orchestrator(mock_calculator, mock_historical_repo, mock_duty_service, mock_
         llm_provider=mock_llm_provider
     )
 
+
+def test_stamp_result_sanitizes_mock_item_attributes(orchestrator):
+    """Lineage stamping should not pass mock-only item attributes to hashing."""
+    result = ValuationResult(
+        transaction_value=Decimal("100.00"),
+        currency="EUR",
+        customs_value=Decimal("100.00"),
+        valuation_method="Transaction Value",
+    )
+    input_data = ValuationInput(
+        base_price=Decimal("100.00"),
+        currency="EUR",
+        invoice_date=date.today(),
+    )
+    item_info = MagicMock()
+    item_info.taric_code = "1234567890"
+
+    orchestrator._stamp_result(result, input_data, item_info)
+
+    assert result.decision_id.startswith("valuation-")
+
 @pytest.mark.asyncio
 async def test_analyze_invoice_success(orchestrator, mock_llm_provider):
     mock_llm_provider.generate_json.return_value = {
