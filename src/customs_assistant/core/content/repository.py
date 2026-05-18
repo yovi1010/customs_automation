@@ -8,6 +8,7 @@ import sqlite3
 import threading
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 from customs_assistant.core.content.models import (
     AgreementArticle,
@@ -248,7 +249,7 @@ class ContentRepository:
         ).fetchall()
 
         measures: list[TaricMeasureRecord] = []
-        seen: set[tuple[str, str, str | None]] = set()
+        seen: set[tuple[str, str, str | None, str | None, str | None, str | None, str | None]] = set()
         for row in rows:
             metadata = self._load_measure_metadata(row["quota_metadata"], row["restriction_metadata"])
             measure = TaricMeasureRecord(
@@ -262,12 +263,29 @@ class ContentRepository:
                 duty_expression=row["duty_expression"],
                 regulation_oj_ref=self._coerce_text(metadata.get("regulation_oj_ref")),
                 description=self._coerce_text(metadata.get("description")),
+                manufacturer_required=self._coerce_bool(metadata.get("manufacturer_required")),
+                quota_order_number=self._coerce_text(metadata.get("quota_order_number")),
+                document_code=self._coerce_text(metadata.get("document_code")),
+                document_type_code=self._coerce_text(metadata.get("document_type_code")),
+                licence_required=self._coerce_bool(metadata.get("licence_required")),
+                geographical_area_id=self._coerce_text(
+                    metadata.get("geographical_area_id") or row["origin_country"]
+                ),
+                geographical_area_description=self._coerce_text(metadata.get("geographical_area_description")),
+                additional_code_description=self._coerce_text(metadata.get("additional_code_description")),
+                regulation_id=self._coerce_text(metadata.get("regulation_id")),
+                regulation_url=self._coerce_text(metadata.get("regulation_url")),
+                source_document_id=self._coerce_int(metadata.get("source_document_id")),
                 metadata=metadata,
             )
             key = (
                 measure.code,
                 measure.measure_type,
                 measure.regulation_oj_ref,
+                measure.origin_country,
+                measure.additional_code,
+                measure.quota_order_number,
+                measure.document_code,
             )
             if key in seen:
                 continue
@@ -414,6 +432,16 @@ class ContentRepository:
             return None
         text = str(value).strip()
         return text or None
+
+    @staticmethod
+    def _coerce_bool(value: object) -> bool:
+        if isinstance(value, bool):
+            return value
+        if value is None:
+            return False
+        if isinstance(value, (int, float)):
+            return value != 0
+        return str(value).strip().lower() in {"1", "true", "yes", "y"}
 
     @staticmethod
     def _load_measure_metadata(

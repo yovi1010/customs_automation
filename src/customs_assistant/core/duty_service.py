@@ -7,7 +7,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import defusedxml.ElementTree as ET
@@ -253,7 +253,7 @@ class TaricDutyService:
 
         measures = repo.get_taric_measures(taric_code, origin_country=origin_country)
         warnings: list[RegulatoryWarning] = []
-        seen: set[tuple[int | None, str, str | None, str | None]] = set()
+        seen: set[tuple[int | None, str, str | None, str | None, str | None, str | None]] = set()
         for measure in measures:
             measure_type_id = _resolve_measure_type_id(measure.measure_type_id, measure.measure_type)
             if measure_type_id is not None and measure_type_id not in REGULATORY_MEASURE_TYPES:
@@ -263,7 +263,14 @@ class TaricDutyService:
                 if measure_type_id is not None
                 else "Regulatory measure"
             )
-            key = (measure_type_id, label, measure.regulation_oj_ref, measure.additional_code)
+            key = (
+                measure_type_id,
+                label,
+                measure.regulation_oj_ref,
+                measure.origin_country,
+                measure.additional_code,
+                measure.quota_order_number,
+            )
             if key in seen:
                 continue
             seen.add(key)
@@ -272,11 +279,18 @@ class TaricDutyService:
                     measure_type_id=measure_type_id or 0,
                     label=label,
                     regulation_oj_ref=measure.regulation_oj_ref,
+                    manufacturer_required=measure.manufacturer_required or (measure_type_id in ADD_MEASURE_TYPES),
+                    origin_country=measure.origin_country,
                     additional_code=measure.additional_code,
-                    metadata=measure.metadata,
                     valid_from=measure.valid_from,
                     valid_to=measure.valid_to,
-                    source_url=TARIC_WEB_URL_TEMPLATE.format(code=taric_code),
+                    duty_expression=measure.duty_expression,
+                    quota_order_number=measure.quota_order_number,
+                    document_code=measure.document_code,
+                    document_type_code=measure.document_type_code,
+                    licence_required=measure.licence_required,
+                    metadata=measure.metadata,
+                    source_url=measure.regulation_url or TARIC_WEB_URL_TEMPLATE.format(code=taric_code),
                 )
             )
 
@@ -353,7 +367,7 @@ class TaricDutyService:
             List of RegulatoryWarning for any flagged measure types.
         """
         warnings: list[RegulatoryWarning] = []
-        seen_keys: set[tuple[int, str | None, str | None]] = set()
+        seen_keys: set[tuple[int, str | None, str | None, str | None, str | None]] = set()
 
         try:
             root = ET.fromstring(xml_content)
@@ -370,20 +384,45 @@ class TaricDutyService:
                 if measure_type_id not in REGULATORY_MEASURE_TYPES:
                     continue
 
-                additional_code = _find_text(measure, "additionalCode")
                 oj_ref = _find_text(measure, "regulationOjRef") or _find_text(measure, "measureOjRef")
-                key = (measure_type_id, oj_ref, additional_code)
+                origin_country = _find_text(measure, "countryCode") or _find_text(measure, "geographicalAreaId")
+                additional_code = (
+                    _find_text(measure, "additionalCode")
+                    or _find_text(measure, "additionalCodeId")
+                    or _find_text(measure, "additional_code")
+                )
+                valid_from = _find_text(measure, "validityStartDate") or _find_text(measure, "valid_from")
+                valid_to = _find_text(measure, "validityEndDate") or _find_text(measure, "valid_to")
+                duty_expression = _find_text(measure, "dutyRate") or _find_text(measure, "duty_rate")
+                quota_order_number = _find_text(measure, "quotaOrderNumber") or _find_text(
+                    measure, "quota_order_number"
+                )
+                document_type_code = (
+                    _find_text(measure, "documentTypeCode")
+                    or _find_text(measure, "certificateTypeCode")
+                    or _find_text(measure, "document_type_code")
+                )
+                document_code = (
+                    _find_text(measure, "documentCode")
+                    or _find_text(measure, "certificateCode")
+                    or _find_text(measure, "document_code")
+                )
+                key = (measure_type_id, additional_code, quota_order_number, document_code, oj_ref)
                 if key in seen_keys:
                     continue
-
                 seen_keys.add(key)
+
                 label = MEASURE_TYPE_LABELS.get(measure_type_id, f"Measure type {measure_type_id}")
                 metadata = {
                     "description": _find_text(measure, "description") or _find_text(measure, "measureDescription"),
-                    "quota_order_number": _find_text(measure, "quotaOrderNumber"),
-                    "document_code": _find_text(measure, "certificateCode") or _find_text(measure, "documentCode"),
+                    "origin_country": origin_country,
+                    "duty_expression": duty_expression,
+                    "quota_order_number": quota_order_number,
+                    "document_code": document_code,
+                    "document_type_code": document_type_code,
                     "document_description": _find_text(measure, "certificateDescription")
                     or _find_text(measure, "documentDescription"),
+                    "licence_required": bool(document_code and measure_type_id in QUOTA_MEASURE_TYPES),
                 }
 
                 warnings.append(
@@ -391,7 +430,18 @@ class TaricDutyService:
                         measure_type_id=measure_type_id,
                         label=label,
                         regulation_oj_ref=oj_ref,
+                        origin_country=origin_country,
                         additional_code=additional_code,
+                        valid_from=valid_from,
+                        valid_to=valid_to,
+                        duty_expression=duty_expression,
+                        quota_order_number=quota_order_number,
+                        document_code=document_code,
+                        document_type_code=document_type_code,
+                        licence_required=bool(
+                            measure_type_id in PROHIBITION_MEASURE_TYPES
+                            or (document_code and measure_type_id in QUOTA_MEASURE_TYPES)
+                        ),
                         metadata=metadata,
                     )
                 )
@@ -686,21 +736,37 @@ def _build_regulatory_warning(
     measure_type_id: int,
     label: str,
     regulation_oj_ref: str | None = None,
+    manufacturer_required: bool | None = None,
+    origin_country: str | None = None,
     additional_code: str | None = None,
     metadata: dict[str, object] | None = None,
     valid_from: str | None = None,
     valid_to: str | None = None,
+    duty_expression: str | None = None,
+    quota_order_number: str | None = None,
+    document_code: str | None = None,
+    document_type_code: str | None = None,
+    document_description: str | None = None,
+    licence_required: bool | None = None,
     source_url: str | None = None,
 ) -> RegulatoryWarning:
     """Build a structured regulatory warning from TARIC measure metadata."""
 
     metadata = metadata or {}
     description = _metadata_text(metadata, "description")
-    quota_order_number = _metadata_text(metadata, "quota_order_number", "quotaOrderNumber")
+    origin_country = origin_country or _metadata_text(metadata, "origin_country", "geographical_area_id")
+    duty_expression = duty_expression or _metadata_text(metadata, "duty_expression", "dutyExpression")
+    quota_order_number = quota_order_number or _metadata_text(metadata, "quota_order_number", "quotaOrderNumber")
     if not quota_order_number:
         quota_order_number = _extract_quota_order_number(description)
-    document_code = _metadata_text(metadata, "document_code", "certificateCode", "documentCode")
-    document_description = _metadata_text(
+    document_code = document_code or _metadata_text(metadata, "document_code", "certificateCode", "documentCode")
+    document_type_code = document_type_code or _metadata_text(
+        metadata,
+        "document_type_code",
+        "certificateTypeCode",
+        "documentTypeCode",
+    )
+    document_description = document_description or _metadata_text(
         metadata,
         "document_description",
         "certificateDescription",
@@ -712,16 +778,24 @@ def _build_regulatory_warning(
         document_code = _extract_document_code(description)
 
     risk_category = _risk_category_for_measure(measure_type_id, description)
-    manufacturer_required = measure_type_id in ADD_MEASURE_TYPES
-    additional_code_required = manufacturer_required or bool(additional_code)
-    licence_required = _requires_licence(measure_type_id, description, document_description)
+    resolved_manufacturer_required = (
+        manufacturer_required
+        if manufacturer_required is not None
+        else measure_type_id in ADD_MEASURE_TYPES
+    )
+    additional_code_required = resolved_manufacturer_required or bool(additional_code)
+    resolved_licence_required = (
+        licence_required
+        if licence_required is not None
+        else _requires_licence(measure_type_id, description, document_description)
+    )
     manual_signoff_required = risk_category in {"add_cvd", "quota", "restriction", "licence"}
     severity = _severity_for_measure(risk_category, description)
     review_fields = _review_fields_for_warning(
         risk_category=risk_category,
-        manufacturer_required=manufacturer_required,
+        manufacturer_required=resolved_manufacturer_required,
         additional_code_required=additional_code_required,
-        licence_required=licence_required,
+        licence_required=resolved_licence_required,
         manual_signoff_required=manual_signoff_required,
     )
 
@@ -729,21 +803,29 @@ def _build_regulatory_warning(
         measure_type_id=measure_type_id,
         label=label,
         regulation_oj_ref=regulation_oj_ref,
-        manufacturer_required=manufacturer_required,
+        manufacturer_required=resolved_manufacturer_required,
         risk_category=risk_category,
         severity=severity,
         additional_code_required=additional_code_required,
+        origin_country=origin_country,
         additional_code=additional_code,
+        valid_from=_warning_date(valid_from),
+        valid_to=_warning_date(valid_to),
+        duty_expression=duty_expression,
         quota_order_number=quota_order_number,
-        licence_required=licence_required,
+        licence_required=resolved_licence_required,
         document_code=document_code,
+        document_type_code=document_type_code,
         document_description=document_description,
         manual_signoff_required=manual_signoff_required,
         review_fields=review_fields,
         source_url=source_url,
-        valid_from=valid_from,
-        valid_to=valid_to,
         summary=description,
+        metadata={
+            key: value
+            for key, value in metadata.items()
+            if isinstance(value, str | int | float | bool) or value is None
+        },
     )
 
 
@@ -758,6 +840,17 @@ def _metadata_text(metadata: dict[str, object], *keys: str) -> str | None:
         if text and text.lower() != "none":
             return text
     return None
+
+
+def _warning_date(value: str | None) -> date | str | None:
+    """Return an ISO date as ``date`` while preserving non-ISO source text."""
+
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        return value
 
 
 def _risk_category_for_measure(measure_type_id: int, description: str | None) -> str:

@@ -2,15 +2,25 @@
 
 import json
 import sqlite3
+from datetime import date
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from customs_assistant.core.config import reset_config
 from customs_assistant.core.content.builder import build_content_bundle
 from customs_assistant.core.content.repository import ContentRepository
-from customs_assistant.core.config import reset_config
 from customs_assistant.core.duty_service import TaricDutyService
+
+SAMPLE_TARIC_MEASURES_FIXTURE = (
+    Path(__file__).resolve().parents[1]
+    / "tools"
+    / "content_ingest"
+    / "silver"
+    / "fixtures"
+    / "taric_measures_sample.json"
+)
 
 
 def _create_legacy_origin_db(path: Path) -> None:
@@ -164,6 +174,15 @@ def _create_taric_measure_fixture(data_dir: Path) -> None:
     )
 
 
+def _copy_structured_taric_measure_fixture(data_dir: Path) -> None:
+    taric_dir = data_dir / "taric_measures"
+    taric_dir.mkdir(parents=True, exist_ok=True)
+    (taric_dir / "official_measures.json").write_text(
+        SAMPLE_TARIC_MEASURES_FIXTURE.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+
 def test_content_bundle_builds_from_legacy_origin_fixture(tmp_path):
     """Bundle builder migrates legacy origin content into canonical tables."""
     data_dir = tmp_path / "data"
@@ -262,12 +281,51 @@ def test_content_repository_returns_taric_measures(tmp_path):
     assert "Prohibition/restriction" in labels
 
 
+def test_content_repository_returns_structured_taric_measure_metadata(tmp_path):
+    """Bundle builder exposes official-style TARIC measure metadata."""
+    data_dir = tmp_path / "data"
+    _create_legacy_origin_db(data_dir / "origin_rules" / "origin.db")
+    _copy_structured_taric_measure_fixture(data_dir)
+    db_path, manifest_path = build_content_bundle(
+        output_dir=tmp_path / "bundle",
+        legacy_data_dir=data_dir,
+        corpus_version="test-corpus",
+    )
+
+    repo = ContentRepository(db_path, manifest_path)
+
+    anti_dumping = repo.get_taric_measures("7213911000", origin_country="CN")
+    assert anti_dumping
+    assert anti_dumping[0].measure_type_id == 552
+    assert anti_dumping[0].origin_country == "CN"
+    assert anti_dumping[0].additional_code == "A999"
+    assert anti_dumping[0].additional_code_description == "Example Steel Co. Ltd"
+    assert anti_dumping[0].manufacturer_required is True
+    assert anti_dumping[0].valid_from == date(2023, 7, 1)
+    assert anti_dumping[0].valid_to == date(2028, 6, 30)
+    assert anti_dumping[0].duty_expression == "17.7 %"
+    assert anti_dumping[0].regulation_id == "R2023/1234"
+    assert anti_dumping[0].regulation_oj_ref == "OJ L 2023/1234"
+    assert anti_dumping[0].metadata["manufacturer_name"] == "Example Steel Co. Ltd"
+
+    assert repo.get_taric_measures("7213911000", origin_country="US") == []
+
+    quota = repo.get_taric_measures("1701991000", origin_country="BR")
+    assert quota
+    assert quota[0].measure_type == "Tariff-rate quota"
+    assert quota[0].quota_order_number == "09.1234"
+    assert quota[0].document_type_code == "L"
+    assert quota[0].document_code == "L001"
+    assert quota[0].licence_required is True
+    assert quota[0].metadata["quota_balance"] == "100000"
+
+
 @pytest.mark.asyncio
 async def test_taric_duty_service_uses_content_bundle_for_warnings(tmp_path, monkeypatch):
     """Duty service resolves regulatory warnings from the content bundle first."""
     data_dir = tmp_path / "data"
     _create_legacy_origin_db(data_dir / "origin_rules" / "origin.db")
-    _create_taric_measure_fixture(data_dir)
+    _copy_structured_taric_measure_fixture(data_dir)
     db_path, manifest_path = build_content_bundle(
         output_dir=tmp_path / "bundle",
         legacy_data_dir=data_dir,
@@ -285,6 +343,7 @@ async def test_taric_duty_service_uses_content_bundle_for_warnings(tmp_path, mon
         side_effect=AssertionError("network fallback should not run"),
     ):
         warnings = await service._fetch_regulatory_warnings("7213911000", "CN")
+        quota_warnings = await service._fetch_regulatory_warnings("1701991000", "BR")
 
     assert warnings
     assert warnings[0].measure_type_id == 552
@@ -294,6 +353,17 @@ async def test_taric_duty_service_uses_content_bundle_for_warnings(tmp_path, mon
     assert warnings[0].additional_code_required is True
     assert warnings[0].manual_signoff_required is True
     assert "manufacturer" in warnings[0].review_fields
+    assert warnings[0].origin_country == "CN"
+    assert warnings[0].additional_code == "A999"
+    assert warnings[0].manufacturer_required is True
+    assert warnings[0].valid_from == date(2023, 7, 1)
+    assert warnings[0].valid_to == date(2028, 6, 30)
+    assert warnings[0].duty_expression == "17.7 %"
+    assert warnings[0].metadata["regulation_id"] == "R2023/1234"
+
+    assert quota_warnings[0].quota_order_number == "09.1234"
+    assert quota_warnings[0].document_code == "L001"
+    assert quota_warnings[0].licence_required is True
 
 
 def test_agreement_coverage_reports_metadata_only_for_static_stub(tmp_path):

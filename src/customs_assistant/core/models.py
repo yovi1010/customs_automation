@@ -15,7 +15,7 @@ The `ValuationOrchestrator` manages this flow, converting `InvoiceAnalysis` -> `
 and generating a final `ValuationResult`.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 from typing import Any, Literal, Optional
@@ -499,6 +499,13 @@ class RegulatoryWarning(BaseModel):
         default=None,
         description="Additional TARIC code when the source measure provides one",
     )
+    origin_country: str | None = Field(
+        default=None,
+        description="Country or geographical area to which the warning applies",
+    )
+    valid_from: date | str | None = Field(default=None, description="First date on which the measure applies")
+    valid_to: date | str | None = Field(default=None, description="Last date on which the measure applies")
+    duty_expression: str | None = Field(default=None, description="Raw ADD/CVD or quota duty expression")
     quota_order_number: str | None = Field(
         default=None,
         description="Quota order number when available from TARIC metadata",
@@ -511,6 +518,7 @@ class RegulatoryWarning(BaseModel):
         default=None,
         description="TARIC document certificate code when available",
     )
+    document_type_code: str | None = Field(default=None, description="Required document type code")
     document_description: str | None = Field(
         default=None,
         description="Short description of the required proof or licence",
@@ -524,9 +532,11 @@ class RegulatoryWarning(BaseModel):
         description="Structured review fields the UI should collect for this measure",
     )
     source_url: str | None = Field(default=None, description="Official source URL when available")
-    valid_from: str | None = Field(default=None, description="Measure validity start date")
-    valid_to: str | None = Field(default=None, description="Measure validity end date")
     summary: str | None = Field(default=None, description="Short source-text summary or excerpt")
+    metadata: dict[str, str | int | float | bool | None] = Field(
+        default_factory=dict,
+        description="Additional scalar metadata preserved from the content bundle",
+    )
 
 
 # ============================================================================
