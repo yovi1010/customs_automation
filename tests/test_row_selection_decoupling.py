@@ -18,13 +18,7 @@ SRC_DIR = os.path.join(ROOT_DIR, "src")
 sys.path.insert(0, ROOT_DIR)
 sys.path.insert(0, SRC_DIR)
 
-from unittest.mock import MagicMock
-
 import pytest
-
-# Mock heavy dependencies before importing
-sys.modules["customs_assistant.core.llm_providers"] = MagicMock()
-sys.modules["dotenv"] = MagicMock()
 
 
 def test_build_review_rows_structure():

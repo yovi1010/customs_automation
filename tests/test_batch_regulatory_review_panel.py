@@ -22,8 +22,8 @@ def test_item_detail_panel_renders_conditional_regulatory_review_fields() -> Non
 
     html = to_xml(ItemDetailPanel("job-1", 0, item)).lower()
 
-    assert "reviewer capture" in html
-    assert "name=\"manufacturer_name\"" in html
-    assert "name=\"additional_taric_code\"" in html
-    assert "name=\"manual_signoff_completed\"" in html
+    assert "required before approval" in html
+    assert "name=\"regulatory_manufacturer\"" in html
+    assert "name=\"regulatory_additional_taric_code\"" in html
+    assert "name=\"regulatory_manual_signoff\"" in html
     assert "/batch/item/job-1/0/regulatory-review" in html

@@ -4,6 +4,7 @@ Pydantic models for batch processing.
 
 from datetime import date, datetime
 from enum import Enum
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -24,6 +25,97 @@ class ItemStatus(str, Enum):
     ERROR = "error"      # Failed to process
     REVIEWED = "reviewed"  # Manually reviewed and confirmed by user
     REQUIRES_INPUT = "requires_input"  # AUDIT-007: Needs human-provided data (e.g. Methods D/E)
+
+
+class RegulatoryReviewField(str, Enum):
+    """Reviewer fields required before approving a TARIC regulatory measure."""
+
+    MANUFACTURER = "manufacturer"
+    ADDITIONAL_TARIC_CODE = "additional_taric_code"
+    PROOF_OR_LICENCE_PRESENT = "proof_or_licence_present"
+    QUOTA_CLAIMED = "quota_claimed"
+    MANUAL_SIGNOFF = "manual_signoff"
+    REVIEW_COMMENT = "review_comment"
+
+
+REGULATORY_ADD_CVD_MEASURE_TYPES: set[int] = {552, 554}
+REGULATORY_QUOTA_MEASURE_TYPES: set[int] = {122, 123}
+REGULATORY_PROOF_LICENCE_MEASURE_TYPES: set[int] = {277, 410, 430, 477}
+REGULATORY_FIELD_LABELS: dict[RegulatoryReviewField, str] = {
+    RegulatoryReviewField.MANUFACTURER: "Manufacturer",
+    RegulatoryReviewField.ADDITIONAL_TARIC_CODE: "Additional TARIC Code",
+    RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT: "Proof/Licence Present",
+    RegulatoryReviewField.QUOTA_CLAIMED: "Quota Claim",
+    RegulatoryReviewField.MANUAL_SIGNOFF: "Manual Signoff",
+    RegulatoryReviewField.REVIEW_COMMENT: "Review Comment",
+}
+
+
+def _extract_measure_type_ids(warnings: list[str]) -> set[int]:
+    """Extract TARIC measure type IDs from surfaced warning strings."""
+    ids: set[int] = set()
+    for warning in warnings:
+        for match in re.finditer(r"measure type\s+(\d+)", warning, re.IGNORECASE):
+            ids.add(int(match.group(1)))
+    return ids
+
+
+def determine_regulatory_review_fields(
+    measure_type_ids: list[int],
+    warnings: list[str],
+) -> list[RegulatoryReviewField]:
+    """Determine reviewer fields required for surfaced TARIC measures.
+
+    Args:
+        measure_type_ids: Structured TARIC measure type IDs from duty lookup.
+        warnings: Human-readable TARIC warning strings.
+
+    Returns:
+        Ordered list of reviewer fields required before approval.
+    """
+    ids = set(measure_type_ids) | _extract_measure_type_ids(warnings)
+    warning_text = " ".join(warnings).lower()
+    has_regulatory_risk = bool(ids or warning_text.strip())
+    requires_add_cvd = bool(ids & REGULATORY_ADD_CVD_MEASURE_TYPES) or any(
+        marker in warning_text
+        for marker in (
+            "anti-dumping",
+            "countervailing",
+            "manufacturer-specific",
+        )
+    )
+    requires_quota = bool(ids & REGULATORY_QUOTA_MEASURE_TYPES) or "quota" in warning_text
+    requires_proof_or_licence = bool(ids & REGULATORY_PROOF_LICENCE_MEASURE_TYPES) or any(
+        marker in warning_text
+        for marker in (
+            "prohibition",
+            "restriction",
+            "licence",
+            "license",
+            "proof",
+        )
+    )
+
+    fields: list[RegulatoryReviewField] = []
+    if requires_add_cvd:
+        fields.extend(
+            [
+                RegulatoryReviewField.MANUFACTURER,
+                RegulatoryReviewField.ADDITIONAL_TARIC_CODE,
+            ]
+        )
+    if requires_proof_or_licence:
+        fields.append(RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT)
+    if requires_quota:
+        fields.append(RegulatoryReviewField.QUOTA_CLAIMED)
+    if has_regulatory_risk:
+        fields.extend(
+            [
+                RegulatoryReviewField.MANUAL_SIGNOFF,
+                RegulatoryReviewField.REVIEW_COMMENT,
+            ]
+        )
+    return fields
 
 class SupportingDocContext(BaseModel):
     """Structured metadata extracted from supporting documents (one-time LLM extraction)."""
@@ -178,8 +270,10 @@ class ProcessedLineItem(BaseModel):
     duty_rate: float | None = None
     duty_amount: float | None = None
     duty_breakdown: str | None = None  # Markdown string explaining calculation
+    regulatory_measure_type_ids: list[int] = Field(default_factory=list)
     regulatory_warnings: list[str] = Field(default_factory=list)
     regulatory_citations: list[str] = Field(default_factory=list)
+    # Legacy names kept while valuation and older exports migrate to regulatory_*.
     manufacturer_name: str | None = None
     additional_taric_code: str | None = None
     proof_or_licence_present: bool | None = None
@@ -187,6 +281,13 @@ class ProcessedLineItem(BaseModel):
     manual_signoff_required: bool = False
     manual_signoff_completed: bool = False
     manual_signoff_comment: str | None = None
+    regulatory_manufacturer: str | None = None
+    regulatory_additional_taric_code: str | None = None
+    regulatory_proof_or_licence_present: bool | None = None
+    regulatory_quota_claimed: bool | None = None
+    regulatory_manual_signoff: bool = False
+    regulatory_review_comment: str | None = None
+    regulatory_reviewed_at: datetime | None = None
     valuation_confidence: ConfidenceLevel | None = None
     valuation_method_used: str | None = None  # AUDIT-007: e.g. "A", "B", "C", "D", "E", "F"
     valuation_decision_id: str | None = None
@@ -213,6 +314,109 @@ class ProcessedLineItem(BaseModel):
     is_reclassification: bool = False  # Flag to distinguish initial vs reclassification
     reviewed_at: datetime | None = None  # Timestamp when user marked as reviewed
     approved: bool = False  # Explicitly approved by user via approval workflow
+    resolution_status: str | None = None
+    additional_details: str | None = None
+
+    def regulatory_review_fields(self) -> list[RegulatoryReviewField]:
+        """Return the TARIC regulatory reviewer fields required for this item.
+
+        Returns:
+            Ordered list of required regulatory review fields.
+        """
+        fields = determine_regulatory_review_fields(
+            self.regulatory_measure_type_ids,
+            self.regulatory_warnings,
+        )
+        missing_text = " ".join(self.missing_information).lower()
+        if "manufacturer" in missing_text and RegulatoryReviewField.MANUFACTURER not in fields:
+            fields.append(RegulatoryReviewField.MANUFACTURER)
+        if (
+            "additional taric" in missing_text or "additional code" in missing_text
+        ) and RegulatoryReviewField.ADDITIONAL_TARIC_CODE not in fields:
+            fields.append(RegulatoryReviewField.ADDITIONAL_TARIC_CODE)
+        if (
+            "proof" in missing_text or "licence" in missing_text or "license" in missing_text
+        ) and RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT not in fields:
+            fields.append(RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT)
+        if "quota" in missing_text and RegulatoryReviewField.QUOTA_CLAIMED not in fields:
+            fields.append(RegulatoryReviewField.QUOTA_CLAIMED)
+        if (
+            self.manual_signoff_required or "manual signoff" in missing_text
+        ) and RegulatoryReviewField.MANUAL_SIGNOFF not in fields:
+            fields.append(RegulatoryReviewField.MANUAL_SIGNOFF)
+        if (
+            self.manual_signoff_required or "manual signoff" in missing_text
+        ) and RegulatoryReviewField.REVIEW_COMMENT not in fields:
+            fields.append(RegulatoryReviewField.REVIEW_COMMENT)
+        return fields
+
+    def regulatory_review_required(self) -> bool:
+        """Return whether this item needs TARIC regulatory review before approval.
+
+        Returns:
+            True when one or more regulatory reviewer fields are required.
+        """
+        return bool(self.regulatory_review_fields())
+
+    def missing_regulatory_review_fields(self) -> list[RegulatoryReviewField]:
+        """Return required TARIC regulatory reviewer fields that are not complete.
+
+        Returns:
+            Ordered list of missing regulatory review fields.
+        """
+        required = self.regulatory_review_fields()
+        missing: list[RegulatoryReviewField] = []
+
+        if (
+            RegulatoryReviewField.MANUFACTURER in required
+            and not (self.regulatory_manufacturer or self.manufacturer_name or "").strip()
+        ):
+            missing.append(RegulatoryReviewField.MANUFACTURER)
+        if (
+            RegulatoryReviewField.ADDITIONAL_TARIC_CODE in required
+            and not (
+                self.regulatory_additional_taric_code
+                or self.additional_taric_code
+                or ""
+            ).strip()
+        ):
+            missing.append(RegulatoryReviewField.ADDITIONAL_TARIC_CODE)
+        if (
+            RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT in required
+            and self.regulatory_proof_or_licence_present is None
+            and self.proof_or_licence_present is None
+        ):
+            missing.append(RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT)
+        if (
+            RegulatoryReviewField.QUOTA_CLAIMED in required
+            and self.regulatory_quota_claimed is None
+            and self.quota_claim is None
+        ):
+            missing.append(RegulatoryReviewField.QUOTA_CLAIMED)
+        if (
+            RegulatoryReviewField.MANUAL_SIGNOFF in required
+            and not (self.regulatory_manual_signoff or self.manual_signoff_completed)
+        ):
+            missing.append(RegulatoryReviewField.MANUAL_SIGNOFF)
+        if (
+            RegulatoryReviewField.REVIEW_COMMENT in required
+            and not (
+                self.regulatory_review_comment
+                or self.manual_signoff_comment
+                or ""
+            ).strip()
+        ):
+            missing.append(RegulatoryReviewField.REVIEW_COMMENT)
+
+        return missing
+
+    def regulatory_review_complete(self) -> bool:
+        """Return whether all required TARIC regulatory reviewer fields are complete.
+
+        Returns:
+            True when no regulatory fields are required or all required fields are present.
+        """
+        return not self.missing_regulatory_review_fields()
 
 class BatchJob(BaseModel):
     """A batch processing job.

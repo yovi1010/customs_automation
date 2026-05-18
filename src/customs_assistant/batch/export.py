@@ -16,13 +16,66 @@ from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
-from customs_assistant.batch.models import ProcessedLineItem
+from customs_assistant.batch.models import (
+    REGULATORY_FIELD_LABELS,
+    ProcessedLineItem,
+)
 
 
 def _get_confidence(item: ProcessedLineItem) -> str:
     if item.classification_confidence is not None:
         return item.classification_confidence.value
     return ""
+
+
+def _yes_no(value: bool | None) -> str:
+    """Render an optional boolean as an audit-friendly value."""
+    if value is None:
+        return ""
+    return "Yes" if value else "No"
+
+
+def _first_text(*values: str | None) -> str:
+    """Return the first non-empty text value from canonical or legacy fields."""
+    for value in values:
+        if value and value.strip():
+            return value
+    return ""
+
+
+def _first_bool(*values: bool | None) -> bool | None:
+    """Return the first answered boolean from canonical or legacy fields."""
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
+def _regulatory_review_labels(item: ProcessedLineItem) -> str:
+    """Render required regulatory reviewer fields for the audit sheet."""
+    return "; ".join(
+        REGULATORY_FIELD_LABELS[field] for field in item.regulatory_review_fields()
+    )
+
+
+def _missing_regulatory_review_labels(item: ProcessedLineItem) -> str:
+    """Render missing regulatory reviewer fields for the audit sheet."""
+    return "; ".join(
+        REGULATORY_FIELD_LABELS[field]
+        for field in item.missing_regulatory_review_fields()
+    )
+
+
+def _manual_signoff_required(item: ProcessedLineItem) -> bool:
+    """Return whether either legacy or canonical review state requires signoff."""
+    return item.manual_signoff_required or any(
+        field.value == "manual_signoff" for field in item.regulatory_review_fields()
+    )
+
+
+def _manual_signoff_completed(item: ProcessedLineItem) -> bool:
+    """Return whether either legacy or canonical signoff was completed."""
+    return item.regulatory_manual_signoff or item.manual_signoff_completed
 
 
 def _items_rows(items: list[ProcessedLineItem]) -> list[dict]:
@@ -96,21 +149,31 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Valuation Correlation ID": item.valuation_correlation_id or "",
             "Regulatory Warnings": "; ".join(item.regulatory_warnings) if item.regulatory_warnings else "",
             "Regulatory Citations": "; ".join(item.regulatory_citations) if item.regulatory_citations else "",
-            "Manufacturer": item.manufacturer_name or "",
-            "Additional TARIC Code": item.additional_taric_code or "",
-            "Proof/Licence Present": (
-                "Yes" if item.proof_or_licence_present is True
-                else "No" if item.proof_or_licence_present is False
-                else ""
+            "Regulatory Review Required": _regulatory_review_labels(item),
+            "Regulatory Review Missing Fields": _missing_regulatory_review_labels(item),
+            "Manufacturer": _first_text(item.regulatory_manufacturer, item.manufacturer_name),
+            "Additional TARIC Code": _first_text(
+                item.regulatory_additional_taric_code,
+                item.additional_taric_code,
             ),
-            "Quota Claim": (
-                "Yes" if item.quota_claim is True
-                else "No" if item.quota_claim is False
-                else ""
+            "Proof/Licence Present": _yes_no(
+                _first_bool(
+                    item.regulatory_proof_or_licence_present,
+                    item.proof_or_licence_present,
+                )
             ),
-            "Manual Signoff Required": "Yes" if item.manual_signoff_required else "No",
-            "Manual Signoff Completed": "Yes" if item.manual_signoff_completed else "No",
+            "Quota Claim": _yes_no(
+                _first_bool(item.regulatory_quota_claimed, item.quota_claim)
+            ),
+            "Manual Signoff Required": "Yes" if _manual_signoff_required(item) else "No",
+            "Manual Signoff Completed": "Yes" if _manual_signoff_completed(item) else "No",
             "Manual Signoff Comment": item.manual_signoff_comment or "",
+            "Manual Signoff": "Yes" if _manual_signoff_completed(item) else "No" if item.regulatory_review_required() else "",
+            "Review Comment": _first_text(
+                item.regulatory_review_comment,
+                item.manual_signoff_comment,
+            ),
+            "Regulatory Reviewed At": item.regulatory_reviewed_at,
             "Missing Information": "; ".join(item.missing_information) if item.missing_information else "",
             "Clarification Needed": item.clarification_needed or "",
             "Reviewed At": item.reviewed_at,
@@ -123,6 +186,7 @@ _CURRENCY_COLUMNS = {"Invoice Value", "Duty Amount", "Customs Value"}
 _PERCENT_COLUMNS = {"Duty Rate (%)"}
 _DATE_COLUMNS = {
     "Reviewed At",
+    "Regulatory Reviewed At",
     "Classification Decided At",
     "Origin Decided At",
     "Valuation Decided At",
@@ -151,9 +215,12 @@ _AUDIT_HEADER_ORDER = [
     "Valuation Model Provider", "Valuation Model ID", "Valuation Prompt SHA",
     "Valuation TARIC Version", "Valuation Decided At",
     "Valuation Correlation ID", "Duty Breakdown", "Regulatory Warnings",
-    "Regulatory Citations", "Manufacturer", "Additional TARIC Code",
+    "Regulatory Citations", "Regulatory Review Required",
+    "Regulatory Review Missing Fields", "Manufacturer", "Additional TARIC Code",
     "Proof/Licence Present", "Quota Claim", "Manual Signoff Required",
-    "Manual Signoff Completed", "Manual Signoff Comment", "Missing Information", "Clarification Needed",
+    "Manual Signoff Completed", "Manual Signoff Comment", "Manual Signoff",
+    "Review Comment", "Regulatory Reviewed At", "Missing Information",
+    "Clarification Needed",
     "Reviewed At", "Status",
 ]
 
