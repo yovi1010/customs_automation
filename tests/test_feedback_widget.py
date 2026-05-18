@@ -166,6 +166,61 @@ def test_classification_state_feedback_uses_decision_id():
     assert "Decision Lineage" in html
 
 
+def test_origin_state_feedback_uses_decision_id_not_hs_code():
+    """Origin feedback must not fall back to HS code grouping."""
+    from fastcore.xml import to_xml
+
+    from app.pages.chat.fasthtml_routes import OriginState
+
+    html = to_xml(OriginState({
+        "origin": {
+            "decision_id": "origin-abc123",
+            "hs_code": "8471.30",
+            "agreement": "EU-Japan EPA",
+            "status": "likely_qualifies",
+            "confidence": "high",
+            "explanation": "Origin supported.",
+            "model_id": "gpt-5-mini",
+            "prompt_sha": "abc123def456",
+            "taric_version": "2026-01-01",
+            "agreement_version": "content-v1",
+            "decided_at": "2026-05-18T09:00:00",
+            "correlation_id": "sess-1",
+        }
+    }))
+
+    assert "origin-abc123" in html
+    assert "vibeFeedback('8471.30','origin'" not in html
+    assert "Decision ID" in html
+
+
+def test_valuation_state_feedback_uses_decision_id_not_customs_value():
+    """Valuation feedback must not fall back to customs value grouping."""
+    from fastcore.xml import to_xml
+
+    from app.pages.chat.fasthtml_routes import ValuationState
+
+    html = to_xml(ValuationState({
+        "valuation": {
+            "decision_id": "valuation-abc123",
+            "valuation_method": "Transaction Value (Article 70)",
+            "customs_value": 8925.0,
+            "duty_rate": 0.0,
+            "duty_amount": 0.0,
+            "breakdown": {"steps": []},
+            "model_id": "gpt-5-mini",
+            "prompt_sha": "abc123def456",
+            "taric_version": "2026-01-01",
+            "decided_at": "2026-05-18T09:00:00",
+            "correlation_id": "sess-1",
+        }
+    }))
+
+    assert "valuation-abc123" in html
+    assert "vibeFeedback('8925.0','valuation'" not in html
+    assert "Decision ID" in html
+
+
 def test_insert_feedback_module_function(tmp_path):
     """Test the insert_feedback function from the db module."""
     db_path = str(tmp_path / "test_feedback2.db")

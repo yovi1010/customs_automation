@@ -96,6 +96,21 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Valuation Correlation ID": item.valuation_correlation_id or "",
             "Regulatory Warnings": "; ".join(item.regulatory_warnings) if item.regulatory_warnings else "",
             "Regulatory Citations": "; ".join(item.regulatory_citations) if item.regulatory_citations else "",
+            "Manufacturer": item.manufacturer_name or "",
+            "Additional TARIC Code": item.additional_taric_code or "",
+            "Proof/Licence Present": (
+                "Yes" if item.proof_or_licence_present is True
+                else "No" if item.proof_or_licence_present is False
+                else ""
+            ),
+            "Quota Claim": (
+                "Yes" if item.quota_claim is True
+                else "No" if item.quota_claim is False
+                else ""
+            ),
+            "Manual Signoff Required": "Yes" if item.manual_signoff_required else "No",
+            "Manual Signoff Completed": "Yes" if item.manual_signoff_completed else "No",
+            "Manual Signoff Comment": item.manual_signoff_comment or "",
             "Missing Information": "; ".join(item.missing_information) if item.missing_information else "",
             "Clarification Needed": item.clarification_needed or "",
             "Reviewed At": item.reviewed_at,
@@ -136,7 +151,9 @@ _AUDIT_HEADER_ORDER = [
     "Valuation Model Provider", "Valuation Model ID", "Valuation Prompt SHA",
     "Valuation TARIC Version", "Valuation Decided At",
     "Valuation Correlation ID", "Duty Breakdown", "Regulatory Warnings",
-    "Regulatory Citations", "Missing Information", "Clarification Needed",
+    "Regulatory Citations", "Manufacturer", "Additional TARIC Code",
+    "Proof/Licence Present", "Quota Claim", "Manual Signoff Required",
+    "Manual Signoff Completed", "Manual Signoff Comment", "Missing Information", "Clarification Needed",
     "Reviewed At", "Status",
 ]
 

@@ -495,6 +495,9 @@ def _ingest_taric_measures(conn: sqlite3.Connection, data_dir: Path) -> None:
                 "source_node": str(entry.get("code", "")),
                 "source_document_id": source_id,
                 "regulation_oj_ref": oj_refs[0] if oj_refs else None,
+                "quota_order_number": _extract_quota_order_number(description),
+                "document_code": _extract_document_code(description),
+                "document_description": _infer_document_description(description),
                 "source_hint": str(entry.get("description", "")[:2]).strip() or None,
             }
             quota_metadata = metadata if metadata_kind == "quota" else None
@@ -623,3 +626,34 @@ def _classify_taric_measure_types(description: str) -> list[tuple[int, str, str]
 
 def _extract_oj_refs(description: str) -> list[str]:
     return re.findall(r"OJ\s+[CL]\s+\d+[A-Z/0-9.,\-\s]*", description)
+
+
+def _extract_quota_order_number(description: str) -> str | None:
+    patterns = (
+        r"\border\s+(?:number|no\.?)\s*[:#-]?\s*(\d{2}\.\d{4})",
+        r"\bquota\s+(?:order\s+)?(?:number|no\.?)?\s*[:#-]?\s*(\d{2}\.\d{4})",
+        r"\b(09\.\d{4})\b",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, description, flags=re.IGNORECASE)
+        if match:
+            return match.group(1)
+    return None
+
+
+def _extract_document_code(description: str) -> str | None:
+    match = re.search(r"\b([A-Z]\d{3})\b", description)
+    return match.group(1) if match else None
+
+
+def _infer_document_description(description: str) -> str | None:
+    text = description.lower()
+    if "import licence" in text or "import license" in text:
+        return "Import licence"
+    if "export licence" in text or "export license" in text:
+        return "Export licence"
+    if "certificate" in text:
+        return "Certificate/proof document"
+    if "presentation of" in text:
+        return "Document presentation required"
+    return None

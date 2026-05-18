@@ -4,6 +4,7 @@ import ast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fasthtml.core import to_xml
 
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem
 from customs_assistant.core.models import ClassificationResult, ConfidenceLevel
@@ -42,6 +43,23 @@ def test_no_qualifies_preferential_in_classification():
             "Legacy .qualifies_preferential access still present in "
             "classification.py — migrated to .status tri-state"
         )
+
+
+def test_batch_origin_controls_submit_hidden_origin_flag_without_duplicate_checkbox():
+    """The origin review section should not ask users to enable origin twice."""
+    from app.pages.batch.fasthtml_routes import BatchOriginControls
+
+    html = to_xml(BatchOriginControls())
+
+    assert 'type="hidden"' in html
+    assert 'name="check_origin"' in html
+    assert "Preferential origin check enabled" in html
+    assert 'id="batch-origin-auto-detect"' in html
+    assert 'name="check_origin" type="checkbox"' not in html
+    assert "Untick to enter manually." in html
+    assert 'id="batch-origin-manual-fields"' in html
+    assert "display:none;" in html
+    assert "Agreement override" in html
 
 
 @pytest.mark.asyncio

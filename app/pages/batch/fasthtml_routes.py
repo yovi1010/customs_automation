@@ -274,7 +274,7 @@ def ItemDetailPanel(
         else (item.model_dump() if hasattr(item, "model_dump") else item.dict())
     )
 
-    conf = d.get("classification_confidence", "medium")
+    conf = d.get("classification_confidence", "medium") or "medium"
     if hasattr(conf, "name"):
         conf = conf.name.lower()
     elif hasattr(conf, "value"):
@@ -309,6 +309,14 @@ def ItemDetailPanel(
     regulatory_warnings = [str(value) for value in d.get("regulatory_warnings", []) if value]
     regulatory_citations = [str(value) for value in d.get("regulatory_citations", []) if value]
     taric_measures_url = get_taric_url(taric_code)
+    missing_information = [str(value) for value in d.get("missing_information", []) if value]
+    missing_information_text = " ".join(missing_information + regulatory_warnings).lower()
+    manual_signoff_required = bool(d.get("manual_signoff_required"))
+    show_manufacturer_capture = "manufacturer" in missing_information_text
+    show_additional_code_capture = "additional taric" in missing_information_text or "additional code" in missing_information_text
+    show_quota_capture = "quota" in missing_information_text
+    show_proof_capture = "proof" in missing_information_text or "licence" in missing_information_text or "license" in missing_information_text
+    show_manual_signoff_capture = manual_signoff_required or "manual signoff" in missing_information_text
 
     # Format duty values — None means duty lookup was blocked
     duty_rate_display = f"{duty_rate:.2f}%" if duty_rate is not None else "⚠️ Pending — Duty Rate Unavailable"
@@ -397,6 +405,111 @@ def ItemDetailPanel(
             style="padding: 1rem 1rem 1.25rem 1.25rem; border-left: 2px solid #E2E8F0; margin-left: 1rem; display: flex; flex-direction: column; gap: 0.75rem;"
         )
 
+    regulatory_review_form = None
+    if regulatory_warnings and (
+        show_manufacturer_capture
+        or show_additional_code_capture
+        or show_quota_capture
+        or show_proof_capture
+        or show_manual_signoff_capture
+    ):
+        regulatory_review_form = Form(
+            Div(
+                I(cls="bi bi-clipboard-check", style="color:#854D0E; font-size:0.875rem;"),
+                Span("Reviewer capture", style="font-size:13px; font-weight:600; color:#854D0E;"),
+                style="display:flex; align-items:center; gap:0.5rem; margin-bottom:0.75rem;",
+            ),
+            Div(
+                Label("Manufacturer", style="font-size:12px; font-weight:600; color:#64748B; margin-bottom:0.25rem;")
+                if show_manufacturer_capture else None,
+                Input(
+                    type="text",
+                    name="manufacturer_name",
+                    value=d.get("manufacturer_name") or "",
+                    placeholder="Manufacturer name",
+                    cls="form-control form-control-sm",
+                    style="font-size:13px;",
+                ) if show_manufacturer_capture else None,
+                cls="mb-2",
+            ) if show_manufacturer_capture else None,
+            Div(
+                Label("Additional TARIC code", style="font-size:12px; font-weight:600; color:#64748B; margin-bottom:0.25rem;")
+                if show_additional_code_capture else None,
+                Input(
+                    type="text",
+                    name="additional_taric_code",
+                    value=d.get("additional_taric_code") or "",
+                    placeholder="Additional code",
+                    cls="form-control form-control-sm",
+                    style="font-size:13px;",
+                ) if show_additional_code_capture else None,
+                cls="mb-2",
+            ) if show_additional_code_capture else None,
+            Div(
+                Label(
+                    Input(
+                        type="checkbox",
+                        name="quota_claim",
+                        value="true",
+                        checked=d.get("quota_claim") is True,
+                        cls="form-check-input me-2",
+                    ),
+                    "Quota claim intended",
+                    cls="form-check-label",
+                    style="font-size:13px; color:#334155;",
+                ),
+                cls="form-check mb-2",
+            ) if show_quota_capture else None,
+            Div(
+                Label(
+                    Input(
+                        type="checkbox",
+                        name="proof_or_licence_present",
+                        value="true",
+                        checked=d.get("proof_or_licence_present") is True,
+                        cls="form-check-input me-2",
+                    ),
+                    "Proof/licence present",
+                    cls="form-check-label",
+                    style="font-size:13px; color:#334155;",
+                ),
+                cls="form-check mb-2",
+            ) if show_proof_capture else None,
+            Div(
+                Label(
+                    Input(
+                        type="checkbox",
+                        name="manual_signoff_completed",
+                        value="true",
+                        checked=d.get("manual_signoff_completed") is True,
+                        cls="form-check-input me-2",
+                    ),
+                    "Manual signoff completed",
+                    cls="form-check-label",
+                    style="font-size:13px; color:#334155;",
+                ),
+                cls="form-check mb-2",
+            ) if show_manual_signoff_capture else None,
+            Textarea(
+                d.get("manual_signoff_comment") or "",
+                name="manual_signoff_comment",
+                placeholder="Review note or licence reference",
+                rows="2",
+                cls="form-control form-control-sm mb-2",
+                style="font-size:13px;",
+            ) if show_manual_signoff_capture else None,
+            Button(
+                I(cls="bi bi-save me-1"),
+                "Save review fields",
+                type="submit",
+                cls="vibe-batch-action-btn vibe-batch-action-secondary w-100",
+                style="font-size:13px; padding:0.5rem 0.75rem;",
+            ),
+            hx_post=f"/batch/item/{job_id}/{idx}/regulatory-review",
+            hx_target="#detail-panel-container",
+            style="background:#FFFBEB; border:1px solid #FDE68A; border-radius:8px; padding:0.75rem; margin-top:0.75rem;",
+        )
+
     valuation_content = Div(
         Div(
             Div("Invoice Value", style="font-size:12px; font-weight:500; color:#64748B;"),
@@ -439,6 +552,7 @@ def ItemDetailPanel(
                 rel="noopener",
                 style="font-size:12px; color:#2563EB; font-weight:500;",
             ) if taric_measures_url and regulatory_warnings else None,
+            regulatory_review_form,
             style="padding:0.75rem 0 0; border-top:1px solid #F1F5F9; margin-top:0.75rem;",
         ),
         style="padding:0.25rem 0;"
@@ -1932,18 +2046,47 @@ def FileQueueItem(f):
 
 
 def BatchOriginControls() -> object:
-    """Controls for optional batch preferential origin checking."""
+    """Controls for reviewing optional batch preferential origin assumptions."""
     return Div(
+        Input(type="hidden", name="check_origin", value="true"),
         Div(
-            Input(
-                type="checkbox",
-                id="batch-check-origin",
-                name="check_origin",
-                value="true",
-                cls="form-check-input",
+            Div(
+                Input(
+                    type="checkbox",
+                    id="batch-origin-auto-detect",
+                    checked=True,
+                    cls="form-check-input",
+                    onchange=(
+                        "var fields=document.getElementById('batch-origin-manual-fields');"
+                        "var copy=document.getElementById('batch-origin-auto-copy');"
+                        "var label=document.getElementById('batch-origin-status-label');"
+                        "var box=document.getElementById('batch-origin-mode-box');"
+                        "if(fields){fields.style.display=this.checked?'none':'';}"
+                        "if(copy){copy.textContent=this.checked?'Untick to enter manually.':'Manual overrides are visible below.';}"
+                        "if(label){label.textContent=this.checked?'Preferential origin check enabled':'Manual origin overrides enabled';}"
+                        "if(box){box.setAttribute('style',this.checked?'background:#DCFCE7; border:1px solid #BBF7D0; border-radius:8px;':'background:#FEF9C3; border:1px solid #FDE68A; border-radius:8px;');}"
+                    ),
+                ),
+                I(cls="bi bi-check-circle-fill", style="color:#166534; font-size:1rem;"),
+                Span(
+                    "Preferential origin check enabled",
+                    id="batch-origin-status-label",
+                    cls="fw-semibold text-slate-900",
+                ),
+                cls="d-flex align-items-center gap-2 mb-1",
             ),
-            Label("Check preferential origin", fr="batch-check-origin", cls="form-check-label fw-semibold"),
-            cls="form-check mb-3",
+            P(
+                "Untick to enter manually.",
+                id="batch-origin-auto-copy",
+                cls="small text-slate-500 mb-0",
+            ),
+            cls="mb-3 p-3",
+            id="batch-origin-mode-box",
+            style="background:#DCFCE7; border:1px solid #BBF7D0; border-radius:8px;",
+        ),
+        P(
+            "The system will infer agreement, target market, manufacturing location, proof type, and origin evidence from the uploaded documents when possible.",
+            cls="small text-slate-500 mb-3",
         ),
         Div(
             Div(
@@ -1957,36 +2100,38 @@ def BatchOriginControls() -> object:
                 cls="col-md-6",
             ),
             Div(
-                Label("Trade agreement", cls="upload-context-label"),
+                Label("Agreement override", cls="upload-context-label"),
                 Input(
                     type="text",
                     name="trade_agreement",
-                    placeholder="Optional agreement slug",
+                    placeholder="Leave blank to auto-detect",
                     cls="form-control",
                 ),
                 cls="col-md-6",
             ),
             Div(
-                Label("Target market", cls="upload-context-label"),
+                Label("Target market override", cls="upload-context-label"),
                 Input(
                     type="text",
                     name="target_market",
-                    placeholder="EU, Canada, Japan...",
+                    placeholder="Leave blank to infer from destination",
                     cls="form-control",
                 ),
                 cls="col-md-6 mt-3",
             ),
             Div(
-                Label("Manufacturing location", cls="upload-context-label"),
+                Label("Manufacturing location override", cls="upload-context-label"),
                 Input(
                     type="text",
                     name="manufacturing_location",
-                    placeholder="Country or facility location",
+                    placeholder="Leave blank to infer from invoice/proof",
                     cls="form-control",
                 ),
                 cls="col-md-6 mt-3",
             ),
             cls="row g-3",
+            id="batch-origin-manual-fields",
+            style="display:none;",
         ),
         id="batch-origin-controls",
         cls="mt-3",

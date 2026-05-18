@@ -145,6 +145,7 @@ class ClassificationResult(BaseModel):
     legal_notes_used: list[str] = Field(default_factory=list)
     bti_references: list["BTIDecision"] = Field(default_factory=list)
     ecj_rulings: list["ECJRuling"] = Field(default_factory=list)
+    regulatory_warnings: list["RegulatoryWarning"] = Field(default_factory=list)
     needs_clarification: bool = False
     clarification_question: str | None = None
 
@@ -482,6 +483,50 @@ class RegulatoryWarning(BaseModel):
     label: str = Field(..., description="Human-readable label for the measure type")
     regulation_oj_ref: str | None = Field(default=None, description="OJ reference for the regulation")
     manufacturer_required: bool = Field(default=False, description="Whether a manufacturer name is required for declaration")
+    risk_category: str = Field(
+        default="other",
+        description="Risk bucket such as add_cvd, quota, restriction, licence, or other",
+    )
+    severity: str = Field(
+        default="warning",
+        description="User-facing severity: info, warning, review_required, or blocked",
+    )
+    additional_code_required: bool = Field(
+        default=False,
+        description="Whether an additional TARIC code/manufacturer code must be reviewed",
+    )
+    additional_code: str | None = Field(
+        default=None,
+        description="Additional TARIC code when the source measure provides one",
+    )
+    quota_order_number: str | None = Field(
+        default=None,
+        description="Quota order number when available from TARIC metadata",
+    )
+    licence_required: bool = Field(
+        default=False,
+        description="Whether an import/export licence or comparable proof should be checked",
+    )
+    document_code: str | None = Field(
+        default=None,
+        description="TARIC document certificate code when available",
+    )
+    document_description: str | None = Field(
+        default=None,
+        description="Short description of the required proof or licence",
+    )
+    manual_signoff_required: bool = Field(
+        default=False,
+        description="Whether customs staff should manually sign off before declaration",
+    )
+    review_fields: list[str] = Field(
+        default_factory=list,
+        description="Structured review fields the UI should collect for this measure",
+    )
+    source_url: str | None = Field(default=None, description="Official source URL when available")
+    valid_from: str | None = Field(default=None, description="Measure validity start date")
+    valid_to: str | None = Field(default=None, description="Measure validity end date")
+    summary: str | None = Field(default=None, description="Short source-text summary or excerpt")
 
 
 # ============================================================================

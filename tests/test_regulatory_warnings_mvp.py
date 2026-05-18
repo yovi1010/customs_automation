@@ -106,10 +106,16 @@ class TestParseRegulatoryWarnings:
         assert add_warning.label == "Anti-dumping duty"
         assert add_warning.regulation_oj_ref == "OJ L 2023/1234"
         assert add_warning.manufacturer_required is True
+        assert add_warning.risk_category == "add_cvd"
+        assert add_warning.additional_code_required is True
+        assert add_warning.manual_signoff_required is True
+        assert "manufacturer" in add_warning.review_fields
+        assert "additional_taric_code" in add_warning.review_fields
 
         cvd_warning = [w for w in warnings if w.measure_type_id == 554][0]
         assert cvd_warning.label == "Countervailing duty"
         assert cvd_warning.manufacturer_required is True
+        assert cvd_warning.risk_category == "add_cvd"
 
     def test_quota_measure_detected(self):
         """Tariff-rate quota (122) should be detected."""
@@ -120,6 +126,8 @@ class TestParseRegulatoryWarnings:
         assert warnings[0].measure_type_id == 122
         assert warnings[0].label == "Tariff-rate quota"
         assert warnings[0].manufacturer_required is False
+        assert warnings[0].risk_category == "quota"
+        assert "quota_claim" in warnings[0].review_fields
 
     def test_prohibition_measure_detected(self):
         """Prohibition/restriction (277) should be detected."""
@@ -130,6 +138,9 @@ class TestParseRegulatoryWarnings:
         assert warnings[0].measure_type_id == 277
         assert warnings[0].label == "Prohibition/restriction"
         assert warnings[0].regulation_oj_ref == "OJ L 2022/567"
+        assert warnings[0].risk_category == "restriction"
+        assert warnings[0].licence_required is True
+        assert "proof_or_licence" in warnings[0].review_fields
 
     def test_no_warning_for_clean_code(self):
         """A code with only normal duty (type 103) should have no regulatory warnings."""

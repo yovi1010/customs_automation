@@ -1608,6 +1608,60 @@ def post(job_id: str, idx: int):
     return ItemDetailPanel(job_id, idx, item)
 
 
+@rt("/batch/item/{job_id}/{idx}/regulatory-review")
+def post(
+    job_id: str,
+    idx: int,
+    manufacturer_name: str = "",
+    additional_taric_code: str = "",
+    proof_or_licence_present: str | None = None,
+    quota_claim: str | None = None,
+    manual_signoff_completed: str | None = None,
+    manual_signoff_comment: str = "",
+):
+    """Persist regulatory review capture fields from the batch detail panel."""
+    from fasthtml.common import Div, Tbody
+
+    job = batch_processor.get_job(job_id)
+    if not job or idx >= len(job.items):
+        return ""
+
+    item = job.items[idx]
+    item.manufacturer_name = manufacturer_name.strip() or None
+    item.additional_taric_code = additional_taric_code.strip() or None
+    item.proof_or_licence_present = proof_or_licence_present == "true"
+    item.quota_claim = quota_claim == "true"
+    item.manual_signoff_completed = manual_signoff_completed == "true"
+    item.manual_signoff_comment = manual_signoff_comment.strip() or None
+
+    resolved_labels = []
+    if item.manufacturer_name:
+        resolved_labels.append("manufacturer")
+    if item.additional_taric_code:
+        resolved_labels.append("additional taric code")
+    if item.proof_or_licence_present:
+        resolved_labels.append("proof/licence")
+    if item.quota_claim:
+        resolved_labels.append("quota claim")
+    if item.manual_signoff_completed:
+        resolved_labels.append("manual signoff")
+
+    if resolved_labels and item.missing_information:
+        item.missing_information = [
+            label for label in item.missing_information
+            if label.lower() not in resolved_labels
+        ]
+
+    return Div(
+        ItemDetailPanel(job_id, idx, item),
+        Tbody(
+            *_build_review_rows(job_id, job.items, active_idx=idx),
+            id="review-table-body",
+            hx_swap_oob="outerHTML:#review-table-body",
+        ),
+    )
+
+
 @rt("/batch/item/{job_id}/{idx}/accept")
 def post(job_id: str, idx: int):
     """Accept item as-is (mark as resolved)."""

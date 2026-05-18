@@ -1,6 +1,8 @@
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
+from customs_assistant.core.config import get_config, get_origin_config, get_valuation_config
+from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.models import (
     AssistantResponse,
     ConfidenceLevel,
@@ -18,12 +20,34 @@ from customs_assistant.core.models import (
     ValuationStep,
     ValuationSubStage,
 )
+from customs_assistant.core.utils import compute_prompt_sha
 from customs_assistant.valuation.models import TransferPricingRequiredError, ValuationInput
 from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E
 
 
+def _provider_value(provider: object) -> str:
+    """Return a serializable provider value from a config enum or string.
+
+    Args:
+        provider: Provider enum or raw string.
+
+    Returns:
+        Provider value suitable for lineage fields.
+    """
+    return str(getattr(provider, "value", provider) or "")
+
+
 def _build_mock_origin_final(session: SessionState) -> AssistantResponse:
     """Return a complete, showcase OriginResult for demo / mock mode."""
+    config = get_origin_config()
+    app_config = get_config()
+    decided_at = datetime.now(UTC)
+    prompt_sha = compute_prompt_sha("mock-origin-demo-final")
+    model_provider = _provider_value(config.provider)
+    model_id = config.model
+    taric_version = app_config.taric_version
+    agreement_version = "mock-demo"
+
     mock_origin = OriginResult(
         hs_code="8471.30",
         agreement="EU-Japan Economic Partnership Agreement",
@@ -71,6 +95,29 @@ def _build_mock_origin_final(session: SessionState) -> AssistantResponse:
         },
         warnings=[],
         is_preliminary=False,
+        decision_id=compute_decision_id(
+            domain="origin",
+            input_fields={
+                "session_id": session.session_id,
+                "hs_code": "8471.30",
+                "agreement": "EU-Japan Economic Partnership Agreement",
+            },
+            result_fields={
+                "status": "likely_qualifies",
+                "agreement": "EU-Japan Economic Partnership Agreement",
+            },
+            model_id=model_id,
+            prompt_sha=prompt_sha,
+            content_version=agreement_version,
+            decided_at=decided_at,
+        ),
+        model_provider=model_provider,
+        model_id=model_id,
+        prompt_sha=prompt_sha,
+        taric_version=taric_version,
+        agreement_version=agreement_version,
+        decided_at=decided_at,
+        correlation_id=session.session_id,
     )
     session.origin = mock_origin
     session.stage = SessionStage.VALUATION
@@ -93,6 +140,14 @@ def _build_mock_origin_final(session: SessionState) -> AssistantResponse:
 
 def _build_mock_valuation_final(session: SessionState) -> AssistantResponse:
     """Return a complete, showcase ValuationResult for demo / mock mode."""
+    config = get_valuation_config()
+    app_config = get_config()
+    decided_at = datetime.now(UTC)
+    prompt_sha = compute_prompt_sha("mock-valuation-demo-final")
+    model_provider = _provider_value(config.provider)
+    model_id = config.model
+    taric_version = app_config.taric_version
+
     mock_valuation = ValuationResult(
         transaction_value=Decimal("8500.00"),
         currency="EUR",
@@ -128,6 +183,30 @@ def _build_mock_valuation_final(session: SessionState) -> AssistantResponse:
                 ),
             ],
         ),
+        decision_id=compute_decision_id(
+            domain="valuation",
+            input_fields={
+                "session_id": session.session_id,
+                "taric_code": getattr(session.classification, "taric_code", ""),
+                "currency": "EUR",
+                "transaction_value": Decimal("8500.00"),
+            },
+            result_fields={
+                "customs_value": Decimal("8925.00"),
+                "valuation_method": "Transaction Value (Article 70 UCC)",
+                "duty_rate": Decimal("0.0"),
+            },
+            model_id=model_id,
+            prompt_sha=prompt_sha,
+            content_version=taric_version,
+            decided_at=decided_at,
+        ),
+        model_provider=model_provider,
+        model_id=model_id,
+        prompt_sha=prompt_sha,
+        taric_version=taric_version,
+        decided_at=decided_at,
+        correlation_id=session.session_id,
     )
     session.valuation = mock_valuation
     session.stage = SessionStage.COMPLETE

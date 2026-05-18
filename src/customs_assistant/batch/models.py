@@ -180,6 +180,13 @@ class ProcessedLineItem(BaseModel):
     duty_breakdown: str | None = None  # Markdown string explaining calculation
     regulatory_warnings: list[str] = Field(default_factory=list)
     regulatory_citations: list[str] = Field(default_factory=list)
+    manufacturer_name: str | None = None
+    additional_taric_code: str | None = None
+    proof_or_licence_present: bool | None = None
+    quota_claim: bool | None = None
+    manual_signoff_required: bool = False
+    manual_signoff_completed: bool = False
+    manual_signoff_comment: str | None = None
     valuation_confidence: ConfidenceLevel | None = None
     valuation_method_used: str | None = None  # AUDIT-007: e.g. "A", "B", "C", "D", "E", "F"
     valuation_decision_id: str | None = None

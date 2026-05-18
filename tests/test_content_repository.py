@@ -289,6 +289,11 @@ async def test_taric_duty_service_uses_content_bundle_for_warnings(tmp_path, mon
     assert warnings
     assert warnings[0].measure_type_id == 552
     assert warnings[0].label == "Anti-dumping duty"
+    assert warnings[0].risk_category == "add_cvd"
+    assert warnings[0].manufacturer_required is True
+    assert warnings[0].additional_code_required is True
+    assert warnings[0].manual_signoff_required is True
+    assert "manufacturer" in warnings[0].review_fields
 
 
 def test_agreement_coverage_reports_metadata_only_for_static_stub(tmp_path):

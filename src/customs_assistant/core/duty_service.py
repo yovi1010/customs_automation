@@ -5,6 +5,7 @@ Service to fetch duty rates from the EU TARIC database.
 import asyncio
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -39,6 +40,8 @@ MEASURE_TYPE_LABELS: dict[int, str] = {
     430: "Prohibition/restriction",
     477: "Prohibition/restriction",
 }
+
+TARIC_WEB_URL_TEMPLATE = "https://ec.europa.eu/taxation_customs/dds2/taric/measures.jsp?Lang=en&Taric={code}"
 
 
 @dataclass
@@ -172,6 +175,23 @@ class TaricDutyService:
 
         return DutyResult(rate=rate, warnings=warnings, duty_expression=duty_expression)
 
+    async def get_regulatory_warnings(
+        self, taric_code: str, origin_country: str = ""
+    ) -> list[RegulatoryWarning]:
+        """Fetch structured regulatory warnings for a TARIC code.
+
+        Args:
+            taric_code: TARIC code to check.
+            origin_country: Optional ISO 3166-1 alpha-2 origin country.
+
+        Returns:
+            List of structured regulatory warnings.
+        """
+
+        if not taric_code or len(taric_code) < 8:
+            return []
+        return await self._fetch_regulatory_warnings(taric_code, origin_country)
+
     async def _fetch_regulatory_warnings(
         self, taric_code: str, origin_country: str
     ) -> list[RegulatoryWarning]:
@@ -233,29 +253,30 @@ class TaricDutyService:
 
         measures = repo.get_taric_measures(taric_code, origin_country=origin_country)
         warnings: list[RegulatoryWarning] = []
-        seen: set[tuple[int | None, str, str | None]] = set()
+        seen: set[tuple[int | None, str, str | None, str | None]] = set()
         for measure in measures:
-            measure_type_id = measure.measure_type_id
-            if measure_type_id is None and measure.measure_type:
-                measure_type_id = next(
-                    (key for key, value in MEASURE_TYPE_LABELS.items() if value == measure.measure_type),
-                    None,
-                )
+            measure_type_id = _resolve_measure_type_id(measure.measure_type_id, measure.measure_type)
+            if measure_type_id is not None and measure_type_id not in REGULATORY_MEASURE_TYPES:
+                continue
             label = measure.measure_type or (
                 MEASURE_TYPE_LABELS.get(measure_type_id, f"Measure type {measure_type_id}")
                 if measure_type_id is not None
                 else "Regulatory measure"
             )
-            key = (measure_type_id, label, measure.regulation_oj_ref)
+            key = (measure_type_id, label, measure.regulation_oj_ref, measure.additional_code)
             if key in seen:
                 continue
             seen.add(key)
             warnings.append(
-                RegulatoryWarning(
+                _build_regulatory_warning(
                     measure_type_id=measure_type_id or 0,
                     label=label,
                     regulation_oj_ref=measure.regulation_oj_ref,
-                    manufacturer_required=(measure_type_id in ADD_MEASURE_TYPES),
+                    additional_code=measure.additional_code,
+                    metadata=measure.metadata,
+                    valid_from=measure.valid_from,
+                    valid_to=measure.valid_to,
+                    source_url=TARIC_WEB_URL_TEMPLATE.format(code=taric_code),
                 )
             )
 
@@ -332,7 +353,7 @@ class TaricDutyService:
             List of RegulatoryWarning for any flagged measure types.
         """
         warnings: list[RegulatoryWarning] = []
-        seen_type_ids: set[int] = set()
+        seen_keys: set[tuple[int, str | None, str | None]] = set()
 
         try:
             root = ET.fromstring(xml_content)
@@ -349,23 +370,31 @@ class TaricDutyService:
                 if measure_type_id not in REGULATORY_MEASURE_TYPES:
                     continue
 
-                if measure_type_id in seen_type_ids:
+                additional_code = _find_text(measure, "additionalCode")
+                oj_ref = _find_text(measure, "regulationOjRef") or _find_text(measure, "measureOjRef")
+                key = (measure_type_id, oj_ref, additional_code)
+                if key in seen_keys:
                     continue
 
-                seen_type_ids.add(measure_type_id)
-
-                oj_ref = _find_text(measure, "regulationOjRef") or _find_text(measure, "measureOjRef")
-
-                manufacturer_required = measure_type_id in ADD_MEASURE_TYPES
-
+                seen_keys.add(key)
                 label = MEASURE_TYPE_LABELS.get(measure_type_id, f"Measure type {measure_type_id}")
+                metadata = {
+                    "description": _find_text(measure, "description") or _find_text(measure, "measureDescription"),
+                    "quota_order_number": _find_text(measure, "quotaOrderNumber"),
+                    "document_code": _find_text(measure, "certificateCode") or _find_text(measure, "documentCode"),
+                    "document_description": _find_text(measure, "certificateDescription")
+                    or _find_text(measure, "documentDescription"),
+                }
 
-                warnings.append(RegulatoryWarning(
-                    measure_type_id=measure_type_id,
-                    label=label,
-                    regulation_oj_ref=oj_ref,
-                    manufacturer_required=manufacturer_required,
-                ))
+                warnings.append(
+                    _build_regulatory_warning(
+                        measure_type_id=measure_type_id,
+                        label=label,
+                        regulation_oj_ref=oj_ref,
+                        additional_code=additional_code,
+                        metadata=metadata,
+                    )
+                )
 
         return warnings
 
@@ -635,6 +664,213 @@ class TaricDutyService:
         elif isinstance(node, list):
             for item in node:
                 self._extract_codes_recursive(item, prefix, results)
+
+
+def _resolve_measure_type_id(value: int | None, label: str | None) -> int | None:
+    """Resolve a numeric TARIC measure type from explicit IDs or labels."""
+
+    if value is not None:
+        return value
+
+    label_lower = (label or "").lower()
+    if not label_lower:
+        return None
+    for measure_type_id, known_label in MEASURE_TYPE_LABELS.items():
+        if known_label.lower() == label_lower or known_label.lower() in label_lower:
+            return measure_type_id
+    return None
+
+
+def _build_regulatory_warning(
+    *,
+    measure_type_id: int,
+    label: str,
+    regulation_oj_ref: str | None = None,
+    additional_code: str | None = None,
+    metadata: dict[str, object] | None = None,
+    valid_from: str | None = None,
+    valid_to: str | None = None,
+    source_url: str | None = None,
+) -> RegulatoryWarning:
+    """Build a structured regulatory warning from TARIC measure metadata."""
+
+    metadata = metadata or {}
+    description = _metadata_text(metadata, "description")
+    quota_order_number = _metadata_text(metadata, "quota_order_number", "quotaOrderNumber")
+    if not quota_order_number:
+        quota_order_number = _extract_quota_order_number(description)
+    document_code = _metadata_text(metadata, "document_code", "certificateCode", "documentCode")
+    document_description = _metadata_text(
+        metadata,
+        "document_description",
+        "certificateDescription",
+        "documentDescription",
+    )
+    if not document_description:
+        document_description = _infer_document_description(description)
+    if not document_code:
+        document_code = _extract_document_code(description)
+
+    risk_category = _risk_category_for_measure(measure_type_id, description)
+    manufacturer_required = measure_type_id in ADD_MEASURE_TYPES
+    additional_code_required = manufacturer_required or bool(additional_code)
+    licence_required = _requires_licence(measure_type_id, description, document_description)
+    manual_signoff_required = risk_category in {"add_cvd", "quota", "restriction", "licence"}
+    severity = _severity_for_measure(risk_category, description)
+    review_fields = _review_fields_for_warning(
+        risk_category=risk_category,
+        manufacturer_required=manufacturer_required,
+        additional_code_required=additional_code_required,
+        licence_required=licence_required,
+        manual_signoff_required=manual_signoff_required,
+    )
+
+    return RegulatoryWarning(
+        measure_type_id=measure_type_id,
+        label=label,
+        regulation_oj_ref=regulation_oj_ref,
+        manufacturer_required=manufacturer_required,
+        risk_category=risk_category,
+        severity=severity,
+        additional_code_required=additional_code_required,
+        additional_code=additional_code,
+        quota_order_number=quota_order_number,
+        licence_required=licence_required,
+        document_code=document_code,
+        document_description=document_description,
+        manual_signoff_required=manual_signoff_required,
+        review_fields=review_fields,
+        source_url=source_url,
+        valid_from=valid_from,
+        valid_to=valid_to,
+        summary=description,
+    )
+
+
+def _metadata_text(metadata: dict[str, object], *keys: str) -> str | None:
+    """Return the first non-empty string-like metadata value for the keys."""
+
+    for key in keys:
+        value = metadata.get(key)
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text and text.lower() != "none":
+            return text
+    return None
+
+
+def _risk_category_for_measure(measure_type_id: int, description: str | None) -> str:
+    """Classify TARIC measure IDs into user-facing risk buckets."""
+
+    text = (description or "").lower()
+    if measure_type_id in ADD_MEASURE_TYPES:
+        return "add_cvd"
+    if measure_type_id in QUOTA_MEASURE_TYPES or "quota" in text:
+        return "quota"
+    if measure_type_id in PROHIBITION_MEASURE_TYPES:
+        if "licence" in text or "license" in text or "certificate" in text:
+            return "licence"
+        return "restriction"
+    return "other"
+
+
+def _severity_for_measure(risk_category: str, description: str | None) -> str:
+    """Map a risk bucket and source text to a compact severity."""
+
+    text = (description or "").lower()
+    if risk_category == "restriction" and "prohibition" in text:
+        return "blocked"
+    if risk_category in {"add_cvd", "quota", "restriction", "licence"}:
+        return "review_required"
+    return "warning"
+
+
+def _requires_licence(
+    measure_type_id: int,
+    description: str | None,
+    document_description: str | None,
+) -> bool:
+    """Return whether a licence/proof check should be requested."""
+
+    text = f"{description or ''} {document_description or ''}".lower()
+    licence_tokens = (
+        "licence",
+        "license",
+        "certificate",
+        "authorisation",
+        "authorization",
+        "proof",
+        "presentation of",
+    )
+    return measure_type_id in PROHIBITION_MEASURE_TYPES or any(token in text for token in licence_tokens)
+
+
+def _review_fields_for_warning(
+    *,
+    risk_category: str,
+    manufacturer_required: bool,
+    additional_code_required: bool,
+    licence_required: bool,
+    manual_signoff_required: bool,
+) -> list[str]:
+    """Build stable field keys that the UI/export can use for review capture."""
+
+    fields: list[str] = []
+    if manufacturer_required:
+        fields.append("manufacturer")
+    if additional_code_required:
+        fields.append("additional_taric_code")
+    if risk_category == "quota":
+        fields.append("quota_claim")
+    if licence_required:
+        fields.append("proof_or_licence")
+    if manual_signoff_required:
+        fields.append("manual_signoff")
+    return list(dict.fromkeys(fields))
+
+
+def _extract_quota_order_number(text: str | None) -> str | None:
+    """Extract a TARIC quota order number from free text when present."""
+
+    if not text:
+        return None
+    patterns = (
+        r"\border\s+(?:number|no\.?)\s*[:#-]?\s*(\d{2}\.\d{4})",
+        r"\bquota\s+(?:order\s+)?(?:number|no\.?)?\s*[:#-]?\s*(\d{2}\.\d{4})",
+        r"\b(09\.\d{4})\b",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, text, flags=re.IGNORECASE)
+        if match:
+            return match.group(1)
+    return None
+
+
+def _extract_document_code(text: str | None) -> str | None:
+    """Extract common TARIC document/certificate code shapes from text."""
+
+    if not text:
+        return None
+    match = re.search(r"\b([A-Z]\d{3})\b", text)
+    return match.group(1) if match else None
+
+
+def _infer_document_description(text: str | None) -> str | None:
+    """Infer a short licence/proof description from local TARIC note text."""
+
+    if not text:
+        return None
+    text_lower = text.lower()
+    if "import licence" in text_lower or "import license" in text_lower:
+        return "Import licence"
+    if "export licence" in text_lower or "export license" in text_lower:
+        return "Export licence"
+    if "certificate" in text_lower:
+        return "Certificate/proof document"
+    if "presentation of" in text_lower:
+        return "Document presentation required"
+    return None
 
 
 def _find_text(node, tag_name: str) -> str | None:

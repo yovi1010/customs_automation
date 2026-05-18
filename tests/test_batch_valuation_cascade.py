@@ -163,6 +163,10 @@ async def test_regulatory_warnings_propagate_into_batch_item_and_breakdown():
     assert result.regulatory_warnings
     assert "Anti-dumping duty" in result.regulatory_warnings[0]
     assert "manufacturer-specific review required" in result.regulatory_warnings[0]
+    assert "additional TARIC code review required" in result.regulatory_warnings[0]
+    assert result.manual_signoff_required is True
+    assert "manufacturer" in result.missing_information
+    assert "additional TARIC code" in result.missing_information
     assert result.regulatory_citations
     assert "OJ L 2023/1234" in result.regulatory_citations[0]
     assert "Taric=7213911000" in result.regulatory_citations[0]

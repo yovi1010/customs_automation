@@ -1048,24 +1048,25 @@ def _render_non_preferential_result(result):
     )
 
 
-def _render_valuation_regulatory_warnings(data, valuation):
+def _render_regulatory_warning_blocks(data, result, taric_code, section_id):
     """Render surfaced TARIC regulatory warnings and source links."""
     warning_rows = []
     warning_labels = []
-    taric_code = (
-        valuation.get("taric_code")
-        or (data.get("classification") or {}).get("taric_code")
-        or (data.get("item") or {}).get("taric_code")
-        or ""
-    )
     taric_url = get_taric_url(taric_code) if taric_code else ""
 
-    for warning in _as_list(valuation.get("regulatory_warnings")):
+    for warning in _as_list(result.get("regulatory_warnings")):
         if not isinstance(warning, dict):
             continue
         label = warning.get("label") or f"Measure type {warning.get('measure_type_id', 'unknown')}"
         oj_ref = warning.get("regulation_oj_ref")
         manufacturer_required = bool(warning.get("manufacturer_required"))
+        additional_code_required = bool(warning.get("additional_code_required"))
+        additional_code = warning.get("additional_code")
+        quota_order_number = warning.get("quota_order_number")
+        licence_required = bool(warning.get("licence_required"))
+        document_code = warning.get("document_code")
+        document_description = warning.get("document_description")
+        severity = str(warning.get("severity") or "warning")
         warning_labels.append(label)
         header = (
             A(label, href=taric_url, target="_blank", rel="noopener", cls="text-blue-700")
@@ -1077,6 +1078,20 @@ def _render_valuation_regulatory_warnings(data, valuation):
             details.append(f"OJ reference: {oj_ref}")
         if manufacturer_required:
             details.append("Manufacturer-specific review is required before declaration.")
+        if additional_code_required:
+            if additional_code:
+                details.append(f"Additional TARIC code to verify: {additional_code}.")
+            else:
+                details.append("Additional TARIC/manufacturer code must be verified.")
+        if quota_order_number:
+            details.append(f"Quota order number: {quota_order_number}.")
+        if licence_required:
+            proof_text = document_description or "licence/proof document"
+            details.append(f"Check required {proof_text}.")
+        if document_code:
+            details.append(f"Document code: {document_code}.")
+        if severity == "blocked":
+            details.append("Do not release without manual customs signoff.")
         warning_rows.append(
             Div(
                 Div(header, style="font-weight:600; font-size:0.875rem; color:#0F172A;"),
@@ -1101,20 +1116,50 @@ def _render_valuation_regulatory_warnings(data, valuation):
 
     section = CollapsibleSection(
         "Regulatory measures",
-        "sec-valuation-regulatory",
+        section_id,
         Div(*warning_rows, style="padding:0 1rem;"),
         initially_open=False,
     )
     return summary, section
 
 
+def _render_valuation_regulatory_warnings(data, valuation):
+    """Render valuation-time TARIC regulatory warnings and source links."""
+    taric_code = (
+        valuation.get("taric_code")
+        or (data.get("classification") or {}).get("taric_code")
+        or (data.get("item") or {}).get("taric_code")
+        or ""
+    )
+    return _render_regulatory_warning_blocks(
+        data,
+        valuation,
+        taric_code,
+        "sec-valuation-regulatory",
+    )
+
+
+def _render_classification_regulatory_warnings(data, classification):
+    """Render classification-time TARIC regulatory warnings and review hints."""
+    taric_code = classification.get("taric_code") or (data.get("item") or {}).get("taric_code") or ""
+    return _render_regulatory_warning_blocks(
+        data,
+        classification,
+        taric_code,
+        "sec-classification-regulatory",
+    )
+
+
 def FeedbackWidget(decision_id: str, decision_type: str):
     """Render a thumbs-up/down feedback widget with optional comment field.
 
     Args:
-        decision_id: Unique identifier for the decision (e.g. taric_code for classification).
+        decision_id: Stable decision identifier produced by the decision lineage layer.
         decision_type: One of 'classification', 'origin', 'valuation'.
     """
+    if not decision_id:
+        return None
+
     widget_id = f"fb-{decision_id.replace('.', '-')}-{decision_type}"
     return Div(
         Div(
@@ -1186,7 +1231,7 @@ def ClassificationState(data):
 
     model_id = c.get("model_id", "") or ""
     taric_version = c.get("taric_version", "") or ""
-    decision_id = c.get("decision_id", "") or taric
+    decision_id = c.get("decision_id", "")
     decided_at_raw = c.get("decided_at", "") or ""
     decided_at = str(decided_at_raw)[:19] if decided_at_raw else ""
 
@@ -1392,6 +1437,8 @@ def ClassificationState(data):
             cls="vibe-provisional-banner",
         )
 
+    regulatory_summary, regulatory_section = _render_classification_regulatory_warnings(data, c)
+
     return Div(
         Div(
             # TARIC code card
@@ -1418,6 +1465,7 @@ def ClassificationState(data):
             ),
             # Provisional banner — positioned below TARIC code, above description
             provisional_banner,
+            regulatory_summary,
             # Description text — Ticket 9: own block, aligns to container left edge
             P(desc, cls="vibe-taric-description"),
             # Confidence badge — Ticket 9: own block, 16px below description via CSS
@@ -1436,6 +1484,7 @@ def ClassificationState(data):
             CollapsibleSection(
                 t("panel.classification_hierarchy"), "sec-hierarchy", hierarchy_body
             ),
+            regulatory_section,
             # Collapsible: Alternatives Considered
             CollapsibleSection(
                 t("results.alternatives"), "sec-alternatives", alternatives_body
@@ -1472,7 +1521,7 @@ def OriginState(data):
 
     model_id = o.get("model_id", "") or ""
     taric_version = o.get("taric_version", "") or ""
-    decision_id = o.get("decision_id", "") or o.get("hs_code", o.get("agreement", "origin-unknown"))
+    decision_id = o.get("decision_id", "")
     decided_at_raw = o.get("decided_at", "") or ""
     decided_at = str(decided_at_raw)[:19] if decided_at_raw else ""
     banners = _render_origin_banners(data, o)
@@ -1562,7 +1611,7 @@ def ValuationState(data):
 
     model_id = v.get("model_id", "") or ""
     taric_version = v.get("taric_version", "") or ""
-    decision_id = v.get("decision_id", "") or str(v.get("customs_value", "valuation-unknown"))
+    decision_id = v.get("decision_id", "")
     decided_at_raw = v.get("decided_at", "") or ""
     decided_at = str(decided_at_raw)[:19] if decided_at_raw else ""
 

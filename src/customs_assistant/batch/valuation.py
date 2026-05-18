@@ -267,17 +267,67 @@ JSON ONLY. No markdown."""
             label = getattr(warning, "label", None) or "Regulatory measure"
             oj_ref = getattr(warning, "regulation_oj_ref", None)
             manufacturer_required = bool(getattr(warning, "manufacturer_required", False))
+            additional_code_required = bool(getattr(warning, "additional_code_required", False)) or manufacturer_required
+            additional_code = getattr(warning, "additional_code", None)
+            quota_order_number = getattr(warning, "quota_order_number", None)
+            licence_required = bool(getattr(warning, "licence_required", False))
+            document_code = getattr(warning, "document_code", None)
+            document_description = getattr(warning, "document_description", None)
+            manual_signoff_required = bool(getattr(warning, "manual_signoff_required", False))
+            review_fields = list(getattr(warning, "review_fields", []) or [])
+            if not review_fields:
+                if manufacturer_required:
+                    review_fields.append("manufacturer")
+                if additional_code_required:
+                    review_fields.append("additional_taric_code")
+                if quota_order_number:
+                    review_fields.append("quota_claim")
+                if licence_required:
+                    review_fields.append("proof_or_licence")
+                if manual_signoff_required or manufacturer_required or additional_code_required or licence_required:
+                    review_fields.append("manual_signoff")
+
+            if additional_code and not item.additional_taric_code:
+                item.additional_taric_code = str(additional_code)
+            if manual_signoff_required or manufacturer_required or additional_code_required or licence_required:
+                item.manual_signoff_required = True
+
+            missing_labels = {
+                "manufacturer": "manufacturer",
+                "additional_taric_code": "additional TARIC code",
+                "quota_claim": "quota claim",
+                "proof_or_licence": "proof/licence",
+                "manual_signoff": "manual signoff",
+            }
+            for field in review_fields:
+                label_text = missing_labels.get(str(field), str(field).replace("_", " "))
+                if label_text not in item.missing_information:
+                    item.missing_information.append(label_text)
 
             detail_parts = [label]
             if measure_type_id is not None:
                 detail_parts.append(f"(measure type {measure_type_id})")
             if manufacturer_required:
                 detail_parts.append("manufacturer-specific review required")
+            if additional_code_required:
+                detail_parts.append("additional TARIC code review required")
+            if quota_order_number:
+                detail_parts.append(f"quota order {quota_order_number}")
+            if licence_required:
+                detail_parts.append("proof/licence check required")
+            if document_code:
+                detail_parts.append(f"document {document_code}")
+            if document_description:
+                detail_parts.append(f"({document_description})")
             warnings_out.append(" ".join(detail_parts))
 
             citation_parts = [label]
             if oj_ref:
                 citation_parts.append(oj_ref)
+            if quota_order_number:
+                citation_parts.append(f"Quota order {quota_order_number}")
+            if document_code:
+                citation_parts.append(f"Document {document_code}")
             if taric_url:
                 citation_parts.append(taric_url)
             citations_out.append(" | ".join(citation_parts))

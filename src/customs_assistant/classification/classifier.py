@@ -3,6 +3,7 @@ TARIC Classifier - One-shot classification with clarification flow.
 """
 
 import hashlib
+import inspect
 import json
 import logging
 import re
@@ -260,6 +261,28 @@ class TARICClassifier:
             )
             result.ecj_rulings = ecj_rulings
             logger.info(f"Attached {len(ecj_rulings)} ECJ rulings for code {result.taric_code}")
+
+            try:
+                warnings_result = self.duty_service.get_regulatory_warnings(
+                    result.taric_code,
+                    item.country_of_origin or "",
+                )
+                if inspect.isawaitable(warnings_result):
+                    result.regulatory_warnings = await warnings_result
+                else:
+                    result.regulatory_warnings = list(warnings_result or [])
+                if result.regulatory_warnings:
+                    logger.info(
+                        "Attached %s TARIC regulatory warnings for code %s",
+                        len(result.regulatory_warnings),
+                        result.taric_code,
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to attach TARIC regulatory warnings for %s: %s",
+                    result.taric_code,
+                    exc,
+                )
 
         self._stamp_result(result, item)
         return result
