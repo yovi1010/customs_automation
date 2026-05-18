@@ -16,13 +16,38 @@ from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
-from customs_assistant.batch.models import ProcessedLineItem
+from customs_assistant.batch.models import (
+    REGULATORY_FIELD_LABELS,
+    ProcessedLineItem,
+)
 
 
 def _get_confidence(item: ProcessedLineItem) -> str:
     if item.classification_confidence is not None:
         return item.classification_confidence.value
     return ""
+
+
+def _yes_no(value: bool | None) -> str:
+    """Render an optional boolean as an audit-friendly value."""
+    if value is None:
+        return ""
+    return "Yes" if value else "No"
+
+
+def _regulatory_review_labels(item: ProcessedLineItem) -> str:
+    """Render required regulatory reviewer fields for the audit sheet."""
+    return "; ".join(
+        REGULATORY_FIELD_LABELS[field] for field in item.regulatory_review_fields()
+    )
+
+
+def _missing_regulatory_review_labels(item: ProcessedLineItem) -> str:
+    """Render missing regulatory reviewer fields for the audit sheet."""
+    return "; ".join(
+        REGULATORY_FIELD_LABELS[field]
+        for field in item.missing_regulatory_review_fields()
+    )
 
 
 def _items_rows(items: list[ProcessedLineItem]) -> list[dict]:
@@ -74,6 +99,15 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Duty Breakdown": item.duty_breakdown or "",
             "Regulatory Warnings": "; ".join(item.regulatory_warnings) if item.regulatory_warnings else "",
             "Regulatory Citations": "; ".join(item.regulatory_citations) if item.regulatory_citations else "",
+            "Regulatory Review Required": _regulatory_review_labels(item),
+            "Regulatory Review Missing Fields": _missing_regulatory_review_labels(item),
+            "Manufacturer": item.regulatory_manufacturer or "",
+            "Additional TARIC Code": item.regulatory_additional_taric_code or "",
+            "Proof/Licence Present": _yes_no(item.regulatory_proof_or_licence_present),
+            "Quota Claim": _yes_no(item.regulatory_quota_claimed),
+            "Manual Signoff": "Yes" if item.regulatory_manual_signoff else "No" if item.regulatory_review_required() else "",
+            "Review Comment": item.regulatory_review_comment or "",
+            "Regulatory Reviewed At": item.regulatory_reviewed_at,
             "Missing Information": "; ".join(item.missing_information) if item.missing_information else "",
             "Clarification Needed": item.clarification_needed or "",
             "Reviewed At": item.reviewed_at,
@@ -84,7 +118,7 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
 
 _CURRENCY_COLUMNS = {"Invoice Value", "Duty Amount", "Customs Value"}
 _PERCENT_COLUMNS = {"Duty Rate (%)"}
-_DATE_COLUMNS = {"Reviewed At"}
+_DATE_COLUMNS = {"Reviewed At", "Regulatory Reviewed At"}
 
 _ITEMS_HEADER_ORDER = [
     "Line Number", "Description", "TARIC Code", "TARIC Description",
@@ -100,6 +134,9 @@ _AUDIT_HEADER_ORDER = [
     "Valuation Method", "Valuation Confidence",
     "Classification Reasoning", "Confidence Reasoning", "Origin Reasoning",
     "Duty Breakdown", "Regulatory Warnings", "Regulatory Citations",
+    "Regulatory Review Required", "Regulatory Review Missing Fields",
+    "Manufacturer", "Additional TARIC Code", "Proof/Licence Present",
+    "Quota Claim", "Manual Signoff", "Review Comment", "Regulatory Reviewed At",
     "Missing Information", "Clarification Needed",
     "Reviewed At", "Status",
 ]

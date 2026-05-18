@@ -260,6 +260,7 @@ JSON ONLY. No markdown."""
 
         warnings_out: list[str] = []
         citations_out: list[str] = []
+        measure_type_ids: list[int] = []
         taric_url = _taric_measures_url(item.taric_code)
 
         for warning in getattr(val_result, "regulatory_warnings", []) or []:
@@ -271,6 +272,10 @@ JSON ONLY. No markdown."""
             detail_parts = [label]
             if measure_type_id is not None:
                 detail_parts.append(f"(measure type {measure_type_id})")
+                try:
+                    measure_type_ids.append(int(measure_type_id))
+                except (TypeError, ValueError):
+                    pass
             if manufacturer_required:
                 detail_parts.append("manufacturer-specific review required")
             warnings_out.append(" ".join(detail_parts))
@@ -282,6 +287,7 @@ JSON ONLY. No markdown."""
                 citation_parts.append(taric_url)
             citations_out.append(" | ".join(citation_parts))
 
+        item.regulatory_measure_type_ids = measure_type_ids
         return warnings_out, citations_out
 
     async def valuate_item(self, item: ProcessedLineItem, job: BatchJob | None = None, language: str | None = None) -> ProcessedLineItem:

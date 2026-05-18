@@ -1,4 +1,5 @@
 import json
+from typing import cast
 
 from fasthtml.common import *
 
@@ -7,6 +8,9 @@ from customs_assistant.batch.models import (
     BatchJob,
     ItemStatus,
     JobStatus,
+    REGULATORY_FIELD_LABELS,
+    RegulatoryReviewField,
+    determine_regulatory_review_fields,
 )
 from customs_assistant.core.config import get_config
 
@@ -50,6 +54,133 @@ def get_taric_url(taric_code: str | None, lang: str = "en") -> str | None:
         "https://ec.europa.eu/taxation_customs/dds2/taric/measures.jsp"
         f"?Taric={clean}&Lang={lang}&GoodsText=&Domain=TARIC&MeasType=&StartPub=&EndPub=&MeasExpr=&DatePicker="
     )
+
+
+def _item_to_dict(item: object) -> dict[str, object]:
+    """Return a typed dictionary for item-like objects used by FastHTML views."""
+    if isinstance(item, dict):
+        return cast(dict[str, object], item)
+    model_dump = getattr(item, "model_dump", None)
+    if callable(model_dump):
+        return cast(dict[str, object], model_dump())
+    legacy_dict = getattr(item, "dict", None)
+    if callable(legacy_dict):
+        return cast(dict[str, object], legacy_dict())
+    return {}
+
+
+def _string_list(value: object) -> list[str]:
+    """Normalize a scalar or list-like value into non-empty strings."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, (list, tuple, set)):
+        return [str(item) for item in value if item]
+    return [str(value)]
+
+
+def _int_list(value: object) -> list[int]:
+    """Normalize a scalar or list-like value into integers."""
+    raw_values: list[object]
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple, set)):
+        raw_values = list(value)
+    else:
+        raw_values = [value]
+
+    ids: list[int] = []
+    for raw_value in raw_values:
+        try:
+            ids.append(int(str(raw_value)))
+        except (TypeError, ValueError):
+            continue
+    return ids
+
+
+def _optional_bool_from_data(value: object) -> bool | None:
+    """Normalize form/model boolean values while preserving unanswered fields."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return None
+    normalized = str(value).strip().lower()
+    if normalized in {"1", "true", "yes", "on", "present", "claimed"}:
+        return True
+    if normalized in {"0", "false", "no", "off", "absent", "not_present", "not_claimed"}:
+        return False
+    return None
+
+
+def _text_value(item_data: dict[str, object], field: str) -> str:
+    """Return a stripped text value from item data."""
+    value = item_data.get(field)
+    return str(value).strip() if value is not None else ""
+
+
+def _regulatory_review_fields_for_data(
+    item_data: dict[str, object],
+) -> list[RegulatoryReviewField]:
+    """Return required TARIC regulatory review fields for item data."""
+    return determine_regulatory_review_fields(
+        _int_list(item_data.get("regulatory_measure_type_ids")),
+        _string_list(item_data.get("regulatory_warnings")),
+    )
+
+
+def _missing_regulatory_review_fields_for_data(
+    item_data: dict[str, object],
+) -> list[RegulatoryReviewField]:
+    """Return missing TARIC regulatory review fields for item data."""
+    required = _regulatory_review_fields_for_data(item_data)
+    missing: list[RegulatoryReviewField] = []
+    if (
+        RegulatoryReviewField.MANUFACTURER in required
+        and not _text_value(item_data, "regulatory_manufacturer")
+    ):
+        missing.append(RegulatoryReviewField.MANUFACTURER)
+    if (
+        RegulatoryReviewField.ADDITIONAL_TARIC_CODE in required
+        and not _text_value(item_data, "regulatory_additional_taric_code")
+    ):
+        missing.append(RegulatoryReviewField.ADDITIONAL_TARIC_CODE)
+    if (
+        RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT in required
+        and _optional_bool_from_data(item_data.get("regulatory_proof_or_licence_present")) is None
+    ):
+        missing.append(RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT)
+    if (
+        RegulatoryReviewField.QUOTA_CLAIMED in required
+        and _optional_bool_from_data(item_data.get("regulatory_quota_claimed")) is None
+    ):
+        missing.append(RegulatoryReviewField.QUOTA_CLAIMED)
+    if (
+        RegulatoryReviewField.MANUAL_SIGNOFF in required
+        and _optional_bool_from_data(item_data.get("regulatory_manual_signoff")) is not True
+    ):
+        missing.append(RegulatoryReviewField.MANUAL_SIGNOFF)
+    if (
+        RegulatoryReviewField.REVIEW_COMMENT in required
+        and not _text_value(item_data, "regulatory_review_comment")
+    ):
+        missing.append(RegulatoryReviewField.REVIEW_COMMENT)
+    return missing
+
+
+def _field_labels(fields: list[RegulatoryReviewField]) -> str:
+    """Render regulatory review fields as a comma-separated label string."""
+    return ", ".join(REGULATORY_FIELD_LABELS[field] for field in fields)
+
+
+def _regulatory_review_status(item_data: dict[str, object]) -> str:
+    """Return the row-level regulatory review status label."""
+    required = _regulatory_review_fields_for_data(item_data)
+    if not required:
+        return ""
+    if _missing_regulatory_review_fields_for_data(item_data):
+        return "Review required"
+    return "Review complete"
 
 
 def get_session_batch_files(session_id: str):
@@ -257,8 +388,182 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
     )
 
 
+def _boolean_review_select(
+    name: str,
+    input_id: str,
+    current_value: bool | None,
+    true_label: str,
+    false_label: str,
+) -> object:
+    """Render a required yes/no reviewer select."""
+    return Select(
+        Option("Select", value="", selected=current_value is None),
+        Option(true_label, value="yes", selected=current_value is True),
+        Option(false_label, value="no", selected=current_value is False),
+        id=input_id,
+        name=name,
+        cls="form-select form-select-sm",
+        style="font-size:13px;",
+    )
+
+
+def RegulatoryReviewPanel(
+    job_id: str,
+    idx: int,
+    item_data: dict[str, object],
+    approval_guard_fields: list[RegulatoryReviewField] | None = None,
+) -> object | None:
+    """Render conditional TARIC regulatory review controls.
+
+    Args:
+        job_id: Batch job ID.
+        idx: Item index in the batch job.
+        item_data: Serialized item data for the row/detail panel.
+        approval_guard_fields: Missing fields that blocked an approval attempt.
+
+    Returns:
+        FastHTML panel with only the fields required for surfaced TARIC measures,
+        or None when no regulatory review is required.
+    """
+    required = _regulatory_review_fields_for_data(item_data)
+    if not required:
+        return None
+
+    missing = _missing_regulatory_review_fields_for_data(item_data)
+    guard_fields = approval_guard_fields or []
+    guard_message = (
+        f"Approval blocked until completed: {_field_labels(guard_fields)}"
+        if guard_fields
+        else f"Required before approval: {_field_labels(missing)}"
+        if missing
+        else "Regulatory review complete"
+    )
+    guard_icon = "bi-shield-exclamation" if guard_fields or missing else "bi-shield-check"
+    guard_color = "#854D0E" if guard_fields or missing else "#166534"
+    guard_bg = "#FEF9C3" if guard_fields or missing else "#DCFCE7"
+    guard_border = "#FDE68A" if guard_fields or missing else "#BBF7D0"
+
+    controls: list[object] = []
+    if RegulatoryReviewField.MANUFACTURER in required:
+        controls.append(
+            Div(
+                Label("Manufacturer", fr=f"regulatory-manufacturer-{idx}", cls="form-label mb-1", style="font-size:12px; color:#64748B; font-weight:500;"),
+                Input(
+                    type="text",
+                    id=f"regulatory-manufacturer-{idx}",
+                    name="regulatory_manufacturer",
+                    value=_text_value(item_data, "regulatory_manufacturer"),
+                    cls="form-control form-control-sm",
+                    style="font-size:13px;",
+                ),
+                cls="mb-3",
+            )
+        )
+    if RegulatoryReviewField.ADDITIONAL_TARIC_CODE in required:
+        controls.append(
+            Div(
+                Label("Additional TARIC Code", fr=f"regulatory-additional-code-{idx}", cls="form-label mb-1", style="font-size:12px; color:#64748B; font-weight:500;"),
+                Input(
+                    type="text",
+                    id=f"regulatory-additional-code-{idx}",
+                    name="regulatory_additional_taric_code",
+                    value=_text_value(item_data, "regulatory_additional_taric_code"),
+                    cls="form-control form-control-sm",
+                    style="font-size:13px; font-family:'JetBrains Mono', monospace;",
+                ),
+                cls="mb-3",
+            )
+        )
+    if RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT in required:
+        controls.append(
+            Div(
+                Label("Proof/Licence Present", fr=f"regulatory-proof-{idx}", cls="form-label mb-1", style="font-size:12px; color:#64748B; font-weight:500;"),
+                _boolean_review_select(
+                    "regulatory_proof_or_licence_present",
+                    f"regulatory-proof-{idx}",
+                    _optional_bool_from_data(item_data.get("regulatory_proof_or_licence_present")),
+                    "Present",
+                    "Not present",
+                ),
+                cls="mb-3",
+            )
+        )
+    if RegulatoryReviewField.QUOTA_CLAIMED in required:
+        controls.append(
+            Div(
+                Label("Quota Claim", fr=f"regulatory-quota-{idx}", cls="form-label mb-1", style="font-size:12px; color:#64748B; font-weight:500;"),
+                _boolean_review_select(
+                    "regulatory_quota_claimed",
+                    f"regulatory-quota-{idx}",
+                    _optional_bool_from_data(item_data.get("regulatory_quota_claimed")),
+                    "Claimed",
+                    "Not claimed",
+                ),
+                cls="mb-3",
+            )
+        )
+    if RegulatoryReviewField.MANUAL_SIGNOFF in required:
+        controls.append(
+            Div(
+                Input(
+                    type="checkbox",
+                    id=f"regulatory-signoff-{idx}",
+                    name="regulatory_manual_signoff",
+                    value="yes",
+                    cls="form-check-input",
+                    checked=_optional_bool_from_data(item_data.get("regulatory_manual_signoff")) is True,
+                ),
+                Label("Manual Signoff", fr=f"regulatory-signoff-{idx}", cls="form-check-label", style="font-size:13px; color:#334155; font-weight:500;"),
+                cls="form-check mb-3",
+            )
+        )
+    if RegulatoryReviewField.REVIEW_COMMENT in required:
+        controls.append(
+            Div(
+                Label("Review Comment", fr=f"regulatory-comment-{idx}", cls="form-label mb-1", style="font-size:12px; color:#64748B; font-weight:500;"),
+                Textarea(
+                    _text_value(item_data, "regulatory_review_comment"),
+                    id=f"regulatory-comment-{idx}",
+                    name="regulatory_review_comment",
+                    rows="3",
+                    cls="form-control form-control-sm",
+                    style="font-size:13px; resize:vertical;",
+                ),
+                cls="mb-3",
+            )
+        )
+
+    return Div(
+        Div(
+            I(cls=f"bi {guard_icon} me-2", style=f"color:{guard_color};"),
+            Span(guard_message, style=f"font-size:13px; color:{guard_color}; font-weight:500;"),
+            style=(
+                f"display:flex; align-items:flex-start; padding:8px; background:{guard_bg}; "
+                f"border:1px solid {guard_border}; border-radius:8px; margin-bottom:16px;"
+            ),
+        ),
+        Form(
+            *controls,
+            Button(
+                I(cls="bi bi-save me-1"),
+                "Save Review",
+                cls="vibe-batch-action-btn vibe-batch-action-primary w-100",
+                hx_post=f"/batch/item/{job_id}/{idx}/regulatory-review",
+                hx_target="#detail-panel-container",
+                hx_swap="outerHTML",
+            ),
+        ),
+        cls="mb-4",
+        style="padding:16px; border:1px solid #E2E8F0; border-radius:8px; background:#FFFFFF;",
+    )
+
+
 def ItemDetailPanel(
-    job_id: str, idx: int, item, show_add_details: bool = False
+    job_id: str,
+    idx: int,
+    item,
+    show_add_details: bool = False,
+    approval_guard_fields: list[RegulatoryReviewField] | None = None,
 ) -> object:
     """Inline side panel for batch item details (replaces Bootstrap offcanvas).
 
@@ -267,21 +572,21 @@ def ItemDetailPanel(
         idx: Index of the item in the job
         item: The item data
         show_add_details: Whether to show the chat input interface
+        approval_guard_fields: Missing regulatory fields that blocked approval
     """
-    d = (
-        item
-        if isinstance(item, dict)
-        else (item.model_dump() if hasattr(item, "model_dump") else item.dict())
-    )
+    d = _item_to_dict(item)
 
-    conf = d.get("classification_confidence", "medium")
+    conf = d.get("classification_confidence") or "medium"
     if hasattr(conf, "name"):
         conf = conf.name.lower()
     elif hasattr(conf, "value"):
         conf = conf.value.lower()
+    else:
+        conf = str(conf).lower()
 
-    taric_code = d.get("taric_code", "N/A")
-    taric_desc = d.get("description", "")
+    taric_code = str(d.get("taric_code") or "N/A")
+    taric_desc = str(d.get("description") or "")
+    hierarchy_items = []
 
     if taric_code and len(taric_code) >= 10:
         chapter = taric_code[:2]
@@ -317,6 +622,13 @@ def ItemDetailPanel(
     is_reviewed = d.get("status") == "reviewed" or d.get("reviewed_at") is not None
     is_resolved = d.get("resolution_status") == "resolved"
     is_approved = d.get("approved", False)
+    missing_regulatory_fields = _missing_regulatory_review_fields_for_data(d)
+    approval_blocked = bool(missing_regulatory_fields)
+    approval_title = (
+        f"Complete regulatory review fields first: {_field_labels(missing_regulatory_fields)}"
+        if approval_blocked
+        else ""
+    )
 
     def make_flush_accordion(title, content, acc_id):
         toggle_js = (
@@ -606,6 +918,12 @@ def ItemDetailPanel(
                 )
                 if is_resolved
                 else None,
+                RegulatoryReviewPanel(
+                    job_id,
+                    idx,
+                    d,
+                    approval_guard_fields=approval_guard_fields,
+                ),
                 make_flush_accordion(t("panel.classification_hierarchy"), hierarchy_content, f"hierarchy-{job_id}-{idx}")
                 if hierarchy_content
                 else None,
@@ -634,11 +952,12 @@ def ItemDetailPanel(
                     else None,
                     Button(
                         I(cls="bi bi-check-all me-1"),
-                        t("table.approved") if is_approved else t("table.approve"),
+                        t("table.approved") if is_approved else "Complete Review Before Approval" if approval_blocked else t("table.approve"),
                         cls=f"vibe-batch-action-btn {'vibe-batch-action-approved' if is_approved else 'vibe-batch-action-approve'} w-100 mt-2",
                         hx_post=f"/batch/item/{job_id}/{idx}/approve",
                         hx_target="#detail-panel-container",
-                        disabled=is_approved,
+                        disabled=is_approved or approval_blocked,
+                        title=approval_title,
                     ),
                     style="margin-top: 24px;"
                 ),
@@ -683,11 +1002,7 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
     """Build table row elements from items — skeleton for pending, real data for done."""
     rows = []
     for idx, item in enumerate(items):
-        d = (
-            item
-            if isinstance(item, dict)
-            else (item.model_dump() if hasattr(item, "model_dump") else item.dict())
-        )
+        d = _item_to_dict(item)
         status = d.get("status", ItemStatus.PENDING)
         if hasattr(status, "value"):
             status = status.value
@@ -726,6 +1041,14 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                 conf = conf.value.lower()
 
             is_approved = d.get("approved", False)
+            missing_regulatory_fields = _missing_regulatory_review_fields_for_data(d)
+            regulatory_status = _regulatory_review_status(d)
+            approval_blocked = bool(missing_regulatory_fields)
+            approval_guard_title = (
+                f"Approval blocked until completed: {_field_labels(missing_regulatory_fields)}"
+                if approval_blocked
+                else ""
+            )
 
             # Determine row classes based on active/approved state
             row_cls = "review-table-row"
@@ -733,28 +1056,56 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                 row_cls += " review-table-row-active"
             if is_approved:
                 row_cls += " review-table-row-approved"
+            if approval_blocked:
+                row_cls += " review-table-row-regulatory-blocked"
 
             # Check if item is resolved (accepted as-is or details submitted)
             is_resolved = d.get("resolution_status") == "resolved"
 
             # Clarification column - muted when resolved
             clarification_val = d.get("clarification") or d.get("clarification_needed")
+            action_badges: list[object] = []
             if is_resolved:
-                clarification_cell = Td(
+                action_badges.append(
                     Div(
                         I(cls="bi bi-check-circle-fill me-1 text-emerald-600"),
                         Span(t("table.status_success"), cls="text-emerald-700 fw-medium"),
                         cls="d-flex align-items-center gap-1",
-                    ),
-                    cls="text-truncate",
-                    style="max-width: 300px;",
+                    )
                 )
             elif clarification_val:
-                clarification_cell = Td(
+                action_badges.append(
                     Div(
                         I(cls="bi bi-exclamation-triangle-fill me-1"),
                         Span(t("table.clarification_needed"), cls="fw-medium"),
                         cls="vibe-batch-action-status-badge vibe-batch-action-status-clarification d-flex align-items-center gap-1",
+                    )
+                )
+            if regulatory_status:
+                action_badges.append(
+                    Div(
+                        I(
+                            cls=(
+                                "bi bi-shield-exclamation me-1"
+                                if approval_blocked
+                                else "bi bi-shield-check me-1"
+                            )
+                        ),
+                        Span(regulatory_status, cls="fw-medium"),
+                        cls=(
+                            "vibe-batch-action-status-badge "
+                            "vibe-batch-action-status-clarification "
+                            "d-flex align-items-center gap-1"
+                        ),
+                        title=approval_guard_title,
+                    )
+                )
+
+            if action_badges:
+                clarification_cell = Td(
+                    Div(
+                        *action_badges,
+                        cls="d-flex flex-column gap-1",
                     ),
                     cls="text-truncate",
                     style="max-width: 300px;",
@@ -772,6 +1123,8 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                             cls="row-approve-checkbox",
                             data_idx=str(idx),
                             checked=is_approved,
+                            disabled=approval_blocked,
+                            title=approval_guard_title,
                             onclick="event.stopPropagation(); updateApproveButton()",
                         ),
                         style="width:40px; text-align:center; vertical-align:middle;",
@@ -889,22 +1242,37 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
     Shared by ReviewTable and ProgressiveReviewTable so column definitions,
     event handlers, and filter helpers stay in one place.
     """
-    row_data_json = json.dumps([
-        {
-            'select': False,
-            'description': d.get('description', ''),
-            'taric_code': d.get('taric_code', ''),
-            'clarification': 'Resolved' if d.get('resolution_status') == 'resolved' else (d.get('clarification') or d.get('clarification_needed') or ''),
-            'classification_confidence': (d.get('classification_confidence', 'medium').name if hasattr(d.get('classification_confidence'), 'name') else (d.get('classification_confidence') or 'medium')).lower(),
-            'origin_country': d.get('origin_country') or '—',
-            'invoice_value': d.get('invoice_value'),
-            'duty_amount': d.get('duty_amount'),
-            'approved': d.get('approved', False),
-            'idx': idx,
-        }
-        for idx, item in enumerate(items)
-        for d in [item if isinstance(item, dict) else (item.model_dump() if hasattr(item, 'model_dump') else item.dict())]
-    ])
+    row_data: list[dict[str, object]] = []
+    for idx, item in enumerate(items):
+        d = _item_to_dict(item)
+        conf_value = d.get("classification_confidence", "medium")
+        if hasattr(conf_value, "name"):
+            conf = str(conf_value.name).lower()
+        elif hasattr(conf_value, "value"):
+            conf = str(conf_value.value).lower()
+        else:
+            conf = str(conf_value or "medium").lower()
+        missing_regulatory_fields = _missing_regulatory_review_fields_for_data(d)
+        row_data.append(
+            {
+                "select": False,
+                "description": d.get("description", ""),
+                "taric_code": d.get("taric_code", ""),
+                "clarification": "Resolved"
+                if d.get("resolution_status") == "resolved"
+                else (d.get("clarification") or d.get("clarification_needed") or ""),
+                "classification_confidence": conf,
+                "regulatory_review": _regulatory_review_status(d),
+                "approval_blocked": bool(missing_regulatory_fields),
+                "approval_missing": _field_labels(missing_regulatory_fields),
+                "origin_country": d.get("origin_country") or "—",
+                "invoice_value": d.get("invoice_value"),
+                "duty_amount": d.get("duty_amount"),
+                "approved": d.get("approved", False),
+                "idx": idx,
+            }
+        )
+    row_data_json = json.dumps(row_data)
     get_row_id = "getRowId: function(params) { return params.data.idx.toString(); }," if is_progressive else ""
     return f"""
 (function() {{
@@ -960,6 +1328,25 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
                     return '<span class="vibe-batch-action-status-badge vibe-batch-action-status-clarification"><i class="bi bi-exclamation-triangle-fill me-1"></i>Clarification Needed</span>';
                 }}
                 return '—';
+            }}
+        }},
+        {{
+            headerName: 'REG REVIEW',
+            field: 'regulatory_review',
+            width: 150,
+            resizable: true,
+            sortable: true,
+            filter: false,
+            suppressMenu: true,
+            tooltipValueGetter: function(params) {{
+                return params.data && params.data.approval_missing ? params.data.approval_missing : '';
+            }},
+            cellRenderer: function(params) {{
+                if (!params.value) return '—';
+                if (params.data && params.data.approval_blocked) {{
+                    return '<span class="vibe-batch-action-status-badge vibe-batch-action-status-clarification"><i class="bi bi-shield-exclamation me-1"></i>' + params.value + '</span>';
+                }}
+                return '<span class="text-emerald-700 fw-medium"><i class="bi bi-shield-check me-1"></i>' + params.value + '</span>';
             }}
         }},
         {{
@@ -1035,6 +1422,15 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
         tooltipShowDelay: 0,
         tooltipHideDelay: 2000,
         rowSelection: 'multiple',
+        isRowSelectable: function(rowNode) {{
+            return !(rowNode.data && rowNode.data.approval_blocked);
+        }},
+        getRowStyle: function(params) {{
+            if (params.data && params.data.approval_blocked) {{
+                return {{ backgroundColor: '#FEF9C3' }};
+            }}
+            return null;
+        }},
         {get_row_id}
         onRowClicked: function(event) {{
             if (window.lastSelectedRowIdx === event.data.idx) {{
@@ -1048,7 +1444,7 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             }}
         }},
         onSelectionChanged: function(event) {{
-            const selectedRows = window.reviewGridApi ? window.reviewGridApi.getSelectedRows() : [];
+            const selectedRows = window.reviewGridApi ? window.reviewGridApi.getSelectedRows().filter(function(row) {{ return !row.approval_blocked; }}) : [];
             const btn = document.getElementById('approve-selected-btn');
             if (btn) btn.disabled = selectedRows.length === 0;
             document.querySelectorAll('input[name="approve_idx"]').forEach(function(el) {{ el.remove(); }});
@@ -1269,7 +1665,7 @@ def ReviewTable(
 
             // Enable/disable "Approve Selected" button based on checked checkboxes
             window.updateApproveButton = function() {
-                var checked = document.querySelectorAll('.row-approve-checkbox:checked');
+                var checked = document.querySelectorAll('.row-approve-checkbox:checked:not(:disabled)');
                 var btn = document.getElementById('approve-selected-btn');
                 if (!btn) return;
                 btn.disabled = checked.length === 0;
@@ -2139,6 +2535,33 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     let eventSource = null;
     let reconnectAttempts = 0;
     const maxReconnectAttempts = 5;
+
+    function regulatoryReviewState(item) {{
+        const warnings = item.regulatory_warnings || [];
+        const ids = item.regulatory_measure_type_ids || [];
+        const warningText = warnings.join(' ').toLowerCase();
+        const idSet = new Set(ids.map(function(id) {{ return Number(id); }}));
+        const hasRisk = ids.length > 0 || warningText.trim().length > 0;
+        if (!hasRisk) return {{ status: '', blocked: false, missing: '' }};
+
+        const missing = [];
+        const addCvd = idSet.has(552) || idSet.has(554) || warningText.includes('anti-dumping') || warningText.includes('countervailing') || warningText.includes('manufacturer-specific');
+        const quota = idSet.has(122) || idSet.has(123) || warningText.includes('quota');
+        const proof = idSet.has(277) || idSet.has(410) || idSet.has(430) || idSet.has(477) || warningText.includes('prohibition') || warningText.includes('restriction') || warningText.includes('licence') || warningText.includes('license') || warningText.includes('proof');
+        if (addCvd && !(item.regulatory_manufacturer || '').trim()) missing.push('Manufacturer');
+        if (addCvd && !(item.regulatory_additional_taric_code || '').trim()) missing.push('Additional TARIC Code');
+        if (proof && item.regulatory_proof_or_licence_present === null) missing.push('Proof/Licence Present');
+        if (proof && item.regulatory_proof_or_licence_present === undefined) missing.push('Proof/Licence Present');
+        if (quota && item.regulatory_quota_claimed === null) missing.push('Quota Claim');
+        if (quota && item.regulatory_quota_claimed === undefined) missing.push('Quota Claim');
+        if (!item.regulatory_manual_signoff) missing.push('Manual Signoff');
+        if (!(item.regulatory_review_comment || '').trim()) missing.push('Review Comment');
+        return {{
+            status: missing.length ? 'Review required' : 'Review complete',
+            blocked: missing.length > 0,
+            missing: missing.join(', ')
+        }};
+    }}
     
     function connectSSE() {{
         eventSource = new EventSource(`/batch/stream/${{jobId}}`);
@@ -2152,6 +2575,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             if (window.reviewGridApi) {{
                 const rowNode = window.reviewGridApi.getRowNode(index.toString());
                 if (rowNode) {{
+                    const regulatoryState = regulatoryReviewState(item);
                     // Prepare the row data
                     const rowData = {{
                         select: item.approved || false,
@@ -2159,6 +2583,9 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                         taric_code: item.taric_code || '',
                         clarification: item.resolution_status === 'resolved' ? 'Resolved' : (item.clarification || item.clarification_needed || ''),
                         classification_confidence: (item.classification_confidence || 'medium').toLowerCase(),
+                        regulatory_review: regulatoryState.status,
+                        approval_blocked: regulatoryState.blocked,
+                        approval_missing: regulatoryState.missing,
                         origin_country: item.origin_country || '—',
                         invoice_value: item.invoice_value,
                         duty_amount: item.duty_amount,

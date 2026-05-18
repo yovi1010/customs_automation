@@ -76,7 +76,13 @@ from app.pages.chat.fasthtml_routes import (
 from app.pages.landing.routes import render_landing
 from app.state import assistant, batch_processor
 from app.uploads import UploadValidationError, validate_upload
-from customs_assistant.batch.models import ItemStatus, JobStatus, UploadedInvoice
+from customs_assistant.batch.models import (
+    REGULATORY_FIELD_LABELS,
+    ItemStatus,
+    JobStatus,
+    ProcessedLineItem,
+    UploadedInvoice,
+)
 from customs_assistant.core.logging_config import setup_logging
 
 
@@ -1520,6 +1526,34 @@ def get():
     return Div(id="detail-panel-container", style="display:none;", hx_swap_oob="true")
 
 
+def _clean_optional_text(value: str | None) -> str | None:
+    """Normalize optional reviewer text from form submissions."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _parse_review_bool(value: str | None) -> bool | None:
+    """Normalize optional yes/no reviewer form values."""
+    if value is None:
+        return None
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes", "on", "present", "claimed"}:
+        return True
+    if normalized in {"0", "false", "no", "off", "absent", "not_present", "not_claimed"}:
+        return False
+    return None
+
+
+def _missing_regulatory_labels(item: ProcessedLineItem) -> str:
+    """Render missing regulatory review fields for approval guards."""
+    return ", ".join(
+        REGULATORY_FIELD_LABELS[field]
+        for field in item.missing_regulatory_review_fields()
+    )
+
+
 @rt("/batch/item/{job_id}/approve-selected")
 def post(job_id: str, approve_idx: list[str] | str | None = None):
     """Bulk-approve checked rows and return an updated tbody."""
@@ -1540,7 +1574,16 @@ def post(job_id: str, approve_idx: list[str] | str | None = None):
 
     for i in indices:
         if 0 <= i < len(job.items):
-            job.items[i].approved = True
+            item = job.items[i]
+            if item.missing_regulatory_review_fields():
+                logger.info(
+                    "Blocked batch bulk approval for job=%s idx=%s missing=%s",
+                    job_id,
+                    i,
+                    _missing_regulatory_labels(item),
+                )
+                continue
+            item.approved = True
 
     return Tbody(
         *_build_review_rows(job_id, job.items),
@@ -1554,15 +1597,86 @@ def post(job_id: str, idx: int):
     from fasthtml.common import Div, Tbody
 
     job = batch_processor.get_job(job_id)
-    if not job or idx >= len(job.items):
+    if not job or idx < 0 or idx >= len(job.items):
         return ""
 
-    job.items[idx].approved = True
+    item = job.items[idx]
+    missing_regulatory_fields = item.missing_regulatory_review_fields()
+    if missing_regulatory_fields:
+        logger.info(
+            "Blocked batch item approval for job=%s idx=%s missing=%s",
+            job_id,
+            idx,
+            _missing_regulatory_labels(item),
+        )
+        return Div(
+            ItemDetailPanel(
+                job_id,
+                idx,
+                item,
+                approval_guard_fields=missing_regulatory_fields,
+            ),
+            Tbody(
+                *_build_review_rows(job_id, job.items, active_idx=idx),
+                id="review-table-body",
+                hx_swap_oob="outerHTML:#review-table-body",
+            ),
+        )
+
+    item.approved = True
 
     return Div(
-        ItemDetailPanel(job_id, idx, job.items[idx]),
+        ItemDetailPanel(job_id, idx, item),
         Tbody(
             *_build_review_rows(job_id, job.items),
+            id="review-table-body",
+            hx_swap_oob="outerHTML:#review-table-body",
+        ),
+    )
+
+
+@rt("/batch/item/{job_id}/{idx}/regulatory-review")
+def post(
+    job_id: str,
+    idx: int,
+    regulatory_manufacturer: str = "",
+    regulatory_additional_taric_code: str = "",
+    regulatory_proof_or_licence_present: str = "",
+    regulatory_quota_claimed: str = "",
+    regulatory_manual_signoff: str | None = None,
+    regulatory_review_comment: str = "",
+):
+    """Save TARIC regulatory reviewer fields for a batch item."""
+    from fasthtml.common import Div, Tbody
+
+    job = batch_processor.get_job(job_id)
+    if not job or idx < 0 or idx >= len(job.items):
+        return ""
+
+    item = job.items[idx]
+    item.regulatory_manufacturer = _clean_optional_text(regulatory_manufacturer)
+    item.regulatory_additional_taric_code = _clean_optional_text(regulatory_additional_taric_code)
+    item.regulatory_proof_or_licence_present = _parse_review_bool(regulatory_proof_or_licence_present)
+    item.regulatory_quota_claimed = _parse_review_bool(regulatory_quota_claimed)
+    item.regulatory_manual_signoff = _parse_review_bool(regulatory_manual_signoff) is True
+    item.regulatory_review_comment = _clean_optional_text(regulatory_review_comment)
+    item.regulatory_reviewed_at = (
+        None
+        if item.missing_regulatory_review_fields()
+        else datetime.datetime.now()
+    )
+
+    logger.info(
+        "Saved batch regulatory review for job=%s idx=%s complete=%s",
+        job_id,
+        idx,
+        item.regulatory_review_complete(),
+    )
+
+    return Div(
+        ItemDetailPanel(job_id, idx, item),
+        Tbody(
+            *_build_review_rows(job_id, job.items, active_idx=idx),
             id="review-table-body",
             hx_swap_oob="outerHTML:#review-table-body",
         ),

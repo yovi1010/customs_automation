@@ -38,8 +38,13 @@ def _make_items() -> list[ProcessedLineItem]:
             origin_review_required=True,
             origin_evidence=["EUR.1 detected", "Origin country BR"],
             origin_citations=["Certificate p. 1"],
+            regulatory_measure_type_ids=[122],
             regulatory_warnings=["Tariff-rate quota (measure type 122)"],
             regulatory_citations=["Tariff-rate quota | OJ L 2024/100 | https://example.test/taric"],
+            regulatory_quota_claimed=True,
+            regulatory_manual_signoff=True,
+            regulatory_review_comment="Quota claim confirmed by reviewer.",
+            regulatory_reviewed_at=datetime(2026, 5, 15, 10, 35, 0, tzinfo=UTC),
             reviewed_at=datetime(2026, 5, 15, 10, 30, 0, tzinfo=UTC),
         ),
         ProcessedLineItem(
@@ -111,6 +116,15 @@ def test_audit_sheet_has_lineage_fields():
     assert "Duty Breakdown" in headers
     assert "Regulatory Warnings" in headers
     assert "Regulatory Citations" in headers
+    assert "Regulatory Review Required" in headers
+    assert "Regulatory Review Missing Fields" in headers
+    assert "Manufacturer" in headers
+    assert "Additional TARIC Code" in headers
+    assert "Proof/Licence Present" in headers
+    assert "Quota Claim" in headers
+    assert "Manual Signoff" in headers
+    assert "Review Comment" in headers
+    assert "Regulatory Reviewed At" in headers
     assert "Reviewed At" in headers
 
     assert ws.cell(row=2, column=1).value == 1
@@ -119,6 +133,11 @@ def test_audit_sheet_has_lineage_fields():
     assert ws.cell(row=2, column=headers.index("Origin Citations") + 1).value == "Certificate p. 1"
     assert ws.cell(row=2, column=headers.index("Regulatory Warnings") + 1).value == "Tariff-rate quota (measure type 122)"
     assert "OJ L 2024/100" in ws.cell(row=2, column=headers.index("Regulatory Citations") + 1).value
+    assert ws.cell(row=2, column=headers.index("Regulatory Review Required") + 1).value == "Quota Claim; Manual Signoff; Review Comment"
+    assert ws.cell(row=2, column=headers.index("Regulatory Review Missing Fields") + 1).value is None
+    assert ws.cell(row=2, column=headers.index("Quota Claim") + 1).value == "Yes"
+    assert ws.cell(row=2, column=headers.index("Manual Signoff") + 1).value == "Yes"
+    assert ws.cell(row=2, column=headers.index("Review Comment") + 1).value == "Quota claim confirmed by reviewer."
     assert ws.cell(row=2, column=headers.index("Valuation Method") + 1).value == "A"
 
     wb.close()
