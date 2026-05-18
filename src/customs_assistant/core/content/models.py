@@ -94,6 +94,16 @@ class TaricMeasureRecord(BaseModel):
         duty_expression: Raw duty expression text, when available.
         regulation_oj_ref: OJ reference extracted from the source text.
         description: Measure text or note excerpt.
+        manufacturer_required: Whether ADD/CVD manufacturer details are required.
+        quota_order_number: TARIC quota order number, when applicable.
+        document_code: TARIC document or certificate code, when applicable.
+        document_type_code: TARIC document type code, when applicable.
+        licence_required: Whether the measure requires a licence document.
+        geographical_area_id: TARIC geographical area or country code.
+        geographical_area_description: Human-readable area or country label.
+        additional_code_description: Human-readable additional code or manufacturer label.
+        regulation_id: TARIC regulation identifier.
+        regulation_url: Source URL for the regulation, when known.
         source_document_id: Source document row ID.
         metadata: Structured source-specific metadata.
     """
@@ -108,6 +118,16 @@ class TaricMeasureRecord(BaseModel):
     duty_expression: str | None = None
     regulation_oj_ref: str | None = None
     description: str | None = None
+    manufacturer_required: bool = False
+    quota_order_number: str | None = None
+    document_code: str | None = None
+    document_type_code: str | None = None
+    licence_required: bool = False
+    geographical_area_id: str | None = None
+    geographical_area_description: str | None = None
+    additional_code_description: str | None = None
+    regulation_id: str | None = None
+    regulation_url: str | None = None
     source_document_id: int | None = None
     metadata: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
 

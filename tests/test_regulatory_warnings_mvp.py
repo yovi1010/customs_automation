@@ -6,6 +6,7 @@ Tests that TARIC SOAP responses with measure types 552/554 (ADD/CVD),
 detected and surfaced as RegulatoryWarning instances.
 """
 
+from datetime import date
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -33,6 +34,9 @@ SOAP_RESPONSE_WITH_ADD = """<?xml version="1.0" encoding="UTF-8"?>
             <goo:measureTypeId>552</goo:measureTypeId>
             <goo:goodsCode>7213911000</goo:goodsCode>
             <goo:countryCode>CN</goo:countryCode>
+            <goo:additionalCode>A999</goo:additionalCode>
+            <goo:validityStartDate>2023-07-01</goo:validityStartDate>
+            <goo:validityEndDate>2028-06-30</goo:validityEndDate>
             <goo:dutyRate>17.7 %</goo:dutyRate>
             <goo:regulationOjRef>OJ L 2023/1234</goo:regulationOjRef>
          </goo:measure>
@@ -55,6 +59,9 @@ SOAP_RESPONSE_WITH_QUOTA = """<?xml version="1.0" encoding="UTF-8"?>
             <goo:measureTypeId>122</goo:measureTypeId>
             <goo:goodsCode>1701991000</goo:goodsCode>
             <goo:countryCode>BR</goo:countryCode>
+            <goo:quotaOrderNumber>09.1234</goo:quotaOrderNumber>
+            <goo:documentTypeCode>L</goo:documentTypeCode>
+            <goo:documentCode>L001</goo:documentCode>
             <goo:dutyRate>0 %</goo:dutyRate>
          </goo:measure>
       </goo:goodsMeasForWsResponse>
@@ -102,12 +109,17 @@ class TestParseRegulatoryWarnings:
 
         assert len(warnings) == 2
 
-        add_warning = [w for w in warnings if w.measure_type_id == 552][0]
+        add_warning = next(w for w in warnings if w.measure_type_id == 552)
         assert add_warning.label == "Anti-dumping duty"
         assert add_warning.regulation_oj_ref == "OJ L 2023/1234"
         assert add_warning.manufacturer_required is True
+        assert add_warning.origin_country == "CN"
+        assert add_warning.additional_code == "A999"
+        assert add_warning.valid_from == date(2023, 7, 1)
+        assert add_warning.valid_to == date(2028, 6, 30)
+        assert add_warning.duty_expression == "17.7 %"
 
-        cvd_warning = [w for w in warnings if w.measure_type_id == 554][0]
+        cvd_warning = next(w for w in warnings if w.measure_type_id == 554)
         assert cvd_warning.label == "Countervailing duty"
         assert cvd_warning.manufacturer_required is True
 
@@ -120,6 +132,10 @@ class TestParseRegulatoryWarnings:
         assert warnings[0].measure_type_id == 122
         assert warnings[0].label == "Tariff-rate quota"
         assert warnings[0].manufacturer_required is False
+        assert warnings[0].quota_order_number == "09.1234"
+        assert warnings[0].document_type_code == "L"
+        assert warnings[0].document_code == "L001"
+        assert warnings[0].licence_required is True
 
     def test_prohibition_measure_detected(self):
         """Prohibition/restriction (277) should be detected."""

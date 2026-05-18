@@ -15,7 +15,7 @@ The `ValuationOrchestrator` manages this flow, converting `InvoiceAnalysis` -> `
 and generating a final `ValuationResult`.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 from typing import Any, Literal, Optional
@@ -480,6 +480,19 @@ class RegulatoryWarning(BaseModel):
     label: str = Field(..., description="Human-readable label for the measure type")
     regulation_oj_ref: str | None = Field(default=None, description="OJ reference for the regulation")
     manufacturer_required: bool = Field(default=False, description="Whether a manufacturer name is required for declaration")
+    origin_country: str | None = Field(default=None, description="Country or geographical area to which the warning applies")
+    additional_code: str | None = Field(default=None, description="TARIC additional code required for declaration")
+    valid_from: date | None = Field(default=None, description="First date on which the measure applies")
+    valid_to: date | None = Field(default=None, description="Last date on which the measure applies")
+    duty_expression: str | None = Field(default=None, description="Raw ADD/CVD or quota duty expression")
+    quota_order_number: str | None = Field(default=None, description="TARIC quota order number")
+    document_code: str | None = Field(default=None, description="Required document or certificate code")
+    document_type_code: str | None = Field(default=None, description="Required document type code")
+    licence_required: bool = Field(default=False, description="Whether an import/export licence is required")
+    metadata: dict[str, str | int | float | bool | None] = Field(
+        default_factory=dict,
+        description="Additional scalar metadata preserved from the content bundle",
+    )
 
 
 # ============================================================================

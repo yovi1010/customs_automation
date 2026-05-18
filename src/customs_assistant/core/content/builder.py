@@ -11,6 +11,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from customs_assistant.core.config import get_config
+from customs_assistant.core.content.taric_measures import (
+    StructuredTaricMeasureRecord,
+    build_measure_metadata,
+    discover_structured_taric_measure_files,
+    load_structured_taric_measure_records,
+    measure_label,
+    measure_metadata_kind,
+    normalize_additional_code,
+    normalize_country_code,
+    normalize_measure_code,
+)
 from customs_assistant.origin.rules_data import AGREEMENT_RULES
 
 SCHEMA_VERSION = "1"
@@ -219,7 +230,7 @@ def _insert_source_documents(
         ),
     ]
     for source_family, path, title in sources:
-        checksum = checksums.get(path.name)
+        checksum = checksums.get(_checksum_key(data_dir, path))
         if checksum is None:
             continue
         conn.execute(
@@ -227,6 +238,23 @@ def _insert_source_documents(
             "(source_family, url_or_path, title, jurisdiction, language, checksum) "
             "VALUES (?, ?, ?, ?, ?, ?)",
             (source_family, str(path), title, "EU", "en", checksum),
+        )
+    for path in discover_structured_taric_measure_files(data_dir):
+        checksum = checksums.get(_checksum_key(data_dir, path))
+        if checksum is None:
+            continue
+        conn.execute(
+            "INSERT INTO source_documents "
+            "(source_family, url_or_path, title, jurisdiction, language, checksum) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "taric_official_measures",
+                str(path),
+                "Structured TARIC regulatory measure records",
+                "EU",
+                "en",
+                checksum,
+            ),
         )
 
 
@@ -464,6 +492,9 @@ def _ingest_static_origin_rules(conn: sqlite3.Connection) -> None:
 
 
 def _ingest_taric_measures(conn: sqlite3.Connection, data_dir: Path) -> None:
+    if _ingest_structured_taric_measures(conn, data_dir) > 0:
+        return
+
     source_path = data_dir / "taric_cache" / "processed_taric_level_10.json"
     if not source_path.exists():
         return
@@ -483,7 +514,7 @@ def _ingest_taric_measures(conn: sqlite3.Connection, data_dir: Path) -> None:
             continue
 
         oj_refs = _extract_oj_refs(description)
-        for measure_type_id, measure_label, metadata_kind in _classify_taric_measure_types(description):
+        for measure_type_id, legacy_measure_label, metadata_kind in _classify_taric_measure_types(description):
             key = (code, measure_type_id, description)
             if key in seen:
                 continue
@@ -505,7 +536,7 @@ def _ingest_taric_measures(conn: sqlite3.Connection, data_dir: Path) -> None:
                 "duty_expression, quota_metadata, restriction_metadata) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    measure_label,
+                    legacy_measure_label,
                     code[:10],
                     None,
                     None,
@@ -516,6 +547,64 @@ def _ingest_taric_measures(conn: sqlite3.Connection, data_dir: Path) -> None:
                     json.dumps(restriction_metadata, sort_keys=True) if restriction_metadata else None,
                 ),
             )
+
+
+def _ingest_structured_taric_measures(conn: sqlite3.Connection, data_dir: Path) -> int:
+    inserted = 0
+    seen: set[tuple[str, int, str | None, str | None, str | None]] = set()
+    for source_path in discover_structured_taric_measure_files(data_dir):
+        source_id = _source_id(conn, str(source_path))
+        for record in load_structured_taric_measure_records(source_path):
+            if _insert_structured_taric_measure(conn, record, source_id, seen):
+                inserted += 1
+    return inserted
+
+
+def _insert_structured_taric_measure(
+    conn: sqlite3.Connection,
+    record: StructuredTaricMeasureRecord,
+    source_document_id: int | None,
+    seen: set[tuple[str, int, str | None, str | None, str | None]],
+) -> bool:
+    code = normalize_measure_code(record.goods_nomenclature_code)
+    if len(code) < 8:
+        return False
+
+    additional_code = normalize_additional_code(record)
+    origin_country = normalize_country_code(record.geographical_area_id)
+    key = (
+        code[:10],
+        record.measure_type_id,
+        origin_country,
+        additional_code,
+        record.quota_order_number,
+    )
+    if key in seen:
+        return False
+    seen.add(key)
+
+    metadata = build_measure_metadata(record, source_document_id)
+    metadata_kind = measure_metadata_kind(record)
+    quota_metadata = metadata if metadata_kind == "quota" else None
+    restriction_metadata = metadata if metadata_kind != "quota" else None
+    conn.execute(
+        "INSERT INTO taric_measures "
+        "(measure_type, code, origin_country, additional_code, valid_from, valid_to, "
+        "duty_expression, quota_metadata, restriction_metadata) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            measure_label(record),
+            code[:10],
+            origin_country,
+            additional_code,
+            record.valid_from,
+            record.valid_to,
+            record.duty_expression,
+            json.dumps(quota_metadata, sort_keys=True) if quota_metadata else None,
+            json.dumps(restriction_metadata, sort_keys=True) if restriction_metadata else None,
+        ),
+    )
+    return True
 
 
 def _source_id(conn: sqlite3.Connection, path: str) -> int | None:
@@ -561,15 +650,24 @@ def _insert_note(
 
 def _collect_source_checksums(data_dir: Path) -> dict[str, str]:
     checksums: dict[str, str] = {}
-    for path in (
+    paths = [
         data_dir / "origin_rules" / "origin.db",
         data_dir / "hs_notes" / "customs_hierarchy.json",
         data_dir / "cn_notes" / "cn_notes_parsed.json",
         data_dir / "taric_cache" / "processed_taric_level_10.json",
-    ):
+        *discover_structured_taric_measure_files(data_dir),
+    ]
+    for path in paths:
         if path.exists():
-            checksums[path.name] = _sha256(path)
+            checksums[_checksum_key(data_dir, path)] = _sha256(path)
     return checksums
+
+
+def _checksum_key(data_dir: Path, path: Path) -> str:
+    try:
+        return path.relative_to(data_dir).as_posix()
+    except ValueError:
+        return path.name
 
 
 def _sha256(path: Path) -> str:

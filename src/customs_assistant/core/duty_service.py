@@ -233,7 +233,7 @@ class TaricDutyService:
 
         measures = repo.get_taric_measures(taric_code, origin_country=origin_country)
         warnings: list[RegulatoryWarning] = []
-        seen: set[tuple[int | None, str, str | None]] = set()
+        seen: set[tuple[int | None, str, str | None, str | None, str | None, str | None]] = set()
         for measure in measures:
             measure_type_id = measure.measure_type_id
             if measure_type_id is None and measure.measure_type:
@@ -246,7 +246,14 @@ class TaricDutyService:
                 if measure_type_id is not None
                 else "Regulatory measure"
             )
-            key = (measure_type_id, label, measure.regulation_oj_ref)
+            key = (
+                measure_type_id,
+                label,
+                measure.regulation_oj_ref,
+                measure.origin_country,
+                measure.additional_code,
+                measure.quota_order_number,
+            )
             if key in seen:
                 continue
             seen.add(key)
@@ -255,7 +262,17 @@ class TaricDutyService:
                     measure_type_id=measure_type_id or 0,
                     label=label,
                     regulation_oj_ref=measure.regulation_oj_ref,
-                    manufacturer_required=(measure_type_id in ADD_MEASURE_TYPES),
+                    manufacturer_required=measure.manufacturer_required or (measure_type_id in ADD_MEASURE_TYPES),
+                    origin_country=measure.origin_country,
+                    additional_code=measure.additional_code,
+                    valid_from=measure.valid_from,
+                    valid_to=measure.valid_to,
+                    duty_expression=measure.duty_expression,
+                    quota_order_number=measure.quota_order_number,
+                    document_code=measure.document_code,
+                    document_type_code=measure.document_type_code,
+                    licence_required=measure.licence_required,
+                    metadata=measure.metadata,
                 )
             )
 
@@ -332,7 +349,7 @@ class TaricDutyService:
             List of RegulatoryWarning for any flagged measure types.
         """
         warnings: list[RegulatoryWarning] = []
-        seen_type_ids: set[int] = set()
+        seen_keys: set[tuple[int, str | None, str | None, str | None, str | None]] = set()
 
         try:
             root = ET.fromstring(xml_content)
@@ -349,12 +366,33 @@ class TaricDutyService:
                 if measure_type_id not in REGULATORY_MEASURE_TYPES:
                     continue
 
-                if measure_type_id in seen_type_ids:
-                    continue
-
-                seen_type_ids.add(measure_type_id)
-
                 oj_ref = _find_text(measure, "regulationOjRef") or _find_text(measure, "measureOjRef")
+                origin_country = _find_text(measure, "countryCode") or _find_text(measure, "geographicalAreaId")
+                additional_code = (
+                    _find_text(measure, "additionalCode")
+                    or _find_text(measure, "additionalCodeId")
+                    or _find_text(measure, "additional_code")
+                )
+                valid_from = _find_text(measure, "validityStartDate") or _find_text(measure, "valid_from")
+                valid_to = _find_text(measure, "validityEndDate") or _find_text(measure, "valid_to")
+                duty_expression = _find_text(measure, "dutyRate") or _find_text(measure, "duty_rate")
+                quota_order_number = _find_text(measure, "quotaOrderNumber") or _find_text(
+                    measure, "quota_order_number"
+                )
+                document_type_code = (
+                    _find_text(measure, "documentTypeCode")
+                    or _find_text(measure, "certificateTypeCode")
+                    or _find_text(measure, "document_type_code")
+                )
+                document_code = (
+                    _find_text(measure, "documentCode")
+                    or _find_text(measure, "certificateCode")
+                    or _find_text(measure, "document_code")
+                )
+                key = (measure_type_id, additional_code, quota_order_number, document_code, oj_ref)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
 
                 manufacturer_required = measure_type_id in ADD_MEASURE_TYPES
 
@@ -365,6 +403,15 @@ class TaricDutyService:
                     label=label,
                     regulation_oj_ref=oj_ref,
                     manufacturer_required=manufacturer_required,
+                    origin_country=origin_country,
+                    additional_code=additional_code,
+                    valid_from=valid_from,
+                    valid_to=valid_to,
+                    duty_expression=duty_expression,
+                    quota_order_number=quota_order_number,
+                    document_code=document_code,
+                    document_type_code=document_type_code,
+                    licence_required=bool(document_code and measure_type_id in QUOTA_MEASURE_TYPES),
                 ))
 
         return warnings
