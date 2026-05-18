@@ -86,6 +86,9 @@ dmypy.json
 *.sqlite
 *.sqlite3
 *.duckdb
+!src/customs_assistant/data/regulatory_content/
+!src/customs_assistant/data/regulatory_content/content.db
+!src/customs_assistant/data/regulatory_content/manifest.json
 
 # Temporary files
 tmp/

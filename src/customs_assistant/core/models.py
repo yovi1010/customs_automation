@@ -74,6 +74,28 @@ class ValuationSubStage(str, Enum):
     CALCULATE = "calculate"
 
 
+class Citation(BaseModel):
+    """User-visible regulatory source citation.
+
+    Args:
+        source_type: Source family, such as HS note, agreement article, PSR, BTI, ECJ, or UCC.
+        title: Human-readable source title.
+        citation: Article, rule, code, or reference anchor.
+        url_or_path: Source URL or local source path.
+        effective_date: Effective date or date range text.
+        excerpt: Short supporting excerpt.
+        confidence: Retrieval/source confidence from 0.0 to 1.0.
+    """
+
+    source_type: str
+    title: str
+    citation: str
+    url_or_path: str | None = None
+    effective_date: str | None = None
+    excerpt: str = ""
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+
+
 class LLMProvider(str, Enum):
     OPENAI = "openai"
     ANTHROPIC = "anthropic"

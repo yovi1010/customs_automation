@@ -1,0 +1,12 @@
+{
+  "build_timestamp": "2026-05-18T10:23:48.965587+00:00",
+  "corpus_version": "local-20260518102348",
+  "db_path": "C:\\Users\\vikto\\Desktop\\Taric\\content-platform\\src\\customs_assistant\\core\\..\\data\\regulatory_content\\content.db",
+  "schema_version": "1",
+  "source_checksums": {
+    "cn_notes_parsed.json": "a2fe39b0385e9b731cb88419796189b4d2700f7d578e3c7ce5153c9cd0d82ee9",
+    "customs_hierarchy.json": "0ac4ad2abc1ad371d2a76f92ea30a4624579636e914455b813d8e8718f12ea68",
+    "origin.db": "5019f4e8c786363c5df8c4065fa6bfa3079bfd668bd588f389c2a0959b79e4d8",
+    "processed_taric_level_10.json": "9c9e59fe0f9d3d6618894efc08b6e45959346ee1dd91969d8c462cf333a2b1d6"
+  }
+}
