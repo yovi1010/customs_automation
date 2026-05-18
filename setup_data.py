@@ -15,6 +15,20 @@ sys.path.insert(0, str(ROOT / "src"))
 from customs_assistant.core.content.builder import build_content_bundle
 
 
+def _copy_file_if_distinct(source: Path, destination: Path) -> None:
+    """Copy a file unless source and destination already point to the same file.
+
+    Args:
+        source: Existing source file path.
+        destination: Destination file path.
+    """
+
+    if source.resolve() == destination.resolve():
+        print(f"Already in place: {destination}")
+        return
+    shutil.copy(source, destination)
+
+
 def setup_legacy_data() -> Path:
     """Copy legacy data files from adjacent repos when they are available.
 
@@ -53,7 +67,7 @@ def setup_legacy_data() -> Path:
     hs_dest = data_dir / "hs_notes" / "customs_hierarchy.json"
     if hs_source.exists():
         print(f"Copying HS notes: {hs_source}")
-        shutil.copy(hs_source, hs_dest)
+        _copy_file_if_distinct(hs_source, hs_dest)
     else:
         print(f"WARNING: HS notes not found at: {hs_source}")
 
@@ -72,7 +86,7 @@ def setup_legacy_data() -> Path:
     cn_dest = data_dir / "cn_notes" / "cn_notes_parsed.json"
     if cn_source.exists():
         print(f"Copying CN notes: {cn_source}")
-        shutil.copy(cn_source, cn_dest)
+        _copy_file_if_distinct(cn_source, cn_dest)
     else:
         print(f"WARNING: CN notes not found at: {cn_source}")
 
@@ -91,13 +105,13 @@ def setup_legacy_data() -> Path:
     origin_db_dest = data_dir / "origin_rules" / "origin.db"
     if origin_db_source.exists():
         print(f"Copying origin DB: {origin_db_source}")
-        shutil.copy(origin_db_source, origin_db_dest)
+        _copy_file_if_distinct(origin_db_source, origin_db_dest)
     else:
         # Try alternate location
         alt_source = origin_root / "src" / "origin_goods" / "origin.db"
         if alt_source.exists():
             print(f"Copying origin DB: {alt_source}")
-            shutil.copy(alt_source, origin_db_dest)
+            _copy_file_if_distinct(alt_source, origin_db_dest)
         else:
             print("WARNING: Origin DB not found")
 
@@ -123,7 +137,7 @@ def setup_legacy_data() -> Path:
     taric_dest = data_dir / "taric_cache" / "processed_taric_level_10.json"
     if taric_source.exists():
         print(f"Copying TARIC measure cache: {taric_source}")
-        shutil.copy(taric_source, taric_dest)
+        _copy_file_if_distinct(taric_source, taric_dest)
     else:
         print(f"WARNING: TARIC measure cache not found at: {taric_source}")
 
