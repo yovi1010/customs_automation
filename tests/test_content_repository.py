@@ -183,6 +183,97 @@ def _copy_structured_taric_measure_fixture(data_dir: Path) -> None:
     )
 
 
+def _create_nested_official_taric_measure_fixture(data_dir: Path) -> None:
+    taric_dir = data_dir / "taric_measures"
+    taric_dir.mkdir(parents=True, exist_ok=True)
+    (taric_dir / "official_measures.json").write_text(
+        json.dumps(
+            {
+                "source": "nested official TARIC export",
+                "measures": [
+                    {
+                        "measure": {
+                            "sid": "nested-add-7318156890-cn-a777",
+                            "measureType": {"id": 552, "description": "Anti-dumping duty"},
+                            "goodsNomenclature": {"itemId": "7318156890"},
+                            "geographicalArea": {"id": "CN", "description": "China"},
+                            "additionalCode": {
+                                "typeId": "A",
+                                "code": "777",
+                                "description": "Nested Fasteners Ltd",
+                                "manufacturer": {"name": "Nested Fasteners Ltd"},
+                            },
+                            "validity": {"startDate": "2024-02-01", "endDate": "2029-01-31"},
+                            "dutyExpression": {"formatted": "39.7 %"},
+                            "measureGeneratingRegulation": {
+                                "id": "R2024/0777",
+                                "officialJournal": {"series": "L", "number": "2024/777", "page": "4"},
+                                "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R0777",
+                            },
+                            "description": "Nested ADD measure for a named exporting producer.",
+                        }
+                    },
+                    {
+                        "measure": {
+                            "sid": "nested-cvd-7318156890-cn-c778",
+                            "measureType": {"id": 554, "description": "Countervailing duty"},
+                            "goodsNomenclature": {"itemId": "7318156890"},
+                            "geographicalArea": {"id": "CN", "description": "China"},
+                            "additionalCode": {
+                                "typeId": "C",
+                                "code": "778",
+                                "description": "All other companies",
+                            },
+                            "validityStartDate": "2024-02-01",
+                            "dutyExpression": [{"amount": "8.4", "unit": "%"}],
+                            "regulation": {
+                                "id": "R2024/0778",
+                                "oj": {"series": "L", "number": "2024/778"},
+                            },
+                            "description": "Nested CVD measure for non-sampled exporting producers.",
+                        }
+                    },
+                    {
+                        "measure": {
+                            "sid": "nested-quota-1701991000-br-091235",
+                            "measureType": {"id": 122, "description": "Tariff-rate quota"},
+                            "goodsNomenclature": {"itemId": "1701991000"},
+                            "geographicalArea": {"id": "BR", "description": "Brazil"},
+                            "validityPeriod": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+                            "dutyExpression": {"rate": "0 %"},
+                            "quota": {
+                                "orderNumber": "09.1235",
+                                "balance": {"amount": "250000", "unitCode": "KGM"},
+                            },
+                            "measureGeneratingRegulation": {
+                                "id": "R2026/1235",
+                                "officialJournal": {"series": "L", "number": "2026/1235", "page": "12"},
+                            },
+                            "measureConditions": [
+                                {
+                                    "conditionCode": "B",
+                                    "certificate": {
+                                        "typeCode": "L",
+                                        "code": "L001",
+                                        "description": "Import licence AGRIM",
+                                    },
+                                    "action": {
+                                        "code": "01",
+                                        "description": "Presentation required",
+                                    },
+                                    "requirementText": "Presentation of a valid import licence.",
+                                }
+                            ],
+                            "description": "Nested tariff quota with licence proof metadata.",
+                        }
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
 def test_content_bundle_builds_from_legacy_origin_fixture(tmp_path):
     """Bundle builder migrates legacy origin content into canonical tables."""
     data_dir = tmp_path / "data"
@@ -318,6 +409,61 @@ def test_content_repository_returns_structured_taric_measure_metadata(tmp_path):
     assert quota[0].document_code == "L001"
     assert quota[0].licence_required is True
     assert quota[0].metadata["quota_balance"] == "100000"
+
+
+def test_content_repository_preserves_nested_official_taric_measure_metadata(tmp_path):
+    """Nested official-style TARIC records survive SQLite and repository reads."""
+    data_dir = tmp_path / "data"
+    _create_legacy_origin_db(data_dir / "origin_rules" / "origin.db")
+    _create_nested_official_taric_measure_fixture(data_dir)
+    db_path, manifest_path = build_content_bundle(
+        output_dir=tmp_path / "bundle",
+        legacy_data_dir=data_dir,
+        corpus_version="test-corpus",
+    )
+
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        quota_row = conn.execute(
+            "SELECT quota_metadata FROM taric_measures WHERE code = ? AND origin_country = ?",
+            ("1701991000", "BR"),
+        ).fetchone()
+        quota_metadata = json.loads(quota_row["quota_metadata"])
+    finally:
+        conn.close()
+
+    assert quota_metadata["quota_order_number"] == "09.1235"
+    assert quota_metadata["quota_balance"] == "250000"
+    assert quota_metadata["quota_unit"] == "KGM"
+    assert quota_metadata["regulation_oj_ref"] == "OJ L 2026/1235, p. 12"
+    assert quota_metadata["document_code"] == "L001"
+    assert quota_metadata["licence_required"] is True
+    assert quota_metadata["proof_required"] is True
+    assert quota_metadata["conditions"][0]["condition_code"] == "B"
+    assert quota_metadata["conditions"][0]["action_description"] == "Presentation required"
+
+    repo = ContentRepository(db_path, manifest_path)
+
+    cn_measures = repo.get_taric_measures("7318156890", origin_country="CN")
+    by_type = {measure.measure_type_id: measure for measure in cn_measures}
+    assert by_type[552].additional_code == "A777"
+    assert by_type[552].additional_code_description == "Nested Fasteners Ltd"
+    assert by_type[552].manufacturer_required is True
+    assert by_type[552].metadata["manufacturer_name"] == "Nested Fasteners Ltd"
+    assert by_type[552].regulation_oj_ref == "OJ L 2024/777, p. 4"
+    assert by_type[552].valid_from == date(2024, 2, 1)
+    assert by_type[554].additional_code == "C778"
+    assert by_type[554].manufacturer_required is True
+    assert by_type[554].duty_expression == "8.4 %"
+    assert repo.get_taric_measures("7318156890", origin_country="US") == []
+
+    quota = repo.get_taric_measures("1701991000", origin_country="BR")[0]
+    assert quota.quota_order_number == "09.1235"
+    assert quota.document_type_code == "L"
+    assert quota.document_code == "L001"
+    assert quota.licence_required is True
+    assert quota.metadata["conditions"][0]["document_code"] == "L001"
 
 
 @pytest.mark.asyncio

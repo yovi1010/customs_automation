@@ -1,9 +1,11 @@
 """Pydantic models for the regulatory content runtime bundle."""
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Literal, TypeAlias
 
 from pydantic import BaseModel, Field
+
+ContentMetadataValue: TypeAlias = str | int | float | bool | None | list[object] | dict[str, object]
 
 
 class ContentManifest(BaseModel):
@@ -129,7 +131,7 @@ class TaricMeasureRecord(BaseModel):
     regulation_id: str | None = None
     regulation_url: str | None = None
     source_document_id: int | None = None
-    metadata: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
+    metadata: dict[str, ContentMetadataValue] = Field(default_factory=dict)
 
 
 class AgreementArticle(BaseModel):

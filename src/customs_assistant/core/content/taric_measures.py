@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal, TypeAlias
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
-MeasureMetadataValue: TypeAlias = str | int | float | bool | None
+MeasureMetadataValue: TypeAlias = str | int | float | bool | None | list[object] | dict[str, object]
+JsonMapping: TypeAlias = Mapping[str, object]
+JsonPath: TypeAlias = str | tuple[str, ...]
 
 ADD_CVD_MEASURE_TYPES = {552, 554}
 QUOTA_MEASURE_TYPES = {122, 123}
@@ -33,6 +36,189 @@ MEASURE_TYPE_LABELS: dict[int, str] = {
 }
 
 
+def _as_mapping(value: object) -> JsonMapping | None:
+    if isinstance(value, Mapping):
+        return value
+    return None
+
+
+def _as_sequence(value: object) -> Sequence[object]:
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return value
+    return ()
+
+
+def _get_path(data: JsonMapping, path: JsonPath) -> object:
+    current: object = data
+    parts = (path,) if isinstance(path, str) else path
+    for part in parts:
+        current_mapping = _as_mapping(current)
+        if current_mapping is None or part not in current_mapping:
+            return None
+        current = current_mapping[part]
+    return current
+
+
+def _first_value(data: JsonMapping, paths: Sequence[JsonPath]) -> object:
+    for path in paths:
+        value = _get_path(data, path)
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def _first_mapping(data: JsonMapping, paths: Sequence[JsonPath]) -> JsonMapping | None:
+    value = _first_value(data, paths)
+    return _as_mapping(value)
+
+
+def _text_value(value: object) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, (str, int, float)):
+        text = str(value).strip()
+        return text or None
+    return None
+
+
+def _first_text(data: JsonMapping, paths: Sequence[JsonPath]) -> str | None:
+    for path in paths:
+        text = _text_value(_get_path(data, path))
+        if text is not None:
+            return text
+    return None
+
+
+def _first_bool(data: JsonMapping, paths: Sequence[JsonPath]) -> bool | None:
+    value = _first_value(data, paths)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    text = _text_value(value)
+    if text is None:
+        return None
+    lowered = text.lower()
+    if lowered in {"1", "true", "yes", "y"}:
+        return True
+    if lowered in {"0", "false", "no", "n"}:
+        return False
+    return None
+
+
+def _set_first_text(target: dict[str, object], key: str, data: JsonMapping, paths: Sequence[JsonPath]) -> None:
+    if target.get(key) not in (None, ""):
+        return
+    value = _first_text(data, paths)
+    if value is not None:
+        target[key] = value
+
+
+def _set_first_bool(target: dict[str, object], key: str, data: JsonMapping, paths: Sequence[JsonPath]) -> None:
+    if target.get(key) not in (None, ""):
+        return
+    value = _first_bool(data, paths)
+    if value is not None:
+        target[key] = value
+
+
+def _stringify_duty_expression(value: object) -> str | None:
+    direct = _text_value(value)
+    if direct is not None:
+        return direct
+
+    value_mapping = _as_mapping(value)
+    if value_mapping is not None:
+        text = _first_text(
+            value_mapping,
+            (
+                "formatted",
+                "expression",
+                "duty_expression",
+                "dutyExpression",
+                "dutyRate",
+                "rate",
+                "amount",
+            ),
+        )
+        if text is not None:
+            unit = _first_text(value_mapping, ("unit", "unitCode", "measurementUnitCode"))
+            return f"{text} {unit}".strip() if unit and unit not in text else text
+
+    parts = [
+        part
+        for item in _as_sequence(value)
+        if (part := _stringify_duty_expression(item)) is not None
+    ]
+    return " + ".join(parts) if parts else None
+
+
+def _format_oj_reference(data: JsonMapping) -> str | None:
+    direct = _first_text(
+        data,
+        (
+            "regulation_oj_ref",
+            "regulationOjRef",
+            "measureOjRef",
+            ("officialJournal", "reference"),
+            ("oj", "reference"),
+        ),
+    )
+    if direct:
+        return direct
+
+    oj = _first_mapping(data, (("officialJournal",), ("official_journal",), ("oj",)))
+    if oj is None:
+        return None
+    series = _first_text(oj, ("series", "type", "ojSeries"))
+    number = _first_text(oj, ("number", "ojNumber", "officialJournalNumber"))
+    page = _first_text(oj, ("page", "ojPage", "officialJournalPage"))
+    year = _first_text(oj, ("year", "publicationYear"))
+    if not (series or number):
+        return None
+    number_text = f"{year}/{number}" if year and number and year not in number else number
+    page_text = f", p. {page}" if page else ""
+    return f"OJ {series or ''} {number_text or ''}{page_text}".strip()
+
+
+def _looks_like_licence(text: str | None) -> bool:
+    if text is None:
+        return False
+    lowered = text.lower()
+    return "licence" in lowered or "license" in lowered
+
+
+def _looks_like_proof(text: str | None) -> bool:
+    if text is None:
+        return False
+    lowered = text.lower()
+    return "proof" in lowered or "certificate" in lowered or "presentation of" in lowered
+
+
+def _collect_condition_payloads(data: JsonMapping) -> list[object]:
+    payloads: list[object] = []
+    for key in (
+        "conditions",
+        "documents",
+        "certificates",
+        "requiredDocuments",
+        "required_documents",
+        "measure_conditions",
+        "measureConditions",
+    ):
+        value = data.get(key)
+        if isinstance(value, Mapping):
+            payloads.append(value)
+            continue
+        payloads.extend(_as_sequence(value))
+
+    condition = _as_mapping(data.get("condition"))
+    if condition is not None:
+        payloads.append(condition)
+
+    return payloads
+
+
 class TaricMeasureConditionFixture(BaseModel):
     """Document, certificate, or licence condition for a TARIC measure.
 
@@ -40,8 +226,11 @@ class TaricMeasureConditionFixture(BaseModel):
         document_type_code: TARIC document type code, when supplied.
         document_code: TARIC document or certificate code.
         action_code: TARIC condition action code.
+        action_description: Human-readable action description.
+        condition_code: TARIC condition code, when supplied.
         description: Human-readable condition or document description.
         licence_required: Whether this condition requires an import/export licence.
+        proof_required: Whether this condition requires proof/certificate evidence.
     """
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
@@ -66,16 +255,175 @@ class TaricMeasureConditionFixture(BaseModel):
     )
     action_code: str | None = Field(
         default=None,
-        validation_alias=AliasChoices("action_code", "actionCode"),
+        validation_alias=AliasChoices("action_code", "actionCode", "condition_action_code", "conditionActionCode"),
+    )
+    action_description: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("action_description", "actionDescription", "condition_action_description"),
+    )
+    condition_code: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("condition_code", "conditionCode"),
     )
     description: str | None = Field(
         default=None,
-        validation_alias=AliasChoices("description", "document_description", "documentDescription"),
+        validation_alias=AliasChoices(
+            "description",
+            "document_description",
+            "documentDescription",
+            "certificate_description",
+            "certificateDescription",
+        ),
+    )
+    requirement: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("requirement", "requirement_text", "requirementText"),
     )
     licence_required: bool = Field(
         default=False,
         validation_alias=AliasChoices("licence_required", "license_required", "licenceRequired"),
     )
+    proof_required: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("proof_required", "proofRequired", "certificate_required", "certificateRequired"),
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_official_condition(cls, data: object) -> object:
+        """Normalize nested official document/certificate condition shapes."""
+
+        source = _as_mapping(data)
+        if source is None:
+            return data
+
+        normalized: dict[str, object] = dict(source)
+        document = _first_mapping(
+            source,
+            (
+                ("document",),
+                ("certificate",),
+                ("requiredDocument",),
+                ("required_document",),
+                ("proof",),
+                ("licence",),
+                ("license",),
+            ),
+        )
+        if document is None:
+            for component in _as_sequence(source.get("measureConditionComponents")):
+                component_mapping = _as_mapping(component)
+                if component_mapping is None:
+                    continue
+                document = _first_mapping(
+                    component_mapping,
+                    (
+                        ("document",),
+                        ("certificate",),
+                        ("proof",),
+                        ("licence",),
+                        ("license",),
+                    ),
+                )
+                if document is not None:
+                    break
+
+        action = _first_mapping(
+            source,
+            (
+                ("action",),
+                ("conditionAction",),
+                ("condition_action",),
+            ),
+        )
+
+        if document is not None:
+            _set_first_text(
+                normalized,
+                "document_type_code",
+                document,
+                (
+                    "document_type_code",
+                    "documentTypeCode",
+                    "certificate_type_code",
+                    "certificateTypeCode",
+                    "typeCode",
+                    "type",
+                ),
+            )
+            _set_first_text(
+                normalized,
+                "document_code",
+                document,
+                (
+                    "document_code",
+                    "documentCode",
+                    "certificate_code",
+                    "certificateCode",
+                    "code",
+                    "id",
+                ),
+            )
+            _set_first_text(
+                normalized,
+                "description",
+                document,
+                (
+                    "description",
+                    "text",
+                    "documentDescription",
+                    "certificateDescription",
+                    "name",
+                ),
+            )
+
+        _set_first_text(
+            normalized,
+            "condition_code",
+            source,
+            (
+                "condition_code",
+                "conditionCode",
+                ("condition", "code"),
+            ),
+        )
+        _set_first_text(
+            normalized,
+            "requirement",
+            source,
+            (
+                "requirement",
+                "requirementText",
+                "requirement_text",
+                "condition",
+                "text",
+            ),
+        )
+        if action is not None:
+            _set_first_text(normalized, "action_code", action, ("code", "actionCode", "conditionActionCode"))
+            _set_first_text(
+                normalized,
+                "action_description",
+                action,
+                ("description", "text", "actionDescription"),
+            )
+
+        combined_text = " ".join(
+            text
+            for text in (
+                _text_value(normalized.get("description")),
+                _text_value(normalized.get("requirement")),
+                _text_value(normalized.get("document_type_code")),
+            )
+            if text
+        )
+        if "licence_required" not in normalized and "license_required" not in normalized:
+            normalized["licence_required"] = _looks_like_licence(combined_text) or (
+                _text_value(normalized.get("document_type_code")) or ""
+            ).upper() == "L"
+        if "proof_required" not in normalized:
+            normalized["proof_required"] = _looks_like_proof(combined_text)
+        return normalized
 
 
 class StructuredTaricMeasureRecord(BaseModel):
@@ -241,6 +589,209 @@ class StructuredTaricMeasureRecord(BaseModel):
         validation_alias=AliasChoices("conditions", "documents", "measure_conditions", "measureConditions"),
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_official_record(cls, data: object) -> object:
+        """Normalize nested official TARIC measure export shapes."""
+
+        source = _as_mapping(data)
+        if source is None:
+            return data
+
+        nested_measure = _first_mapping(source, (("measure",), ("measureRecord",), ("measure_record",)))
+        normalized: dict[str, object]
+        if nested_measure is None:
+            normalized = dict(source)
+        else:
+            normalized = dict(nested_measure)
+            normalized.update(
+                {
+                    key: value
+                    for key, value in source.items()
+                    if key not in {"measure", "measureRecord", "measure_record"}
+                }
+            )
+
+        measure_type = _first_mapping(normalized, (("measureType",), ("measure_type",)))
+        geographical_area = _first_mapping(normalized, (("geographicalArea",), ("geographical_area",)))
+        additional_code = _first_mapping(normalized, (("additionalCode",), ("additional_code",)))
+        quota = _first_mapping(normalized, (("quota",), ("quotaOrderNumber",), ("quotaDefinition",)))
+        regulation = _first_mapping(
+            normalized,
+            (
+                ("regulation",),
+                ("measureGeneratingRegulation",),
+                ("measure_generating_regulation",),
+                ("baseRegulation",),
+            ),
+        )
+        goods = _first_mapping(normalized, (("goodsNomenclature",), ("goods_nomenclature",)))
+        validity = _first_mapping(normalized, (("validity",), ("validityPeriod",), ("validity_period",)))
+        duty = _first_value(normalized, ("dutyExpression", "duty_expression", "dutyRate", "duty_rate"))
+
+        _set_first_text(normalized, "measure_sid", normalized, ("measure_sid", "measureSid", "sid", "measureSidId"))
+        if measure_type is not None:
+            _set_first_text(
+                normalized,
+                "measure_type_id",
+                measure_type,
+                ("id", "measureTypeId", "measure_type_id", "typeId"),
+            )
+            _set_first_text(
+                normalized,
+                "measure_type",
+                measure_type,
+                ("description", "measureTypeDescription", "label", "name"),
+            )
+        if goods is not None:
+            _set_first_text(
+                normalized,
+                "goods_nomenclature_code",
+                goods,
+                (
+                    "goods_nomenclature_code",
+                    "goodsNomenclatureCode",
+                    "goodsNomenclatureItemId",
+                    "itemId",
+                    "code",
+                ),
+            )
+        if geographical_area is not None:
+            _set_first_text(
+                normalized,
+                "geographical_area_id",
+                geographical_area,
+                ("id", "areaId", "geographicalAreaId", "code"),
+            )
+            _set_first_text(
+                normalized,
+                "geographical_area_description",
+                geographical_area,
+                ("description", "name", "areaDescription", "geographicalAreaDescription"),
+            )
+        if additional_code is not None:
+            _set_first_text(
+                normalized,
+                "additional_code_type_id",
+                additional_code,
+                ("typeId", "type", "additionalCodeTypeId", "additional_code_type_id"),
+            )
+            _set_first_text(
+                normalized,
+                "additional_code",
+                additional_code,
+                ("code", "id", "additionalCode", "additionalCodeId", "additional_code_id"),
+            )
+            _set_first_text(
+                normalized,
+                "additional_code_description",
+                additional_code,
+                ("description", "name", "additionalCodeDescription", "text"),
+            )
+            _set_first_text(
+                normalized,
+                "manufacturer_name",
+                additional_code,
+                (
+                    "manufacturerName",
+                    "manufacturer_name",
+                    "exporterName",
+                    "exporter_name",
+                    ("manufacturer", "name"),
+                    ("exporter", "name"),
+                ),
+            )
+        if quota is not None:
+            _set_first_text(
+                normalized,
+                "quota_order_number",
+                quota,
+                ("orderNumber", "quotaOrderNumber", "order_number", "number", "id"),
+            )
+            _set_first_text(
+                normalized,
+                "quota_balance",
+                quota,
+                (
+                    "balance",
+                    "quotaBalance",
+                    ("balance", "amount"),
+                    ("availableBalance", "amount"),
+                    ("openingBalance", "amount"),
+                ),
+            )
+            _set_first_text(
+                normalized,
+                "quota_unit",
+                quota,
+                (
+                    "unit",
+                    "quotaUnit",
+                    ("balance", "unit"),
+                    ("balance", "unitCode"),
+                    ("availableBalance", "unitCode"),
+                    ("openingBalance", "unitCode"),
+                ),
+            )
+        if regulation is not None:
+            _set_first_text(
+                normalized,
+                "regulation_id",
+                regulation,
+                ("id", "regulationId", "roleId", "measureGeneratingRegulationId"),
+            )
+            _set_first_text(normalized, "regulation_url", regulation, ("url", "regulationUrl", "sourceUrl"))
+            oj_ref = _format_oj_reference(regulation)
+            if oj_ref and normalized.get("regulation_oj_ref") in (None, ""):
+                normalized["regulation_oj_ref"] = oj_ref
+        if validity is not None:
+            _set_first_text(
+                normalized,
+                "valid_from",
+                validity,
+                ("startDate", "validityStartDate", "valid_from", "from"),
+            )
+            _set_first_text(
+                normalized,
+                "valid_to",
+                validity,
+                ("endDate", "validityEndDate", "valid_to", "to"),
+            )
+
+        _set_first_text(
+            normalized,
+            "valid_from",
+            normalized,
+            ("valid_from", "validity_start_date", "validityStartDate", "startDate"),
+        )
+        _set_first_text(
+            normalized,
+            "valid_to",
+            normalized,
+            ("valid_to", "validity_end_date", "validityEndDate", "endDate"),
+        )
+        if normalized.get("duty_expression") in (None, ""):
+            duty_expression = _stringify_duty_expression(duty)
+            if duty_expression is not None:
+                normalized["duty_expression"] = duty_expression
+        _set_first_text(
+            normalized,
+            "description",
+            normalized,
+            ("description", "measure_description", "measureDescription", "text"),
+        )
+        _set_first_bool(
+            normalized,
+            "licence_required",
+            normalized,
+            ("licence_required", "license_required", "licenceRequired", "licenseRequired"),
+        )
+
+        nested_conditions = _collect_condition_payloads(normalized)
+        if nested_conditions and "conditions" not in normalized:
+            normalized["conditions"] = nested_conditions
+        return normalized
+
 
 def discover_structured_taric_measure_files(data_dir: Path) -> list[Path]:
     """Return structured TARIC measure fixture files under a data directory.
@@ -267,7 +818,13 @@ def load_structured_taric_measure_records(path: Path) -> list[StructuredTaricMea
 
     payload: object = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(payload, dict):
-        records_payload = payload.get("records", [])
+        records_payload = (
+            payload.get("records")
+            or payload.get("measures")
+            or payload.get("items")
+            or payload.get("data")
+            or []
+        )
     else:
         records_payload = payload
 
@@ -392,6 +949,19 @@ def licence_required(record: StructuredTaricMeasureRecord) -> bool:
     return bool(record.licence_required or any(condition.licence_required for condition in record.conditions))
 
 
+def proof_required(record: StructuredTaricMeasureRecord) -> bool:
+    """Return whether proof or certificate evidence is required.
+
+    Args:
+        record: Structured TARIC measure record.
+
+    Returns:
+        ``True`` when one of the measure conditions signals proof evidence.
+    """
+
+    return any(condition.proof_required for condition in record.conditions)
+
+
 def primary_document_code(record: StructuredTaricMeasureRecord) -> str | None:
     """Return the primary document or certificate code for a measure.
 
@@ -446,6 +1016,35 @@ def primary_document_description(record: StructuredTaricMeasureRecord) -> str | 
     return None
 
 
+def condition_metadata(record: StructuredTaricMeasureRecord) -> list[dict[str, MeasureMetadataValue]]:
+    """Return normalized condition metadata for JSON storage.
+
+    Args:
+        record: Structured TARIC measure record.
+
+    Returns:
+        List of document/proof/licence condition payloads.
+    """
+
+    payloads: list[dict[str, MeasureMetadataValue]] = []
+    for condition in record.conditions:
+        payload: dict[str, MeasureMetadataValue] = {
+            "condition_code": condition.condition_code,
+            "document_type_code": condition.document_type_code.strip().upper()
+            if condition.document_type_code
+            else None,
+            "document_code": condition.document_code.strip().upper() if condition.document_code else None,
+            "action_code": condition.action_code,
+            "action_description": condition.action_description,
+            "description": condition.description,
+            "requirement": condition.requirement,
+            "licence_required": condition.licence_required,
+            "proof_required": condition.proof_required,
+        }
+        payloads.append({key: value for key, value in payload.items() if value not in (None, "")})
+    return payloads
+
+
 def build_measure_metadata(
     record: StructuredTaricMeasureRecord,
     source_document_id: int | None,
@@ -467,6 +1066,7 @@ def build_measure_metadata(
             if condition.document_code
         }
     )
+    conditions = condition_metadata(record)
     metadata: dict[str, MeasureMetadataValue] = {
         "source_family": "taric_official_measures",
         "source_document_id": source_document_id,
@@ -491,6 +1091,8 @@ def build_measure_metadata(
         "document_code": primary_document_code(record),
         "document_description": primary_document_description(record),
         "licence_required": licence_required(record),
+        "proof_required": proof_required(record),
+        "conditions": conditions or None,
         "condition_document_codes": ", ".join(condition_codes) if condition_codes else None,
         "condition_count": len(record.conditions),
     }
