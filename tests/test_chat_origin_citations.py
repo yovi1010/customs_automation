@@ -24,6 +24,24 @@ def test_origin_state_renders_citations_and_non_preferential_result() -> None:
                             "excerpt": "Products must satisfy the chapter-specific rule.",
                         }
                     ],
+                    "applicable_rules": [
+                        {
+                            "agreement": "EU-Japan EPA",
+                            "hs_range": "8471",
+                            "article_ref": "Annex 3-B",
+                            "rule_text": "Change of chapter rule.",
+                        }
+                    ],
+                    "proof_of_origin": {
+                        "accepted_proofs": ["Statement on origin"],
+                        "recommended_proof": "Statement on origin",
+                        "article_ref": "Article 3.16",
+                    },
+                    "direct_transport": {
+                        "status": True,
+                        "note": "Non-manipulation evidence is available.",
+                        "article_ref": "Article 3.10",
+                    },
                     "citations": [
                         {
                             "title": "Annex 3-B",
@@ -45,6 +63,11 @@ def test_origin_state_renders_citations_and_non_preferential_result() -> None:
 
     assert "legal citations" in html
     assert "originating products" in html
+    assert "product-specific rule (psr)" in html
+    assert "proof of origin requirements" in html
+    assert "article 3.16" in html
+    assert "direct transport / non-manipulation" in html
+    assert "non-manipulation evidence is available" in html
     assert "annex 3-b" in html
     assert "https://example.test/annex-3-b" in html
     assert "non-preferential origin" in html
@@ -84,3 +107,26 @@ def test_origin_state_renders_proof_transport_missing_and_coverage_banners() -> 
     assert "bom values" in html
     assert "document coverage" in html
     assert "only invoice pages were reviewed" in html
+
+
+def test_origin_state_ignores_missing_or_malformed_citations() -> None:
+    """OriginState skips malformed source rows without crashing."""
+    html = to_xml(
+        OriginState(
+            {
+                "origin": {
+                    "hs_code": "620442",
+                    "agreement": "EU-UK TCA",
+                    "status": "likely_qualifies",
+                    "confidence": "medium",
+                    "explanation": "Origin can be assessed from available data.",
+                    "relevant_articles": [None, "bad article"],
+                    "applicable_rules": [None],
+                    "citations": [None, {"url": ""}],
+                }
+            }
+        )
+    ).lower()
+
+    assert "origin can be assessed from available data" in html
+    assert "legal citations" not in html

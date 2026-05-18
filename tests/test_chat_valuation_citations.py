@@ -35,3 +35,6 @@ def test_valuation_state_renders_regulatory_warning_summary_and_sources() -> Non
     assert "oj reference: oj l 2023/1234" in html
     assert "manufacturer-specific review is required" in html
     assert "measures.jsp?taric=7213911000" in html
+    assert "valuation sources" in html
+    assert "ucc valuation method" in html
+    assert "taric duty and measures" in html

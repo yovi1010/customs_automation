@@ -822,17 +822,131 @@ def _as_list(value):
         return []
     if isinstance(value, list):
         return value
+    if isinstance(value, tuple):
+        return list(value)
     return [value]
+
+
+def _as_dict(value):
+    """Return a dict for serialized models or mapping-like values."""
+    if isinstance(value, dict):
+        return value
+
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        dumped = model_dump()
+        if isinstance(dumped, dict):
+            return dumped
+
+    return None
+
+
+def _present_text(value):
+    """Format a non-empty scalar value for compact UI rows."""
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if text.lower() in {"none", "null", "n/a"}:
+        return ""
+    return text
+
+
+def _first_present(mapping, *keys):
+    """Return the first present value from a dict-like object."""
+    data = _as_dict(mapping)
+    if not data:
+        return None
+    for key in keys:
+        value = data.get(key)
+        if value not in (None, "", [], {}):
+            return value
+    return None
+
+
+def _compact_source_row(
+    title,
+    detail=None,
+    meta=None,
+    url=None,
+    badge=None,
+    icon_cls="bi-link-45deg",
+):
+    """Render a compact citation/source row for result panels."""
+    title_text = _present_text(title)
+    detail_text = _present_text(detail)
+    meta_text = _present_text(meta)
+    url_text = _present_text(url)
+    badge_text = _present_text(badge)
+
+    if not title_text and not detail_text:
+        return None
+
+    title_el = (
+        A(
+            title_text,
+            href=url_text,
+            target="_blank",
+            rel="noopener",
+            cls="text-blue-700",
+        )
+        if url_text and title_text
+        else Span(title_text or "Source")
+    )
+
+    return Div(
+        I(
+            cls=f"bi {icon_cls}",
+            style="color:#64748B; font-size:0.875rem; margin-top:0.125rem; flex-shrink:0;",
+        ),
+        Div(
+            Div(
+                title_el,
+                Span(
+                    badge_text,
+                    style=(
+                        "font-size:0.6875rem; font-weight:700; color:#1E40AF; "
+                        "background:#EFF6FF; border:1px solid #BFDBFE; "
+                        "border-radius:999px; padding:0.125rem 0.5rem; margin-left:0.5rem;"
+                    ),
+                )
+                if badge_text
+                else None,
+                style="font-weight:600; color:#0F172A; font-size:0.875rem; display:flex; align-items:center; flex-wrap:wrap; gap:0.25rem;",
+            ),
+            P(detail_text, cls="small text-muted mb-0") if detail_text else None,
+            P(meta_text, cls="small mb-0", style="color:#64748B;") if meta_text else None,
+            style="min-width:0;",
+        ),
+        style="display:flex; gap:0.75rem; padding:0.75rem 0; border-bottom:1px solid #E2E8F0;",
+    )
+
+
+def _source_section(title, content_id, rows, initially_open=False):
+    """Render a collapsible compact source panel if rows exist."""
+    filtered_rows = [row for row in rows if row is not None]
+    if not filtered_rows:
+        return None
+
+    return CollapsibleSection(
+        title,
+        content_id,
+        Div(*filtered_rows, style="padding:0 1rem;"),
+        initially_open=initially_open,
+    )
 
 
 def _origin_get(data, origin, key, default=None):
     """Read origin panel fields from current or locally compatible contracts."""
-    if key in origin:
-        return origin.get(key, default)
-    flow = data.get("origin_flow") or data.get("flow_result") or {}
+    origin_data = _as_dict(origin) or {}
+    page_data = _as_dict(data) or {}
+
+    if key in origin_data:
+        return origin_data.get(key, default)
+
+    flow = page_data.get("origin_flow") or page_data.get("flow_result") or {}
     if isinstance(flow, dict) and key in flow:
         return flow.get(key, default)
-    return data.get(key, default)
+    return page_data.get(key, default)
 
 
 def _OriginBanner(title, body, icon_cls="bi-info-circle", tone="info"):
@@ -951,70 +1065,508 @@ def _render_origin_banners(data, origin):
     return banners
 
 
-def _render_origin_citations(origin):
-    """Render citations from article, rule, or source-style origin fields."""
+def _render_origin_citations(data, origin):
+    """Render citations from article, PSR, proof, and transport origin fields."""
     citation_rows = []
+    origin_data = _as_dict(origin) or {}
 
-    for article in _as_list(origin.get("relevant_articles")):
+    for article in _as_list(origin_data.get("relevant_articles")):
         if not isinstance(article, dict):
             continue
-        title = article.get("title") or article.get("article_number") or "Article"
+        article_number = _present_text(article.get("article_number"))
+        title = article.get("title") or article_number or "Agreement article"
         agreement = article.get("agreement")
         excerpt = article.get("excerpt")
         citation_rows.append(
-            Div(
-                Div(
-                    f"{agreement + ' · ' if agreement else ''}{title}",
-                    style="font-weight:600; color:#0F172A; font-size:0.875rem;",
+            _compact_source_row(
+                f"Agreement article: {title}",
+                detail=excerpt,
+                meta=" · ".join(
+                    item
+                    for item in (
+                        _present_text(agreement),
+                        article_number,
+                    )
+                    if item
                 ),
-                P(excerpt, cls="small text-muted mb-0") if excerpt else None,
-                style="padding:0.75rem 0; border-bottom:1px solid #E2E8F0;",
+                icon_cls="bi-journal-text",
             )
         )
 
-    for rule in _as_list(origin.get("applicable_rules")):
+    for rule in _as_list(origin_data.get("applicable_rules")):
         if not isinstance(rule, dict):
             continue
         label = rule.get("article_ref") or rule.get("hs_range") or "Rule of origin"
         agreement = rule.get("agreement")
         rule_text = rule.get("rule_text")
         citation_rows.append(
-            Div(
-                Div(
-                    f"{agreement + ' · ' if agreement else ''}{label}",
-                    style="font-weight:600; color:#0F172A; font-size:0.875rem;",
-                ),
-                P(rule_text, cls="small text-muted mb-0") if rule_text else None,
-                style="padding:0.75rem 0; border-bottom:1px solid #E2E8F0;",
+            _compact_source_row(
+                f"Product-specific rule (PSR): {label}",
+                detail=rule_text,
+                meta=agreement,
+                badge="PSR",
+                icon_cls="bi-diagram-3",
             )
         )
 
-    for citation in _as_list(origin.get("citations") or origin.get("sources")):
-        if isinstance(citation, str):
-            citation_rows.append(P(citation, cls="small text-slate-700 mb-2"))
-            continue
-        if not isinstance(citation, dict):
-            continue
-        label = citation.get("title") or citation.get("label") or citation.get("source") or "Citation"
-        url = citation.get("url")
-        excerpt = citation.get("excerpt") or citation.get("text")
-        title_el = A(label, href=url, target="_blank", rel="noopener", cls="text-blue-700") if url else Span(label)
+    proof = _origin_get(data, origin_data, "proof_of_origin")
+    accepted_proofs = _origin_get(data, origin_data, "accepted_proofs", [])
+    if isinstance(proof, dict):
+        accepted_proofs = proof.get("accepted_proofs") or accepted_proofs
+        proof_parts = []
+        if accepted_proofs:
+            proof_parts.append(f"Accepted: {', '.join(map(str, accepted_proofs))}.")
+        recommended = proof.get("recommended_proof")
+        if recommended:
+            proof_parts.append(f"Recommended: {recommended}.")
+        if proof.get("requires_approved_exporter"):
+            proof_parts.append("Approved exporter status may be required.")
+        threshold = proof.get("threshold_eur")
+        if threshold:
+            proof_parts.append(f"Threshold: EUR {threshold}.")
+        if proof.get("notes"):
+            proof_parts.append(str(proof.get("notes")))
+        if proof_parts:
+            citation_rows.append(
+                _compact_source_row(
+                    "Proof of origin requirements",
+                    detail=" ".join(proof_parts),
+                    meta=proof.get("article_ref") or proof.get("legal_basis") or proof.get("source"),
+                    url=proof.get("url") or proof.get("source_url"),
+                    icon_cls="bi-file-earmark-check",
+                )
+            )
+    elif accepted_proofs:
         citation_rows.append(
-            Div(
-                Div(title_el, style="font-weight:600; font-size:0.875rem;"),
-                P(excerpt, cls="small text-muted mb-0") if excerpt else None,
-                style="padding:0.75rem 0; border-bottom:1px solid #E2E8F0;",
+            _compact_source_row(
+                "Proof of origin requirements",
+                detail=f"Accepted: {', '.join(map(str, accepted_proofs))}.",
+                icon_cls="bi-file-earmark-check",
             )
         )
+
+    direct_transport = _origin_get(data, origin_data, "direct_transport")
+    transport_note = _origin_get(data, origin_data, "direct_transport_note")
+    transport_meta = None
+    transport_url = None
+    if isinstance(direct_transport, dict):
+        transport_meta = (
+            direct_transport.get("article_ref")
+            or direct_transport.get("legal_basis")
+            or direct_transport.get("source")
+        )
+        transport_url = direct_transport.get("url") or direct_transport.get("source_url")
+        transport_note = (
+            transport_note
+            or direct_transport.get("note")
+            or direct_transport.get("explanation")
+        )
+        transport_value = direct_transport.get("status") or direct_transport.get("value")
+    else:
+        transport_value = direct_transport
+
+    if transport_value is not None or transport_note:
+        if transport_value is True:
+            transport_detail = "Confirmed."
+        elif transport_value is False:
+            transport_detail = "Not confirmed."
+        else:
+            transport_detail = _present_text(transport_value)
+        note_text = _present_text(transport_note)
+        if note_text:
+            transport_detail = f"{transport_detail} {note_text}".strip()
+        citation_rows.append(
+            _compact_source_row(
+                "Direct transport / non-manipulation",
+                detail=transport_detail,
+                meta=transport_meta,
+                url=transport_url,
+                icon_cls="bi-truck",
+            )
+        )
+
+    for source_key in ("citations", "sources", "source_documents"):
+        for citation in _as_list(origin_data.get(source_key)):
+            if isinstance(citation, str):
+                citation_rows.append(
+                    _compact_source_row("Citation", detail=citation, icon_cls="bi-link-45deg")
+                )
+                continue
+            if not isinstance(citation, dict):
+                continue
+            label = _present_text(
+                citation.get("title")
+                or citation.get("label")
+                or citation.get("source")
+            )
+            url = citation.get("url")
+            excerpt = citation.get("excerpt") or citation.get("text")
+            if not (label or _present_text(url) or _present_text(excerpt)):
+                continue
+            citation_rows.append(
+                _compact_source_row(
+                    label or "Citation",
+                    detail=excerpt,
+                    meta=citation.get("article_ref") or citation.get("document") or citation.get("source_type"),
+                    url=url,
+                    icon_cls="bi-link-45deg",
+                )
+            )
 
     if not citation_rows:
         return None
 
-    return CollapsibleSection(
+    return _source_section(
         "Legal citations",
         "sec-origin-citations",
-        Div(*citation_rows, style="padding:0 1rem;"),
+        citation_rows,
         initially_open=False,
+    )
+
+
+def _collect_regulatory_warnings(data, result):
+    """Collect regulatory warning objects from compatible serialized results."""
+    page_data = _as_dict(data) or {}
+    result_data = _as_dict(result) or {}
+    sources = [
+        result_data.get("regulatory_warnings"),
+        page_data.get("regulatory_warnings"),
+    ]
+
+    for key in ("classification", "valuation"):
+        section = _as_dict(page_data.get(key)) or {}
+        if section is not result_data:
+            sources.append(section.get("regulatory_warnings"))
+
+    warnings = []
+    seen = set()
+    for source in sources:
+        for warning in _as_list(source):
+            warning_data = _as_dict(warning)
+            if warning_data is not None:
+                measure_id = _present_text(warning_data.get("measure_type_id"))
+                label = _present_text(warning_data.get("label"))
+                oj_ref = _present_text(warning_data.get("regulation_oj_ref"))
+                dedupe_key = (measure_id, label, oj_ref)
+            else:
+                dedupe_key = ("", _present_text(warning), "")
+            if dedupe_key in seen:
+                continue
+            seen.add(dedupe_key)
+            warnings.append(warning)
+
+    return warnings
+
+
+def _warning_field(warning, key, default=None):
+    """Read a field from a regulatory warning dict or model."""
+    warning_data = _as_dict(warning)
+    if warning_data is not None:
+        return warning_data.get(key, default)
+    return getattr(warning, key, default)
+
+
+def _warning_measure_type(warning):
+    """Return a regulatory warning measure type as an int when possible."""
+    raw_measure = _warning_field(warning, "measure_type_id")
+    try:
+        return int(raw_measure)
+    except (TypeError, ValueError):
+        return None
+
+
+def _regulatory_warning_label(warning):
+    """Return a human-readable regulatory warning label."""
+    label = _warning_field(warning, "label")
+    if label:
+        return str(label)
+    measure_id = _warning_measure_type(warning)
+    if measure_id is not None:
+        return f"Measure type {measure_id}"
+    return _present_text(warning) or "Regulatory measure"
+
+
+def _regulatory_exposure_category(warning):
+    """Map TARIC warning data to the exposure buckets shown in chat."""
+    measure_id = _warning_measure_type(warning)
+    label = _regulatory_warning_label(warning).lower()
+
+    if measure_id in {552, 554} or any(
+        term in label for term in ("anti-dumping", "anti dumping", "countervailing", "cvd")
+    ):
+        return "ADD/CVD exposure"
+    if measure_id in {122, 123} or "quota" in label:
+        return "Quota exposure"
+    if measure_id in {277, 410, 430, 477} or any(
+        term in label
+        for term in ("prohibition", "restriction", "licence", "license", "permit")
+    ):
+        return "Restriction/licence exposure"
+    return "Regulatory exposure"
+
+
+def _taric_code_from_data(data, result):
+    """Find the best TARIC code available in serialized page data."""
+    result_data = _as_dict(result) or {}
+    page_data = _as_dict(data) or {}
+    classification = _as_dict(page_data.get("classification")) or {}
+    item = _as_dict(page_data.get("item")) or {}
+
+    return (
+        result_data.get("taric_code")
+        or result_data.get("taric_code_formatted")
+        or classification.get("taric_code")
+        or classification.get("taric_code_formatted")
+        or item.get("taric_code")
+        or ""
+    )
+
+
+def _render_regulatory_warnings_surface(
+    data,
+    result,
+    content_id,
+    section_title="Regulatory measures",
+):
+    """Render regulatory exposure summary and source rows."""
+    warnings = _collect_regulatory_warnings(data, result)
+    if not warnings:
+        return None, None
+
+    taric_code = _taric_code_from_data(data, result)
+    taric_url = get_taric_url(taric_code) if _present_text(taric_code) else ""
+    warning_labels = []
+    exposure_labels = []
+    warning_rows = []
+
+    for warning in warnings:
+        label = _regulatory_warning_label(warning)
+        category = _regulatory_exposure_category(warning)
+        warning_labels.append(label)
+        exposure_labels.append(category)
+
+        detail_parts = []
+        measure_id = _warning_measure_type(warning)
+        if measure_id is not None:
+            detail_parts.append(f"Measure type: {measure_id}.")
+        oj_ref = _warning_field(warning, "regulation_oj_ref")
+        if oj_ref:
+            detail_parts.append(f"OJ reference: {oj_ref}")
+        if bool(_warning_field(warning, "manufacturer_required", False)):
+            detail_parts.append(
+                "Manufacturer-specific review is required before declaration."
+            )
+        additional_code_required = bool(_warning_field(warning, "additional_code_required", False))
+        additional_code = _warning_field(warning, "additional_code")
+        if additional_code_required:
+            if additional_code:
+                detail_parts.append(f"Additional TARIC code to verify: {additional_code}.")
+            else:
+                detail_parts.append("Additional TARIC/manufacturer code must be verified.")
+        quota_order_number = _warning_field(warning, "quota_order_number")
+        if quota_order_number:
+            detail_parts.append(f"Quota order number: {quota_order_number}.")
+        document_description = _warning_field(warning, "document_description")
+        if bool(_warning_field(warning, "licence_required", False)):
+            detail_parts.append(f"Check required {document_description or 'licence/proof document'}.")
+        document_code = _warning_field(warning, "document_code")
+        if document_code:
+            detail_parts.append(f"Document code: {document_code}.")
+        severity = str(_warning_field(warning, "severity") or "warning")
+        if severity == "blocked":
+            detail_parts.append("Do not release without manual customs signoff.")
+        note = (
+            _warning_field(warning, "note")
+            or _warning_field(warning, "notes")
+            or _warning_field(warning, "description")
+        )
+        if note:
+            detail_parts.append(str(note))
+
+        row_url = (
+            _warning_field(warning, "url")
+            or _warning_field(warning, "source_url")
+            or taric_url
+        )
+        warning_rows.append(
+            _compact_source_row(
+                f"{category}: {label}",
+                detail=" ".join(detail_parts),
+                url=row_url,
+                badge=category,
+                icon_cls="bi-exclamation-triangle",
+            )
+        )
+
+    exposure_text = "; ".join(dict.fromkeys(exposure_labels))
+    measure_text = "; ".join(dict.fromkeys(warning_labels))
+    summary = Div(
+        Div(
+            I(
+                cls="bi bi-exclamation-triangle-fill",
+                style="color:#854D0E; font-size:0.875rem;",
+            ),
+            Span(
+                "Regulatory measures flagged",
+                style="font-weight:600; color:#854D0E; font-size:0.875rem;",
+            ),
+            cls="d-flex align-items-center gap-2 mb-2",
+        ),
+        P(exposure_text, cls="small fw-semibold mb-1", style="color:#854D0E;")
+        if exposure_text
+        else None,
+        P(measure_text, cls="small mb-0", style="color:#854D0E;")
+        if measure_text
+        else None,
+        cls="mt-4 p-3",
+        style="background:#FEF9C3; border:1px solid #FDE68A; border-radius:8px;",
+    )
+
+    return summary, _source_section(section_title, content_id, warning_rows)
+
+
+def _render_classification_sources(data, classification, taric_url):
+    """Render compact source rows for classification outputs."""
+    page_data = _as_dict(data) or {}
+    c = _as_dict(classification) or {}
+    rows = []
+
+    taric = c.get("taric_code_formatted") or c.get("taric_code")
+    if _present_text(taric):
+        rows.append(
+            _compact_source_row(
+                "TARIC measures and nomenclature",
+                detail=f"EU TARIC source for {taric}.",
+                url=taric_url,
+                icon_cls="bi-box-arrow-up-right",
+            )
+        )
+
+    legal_notes = [str(note) for note in _as_list(c.get("legal_notes_used")) if note]
+    if legal_notes:
+        rows.append(
+            _compact_source_row(
+                "Legal notes used",
+                detail="; ".join(legal_notes[:5]),
+                icon_cls="bi-journal-text",
+            )
+        )
+
+    bti_refs = _as_list(c.get("bti_references"))
+    if bti_refs:
+        ref_labels = []
+        for ref in bti_refs[:5]:
+            ref_data = _as_dict(ref) or {}
+            ref_labels.append(
+                _present_text(ref_data.get("bti_reference"))
+                or _present_text(ref_data.get("reference"))
+                or "BTI decision"
+            )
+        rows.append(
+            _compact_source_row(
+                "BTI decisions",
+                detail=f"{len(bti_refs)} reference(s): {', '.join(ref_labels)}",
+                badge=str(len(bti_refs)),
+                icon_cls="bi-file-earmark-text",
+            )
+        )
+
+    ecj_rulings = _as_list(page_data.get("ecj_rulings") or c.get("ecj_rulings"))
+    if ecj_rulings:
+        case_labels = []
+        for ruling in ecj_rulings[:5]:
+            ruling_data = _as_dict(ruling) or {}
+            case_labels.append(
+                _present_text(ruling_data.get("case_number"))
+                or _present_text(ruling_data.get("title"))
+                or "ECJ ruling"
+            )
+        rows.append(
+            _compact_source_row(
+                "ECJ rulings",
+                detail=f"{len(ecj_rulings)} reference(s): {', '.join(case_labels)}",
+                badge=str(len(ecj_rulings)),
+                icon_cls="bi-bank",
+            )
+        )
+
+    for source_key in ("citations", "sources"):
+        for source in _as_list(c.get(source_key)):
+            if isinstance(source, str):
+                rows.append(_compact_source_row("Citation", detail=source))
+                continue
+            source_data = _as_dict(source)
+            if not source_data:
+                continue
+            rows.append(
+                _compact_source_row(
+                    source_data.get("title")
+                    or source_data.get("label")
+                    or source_data.get("source")
+                    or "Citation",
+                    detail=source_data.get("excerpt") or source_data.get("text"),
+                    url=source_data.get("url"),
+                    icon_cls="bi-link-45deg",
+                )
+            )
+
+    return _source_section("Sources & checks", "sec-classification-sources", rows)
+
+
+def _render_valuation_sources(data, valuation):
+    """Render compact source rows for valuation outputs."""
+    v = _as_dict(valuation) or {}
+    rows = []
+    method = _present_text(v.get("valuation_method"))
+    if method:
+        rows.append(
+            _compact_source_row(
+                "UCC valuation method",
+                detail=method,
+                icon_cls="bi-journal-check",
+            )
+        )
+
+    exchange_rate = _present_text(v.get("exchange_rate_used"))
+    if exchange_rate:
+        currency = _present_text(v.get("currency"))
+        rows.append(
+            _compact_source_row(
+                "Currency conversion",
+                detail=f"Exchange rate used: {exchange_rate}."
+                + (f" Currency: {currency}." if currency else ""),
+                meta="ECB reference rate where available",
+                icon_cls="bi-currency-exchange",
+            )
+        )
+
+    taric_code = _taric_code_from_data(data, v)
+    if _present_text(taric_code):
+        duty_parts = []
+        if v.get("duty_rate") is not None:
+            duty_parts.append(f"Duty rate: {v.get('duty_rate')}%.")
+        duty_expression = v.get("duty_expression")
+        if duty_expression:
+            duty_parts.append(f"Duty expression: {duty_expression}.")
+        rows.append(
+            _compact_source_row(
+                "TARIC duty and measures",
+                detail=" ".join(duty_parts) or f"EU TARIC source for {taric_code}.",
+                url=get_taric_url(taric_code),
+                icon_cls="bi-box-arrow-up-right",
+            )
+        )
+
+    return _source_section("Valuation sources", "sec-valuation-sources", rows)
+
+
+def _render_valuation_regulatory_warnings(data, valuation):
+    """Render surfaced TARIC regulatory warnings and source links."""
+    return _render_regulatory_warnings_surface(
+        data,
+        valuation,
+        "sec-valuation-regulatory",
+        section_title="Regulatory measures",
     )
 
 
@@ -1046,109 +1598,6 @@ def _render_non_preferential_result(result):
         P(assessment, cls="small text-muted mb-0") if assessment else None,
         style="background:#FFFFFF; border:1px solid #E2E8F0; border-radius:8px; padding:1rem; margin-bottom:1rem;",
     )
-
-
-def _render_regulatory_warning_blocks(data, result, taric_code, section_id):
-    """Render surfaced TARIC regulatory warnings and source links."""
-    warning_rows = []
-    warning_labels = []
-    taric_url = get_taric_url(taric_code) if taric_code else ""
-
-    for warning in _as_list(result.get("regulatory_warnings")):
-        if not isinstance(warning, dict):
-            continue
-        label = warning.get("label") or f"Measure type {warning.get('measure_type_id', 'unknown')}"
-        oj_ref = warning.get("regulation_oj_ref")
-        manufacturer_required = bool(warning.get("manufacturer_required"))
-        additional_code_required = bool(warning.get("additional_code_required"))
-        additional_code = warning.get("additional_code")
-        quota_order_number = warning.get("quota_order_number")
-        licence_required = bool(warning.get("licence_required"))
-        document_code = warning.get("document_code")
-        document_description = warning.get("document_description")
-        severity = str(warning.get("severity") or "warning")
-        warning_labels.append(label)
-        header = (
-            A(label, href=taric_url, target="_blank", rel="noopener", cls="text-blue-700")
-            if taric_url
-            else Span(label)
-        )
-        details = []
-        if oj_ref:
-            details.append(f"OJ reference: {oj_ref}")
-        if manufacturer_required:
-            details.append("Manufacturer-specific review is required before declaration.")
-        if additional_code_required:
-            if additional_code:
-                details.append(f"Additional TARIC code to verify: {additional_code}.")
-            else:
-                details.append("Additional TARIC/manufacturer code must be verified.")
-        if quota_order_number:
-            details.append(f"Quota order number: {quota_order_number}.")
-        if licence_required:
-            proof_text = document_description or "licence/proof document"
-            details.append(f"Check required {proof_text}.")
-        if document_code:
-            details.append(f"Document code: {document_code}.")
-        if severity == "blocked":
-            details.append("Do not release without manual customs signoff.")
-        warning_rows.append(
-            Div(
-                Div(header, style="font-weight:600; font-size:0.875rem; color:#0F172A;"),
-                P(" ".join(details), cls="small text-muted mb-0") if details else None,
-                style="padding:0.75rem 0; border-bottom:1px solid #E2E8F0;",
-            )
-        )
-
-    if not warning_rows:
-        return None, None
-
-    summary = Div(
-        Div(
-            I(cls="bi bi-exclamation-triangle-fill", style="color:#854D0E; font-size:0.875rem;"),
-            Span("Regulatory measures flagged", style="font-weight:600; color:#854D0E; font-size:0.875rem;"),
-            cls="d-flex align-items-center gap-2 mb-2",
-        ),
-        P("; ".join(dict.fromkeys(warning_labels)), cls="small mb-0", style="color:#854D0E;"),
-        cls="mt-4 p-3",
-        style="background:#FEF9C3; border:1px solid #FDE68A; border-radius:8px;",
-    )
-
-    section = CollapsibleSection(
-        "Regulatory measures",
-        section_id,
-        Div(*warning_rows, style="padding:0 1rem;"),
-        initially_open=False,
-    )
-    return summary, section
-
-
-def _render_valuation_regulatory_warnings(data, valuation):
-    """Render valuation-time TARIC regulatory warnings and source links."""
-    taric_code = (
-        valuation.get("taric_code")
-        or (data.get("classification") or {}).get("taric_code")
-        or (data.get("item") or {}).get("taric_code")
-        or ""
-    )
-    return _render_regulatory_warning_blocks(
-        data,
-        valuation,
-        taric_code,
-        "sec-valuation-regulatory",
-    )
-
-
-def _render_classification_regulatory_warnings(data, classification):
-    """Render classification-time TARIC regulatory warnings and review hints."""
-    taric_code = classification.get("taric_code") or (data.get("item") or {}).get("taric_code") or ""
-    return _render_regulatory_warning_blocks(
-        data,
-        classification,
-        taric_code,
-        "sec-classification-regulatory",
-    )
-
 
 def FeedbackWidget(decision_id: str, decision_type: str):
     """Render a thumbs-up/down feedback widget with optional comment field.
@@ -1283,6 +1732,13 @@ def ClassificationState(data):
         hierarchy_items = [HierarchyItem("Awaiting full code...", is_last=True)]
 
     taric_url = get_taric_url(taric)
+    regulatory_summary, regulatory_section = _render_regulatory_warnings_surface(
+        data,
+        c,
+        "sec-classification-regulatory",
+        section_title="Regulatory exposure details",
+    )
+    source_panel = _render_classification_sources(data, c, taric_url)
 
     # Accordions (ECJ + BTI)
     accordions = []
@@ -1437,8 +1893,6 @@ def ClassificationState(data):
             cls="vibe-provisional-banner",
         )
 
-    regulatory_summary, regulatory_section = _render_classification_regulatory_warnings(data, c)
-
     return Div(
         Div(
             # TARIC code card
@@ -1474,6 +1928,8 @@ def ClassificationState(data):
                 f"{confidence_label} CONFIDENCE",
                 cls=f"vibe-conf-pill {conf_cls}",
             ),
+            source_panel,
+            regulatory_section,
             # Collapsible: Classification Reasoning
             CollapsibleSection(
                 t("results.classification_reasoning"), "sec-reasoning", reasoning_body
@@ -1484,7 +1940,6 @@ def ClassificationState(data):
             CollapsibleSection(
                 t("panel.classification_hierarchy"), "sec-hierarchy", hierarchy_body
             ),
-            regulatory_section,
             # Collapsible: Alternatives Considered
             CollapsibleSection(
                 t("results.alternatives"), "sec-alternatives", alternatives_body
@@ -1525,12 +1980,17 @@ def OriginState(data):
     decided_at_raw = o.get("decided_at", "") or ""
     decided_at = str(decided_at_raw)[:19] if decided_at_raw else ""
     banners = _render_origin_banners(data, o)
-    citations = _render_origin_citations(o)
+    citations = _render_origin_citations(data, o)
     non_preferential_result = (
         _origin_get(data, o, "non_preferential_result")
         or _origin_get(data, o, "non_preferential")
     )
     non_pref_panel = _render_non_preferential_result(non_preferential_result)
+    applicable_rules = [
+        rule
+        for rule in (_as_dict(raw_rule) for raw_rule in _as_list(o.get("applicable_rules")))
+        if rule
+    ]
 
     # ORIG-002: Render tri-state status badge.
     # "status" is the canonical field; fall back to legacy qualifies_preferential for
@@ -1564,21 +2024,21 @@ def OriginState(data):
                 *banners,
                 Div(
                     H6(t("results.applicable_rules"), cls="font-semibold text-sm mb-2"),
-                    *[
-                        Div(
-                            P(
-                                f"Agreement: {r.get('agreement')}",
+                        *[
+                            Div(
+                                P(
+                                    f"Agreement: {r.get('agreement')}",
                                 cls="small fw-bold mb-1",
                             ),
                             P(r.get("rule_text"), cls="small text-muted"),
                             cls="border-start border-3 border-blue-400 ps-3 mb-3",
-                        )
-                        for r in o.get("applicable_rules", [])
-                    ],
-                    cls="mb-4",
-                )
-                if o.get("applicable_rules")
-                else None,
+                            )
+                            for r in applicable_rules
+                        ],
+                        cls="mb-4",
+                    )
+                    if applicable_rules
+                    else None,
                 non_pref_panel,
                 citations,
                 Div(
@@ -1618,6 +2078,7 @@ def ValuationState(data):
     breakdown = v.get("breakdown", {})
     steps = breakdown.get("steps", [])
     regulatory_summary, regulatory_section = _render_valuation_regulatory_warnings(data, v)
+    source_panel = _render_valuation_sources(data, v)
 
     return Div(
         Div(
@@ -1677,6 +2138,7 @@ def ValuationState(data):
                 )
                 if steps
                 else P("No calculation steps recorded.", cls="text-muted small italic"),
+                source_panel,
                 regulatory_summary,
                 Div(
                     Div(
