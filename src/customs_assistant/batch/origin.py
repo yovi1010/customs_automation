@@ -51,14 +51,19 @@ class OcrDocumentFields(BaseModel):
     """
 
     seller_country: str | None = None
+    exporter_country: str | None = None
+    manufacturer_country: str | None = None
     country_of_dispatch: str | None = None
+    claimed_origin_country: str | None = None
     proof_type_detected: str | None = None  # "EUR.1", "EUR-MED", "REX", "Form A", etc.
     invoice_description: str | None = None
     manufacturing_notes: str | None = None
-    bom_component_list: dict | None = None
+    bom_component_list: dict[str, dict[str, str] | str] | None = None
     incoterm_exw_price: Decimal | None = None
     hs_code: str | None = None
     input_hs_codes: list[str] = Field(default_factory=list)
+    direct_transport: bool | None = None
+    direct_transport_evidence: list[str] = Field(default_factory=list)
     evidence: list[str] = Field(default_factory=list)
     citations: list[str] = Field(default_factory=list)
 
@@ -70,12 +75,19 @@ class OcrDocumentFields(BaseModel):
 # Maps OriginRequest field names to their OCR source field names,
 # in priority order. Used by _try_fill_field() for auto-resolve.
 OCR_FIELD_PRIORITY: dict[str, list[str]] = {
-    "partner_country": ["country_of_dispatch", "seller_country"],
+    "partner_country": [
+        "country_of_dispatch",
+        "claimed_origin_country",
+        "exporter_country",
+        "seller_country",
+        "manufacturer_country",
+    ],
     "manufacturing_description": ["manufacturing_notes", "invoice_description"],
     "bom_provided": ["bom_component_list"],
     "input_hs_codes": ["input_hs_codes", "bom_component_list"],
     "exw_price": ["incoterm_exw_price"],
     "proof_of_origin_type": ["proof_type_detected"],
+    "direct_transport": ["direct_transport"],
 }
 
 
@@ -106,7 +118,14 @@ def map_ocr_to_origin_request(
         language: Optional language code for PSR analysis (defaults to "en")
     """
     # partner_country: prefer country_of_dispatch (more specific for origin)
-    partner_country = ocr_fields.country_of_dispatch or ocr_fields.seller_country or ""
+    partner_country = (
+        ocr_fields.country_of_dispatch
+        or ocr_fields.claimed_origin_country
+        or ocr_fields.exporter_country
+        or ocr_fields.seller_country
+        or ocr_fields.manufacturer_country
+        or ""
+    )
 
     # proof_of_origin_available:
     #   True  = proof document detected in OCR
@@ -147,6 +166,7 @@ def map_ocr_to_origin_request(
         manufacturing_description=manufacturing_description,
         bom_provided=bom_provided,
         exw_price=exw_price,
+        direct_transport=ocr_fields.direct_transport,
         language=language or "en",  # ORIG-018: Pass language from batch config (default "en")
     )
     if ocr_fields.input_hs_codes:
@@ -333,9 +353,18 @@ class OriginBatchProcessor:
                     request.proof_of_origin_available = True
                     request.proof_of_origin_type = ocr_fields.proof_type_detected
                 else:
-                    # No proof in OCR data — treat as no proof available
-                    request.proof_of_origin_available = False
+                    missing_information.append("proof_of_origin_available")
+                    break
                 continue
+
+            # --- Intermediate: direct_transport_required (import flow) ---
+            if flow_result.status == "direct_transport_required":
+                next_field = flow_result.next_field or "direct_transport"
+                filled = self._try_fill_field(request, next_field, ocr_fields)
+                if filled:
+                    continue
+                missing_information.append(next_field)
+                break
 
             # --- Intermediate: requires_more_info ---
             if flow_result.status == "requires_more_info":
@@ -368,7 +397,7 @@ class OriginBatchProcessor:
                 explanation="Batch auto-resolve loop did not produce a result.",
             )
 
-        auto_resolved = flow_result.status in (
+        auto_resolved = not missing_information and flow_result.status in (
             "preferential",
             "non_preferential",
             "no_agreement",
@@ -408,7 +437,13 @@ class OriginBatchProcessor:
         Returns True if the field was filled, False if the data isn't available.
         """
         if field_name == "partner_country":
-            value = ocr_fields.country_of_dispatch or ocr_fields.seller_country
+            value = (
+                ocr_fields.country_of_dispatch
+                or ocr_fields.claimed_origin_country
+                or ocr_fields.exporter_country
+                or ocr_fields.seller_country
+                or ocr_fields.manufacturer_country
+            )
             if value:
                 request.partner_country = value
                 return True
@@ -454,7 +489,7 @@ class OriginBatchProcessor:
             if ocr_fields.bom_component_list:
                 codes = [
                     k
-                    for k in ocr_fields.bom_component_list.keys()
+                    for k in ocr_fields.bom_component_list
                     if len(k) >= 6 and k.replace(".", "").replace(" ", "").isdigit()
                 ]
                 if codes:
@@ -465,6 +500,12 @@ class OriginBatchProcessor:
         if field_name == "exw_price":
             if ocr_fields.incoterm_exw_price:
                 request.exw_price = ocr_fields.incoterm_exw_price
+                return True
+            return False
+
+        if field_name == "direct_transport":
+            if ocr_fields.direct_transport is not None:
+                request.direct_transport = ocr_fields.direct_transport
                 return True
             return False
 
@@ -485,9 +526,10 @@ class OriginBatchProcessor:
 PROOF_TYPE_PATTERNS: tuple[tuple[str, str], ...] = (
     ("EUR-MED", r"\bEUR[\s.-]?MED\b"),
     ("EUR.1", r"\bEUR[\s.-]?1\b"),
-    ("Form A", r"\bFORM\s+A\b|\bGSP\s+CERTIFICATE\b"),
     ("REX", r"\bREX\b|registered\s+exporter"),
+    ("Form A", r"\bFORM\s+A\b|\bGSP\s+CERTIFICATE\b"),
     ("Statement on Origin", r"statement\s+on\s+origin|origin\s+declaration"),
+    ("LTSD", r"\bLTSD\b"),
     ("Supplier Declaration", r"supplier'?s?\s+declaration|long[-\s]?term\s+supplier"),
 )
 
@@ -506,6 +548,54 @@ def _first_text(*values: object) -> str | None:
         text = _clean_text(value)
         if text:
             return text
+    return None
+
+
+def _as_text_list(value: object) -> list[str]:
+    """Return list-like text values as stripped strings."""
+    if not isinstance(value, list):
+        return []
+    texts: list[str] = []
+    for item in value:
+        text = _clean_text(item)
+        if text:
+            texts.append(text)
+    return texts
+
+
+def _coerce_direct_transport(value: object) -> bool | None:
+    """Coerce structured or textual transport evidence to a direct-transport hint."""
+    if isinstance(value, bool):
+        return value
+    text = _clean_text(value)
+    if not text:
+        return None
+    lowered = text.lower()
+    negative_markers = (
+        "not direct",
+        "not transported directly",
+        "entered free circulation",
+        "released for free circulation",
+        "non-direct",
+    )
+    if any(marker in lowered for marker in negative_markers):
+        return False
+    positive_markers = (
+        "direct transport",
+        "transported directly",
+        "shipped directly",
+        "no transhipment",
+        "no transshipment",
+        "single transport document",
+        "through bill of lading",
+        "under customs control",
+        "remained under customs control",
+    )
+    if any(marker in lowered for marker in positive_markers):
+        return True
+    transhipment_markers = ("transhipment", "transshipment", "via ")
+    if any(marker in lowered for marker in transhipment_markers):
+        return False
     return None
 
 
@@ -579,7 +669,12 @@ def _detect_proof_type(supporting_context: dict | None) -> str | None:
                 return proof
 
     text_parts: list[str] = []
-    for key in ("supplier_declarations", "origin_evidence", "origin_citations"):
+    for key in (
+        "supplier_declarations",
+        "origin_evidence",
+        "origin_citations",
+        "direct_transport_evidence",
+    ):
         values = supporting_context.get(key)
         if isinstance(values, list):
             text_parts.extend(str(v) for v in values if v)
@@ -667,8 +762,11 @@ def build_ocr_fields_from_context(
     if supporting_context:
         seller_country = (
             seller_country
-            or _clean_text(supporting_context.get("country_of_origin"))
             or _clean_text(supporting_context.get("seller_country"))
+            or _clean_text(supporting_context.get("exporter_country"))
+            or _clean_text(supporting_context.get("manufacturer_country"))
+            or _clean_text(supporting_context.get("country_of_origin"))
+            or _clean_text(supporting_context.get("claimed_origin_country"))
             or ""
         )
         country_of_dispatch = (
@@ -676,6 +774,14 @@ def build_ocr_fields_from_context(
             or _clean_text(supporting_context.get("dispatch_country"))
             or country_of_dispatch
             or _clean_text(supporting_context.get("country_of_origin"))
+        )
+    exporter_country = _clean_text(supporting_context.get("exporter_country")) if supporting_context else None
+    manufacturer_country = _clean_text(supporting_context.get("manufacturer_country")) if supporting_context else None
+    claimed_origin_country = None
+    if supporting_context:
+        claimed_origin_country = _first_text(
+            supporting_context.get("claimed_origin_country"),
+            supporting_context.get("country_of_origin"),
         )
 
     proof_type_detected = _detect_proof_type(supporting_context)
@@ -685,7 +791,12 @@ def build_ocr_fields_from_context(
     manufacturing_notes = None
     if supporting_context:
         note_parts: list[str] = []
-        for key in ("technical_details", "origin_evidence", "supplier_declarations"):
+        for key in (
+            "technical_details",
+            "origin_evidence",
+            "supplier_declarations",
+            "direct_transport_evidence",
+        ):
             values = supporting_context.get(key, [])
             if isinstance(values, list):
                 note_parts.extend(str(v) for v in values if v)
@@ -716,13 +827,73 @@ def build_ocr_fields_from_context(
             if raw_summary and re.search(r"\bEXW\b|ex[-\s]?works", raw_summary, re.IGNORECASE):
                 exw_price = _parse_decimal_amount(raw_summary)
 
+    direct_transport: bool | None = None
+    direct_transport_evidence: list[str] = []
+    if supporting_context:
+        direct_transport = _coerce_direct_transport(
+            supporting_context.get("direct_transport_hint")
+        )
+        direct_transport_evidence.extend(
+            _as_text_list(supporting_context.get("direct_transport_evidence"))
+        )
+        if supporting_context.get("shipping_route"):
+            route = _clean_text(supporting_context.get("shipping_route"))
+            if route:
+                direct_transport_evidence.append(route)
+        if direct_transport is None:
+            direct_transport = _coerce_direct_transport(
+                "\n".join(
+                    [
+                        *direct_transport_evidence,
+                        _clean_text(supporting_context.get("raw_summary")) or "",
+                    ]
+                )
+            )
+
     evidence: list[str] = []
     citations: list[str] = []
     if supporting_context:
+        def add_evidence(text: str | None) -> None:
+            cleaned = _clean_text(text)
+            if cleaned and cleaned not in evidence:
+                evidence.append(cleaned)
+
+        add_evidence(
+            f"Claimed origin country: {claimed_origin_country}"
+            if claimed_origin_country
+            else None
+        )
+        add_evidence(
+            f"Country of dispatch: {country_of_dispatch}"
+            if country_of_dispatch
+            else None
+        )
+        add_evidence(
+            f"Exporter country: {exporter_country}"
+            if exporter_country
+            else None
+        )
+        add_evidence(
+            f"Manufacturer country: {manufacturer_country}"
+            if manufacturer_country
+            else None
+        )
+        add_evidence(
+            f"Proof type detected: {proof_type_detected}"
+            if proof_type_detected
+            else None
+        )
+        if direct_transport is not None:
+            add_evidence(
+                "Direct transport evidence: "
+                + ("supported" if direct_transport else "not confirmed")
+            )
+        for value in direct_transport_evidence:
+            add_evidence(f"Direct transport hint: {value}")
         for value in supporting_context.get("origin_evidence", []) or []:
             text = _clean_text(value)
             if text:
-                evidence.append(text)
+                add_evidence(text)
         for value in supporting_context.get("origin_citations", []) or []:
             text = _clean_text(value)
             if text:
@@ -732,13 +903,43 @@ def build_ocr_fields_from_context(
                 details = _first_text(cert.get("details"), cert.get("cert_type"), cert.get("number"))
                 citation = _clean_text(cert.get("citation"))
                 if details:
-                    evidence.append(details)
+                    add_evidence(details)
+                if citation:
+                    citations.append(citation)
+        for component in supporting_context.get("bom_components", []) or []:
+            if isinstance(component, dict):
+                name = _first_text(
+                    component.get("component"),
+                    component.get("name"),
+                    component.get("description"),
+                )
+                code = _normalise_hs_code(
+                    component.get("hs_code")
+                    or component.get("input_hs_code")
+                    or component.get("taric_code")
+                )
+                country = _first_text(
+                    component.get("country"),
+                    component.get("origin_country"),
+                )
+                value = _first_text(component.get("value"), component.get("exw_value"))
+                parts = [
+                    f"BOM component: {name}" if name else "BOM component",
+                    f"HS {code}" if code else None,
+                    f"country {country}" if country else None,
+                    f"value {value}" if value else None,
+                ]
+                add_evidence(" ".join(part for part in parts if part))
+                citation = _clean_text(component.get("citation"))
                 if citation:
                     citations.append(citation)
 
     return OcrDocumentFields(
         seller_country=seller_country or None,
+        exporter_country=exporter_country,
+        manufacturer_country=manufacturer_country,
         country_of_dispatch=country_of_dispatch,
+        claimed_origin_country=claimed_origin_country,
         proof_type_detected=proof_type_detected,
         invoice_description=invoice_description,
         manufacturing_notes=manufacturing_notes,
@@ -746,6 +947,8 @@ def build_ocr_fields_from_context(
         incoterm_exw_price=exw_price,
         hs_code=hs_code,
         input_hs_codes=input_hs_codes,
+        direct_transport=direct_transport,
+        direct_transport_evidence=direct_transport_evidence,
         evidence=evidence,
         citations=citations,
     )

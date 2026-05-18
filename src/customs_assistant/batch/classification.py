@@ -327,6 +327,11 @@ class BatchClassifier:
         item.missing_information = batch_result.missing_information
         item.origin_evidence = ocr_fields.evidence
         item.origin_citations = ocr_fields.citations
+        if ocr_fields.direct_transport_evidence:
+            for evidence in ocr_fields.direct_transport_evidence:
+                direct_transport_note = f"Direct transport hint: {evidence}"
+                if direct_transport_note not in item.origin_evidence:
+                    item.origin_evidence.append(direct_transport_note)
 
         # Map status to preference eligibility
         if flow_result.status == "preferential":
@@ -338,7 +343,7 @@ class BatchClassifier:
         elif flow_result.status == "conditions_not_met":
             item.preference_eligible = False
             item.origin_confidence = ConfidenceLevel.MEDIUM
-        elif flow_result.status == "requires_more_info":
+        elif flow_result.status == "requires_more_info" or batch_result.missing_information:
             item.preference_eligible = None  # Cannot determine yet
             item.origin_confidence = ConfidenceLevel.LOW
             item.origin_flow_status = "review_required"

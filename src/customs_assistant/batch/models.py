@@ -2,12 +2,12 @@
 Pydantic models for batch processing.
 """
 
+import re
 from datetime import date, datetime
 from enum import Enum
-import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from customs_assistant.core.models import Alternative, ConfidenceLevel, ECJRuling
 
@@ -117,19 +117,89 @@ def determine_regulatory_review_fields(
         )
     return fields
 
+class OriginCertificateEvidence(BaseModel):
+    """Proof-of-origin document metadata extracted from supporting documents.
+
+    Args:
+        country: Country shown on the proof document, if present.
+        cert_type: Detected proof type such as EUR.1, EUR-MED, REX, LTSD, or
+            statement on origin.
+        details: Short evidence snippet from the document.
+        citation: Page, section, or file reference for the evidence.
+        number: Certificate or authorization number, if shown.
+
+    Returns:
+        A structured proof document record.
+
+    Raises:
+        pydantic.ValidationError: If field values cannot be coerced.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    country: str | None = None
+    cert_type: str | None = None
+    proof_type: str | None = None
+    document_type: str | None = None
+    details: str | None = None
+    citation: str | None = None
+    number: str | None = None
+
+
+class BomComponentEvidence(BaseModel):
+    """BOM or input-material evidence extracted from supporting documents.
+
+    Args:
+        component: Component or input material name.
+        description: Component description if different from the name.
+        country: Component country of origin or supply, if shown.
+        hs_code: HS/TARIC code printed for the component.
+        value: Component value, percentage, weight, or quantity contribution.
+        citation: Page, section, or file reference for the component line.
+
+    Returns:
+        A structured BOM component record.
+
+    Raises:
+        pydantic.ValidationError: If field values cannot be coerced.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    component: str | None = None
+    name: str | None = None
+    description: str | None = None
+    country: str | None = None
+    origin_country: str | None = None
+    hs_code: str | None = None
+    input_hs_code: str | None = None
+    taric_code: str | None = None
+    value: str | None = None
+    exw_value: str | None = None
+    supplier: str | None = None
+    manufacturer: str | None = None
+    citation: str | None = None
+
+
 class SupportingDocContext(BaseModel):
     """Structured metadata extracted from supporting documents (one-time LLM extraction)."""
     # Origin evidence
-    origin_certificates: list[dict[str, Any]] = Field(default_factory=list, description="e.g. [{country: 'CN', cert_type: 'EUR.1', details: '...'}]")
+    origin_certificates: list[OriginCertificateEvidence | str] = Field(default_factory=list, description="e.g. [{country: 'CN', cert_type: 'EUR.1', details: '...'}]")
     supplier_declarations: list[str] = Field(default_factory=list)
+    seller_country: str | None = None
+    exporter_country: str | None = None
+    manufacturer_country: str | None = None
     country_of_dispatch: str | None = None
     country_of_origin: str | None = None
-    bom_components: list[dict[str, str]] = Field(default_factory=list)
+    claimed_origin_country: str | None = None
+    bom_components: list[BomComponentEvidence | str] = Field(default_factory=list)
     input_hs_codes: list[str] = Field(default_factory=list)
     exw_price: str | None = None
     origin_evidence: list[str] = Field(default_factory=list)
     origin_citations: list[str] = Field(default_factory=list)
     shipping_route: str | None = None  # From Bill of Lading
+    direct_transport_hint: bool | None = None
+    direct_transport_evidence: list[str] = Field(default_factory=list)
 
     # Material & technical info
     material_specs: list[dict[str, str]] = Field(default_factory=list, description="e.g. [{product: '...', material: '95% polyester, 5% elastane'}]")
