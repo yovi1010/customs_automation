@@ -12,6 +12,11 @@ from pathlib import Path
 import defusedxml.ElementTree as ET
 import httpx
 
+from customs_assistant.core.config import get_config
+from customs_assistant.core.content.repository import (
+    ContentBundleNotFoundError,
+    ContentRepository,
+)
 from customs_assistant.core.duty_expression import DutyExpression, DutyType, parse_all_duty_expressions
 from customs_assistant.core.models import RegulatoryWarning
 
@@ -78,6 +83,10 @@ class TaricDutyService:
     """
     Fetches duty rates from the EU TARIC SOAP API.
     """
+
+    def __init__(self) -> None:
+        self._content_repository: ContentRepository | None = None
+        self._content_repository_checked = False
 
     async def get_duty_rate(
         self, taric_code: str, origin_country: str
@@ -176,6 +185,10 @@ class TaricDutyService:
         Returns:
             List of RegulatoryWarning for any flagged measure types.
         """
+        content_warnings = self._fetch_content_regulatory_warnings(taric_code, origin_country)
+        if content_warnings is not None:
+            return content_warnings
+
         soap_body = self._build_soap_request_measures(taric_code, origin_country)
         headers = {
             "Content-Type": "text/xml;charset=UTF-8",
@@ -197,6 +210,74 @@ class TaricDutyService:
         except Exception as e:
             logger.warning(f"Error fetching regulatory warnings: {e}")
             return []
+
+    def _fetch_content_regulatory_warnings(
+        self,
+        taric_code: str,
+        origin_country: str,
+    ) -> list[RegulatoryWarning] | None:
+        """Resolve regulatory warnings from the packaged content bundle.
+
+        Args:
+            taric_code: 10-digit TARIC code.
+            origin_country: ISO 3166-1 alpha-2 country code.
+
+        Returns:
+            List of warnings when the content bundle is available, otherwise
+            ``None`` so the caller may fall back to live TARIC lookups.
+        """
+
+        repo = self._get_content_repository()
+        if repo is None:
+            return None
+
+        measures = repo.get_taric_measures(taric_code, origin_country=origin_country)
+        warnings: list[RegulatoryWarning] = []
+        seen: set[tuple[int | None, str, str | None]] = set()
+        for measure in measures:
+            measure_type_id = measure.measure_type_id
+            if measure_type_id is None and measure.measure_type:
+                measure_type_id = next(
+                    (key for key, value in MEASURE_TYPE_LABELS.items() if value == measure.measure_type),
+                    None,
+                )
+            label = measure.measure_type or (
+                MEASURE_TYPE_LABELS.get(measure_type_id, f"Measure type {measure_type_id}")
+                if measure_type_id is not None
+                else "Regulatory measure"
+            )
+            key = (measure_type_id, label, measure.regulation_oj_ref)
+            if key in seen:
+                continue
+            seen.add(key)
+            warnings.append(
+                RegulatoryWarning(
+                    measure_type_id=measure_type_id or 0,
+                    label=label,
+                    regulation_oj_ref=measure.regulation_oj_ref,
+                    manufacturer_required=(measure_type_id in ADD_MEASURE_TYPES),
+                )
+            )
+
+        return warnings
+
+    def _get_content_repository(self) -> ContentRepository | None:
+        """Return the configured content repository when available."""
+
+        if self._content_repository_checked:
+            return self._content_repository
+
+        self._content_repository_checked = True
+        config = get_config()
+        try:
+            self._content_repository = ContentRepository(
+                config.regulatory_content_db_path,
+                config.regulatory_content_manifest_path,
+            )
+        except ContentBundleNotFoundError:
+            logger.info("Regulatory content bundle not available for duty warnings")
+            self._content_repository = None
+        return self._content_repository
 
     async def _fetch_duty_expression(
         self, taric_code: str, origin_country: str

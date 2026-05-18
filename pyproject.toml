@@ -40,6 +40,13 @@ dev = [
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+customs_assistant = [
+    "data/**/*.db",
+    "data/**/*.json",
+    "data/**/*.jsonl",
+]
+
 [tool.pytest.ini_options]
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",

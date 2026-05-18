@@ -19,7 +19,7 @@ import json
 import logging
 import re
 
-from customs_assistant.core.config import get_config
+from customs_assistant.core.config import get_origin_config
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.models import NonPreferentialResult
 
@@ -164,8 +164,7 @@ async def determine_non_preferential_origin(
     Returns:
         NonPreferentialResult with the origin assessment.
     """
-    config = get_config()
-    llm = get_llm_provider(config)
+    config = get_origin_config()
 
     bom_section = f"**Bill of Materials:** {bom}" if bom else ""
     source_country_section = (
@@ -187,6 +186,7 @@ async def determine_non_preferential_origin(
     )
 
     try:
+        llm = get_llm_provider(config)
         response = await llm.generate(
             prompt=prompt,
             system="You are a EU customs origin expert. Always respond with valid JSON only.",

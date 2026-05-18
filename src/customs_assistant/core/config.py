@@ -116,6 +116,45 @@ class CustomsConfig(BaseModel):
         )
     )
 
+    @property
+    def regulatory_content_dir(self) -> str:
+        """Directory containing the versioned regulatory content bundle.
+
+        Returns:
+            Absolute or configured directory path for regulatory content.
+        """
+
+        return os.getenv(
+            "CUSTOMS_REGULATORY_CONTENT_DIR",
+            os.path.join(self.data_path, "regulatory_content"),
+        )
+
+    @property
+    def regulatory_content_db_path(self) -> str:
+        """Path to the canonical regulatory content SQLite runtime bundle.
+
+        Returns:
+            Configured or default ``content.db`` path.
+        """
+
+        return os.getenv(
+            "CUSTOMS_REGULATORY_CONTENT_DB",
+            os.path.join(self.regulatory_content_dir, "content.db"),
+        )
+
+    @property
+    def regulatory_content_manifest_path(self) -> str:
+        """Path to the regulatory content manifest file.
+
+        Returns:
+            Configured or default ``manifest.json`` path.
+        """
+
+        return os.getenv(
+            "CUSTOMS_REGULATORY_CONTENT_MANIFEST",
+            os.path.join(self.regulatory_content_dir, "manifest.json"),
+        )
+
     # Logging
     log_level: str = Field(default=os.getenv("CUSTOMS_LOG_LEVEL", "INFO"))
     log_dir: str = Field(default=os.getenv("CUSTOMS_LOG_DIR", "logs"))

@@ -7,13 +7,14 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
 import re
 import sqlite3
 import threading
 from datetime import UTC, datetime
+from pathlib import Path
 
 from customs_assistant.core.config import get_config, get_origin_config
+from customs_assistant.core.content import ContentBundleNotFoundError, ContentRepository
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.models import (
@@ -209,18 +210,38 @@ class OriginEngine:
 
     def __init__(
         self,
-        db_path: str = None,
-        chroma_path: str = None,
+        db_path: str | None = None,
+        chroma_path: str | None = None,
+        content_repo: ContentRepository | None = None,
     ):
         """
         Initialize the origin engine.
 
         Args:
-            db_path: Path to SQLite database with origin rules
-            chroma_path: Path to ChromaDB for article embeddings
+            db_path: Legacy path to SQLite database with origin rules.
+            chroma_path: Legacy path to ChromaDB for article embeddings.
+            content_repo: Optional regulatory content repository.
         """
-        self.db_path = db_path or os.environ.get("ORIGIN_DB", "origin.db")
-        self.chroma_path = chroma_path or "./chroma_db"
+        app_config = get_config()
+        self._legacy_db_enabled = db_path is not None
+        self.db_path = db_path
+        self.chroma_path = chroma_path
+        self.content_repo = content_repo
+        if self.content_repo is None and not self._legacy_db_enabled:
+            content_db_path, content_manifest_path = self._resolve_content_paths(
+                app_config
+            )
+            try:
+                self.content_repo = ContentRepository(
+                    content_db_path,
+                    content_manifest_path,
+                )
+            except ContentBundleNotFoundError:
+                logger.error(
+                    "Regulatory content bundle not found at %s",
+                    content_db_path,
+                )
+                raise
         self._lock = threading.RLock()
         self._db = None
         self._chroma = None
@@ -230,13 +251,44 @@ class OriginEngine:
         self.llm = get_llm_provider(config=config)
         self._model_provider = config.provider.value
         self._model_id = config.model
-        self._taric_version = get_config().taric_version
+        self._taric_version = app_config.taric_version
+        self._content_manifest_version = ""
+        if self.content_repo is not None:
+            try:
+                self._content_manifest_version = (
+                    self.content_repo.get_manifest().corpus_version
+                )
+            except Exception as exc:
+                logger.warning("Could not load content manifest: %s", exc)
         self._prompt_sha = hashlib.sha256(
             ORIGIN_SYSTEM_PROMPT.encode("utf-8")
         ).hexdigest()[:12]
         logger.info(
             f"Initialized origin engine with {config.provider.value}/{config.model}"
         )
+
+    def _resolve_content_paths(self, app_config) -> tuple[Path, Path]:
+        """Resolve configured regulatory content paths.
+
+        Args:
+            app_config: Application config object.
+
+        Returns:
+            Tuple of content database path and manifest path.
+        """
+
+        package_data_dir = Path(__file__).resolve().parents[1] / "data"
+        default_dir = package_data_dir / "regulatory_content"
+
+        db_path = getattr(app_config, "regulatory_content_db_path", None)
+        manifest_path = getattr(app_config, "regulatory_content_manifest_path", None)
+
+        if not isinstance(db_path, (str, Path)):
+            db_path = default_dir / "content.db"
+        if not isinstance(manifest_path, (str, Path)):
+            manifest_path = default_dir / "manifest.json"
+
+        return Path(db_path), Path(manifest_path)
 
     def _stamp_result(
         self,
@@ -255,13 +307,22 @@ class OriginEngine:
         Raises:
             TypeError: If lineage values cannot be serialised deterministically.
         """
+
         result.model_provider = self._model_provider
         result.model_id = self._model_id
         result.prompt_sha = self._prompt_sha
         result.taric_version = self._taric_version
+        if not result.agreement_version and self._content_manifest_version:
+            result.agreement_version = self._content_manifest_version
         result.decided_at = datetime.now(UTC)
         content_version = "|".join(
-            part for part in (result.taric_version, result.agreement_version or result.agreement) if part
+            part
+            for part in (
+                result.taric_version,
+                self._content_manifest_version,
+                result.agreement_version or result.agreement,
+            )
+            if part
         )
         result.decision_id = compute_decision_id(
             domain="origin",
@@ -283,10 +344,16 @@ class OriginEngine:
     @property
     def db(self):
         """Lazy load database connection (thread-safe)."""
+        if not self._legacy_db_enabled:
+            raise RuntimeError(
+                "Legacy origin database access is disabled. Use ContentRepository."
+            )
         if self._db is None:
             with self._lock:
                 if self._db is None:
-                    if os.path.exists(self.db_path):
+                    if self.db_path == ":memory:":
+                        self._db = self._create_empty_db()
+                    elif self.db_path and Path(self.db_path).exists():
                         # check_same_thread=False allows use across threads
                         self._db = sqlite3.connect(
                             self.db_path, check_same_thread=False
@@ -300,6 +367,10 @@ class OriginEngine:
     @property
     def core_store(self) -> CoreArticleStore:
         """Lazy-load CoreArticleStore, seeding it on first access."""
+        if not self._legacy_db_enabled:
+            raise RuntimeError(
+                "Legacy core article store is disabled. Use ContentRepository."
+            )
         if self._core_store is None:
             with self._lock:
                 if self._core_store is None:
@@ -697,6 +768,9 @@ class OriginEngine:
         if not hs_code:
             return []
 
+        if self.content_repo is not None:
+            return self._query_content_hs_rules(hs_code, agreement)
+
         rules = []
         ex_rules = []
         general_rules = []
@@ -758,6 +832,51 @@ class OriginEngine:
 
         return rules[:10]  # Limit results
 
+    def _query_content_hs_rules(
+        self,
+        hs_code: str,
+        agreement: str | None = None,
+    ) -> list[HSRuleSource]:
+        """Query HS rules from the regulatory content repository.
+
+        Args:
+            hs_code: HS code, CN code, or TARIC code.
+            agreement: Optional canonical agreement slug.
+
+        Returns:
+            Matching product-specific rule sources.
+        """
+
+        if self.content_repo is None:
+            return []
+
+        slugs = [agreement] if agreement else list(AGREEMENT_NAMES)
+        rules: list[HSRuleSource] = []
+        for slug in slugs:
+            if not slug:
+                continue
+            try:
+                content_rules = self.content_repo.get_origin_rules(slug, hs_code)
+            except Exception as exc:
+                logger.warning(
+                    "Error querying content PSR rules for %s/%s: %s",
+                    slug,
+                    hs_code,
+                    exc,
+                )
+                continue
+            for rule in content_rules:
+                rules.append(
+                    HSRuleSource(
+                        agreement=AGREEMENT_NAMES.get(rule.agreement_slug, rule.agreement_slug),
+                        hs_range=rule.hs_range,
+                        rule_text=rule.rule_text,
+                        article_ref=rule.source_citation,
+                        is_ex_rule=rule.is_ex_rule,
+                    )
+                )
+        return rules[:10]
+
     def _extract_base_code(self, code: str) -> str | None:
         """Extract the base HS code from an 'ex' rule code.
 
@@ -799,8 +918,41 @@ class OriginEngine:
         question: str,
         agreement: str = None,
     ) -> list[ArticleSource]:
-        """Query relevant articles using ChromaDB embeddings."""
-        # Placeholder - implement with actual ChromaDB if available
+        """Query relevant articles from the content repository.
+
+        Args:
+            question: User's origin question.
+            agreement: Optional canonical agreement slug.
+
+        Returns:
+            Relevant agreement article sources.
+        """
+
+        if self.content_repo is not None and agreement:
+            try:
+                articles = self.content_repo.get_agreement_articles(
+                    agreement, query=question
+                )
+                if not articles:
+                    articles = self.content_repo.get_agreement_articles(agreement)
+                return [
+                    ArticleSource(
+                        agreement=AGREEMENT_NAMES.get(
+                            article.agreement_slug, article.agreement_slug
+                        ),
+                        article_number=article.article_number,
+                        title=article.title,
+                        excerpt=article.text[:1200],
+                        similarity_score=1.0,
+                    )
+                    for article in articles[:8]
+                ]
+            except Exception as exc:
+                logger.warning(
+                    "Error querying content agreement articles for %s: %s",
+                    agreement,
+                    exc,
+                )
         return []
 
     def _is_textile_product(self, hs_code: str) -> bool:
@@ -899,13 +1051,30 @@ class OriginEngine:
         # Section 1: Core Legal Articles (SQLite — always injected)
         # ------------------------------------------------------------------
         if agreement:
-            try:
-                core_articles = self.core_store.get_core_articles(agreement)
-            except Exception as exc:
-                logger.warning(
-                    "Could not retrieve core articles for %s: %s", agreement, exc
-                )
-                core_articles = {}
+            if self.content_repo is not None:
+                try:
+                    content_core = self.content_repo.get_origin_core_rules(agreement)
+                    core_articles = {
+                        "insufficient_operations": content_core.insufficient_operations,
+                        "cumulation": content_core.cumulation,
+                        "proof_requirements": content_core.proof_requirements,
+                        "direct_transport": content_core.direct_transport,
+                    }
+                except Exception as exc:
+                    logger.warning(
+                        "Could not retrieve content core rules for %s: %s",
+                        agreement,
+                        exc,
+                    )
+                    core_articles = {}
+            else:
+                try:
+                    core_articles = self.core_store.get_core_articles(agreement)
+                except Exception as exc:
+                    logger.warning(
+                        "Could not retrieve core articles for %s: %s", agreement, exc
+                    )
+                    core_articles = {}
 
             if core_articles:
                 parts.append("## Core Legal Articles\n")
@@ -917,6 +1086,17 @@ class OriginEngine:
                 cum_text = core_articles.get("cumulation")
                 if cum_text:
                     parts.append(f"### Cumulation Provisions\n\n{cum_text}\n")
+
+                proof_text = core_articles.get("proof_requirements")
+                if proof_text:
+                    parts.append(f"### Proof Requirements\n\n{proof_text}\n")
+
+                transport_text = core_articles.get("direct_transport")
+                if transport_text:
+                    parts.append(
+                        "### Direct Transport / Non-Alteration\n\n"
+                        f"{transport_text}\n"
+                    )
 
         # ------------------------------------------------------------------
         # Section 2: Situational Articles (ChromaDB — retrieved per query)

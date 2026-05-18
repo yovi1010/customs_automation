@@ -1,0 +1,176 @@
+"""Pydantic models for the regulatory content runtime bundle."""
+
+from datetime import date, datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class ContentManifest(BaseModel):
+    """Manifest for a built regulatory content bundle.
+
+    Args:
+        corpus_version: Human-readable content corpus version.
+        build_timestamp: UTC timestamp when the bundle was built.
+        source_checksums: Mapping of source names to SHA-256 checksums.
+        schema_version: SQLite schema version for the bundle.
+        db_path: Optional path to the runtime SQLite database.
+    """
+
+    corpus_version: str
+    build_timestamp: datetime
+    source_checksums: dict[str, str] = Field(default_factory=dict)
+    schema_version: str = "1"
+    db_path: str | None = None
+
+
+class AgreementCoverage(BaseModel):
+    """Coverage status for a trade agreement in the bundle.
+
+    Args:
+        agreement_slug: Canonical agreement slug.
+        status: Content coverage status.
+        missing_categories: Content categories that are absent or incomplete.
+    """
+
+    agreement_slug: str
+    status: Literal["full", "partial", "metadata-only", "missing"]
+    missing_categories: list[str] = Field(default_factory=list)
+
+
+class NomenclatureContext(BaseModel):
+    """Structured context for an HS/CN/TARIC nomenclature node.
+
+    Args:
+        code: HS, CN, or TARIC code.
+        level: Nomenclature level such as HS2, HS4, CN8, or TARIC10.
+        parent_code: Parent code, when known.
+        description: Official description.
+        valid_from: First validity date, when known.
+        valid_to: Final validity date, when known.
+        declarable: Whether the node can be declared.
+    """
+
+    code: str
+    level: str
+    parent_code: str | None = None
+    description: str = ""
+    valid_from: date | None = None
+    valid_to: date | None = None
+    declarable: bool = False
+
+
+class ExplanatoryNote(BaseModel):
+    """HS/CN explanatory note linked to a code range.
+
+    Args:
+        note_type: Note family, for example HS or CN.
+        code_start: First code covered by the note.
+        code_end: Last code covered by the note, if it is a range.
+        text: Explanatory note text.
+        source_document_id: Source document row ID.
+        citation_anchor: Stable citation anchor within the source.
+    """
+
+    note_type: str
+    code_start: str
+    code_end: str | None = None
+    text: str
+    source_document_id: int | None = None
+    citation_anchor: str | None = None
+
+
+class TaricMeasureRecord(BaseModel):
+    """Regulatory measure linked to an HS/CN/TARIC code.
+
+    Args:
+        code: TARIC or CN code covered by the measure.
+        measure_type: Human-readable measure type label.
+        measure_type_id: TARIC measure type ID when known.
+        origin_country: Origin country scope when known.
+        additional_code: TARIC additional code when required.
+        valid_from: First validity date, when known.
+        valid_to: Final validity date, when known.
+        duty_expression: Raw duty expression text, when available.
+        regulation_oj_ref: OJ reference extracted from the source text.
+        description: Measure text or note excerpt.
+        source_document_id: Source document row ID.
+        metadata: Structured source-specific metadata.
+    """
+
+    code: str
+    measure_type: str
+    measure_type_id: int | None = None
+    origin_country: str | None = None
+    additional_code: str | None = None
+    valid_from: date | None = None
+    valid_to: date | None = None
+    duty_expression: str | None = None
+    regulation_oj_ref: str | None = None
+    description: str | None = None
+    source_document_id: int | None = None
+    metadata: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
+
+
+class AgreementArticle(BaseModel):
+    """Trade agreement article returned by the content repository.
+
+    Args:
+        agreement_slug: Canonical agreement slug.
+        article_number: Article number or section identifier.
+        title: Article title.
+        text: Article text.
+        source_document_id: Source document row ID.
+        source_url_or_path: URL or local path of the source.
+        citation_anchor: Stable citation anchor within the source.
+    """
+
+    agreement_slug: str
+    article_number: str
+    title: str
+    text: str
+    source_document_id: int | None = None
+    source_url_or_path: str | None = None
+    citation_anchor: str | None = None
+
+
+class ContentOriginRule(BaseModel):
+    """Product-specific rule of origin from the content bundle.
+
+    Args:
+        agreement_slug: Canonical agreement slug.
+        hs_range: HS/CN range covered by the rule.
+        rule_text: Product-specific rule text.
+        is_ex_rule: Whether the row is an ``ex`` rule.
+        valid_from: First validity date, when known.
+        valid_to: Final validity date, when known.
+        source_document_id: Source document row ID.
+        source_citation: Human-readable source citation.
+    """
+
+    agreement_slug: str
+    hs_range: str
+    rule_text: str
+    is_ex_rule: bool = False
+    valid_from: date | None = None
+    valid_to: date | None = None
+    source_document_id: int | None = None
+    source_citation: str | None = None
+
+
+class OriginCoreRules(BaseModel):
+    """Core origin rules for an agreement.
+
+    Args:
+        agreement_slug: Canonical agreement slug.
+        insufficient_operations: Text of insufficient operations rules.
+        cumulation: Text of cumulation provisions.
+        proof_requirements: Text of proof requirements.
+        direct_transport: Text of direct transport or non-alteration requirements.
+    """
+
+    agreement_slug: str
+    insufficient_operations: str | None = None
+    cumulation: str | None = None
+    proof_requirements: str | None = None
+    direct_transport: str | None = None

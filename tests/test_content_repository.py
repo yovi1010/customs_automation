@@ -1,0 +1,307 @@
+"""Tests for the regulatory content repository and bundle builder."""
+
+import json
+import sqlite3
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from customs_assistant.core.content.builder import build_content_bundle
+from customs_assistant.core.content.repository import ContentRepository
+from customs_assistant.core.config import reset_config
+from customs_assistant.core.duty_service import TaricDutyService
+
+
+def _create_legacy_origin_db(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE agreements (
+                slug TEXT PRIMARY KEY,
+                name TEXT,
+                parent_slug TEXT,
+                effective_date TEXT
+            );
+            CREATE TABLE articles (
+                id INTEGER PRIMARY KEY,
+                agreement_slug TEXT,
+                article TEXT,
+                subtitle TEXT,
+                text TEXT
+            );
+            CREATE TABLE hs_rules (
+                agreement_slug TEXT,
+                code TEXT,
+                desc TEXT,
+                rule TEXT,
+                is_ex_rule INTEGER DEFAULT 0,
+                PRIMARY KEY (agreement_slug, code)
+            );
+            CREATE TABLE core_articles (
+                agreement_slug TEXT NOT NULL,
+                article_type TEXT NOT NULL,
+                text TEXT NOT NULL,
+                PRIMARY KEY (agreement_slug, article_type)
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO agreements VALUES (?, ?, ?, ?)",
+            ("uk_eu", "EU-UK Trade and Cooperation Agreement", None, "2021-01-01"),
+        )
+        conn.execute(
+            "INSERT INTO articles VALUES (?, ?, ?, ?, ?)",
+            (
+                1,
+                "uk_eu",
+                "Article ORIG.2",
+                "Originating products",
+                "Products are originating when they satisfy the product-specific rules.",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO hs_rules VALUES (?, ?, ?, ?, ?)",
+            (
+                "uk_eu",
+                "0201-0202",
+                "Meat of bovine animals",
+                "All the animals of Chapter 1 shall be wholly obtained.",
+                0,
+            ),
+        )
+        conn.execute(
+            "INSERT INTO core_articles VALUES (?, ?, ?)",
+            ("uk_eu", "insufficient_operations", "Simple packing is insufficient."),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _create_note_fixtures(data_dir: Path) -> None:
+    hs_dir = data_dir / "hs_notes"
+    cn_dir = data_dir / "cn_notes"
+    hs_dir.mkdir(parents=True, exist_ok=True)
+    cn_dir.mkdir(parents=True, exist_ok=True)
+    (hs_dir / "customs_hierarchy.json").write_text(
+        json.dumps(
+            [
+                {
+                    "chapters": [
+                        {
+                            "number": "2",
+                            "title": "Meat and edible meat offal",
+                            "legal_notes": "Chapter 2 legal note.",
+                            "explanatory_notes": "",
+                            "headings": [
+                                {
+                                    "code": "0202",
+                                    "description": "Meat of bovine animals, frozen.",
+                                    "explanatory_notes": "Heading 0202 explanatory note.",
+                                    "subheadings": [
+                                        {
+                                            "code": "0202.30",
+                                            "description": "Boneless.",
+                                            "content": "Subheading 020230 note.",
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ]
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (cn_dir / "cn_notes_parsed.json").write_text(
+        json.dumps(
+            {
+                "020230": [
+                    {
+                        "codes": "020230",
+                        "note": "CN note for frozen boneless bovine meat.",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _create_taric_measure_fixture(data_dir: Path) -> None:
+    taric_dir = data_dir / "taric_cache"
+    taric_dir.mkdir(parents=True, exist_ok=True)
+    (taric_dir / "processed_taric_level_10.json").write_text(
+        json.dumps(
+            [
+                {
+                    "code": "7213911000_0",
+                    "short_code": "7213911000",
+                    "description": (
+                        "TN Definitive anti-dumping duty applies to the product "
+                        "(OJ L 2023/1234). Manufacturer-specific exemptions may apply."
+                    ),
+                    "full_path": "72 > 7213 > 7213911000",
+                },
+                {
+                    "code": "1701991000_0",
+                    "short_code": "1701991000",
+                    "description": (
+                        "TN Entry under this subheading is subject to compliance with "
+                        "the goods definitions and to presentation of an import licence "
+                        "as laid down in the relevant Community provisions concerning "
+                        "tariff quotas for certain sugar products."
+                    ),
+                    "full_path": "17 > 1701 > 1701991000",
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_content_bundle_builds_from_legacy_origin_fixture(tmp_path):
+    """Bundle builder migrates legacy origin content into canonical tables."""
+    data_dir = tmp_path / "data"
+    _create_legacy_origin_db(data_dir / "origin_rules" / "origin.db")
+
+    db_path, manifest_path = build_content_bundle(
+        output_dir=tmp_path / "bundle",
+        legacy_data_dir=data_dir,
+        corpus_version="test-corpus",
+    )
+
+    assert db_path.exists()
+    assert manifest_path.exists()
+
+    repo = ContentRepository(db_path, manifest_path)
+    manifest = repo.get_manifest()
+    assert manifest.corpus_version == "test-corpus"
+    assert manifest.schema_version == "1"
+
+
+def test_content_repository_returns_origin_rules_and_articles(tmp_path):
+    """Repository resolves PSRs, articles, core rules, and coverage."""
+    data_dir = tmp_path / "data"
+    _create_legacy_origin_db(data_dir / "origin_rules" / "origin.db")
+    db_path, manifest_path = build_content_bundle(
+        output_dir=tmp_path / "bundle",
+        legacy_data_dir=data_dir,
+        corpus_version="test-corpus",
+    )
+
+    repo = ContentRepository(db_path, manifest_path)
+
+    rules = repo.get_origin_rules("uk_eu", "020230")
+    assert len(rules) == 1
+    assert rules[0].hs_range == "0201-0202"
+    assert "wholly obtained" in rules[0].rule_text
+
+    articles = repo.get_agreement_articles("uk_eu", query="originating products")
+    assert len(articles) == 1
+    assert articles[0].article_number == "Article ORIG.2"
+
+    core = repo.get_origin_core_rules("uk_eu")
+    assert core.insufficient_operations == "Simple packing is insufficient."
+
+    coverage = repo.get_agreement_coverage("uk_eu")
+    assert coverage.status == "full"
+    assert coverage.missing_categories == []
+
+
+def test_content_repository_returns_nomenclature_and_notes(tmp_path):
+    """Bundle builder exposes HS/CN notes through the repository."""
+    data_dir = tmp_path / "data"
+    _create_legacy_origin_db(data_dir / "origin_rules" / "origin.db")
+    _create_note_fixtures(data_dir)
+    db_path, manifest_path = build_content_bundle(
+        output_dir=tmp_path / "bundle",
+        legacy_data_dir=data_dir,
+        corpus_version="test-corpus",
+    )
+
+    repo = ContentRepository(db_path, manifest_path)
+
+    context = repo.get_nomenclature_context("020230")
+    assert context is not None
+    assert context.code == "020230"
+    assert context.description == "Boneless."
+
+    hs_notes = repo.get_explanatory_notes("020230", note_type="HS")
+    assert any("Subheading 020230" in note.text for note in hs_notes)
+
+    cn_notes = repo.get_explanatory_notes("020230", note_type="CN")
+    assert cn_notes[0].text == "CN note for frozen boneless bovine meat."
+
+
+def test_content_repository_returns_taric_measures(tmp_path):
+    """Bundle builder exposes TARIC measure notes as structured records."""
+    data_dir = tmp_path / "data"
+    _create_legacy_origin_db(data_dir / "origin_rules" / "origin.db")
+    _create_taric_measure_fixture(data_dir)
+    db_path, manifest_path = build_content_bundle(
+        output_dir=tmp_path / "bundle",
+        legacy_data_dir=data_dir,
+        corpus_version="test-corpus",
+    )
+
+    repo = ContentRepository(db_path, manifest_path)
+    anti_dumping = repo.get_taric_measures("7213911000")
+    assert anti_dumping
+    assert anti_dumping[0].measure_type == "Anti-dumping duty"
+    assert anti_dumping[0].measure_type_id == 552
+    assert anti_dumping[0].regulation_oj_ref == "OJ L 2023/1234"
+
+    quota = repo.get_taric_measures("1701991000")
+    labels = {measure.measure_type for measure in quota}
+    assert "Tariff-rate quota" in labels
+    assert "Prohibition/restriction" in labels
+
+
+@pytest.mark.asyncio
+async def test_taric_duty_service_uses_content_bundle_for_warnings(tmp_path, monkeypatch):
+    """Duty service resolves regulatory warnings from the content bundle first."""
+    data_dir = tmp_path / "data"
+    _create_legacy_origin_db(data_dir / "origin_rules" / "origin.db")
+    _create_taric_measure_fixture(data_dir)
+    db_path, manifest_path = build_content_bundle(
+        output_dir=tmp_path / "bundle",
+        legacy_data_dir=data_dir,
+        corpus_version="test-corpus",
+    )
+
+    monkeypatch.setenv("CUSTOMS_REGULATORY_CONTENT_DB", str(db_path))
+    monkeypatch.setenv("CUSTOMS_REGULATORY_CONTENT_MANIFEST", str(manifest_path))
+    reset_config()
+    service = TaricDutyService()
+
+    with patch.object(service, "get_duty_rate", new_callable=AsyncMock, return_value=None), patch(
+        "httpx.AsyncClient.post",
+        new_callable=AsyncMock,
+        side_effect=AssertionError("network fallback should not run"),
+    ):
+        warnings = await service._fetch_regulatory_warnings("7213911000", "CN")
+
+    assert warnings
+    assert warnings[0].measure_type_id == 552
+    assert warnings[0].label == "Anti-dumping duty"
+
+
+def test_agreement_coverage_reports_metadata_only_for_static_stub(tmp_path):
+    """Static agreements without PSR/article loads are marked metadata-only."""
+    db_path, manifest_path = build_content_bundle(
+        output_dir=tmp_path / "bundle",
+        legacy_data_dir=tmp_path / "empty-data",
+        corpus_version="test-corpus",
+    )
+
+    repo = ContentRepository(db_path, manifest_path)
+    coverage = repo.get_agreement_coverage("ceta")
+
+    assert coverage.status == "metadata-only"
+    assert "articles" in coverage.missing_categories
+    assert "psr_rules" in coverage.missing_categories
