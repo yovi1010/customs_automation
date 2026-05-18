@@ -67,8 +67,30 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Valuation Confidence": item.valuation_confidence.value if item.valuation_confidence else "",
             "Classification Reasoning": item.classification_reasoning or "",
             "Confidence Reasoning": item.confidence_reasoning or "",
+            "Classification Decision ID": item.classification_decision_id or "",
+            "Classification Model Provider": item.classification_model_provider or "",
+            "Classification Model ID": item.classification_model_id or "",
+            "Classification Prompt SHA": item.classification_prompt_sha or "",
+            "Classification TARIC Version": item.classification_taric_version or "",
+            "Classification Decided At": item.classification_decided_at,
+            "Classification Correlation ID": item.classification_correlation_id or "",
             "Origin Reasoning": item.origin_reasoning or "",
+            "Origin Decision ID": item.origin_decision_id or "",
+            "Origin Model Provider": item.origin_model_provider or "",
+            "Origin Model ID": item.origin_model_id or "",
+            "Origin Prompt SHA": item.origin_prompt_sha or "",
+            "Origin TARIC Version": item.origin_taric_version or "",
+            "Origin Agreement Version": item.origin_agreement_version or "",
+            "Origin Decided At": item.origin_decided_at,
+            "Origin Correlation ID": item.origin_correlation_id or "",
             "Duty Breakdown": item.duty_breakdown or "",
+            "Valuation Decision ID": item.valuation_decision_id or "",
+            "Valuation Model Provider": item.valuation_model_provider or "",
+            "Valuation Model ID": item.valuation_model_id or "",
+            "Valuation Prompt SHA": item.valuation_prompt_sha or "",
+            "Valuation TARIC Version": item.valuation_taric_version or "",
+            "Valuation Decided At": item.valuation_decided_at,
+            "Valuation Correlation ID": item.valuation_correlation_id or "",
             "Missing Information": "; ".join(item.missing_information) if item.missing_information else "",
             "Clarification Needed": item.clarification_needed or "",
             "Reviewed At": item.reviewed_at,
@@ -79,7 +101,12 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
 
 _CURRENCY_COLUMNS = {"Invoice Value", "Duty Amount", "Customs Value"}
 _PERCENT_COLUMNS = {"Duty Rate (%)"}
-_DATE_COLUMNS = {"Reviewed At"}
+_DATE_COLUMNS = {
+    "Reviewed At",
+    "Classification Decided At",
+    "Origin Decided At",
+    "Valuation Decided At",
+}
 
 _ITEMS_HEADER_ORDER = [
     "Line Number", "Description", "TARIC Code", "TARIC Description",
@@ -93,7 +120,16 @@ _AUDIT_HEADER_ORDER = [
     "Origin Country", "Origin Flow Status", "Preference Eligible", "Agreement",
     "Origin Rule", "Valuation Method", "Valuation Confidence",
     "Classification Reasoning", "Confidence Reasoning", "Origin Reasoning",
-    "Duty Breakdown", "Missing Information", "Clarification Needed",
+    "Classification Decision ID", "Classification Model Provider",
+    "Classification Model ID", "Classification Prompt SHA",
+    "Classification TARIC Version", "Classification Decided At",
+    "Classification Correlation ID", "Origin Decision ID",
+    "Origin Model Provider", "Origin Model ID", "Origin Prompt SHA",
+    "Origin TARIC Version", "Origin Agreement Version", "Origin Decided At",
+    "Origin Correlation ID", "Duty Breakdown", "Valuation Decision ID",
+    "Valuation Model Provider", "Valuation Model ID", "Valuation Prompt SHA",
+    "Valuation TARIC Version", "Valuation Decided At",
+    "Valuation Correlation ID", "Missing Information", "Clarification Needed",
     "Reviewed At", "Status",
 ]
 

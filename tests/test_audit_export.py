@@ -1,3 +1,5 @@
+import json
+
 from customs_assistant.core.models import (
     Alternative,
     BTIDecision,
@@ -58,3 +60,24 @@ def test_audit_trail_to_markdown():
     assert "Applied GIR 1 and 6." in md_content
     assert "Final audit summary." in md_content
     assert "[View ruling](http://example.com)" in md_content
+
+
+def test_audit_trail_json_includes_lineage():
+    """JSON audit export should include decision lineage fields."""
+    classification = ClassificationResult(
+        taric_code="8211920000",
+        taric_code_formatted="8211.92.00.00",
+        description="Kitchen knives",
+        confidence=ConfidenceLevel.HIGH,
+        reasoning="Applied GIR 1 and 6.",
+        decision_id="classification-abc123",
+        model_provider="openai",
+        model_id="gpt-5-mini",
+        prompt_sha="abc123def456",
+        taric_version="2026-01-01",
+        correlation_id="sess-1",
+    )
+    payload = json.loads(AuditTrailExporter.to_json(classification, LegalContext()))
+    assert payload["classification"]["decision_id"] == "classification-abc123"
+    assert payload["lineage"]["classification"]["decision_id"] == "classification-abc123"
+    assert payload["lineage"]["classification"]["model_id"] == "gpt-5-mini"

@@ -127,6 +127,7 @@ class ClassificationResult(BaseModel):
     clarification_question: str | None = None
 
     # Lineage / audit fields (MVP-107)
+    decision_id: str = Field(default="", description="Stable audit decision identifier")
     model_provider: str = Field(default="", description="LLM provider used (e.g. openai)")
     model_id: str = Field(default="", description="LLM model identifier (e.g. gpt-5-mini)")
     prompt_sha: str = Field(default="", description="SHA-256[:12] of the system prompt")
@@ -341,6 +342,7 @@ class OriginResult(BaseModel):
     )
 
     # Lineage / audit fields (MVP-107)
+    decision_id: str = Field(default="", description="Stable audit decision identifier")
     model_provider: str = Field(default="", description="LLM provider used (e.g. openai)")
     model_id: str = Field(default="", description="LLM model identifier (e.g. gpt-5-mini)")
     prompt_sha: str = Field(default="", description="SHA-256[:12] of the system prompt")
@@ -546,6 +548,7 @@ class ValuationResult(BaseModel):
     )
 
     # Lineage / audit fields (MVP-107)
+    decision_id: str = Field(default="", description="Stable audit decision identifier")
     model_provider: str = Field(default="", description="LLM provider used (e.g. openai)")
     model_id: str = Field(default="", description="LLM model identifier (e.g. gpt-5-mini)")
     prompt_sha: str = Field(default="", description="SHA-256[:12] of the system prompt")

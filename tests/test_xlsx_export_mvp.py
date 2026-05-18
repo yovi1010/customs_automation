@@ -35,6 +35,28 @@ def _make_items() -> list[ProcessedLineItem]:
             valuation_method_used="A",
             valuation_confidence=ConfidenceLevel.HIGH,
             classification_reasoning="Classified under heading 0202...",
+            classification_decision_id="classification-111",
+            classification_model_provider="openai",
+            classification_model_id="gpt-5-mini",
+            classification_prompt_sha="abc123def456",
+            classification_taric_version="2026-01-01",
+            classification_decided_at=datetime(2026, 5, 15, 10, 29, 0, tzinfo=UTC),
+            classification_correlation_id="batch-1",
+            origin_decision_id="origin-222",
+            origin_model_provider="anthropic",
+            origin_model_id="claude-sonnet",
+            origin_prompt_sha="def123abc456",
+            origin_taric_version="2026-01-01",
+            origin_agreement_version="EU-Mercosur v1",
+            origin_decided_at=datetime(2026, 5, 15, 10, 29, 30, tzinfo=UTC),
+            origin_correlation_id="batch-1",
+            valuation_decision_id="valuation-333",
+            valuation_model_provider="google",
+            valuation_model_id="gemini-flash",
+            valuation_prompt_sha="789abc123def",
+            valuation_taric_version="2026-01-01",
+            valuation_decided_at=datetime(2026, 5, 15, 10, 30, 0, tzinfo=UTC),
+            valuation_correlation_id="batch-1",
             reviewed_at=datetime(2026, 5, 15, 10, 30, 0, tzinfo=UTC),
         ),
         ProcessedLineItem(
@@ -99,12 +121,24 @@ def test_audit_sheet_has_lineage_fields():
     assert "Valuation Method" in headers
     assert "Valuation Confidence" in headers
     assert "Classification Reasoning" in headers
+    assert "Classification Decision ID" in headers
+    assert "Origin Decision ID" in headers
+    assert "Valuation Decision ID" in headers
+    assert "Classification Model ID" in headers
+    assert "Valuation Prompt SHA" in headers
     assert "Origin Rule" in headers
     assert "Duty Breakdown" in headers
     assert "Reviewed At" in headers
 
     assert ws.cell(row=2, column=1).value == 1
-    assert ws.cell(row=2, column=10).value == "A"
+    method_col = headers.index("Valuation Method") + 1
+    classification_id_col = headers.index("Classification Decision ID") + 1
+    origin_id_col = headers.index("Origin Decision ID") + 1
+    valuation_id_col = headers.index("Valuation Decision ID") + 1
+    assert ws.cell(row=2, column=method_col).value == "A"
+    assert ws.cell(row=2, column=classification_id_col).value == "classification-111"
+    assert ws.cell(row=2, column=origin_id_col).value == "origin-222"
+    assert ws.cell(row=2, column=valuation_id_col).value == "valuation-333"
 
     wb.close()
 

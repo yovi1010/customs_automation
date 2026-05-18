@@ -130,6 +130,13 @@ class ProcessedLineItem(BaseModel):
     legal_notes: list[str] = Field(default_factory=list)
     alternatives: list[Alternative] = Field(default_factory=list)
     ecj_rulings: list[ECJRuling] = Field(default_factory=list)  # AUDIT-008: Relevant ECJ court rulings
+    classification_decision_id: str | None = None
+    classification_model_provider: str | None = None
+    classification_model_id: str | None = None
+    classification_prompt_sha: str | None = None
+    classification_taric_version: str | None = None
+    classification_decided_at: datetime | None = None
+    classification_correlation_id: str | None = None
 
     # Origin
     origin_country: str | None = None
@@ -142,6 +149,14 @@ class ProcessedLineItem(BaseModel):
     origin_flow_status: str | None = None  # OriginFlowResult.status from batch adapter (ORIG-013)
     missing_information: list[str] = Field(default_factory=list)  # Fields needing human review
     requires_proof_review: bool = False  # AUDIT-005: True when OCR missed proof but preference may apply
+    origin_decision_id: str | None = None
+    origin_model_provider: str | None = None
+    origin_model_id: str | None = None
+    origin_prompt_sha: str | None = None
+    origin_taric_version: str | None = None
+    origin_agreement_version: str | None = None
+    origin_decided_at: datetime | None = None
+    origin_correlation_id: str | None = None
 
     # Valuation
     invoice_value: float | None = None
@@ -155,6 +170,13 @@ class ProcessedLineItem(BaseModel):
     duty_breakdown: str | None = None  # Markdown string explaining calculation
     valuation_confidence: ConfidenceLevel | None = None
     valuation_method_used: str | None = None  # AUDIT-007: e.g. "A", "B", "C", "D", "E", "F"
+    valuation_decision_id: str | None = None
+    valuation_model_provider: str | None = None
+    valuation_model_id: str | None = None
+    valuation_prompt_sha: str | None = None
+    valuation_taric_version: str | None = None
+    valuation_decided_at: datetime | None = None
+    valuation_correlation_id: str | None = None
 
     # Overall status
     status: ItemStatus = ItemStatus.PENDING

@@ -140,6 +140,32 @@ def test_feedback_widget_valuation():
     assert "vibeFeedback" in html
 
 
+def test_classification_state_feedback_uses_decision_id():
+    """Classification result view should submit stable decision_id feedback."""
+    from fastcore.xml import to_xml
+
+    from app.pages.chat.fasthtml_routes import ClassificationState
+
+    html = to_xml(ClassificationState({
+        "classification": {
+            "decision_id": "classification-abc123",
+            "taric_code": "6109100000",
+            "taric_code_formatted": "6109.10.00.00",
+            "description": "Cotton T-shirt",
+            "confidence": "high",
+            "reasoning": "GIR 1.",
+            "model_id": "gpt-5-mini",
+            "prompt_sha": "abc123def456",
+            "taric_version": "2026-01-01",
+            "decided_at": "2026-05-18T09:00:00",
+            "correlation_id": "sess-1",
+        },
+        "ecj_rulings": [],
+    }))
+    assert "classification-abc123" in html
+    assert "Decision Lineage" in html
+
+
 def test_insert_feedback_module_function(tmp_path):
     """Test the insert_feedback function from the db module."""
     db_path = str(tmp_path / "test_feedback2.db")

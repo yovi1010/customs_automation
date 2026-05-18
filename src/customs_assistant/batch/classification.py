@@ -196,6 +196,13 @@ class BatchClassifier:
         item.classification_confidence = cl_result.confidence
         item.legal_notes = cl_result.legal_notes_used
         item.alternatives = cl_result.alternatives
+        item.classification_decision_id = cl_result.decision_id
+        item.classification_model_provider = cl_result.model_provider
+        item.classification_model_id = cl_result.model_id
+        item.classification_prompt_sha = cl_result.prompt_sha
+        item.classification_taric_version = cl_result.taric_version
+        item.classification_decided_at = cl_result.decided_at
+        item.classification_correlation_id = cl_result.correlation_id
         if include_ecj:
             item.ecj_rulings = cl_result.ecj_rulings
 
@@ -338,6 +345,17 @@ class BatchClassifier:
 
         # Map explanation
         item.origin_reasoning = flow_result.explanation
+
+        if flow_result.origin_result:
+            origin_result = flow_result.origin_result
+            item.origin_decision_id = origin_result.decision_id
+            item.origin_model_provider = origin_result.model_provider
+            item.origin_model_id = origin_result.model_id
+            item.origin_prompt_sha = origin_result.prompt_sha
+            item.origin_taric_version = origin_result.taric_version
+            item.origin_agreement_version = origin_result.agreement_version
+            item.origin_decided_at = origin_result.decided_at
+            item.origin_correlation_id = origin_result.correlation_id
 
         # Map origin_result details if available
         if flow_result.origin_result:

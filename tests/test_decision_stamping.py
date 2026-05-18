@@ -6,8 +6,10 @@ produces deterministic fingerprints.
 
 import hashlib
 from datetime import datetime
+from decimal import Decimal
 
 from customs_assistant.core.config import get_config
+from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.models import (
     ClassificationResult,
     ConfidenceLevel,
@@ -46,6 +48,55 @@ def test_different_prompts_different_shas() -> None:
     assert compute_prompt_sha("prompt A") != compute_prompt_sha("prompt B")
 
 
+def test_decision_id_deterministic_for_same_lineage() -> None:
+    """Same decision payload should produce the same decision ID."""
+    decided_at = datetime(2026, 5, 18, 9, 0, 0)
+    first = compute_decision_id(
+        domain="classification",
+        input_fields={"description": "Cotton T-shirt"},
+        result_fields={"taric_code": "6109100000", "confidence": ConfidenceLevel.HIGH},
+        model_id="gpt-5-mini",
+        prompt_sha="abc123def456",
+        content_version="2026-01-01",
+        decided_at=decided_at,
+    )
+    second = compute_decision_id(
+        domain="classification",
+        input_fields={"description": "Cotton T-shirt"},
+        result_fields={"confidence": ConfidenceLevel.HIGH, "taric_code": "6109100000"},
+        model_id="gpt-5-mini",
+        prompt_sha="abc123def456",
+        content_version="2026-01-01",
+        decided_at=decided_at,
+    )
+    assert first == second
+    assert first.startswith("classification-")
+
+
+def test_decision_id_changes_when_result_changes() -> None:
+    """Decision ID should change when audited result facts change."""
+    decided_at = datetime(2026, 5, 18, 9, 0, 0)
+    base = compute_decision_id(
+        domain="valuation",
+        input_fields={"base_price": Decimal("100.00")},
+        result_fields={"customs_value": Decimal("100.00")},
+        model_id="gpt-5-mini",
+        prompt_sha="abc123def456",
+        content_version="2026-01-01",
+        decided_at=decided_at,
+    )
+    changed = compute_decision_id(
+        domain="valuation",
+        input_fields={"base_price": Decimal("100.00")},
+        result_fields={"customs_value": Decimal("101.00")},
+        model_id="gpt-5-mini",
+        prompt_sha="abc123def456",
+        content_version="2026-01-01",
+        decided_at=decided_at,
+    )
+    assert base != changed
+
+
 # ---------------------------------------------------------------------------
 # ClassificationResult carries lineage fields
 # ---------------------------------------------------------------------------
@@ -66,7 +117,9 @@ def test_classification_result_carries_model_and_prompt_sha() -> None:
         taric_version="2026-01-01",
         decided_at=datetime(2026, 5, 13, 10, 30, 0),
         correlation_id="sess-abc123",
+        decision_id="classification-abc123",
     )
+    assert result.decision_id == "classification-abc123"
     assert result.model_provider == "openai"
     assert result.model_id == "gpt-5-mini"
     assert result.prompt_sha == sha
@@ -157,7 +210,7 @@ def test_export_includes_lineage_fields() -> None:
         correlation_id="sess-test",
     )
     data = result.model_dump()
-    for field in ("model_provider", "model_id", "prompt_sha", "taric_version", "decided_at", "correlation_id"):
+    for field in ("decision_id", "model_provider", "model_id", "prompt_sha", "taric_version", "decided_at", "correlation_id"):
         assert field in data, f"Missing lineage field: {field}"
 
 

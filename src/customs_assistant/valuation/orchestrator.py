@@ -14,6 +14,7 @@ from typing import Any
 
 from customs_assistant.core.config import get_config, get_valuation_config
 from customs_assistant.core.duty_service import TaricDutyService
+from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.models import (
     ConfidenceLevel,
@@ -440,7 +441,7 @@ class ValuationOrchestrator:
                 val_input = self._create_valuation_input(input_data)
             except ValueError as e:
                 result = self._create_failure_result(str(e))
-                self._stamp_result(result)
+                self._stamp_result(result, input_data, item_info)
                 return result
         else:
             val_input = input_data
@@ -452,7 +453,7 @@ class ValuationOrchestrator:
                 "BLOCKED: Invoice base price could not be determined from the document. "
                 "Please provide the total invoice value manually."
             )
-            self._stamp_result(result)
+            self._stamp_result(result, val_input, item_info)
             return result
 
         # Enrich with Incoterm Preprocessor (adds freight/insurance based on Incoterm)
@@ -690,9 +691,10 @@ class ValuationOrchestrator:
         if val_input.invoice_date_user_supplied and core_result.confidence == ConfidenceLevel.HIGH:
             core_result.confidence = ConfidenceLevel.MEDIUM
 
-        # Enrich with duty calculation
-        self._stamp_result(core_result)
-        return await self._enrich_with_duty(core_result, item_info)
+        # Enrich with duty calculation before stamping so the ID covers final result fields.
+        core_result = await self._enrich_with_duty(core_result, item_info)
+        self._stamp_result(core_result, val_input, item_info)
+        return core_result
 
     async def calculate_method_d(
         self,
@@ -796,8 +798,9 @@ class ValuationOrchestrator:
             ],
         )
 
-        self._stamp_result(result)
-        return await self._enrich_with_duty(result, item_info)
+        result = await self._enrich_with_duty(result, item_info)
+        self._stamp_result(result, val_input, item_info)
+        return result
 
     async def calculate_method_e(
         self,
@@ -897,8 +900,9 @@ class ValuationOrchestrator:
             ],
         )
 
-        self._stamp_result(result)
-        return await self._enrich_with_duty(result, item_info)
+        result = await self._enrich_with_duty(result, item_info)
+        self._stamp_result(result, val_input, item_info)
+        return result
 
     async def calculate_method_f(
         self,
@@ -980,8 +984,9 @@ class ValuationOrchestrator:
                 "Manual valuation is required per UCC Articles 74(2)-(3)."
             )
 
-        self._stamp_result(core_result)
-        return await self._enrich_with_duty(core_result, item_info)
+        core_result = await self._enrich_with_duty(core_result, item_info)
+        self._stamp_result(core_result, val_input, item_info)
+        return core_result
 
     async def extract_method_d_data(self, user_response: str) -> DeductiveValueInput:
         """Extract Method D (Deductive Value) data from user's free-text response."""
@@ -1258,12 +1263,54 @@ class ValuationOrchestrator:
             notes=[reason]
         )
 
-    def _stamp_result(self, result: ValuationResult) -> None:
+    def _stamp_result(
+        self,
+        result: ValuationResult,
+        input_data: ValuationInput | InvoiceAnalysis | None = None,
+        item_info: Item | None = None,
+    ) -> None:
+        """Stamp valuation lineage fields on a result.
+
+        Args:
+            result: Valuation result to mutate.
+            input_data: Valuation input or invoice analysis used for the decision.
+            item_info: Item facts used for duty and valuation context.
+
+        Returns:
+            None.
+
+        Raises:
+            TypeError: If lineage values cannot be serialised deterministically.
+        """
         result.model_provider = self._model_provider
         result.model_id = self._model_id
         result.prompt_sha = self._prompt_sha
         result.taric_version = self._taric_version
         result.decided_at = datetime.now(UTC)
+        input_fields: dict[str, object] = {}
+        if input_data is not None:
+            input_fields["valuation_input"] = input_data
+        if item_info is not None:
+            input_fields["item"] = {
+                "taric_code": getattr(item_info, "taric_code", None),
+                "country_of_origin": getattr(item_info, "country_of_origin", None),
+                "description": getattr(item_info, "description", None),
+            }
+        result.decision_id = compute_decision_id(
+            domain="valuation",
+            input_fields=input_fields,
+            result_fields={
+                "customs_value": result.customs_value,
+                "currency": result.currency,
+                "valuation_method": result.valuation_method,
+                "fallback_reason": result.fallback_reason,
+                "duty_rate": result.duty_rate,
+            },
+            model_id=result.model_id,
+            prompt_sha=result.prompt_sha,
+            content_version=result.taric_version,
+            decided_at=result.decided_at,
+        )
 
     async def generate_valuation_response(self, result: ValuationResult) -> str:
         """
