@@ -1,0 +1,62 @@
+{
+  "source": "offline origin treaty fixture",
+  "source_date": "2026-05-18",
+  "agreements": [
+    {
+      "metadata": {
+        "slug": "fixture_eu_example",
+        "display_name": "EU Example Preferential Agreement",
+        "parties": ["EU", "Exampleland"],
+        "scheme_type": "preferential",
+        "effective_from": "2026-01-01",
+        "source": {
+          "url_or_path": "fixtures/example-origin-protocol.html",
+          "title": "Protocol on Rules of Origin",
+          "jurisdiction": "EU",
+          "language": "en",
+          "publication_date": "2025-12-01"
+        }
+      },
+      "articles": [
+        {
+          "article_number": "Article ORIG.3",
+          "title": "Originating products",
+          "text": "Products shall be considered originating if they satisfy this Protocol.",
+          "citation_anchor": "orig-3"
+        }
+      ],
+      "psr_rules": [
+        {
+          "hs_range": "ex CN 6201.20 - 6201.90",
+          "description": "Men's overcoats",
+          "rule_text": "Manufacture from yarn.",
+          "source_citation": "Annex ORIG-2, row ex 6201",
+          "citation_anchor": "annex-orig-2-row-6201"
+        }
+      ],
+      "core_rules": [
+        {
+          "rule_type": "proof",
+          "title": "Proof of origin",
+          "text": "Preferential treatment requires a statement on origin.",
+          "citation_anchor": "orig-proof"
+        },
+        {
+          "title": "Non-alteration",
+          "text": "Originating goods shall not be altered during transport through third countries.",
+          "citation_anchor": "orig-direct"
+        },
+        {
+          "title": "Insufficient operations",
+          "text": "Simple packing and labelling shall be insufficient to confer origin.",
+          "citation_anchor": "orig-insufficient"
+        },
+        {
+          "title": "Cumulation",
+          "text": "Materials originating in either Party may be cumulated.",
+          "citation_anchor": "orig-cumulation"
+        }
+      ]
+    }
+  ]
+}

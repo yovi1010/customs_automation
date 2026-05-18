@@ -8,3 +8,42 @@ measure sample used by focused content tests. Runtime bundle builds ingest files
 with this shape from `taric_measures/official_measures.json` under the data
 directory, falling back to the legacy processed TARIC cache only when no
 structured measure file is present.
+
+## Origin Treaty Fixtures
+
+`fixtures/origin_treaty_sample.json` documents the offline contract for treaty
+origin extraction. Runtime bundle builds ingest these files from:
+
+- `origin_treaties/agreements.json`
+- `origin_treaties/agreements.jsonl`
+- `origin_rules/treaties.json`
+- `origin_rules/treaties.jsonl`
+
+Each JSON agreement object may be top-level or nested under `agreements` or
+`records`. JSONL files should contain one agreement object per line.
+
+Agreement fields:
+
+- `metadata` or `agreement`: `slug`, `display_name`, optional `parties`,
+  `scheme_type`, `effective_from`, `effective_to`, and optional `source`.
+- `articles`: `article_number` or `article`, `title`, `text`,
+  `citation_anchor` or `anchor`.
+- `psr_rules` or `psr`: `hs_range` or `code`, optional `description`,
+  `rule_text` or `rule`, optional `is_ex_rule`, dates, `source_citation`,
+  and `citation_anchor` or `anchor`.
+- `core_rules`: optional `rule_type` or `category`, `title`, `text`, and
+  `citation_anchor` or `anchor`.
+
+Core-rule categories are normalized to `proof_requirements`,
+`direct_transport`, `insufficient_operations`, `cumulation`, `tolerance`, or
+`other`. HS/CN ranges are normalized to digits-only ranges while preserving
+`ex` markers, for example `ex CN 6201.20 - 6201.90` becomes
+`ex 620120-620190`.
+
+Coverage is calculated from the normalized records:
+
+- `metadata-only`: no articles, PSRs, or required core-rule categories.
+- `partial`: at least one content category exists, but one or more required
+  categories are missing.
+- `full`: articles, PSRs, proof requirements, direct transport,
+  insufficient operations, and cumulation are all present.

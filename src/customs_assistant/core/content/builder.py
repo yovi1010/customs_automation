@@ -11,6 +11,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from customs_assistant.core.config import get_config
+from customs_assistant.core.content.origin_treaties import (
+    NormalizedOriginTreaty,
+    discover_origin_treaty_files,
+    load_origin_treaty_records,
+)
 from customs_assistant.core.content.taric_measures import (
     StructuredTaricMeasureRecord,
     build_measure_metadata,
@@ -70,6 +75,7 @@ def build_content_bundle(
         _insert_manifest(conn, manifest_payload)
         _insert_source_documents(conn, data_dir, source_checksums)
         _ingest_legacy_origin(conn, data_dir)
+        _ingest_origin_treaties(conn, data_dir)
         _ingest_hs_notes(conn, data_dir)
         _ingest_cn_notes(conn, data_dir)
         _ingest_taric_measures(conn, data_dir)
@@ -251,6 +257,23 @@ def _insert_source_documents(
                 "taric_official_measures",
                 str(path),
                 "Structured TARIC regulatory measure records",
+                "EU",
+                "en",
+                checksum,
+            ),
+        )
+    for path in discover_origin_treaty_files(data_dir):
+        checksum = checksums.get(_checksum_key(data_dir, path))
+        if checksum is None:
+            continue
+        conn.execute(
+            "INSERT INTO source_documents "
+            "(source_family, url_or_path, title, jurisdiction, language, checksum) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "origin_treaty_fixture",
+                str(path),
+                "Structured origin treaty fixture",
                 "EU",
                 "en",
                 checksum,
@@ -491,6 +514,132 @@ def _ingest_static_origin_rules(conn: sqlite3.Connection) -> None:
             )
 
 
+def _ingest_origin_treaties(conn: sqlite3.Connection, data_dir: Path) -> None:
+    for source_path in discover_origin_treaty_files(data_dir):
+        fallback_source_id = _source_id(conn, str(source_path))
+        for record in load_origin_treaty_records(source_path):
+            source_id = _ensure_treaty_source_document(
+                conn,
+                record,
+                fallback_source_id,
+                source_path,
+            )
+            _insert_origin_treaty_record(conn, record, source_id)
+
+
+def _ensure_treaty_source_document(
+    conn: sqlite3.Connection,
+    record: NormalizedOriginTreaty,
+    fallback_source_id: int | None,
+    fallback_path: Path,
+) -> int | None:
+    source = record.metadata.source
+    if source is None or not source.url_or_path:
+        return fallback_source_id
+
+    existing = _source_id(conn, source.url_or_path)
+    if existing is not None:
+        return existing
+
+    conn.execute(
+        "INSERT INTO source_documents "
+        "(source_family, url_or_path, title, jurisdiction, language, "
+        "publication_date, effective_from, effective_to) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            "origin_treaty",
+            source.url_or_path,
+            source.title or record.metadata.display_name,
+            source.jurisdiction,
+            source.language,
+            source.publication_date,
+            source.effective_from,
+            source.effective_to,
+        ),
+    )
+    source_id = _source_id(conn, source.url_or_path)
+    return source_id if source_id is not None else _source_id(conn, str(fallback_path))
+
+
+def _insert_origin_treaty_record(
+    conn: sqlite3.Connection,
+    record: NormalizedOriginTreaty,
+    source_id: int | None,
+) -> None:
+    slug = record.metadata.slug
+    conn.execute("DELETE FROM agreement_articles WHERE agreement_slug = ?", (slug,))
+    conn.execute("DELETE FROM origin_psr_rules WHERE agreement_slug = ?", (slug,))
+    conn.execute("DELETE FROM origin_core_rules WHERE agreement_slug = ?", (slug,))
+    conn.execute(
+        "INSERT INTO trade_agreements "
+        "(slug, display_name, parties, scheme_type, effective_from, "
+        "effective_to, coverage_status) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(slug) DO UPDATE SET "
+        "display_name = excluded.display_name, "
+        "parties = excluded.parties, "
+        "scheme_type = excluded.scheme_type, "
+        "effective_from = excluded.effective_from, "
+        "effective_to = excluded.effective_to, "
+        "coverage_status = excluded.coverage_status",
+        (
+            slug,
+            record.metadata.display_name,
+            ", ".join(record.metadata.parties),
+            record.metadata.scheme_type,
+            record.metadata.effective_from,
+            record.metadata.effective_to,
+            record.coverage.status,
+        ),
+    )
+    for article in record.articles:
+        conn.execute(
+            "INSERT INTO agreement_articles "
+            "(agreement_slug, article_number, title, text, source_document_id, "
+            "citation_anchor) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                slug,
+                article.article_number,
+                article.title,
+                article.text,
+                source_id,
+                article.citation_anchor,
+            ),
+        )
+    for rule in record.psr_rules:
+        conn.execute(
+            "INSERT INTO origin_psr_rules "
+            "(agreement_slug, hs_range, description, rule_text, is_ex_rule, "
+            "valid_from, valid_to, source_document_id, source_citation) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                slug,
+                rule.hs_range,
+                rule.description,
+                rule.rule_text,
+                int(rule.is_ex_rule),
+                rule.valid_from,
+                rule.valid_to,
+                source_id,
+                rule.source_citation,
+            ),
+        )
+    for rule in record.core_rules:
+        conn.execute(
+            "INSERT OR REPLACE INTO origin_core_rules "
+            "(agreement_slug, rule_type, text, source_document_id, citation_anchor) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                slug,
+                rule.rule_type,
+                rule.text,
+                source_id,
+                rule.citation_anchor,
+            ),
+        )
+
+
 def _ingest_taric_measures(conn: sqlite3.Connection, data_dir: Path) -> None:
     if _ingest_structured_taric_measures(conn, data_dir) > 0:
         return
@@ -659,6 +808,7 @@ def _collect_source_checksums(data_dir: Path) -> dict[str, str]:
         data_dir / "cn_notes" / "cn_notes_parsed.json",
         data_dir / "taric_cache" / "processed_taric_level_10.json",
         *discover_structured_taric_measure_files(data_dir),
+        *discover_origin_treaty_files(data_dir),
     ]
     for path in paths:
         if path.exists():
