@@ -776,6 +776,298 @@ def ErrorState(error_message: str, correlation_id: str = ""):
     )
 
 
+def _as_list(value):
+    """Return a list for optional scalar/list values."""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]
+
+
+def _origin_get(data, origin, key, default=None):
+    """Read origin panel fields from current or locally compatible contracts."""
+    if key in origin:
+        return origin.get(key, default)
+    flow = data.get("origin_flow") or data.get("flow_result") or {}
+    if isinstance(flow, dict) and key in flow:
+        return flow.get(key, default)
+    return data.get(key, default)
+
+
+def _OriginBanner(title, body, icon_cls="bi-info-circle", tone="info"):
+    """Render a compact origin status banner."""
+    tones = {
+        "info": ("#EFF6FF", "#BFDBFE", "#1E40AF"),
+        "success": ("#DCFCE7", "#BBF7D0", "#166534"),
+        "warning": ("#FEF9C3", "#FDE68A", "#854D0E"),
+        "error": ("#FEE2E2", "#FECACA", "#991B1B"),
+    }
+    bg, border, fg = tones.get(tone, tones["info"])
+    return Div(
+        Div(
+            I(cls=f"bi {icon_cls}", style=f"color:{fg}; font-size:1rem;"),
+            Div(
+                Div(title, style=f"font-weight:600; color:{fg}; font-size:0.875rem;"),
+                Div(body, style="color:#334155; font-size:0.875rem; line-height:1.5;"),
+                style="min-width:0;",
+            ),
+            style="display:flex; gap:0.75rem; align-items:flex-start;",
+        ),
+        style=(
+            f"background:{bg}; border:1px solid {border}; border-radius:8px; "
+            "padding:0.75rem 1rem; margin-bottom:1rem;"
+        ),
+    )
+
+
+def _render_origin_banners(data, origin):
+    """Build optional proof, transport, missing-info, and coverage banners."""
+    banners = []
+
+    proof = _origin_get(data, origin, "proof_of_origin")
+    accepted_proofs = _origin_get(data, origin, "accepted_proofs", [])
+    if isinstance(proof, dict):
+        accepted_proofs = proof.get("accepted_proofs") or accepted_proofs
+        recommended = proof.get("recommended_proof")
+        notes = proof.get("notes")
+        proof_parts = []
+        if accepted_proofs:
+            proof_parts.append(f"Accepted: {', '.join(map(str, accepted_proofs))}.")
+        if recommended:
+            proof_parts.append(f"Recommended: {recommended}.")
+        if notes:
+            proof_parts.append(str(notes))
+        if proof_parts:
+            banners.append(
+                _OriginBanner(
+                    "Proof of origin",
+                    " ".join(proof_parts),
+                    icon_cls="bi-file-earmark-check",
+                    tone="info",
+                )
+            )
+    elif accepted_proofs:
+        banners.append(
+            _OriginBanner(
+                "Proof of origin",
+                f"Accepted: {', '.join(map(str, accepted_proofs))}.",
+                icon_cls="bi-file-earmark-check",
+                tone="info",
+            )
+        )
+
+    direct_transport = _origin_get(data, origin, "direct_transport")
+    transport_note = _origin_get(data, origin, "direct_transport_note")
+    if direct_transport is not None or transport_note:
+        if isinstance(direct_transport, dict):
+            transport_value = direct_transport.get("status") or direct_transport.get("value")
+            transport_note = transport_note or direct_transport.get("note") or direct_transport.get("explanation")
+        else:
+            transport_value = direct_transport
+        if transport_value is True:
+            title, tone, icon = "Direct transport confirmed", "success", "bi-truck"
+            body = transport_note or "Goods are indicated as transported directly or under customs control."
+        elif transport_value is False:
+            title, tone, icon = "Direct transport not confirmed", "warning", "bi-exclamation-triangle"
+            body = transport_note or "Preferential treatment may require evidence of non-manipulation or customs control during transit."
+        else:
+            title, tone, icon = "Direct transport", "info", "bi-truck"
+            body = str(transport_note or transport_value)
+        banners.append(_OriginBanner(title, body, icon_cls=icon, tone=tone))
+
+    missing = _origin_get(data, origin, "missing_information", [])
+    missing_items = [str(item) for item in _as_list(missing) if item]
+    if missing_items:
+        banners.append(
+            _OriginBanner(
+                "Missing information",
+                "; ".join(missing_items),
+                icon_cls="bi-list-check",
+                tone="warning",
+            )
+        )
+
+    coverage = (
+        _origin_get(data, origin, "coverage")
+        or _origin_get(data, origin, "coverage_banner")
+        or _origin_get(data, origin, "coverage_warning")
+    )
+    coverage_gaps = _origin_get(data, origin, "coverage_gaps", [])
+    coverage_warnings = _origin_get(data, origin, "coverage_warnings", [])
+    coverage_parts = [str(coverage)] if coverage else []
+    coverage_parts.extend(str(item) for item in _as_list(coverage_gaps) if item)
+    coverage_parts.extend(str(item) for item in _as_list(coverage_warnings) if item)
+    if coverage_parts:
+        banners.append(
+            _OriginBanner(
+                "Document coverage",
+                "; ".join(coverage_parts),
+                icon_cls="bi-shield-check",
+                tone="warning",
+            )
+        )
+
+    return banners
+
+
+def _render_origin_citations(origin):
+    """Render citations from article, rule, or source-style origin fields."""
+    citation_rows = []
+
+    for article in _as_list(origin.get("relevant_articles")):
+        if not isinstance(article, dict):
+            continue
+        title = article.get("title") or article.get("article_number") or "Article"
+        agreement = article.get("agreement")
+        excerpt = article.get("excerpt")
+        citation_rows.append(
+            Div(
+                Div(
+                    f"{agreement + ' · ' if agreement else ''}{title}",
+                    style="font-weight:600; color:#0F172A; font-size:0.875rem;",
+                ),
+                P(excerpt, cls="small text-muted mb-0") if excerpt else None,
+                style="padding:0.75rem 0; border-bottom:1px solid #E2E8F0;",
+            )
+        )
+
+    for rule in _as_list(origin.get("applicable_rules")):
+        if not isinstance(rule, dict):
+            continue
+        label = rule.get("article_ref") or rule.get("hs_range") or "Rule of origin"
+        agreement = rule.get("agreement")
+        rule_text = rule.get("rule_text")
+        citation_rows.append(
+            Div(
+                Div(
+                    f"{agreement + ' · ' if agreement else ''}{label}",
+                    style="font-weight:600; color:#0F172A; font-size:0.875rem;",
+                ),
+                P(rule_text, cls="small text-muted mb-0") if rule_text else None,
+                style="padding:0.75rem 0; border-bottom:1px solid #E2E8F0;",
+            )
+        )
+
+    for citation in _as_list(origin.get("citations") or origin.get("sources")):
+        if isinstance(citation, str):
+            citation_rows.append(P(citation, cls="small text-slate-700 mb-2"))
+            continue
+        if not isinstance(citation, dict):
+            continue
+        label = citation.get("title") or citation.get("label") or citation.get("source") or "Citation"
+        url = citation.get("url")
+        excerpt = citation.get("excerpt") or citation.get("text")
+        title_el = A(label, href=url, target="_blank", rel="noopener", cls="text-blue-700") if url else Span(label)
+        citation_rows.append(
+            Div(
+                Div(title_el, style="font-weight:600; font-size:0.875rem;"),
+                P(excerpt, cls="small text-muted mb-0") if excerpt else None,
+                style="padding:0.75rem 0; border-bottom:1px solid #E2E8F0;",
+            )
+        )
+
+    if not citation_rows:
+        return None
+
+    return CollapsibleSection(
+        "Legal citations",
+        "sec-origin-citations",
+        Div(*citation_rows, style="padding:0 1rem;"),
+        initially_open=False,
+    )
+
+
+def _render_non_preferential_result(result):
+    """Render the Art. 60 non-preferential origin companion result."""
+    if not isinstance(result, dict):
+        return None
+
+    country_name = result.get("origin_country_name") or "Undetermined"
+    country_code = result.get("origin_country")
+    confidence = str(result.get("confidence") or "unknown").upper()
+    rule = result.get("rule_applied") or "UCC Art. 60"
+    explanation = result.get("explanation") or result.get("processing_assessment")
+    assessment = result.get("confidence_reasoning")
+
+    return Div(
+        H6("Non-preferential origin", cls="font-semibold text-sm mb-2"),
+        Div(
+            Div(
+                Span(country_name, style="font-weight:600; color:#0F172A;"),
+                Span(f" ({country_code})" if country_code else "", cls="text-muted"),
+                style="font-size:0.9375rem;",
+            ),
+            Span(confidence, cls="vibe-reasoning-badge vibe-conf-medium"),
+            style="display:flex; justify-content:space-between; align-items:center; gap:1rem;",
+        ),
+        P(rule, cls="small text-muted mb-2"),
+        P(explanation, cls="text-slate-700 mb-2") if explanation else None,
+        P(assessment, cls="small text-muted mb-0") if assessment else None,
+        style="background:#FFFFFF; border:1px solid #E2E8F0; border-radius:8px; padding:1rem; margin-bottom:1rem;",
+    )
+
+
+def _render_valuation_regulatory_warnings(data, valuation):
+    """Render surfaced TARIC regulatory warnings and source links."""
+    warning_rows = []
+    warning_labels = []
+    taric_code = (
+        valuation.get("taric_code")
+        or (data.get("classification") or {}).get("taric_code")
+        or (data.get("item") or {}).get("taric_code")
+        or ""
+    )
+    taric_url = get_taric_url(taric_code) if taric_code else ""
+
+    for warning in _as_list(valuation.get("regulatory_warnings")):
+        if not isinstance(warning, dict):
+            continue
+        label = warning.get("label") or f"Measure type {warning.get('measure_type_id', 'unknown')}"
+        oj_ref = warning.get("regulation_oj_ref")
+        manufacturer_required = bool(warning.get("manufacturer_required"))
+        warning_labels.append(label)
+        header = (
+            A(label, href=taric_url, target="_blank", rel="noopener", cls="text-blue-700")
+            if taric_url
+            else Span(label)
+        )
+        details = []
+        if oj_ref:
+            details.append(f"OJ reference: {oj_ref}")
+        if manufacturer_required:
+            details.append("Manufacturer-specific review is required before declaration.")
+        warning_rows.append(
+            Div(
+                Div(header, style="font-weight:600; font-size:0.875rem; color:#0F172A;"),
+                P(" ".join(details), cls="small text-muted mb-0") if details else None,
+                style="padding:0.75rem 0; border-bottom:1px solid #E2E8F0;",
+            )
+        )
+
+    if not warning_rows:
+        return None, None
+
+    summary = Div(
+        Div(
+            I(cls="bi bi-exclamation-triangle-fill", style="color:#854D0E; font-size:0.875rem;"),
+            Span("Regulatory measures flagged", style="font-weight:600; color:#854D0E; font-size:0.875rem;"),
+            cls="d-flex align-items-center gap-2 mb-2",
+        ),
+        P("; ".join(dict.fromkeys(warning_labels)), cls="small mb-0", style="color:#854D0E;"),
+        cls="mt-4 p-3",
+        style="background:#FEF9C3; border:1px solid #FDE68A; border-radius:8px;",
+    )
+
+    section = CollapsibleSection(
+        "Regulatory measures",
+        "sec-valuation-regulatory",
+        Div(*warning_rows, style="padding:0 1rem;"),
+        initially_open=False,
+    )
+    return summary, section
+
+
 def FeedbackWidget(decision_id: str, decision_type: str):
     """Render a thumbs-up/down feedback widget with optional comment field.
 
@@ -1140,6 +1432,13 @@ def OriginState(data):
     taric_version = o.get("taric_version", "") or ""
     decided_at_raw = o.get("decided_at", "") or ""
     decided_at = str(decided_at_raw)[:19] if decided_at_raw else ""
+    banners = _render_origin_banners(data, o)
+    citations = _render_origin_citations(o)
+    non_preferential_result = (
+        _origin_get(data, o, "non_preferential_result")
+        or _origin_get(data, o, "non_preferential")
+    )
+    non_pref_panel = _render_non_preferential_result(non_preferential_result)
 
     # ORIG-002: Render tri-state status badge.
     # "status" is the canonical field; fall back to legacy qualifies_preferential for
@@ -1170,6 +1469,7 @@ def OriginState(data):
                     o.get("explanation", "No explanation provided."),
                     cls="text-slate-700 mb-4",
                 ),
+                *banners,
                 Div(
                     H6(t("results.applicable_rules"), cls="font-semibold text-sm mb-2"),
                     *[
@@ -1187,6 +1487,8 @@ def OriginState(data):
                 )
                 if o.get("applicable_rules")
                 else None,
+                non_pref_panel,
+                citations,
                 Div(
                     Span(
                         f"{model_id} · TARIC {taric_version} · {decided_at}" if model_id or taric_version or decided_at else "",
@@ -1221,6 +1523,7 @@ def ValuationState(data):
 
     breakdown = v.get("breakdown", {})
     steps = breakdown.get("steps", [])
+    regulatory_summary, regulatory_section = _render_valuation_regulatory_warnings(data, v)
 
     return Div(
         Div(
@@ -1280,6 +1583,7 @@ def ValuationState(data):
                 )
                 if steps
                 else P("No calculation steps recorded.", cls="text-muted small italic"),
+                regulatory_summary,
                 Div(
                     Div(
                         (f"Duty Rate: {v.get('duty_rate'):.2f}%"
@@ -1299,6 +1603,7 @@ def ValuationState(data):
                         else "mt-6 p-4 bg-amber-50 border border-amber-200 rounded-lg flex justify-between items-center"
                     ),
                 ),
+                regulatory_section,
                 Div(
                     Span(
                         f"{model_id} · TARIC {taric_version} · {decided_at}" if model_id or taric_version or decided_at else "",

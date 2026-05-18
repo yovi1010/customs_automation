@@ -200,6 +200,19 @@ class OriginConversationHandler:
                 input_prompt=prompt,
             )
 
+        if not self._has_classification(session):
+            session.origin_substage = OriginSubStage.ASK_TARGET_MARKET
+            prompt = self._build_product_or_taric_question(session.language)
+            return AssistantResponse(
+                stage=SessionStage.ORIGIN,
+                message="",
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=prompt,
+            )
+
         # Build OriginRequest from accumulated context
         request = self._build_origin_request(session)
 
@@ -314,14 +327,35 @@ class OriginConversationHandler:
         # and let the engine resolve the agreement
         return message.strip(), direction
 
+    def _has_classification(self, session: SessionState) -> bool:
+        """Return whether the session has a usable classification for origin."""
+        if session.classification and session.classification.taric_code:
+            return True
+        if session.item and session.item.taric_code:
+            return True
+        return False
+
+    def _get_origin_hs_code(self, session: SessionState) -> str:
+        """Return the six-digit HS code for origin requests.
+
+        Raises:
+            ValueError: If the session has no classification or item TARIC code.
+        """
+        raw_code = ""
+        if session.classification and session.classification.taric_code:
+            raw_code = session.classification.taric_code
+        elif session.item and session.item.taric_code:
+            raw_code = session.item.taric_code
+
+        clean_code = "".join(ch for ch in raw_code if ch.isdigit())
+        if len(clean_code) < 6:
+            raise ValueError("Origin determination requires a product classification or TARIC code.")
+        return clean_code[:6]
+
     def _build_origin_request(self, session: SessionState) -> OriginRequest:
         """Build OriginRequest from accumulated conversation context."""
         ctx = session.conversation_context
-        hs_code = (
-            session.classification.taric_code[:6]
-            if session.classification
-            else "0000.00"
-        )
+        hs_code = self._get_origin_hs_code(session)
 
         return OriginRequest(
             trade_direction=ctx.trade_direction or "import",
@@ -359,9 +393,9 @@ class OriginConversationHandler:
                 from customs_assistant.core.models import OriginResult
 
                 session.origin = OriginResult(
-                    hs_code=session.classification.taric_code[:6]
-                    if session.classification
-                    else "0000.00",
+                    hs_code=self._get_origin_hs_code(session)
+                    if self._has_classification(session)
+                    else "unknown",
                     agreement=result.agreement or "None",
                     status="likely_does_not_qualify",
                     confidence="high",
@@ -423,9 +457,9 @@ class OriginConversationHandler:
                     from customs_assistant.core.models import OriginResult
 
                     session.origin = OriginResult(
-                        hs_code=session.classification.taric_code[:6]
-                        if session.classification
-                        else "0000.00",
+                        hs_code=self._get_origin_hs_code(session)
+                        if self._has_classification(session)
+                        else "unknown",
                         agreement=result.agreement or "Unknown",
                         status="likely_qualifies"
                         if result.status
@@ -502,6 +536,18 @@ class OriginConversationHandler:
                 "**Внасяте в ЕС или изнасяте от ЕС?**\n\n_Например: 'внос' или 'износ'_"
             )
         return "**Are you importing into the EU or exporting from the EU?**\n\n_For example: 'import' or 'export'_"
+
+    def _build_product_or_taric_question(self, language: str) -> str:
+        """Build question asking for product classification before origin."""
+        if language == "bg":
+            return (
+                "За да определя произход, първо ми трябва продуктът или TARIC/HS кодът.\n\n"
+                "**Моля, опишете продукта за класиране или посочете TARIC код.**"
+            )
+        return (
+            "To determine origin, I first need the product classification.\n\n"
+            "**Please describe the product for classification or provide a TARIC/HS code.**"
+        )
 
     def _build_proof_question(self, result: OriginFlowResult, language: str) -> str:
         """Build question asking about proof of origin availability."""
