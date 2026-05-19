@@ -1,4 +1,4 @@
-"""Normalize official-style TARIC measure JSON into the runtime ingest contract."""
+"""Normalize official-style TARIC measure JSON/XML into the runtime ingest contract."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from customs_assistant.core.content.taric_measures import (  # noqa: E402
     TaricMeasureImportReport,
-    normalize_structured_taric_measure_payload,
+    normalize_structured_taric_measure_file,
 )
 
 
@@ -25,7 +25,7 @@ def main() -> int:
     """
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("inputs", nargs="+", help="Raw official-style TARIC JSON files")
+    parser.add_argument("inputs", nargs="+", help="Raw official-style TARIC JSON or XML files")
     parser.add_argument(
         "--output",
         required=True,
@@ -46,8 +46,7 @@ def main() -> int:
     reports: list[TaricMeasureImportReport] = []
     for input_file in args.inputs:
         path = Path(input_file)
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        result = normalize_structured_taric_measure_payload(payload, source=str(path))
+        result = normalize_structured_taric_measure_file(path)
         all_records.extend(result.records)
         reports.append(result.report)
 
@@ -93,6 +92,16 @@ def _combine_reports(reports: list[TaricMeasureImportReport]) -> dict[str, objec
         "proof_required_count": sum(report.proof_required_count for report in reports),
         "manufacturer_required_count": sum(
             report.manufacturer_required_count for report in reports
+        ),
+        "additional_code_count": sum(report.additional_code_count for report in reports),
+        "condition_count": sum(report.condition_count for report in reports),
+        "document_condition_count": sum(report.document_condition_count for report in reports),
+        "quota_metadata_count": sum(report.quota_metadata_count for report in reports),
+        "geographical_group_member_count": sum(
+            report.geographical_group_member_count for report in reports
+        ),
+        "geographical_exclusion_count": sum(
+            report.geographical_exclusion_count for report in reports
         ),
         "missing_regulation_count": sum(report.missing_regulation_count for report in reports),
         "missing_oj_reference_count": sum(
