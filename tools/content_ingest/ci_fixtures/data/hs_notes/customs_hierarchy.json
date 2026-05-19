@@ -1,0 +1,28 @@
+[
+  {
+    "section": "XI",
+    "title": "Textiles and textile articles",
+    "chapters": [
+      {
+        "number": "62",
+        "title": "Articles of apparel and clothing accessories, not knitted or crocheted",
+        "legal_notes": "Fixture legal note for Chapter 62 apparel classification.",
+        "explanatory_notes": "Fixture explanatory note covering woven overcoats and similar garments.",
+        "headings": [
+          {
+            "code": "6201",
+            "description": "Men's or boys' overcoats, car-coats, capes, cloaks and similar articles",
+            "explanatory_notes": "Fixture heading note for woven men's outerwear.",
+            "subheadings": [
+              {
+                "code": "6201.30",
+                "description": "Of man-made fibres",
+                "content": "Fixture subheading note for men's overcoats of man-made fibres."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

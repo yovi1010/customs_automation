@@ -1,0 +1,44 @@
+"""Tests for the cloud-safe regulatory content CI fixture."""
+
+from pathlib import Path
+
+from customs_assistant.core.content.builder import build_content_bundle
+from customs_assistant.core.content.validation import validate_content_bundle
+
+CI_FIXTURE_DATA_DIR = (
+    Path(__file__).resolve().parents[1]
+    / "tools"
+    / "content_ingest"
+    / "ci_fixtures"
+    / "data"
+)
+
+
+def test_ci_fixture_builds_a_valid_content_bundle(tmp_path: Path) -> None:
+    """CI fixtures exercise every required runtime content table."""
+    db_path, manifest_path = build_content_bundle(
+        output_dir=tmp_path / "bundle",
+        legacy_data_dir=CI_FIXTURE_DATA_DIR,
+        corpus_version="ci-fixture-test",
+    )
+
+    diagnostics = validate_content_bundle(
+        db_path=db_path,
+        manifest_path=manifest_path,
+        data_dir=CI_FIXTURE_DATA_DIR,
+    )
+
+    assert diagnostics.ok is True
+    assert diagnostics.corpus_version == "ci-fixture-test"
+    assert {check.table for check in diagnostics.table_checks} == {
+        "content_manifest",
+        "source_documents",
+        "nomenclature_nodes",
+        "explanatory_notes",
+        "taric_measures",
+        "trade_agreements",
+        "agreement_articles",
+        "origin_psr_rules",
+        "origin_core_rules",
+    }
+    assert diagnostics.source_checksum_checks
