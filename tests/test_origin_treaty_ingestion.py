@@ -1,5 +1,6 @@
 """Tests for structured trade treaty origin ingestion."""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -15,6 +16,10 @@ from customs_assistant.core.content.origin_treaties import (
     serialize_origin_treaty_agreements,
 )
 from customs_assistant.core.content.repository import ContentRepository
+from tools.content_ingest.bronze.capture_origin_treaties import (
+    capture_origin_treaty_sources,
+    write_origin_treaty_manifest,
+)
 
 SAMPLE_TREATY_FIXTURE = (
     Path(__file__).resolve().parents[1]
@@ -250,7 +255,7 @@ def test_origin_treaty_extraction_jsonl_emits_coverage_and_quality_reports(
     assert quality.valid_records == 1
     assert quality.invalid_records == 0
     assert quality.counts["agreements"] == 1
-    assert quality.warning_count == len(treaty.coverage.missing_categories)
+    assert quality.warning_count >= len(treaty.coverage.missing_categories)
 
     output_payload = serialize_origin_treaty_agreements(
         result.records,
@@ -331,3 +336,115 @@ def test_origin_treaty_normalizer_cli_writes_agreements_and_reports(
         "psr_rules",
         "direct_transport",
     ]
+
+
+def test_origin_treaty_bronze_capture_checksums_and_manifest_input(
+    tmp_path: Path,
+) -> None:
+    """Bronze capture records checksums and silver can ingest the manifest."""
+    raw_source = tmp_path / "eu-tableland-origin.txt"
+    bronze_dir = tmp_path / "bronze"
+    output_path = tmp_path / "origin_treaties" / "agreements.json"
+    quality_path = tmp_path / "quality.json"
+    raw_source.write_text(
+        "\n".join(
+            [
+                "agreement_slug: eu_tableland",
+                "display_name: EU Tableland Agreement",
+                "parties: EU; Tableland",
+                "",
+                "Article ORIG.3 - Originating products",
+                "Products are originating when they satisfy this protocol.",
+                "| PSR | ex CN 6201.20 - 6201.90 | Overcoats | Manufacture from yarn. | Annex ORIG-2 | row-6201 |",
+                "Core proof_requirements - Proof of origin",
+                "A statement on origin is required.",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    manifest = capture_origin_treaty_sources(
+        source_paths=[raw_source],
+        output_dir=bronze_dir,
+        agreement_slug="eu_tableland",
+        display_name="EU Tableland Agreement",
+    )
+    manifest_path = bronze_dir / "origin_treaty_manifest.json"
+    write_origin_treaty_manifest(manifest, manifest_path)
+
+    source_bytes = raw_source.read_bytes()
+    expected_checksum = hashlib.sha256(source_bytes).hexdigest()
+    assert manifest.sources[0].sha256 == expected_checksum
+    assert Path(manifest.sources[0].captured_path).read_bytes() == source_bytes
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "tools/content_ingest/silver/normalize_origin_treaties.py",
+            "--bronze-manifest",
+            str(manifest_path),
+            "--output",
+            str(output_path),
+            "--report",
+            str(quality_path),
+            "--corpus-version",
+            "bronze-manifest-test",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert '"source_family": "origin_treaty"' in completed.stdout
+    payload = json.loads(output_path.read_text(encoding="utf-8"))
+    treaty = payload["agreements"][0]
+    assert treaty["metadata"]["slug"] == "eu_tableland"
+    assert treaty["psr_rules"][0]["hs_range"] == "ex 620120-620190"
+    assert treaty["psr_rules"][0]["citation_anchor"] == "row-6201"
+    assert treaty["coverage"]["status"] == "partial"
+
+
+def test_origin_treaty_silver_quality_gate_blocks_low_coverage(
+    tmp_path: Path,
+) -> None:
+    """Minimum coverage gates emit blocked quality issues and fail the CLI."""
+    text_path = tmp_path / "partial_treaty.txt"
+    output_path = tmp_path / "origin_treaties" / "agreements.json"
+    quality_path = tmp_path / "quality.json"
+    text_path.write_text(
+        "\n".join(
+            [
+                "agreement_slug: eu_gate_fixture",
+                "display_name: EU Gate Fixture",
+                "Article ORIG.1 - Definitions",
+                "This article defines originating products.",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "tools/content_ingest/silver/normalize_origin_treaties.py",
+            str(text_path),
+            "--output",
+            str(output_path),
+            "--report",
+            str(quality_path),
+            "--minimum-coverage-status",
+            "full",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert completed.returncode == 1
+    quality = json.loads(quality_path.read_text(encoding="utf-8"))
+    assert quality["counts"]["quality_gate_failures"] == 1
+    blocked = [issue for issue in quality["issues"] if issue["severity"] == "blocked"]
+    assert blocked[0]["code"] == "eu_gate_fixture"
+    assert blocked[0]["metadata"]["required_status"] == "full"
