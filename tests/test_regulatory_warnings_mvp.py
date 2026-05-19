@@ -215,6 +215,10 @@ class TestDutyResultAndIntegration:
             assert result.rate == 5.0
             assert len(result.warnings) == 1
             assert result.warnings[0].measure_type_id == 552
+            assert len(result.measure_risks) == 1
+            assert result.measure_risks[0].risk_category == "add_cvd"
+            assert result.measure_risks[0].additional_code is not None
+            assert result.measure_risks[0].additional_code.required is True
 
     @pytest.mark.asyncio
     async def test_get_duty_rate_with_warnings_no_warnings(self):
@@ -227,6 +231,7 @@ class TestDutyResultAndIntegration:
 
             assert result.rate == 6.5
             assert len(result.warnings) == 0
+            assert result.measure_risks == []
 
     @pytest.mark.asyncio
     async def test_get_duty_rate_with_warnings_null_rate(self):
@@ -241,6 +246,41 @@ class TestDutyResultAndIntegration:
 
             assert result.rate is None
             assert len(result.warnings) == 1
+            assert result.measure_risks[0].risk_category == "quota"
+
+    @pytest.mark.asyncio
+    async def test_get_taric_measure_risks_maps_legacy_review_fields(self):
+        """Risk contracts normalize legacy warning field keys to stable contracts."""
+        service = TaricDutyService()
+
+        with patch.object(
+            service,
+            "get_regulatory_warnings",
+            new_callable=AsyncMock,
+            return_value=[
+                RegulatoryWarning(
+                    measure_type_id=122,
+                    label="Tariff-rate quota",
+                    risk_category="quota",
+                    quota_order_number="09.1234",
+                    licence_required=True,
+                    document_code="L001",
+                    review_fields=["quota_claim", "proof_or_licence", "manual_signoff"],
+                ),
+            ],
+        ):
+            risks = await service.get_taric_measure_risks("1701991000", "BR")
+
+        assert len(risks) == 1
+        assert risks[0].quota is not None
+        assert risks[0].quota.order_number == "09.1234"
+        assert risks[0].licence_or_restriction is not None
+        assert risks[0].licence_or_restriction.document_code == "L001"
+        assert risks[0].review_fields == [
+            "quota_claimed",
+            "proof_or_licence_present",
+            "manual_signoff",
+        ]
 
 
 class TestMeasureTypeConstants:

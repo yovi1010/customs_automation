@@ -1056,6 +1056,10 @@ class ValuationOrchestrator:
             # Surface regulatory warnings (ADD/CVD, quotas, prohibitions)
             if duty_result.warnings:
                 result.regulatory_warnings = duty_result.warnings
+                result.measure_risks = duty_result.measure_risks or [
+                    warning.to_measure_risk()
+                    for warning in duty_result.warnings
+                ]
                 for w in duty_result.warnings:
                     msg = (
                         f"WARNING: {w.label} (measure type {w.measure_type_id}) applies to "
