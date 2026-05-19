@@ -18,7 +18,7 @@ and generating a final `ValuationResult`.
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, TypeAlias
 
 from pydantic import BaseModel, Field, computed_field
 
@@ -96,6 +96,312 @@ class Citation(BaseModel):
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
 
 
+CustomsMetadataValue: TypeAlias = str | int | float | bool | None | list[object] | dict[str, object]
+ReviewSeverity: TypeAlias = Literal["info", "warning", "review_required", "blocked"]
+ReviewFieldKey: TypeAlias = Literal[
+    "manufacturer",
+    "additional_taric_code",
+    "proof_or_licence_present",
+    "quota_claimed",
+    "manual_signoff",
+    "review_comment",
+    "bom_components",
+    "supplier_declaration",
+    "direct_transport",
+    "manufacturing_notes",
+]
+EvidenceStatus: TypeAlias = Literal[
+    "present",
+    "missing",
+    "not_applicable",
+    "needs_review",
+    "conflicting",
+]
+OriginEvidenceType: TypeAlias = Literal[
+    "eur1",
+    "eur_med",
+    "rex",
+    "statement_on_origin",
+    "supplier_declaration",
+    "long_term_supplier_declaration",
+    "bom_component",
+    "input_hs_code",
+    "exw_value",
+    "manufacturing_statement",
+    "direct_transport",
+    "non_alteration",
+    "other",
+]
+TaricRiskCategory: TypeAlias = Literal[
+    "add_cvd",
+    "quota",
+    "restriction",
+    "licence",
+    "proof",
+    "other",
+]
+ContentCoverageStatus: TypeAlias = Literal["full", "partial", "metadata-only", "missing"]
+
+
+class AdditionalCodeRequirement(BaseModel):
+    """Additional TARIC code or manufacturer review requirement.
+
+    Args:
+        required: Whether declaration review must collect or confirm a code.
+        additional_code_type: TARIC additional code type such as A or C.
+        additional_code: Additional TARIC code supplied by the measure, if known.
+        description: Human-readable additional code description.
+        manufacturer_name: Manufacturer/exporting producer tied to the code.
+        evidence_status: Whether the current declaration evidence satisfies the requirement.
+        review_field: Review field key that UI/export layers should collect.
+        citation: Source citation supporting the requirement.
+    """
+
+    required: bool = False
+    additional_code_type: str | None = None
+    additional_code: str | None = None
+    description: str | None = None
+    manufacturer_name: str | None = None
+    evidence_status: EvidenceStatus = "not_applicable"
+    review_field: ReviewFieldKey = "additional_taric_code"
+    citation: Citation | None = None
+
+
+class QuotaExposure(BaseModel):
+    """Quota exposure and declaration evidence requirement.
+
+    Args:
+        exposed: Whether the goods may be covered by a quota measure.
+        order_number: TARIC quota order number.
+        balance: Available quota balance, when known.
+        unit: Quota balance unit.
+        claimed: Whether the declarant intends to claim the quota.
+        licence_required: Whether a licence/proof document is required.
+        evidence_status: Whether quota/licence evidence has been captured.
+        citation: Source citation supporting the quota exposure.
+    """
+
+    exposed: bool = False
+    order_number: str | None = None
+    balance: Decimal | None = None
+    unit: str | None = None
+    claimed: bool | None = None
+    licence_required: bool = False
+    evidence_status: EvidenceStatus = "not_applicable"
+    citation: Citation | None = None
+
+
+class LicenceOrRestrictionRequirement(BaseModel):
+    """Licence, proof, prohibition, or restriction requirement.
+
+    Args:
+        required: Whether declaration evidence must be reviewed.
+        requirement_type: Requirement category.
+        document_type_code: TARIC document type code, when supplied.
+        document_code: TARIC document/certificate code, when supplied.
+        document_description: Human-readable document requirement.
+        blocking: Whether the measure blocks approval until reviewed.
+        evidence_status: Whether the declaration currently satisfies the requirement.
+        citation: Source citation supporting the requirement.
+    """
+
+    required: bool = False
+    requirement_type: Literal["licence", "proof", "restriction", "prohibition", "condition", "other"] = "other"
+    document_type_code: str | None = None
+    document_code: str | None = None
+    document_description: str | None = None
+    blocking: bool = False
+    evidence_status: EvidenceStatus = "not_applicable"
+    citation: Citation | None = None
+
+
+class TaricMeasureRisk(BaseModel):
+    """Declaration-facing risk derived from one or more TARIC measures.
+
+    Args:
+        code: HS/CN/TARIC code covered by the risk.
+        measure_type_id: TARIC measure type ID, when known.
+        label: Human-readable measure label.
+        risk_category: Stable risk bucket for UI, batch review, and exports.
+        severity: User-facing severity.
+        origin_country: Country/geographical area scope of the risk.
+        valid_from: First date on which the risk applies.
+        valid_to: Final date on which the risk applies.
+        duty_expression: Raw duty expression.
+        regulation_id: Regulation identifier.
+        regulation_oj_ref: Official Journal reference.
+        source_url: Official source URL.
+        additional_code: Additional-code/manufacturer requirement.
+        quota: Quota exposure details.
+        licence_or_restriction: Licence, proof, or restriction requirement.
+        review_fields: Stable fields that reviewer UI/export layers should collect.
+        citations: Source citations supporting the risk.
+        metadata: Additional scalar or JSON-compatible source metadata.
+    """
+
+    code: str | None = None
+    measure_type_id: int | None = None
+    label: str
+    risk_category: TaricRiskCategory = "other"
+    severity: ReviewSeverity = "warning"
+    origin_country: str | None = None
+    valid_from: date | str | None = None
+    valid_to: date | str | None = None
+    duty_expression: str | None = None
+    regulation_id: str | None = None
+    regulation_oj_ref: str | None = None
+    source_url: str | None = None
+    additional_code: AdditionalCodeRequirement | None = None
+    quota: QuotaExposure | None = None
+    licence_or_restriction: LicenceOrRestrictionRequirement | None = None
+    review_fields: list[ReviewFieldKey] = Field(default_factory=list)
+    citations: list[Citation] = Field(default_factory=list)
+    metadata: dict[str, CustomsMetadataValue] = Field(default_factory=dict)
+
+
+class OriginEvidence(BaseModel):
+    """Evidence item used by preferential-origin workflows.
+
+    Args:
+        evidence_type: Stable origin evidence category.
+        status: Whether evidence is present, missing, conflicting, or needs review.
+        value: Extracted value or short statement.
+        country: Country associated with the evidence.
+        document_reference: File, page, certificate number, or section reference.
+        issuer: Exporter, supplier, manufacturer, or authority.
+        hs_code: Input/component HS code when the evidence is a BOM line.
+        component_description: Component or manufacturing input description.
+        exw_value: EXW value or input value tied to the evidence.
+        citation: Source citation or OCR reference.
+        notes: Reviewer-facing explanation.
+    """
+
+    evidence_type: OriginEvidenceType
+    status: EvidenceStatus = "needs_review"
+    value: str | None = None
+    country: str | None = None
+    document_reference: str | None = None
+    issuer: str | None = None
+    hs_code: str | None = None
+    component_description: str | None = None
+    exw_value: Decimal | None = None
+    citation: Citation | None = None
+    notes: str = ""
+
+
+class OriginEvidenceBundle(BaseModel):
+    """Grouped origin evidence captured from chat, OCR, or manual review.
+
+    Args:
+        proofs: Proof-of-origin documents such as EUR.1, REX, or statements on origin.
+        supplier_declarations: Supplier declaration evidence items.
+        bom_components: BOM/component evidence items.
+        manufacturing_notes: Manufacturing operation evidence.
+        direct_transport: Direct transport or non-alteration evidence.
+        missing_evidence: Required evidence categories not yet captured.
+        review_required: Whether customs staff must review before relying on origin.
+    """
+
+    proofs: list[OriginEvidence] = Field(default_factory=list)
+    supplier_declarations: list[OriginEvidence] = Field(default_factory=list)
+    bom_components: list[OriginEvidence] = Field(default_factory=list)
+    manufacturing_notes: list[OriginEvidence] = Field(default_factory=list)
+    direct_transport: OriginEvidence | None = None
+    missing_evidence: list[ReviewFieldKey | str] = Field(default_factory=list)
+    review_required: bool = False
+
+
+class AgreementCoverageReport(BaseModel):
+    """Agreement content coverage report for origin workflows.
+
+    Args:
+        agreement_slug: Canonical agreement slug.
+        display_name: Human-readable agreement name.
+        status: Overall content coverage status.
+        loaded_categories: Content categories found in the bundle.
+        missing_categories: Content categories absent or incomplete.
+        article_count: Number of agreement articles loaded.
+        psr_rule_count: Number of product-specific rule rows loaded.
+        core_rule_count: Number of core origin rule categories loaded.
+        source_count: Number of source documents behind the agreement.
+        content_manifest_version: Runtime content manifest version.
+        warnings: Data-quality or coverage warnings.
+        citations: Source citations supporting the coverage assessment.
+    """
+
+    agreement_slug: str
+    display_name: str = ""
+    status: ContentCoverageStatus
+    loaded_categories: list[str] = Field(default_factory=list)
+    missing_categories: list[str] = Field(default_factory=list)
+    article_count: int = 0
+    psr_rule_count: int = 0
+    core_rule_count: int = 0
+    source_count: int = 0
+    content_manifest_version: str = ""
+    warnings: list[str] = Field(default_factory=list)
+    citations: list[Citation] = Field(default_factory=list)
+
+
+class ContentQualityIssue(BaseModel):
+    """Single data-quality issue found during content ingestion.
+
+    Args:
+        severity: Issue severity.
+        source_family: Source family such as TARIC measures or origin treaty.
+        source_key: Source path, URL, record ID, or checksum key.
+        code: HS/CN/TARIC code, agreement slug, or other affected identifier.
+        message: Human-readable issue explanation.
+        citation: Source citation, when available.
+        metadata: Extra JSON-compatible diagnostic fields.
+    """
+
+    severity: ReviewSeverity = "warning"
+    source_family: str
+    source_key: str = ""
+    code: str | None = None
+    message: str
+    citation: Citation | None = None
+    metadata: dict[str, CustomsMetadataValue] = Field(default_factory=dict)
+
+
+class ContentQualityReport(BaseModel):
+    """Data-quality report emitted by ingestion and CI jobs.
+
+    Args:
+        source_family: Source family covered by the report.
+        corpus_version: Content corpus version.
+        generated_at: Report generation timestamp.
+        total_records: Number of records inspected.
+        valid_records: Number of records accepted.
+        invalid_records: Number of records rejected.
+        warning_count: Number of non-blocking warnings.
+        counts: Named counters for source-specific diagnostics.
+        issues: Structured data-quality issues.
+    """
+
+    source_family: str
+    corpus_version: str = ""
+    generated_at: datetime = Field(default_factory=datetime.now)
+    total_records: int = 0
+    valid_records: int = 0
+    invalid_records: int = 0
+    warning_count: int = 0
+    counts: dict[str, int] = Field(default_factory=dict)
+    issues: list[ContentQualityIssue] = Field(default_factory=list)
+
+    @computed_field  # type: ignore[misc]
+    @property
+    def blocking_issue_count(self) -> int:
+        """Return the number of blocking issues.
+
+        Returns:
+            Count of issues with ``blocked`` severity plus invalid records.
+        """
+
+        return self.invalid_records + sum(1 for issue in self.issues if issue.severity == "blocked")
+
+
 class LLMProvider(str, Enum):
     OPENAI = "openai"
     ANTHROPIC = "anthropic"
@@ -146,6 +452,10 @@ class ClassificationResult(BaseModel):
     bti_references: list["BTIDecision"] = Field(default_factory=list)
     ecj_rulings: list["ECJRuling"] = Field(default_factory=list)
     regulatory_warnings: list["RegulatoryWarning"] = Field(default_factory=list)
+    measure_risks: list[TaricMeasureRisk] = Field(
+        default_factory=list,
+        description="Structured TARIC risk contracts for ADD/CVD, quotas, and restrictions",
+    )
     needs_clarification: bool = False
     clarification_question: str | None = None
 
@@ -356,6 +666,14 @@ class OriginResult(BaseModel):
     tolerance: ToleranceInfo | None = None
     proof_of_origin: ProofOfOriginInfo | None = None
     insufficient_operations: list[str] = Field(default_factory=list)
+    evidence: OriginEvidenceBundle | None = Field(
+        default=None,
+        description="Structured proof, BOM, supplier declaration, and transport evidence",
+    )
+    agreement_coverage: AgreementCoverageReport | None = Field(
+        default=None,
+        description="Content coverage report for the agreement used in this result",
+    )
 
     # Warnings and disclaimers
     warnings: list[str] = Field(default_factory=list)
@@ -414,6 +732,7 @@ class OriginRequest(BaseModel):
     exw_price: Decimal | None = None
     consult_if_no_proof: bool | None = None  # Import only: user chose "Consult"
     direct_transport: bool | None = None  # MVP-205: Direct transport from partner country to EU
+    evidence: OriginEvidenceBundle | None = None
     language: str | None = None  # Language for PSR analysis (defaults to "en")
 
 
@@ -482,7 +801,10 @@ class RegulatoryWarning(BaseModel):
     measure_type_id: int = Field(..., description="TARIC measure type ID (e.g. 552 for anti-dumping)")
     label: str = Field(..., description="Human-readable label for the measure type")
     regulation_oj_ref: str | None = Field(default=None, description="OJ reference for the regulation")
-    manufacturer_required: bool = Field(default=False, description="Whether a manufacturer name is required for declaration")
+    manufacturer_required: bool = Field(
+        default=False,
+        description="Whether a manufacturer name is required for declaration",
+    )
     risk_category: str = Field(
         default="other",
         description="Risk bucket such as add_cvd, quota, restriction, licence, or other",
@@ -537,6 +859,124 @@ class RegulatoryWarning(BaseModel):
         default_factory=dict,
         description="Additional scalar metadata preserved from the content bundle",
     )
+
+    def to_measure_risk(self) -> TaricMeasureRisk:
+        """Convert a legacy warning into the shared TARIC risk contract.
+
+        Returns:
+            Structured declaration-facing TARIC measure risk.
+        """
+
+        citation = (
+            Citation(
+                source_type="taric_measure",
+                title=self.label,
+                citation=self.regulation_oj_ref or self.document_code or "",
+                url_or_path=self.source_url,
+                effective_date=_format_validity(self.valid_from, self.valid_to),
+                excerpt=self.summary or "",
+                confidence=1.0,
+            )
+            if self.regulation_oj_ref or self.document_code or self.source_url or self.summary
+            else None
+        )
+        additional_code = AdditionalCodeRequirement(
+            required=self.additional_code_required or self.manufacturer_required,
+            additional_code=self.additional_code,
+            manufacturer_name=(
+                self.metadata.get("manufacturer_name")
+                if isinstance(self.metadata.get("manufacturer_name"), str)
+                else None
+            ),
+            evidence_status="needs_review"
+            if self.additional_code_required or self.manufacturer_required
+            else "not_applicable",
+            citation=citation,
+        )
+        quota = QuotaExposure(
+            exposed=bool(self.quota_order_number),
+            order_number=self.quota_order_number,
+            licence_required=self.licence_required,
+            evidence_status="needs_review"
+            if self.quota_order_number or self.licence_required
+            else "not_applicable",
+            citation=citation,
+        )
+        licence_or_restriction = LicenceOrRestrictionRequirement(
+            required=self.licence_required or self.risk_category in {"restriction", "licence"},
+            requirement_type="licence"
+            if self.licence_required
+            else ("restriction" if self.risk_category == "restriction" else "other"),
+            document_type_code=self.document_type_code,
+            document_code=self.document_code,
+            document_description=self.document_description,
+            blocking=self.severity == "blocked",
+            evidence_status="needs_review"
+            if self.licence_required or self.risk_category in {"restriction", "licence"}
+            else "not_applicable",
+            citation=citation,
+        )
+        return TaricMeasureRisk(
+            measure_type_id=self.measure_type_id,
+            label=self.label,
+            risk_category=_normalize_risk_category(self.risk_category),
+            severity=_normalize_review_severity(self.severity),
+            origin_country=self.origin_country,
+            valid_from=self.valid_from,
+            valid_to=self.valid_to,
+            duty_expression=self.duty_expression,
+            regulation_oj_ref=self.regulation_oj_ref,
+            source_url=self.source_url,
+            additional_code=additional_code,
+            quota=quota,
+            licence_or_restriction=licence_or_restriction,
+            review_fields=[
+                field
+                for field in self.review_fields
+                if field in _REVIEW_FIELD_KEYS
+            ],
+            citations=[citation] if citation is not None else [],
+            metadata=dict(self.metadata),
+        )
+
+
+_REVIEW_FIELD_KEYS: set[str] = {
+    "manufacturer",
+    "additional_taric_code",
+    "proof_or_licence_present",
+    "quota_claimed",
+    "manual_signoff",
+    "review_comment",
+    "bom_components",
+    "supplier_declaration",
+    "direct_transport",
+    "manufacturing_notes",
+}
+
+
+def _format_validity(
+    valid_from: date | str | None,
+    valid_to: date | str | None,
+) -> str | None:
+    if valid_from and valid_to:
+        return f"{valid_from} to {valid_to}"
+    if valid_from:
+        return f"from {valid_from}"
+    if valid_to:
+        return f"until {valid_to}"
+    return None
+
+
+def _normalize_risk_category(value: str) -> TaricRiskCategory:
+    if value in {"add_cvd", "quota", "restriction", "licence", "proof", "other"}:
+        return value  # type: ignore[return-value]
+    return "other"
+
+
+def _normalize_review_severity(value: str) -> ReviewSeverity:
+    if value in {"info", "warning", "review_required", "blocked"}:
+        return value  # type: ignore[return-value]
+    return "warning"
 
 
 # ============================================================================
@@ -614,9 +1054,16 @@ class ValuationResult(BaseModel):
 
     # Regulatory warnings (ADD/CVD, quotas, prohibitions)
     regulatory_warnings: list[RegulatoryWarning] = Field(default_factory=list)
+    measure_risks: list[TaricMeasureRisk] = Field(
+        default_factory=list,
+        description="Structured TARIC risk contracts for ADD/CVD, quotas, and restrictions",
+    )
 
     # Duty expression (specific/compound duties parsed from TARIC)
-    duty_expression: Optional["DutyExpression"] = Field(default=None, description="Parsed DutyExpression for specific/compound duties")
+    duty_expression: Optional["DutyExpression"] = Field(
+        default=None,
+        description="Parsed DutyExpression for specific/compound duties",
+    )
 
     # MVP-207: Valuation conditions audit trail
     valuation_conditions: list["ValuationCondition"] = Field(
