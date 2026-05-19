@@ -25,7 +25,8 @@ dependencies = [
     "duckdb>=0.10.0",
     "mistralai>=1.0.0",
     "defusedxml",
-    "python-magic-bin>=0.4.4",
+    "python-magic>=0.4.27; platform_system != 'Windows'",
+    "python-magic-bin>=0.4.4; platform_system == 'Windows'",
     "python-fasthtml",
     "reportlab>=4.0",
 ]
