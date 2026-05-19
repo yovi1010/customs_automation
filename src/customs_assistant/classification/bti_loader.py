@@ -1,7 +1,4 @@
-"""
-BTI Database Loader
-Loads BTI CSV files into DuckDB for fast querying.
-"""
+"""BTI database loader and maintenance helpers."""
 
 import logging
 from pathlib import Path
@@ -15,23 +12,42 @@ class BTIDatabase:
     """Manages BTI decision database using DuckDB."""
 
     def __init__(self, db_path: str = "data/bti.duckdb", read_only: bool = False):
-        """
-        Initialize BTI database connection.
-        
+        """Initialize the BTI database connection.
+
         Args:
-            db_path: Path to DuckDB database file
-            read_only: Open database in read-only mode
+            db_path: Path to the DuckDB database file.
+            read_only: Whether to open the database in read-only mode.
+
+        Raises:
+            duckdb.IOException: If a writable database cannot be created.
         """
         self.db_path = db_path
-        if not read_only:
-            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        self.conn = duckdb.connect(db_path, read_only=read_only)
-        logger.info(f"Connected to BTI database: {db_path} (read_only={read_only})")
+        self.read_only = read_only
+
+        resolved_path = Path(db_path)
+        connect_path = db_path
+
+        if read_only and not resolved_path.exists():
+            logger.warning(
+                "BTI database missing at %s; using in-memory empty database.",
+                resolved_path,
+            )
+            connect_path = ":memory:"
+        elif not read_only:
+            resolved_path.parent.mkdir(parents=True, exist_ok=True)
+
+        connection_read_only = read_only and connect_path != ":memory:"
+        self.conn = duckdb.connect(connect_path, read_only=connection_read_only)
+        logger.info(
+            "Connected to BTI database: %s (read_only=%s)",
+            connect_path,
+            connection_read_only,
+        )
 
     def load_csvs(self, csv_dir: str, force_reload: bool = False):
         """
         Load all BTI CSV files into database.
-        
+
         Args:
             csv_dir: Directory containing BTI CSV files
             force_reload: If True, drop existing table and reload
@@ -60,8 +76,8 @@ class BTIDatabase:
 
             # Load all CSVs into single table
             self.conn.execute(f"""
-                CREATE TABLE bti AS 
-                SELECT 
+                CREATE TABLE bti AS
+                SELECT
                     BTI_REFERENCE,
                     ISSUING_COUNTRY,
                     START_DATE_OF_VALIDITY,
@@ -95,7 +111,7 @@ class BTIDatabase:
     def update_daily(self, new_csv_path: str):
         """
         Append new BTI decisions from daily update file.
-        
+
         Args:
             new_csv_path: Path to new CSV file with daily updates
         """
@@ -104,7 +120,7 @@ class BTIDatabase:
         # Match the schema from load_csvs (including source_file column)
         self.conn.execute(f"""
             INSERT INTO bti
-            SELECT 
+            SELECT
                 BTI_REFERENCE,
                 ISSUING_COUNTRY,
                 START_DATE_OF_VALIDITY,
@@ -134,7 +150,7 @@ class BTIDatabase:
         """Get database statistics."""
         try:
             stats = self.conn.execute("""
-                SELECT 
+                SELECT
                     COUNT(*) as total,
                     COUNT(DISTINCT ISSUING_COUNTRY) as countries,
                     COUNT(DISTINCT NOMENCLATURE_CODE) as unique_codes,
