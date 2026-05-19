@@ -32,6 +32,7 @@
         "primary": "Primary",
         "supporting": "Supporting",
         "complete": "Complete!",
+        "failed": "Processing failed",
         "processing_docs": "Processing documents...",
         "qualifies_preference": "✓ QUALIFIES FOR PREFERENCE",
         "does_not_qualify": "✗ DOES NOT QUALIFY",
@@ -265,6 +266,13 @@
         "approve_selected": "Approve Selected",
         "excel": "Excel",
         "summary": "Summary:",
-        "review_extracted": "Review {total} Extracted Items"
+        "review_extracted": "Review {total} Extracted Items",
+        "empty_goods_title": "No goods line items extracted",
+        "empty_goods_body": "The system did not find declarable product lines in the uploaded document. Freight, transport, service, and vehicle rows are intentionally excluded from TARIC classification.",
+        "empty_goods_commercial_invoice": "Upload the commercial invoice or packing list that contains the actual goods.",
+        "empty_goods_review_ocr": "Go back and correct the OCR text if product lines were missed.",
+        "empty_goods_transport_note": "Keep freight invoices as supporting documents for valuation, not as the primary invoice.",
+        "empty_goods_start_over": "Upload documents",
+        "empty_goods_back": "Back to OCR"
     }
 }

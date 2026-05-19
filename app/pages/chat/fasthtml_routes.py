@@ -943,6 +943,11 @@ def _origin_get(data, origin, key, default=None):
     if key in origin_data:
         return origin_data.get(key, default)
 
+    if key == "direct_transport":
+        evidence = _as_dict(origin_data.get("evidence"))
+        if evidence and evidence.get("direct_transport") is not None:
+            return evidence.get("direct_transport")
+
     flow = page_data.get("origin_flow") or page_data.get("flow_result") or {}
     if isinstance(flow, dict) and key in flow:
         return flow.get(key, default)
@@ -1016,13 +1021,19 @@ def _render_origin_banners(data, origin):
     if direct_transport is not None or transport_note:
         if isinstance(direct_transport, dict):
             transport_value = direct_transport.get("status") or direct_transport.get("value")
-            transport_note = transport_note or direct_transport.get("note") or direct_transport.get("explanation")
+            transport_note = (
+                transport_note
+                or direct_transport.get("notes")
+                or direct_transport.get("note")
+                or direct_transport.get("explanation")
+            )
         else:
             transport_value = direct_transport
-        if transport_value is True:
+        normalized_transport_value = str(transport_value).strip().lower()
+        if transport_value is True or normalized_transport_value in {"present", "confirmed", "yes", "true"}:
             title, tone, icon = "Direct transport confirmed", "success", "bi-truck"
             body = transport_note or "Goods are indicated as transported directly or under customs control."
-        elif transport_value is False:
+        elif transport_value is False or normalized_transport_value in {"missing", "needs_review", "not confirmed", "no", "false"}:
             title, tone, icon = "Direct transport not confirmed", "warning", "bi-exclamation-triangle"
             body = transport_note or "Preferential treatment may require evidence of non-manipulation or customs control during transit."
         else:

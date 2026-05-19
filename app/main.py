@@ -1336,10 +1336,21 @@ def get(job_id: str):
     job = batch_processor.get_job(job_id)
     if not job:
         return UploadProgressContainer(
-            job_id, status_text="Job not found...", completed=True
+            job_id,
+            status_text="This batch job could not be found. Start a new upload if the session was reset.",
+            completed=True,
+            failed=True,
         )
 
     if job.status == JobStatus.COMPLETE:
+        if job.total_items == 0 and not job.items:
+            return Div(
+                id="upload-progress-container",
+                hx_get=f"/batch/review/{job_id}",
+                hx_trigger="load",
+                hx_target="#batch-view",
+                hx_swap="innerHTML",
+            )
         # Show the success state (checkmark + green bar). The component itself
         # triggers a load-delayed HTMX request that swaps in the ReviewTable
         # after 600 ms (Ticket 3.2).
@@ -1350,14 +1361,15 @@ def get(job_id: str):
         )
     elif job.status == JobStatus.ERROR:
         return UploadProgressContainer(
-            job_id, status_text=f"Error: {job.error}", completed=True
+            job_id,
+            status_text=job.error or "The batch job failed before producing results.",
+            completed=True,
+            failed=True,
         )
 
     # As soon as items are extracted, switch to the progressive table immediately
     # rather than waiting for the job to complete first.
     if job.total_items > 0:
-        from fasthtml.common import Div
-
         return Div(
             id="upload-progress-container",
             hx_get=f"/batch/review/{job_id}",

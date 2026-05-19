@@ -229,6 +229,10 @@ class BatchProcessor:
                     currency=raw.get("currency", "EUR"),
                     incoterm=raw.get("incoterm"),
                     origin_country=raw.get("origin_country"),
+                    missing_information=list(raw.get("missing_information", []) or []),
+                    manual_signoff_required=bool(
+                        raw.get("manual_signoff_required", False)
+                    ),
                 )
                 logger.debug(
                     f"Extracted item {i}: desc='{item.description[:80]}', "

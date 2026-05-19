@@ -125,6 +125,29 @@ CUSTOMS_VALUATION_PROVIDER=openai
 CUSTOMS_VALUATION_MODEL=gpt-5-mini
 ```
 
+### DeepSeek (Low-Cost Text Models)
+
+DeepSeek is supported through its OpenAI-compatible API for text-based tasks.
+Use `deepseek-v4-flash` for classification, origin, valuation, and batch text
+extraction. Vision/image inputs are not supported by the current DeepSeek
+adapter.
+
+```bash
+DEEPSEEK_API_KEY=your_deepseek_api_key_here
+
+CUSTOMS_CLASSIFICATION_PROVIDER=deepseek
+CUSTOMS_CLASSIFICATION_MODEL=deepseek-v4-flash
+
+CUSTOMS_ORIGIN_PROVIDER=deepseek
+CUSTOMS_ORIGIN_MODEL=deepseek-v4-flash
+
+CUSTOMS_VALUATION_PROVIDER=deepseek
+CUSTOMS_VALUATION_MODEL=deepseek-v4-flash
+
+# Optional: if you need a non-default endpoint
+# DEEPSEEK_BASE_URL=https://api.deepseek.com
+```
+
 ### Mock LLM (Zero-Cost Development & Testing)
 
 Set `CUSTOMS_USE_MOCK_LLM=true` to replace all LLM calls with instant pre-defined responses — no API keys required.

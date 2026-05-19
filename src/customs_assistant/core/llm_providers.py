@@ -1,6 +1,6 @@
 """
 Multi-provider LLM abstraction layer.
-Supports OpenAI, Anthropic, and Google Gemini.
+Supports OpenAI, DeepSeek, Anthropic, and Google Gemini.
 """
 
 import asyncio
@@ -208,6 +208,81 @@ class OpenAIProvider(BaseLLMProvider):
 
         response = await self.client.chat.completions.create(**kwargs)
         return response.choices[0].message.content
+
+    async def close(self):
+        await self.client.close()
+
+
+class DeepSeekProvider(BaseLLMProvider):
+    """DeepSeek API provider via its OpenAI-compatible chat endpoint."""
+
+    def __init__(self, model: str = "deepseek-v4-flash"):
+        from openai import AsyncOpenAI
+
+        api_key = os.getenv("DEEPSEEK_API_KEY")
+        if not api_key:
+            raise ValueError("DEEPSEEK_API_KEY is required to use the DeepSeek provider.")
+
+        base_url = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+        self.client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+        self.model = model
+        self.base_url = base_url
+
+    async def generate(
+        self,
+        prompt: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        max_tokens: int = 4096,
+        json_mode: bool = False,
+        tools: list | None = None,
+    ) -> str:
+        messages: list[dict[str, object]] = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
+        return await self._call_with_retry(
+            self._generate_chat,
+            messages,
+            temperature,
+            max_tokens,
+            json_mode,
+            tools,
+        )
+
+    async def _generate_chat(
+        self,
+        messages: list[dict[str, object]],
+        temperature: float,
+        max_tokens: int,
+        json_mode: bool,
+        tools: list | None,
+    ) -> str:
+        kwargs: dict[str, object] = {
+            "model": self.model,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
+        if json_mode:
+            kwargs["response_format"] = {"type": "json_object"}
+        if tools:
+            kwargs["tools"] = tools
+        response = await self.client.chat.completions.create(**kwargs)
+        return response.choices[0].message.content
+
+    async def generate_with_image(
+        self,
+        prompt: str,
+        image_base64: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        json_mode: bool = False,
+    ) -> str:
+        raise ValueError(
+            "DeepSeek text models do not support image inputs in this repository. "
+            "Use a text-only workflow or switch the task to a vision-capable provider."
+        )
 
     async def close(self):
         await self.client.close()
@@ -464,6 +539,8 @@ def get_llm_provider(
         match provider:
             case LLMProvider.OPENAI:
                 client = OpenAIProvider(model=model)
+            case LLMProvider.DEEPSEEK:
+                client = DeepSeekProvider(model=model)
             case LLMProvider.ANTHROPIC:
                 client = AnthropicProvider(model=model)
             case LLMProvider.GOOGLE:

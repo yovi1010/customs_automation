@@ -1,10 +1,11 @@
 # Cost-Saving Guide: Reducing LLM API Costs
 
-This guide explains how to significantly reduce or eliminate LLM API costs in the Customs Assistant through three strategies:
+This guide explains how to significantly reduce or eliminate LLM API costs in the Customs Assistant through four strategies:
 
 1. **Mock Provider** - Zero cost, for testing/CI
 2. **Ollama (Local LLMs)** - Zero cost, requires local setup
-3. **Local ECJ Search** - 90% cheaper than web search
+3. **DeepSeek (API)** - Lower-cost text models for production-like flows
+4. **Local ECJ Search** - 90% cheaper than web search
 
 ---
 
@@ -15,6 +16,7 @@ This guide explains how to significantly reduce or eliminate LLM API costs in th
 | **Mock** | $0 | Instant | Fixed patterns | Unit tests, CI/CD |
 | **Ollama (llama3.2)** | $0 | Medium | Good | Development, offline use |
 | **Ollama (phi4)** | $0 | Slow | Excellent | High-quality local use |
+| **DeepSeek v4 Flash** | Low | Fast | Good | Text-heavy production flows |
 | **OpenAI GPT-5-mini** | $0.005/call | Fast | Very Good | Production (default) |
 | **Google Gemini + Search** | $0.02/call | Medium | Good | ECJ web search (expensive) |
 
@@ -133,7 +135,35 @@ export CUSTOMS_LLM_PROVIDER=ollama
 
 ---
 
-## 3. Local ECJ Search (90% Cheaper)
+## 3. DeepSeek API (Low-Cost Text Models)
+
+DeepSeek is a good middle ground when you want lower API cost than premium
+providers but still need reliable structured JSON for text workflows.
+
+### Configuration
+
+```bash
+export DEEPSEEK_API_KEY=your_deepseek_api_key_here
+
+export CUSTOMS_CLASSIFICATION_PROVIDER=deepseek
+export CUSTOMS_CLASSIFICATION_MODEL=deepseek-v4-flash
+
+export CUSTOMS_ORIGIN_PROVIDER=deepseek
+export CUSTOMS_ORIGIN_MODEL=deepseek-v4-flash
+
+export CUSTOMS_VALUATION_PROVIDER=deepseek
+export CUSTOMS_VALUATION_MODEL=deepseek-v4-flash
+```
+
+### Notes
+
+- Best fit for text-based classification, origin, valuation, and batch parsing.
+- Not suitable for image-based workflows in this repository.
+- OCR for scanned PDFs still depends on Mistral or local text extraction.
+
+---
+
+## 4. Local ECJ Search (90% Cheaper)
 
 The ECJ (European Court of Justice) search can use:
 

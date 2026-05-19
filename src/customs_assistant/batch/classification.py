@@ -324,7 +324,9 @@ class BatchClassifier:
         item.origin_country = item.origin_country or (
             ocr_fields.country_of_dispatch or ocr_fields.seller_country or ""
         )
-        item.missing_information = batch_result.missing_information
+        for missing_field in batch_result.missing_information:
+            if missing_field not in item.missing_information:
+                item.missing_information.append(missing_field)
         item.origin_evidence = ocr_fields.evidence
         item.origin_citations = ocr_fields.citations
         if ocr_fields.direct_transport_evidence:

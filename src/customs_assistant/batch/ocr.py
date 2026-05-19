@@ -1,7 +1,9 @@
 import base64
+import html
 import io
 import json
 import logging
+import re
 from datetime import date, datetime
 from typing import Any
 
@@ -29,6 +31,34 @@ logger = logging.getLogger(__name__)
 
 class DocumentExtractor:
     """Extracts text and structured data from uploaded invoices."""
+
+    _TRANSPORT_PRODUCT_LABEL_RE = re.compile(r"\b(?:produkt|product)\b", re.IGNORECASE)
+    _TRANSPORT_PRODUCT_TAIL_RE = re.compile(
+        r"\b(?:produkt|product)\b\s*[:\-]?\s*(?P<description>.+)",
+        re.IGNORECASE,
+    )
+    _TRANSPORT_STOP_TERMS = (
+        "fracht",
+        "freight",
+        "transport",
+        "lkw",
+        "truck",
+        "aufl",
+        "cont",
+        "container",
+        "gewicht",
+        "weight",
+        "betrag",
+        "amount",
+        "netto",
+        "brutto",
+        "umsatzsteuer",
+        "lade-nr",
+        "ref.nr",
+        "auftragsnr",
+        "von:",
+        "nach:",
+    )
 
     def _extract_pdf_text(self, content: bytes) -> str:
         """Extract text from PDF bytes."""
@@ -62,6 +92,123 @@ class DocumentExtractor:
         except Exception as e:
             logger.error(f"Excel extraction failed: {e}")
             return ""
+
+    def _normalize_ocr_text(self, text_content: str) -> str:
+        """Convert OCR HTML/markdown fragments into line-oriented plain text.
+
+        Args:
+            text_content: Raw OCR text, possibly containing HTML table tags.
+
+        Returns:
+            Plain text with table rows and line breaks preserved where possible.
+        """
+
+        text = re.sub(r"(?i)<br\s*/?>", "\n", text_content)
+        text = re.sub(r"(?i)</tr\s*>", "\n", text)
+        text = re.sub(r"(?i)</td\s*>", " ", text)
+        text = re.sub(r"(?i)<[^>]+>", " ", text)
+        text = html.unescape(text).replace("\xa0", " ")
+        text = re.sub(r"[ \t]+", " ", text)
+        text = re.sub(r"\n\s+", "\n", text)
+        return text.strip()
+
+    def _clean_transport_product_description(self, raw_description: str) -> str | None:
+        """Clean a product descriptor found inside a transport invoice row.
+
+        Args:
+            raw_description: Text following a product label.
+
+        Returns:
+            A goods description, or None when the candidate is not classifiable goods.
+        """
+
+        description = re.sub(r"\s+", " ", raw_description).strip(" :-")
+        description = re.sub(
+            r"\b(?:gewicht|weight|fracht|freight|betrag|amount|netto)\b.*$",
+            "",
+            description,
+            flags=re.IGNORECASE,
+        )
+        description = re.sub(
+            r"\b\d{1,3}(?:[.,]\d{2})?\s*(?:EUR|USD|GBP|BGN)\b.*$",
+            "",
+            description,
+            flags=re.IGNORECASE,
+        )
+        description = re.sub(
+            r"^\d+(?:[.,]\d+)?\s*(?:EWP|PAL|PK|CT|COLLI|KOLLI|PCS|PCE|STK|KRT|BOX|CARTONS?|PALETTEN?)?\s*",
+            "",
+            description,
+            flags=re.IGNORECASE,
+        ).strip(" :-")
+        description = re.sub(
+            r"^(?:EWP|PAL|PK|CT|COLLI|KOLLI|PCS|PCE|STK|KRT|BOX|CARTONS?|PALETTEN?)\s+",
+            "",
+            description,
+            flags=re.IGNORECASE,
+        ).strip(" :-")
+
+        if len(description) < 3 or not re.search(r"[A-Za-zÀ-ž]", description):
+            return None
+
+        lowered = description.lower()
+        if any(term in lowered for term in self._TRANSPORT_STOP_TERMS):
+            return None
+
+        return description
+
+    def _extract_transport_goods_items(self, text_content: str) -> list[dict[str, object]]:
+        """Extract goods descriptors from transport invoices when LLM extraction is empty.
+
+        Transport/freight invoices can name the shipped goods without being the
+        commercial invoice. In that case the goods should remain classifiable,
+        but the freight amount must not be reused as the goods value.
+
+        Args:
+            text_content: OCR text used for extraction.
+
+        Returns:
+            Deduplicated item dictionaries suitable for the batch pipeline.
+        """
+
+        normalized_text = self._normalize_ocr_text(text_content)
+        currency_match = re.search(r"\b(EUR|USD|GBP|BGN|CHF|TRY)\b", normalized_text)
+        currency = currency_match.group(1) if currency_match else "EUR"
+        items: list[dict[str, object]] = []
+        seen: set[str] = set()
+
+        for line in normalized_text.splitlines():
+            if not self._TRANSPORT_PRODUCT_LABEL_RE.search(line):
+                continue
+            match = self._TRANSPORT_PRODUCT_TAIL_RE.search(line)
+            if not match:
+                continue
+            description = self._clean_transport_product_description(
+                match.group("description")
+            )
+            if description is None:
+                continue
+
+            key = description.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append(
+                {
+                    "description": description,
+                    "value": None,
+                    "currency": currency,
+                    "incoterm": None,
+                    "origin_country": None,
+                    "missing_information": [
+                        "Commercial invoice value missing; product detected from transport/freight document.",
+                        "Review commercial invoice, quantity, and goods value before valuation.",
+                    ],
+                    "manual_signoff_required": True,
+                }
+            )
+
+        return items
 
     async def _extract_with_mistral_ocr(self, content: bytes, max_retries: int = 3) -> str:
         """Extract text from PDF using Mistral OCR with retry for transient errors."""
@@ -131,13 +278,17 @@ class DocumentExtractor:
         - "invoice_date": string (date in DD-MM-YYYY format, extracted from the document header/metadata)
         - "items": a list of objects, each with:
           - "description": string (detailed product description)
-          - "value": number (unit price * quantity, or total line value)
+          - "value": number or null (unit price * quantity, or total line value)
           - "currency": string (ISO code, e.g., EUR, USD)
           - "incoterm": string (if available, e.g., CIF, FOB)
           - "origin_country": string (ISO 2 code if available, e.g., CN, US)
+          - "missing_information": list of strings (only if a required data point is missing)
         
         IMPORTANT: Only extract physical GOODS line items (products, merchandise).
         Do NOT extract transport/freight charges, shipping costs, or vehicle/truck references as items.
+        If a freight/transport document names the physical shipped goods, extract that goods
+        descriptor, set "value" to null, and add missing_information explaining that the
+        commercial invoice value is missing. Never use a freight charge as goods value.
         If the file is an image, extract purely from visual data.
         JSON ONLY. No markdown formatting.
         """
@@ -261,6 +412,16 @@ class DocumentExtractor:
                     logger.info(f"Extracted invoice date: {invoice_date.isoformat()}")
                 except ValueError:
                     logger.warning(f"Could not parse invoice date '{raw_date}', falling back to today")
+
+            if not data.get("items") and text_content:
+                fallback_items = self._extract_transport_goods_items(text_content)
+                if fallback_items:
+                    logger.warning(
+                        "LLM extraction returned no goods; recovered %d goods descriptor(s) "
+                        "from transport/freight document text",
+                        len(fallback_items),
+                    )
+                    data["items"] = fallback_items
 
             return data.get("items", []), invoice_date
 

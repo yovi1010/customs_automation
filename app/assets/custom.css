@@ -2700,6 +2700,12 @@ a.navbar-brand-custom {
     transition: none !important;
 }
 
+.vibe-batch-progress-fill.error {
+    background: #991B1B !important;
+    width: 100% !important;
+    transition: none !important;
+}
+
 @keyframes vibe-progress-slide {
     0% {
         transform: translateX(-100%);
@@ -2712,6 +2718,13 @@ a.navbar-brand-custom {
 .vibe-batch-success-icon {
     font-size: 3rem !important;
     color: #166534 !important;
+    margin-bottom: 1.5rem !important;
+    line-height: 1 !important;
+}
+
+.vibe-batch-error-icon {
+    font-size: 3rem !important;
+    color: #991B1B !important;
     margin-bottom: 1.5rem !important;
     line-height: 1 !important;
 }
@@ -3578,6 +3591,45 @@ a.navbar-brand-custom {
 .ag-grid-container {
     flex: 1 !important;
     min-height: 0 !important;
+}
+
+.vibe-empty-state-card {
+    width: 100% !important;
+    max-width: 720px !important;
+    margin: auto !important;
+    padding: 48px 32px !important;
+    text-align: center !important;
+}
+
+.vibe-empty-state-icon {
+    width: 48px !important;
+    height: 48px !important;
+    margin: 0 auto 16px !important;
+    border-radius: 8px !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    background: #FEF9C3 !important;
+    color: #854D0E !important;
+    font-size: 1.25rem !important;
+}
+
+.vibe-empty-state-steps {
+    display: grid !important;
+    gap: 8px !important;
+    text-align: left !important;
+}
+
+.vibe-empty-state-step {
+    display: flex !important;
+    align-items: flex-start !important;
+    padding: 12px 16px !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    color: #334155 !important;
+    background: #F8FAFC !important;
+    font-size: 0.875rem !important;
+    line-height: 1.5 !important;
 }
 
 /* ============================================

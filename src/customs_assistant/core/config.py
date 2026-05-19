@@ -15,6 +15,7 @@ load_dotenv()
 class LLMProvider(str, Enum):
     """Supported LLM providers."""
     OPENAI = "openai"
+    DEEPSEEK = "deepseek"
     ANTHROPIC = "anthropic"
     GOOGLE = "google"
     MOCK = "mock"  # For testing without API costs
@@ -53,6 +54,8 @@ class CustomsConfig(BaseModel):
     Override via environment variables:
     - CUSTOMS_CLASSIFICATION_PROVIDER=openai
     - CUSTOMS_CLASSIFICATION_MODEL=gpt-5-mini
+    - CUSTOMS_CLASSIFICATION_PROVIDER=deepseek
+    - CUSTOMS_CLASSIFICATION_MODEL=deepseek-v4-flash
     - CUSTOMS_ECJ_PROVIDER=google
     - CUSTOMS_ECJ_MODEL=gemini-3-flash-preview
     - CUSTOMS_ORIGIN_PROVIDER=openai

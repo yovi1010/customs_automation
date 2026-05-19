@@ -107,3 +107,43 @@ async def test_extract_items_image_not_ocr_verified_injects_context(mock_llm_pro
         prompt_sent = args[0]
         assert "USER INSTRUCTIONS" in prompt_sent
         assert "Additional context from user:" in prompt_sent
+
+
+@pytest.mark.asyncio
+async def test_transport_invoice_goods_descriptor_fallback():
+    """Transport invoices can still provide classifiable goods descriptors."""
+
+    provider = MagicMock()
+    provider.generate = AsyncMock(return_value=json.dumps({
+        "invoice_date": "12-03-2019",
+        "items": [],
+    }))
+    extractor = DocumentExtractor()
+    transport_invoice_text = """
+    <table>
+    <tr><td>Produkt</td><td>0 EWP Zitrusfrüchte</td><td>Gewicht 0 / 0</td></tr>
+    <tr><td>Fracht</td><td></td><td>1.850,00 EUR o</td></tr>
+    </table>
+    <table>
+    <tr><td>Produkt 33 EWP Zitrusfrüchte Gewicht 0 / 0 750,00 EUR o</td></tr>
+    </table>
+    """
+    invoice = UploadedInvoice(
+        filename="transport.pdf",
+        file_type="pdf",
+        raw_content=b"unused",
+        additional_context=transport_invoice_text,
+        ocr_verified=True,
+    )
+
+    with patch("customs_assistant.batch.ocr.get_llm_provider", return_value=provider), \
+         patch("customs_assistant.batch.ocr.get_valuation_config"):
+        items, invoice_date = await extractor.extract_items(invoice)
+
+    assert invoice_date.isoformat() == "2019-03-12"
+    assert len(items) == 1
+    assert items[0]["description"] == "Zitrusfrüchte"
+    assert items[0]["value"] is None
+    assert items[0]["currency"] == "EUR"
+    assert items[0]["manual_signoff_required"] is True
+    assert "Commercial invoice value missing" in " ".join(items[0]["missing_information"])

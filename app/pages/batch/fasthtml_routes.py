@@ -1701,6 +1701,72 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
 """
 
 
+def NoExtractedGoodsState(job_id: str) -> object:
+    """Render the completed-batch state when no declarable goods were found.
+
+    Args:
+        job_id: Batch job identifier used by export/review routes.
+
+    Returns:
+        FastHTML component explaining the blocked review state.
+    """
+    return Div(
+        WorkflowHeader("review"),
+        Div(
+            Div(
+                Div(
+                    I(cls="bi bi-exclamation-triangle-fill"),
+                    cls="vibe-empty-state-icon",
+                ),
+                H3(
+                    t("batch.empty_goods_title"),
+                    cls="h5 font-semibold mb-2 text-slate-900",
+                ),
+                P(
+                    t("batch.empty_goods_body"),
+                    cls="text-slate-600 mb-4",
+                ),
+                Div(
+                    Div(
+                        I(cls="bi bi-receipt text-primary me-2"),
+                        Span(t("batch.empty_goods_commercial_invoice")),
+                        cls="vibe-empty-state-step",
+                    ),
+                    Div(
+                        I(cls="bi bi-pencil-square text-primary me-2"),
+                        Span(t("batch.empty_goods_review_ocr")),
+                        cls="vibe-empty-state-step",
+                    ),
+                    Div(
+                        I(cls="bi bi-truck text-primary me-2"),
+                        Span(t("batch.empty_goods_transport_note")),
+                        cls="vibe-empty-state-step",
+                    ),
+                    cls="vibe-empty-state-steps mb-4",
+                ),
+                Div(
+                    A(
+                        I(cls="bi bi-arrow-left me-1"),
+                        t("batch.empty_goods_start_over"),
+                        href="/batch",
+                        cls="vibe-batch-export-btn",
+                    ),
+                    Button(
+                        I(cls="bi bi-arrow-counterclockwise me-1"),
+                        t("batch.empty_goods_back"),
+                        cls="vibe-batch-export-btn",
+                        onclick="history.back()",
+                    ),
+                    cls="d-flex justify-content-center gap-2 flex-wrap",
+                ),
+                cls="vibe-empty-state-card",
+            ),
+            cls="review-table-card animate-in workflow-content",
+            id="review-table-container",
+        ),
+    )
+
+
 def ReviewTable(
     job_id: str,
     items: list,
@@ -2432,7 +2498,12 @@ def OcrLoadingContainer():
 
 
 def UploadProgressContainer(
-    job_id, progress=0, status_text="Starting...", completed=False, success=False
+    job_id,
+    progress=0,
+    status_text="Starting...",
+    completed=False,
+    success=False,
+    failed=False,
 ):
     """Vibe-styled processing screen with centered spinner and pulsing progress.
 
@@ -2456,12 +2527,18 @@ def UploadProgressContainer(
     else:
         poll_attrs = {}
 
-    # Icon: spinning circle while in-progress; static checkmark on success
+    # Icon: spinning circle while in-progress; static terminal icons on completion.
     if success:
         icon = I(cls="bi bi-check-circle-fill vibe-batch-success-icon")
         title = t("status.complete")
         title_style = "color: #166534;"
         fill_cls = "vibe-batch-progress-fill success"
+        progress = 100
+    elif failed:
+        icon = I(cls="bi bi-x-circle-fill vibe-batch-error-icon")
+        title = t("status.failed")
+        title_style = "color: #991B1B;"
+        fill_cls = "vibe-batch-progress-fill error"
         progress = 100
     else:
         icon = Div(cls="vibe-batch-spinner")
@@ -2741,6 +2818,8 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     total_items = job.total_items
     items = job.items if job.items else []
     is_processing = job.status == JobStatus.PROCESSING
+    if not is_processing and total_items == 0 and not items:
+        return NoExtractedGoodsState(job_id)
 
     # Calculate initial progress
     processed_count = job.processed_items

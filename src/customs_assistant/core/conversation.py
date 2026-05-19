@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
@@ -8,6 +9,8 @@ from customs_assistant.core.models import (
     ConfidenceLevel,
     HSRuleSource,
     Item,
+    OriginEvidence,
+    OriginEvidenceBundle,
     OriginFlowResult,
     OriginRequest,
     OriginResult,
@@ -322,8 +325,9 @@ class OriginConversationHandler:
 
         match substage:
             case OriginSubStage.ASK_TARGET_MARKET:
-                # User provides country and direction (import/export)
-                # Parse direction + country from message
+                # User provides country and direction (import/export).
+                # Store the partner country cleanly so later prompts do not
+                # say things like "from import from Japan".
                 ctx.target_market, ctx.trade_direction = self._parse_target_market(
                     message
                 )
@@ -400,11 +404,51 @@ class OriginConversationHandler:
         # ORIG-015: No direction detected - return None so we can ask the user
         # instead of silently defaulting to import
 
-        # Extract country - message is expected to be something like
-        # "import from Japan" or "export to Canada", or just "Japan"
-        # For simplicity, we take the whole message as target_market
-        # and let the engine resolve the agreement
-        return message.strip(), direction
+        return self._extract_partner_country(message, direction), direction
+
+    def _extract_partner_country(self, message: str, direction: str | None) -> str:
+        """Extract a clean partner country phrase from route text.
+
+        Args:
+            message: User-provided trade route text.
+            direction: Parsed trade direction, if available.
+
+        Returns:
+            Partner country/destination phrase without route prepositions.
+        """
+        text = message.strip()
+        if not text:
+            return text
+
+        if direction == "import":
+            patterns = [
+                r"\bimport(?:ing)?(?:\s+goods)?(?:\s+into\s+(?:the\s+)?eu)?\s+from\s+(.+)$",
+                r"\bfrom\s+(.+)$",
+                r"\b(?:внос|внасям|внасяне)(?:\s+в\s+ес)?\s+от\s+(.+)$",
+                r"\bот\s+(.+)$",
+            ]
+        elif direction == "export":
+            patterns = [
+                r"\bexport(?:ing)?(?:\s+goods)?(?:\s+from\s+(?:the\s+)?eu)?\s+to\s+(.+)$",
+                r"\bto\s+(.+)$",
+                r"\b(?:износ|изнасям|изнасяне)(?:\s+от\s+ес)?\s+(?:за|към)\s+(.+)$",
+                r"\b(?:за|към)\s+(.+)$",
+            ]
+        else:
+            patterns = []
+
+        for pattern in patterns:
+            match = re.search(pattern, text, flags=re.IGNORECASE)
+            if match:
+                return self._clean_partner_country(match.group(1))
+
+        return self._clean_partner_country(text)
+
+    def _clean_partner_country(self, value: str) -> str:
+        """Normalize a country phrase extracted from a trade route."""
+        cleaned = value.strip(" \t\r\n'\".,;:")
+        cleaned = re.sub(r"^(?:the|държава)\s+", "", cleaned, flags=re.IGNORECASE)
+        return cleaned or value.strip()
 
     def _has_classification(self, session: SessionState) -> bool:
         """Return whether the session has a usable classification for origin."""
@@ -482,6 +526,7 @@ class OriginConversationHandler:
                     warnings=result.warnings,
                     correlation_id=session.session_id,
                 )
+                self._attach_flow_details(session.origin, result, ctx)
                 msg = self._format_origin_complete_message(session, result)
                 return self._transition_to_valuation(session, msg)
 
@@ -551,6 +596,7 @@ class OriginConversationHandler:
                         warnings=result.warnings,
                         correlation_id=session.session_id,
                     )
+                self._attach_flow_details(session.origin, result, ctx)
                 msg = self._format_origin_complete_message(session, result)
                 return self._transition_to_valuation(session, msg)
 
@@ -560,6 +606,45 @@ class OriginConversationHandler:
                 return self._transition_to_valuation(
                     session, "Unable to complete origin determination."
                 )
+
+    def _attach_flow_details(
+        self,
+        origin: OriginResult,
+        result: OriginFlowResult,
+        ctx,
+    ) -> None:
+        """Copy workflow-only evidence onto the stored origin result.
+
+        Args:
+            origin: Origin result persisted on the session.
+            result: Flow result returned by the origin engine.
+            ctx: Current conversation context.
+        """
+        if result.accepted_proofs and origin.proof_of_origin is None:
+            origin.proof_of_origin = ProofOfOriginInfo(
+                accepted_proofs=result.accepted_proofs,
+            )
+
+        if result.non_preferential_result is not None:
+            origin.non_preferential_result = result.non_preferential_result
+
+        if ctx.direct_transport is None:
+            return
+
+        if origin.evidence is None:
+            origin.evidence = OriginEvidenceBundle()
+
+        confirmed = bool(ctx.direct_transport)
+        origin.evidence.direct_transport = OriginEvidence(
+            evidence_type="direct_transport",
+            status="present" if confirmed else "needs_review",
+            value="confirmed" if confirmed else "not confirmed",
+            notes=(
+                "Direct transport was confirmed by the user."
+                if confirmed
+                else "Direct transport was not confirmed; non-manipulation evidence may be required."
+            ),
+        )
 
     def _handle_requires_more_info(
         self,
@@ -857,8 +942,14 @@ class ConversationHandler:
         if self._use_mock_demo():
             return _build_mock_origin_final(session)
 
-        if message.lower() in ["skip", "no", "n"]:
-            return self._transition_to_valuation(session)
+        if message.strip().lower() in {
+            "skip",
+            "skip origin",
+            "skip origin check",
+            "пропусни",
+            "пропусни произход",
+        }:
+            return self.origin_conversation._transition_to_valuation(session)
 
         # Detect "fresh start" intent messages — these are triggers from UI
         # buttons that should initialize the origin flow.
@@ -875,7 +966,6 @@ class ConversationHandler:
             phrase in message.lower() for phrase in _fresh_intent_phrases
         )
 
-        ctx = session.conversation_context
         substage = session.origin_substage
 
         # If this is a fresh-start intent and we haven't begun the origin

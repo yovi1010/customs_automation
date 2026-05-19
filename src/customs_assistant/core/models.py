@@ -404,8 +404,11 @@ class ContentQualityReport(BaseModel):
 
 class LLMProvider(str, Enum):
     OPENAI = "openai"
+    DEEPSEEK = "deepseek"
     ANTHROPIC = "anthropic"
     GOOGLE = "google"
+    MOCK = "mock"
+    OLLAMA = "ollama"
 
 
 # ============================================================================
@@ -673,6 +676,10 @@ class OriginResult(BaseModel):
     agreement_coverage: AgreementCoverageReport | None = Field(
         default=None,
         description="Content coverage report for the agreement used in this result",
+    )
+    non_preferential_result: Optional["NonPreferentialResult"] = Field(
+        default=None,
+        description="Companion UCC Art. 60 non-preferential origin assessment",
     )
 
     # Warnings and disclaimers
@@ -1320,6 +1327,8 @@ class AssistantResponse(BaseModel):
 def _rebuild_models() -> None:
     from customs_assistant.core.duty_expression import DutyExpression  # noqa: F811
 
+    OriginResult.model_rebuild()
+    OriginFlowResult.model_rebuild()
     ValuationResult.model_rebuild()
 
 
