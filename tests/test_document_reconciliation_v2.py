@@ -126,3 +126,16 @@ def test_document_evidence_panel_renders_review_contract():
     assert "field_document_type" in html
     assert "field_goods_candidates" in html
     assert "commercial invoice value missing" in html
+
+
+def test_ocr_text_panel_refreshes_document_evidence_after_edits():
+    from app.pages.batch.fasthtml_routes import OcrTextPanel
+
+    html = to_xml(OcrTextPanel(FREIGHT_INVOICE_TEXT, filename="inv_4.pdf")).lower()
+
+    assert "document-evidence-panel" in html
+    assert "document_filename" in html
+    assert "inv_4.pdf" in html
+    assert "/batch/document-evidence/preview" in html
+    assert "refreshbatchdocumentevidence" in html
+    assert "synchiddentext" in html

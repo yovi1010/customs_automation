@@ -46,6 +46,7 @@ from app.db.safe_delete import safe_delete
 from app.errors import friendly_error
 from app.i18n import get_lang, set_lang, t
 from app.pages.batch.fasthtml_routes import (
+    DocumentEvidencePanel,
     FileQueueList,
     ItemDetailPanel,
     OcrLoadingContainer,
@@ -1280,6 +1281,20 @@ async def post(request, session):
         invoice, origin_config=origin_config, language=get_lang()
     )
     return UploadProgressContainer(job_id)
+
+
+@rt("/batch/document-evidence/preview")
+async def post(request):
+    """Return refreshed document evidence for edited OCR text."""
+
+    form = await request.form()
+    ocr_text = (
+        _form_text(form, "ocr_text")
+        or _form_text(form, "ocr_text_raw")
+        or ""
+    )
+    filename = _form_text(form, "document_filename") or ""
+    return DocumentEvidencePanel(ocr_text, filename=filename)
 
 
 @rt("/batch/verify/{file_id}")

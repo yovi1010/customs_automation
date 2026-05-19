@@ -1981,6 +1981,12 @@ def OcrTextPanel(ocr_text: str, filename: str = "") -> object:
     """
     return Div(
         DocumentEvidencePanel(ocr_text, filename=filename),
+        Input(
+            type="hidden",
+            name="document_filename",
+            id="document-filename",
+            value=filename,
+        ),
         Div(
             Div(
                 I(cls="bi bi-file-text me-2"),
@@ -2038,6 +2044,38 @@ def OcrTextPanel(ocr_text: str, filename: str = "") -> object:
     var preview = document.getElementById('ocr-markdown-preview');
     var hidden  = document.getElementById('ocr-text-hidden');
     var container = document.getElementById('structured-view');
+    var filenameInput = document.getElementById('document-filename');
+    var evidenceTimer = null;
+
+    function syncHiddenText(text) {
+        var primary = document.getElementById('ocr-text-hidden');
+        var raw = document.getElementById('ocr-text-hidden-raw');
+        if (primary) primary.value = text || '';
+        if (raw) raw.value = text || '';
+    }
+
+    function refreshEvidencePanel(text) {
+        clearTimeout(evidenceTimer);
+        evidenceTimer = setTimeout(function() {
+            var panel = document.getElementById('document-evidence-panel');
+            if (!panel) return;
+            var payload = new URLSearchParams();
+            payload.set('ocr_text', text || '');
+            payload.set('document_filename', filenameInput ? filenameInput.value : '');
+            fetch('/batch/document-evidence/preview', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'},
+                body: payload.toString()
+            }).then(function(resp) {
+                if (!resp.ok) throw new Error('Evidence preview failed');
+                return resp.text();
+            }).then(function(html) {
+                var current = document.getElementById('document-evidence-panel');
+                if (current) current.outerHTML = html;
+            }).catch(function() {});
+        }, 350);
+    }
+    window.refreshBatchDocumentEvidence = refreshEvidencePanel;
 
     function renderMd(source) {
         if (!preview) return;
@@ -2069,15 +2107,17 @@ def OcrTextPanel(ocr_text: str, filename: str = "") -> object:
     if (preview) {
         preview.addEventListener('focus', showFocusState);
         preview.addEventListener('input', function() {
-            if (hidden) hidden.value = preview.innerText;
+            syncHiddenText(preview.innerText);
+            refreshEvidencePanel(preview.innerText);
         });
         preview.addEventListener('blur', hideFocusState);
     }
 
     document.addEventListener('input', function(e) {
         if (e.target && e.target.id === 'ocr-text-raw') {
-            if (hidden) hidden.value = e.target.value;
+            syncHiddenText(e.target.value);
             renderMd(e.target.value);
+            refreshEvidencePanel(e.target.value);
         }
     });
 })();
@@ -2111,6 +2151,7 @@ def OcrTextPanel(ocr_text: str, filename: str = "") -> object:
     var rawTextarea = document.getElementById('ocr-text-raw');
     var container = document.getElementById('raw-view');
     var hidden = document.getElementById('ocr-text-hidden-raw');
+    var hiddenPrimary = document.getElementById('ocr-text-hidden');
     var preview = document.getElementById('ocr-markdown-preview');
 
     function showFocusState() {
@@ -2125,8 +2166,12 @@ def OcrTextPanel(ocr_text: str, filename: str = "") -> object:
         rawTextarea.addEventListener('focus', showFocusState);
         rawTextarea.addEventListener('input', function() {
             if (hidden) hidden.value = rawTextarea.value;
+            if (hiddenPrimary) hiddenPrimary.value = rawTextarea.value;
             if (preview && typeof marked !== 'undefined') {
                 preview.innerHTML = marked.parse(rawTextarea.value);
+            }
+            if (window.refreshBatchDocumentEvidence) {
+                window.refreshBatchDocumentEvidence(rawTextarea.value);
             }
         });
         rawTextarea.addEventListener('blur', hideFocusState);
