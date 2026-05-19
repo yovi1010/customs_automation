@@ -227,10 +227,12 @@ class TaricDutyService:
             origin_country: ISO 3166-1 alpha-2 country code.
 
         Returns:
-            List of RegulatoryWarning for any flagged measure types.
+            List of RegulatoryWarning for any flagged measure types. Empty
+            content results fall through to live TARIC because the MVP bundle
+            may contain only a partial official-measure slice.
         """
         content_warnings = self._fetch_content_regulatory_warnings(taric_code, origin_country)
-        if content_warnings is not None:
+        if content_warnings:
             return content_warnings
 
         soap_body = self._build_soap_request_measures(taric_code, origin_country)
@@ -268,7 +270,9 @@ class TaricDutyService:
 
         Returns:
             List of warnings when the content bundle is available, otherwise
-            ``None`` so the caller may fall back to live TARIC lookups.
+            ``None`` so the caller may fall back to live TARIC lookups. An
+            empty list means the bundle was present but had no matching
+            measure.
         """
 
         repo = self._get_content_repository()

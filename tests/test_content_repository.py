@@ -22,6 +22,29 @@ SAMPLE_TARIC_MEASURES_FIXTURE = (
     / "taric_measures_sample.json"
 )
 
+SOAP_RESPONSE_WITH_PROHIBITION = """<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"
+                  xmlns:goo="http://goodsNomenclatureForWS.ws.taric.dds.s/">
+   <soapenv:Body>
+      <goo:goodsMeasForWsResponse>
+         <goo:measure>
+            <goo:measureTypeId>277</goo:measureTypeId>
+            <goo:goodsCode>8504403000</goo:goodsCode>
+            <goo:countryCode>RU</goo:countryCode>
+            <goo:regulationOjRef>OJ L 2022/567</goo:regulationOjRef>
+         </goo:measure>
+      </goo:goodsMeasForWsResponse>
+   </soapenv:Body>
+</soapenv:Envelope>"""
+
+
+class _FakeHttpResponse:
+    """Minimal async-client response fixture for TARIC warning fallback tests."""
+
+    def __init__(self, text: str, status_code: int = 200) -> None:
+        self.text = text
+        self.status_code = status_code
+
 
 def _create_legacy_origin_db(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -523,6 +546,40 @@ async def test_taric_duty_service_uses_content_bundle_for_warnings(tmp_path, mon
         "proof_or_licence_present",
         "manual_signoff",
     ]
+
+
+@pytest.mark.asyncio
+async def test_taric_duty_service_falls_back_when_content_slice_has_no_match(
+    tmp_path,
+    monkeypatch,
+):
+    """Empty content results do not suppress live TARIC warning fallback."""
+    data_dir = tmp_path / "data"
+    _create_legacy_origin_db(data_dir / "origin_rules" / "origin.db")
+    _copy_structured_taric_measure_fixture(data_dir)
+    db_path, manifest_path = build_content_bundle(
+        output_dir=tmp_path / "bundle",
+        legacy_data_dir=data_dir,
+        corpus_version="partial-taric-slice",
+    )
+
+    monkeypatch.setenv("CUSTOMS_REGULATORY_CONTENT_DB", str(db_path))
+    monkeypatch.setenv("CUSTOMS_REGULATORY_CONTENT_MANIFEST", str(manifest_path))
+    reset_config()
+    service = TaricDutyService()
+
+    with patch(
+        "httpx.AsyncClient.post",
+        new_callable=AsyncMock,
+        return_value=_FakeHttpResponse(SOAP_RESPONSE_WITH_PROHIBITION),
+    ) as post_mock:
+        warnings = await service._fetch_regulatory_warnings("9999999999", "RU")
+
+    assert post_mock.await_count == 1
+    assert len(warnings) == 1
+    assert warnings[0].measure_type_id == 277
+    assert warnings[0].risk_category == "restriction"
+    assert warnings[0].regulation_oj_ref == "OJ L 2022/567"
 
 
 def test_agreement_coverage_reports_metadata_only_for_static_stub(tmp_path):
