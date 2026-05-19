@@ -116,3 +116,46 @@ def test_normalize_taric_measures_cli_writes_output_and_report(tmp_path: Path) -
     assert output_payload["records"][0]["measure_type_id"] == 554
     assert report_payload["valid_records"] == 1
     assert report_payload["measure_type_counts"] == {"554": 1}
+
+
+def test_taric_measure_normalizer_preserves_applicability_metadata() -> None:
+    """Official geographical scopes, exclusions, and proof fields are normalized."""
+    payload = {
+        "measures": [
+            {
+                "measure": {
+                    "measureType": {"id": 277, "description": "Prohibition/restriction"},
+                    "goodsNomenclature": {"itemId": "8504403000"},
+                    "geographicalArea": {
+                        "id": "1031",
+                        "description": "Fixture country group",
+                        "members": [{"id": "BR"}, {"id": "AR"}],
+                    },
+                    "excludedGeographicalAreas": [{"id": "RU"}],
+                    "documentTypeCode": "Y",
+                    "documentCode": "Y901",
+                    "documentDescription": "Proof that restriction does not apply",
+                }
+            },
+            {
+                "measure": {
+                    "measureType": {"id": 122, "description": "Tariff-rate quota"},
+                    "goodsNomenclature": {"itemId": "1701991000"},
+                    "geographicalArea": {"id": "BR"},
+                    "documentTypeCode": "L",
+                    "documentCode": "L001",
+                    "documentDescription": "Import licence AGRIM",
+                }
+            }
+        ]
+    }
+
+    result = normalize_structured_taric_measure_payload(payload, source="official.json")
+
+    assert result.report.valid_records == 2
+    assert result.report.proof_required_count == 2
+    assert result.report.licence_required_count == 1
+    record = result.records[0]
+    assert record["geographical_area_members"] == ["BR", "AR"]
+    assert record["excluded_countries"] == ["RU"]
+    assert record["document_code"] == "Y901"

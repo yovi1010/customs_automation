@@ -437,6 +437,8 @@ class StructuredTaricMeasureRecord(BaseModel):
         goods_nomenclature_code: CN or TARIC goods nomenclature code.
         geographical_area_id: Country or area code to which the measure applies.
         geographical_area_description: Human-readable country or area name.
+        geographical_area_members: Country members of a regional/geographical area.
+        excluded_countries: Countries excluded from a broad geographical-area measure.
         additional_code_type_id: TARIC additional-code type.
         additional_code: TARIC additional code, often required for ADD/CVD.
         additional_code_description: Additional-code or manufacturer description.
@@ -492,6 +494,24 @@ class StructuredTaricMeasureRecord(BaseModel):
             "geographical_area_description",
             "geographicalAreaDescription",
             "country_description",
+        ),
+    )
+    geographical_area_members: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices(
+            "geographical_area_members",
+            "geographicalAreaMembers",
+            "area_members",
+            "members",
+        ),
+    )
+    excluded_countries: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices(
+            "excluded_countries",
+            "excludedCountries",
+            "excluded_geographical_areas",
+            "excludedGeographicalAreas",
         ),
     )
     additional_code_type_id: str | None = Field(
@@ -670,6 +690,29 @@ class StructuredTaricMeasureRecord(BaseModel):
                 geographical_area,
                 ("description", "name", "areaDescription", "geographicalAreaDescription"),
             )
+            area_members = _country_codes_from_payload(
+                _first_value(
+                    geographical_area,
+                    ("members", "countries", "geographicalAreas", "children"),
+                )
+            )
+            if area_members and not normalized.get("geographical_area_members"):
+                normalized["geographical_area_members"] = area_members
+
+        excluded_countries = _country_codes_from_payload(
+            _first_value(
+                normalized,
+                (
+                    "excluded_countries",
+                    "excludedCountries",
+                    "excluded_geographical_areas",
+                    "excludedGeographicalAreas",
+                    "excludedAreas",
+                ),
+            )
+        )
+        if excluded_countries:
+            normalized["excluded_countries"] = excluded_countries
         if additional_code is not None:
             _set_first_text(
                 normalized,
@@ -940,6 +983,54 @@ def normalize_country_code(country: str | None) -> str | None:
     return normalized
 
 
+def _country_codes_from_payload(value: object) -> list[str]:
+    codes: list[str] = []
+
+    def collect(item: object) -> None:
+        text = _text_value(item)
+        if text is not None:
+            normalized = normalize_country_code(text)
+            if normalized is not None:
+                codes.append(normalized)
+            return
+
+        item_mapping = _as_mapping(item)
+        if item_mapping is None:
+            for child in _as_sequence(item):
+                collect(child)
+            return
+
+        code = _first_text(
+            item_mapping,
+            (
+                "id",
+                "code",
+                "countryCode",
+                "country_code",
+                "geographicalAreaId",
+                "geographical_area_id",
+            ),
+        )
+        if code is not None:
+            normalized = normalize_country_code(code)
+            if normalized is not None:
+                codes.append(normalized)
+
+        for key in (
+            "members",
+            "countries",
+            "areas",
+            "children",
+            "geographicalAreas",
+            "excludedGeographicalAreas",
+        ):
+            for child in _as_sequence(item_mapping.get(key)):
+                collect(child)
+
+    collect(value)
+    return list(dict.fromkeys(codes))
+
+
 def measure_label(record: StructuredTaricMeasureRecord) -> str:
     """Return a stable display label for a structured TARIC measure.
 
@@ -1017,7 +1108,22 @@ def licence_required(record: StructuredTaricMeasureRecord) -> bool:
         ``True`` when the record or one of its conditions marks a licence.
     """
 
-    return bool(record.licence_required or any(condition.licence_required for condition in record.conditions))
+    top_level_text = " ".join(
+        text
+        for text in (
+            record.document_type_code,
+            record.document_code,
+            record.document_description,
+            record.description,
+        )
+        if text
+    )
+    return bool(
+        record.licence_required
+        or (record.document_type_code or "").upper() == "L"
+        or _looks_like_licence(top_level_text)
+        or any(condition.licence_required for condition in record.conditions)
+    )
 
 
 def proof_required(record: StructuredTaricMeasureRecord) -> bool:
@@ -1030,7 +1136,23 @@ def proof_required(record: StructuredTaricMeasureRecord) -> bool:
         ``True`` when one of the measure conditions signals proof evidence.
     """
 
-    return any(condition.proof_required for condition in record.conditions)
+    top_level_text = " ".join(
+        text
+        for text in (
+            record.document_type_code,
+            record.document_code,
+            record.document_description,
+            record.description,
+        )
+        if text
+    )
+    return bool(
+        record.document_code
+        or record.document_type_code
+        or record.licence_required
+        or _looks_like_proof(top_level_text)
+        or any(condition.proof_required for condition in record.conditions)
+    )
 
 
 def primary_document_code(record: StructuredTaricMeasureRecord) -> str | None:
@@ -1147,6 +1269,18 @@ def build_measure_metadata(
         "description": record.description,
         "geographical_area_id": normalize_country_code(record.geographical_area_id),
         "geographical_area_description": record.geographical_area_description,
+        "geographical_area_members": [
+            country
+            for country in (normalize_country_code(country) for country in record.geographical_area_members)
+            if country is not None
+        ]
+        or None,
+        "excluded_countries": [
+            country
+            for country in (normalize_country_code(country) for country in record.excluded_countries)
+            if country is not None
+        ]
+        or None,
         "additional_code_type_id": record.additional_code_type_id,
         "additional_code": normalize_additional_code(record),
         "additional_code_description": record.additional_code_description,

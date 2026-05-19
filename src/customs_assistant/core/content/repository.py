@@ -6,7 +6,7 @@ import json
 import re
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -222,12 +222,16 @@ class ContentRepository:
         self,
         code: str,
         origin_country: str | None = None,
+        reference_date: date | str | None = None,
+        additional_code: str | None = None,
     ) -> list[TaricMeasureRecord]:
         """Return regulatory measures linked to a TARIC or CN code.
 
         Args:
             code: TARIC, CN, or HS code.
             origin_country: Optional origin country filter.
+            reference_date: Optional date used to filter measure validity.
+            additional_code: Optional declaration additional code to match.
 
         Returns:
             Matching regulatory measures ordered by code specificity.
@@ -239,9 +243,9 @@ class ContentRepository:
 
         clauses = ["(code = ? OR ? LIKE code || '%' OR code LIKE ? || '%')"]
         params: list[str] = [normalized, normalized, normalized]
-        if origin_country:
-            clauses.append("(origin_country IS NULL OR origin_country = ?)")
-            params.append(origin_country.upper())
+        normalized_origin = self._normalize_area_code(origin_country)
+        normalized_additional_code = self._normalize_additional_code(additional_code)
+        resolved_reference_date = self._coerce_date(reference_date)
 
         rows = self.conn.execute(
             "SELECT id, measure_type, code, origin_country, additional_code, valid_from, "
@@ -281,6 +285,15 @@ class ContentRepository:
                 source_document_id=self._coerce_int(metadata.get("source_document_id")),
                 metadata=metadata,
             )
+            if not self._measure_valid_on(measure, resolved_reference_date):
+                continue
+            if not self._measure_applies_to_origin(measure, normalized_origin):
+                continue
+            if not self._measure_matches_additional_code(
+                measure,
+                normalized_additional_code,
+            ):
+                continue
             key = (
                 measure.code,
                 measure.measure_type,
@@ -419,6 +432,99 @@ class ContentRepository:
     @staticmethod
     def _normalize_code(code: str) -> str:
         return re.sub(r"\D", "", code or "")
+
+    @staticmethod
+    def _normalize_area_code(value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip().upper().replace(" ", "_")
+        if normalized in {"", "ALL", "ERGA_OMNES", "ERGAOMNES", "1011"}:
+            return None
+        return normalized
+
+    @staticmethod
+    def _normalize_additional_code(value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = re.sub(r"\s+", "", value.strip().upper())
+        return normalized or None
+
+    @classmethod
+    def _coerce_date(cls, value: date | str | None) -> date | None:
+        if value is None:
+            return None
+        if isinstance(value, date) and not isinstance(value, datetime):
+            return value
+        text = str(value).strip()
+        if not text:
+            return None
+        try:
+            return date.fromisoformat(text[:10])
+        except ValueError:
+            return None
+
+    @classmethod
+    def _measure_valid_on(
+        cls,
+        measure: TaricMeasureRecord,
+        reference_date: date | None,
+    ) -> bool:
+        if reference_date is None:
+            return True
+        if measure.valid_from and reference_date < measure.valid_from:
+            return False
+        return not (measure.valid_to and reference_date > measure.valid_to)
+
+    @classmethod
+    def _measure_applies_to_origin(
+        cls,
+        measure: TaricMeasureRecord,
+        origin_country: str | None,
+    ) -> bool:
+        if origin_country is None:
+            return True
+
+        excluded = cls._metadata_area_codes(measure.metadata.get("excluded_countries"))
+        if origin_country in excluded:
+            return False
+
+        scope = cls._normalize_area_code(
+            measure.origin_country or cls._coerce_text(measure.metadata.get("geographical_area_id"))
+        )
+        if scope is None:
+            return True
+        if scope == origin_country:
+            return True
+
+        members = cls._metadata_area_codes(measure.metadata.get("geographical_area_members"))
+        return origin_country in members
+
+    @classmethod
+    def _measure_matches_additional_code(
+        cls,
+        measure: TaricMeasureRecord,
+        additional_code: str | None,
+    ) -> bool:
+        if additional_code is None:
+            return True
+        measure_code = cls._normalize_additional_code(measure.additional_code)
+        return measure_code is None or measure_code == additional_code
+
+    @classmethod
+    def _metadata_area_codes(cls, value: object) -> set[str]:
+        if isinstance(value, list):
+            return {
+                normalized
+                for item in value
+                if (normalized := cls._normalize_area_code(str(item))) is not None
+            }
+        if isinstance(value, str):
+            return {
+                normalized
+                for item in re.split(r"[,\s;]+", value)
+                if (normalized := cls._normalize_area_code(item)) is not None
+            }
+        return set()
 
     @staticmethod
     def _coerce_int(value: object) -> int | None:
