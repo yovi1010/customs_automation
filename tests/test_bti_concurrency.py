@@ -63,3 +63,22 @@ def test_readonly_write_failure(tmp_path):
             db_ro.conn.execute("CREATE TABLE test (id INT)")
     finally:
         db_ro.close()
+
+
+def test_missing_readonly_database_returns_empty_results(tmp_path):
+    """Missing read-only BTI databases should not crash clean environments."""
+    db_path = str(tmp_path / "missing_bti.duckdb")
+    engine = BTISearchEngine(db_path, read_only=True)
+
+    try:
+        assert engine.search_by_code("8501") == []
+        assert engine.search_by_keywords(["motor"]) == []
+        assert engine.get_by_reference("NOPE") is None
+        assert engine.db.get_stats() == {
+            "total_decisions": 0,
+            "countries": 0,
+            "unique_codes": 0,
+            "valid_decisions": 0,
+        }
+    finally:
+        engine.close()
