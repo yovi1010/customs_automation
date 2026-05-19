@@ -16,7 +16,7 @@ and generating a final `ValuationResult`.
 """
 
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Any, Literal, Optional, TypeAlias
 
@@ -882,7 +882,17 @@ class RegulatoryWarning(BaseModel):
         )
         additional_code = AdditionalCodeRequirement(
             required=self.additional_code_required or self.manufacturer_required,
+            additional_code_type=_metadata_text(
+                self.metadata,
+                "additional_code_type_id",
+                "additional_code_type",
+            ),
             additional_code=self.additional_code,
+            description=_metadata_text(
+                self.metadata,
+                "additional_code_description",
+                "additional_code_text",
+            ),
             manufacturer_name=(
                 self.metadata.get("manufacturer_name")
                 if isinstance(self.metadata.get("manufacturer_name"), str)
@@ -896,21 +906,27 @@ class RegulatoryWarning(BaseModel):
         quota = QuotaExposure(
             exposed=bool(self.quota_order_number),
             order_number=self.quota_order_number,
+            balance=_metadata_decimal(self.metadata, "quota_balance", "balance"),
+            unit=_metadata_text(self.metadata, "quota_unit", "unit"),
             licence_required=self.licence_required,
             evidence_status="needs_review"
             if self.quota_order_number or self.licence_required
             else "not_applicable",
             citation=citation,
         )
+        requirement_type = _licence_requirement_type(
+            risk_category=self.risk_category,
+            severity=self.severity,
+            licence_required=self.licence_required,
+            metadata=self.metadata,
+        )
         licence_or_restriction = LicenceOrRestrictionRequirement(
             required=self.licence_required or self.risk_category in {"restriction", "licence"},
-            requirement_type="licence"
-            if self.licence_required
-            else ("restriction" if self.risk_category == "restriction" else "other"),
+            requirement_type=requirement_type,
             document_type_code=self.document_type_code,
             document_code=self.document_code,
             document_description=self.document_description,
-            blocking=self.severity == "blocked",
+            blocking=self.severity == "blocked" or requirement_type == "prohibition",
             evidence_status="needs_review"
             if self.licence_required or self.risk_category in {"restriction", "licence"}
             else "not_applicable",
@@ -928,6 +944,7 @@ class RegulatoryWarning(BaseModel):
             valid_from=self.valid_from,
             valid_to=self.valid_to,
             duty_expression=self.duty_expression,
+            regulation_id=_metadata_text(self.metadata, "regulation_id", "regulationId"),
             regulation_oj_ref=self.regulation_oj_ref,
             source_url=self.source_url,
             additional_code=additional_code,
@@ -1005,6 +1022,77 @@ def _normalize_review_severity(value: str) -> ReviewSeverity:
     if value in {"info", "warning", "review_required", "blocked"}:
         return value  # type: ignore[return-value]
     return "warning"
+
+
+def _metadata_text(
+    metadata: dict[str, CustomsMetadataValue],
+    *keys: str,
+) -> str | None:
+    for key in keys:
+        value = metadata.get(key)
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text and text.lower() != "none":
+            return text
+    return None
+
+
+def _metadata_bool(
+    metadata: dict[str, CustomsMetadataValue],
+    *keys: str,
+) -> bool:
+    for key in keys:
+        value = metadata.get(key)
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return value != 0
+        if isinstance(value, str):
+            lowered = value.strip().lower()
+            if lowered in {"1", "true", "yes", "y"}:
+                return True
+            if lowered in {"0", "false", "no", "n"}:
+                return False
+    return False
+
+
+def _metadata_decimal(
+    metadata: dict[str, CustomsMetadataValue],
+    *keys: str,
+) -> Decimal | None:
+    for key in keys:
+        value = metadata.get(key)
+        if value is None or isinstance(value, (bool, list, dict)):
+            continue
+        text = str(value).strip().replace(",", "")
+        if not text:
+            continue
+        try:
+            return Decimal(text)
+        except InvalidOperation:
+            continue
+    return None
+
+
+def _licence_requirement_type(
+    *,
+    risk_category: str,
+    severity: str,
+    licence_required: bool,
+    metadata: dict[str, CustomsMetadataValue],
+) -> Literal["licence", "proof", "restriction", "prohibition", "condition", "other"]:
+    if severity == "blocked":
+        return "prohibition"
+    if licence_required:
+        return "licence"
+    if _metadata_bool(metadata, "proof_required", "certificate_required"):
+        return "proof"
+    if risk_category == "restriction":
+        return "restriction"
+    if risk_category == "licence":
+        return "licence"
+    return "other"
 
 
 def _normalize_review_fields(values: list[str]) -> list[ReviewFieldKey]:
