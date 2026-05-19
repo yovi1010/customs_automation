@@ -33,6 +33,7 @@ jobs:
           src/customs_assistant/core/content
           tools/content_ingest
           tests/test_content_bundle_validation.py
+          tests/test_content_ci_fixture.py
           tests/test_content_repository.py
           tests/test_origin_treaty_ingestion.py
           tests/test_setup_data_wrapper.py
@@ -45,6 +46,7 @@ jobs:
         run: >
           pytest
           tests/test_content_bundle_validation.py
+          tests/test_content_ci_fixture.py
           tests/test_content_repository.py
           tests/test_origin_content_wiring.py
           tests/test_origin_treaty_ingestion.py
@@ -53,14 +55,21 @@ jobs:
           tests/test_taric_measure_normalization.py
           -q --tb=short
 
-      - name: Rebuild regulatory content bundle
+      - name: Build CI regulatory content fixture bundle
         env:
           CUSTOMS_USE_MOCK_LLM: "true"
-        run: python setup_data.py
+        run: >
+          python tools/content_ingest/gold/build_content_bundle.py
+          --legacy-data-dir tools/content_ingest/ci_fixtures/data
+          --output-dir ci-content-bundle
+          --corpus-version ci-fixture
 
       - name: Validate regulatory content bundle
         run: >
           python tools/content_ingest/gold/validate_content_bundle.py
+          --db ci-content-bundle/content.db
+          --manifest ci-content-bundle/manifest.json
+          --data-dir tools/content_ingest/ci_fixtures/data
           --diagnostics content-bundle-diagnostics.json
 
       - name: Upload content diagnostics
