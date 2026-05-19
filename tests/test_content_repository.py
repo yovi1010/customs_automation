@@ -514,6 +514,8 @@ async def test_taric_duty_service_uses_content_bundle_for_warnings(tmp_path, mon
     assert measure_risks[0].risk_category == "quota"
     assert measure_risks[0].quota is not None
     assert measure_risks[0].quota.order_number == "09.1234"
+    assert str(measure_risks[0].quota.balance) == "100000"
+    assert measure_risks[0].quota.unit == "KGM"
     assert measure_risks[0].licence_or_restriction is not None
     assert measure_risks[0].licence_or_restriction.document_code == "L001"
     assert measure_risks[0].review_fields == [

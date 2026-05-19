@@ -74,15 +74,24 @@ def test_regulatory_warning_converts_to_measure_risk_contract() -> None:
         document_description="Import licence AGRIM",
         review_fields=["quota_claimed", "proof_or_licence_present", "manual_signoff"],
         regulation_oj_ref="OJ L 2026/456",
+        metadata={
+            "quota_balance": "100000.50",
+            "quota_unit": "KGM",
+            "regulation_id": "R2026/456",
+        },
     )
 
     risk = warning.to_measure_risk()
 
     assert risk.risk_category == "quota"
+    assert risk.regulation_id == "R2026/456"
     assert risk.quota is not None
     assert risk.quota.order_number == "09.1234"
+    assert risk.quota.balance == Decimal("100000.50")
+    assert risk.quota.unit == "KGM"
     assert risk.quota.licence_required is True
     assert risk.licence_or_restriction is not None
+    assert risk.licence_or_restriction.requirement_type == "licence"
     assert risk.licence_or_restriction.document_code == "L001"
     assert risk.review_fields == [
         "quota_claimed",
@@ -90,6 +99,36 @@ def test_regulatory_warning_converts_to_measure_risk_contract() -> None:
         "manual_signoff",
     ]
     assert risk.citations[0].citation == "OJ L 2026/456"
+
+
+def test_add_cvd_warning_converts_additional_code_details() -> None:
+    """ADD/CVD warning metadata populates manufacturer and additional-code review."""
+    warning = RegulatoryWarning(
+        measure_type_id=552,
+        label="Anti-dumping duty",
+        risk_category="add_cvd",
+        severity="review_required",
+        manufacturer_required=True,
+        additional_code_required=True,
+        additional_code="A999",
+        regulation_oj_ref="OJ L 2026/123",
+        metadata={
+            "additional_code_type_id": "A",
+            "additional_code_description": "Example Steel Co. Ltd",
+            "manufacturer_name": "Example Steel Co. Ltd",
+            "regulation_id": "R2026/123",
+        },
+    )
+
+    risk = warning.to_measure_risk()
+
+    assert risk.regulation_id == "R2026/123"
+    assert risk.additional_code is not None
+    assert risk.additional_code.additional_code_type == "A"
+    assert risk.additional_code.additional_code == "A999"
+    assert risk.additional_code.description == "Example Steel Co. Ltd"
+    assert risk.additional_code.manufacturer_name == "Example Steel Co. Ltd"
+    assert risk.additional_code.evidence_status == "needs_review"
 
 
 def test_origin_evidence_bundle_contract_attaches_to_request_and_result() -> None:
