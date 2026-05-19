@@ -271,6 +271,10 @@ class TARICClassifier:
                     result.regulatory_warnings = await warnings_result
                 else:
                     result.regulatory_warnings = list(warnings_result or [])
+                result.measure_risks = [
+                    warning.to_measure_risk()
+                    for warning in result.regulatory_warnings
+                ]
                 if result.regulatory_warnings:
                     logger.info(
                         "Attached %s TARIC regulatory warnings for code %s",

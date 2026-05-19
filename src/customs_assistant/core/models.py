@@ -919,7 +919,10 @@ class RegulatoryWarning(BaseModel):
         return TaricMeasureRisk(
             measure_type_id=self.measure_type_id,
             label=self.label,
-            risk_category=_normalize_risk_category(self.risk_category),
+            risk_category=_normalize_risk_category(
+                self.risk_category,
+                self.measure_type_id,
+            ),
             severity=_normalize_review_severity(self.severity),
             origin_country=self.origin_country,
             valid_from=self.valid_from,
@@ -930,11 +933,7 @@ class RegulatoryWarning(BaseModel):
             additional_code=additional_code,
             quota=quota,
             licence_or_restriction=licence_or_restriction,
-            review_fields=[
-                field
-                for field in self.review_fields
-                if field in _REVIEW_FIELD_KEYS
-            ],
+            review_fields=_normalize_review_fields(self.review_fields),
             citations=[citation] if citation is not None else [],
             metadata=dict(self.metadata),
         )
@@ -953,6 +952,21 @@ _REVIEW_FIELD_KEYS: set[str] = {
     "manufacturing_notes",
 }
 
+_REVIEW_FIELD_ALIASES: dict[str, ReviewFieldKey] = {
+    "manufacturer": "manufacturer",
+    "additional_taric_code": "additional_taric_code",
+    "proof_or_licence": "proof_or_licence_present",
+    "proof_or_licence_present": "proof_or_licence_present",
+    "quota_claim": "quota_claimed",
+    "quota_claimed": "quota_claimed",
+    "manual_signoff": "manual_signoff",
+    "review_comment": "review_comment",
+    "bom_components": "bom_components",
+    "supplier_declaration": "supplier_declaration",
+    "direct_transport": "direct_transport",
+    "manufacturing_notes": "manufacturing_notes",
+}
+
 
 def _format_validity(
     valid_from: date | str | None,
@@ -967,9 +981,23 @@ def _format_validity(
     return None
 
 
-def _normalize_risk_category(value: str) -> TaricRiskCategory:
+def _normalize_risk_category(
+    value: str,
+    measure_type_id: int | None = None,
+) -> TaricRiskCategory:
     if value in {"add_cvd", "quota", "restriction", "licence", "proof", "other"}:
-        return value  # type: ignore[return-value]
+        normalized = value
+    else:
+        normalized = "other"
+
+    if normalized != "other":
+        return normalized  # type: ignore[return-value]
+    if measure_type_id in {552, 554}:
+        return "add_cvd"
+    if measure_type_id in {122, 123}:
+        return "quota"
+    if measure_type_id in {277, 410, 430, 477}:
+        return "restriction"
     return "other"
 
 
@@ -977,6 +1005,15 @@ def _normalize_review_severity(value: str) -> ReviewSeverity:
     if value in {"info", "warning", "review_required", "blocked"}:
         return value  # type: ignore[return-value]
     return "warning"
+
+
+def _normalize_review_fields(values: list[str]) -> list[ReviewFieldKey]:
+    normalized: list[ReviewFieldKey] = []
+    for value in values:
+        mapped = _REVIEW_FIELD_ALIASES.get(value)
+        if mapped is not None and mapped not in normalized:
+            normalized.append(mapped)
+    return normalized
 
 
 # ============================================================================

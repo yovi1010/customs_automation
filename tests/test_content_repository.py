@@ -490,6 +490,7 @@ async def test_taric_duty_service_uses_content_bundle_for_warnings(tmp_path, mon
     ):
         warnings = await service._fetch_regulatory_warnings("7213911000", "CN")
         quota_warnings = await service._fetch_regulatory_warnings("1701991000", "BR")
+        measure_risks = await service.get_taric_measure_risks("1701991000", "BR")
 
     assert warnings
     assert warnings[0].measure_type_id == 552
@@ -510,6 +511,16 @@ async def test_taric_duty_service_uses_content_bundle_for_warnings(tmp_path, mon
     assert quota_warnings[0].quota_order_number == "09.1234"
     assert quota_warnings[0].document_code == "L001"
     assert quota_warnings[0].licence_required is True
+    assert measure_risks[0].risk_category == "quota"
+    assert measure_risks[0].quota is not None
+    assert measure_risks[0].quota.order_number == "09.1234"
+    assert measure_risks[0].licence_or_restriction is not None
+    assert measure_risks[0].licence_or_restriction.document_code == "L001"
+    assert measure_risks[0].review_fields == [
+        "quota_claimed",
+        "proof_or_licence_present",
+        "manual_signoff",
+    ]
 
 
 def test_agreement_coverage_reports_metadata_only_for_static_stub(tmp_path):

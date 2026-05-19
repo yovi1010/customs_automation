@@ -19,7 +19,7 @@ from customs_assistant.core.content.repository import (
     ContentRepository,
 )
 from customs_assistant.core.duty_expression import DutyExpression, DutyType, parse_all_duty_expressions
-from customs_assistant.core.models import RegulatoryWarning
+from customs_assistant.core.models import RegulatoryWarning, TaricMeasureRisk
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +50,7 @@ class DutyResult:
 
     rate: float | None = None
     warnings: list[RegulatoryWarning] = field(default_factory=list)
+    measure_risks: list[TaricMeasureRisk] = field(default_factory=list)
     duty_expression: DutyExpression | None = None
 
 # TARIC SOAP API Endpoint
@@ -173,7 +174,12 @@ class TaricDutyService:
             except Exception as e:
                 logger.warning(f"Failed to fetch duty expression for {taric_code}: {e}")
 
-        return DutyResult(rate=rate, warnings=warnings, duty_expression=duty_expression)
+        return DutyResult(
+            rate=rate,
+            warnings=warnings,
+            measure_risks=_warnings_to_measure_risks(warnings),
+            duty_expression=duty_expression,
+        )
 
     async def get_regulatory_warnings(
         self, taric_code: str, origin_country: str = ""
@@ -191,6 +197,24 @@ class TaricDutyService:
         if not taric_code or len(taric_code) < 8:
             return []
         return await self._fetch_regulatory_warnings(taric_code, origin_country)
+
+    async def get_taric_measure_risks(
+        self,
+        taric_code: str,
+        origin_country: str = "",
+    ) -> list[TaricMeasureRisk]:
+        """Fetch declaration-facing TARIC measure risks for a code.
+
+        Args:
+            taric_code: TARIC, CN, or HS code to check.
+            origin_country: Optional ISO 3166-1 alpha-2 origin country.
+
+        Returns:
+            Structured TARIC risk contracts derived from official/content measures.
+        """
+
+        warnings = await self.get_regulatory_warnings(taric_code, origin_country)
+        return _warnings_to_measure_risks(warnings)
 
     async def _fetch_regulatory_warnings(
         self, taric_code: str, origin_country: str
@@ -729,6 +753,36 @@ def _resolve_measure_type_id(value: int | None, label: str | None) -> int | None
         if known_label.lower() == label_lower or known_label.lower() in label_lower:
             return measure_type_id
     return None
+
+
+def _warnings_to_measure_risks(
+    warnings: list[RegulatoryWarning],
+) -> list[TaricMeasureRisk]:
+    """Convert regulatory warnings into structured declaration risks.
+
+    Args:
+        warnings: Legacy warning records from TARIC XML or content bundle.
+
+    Returns:
+        Deduplicated declaration-facing risk contracts.
+    """
+
+    risks: list[TaricMeasureRisk] = []
+    seen: set[tuple[int | None, str, str | None, str | None, str | None]] = set()
+    for warning in warnings:
+        risk = warning.to_measure_risk()
+        key = (
+            risk.measure_type_id,
+            risk.label,
+            risk.regulation_oj_ref,
+            risk.origin_country,
+            risk.additional_code.additional_code if risk.additional_code else None,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        risks.append(risk)
+    return risks
 
 
 def _build_regulatory_warning(
