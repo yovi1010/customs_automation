@@ -37,6 +37,42 @@ class DocumentRole(str, Enum):
     UNKNOWN = "unknown"
 
 
+class DocumentInput(BaseModel):
+    """OCR text for one uploaded shipment document.
+
+    Args:
+        filename: Source file name.
+        text: OCR or user-verified text.
+        file_id: Upload/cache identifier when available.
+        is_primary: Whether the user marked the file as primary.
+        source_type: Source label such as ocr_verified or ocr_cache.
+    """
+
+    filename: str
+    text: str
+    file_id: int | None = None
+    is_primary: bool = False
+    source_type: str = "ocr"
+
+
+class DocumentLink(BaseModel):
+    """Relationship between two shipment documents.
+
+    Args:
+        source_filename: Source document.
+        target_filename: Related document.
+        relation: Relationship label.
+        confidence: Link confidence.
+        evidence: Source evidence supporting the link.
+    """
+
+    source_filename: str
+    target_filename: str
+    relation: str
+    confidence: float = Field(default=0.7, ge=0.0, le=1.0)
+    evidence: list[EvidenceProvenance] = Field(default_factory=list)
+
+
 class DocumentRecord(BaseModel):
     """Detected document with reviewer-visible role and evidence.
 
@@ -125,8 +161,13 @@ class DocumentBundle(BaseModel):
     """Reconciled document intelligence bundle used before customs processing.
 
     Args:
+        bundle_id: Stable bundle identifier.
         documents: Per-document type/role records.
+        document_links: Detected relationships between uploaded documents.
+        primary_goods_document: File name selected as primary goods document.
+        supporting_documents: Supporting document file names.
         goods_candidates: Potential classifiable goods lines.
+        merged_goods_candidates: Deduplicated shipment-level goods lines.
         valuation_evidence: Valuation evidence separated from goods candidates.
         origin_evidence: Origin evidence separated from goods candidates.
         transport_evidence: Transport and freight evidence.
@@ -135,8 +176,13 @@ class DocumentBundle(BaseModel):
         confirmation_requests: Material facts requiring user confirmation.
     """
 
+    bundle_id: str = ""
     documents: list[DocumentRecord] = Field(default_factory=list)
+    document_links: list[DocumentLink] = Field(default_factory=list)
+    primary_goods_document: str | None = None
+    supporting_documents: list[str] = Field(default_factory=list)
     goods_candidates: list[GoodsLineCandidate] = Field(default_factory=list)
+    merged_goods_candidates: list[GoodsLineCandidate] = Field(default_factory=list)
     valuation_evidence: ValuationEvidence = Field(default_factory=ValuationEvidence)
     origin_evidence: DocumentOriginEvidence = Field(default_factory=DocumentOriginEvidence)
     transport_evidence: TransportEvidence = Field(default_factory=TransportEvidence)
@@ -152,7 +198,8 @@ class DocumentBundle(BaseModel):
         """
 
         items: list[dict[str, object]] = []
-        for candidate in self.goods_candidates:
+        source_candidates = self.merged_goods_candidates or self.goods_candidates
+        for candidate in source_candidates:
             items.append(
                 {
                     "description": candidate.description,
@@ -166,3 +213,152 @@ class DocumentBundle(BaseModel):
                 }
             )
         return items
+
+    def origin_supporting_context(self) -> dict[str, object]:
+        """Convert document evidence to the batch-origin supporting context.
+
+        Returns:
+            Dictionary accepted by
+            customs_assistant.batch.origin.build_ocr_fields_from_context().
+        """
+
+        context: dict[str, object] = {}
+        origin_facts = self.origin_evidence
+        origin_evidence: list[str] = []
+        origin_citations: list[str] = []
+
+        def add_fact_evidence(label: str, fact: EvidenceFact | None) -> None:
+            value = self._fact_value_text(fact)
+            if not value:
+                return
+            evidence = f"{label}: {value}"
+            if evidence not in origin_evidence:
+                origin_evidence.append(evidence)
+            citation = self._fact_citation(fact)
+            if citation and citation not in origin_citations:
+                origin_citations.append(citation)
+
+        claimed_origin = self._fact_value_text(origin_facts.claimed_origin)
+        if claimed_origin:
+            context["claimed_origin_country"] = claimed_origin
+            context["country_of_origin"] = claimed_origin
+            add_fact_evidence("Claimed origin country", origin_facts.claimed_origin)
+
+        dispatch_country = self._fact_value_text(origin_facts.dispatch_country)
+        if dispatch_country:
+            context["country_of_dispatch"] = dispatch_country
+            context["dispatch_country"] = dispatch_country
+            add_fact_evidence("Country of dispatch", origin_facts.dispatch_country)
+
+        proof_type = self._fact_value_text(origin_facts.proof_type)
+        if proof_type:
+            certificate: dict[str, object] = {"cert_type": proof_type}
+            details = self._fact_excerpt(origin_facts.proof_type)
+            citation = self._fact_citation(origin_facts.proof_type)
+            if details:
+                certificate["details"] = details
+            if citation:
+                certificate["citation"] = citation
+            context["origin_certificates"] = [certificate]
+            add_fact_evidence("Proof of origin", origin_facts.proof_type)
+
+        supplier_declaration = self._fact_value_text(origin_facts.supplier_declaration)
+        if supplier_declaration:
+            context["supplier_declarations"] = [supplier_declaration]
+            add_fact_evidence(
+                "Supplier declaration",
+                origin_facts.supplier_declaration,
+            )
+
+        bom_components: list[object] = []
+        input_hs_codes: list[str] = []
+        for fact in origin_facts.bom_facts:
+            component: object
+            if isinstance(fact.value, dict):
+                component_dict = dict(fact.value)
+                citation = self._fact_citation(fact)
+                if citation and not component_dict.get("citation"):
+                    component_dict["citation"] = citation
+                component = component_dict
+                hs_code = component_dict.get("hs_code") or component_dict.get("input_hs_code")
+                if isinstance(hs_code, str) and hs_code not in input_hs_codes:
+                    input_hs_codes.append(hs_code)
+            else:
+                component = self._fact_value_text(fact) or ""
+            if component:
+                bom_components.append(component)
+                add_fact_evidence("BOM component", fact)
+        if bom_components:
+            context["bom_components"] = bom_components
+        if input_hs_codes:
+            context["input_hs_codes"] = input_hs_codes
+
+        direct_transport_evidence: list[str] = []
+        for fact in self.transport_evidence.direct_transport_hints:
+            value = self._fact_value_text(fact)
+            if value and value not in direct_transport_evidence:
+                direct_transport_evidence.append(value)
+            citation = self._fact_citation(fact)
+            if citation and citation not in origin_citations:
+                origin_citations.append(citation)
+        if direct_transport_evidence:
+            context["direct_transport_hint"] = True
+            context["direct_transport_evidence"] = direct_transport_evidence
+
+        route_parts = [
+            self._fact_value_text(self.transport_evidence.route_from),
+            self._fact_value_text(self.transport_evidence.route_to),
+        ]
+        route = " -> ".join(part for part in route_parts if part)
+        if route:
+            context["shipping_route"] = route
+            if route not in direct_transport_evidence:
+                direct_transport_evidence.append(route)
+
+        if origin_evidence:
+            context["origin_evidence"] = origin_evidence
+        if origin_citations:
+            context["origin_citations"] = origin_citations
+        if origin_evidence or direct_transport_evidence:
+            context["raw_summary"] = "; ".join(
+                [*origin_evidence, *direct_transport_evidence]
+            )[:3000]
+        return context
+
+    @staticmethod
+    def _fact_value_text(fact: EvidenceFact | None) -> str | None:
+        """Return a scalar text value from an evidence fact."""
+
+        if fact is None or fact.value is None:
+            return None
+        if isinstance(fact.value, dict):
+            value = (
+                fact.value.get("component")
+                or fact.value.get("name")
+                or fact.value.get("description")
+            )
+            return str(value).strip() if value else None
+        text = str(fact.value).strip()
+        return text or None
+
+    @staticmethod
+    def _fact_excerpt(fact: EvidenceFact | None) -> str | None:
+        """Return the first source excerpt for an evidence fact."""
+
+        if fact is None or not fact.provenance:
+            return None
+        excerpt = fact.provenance[0].excerpt.strip()
+        return excerpt or None
+
+    @staticmethod
+    def _fact_citation(fact: EvidenceFact | None) -> str | None:
+        """Return a compact source citation for an evidence fact."""
+
+        if fact is None or not fact.provenance:
+            return None
+        provenance = fact.provenance[0]
+        parts = [provenance.source_document or "document"]
+        if provenance.line_number:
+            parts.append(f"line {provenance.line_number}")
+        citation = " ".join(parts).strip()
+        return citation or None

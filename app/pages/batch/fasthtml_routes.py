@@ -2334,6 +2334,55 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
             )
         )
 
+    origin_context = bundle.origin_supporting_context()
+    origin_rows = []
+    if origin_context.get("claimed_origin_country"):
+        origin_rows.append(
+            Div(
+                Div(f"Claimed origin: {origin_context['claimed_origin_country']}", cls="vibe-doc-evidence-main"),
+                cls="vibe-doc-evidence-row compact",
+            )
+        )
+    if origin_context.get("country_of_dispatch"):
+        origin_rows.append(
+            Div(
+                Div(f"Dispatch country: {origin_context['country_of_dispatch']}", cls="vibe-doc-evidence-main"),
+                cls="vibe-doc-evidence-row compact",
+            )
+        )
+    certificates = origin_context.get("origin_certificates")
+    if isinstance(certificates, list) and certificates:
+        proof_labels = []
+        for certificate in certificates:
+            if isinstance(certificate, dict) and certificate.get("cert_type"):
+                proof_labels.append(str(certificate["cert_type"]))
+            elif certificate:
+                proof_labels.append(str(certificate))
+        if proof_labels:
+            origin_rows.append(
+                Div(
+                    Div("Proof: " + "; ".join(proof_labels), cls="vibe-doc-evidence-main"),
+                    cls="vibe-doc-evidence-row compact",
+                )
+            )
+    bom_components = origin_context.get("bom_components")
+    if isinstance(bom_components, list) and bom_components:
+        origin_rows.append(
+            Div(
+                Div(f"BOM/components detected: {len(bom_components)}", cls="vibe-doc-evidence-main"),
+                cls="vibe-doc-evidence-row compact",
+            )
+        )
+    direct_transport = origin_context.get("direct_transport_evidence")
+    if isinstance(direct_transport, list) and direct_transport:
+        origin_rows.append(
+            Div(
+                Div("Direct transport evidence present", cls="vibe-doc-evidence-main"),
+                Div(_evidence_excerpt(str(direct_transport[0])), cls="vibe-doc-evidence-excerpt"),
+                cls="vibe-doc-evidence-row compact",
+            )
+        )
+
     issue_rows = []
     for missing in bundle.missing_information:
         issue_rows.append(
@@ -2372,6 +2421,11 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
             type="hidden",
             name="field_missing_document_information",
             value="; ".join(bundle.missing_information),
+        ),
+        Input(
+            type="hidden",
+            name="field_origin_context",
+            value=json.dumps(origin_context, ensure_ascii=False),
         ),
     ]
 
@@ -2416,6 +2470,11 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
             Div(
                 Div("Freight evidence", cls="vibe-doc-evidence-section-title"),
                 *(freight_rows or [Div("No freight values separated.", cls="vibe-doc-evidence-empty")]),
+                cls="vibe-doc-evidence-section",
+            ),
+            Div(
+                Div("Origin evidence", cls="vibe-doc-evidence-section-title"),
+                *(origin_rows or [Div("No origin proof evidence detected.", cls="vibe-doc-evidence-empty")]),
                 cls="vibe-doc-evidence-section",
             ),
             Div(

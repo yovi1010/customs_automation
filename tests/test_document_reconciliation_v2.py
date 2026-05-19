@@ -1,8 +1,10 @@
 from customs_assistant.batch.document_intelligence import (
+    DocumentInput,
     DocumentReconciler,
     DocumentRole,
     DocumentType,
 )
+from customs_assistant.batch.origin import build_ocr_fields_from_context
 from fasthtml.core import to_xml
 
 
@@ -111,6 +113,106 @@ def test_reconciler_extraction_items_match_legacy_batch_contract():
     ]
 
 
+def test_reconcile_documents_selects_primary_and_links_supporting_documents():
+    reconciler = DocumentReconciler()
+    commercial_invoice = """
+    Commercial Invoice
+    Product Fresh oranges
+    Quantity 100 cartons
+    Unit price 12.00 EUR
+    Goods value 1.200,00 EUR
+    """
+
+    bundle = reconciler.reconcile_documents(
+        [
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text=commercial_invoice,
+                is_primary=True,
+            ),
+            DocumentInput(filename="freight_invoice.pdf", text=FREIGHT_INVOICE_TEXT),
+        ]
+    )
+
+    assert bundle.primary_goods_document == "commercial_invoice.pdf"
+    assert bundle.supporting_documents == ["freight_invoice.pdf"]
+    assert bundle.document_links[0].source_filename == "freight_invoice.pdf"
+    assert bundle.document_links[0].target_filename == "commercial_invoice.pdf"
+    assert {candidate.description for candidate in bundle.merged_goods_candidates} == {
+        "Fresh oranges",
+        "Zitrusfrüchte",
+    }
+    assert bundle.transport_evidence.freight_amounts
+
+
+def test_reconciler_extracts_origin_proof_and_direct_transport():
+    reconciler = DocumentReconciler()
+    origin_text = """
+    Movement Certificate EUR.1
+    Country of origin: Norway
+    Country of dispatch: Norway
+    Goods transported directly under a single transport document.
+    Through bill of lading confirms no transshipment.
+    """
+
+    bundle = reconciler.reconcile_text(origin_text, filename="eur1.pdf")
+
+    assert bundle.documents[0].document_type == DocumentType.PROOF_OF_ORIGIN
+    assert bundle.origin_evidence.proof_type is not None
+    assert bundle.origin_evidence.proof_type.value == "EUR.1"
+    assert bundle.origin_evidence.claimed_origin is not None
+    assert bundle.origin_evidence.claimed_origin.value == "Norway"
+    assert bundle.origin_evidence.dispatch_country is not None
+    assert bundle.origin_evidence.dispatch_country.value == "Norway"
+    assert len(bundle.transport_evidence.direct_transport_hints) == 2
+
+
+def test_document_bundle_origin_context_feeds_existing_origin_bridge():
+    reconciler = DocumentReconciler()
+    origin_text = """
+    Movement Certificate EUR.1
+    Country of origin: Norway
+    Country of dispatch: Norway
+    Goods transported directly under a single transport document.
+    """
+
+    bundle = reconciler.reconcile_text(origin_text, filename="eur1.pdf")
+    fields = build_ocr_fields_from_context(
+        supporting_context=bundle.origin_supporting_context()
+    )
+
+    assert fields.proof_type_detected == "EUR.1"
+    assert fields.claimed_origin_country == "Norway"
+    assert fields.country_of_dispatch == "Norway"
+    assert fields.direct_transport is True
+    assert fields.direct_transport_evidence == [
+        "Goods transported directly under a single transport document."
+    ]
+    assert "Proof type detected: EUR.1" in fields.evidence
+    assert "eur1.pdf line 2" in fields.citations
+
+
+def test_reconciler_extracts_supplier_declaration_and_bom_components():
+    reconciler = DocumentReconciler()
+    supplier_text = """
+    Long-term supplier declaration confirms EU preferential origin.
+    BOM Component: Circuit board HS 8534.00 origin KR value EUR 22.50
+    Input material: Electric motor HS code 8501.10 country CN 18%
+    """
+
+    bundle = reconciler.reconcile_text(supplier_text, filename="supplier_decl.pdf")
+    context = bundle.origin_supporting_context()
+    fields = build_ocr_fields_from_context(supporting_context=context)
+
+    assert bundle.origin_evidence.supplier_declaration is not None
+    assert len(bundle.origin_evidence.bom_facts) == 2
+    assert fields.proof_type_detected == "LTSD"
+    assert fields.bom_component_list is not None
+    assert "853400" in fields.bom_component_list
+    assert "850110" in fields.bom_component_list
+    assert fields.input_hs_codes == ["853400", "850110"]
+
+
 def test_document_evidence_panel_renders_review_contract():
     from app.pages.batch.fasthtml_routes import DocumentEvidencePanel
 
@@ -123,8 +225,10 @@ def test_document_evidence_panel_renders_review_contract():
     assert "supporting transport" in html
     assert "zitrusfrüchte" in html
     assert "1.850,00 eur" in html
+    assert "origin evidence" in html
     assert "field_document_type" in html
     assert "field_goods_candidates" in html
+    assert "field_origin_context" in html
     assert "commercial invoice value missing" in html
     assert "field_goods_candidate_1" in html
     assert "field_goods_candidate_1_decision" in html

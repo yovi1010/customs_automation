@@ -2,6 +2,8 @@
 
 from customs_assistant.batch.document_intelligence.models import (
     DocumentBundle,
+    DocumentInput,
+    DocumentLink,
     DocumentOriginEvidence,
     DocumentRecord,
     DocumentRole,
@@ -14,6 +16,8 @@ from customs_assistant.batch.document_intelligence.reconciler import DocumentRec
 
 __all__ = [
     "DocumentBundle",
+    "DocumentInput",
+    "DocumentLink",
     "DocumentOriginEvidence",
     "DocumentRecord",
     "DocumentReconciler",

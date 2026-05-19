@@ -254,6 +254,35 @@ def _document_summary_from_reconciler(filename: str, text: str) -> list[str]:
             "MISSING DOCUMENT INFORMATION: "
             + "; ".join(bundle.missing_information)
         )
+    origin_context = bundle.origin_supporting_context()
+    if origin_context.get("claimed_origin_country"):
+        lines.append(f"CLAIMED ORIGIN: {origin_context['claimed_origin_country']}")
+    if origin_context.get("country_of_dispatch"):
+        lines.append(f"COUNTRY OF DISPATCH: {origin_context['country_of_dispatch']}")
+    certificates = origin_context.get("origin_certificates")
+    if isinstance(certificates, list) and certificates:
+        proof_labels = []
+        for certificate in certificates:
+            if isinstance(certificate, dict) and certificate.get("cert_type"):
+                proof_labels.append(str(certificate["cert_type"]))
+            elif certificate:
+                proof_labels.append(str(certificate))
+        if proof_labels:
+            lines.append("ORIGIN PROOF: " + "; ".join(proof_labels))
+    supplier_declarations = origin_context.get("supplier_declarations")
+    if isinstance(supplier_declarations, list) and supplier_declarations:
+        lines.append("SUPPLIER DECLARATION: present")
+    bom_components = origin_context.get("bom_components")
+    if isinstance(bom_components, list) and bom_components:
+        lines.append("BOM COMPONENTS: " + "; ".join(str(item) for item in bom_components))
+    direct_transport = origin_context.get("direct_transport_evidence")
+    if isinstance(direct_transport, list) and direct_transport:
+        lines.append(
+            "DIRECT TRANSPORT EVIDENCE: "
+            + "; ".join(str(item) for item in direct_transport)
+        )
+    if origin_context.get("shipping_route"):
+        lines.append(f"SHIPPING ROUTE: {origin_context['shipping_route']}")
     return lines
 
 
