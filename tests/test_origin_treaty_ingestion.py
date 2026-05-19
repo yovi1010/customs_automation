@@ -1,6 +1,8 @@
 """Tests for structured trade treaty origin ingestion."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 from customs_assistant.core.content.builder import build_content_bundle
@@ -8,7 +10,9 @@ from customs_assistant.core.content.origin_treaties import (
     calculate_origin_treaty_coverage,
     classify_core_rule_type,
     load_origin_treaty_records,
+    normalize_extracted_origin_treaties,
     normalize_hs_range,
+    serialize_origin_treaty_agreements,
 )
 from customs_assistant.core.content.repository import ContentRepository
 
@@ -177,3 +181,153 @@ def test_content_builder_loads_origin_treaty_fixture(tmp_path: Path) -> None:
         core.direct_transport
         == "Originating goods shall not be altered during transport through third countries."
     )
+
+
+def test_origin_treaty_extraction_jsonl_emits_coverage_and_quality_reports(
+    tmp_path: Path,
+) -> None:
+    """Extraction JSONL records normalize to agreements and shared reports."""
+    jsonl_path = tmp_path / "extracted_treaty.jsonl"
+    records = [
+        {
+            "record_type": "agreement",
+            "slug": "eu_jsonl_fixture",
+            "display_name": "EU JSONL Fixture Agreement",
+            "parties": ["EU", "JSONLand"],
+            "source": {"url_or_path": "bronze/eu-jsonland.html", "title": "Origin Protocol"},
+        },
+        {
+            "kind": "article",
+            "agreement_slug": "eu_jsonl_fixture",
+            "article": "Article ORIG.3",
+            "title": "Originating products",
+            "text": "Products are originating when they satisfy this protocol.",
+            "anchor": "orig-3",
+        },
+        {
+            "kind": "psr",
+            "agreement_slug": "eu_jsonl_fixture",
+            "code": "ex CN 1604.14 to 1604.20",
+            "description": "Prepared tuna",
+            "rule": "Manufacture from wholly obtained fish.",
+            "source_citation": "Annex ORIG-2, row ex 1604",
+        },
+        {
+            "kind": "core_rule",
+            "agreement_slug": "eu_jsonl_fixture",
+            "category": "proof of origin",
+            "text": "A statement on origin is required.",
+        },
+    ]
+    jsonl_path.write_text(
+        "\n".join(json.dumps(record) for record in records),
+        encoding="utf-8",
+    )
+
+    result = normalize_extracted_origin_treaties(
+        [jsonl_path],
+        corpus_version="treaty-jsonl-test",
+    )
+
+    assert len(result.records) == 1
+    treaty = result.records[0]
+    assert treaty.metadata.slug == "eu_jsonl_fixture"
+    assert treaty.psr_rules[0].hs_range == "ex 160414-160420"
+    assert treaty.coverage.status == "partial"
+
+    coverage_report = result.coverage_reports[0]
+    assert coverage_report.agreement_slug == "eu_jsonl_fixture"
+    assert coverage_report.status == "partial"
+    assert coverage_report.article_count == 1
+    assert coverage_report.psr_rule_count == 1
+    assert "proof_requirements" in coverage_report.loaded_categories
+    assert "direct_transport" in coverage_report.missing_categories
+
+    quality = result.quality_report
+    assert quality.source_family == "origin_treaty"
+    assert quality.corpus_version == "treaty-jsonl-test"
+    assert quality.total_records == 4
+    assert quality.valid_records == 1
+    assert quality.invalid_records == 0
+    assert quality.counts["agreements"] == 1
+    assert quality.warning_count == len(treaty.coverage.missing_categories)
+
+    output_payload = serialize_origin_treaty_agreements(
+        result.records,
+        source_files=[str(jsonl_path)],
+    )
+    assert output_payload["agreements"][0]["metadata"]["slug"] == "eu_jsonl_fixture"
+    assert output_payload["agreements"][0]["coverage"]["status"] == "partial"
+
+
+def test_origin_treaty_normalizer_cli_writes_agreements_and_reports(
+    tmp_path: Path,
+) -> None:
+    """Silver CLI converts extracted text into agreements.json and reports."""
+    text_path = tmp_path / "extracted_treaty.txt"
+    output_path = tmp_path / "origin_treaties" / "agreements.json"
+    quality_path = tmp_path / "origin-treaty-quality.json"
+    coverage_path = tmp_path / "origin-treaty-coverage.json"
+    text_path.write_text(
+        "\n".join(
+            [
+                "agreement_slug: eu_text_fixture",
+                "display_name: EU Text Fixture Agreement",
+                "parties: EU; Textland",
+                "source_url_or_path: bronze/eu-textland.html",
+                "",
+                "## Article ORIG.3: Originating products",
+                "Products are originating if they satisfy this protocol.",
+                "",
+                "## PSR ex CN 6201.20 - 6201.90: Men's overcoats",
+                "Rule: Manufacture from yarn.",
+                "Citation: Annex ORIG-2, row ex 6201",
+                "Anchor: annex-row-6201",
+                "",
+                "## Core direct_transport: Non-alteration",
+                "Goods shall not be altered during transport through third countries.",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "tools/content_ingest/silver/normalize_origin_treaties.py",
+            str(text_path),
+            "--output",
+            str(output_path),
+            "--report",
+            str(quality_path),
+            "--coverage-report",
+            str(coverage_path),
+            "--corpus-version",
+            "treaty-cli-test",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert '"source_family": "origin_treaty"' in completed.stdout
+    payload = json.loads(output_path.read_text(encoding="utf-8"))
+    treaty = payload["agreements"][0]
+    assert treaty["metadata"]["slug"] == "eu_text_fixture"
+    assert treaty["psr_rules"][0]["hs_range"] == "ex 620120-620190"
+    assert treaty["psr_rules"][0]["source_citation"] == "Annex ORIG-2, row ex 6201"
+    assert treaty["coverage"]["status"] == "partial"
+
+    quality = json.loads(quality_path.read_text(encoding="utf-8"))
+    assert quality["corpus_version"] == "treaty-cli-test"
+    assert quality["valid_records"] == 1
+    assert quality["invalid_records"] == 0
+
+    coverage = json.loads(coverage_path.read_text(encoding="utf-8"))
+    assert coverage[0]["agreement_slug"] == "eu_text_fixture"
+    assert coverage[0]["loaded_categories"] == [
+        "articles",
+        "psr_rules",
+        "direct_transport",
+    ]

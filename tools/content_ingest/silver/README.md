@@ -67,6 +67,29 @@ Core-rule categories are normalized to `proof_requirements`,
 `ex` markers, for example `ex CN 6201.20 - 6201.90` becomes
 `ex 620120-620190`.
 
+Normalize offline treaty extraction outputs with:
+
+```powershell
+python tools/content_ingest/silver/normalize_origin_treaties.py `
+  extracted_treaty_records.jsonl `
+  --output src/customs_assistant/data/origin_treaties/agreements.json `
+  --report origin-treaty-quality-report.json `
+  --coverage-report origin-treaty-coverage-report.json
+```
+
+The normalizer accepts:
+
+- the existing `agreements.json` shape,
+- JSON/JSONL extraction records with `record_type`/`kind` values of
+  `agreement`, `article`, `psr`, or `core_rule`,
+- simple extracted text files with `agreement_slug:`, `display_name:`,
+  `parties:`, and `## Article`, `## PSR`, or `## Core` section headings.
+
+Reports use the shared `AgreementCoverageReport` and `ContentQualityReport`
+contracts when available. Partial coverage is reported as a warning; invalid
+records are reported as blocked issues and cause a non-zero exit unless
+`--allow-invalid` is supplied.
+
 Coverage is calculated from the normalized records:
 
 - `metadata-only`: no articles, PSRs, or required core-rule categories.

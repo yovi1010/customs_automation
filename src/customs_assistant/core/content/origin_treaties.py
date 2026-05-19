@@ -4,10 +4,18 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TypeAlias
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
+
+from customs_assistant.core.models import (
+    AgreementCoverageReport,
+    Citation,
+    ContentQualityIssue,
+    ContentQualityReport,
+)
 
 CoverageStatus: TypeAlias = Literal["full", "partial", "metadata-only", "missing"]
 CoreRuleType: TypeAlias = Literal[
@@ -34,6 +42,21 @@ REQUIRED_COVERAGE_CATEGORIES = (
     "insufficient_operations",
     "cumulation",
 )
+
+EXTRACTION_RECORD_ALIASES = {
+    "agreement": "agreement",
+    "agreement_metadata": "agreement",
+    "metadata": "agreement",
+    "article": "article",
+    "agreement_article": "article",
+    "psr": "psr",
+    "psr_rule": "psr",
+    "product_specific_rule": "psr",
+    "product_specific_rules": "psr",
+    "core_rule": "core_rule",
+    "origin_core_rule": "core_rule",
+    "rule": "core_rule",
+}
 
 
 class TreatySourceFixture(BaseModel):
@@ -323,6 +346,29 @@ class NormalizedOriginTreaty(BaseModel):
     coverage: OriginTreatyCoverage
 
 
+class TreatyExtractionNormalizationResult(BaseModel):
+    """Result from normalizing raw treaty extraction outputs.
+
+    Args:
+        records: Normalized agreement records ready for ``agreements.json``.
+        coverage_reports: Per-agreement coverage reports.
+        quality_report: Ingestion quality report for CI and operators.
+        invalid_records: Raw extraction records that could not be validated.
+    """
+
+    records: list[NormalizedOriginTreaty] = Field(default_factory=list)
+    coverage_reports: list[AgreementCoverageReport] = Field(default_factory=list)
+    quality_report: ContentQualityReport
+    invalid_records: list[dict[str, object]] = Field(default_factory=list)
+
+
+class _TreatyExtractionBucket(BaseModel):
+    metadata: TreatyMetadataFixture | None = None
+    articles: list[TreatyArticleFixture] = Field(default_factory=list)
+    psr_rules: list[TreatyPsrFixture] = Field(default_factory=list)
+    core_rules: list[TreatyCoreRuleFixture] = Field(default_factory=list)
+
+
 def discover_origin_treaty_files(data_dir: Path) -> list[Path]:
     """Return structured treaty fixture files under a data directory.
 
@@ -358,6 +404,98 @@ def load_origin_treaty_records(path: Path) -> list[NormalizedOriginTreaty]:
         fixtures = _fixtures_from_payload(payload)
 
     return [normalize_origin_treaty_fixture(fixture) for fixture in fixtures]
+
+
+def normalize_extracted_origin_treaties(
+    paths: list[Path],
+    corpus_version: str = "",
+) -> TreatyExtractionNormalizationResult:
+    """Normalize raw extracted treaty JSON, JSONL, or text files.
+
+    Args:
+        paths: Offline extraction files to normalize.
+        corpus_version: Optional corpus version for the emitted quality report.
+
+    Returns:
+        Normalized records plus coverage and quality reports.
+    """
+
+    buckets: dict[str, _TreatyExtractionBucket] = {}
+    invalid_records: list[dict[str, object]] = []
+    inspected_count = 0
+
+    for path in paths:
+        for raw_record in _load_extraction_records(path):
+            inspected_count += 1
+            try:
+                _append_extraction_record(buckets, raw_record, source_key=str(path))
+            except (TypeError, ValueError) as exc:
+                invalid_records.append(
+                    {
+                        "source_key": str(path),
+                        "message": str(exc),
+                        "record": raw_record,
+                    }
+                )
+
+    fixtures: list[OriginTreatyFixture] = []
+    for slug, bucket in buckets.items():
+        if bucket.metadata is None:
+            invalid_records.append(
+                {
+                    "source_key": slug,
+                    "message": "agreement metadata record is required",
+                    "record": {"agreement_slug": slug},
+                }
+            )
+            continue
+        fixtures.append(
+            OriginTreatyFixture(
+                metadata=bucket.metadata,
+                articles=bucket.articles,
+                psr_rules=bucket.psr_rules,
+                core_rules=bucket.core_rules,
+            )
+        )
+
+    records = [normalize_origin_treaty_fixture(fixture) for fixture in fixtures]
+    coverage_reports = [build_agreement_coverage_report(record) for record in records]
+    quality_report = build_origin_treaty_quality_report(
+        records=records,
+        coverage_reports=coverage_reports,
+        total_records=inspected_count,
+        invalid_records=invalid_records,
+        corpus_version=corpus_version,
+    )
+    return TreatyExtractionNormalizationResult(
+        records=records,
+        coverage_reports=coverage_reports,
+        quality_report=quality_report,
+        invalid_records=invalid_records,
+    )
+
+
+def serialize_origin_treaty_agreements(
+    records: list[NormalizedOriginTreaty],
+    source_files: list[str],
+) -> dict[str, object]:
+    """Serialize normalized treaties to the ``origin_treaties/agreements.json`` contract.
+
+    Args:
+        records: Normalized treaty records.
+        source_files: Source files used to build the payload.
+
+    Returns:
+        JSON-serializable agreements payload.
+    """
+
+    return {
+        "source": "offline origin treaty extraction",
+        "source_family": "origin_treaty",
+        "normalized_at": datetime.now(UTC).isoformat(),
+        "source_files": source_files,
+        "agreements": [_serialize_origin_treaty_record(record) for record in records],
+    }
 
 
 def normalize_origin_treaty_fixture(
@@ -450,6 +588,131 @@ def calculate_origin_treaty_coverage(
         status = _least_complete_status(status, explicit_status)
 
     return OriginTreatyCoverage(status=status, missing_categories=missing)
+
+
+def build_agreement_coverage_report(
+    record: NormalizedOriginTreaty,
+    content_manifest_version: str = "",
+) -> AgreementCoverageReport:
+    """Build the shared coverage report for a normalized treaty.
+
+    Args:
+        record: Normalized treaty record.
+        content_manifest_version: Optional content manifest/corpus version.
+
+    Returns:
+        Agreement coverage report compatible with ``core.models``.
+    """
+
+    loaded_categories = _loaded_coverage_categories(record)
+    source = record.metadata.source
+    citation = (
+        Citation(
+            source_type="origin_treaty",
+            title=source.title or record.metadata.display_name,
+            citation=record.metadata.display_name,
+            url_or_path=source.url_or_path,
+            effective_date=_format_effective_dates(
+                source.effective_from or record.metadata.effective_from,
+                source.effective_to or record.metadata.effective_to,
+            ),
+            confidence=1.0,
+        )
+        if source is not None and (source.url_or_path or source.title)
+        else None
+    )
+    warnings = [
+        f"Missing treaty content category: {category}"
+        for category in record.coverage.missing_categories
+    ]
+    return AgreementCoverageReport(
+        agreement_slug=record.metadata.slug,
+        display_name=record.metadata.display_name,
+        status=record.coverage.status,
+        loaded_categories=loaded_categories,
+        missing_categories=list(record.coverage.missing_categories),
+        article_count=len(record.articles),
+        psr_rule_count=len(record.psr_rules),
+        core_rule_count=len({rule.rule_type for rule in record.core_rules}),
+        source_count=1 if source is not None and source.url_or_path else 0,
+        content_manifest_version=content_manifest_version,
+        warnings=warnings,
+        citations=[citation] if citation is not None else [],
+    )
+
+
+def build_origin_treaty_quality_report(
+    records: list[NormalizedOriginTreaty],
+    coverage_reports: list[AgreementCoverageReport],
+    total_records: int,
+    invalid_records: list[dict[str, object]],
+    corpus_version: str = "",
+) -> ContentQualityReport:
+    """Build a shared content-quality report for treaty normalization.
+
+    Args:
+        records: Normalized treaty records accepted by the importer.
+        coverage_reports: Per-agreement coverage reports.
+        total_records: Number of raw extraction records inspected.
+        invalid_records: Invalid raw records with diagnostics.
+        corpus_version: Optional corpus version for CI output.
+
+    Returns:
+        Content-quality report compatible with ``core.models``.
+    """
+
+    issues: list[ContentQualityIssue] = []
+    for invalid in invalid_records:
+        issues.append(
+            ContentQualityIssue(
+                severity="blocked",
+                source_family="origin_treaty",
+                source_key=str(invalid.get("source_key", "")),
+                code=None,
+                message=str(invalid.get("message", "Invalid treaty extraction record")),
+                metadata={"record": invalid.get("record")},
+            )
+        )
+    for coverage in coverage_reports:
+        for category in coverage.missing_categories:
+            issues.append(
+                ContentQualityIssue(
+                    severity="warning",
+                    source_family="origin_treaty",
+                    source_key=coverage.citations[0].url_or_path if coverage.citations else "",
+                    code=coverage.agreement_slug,
+                    message=f"Agreement is missing {category} content",
+                    metadata={"category": category, "status": coverage.status},
+                )
+            )
+
+    counts = {
+        "agreements": len(records),
+        "full_coverage": sum(1 for report in coverage_reports if report.status == "full"),
+        "partial_coverage": sum(
+            1 for report in coverage_reports if report.status == "partial"
+        ),
+        "metadata_only": sum(
+            1 for report in coverage_reports if report.status == "metadata-only"
+        ),
+        "missing_coverage": sum(
+            1 for report in coverage_reports if report.status == "missing"
+        ),
+        "articles": sum(len(record.articles) for record in records),
+        "psr_rules": sum(len(record.psr_rules) for record in records),
+        "core_rules": sum(len(record.core_rules) for record in records),
+    }
+    return ContentQualityReport(
+        source_family="origin_treaty",
+        corpus_version=corpus_version,
+        generated_at=datetime.now(UTC),
+        total_records=total_records,
+        valid_records=len(records),
+        invalid_records=len(invalid_records),
+        warning_count=sum(1 for issue in issues if issue.severity == "warning"),
+        counts=counts,
+        issues=issues,
+    )
 
 
 def normalize_hs_range(value: str) -> tuple[str, bool]:
@@ -557,6 +820,235 @@ def _fixtures_from_payload(payload: object) -> list[OriginTreatyFixture]:
     return []
 
 
+def _load_extraction_records(path: Path) -> list[dict[str, object]]:
+    suffix = path.suffix.lower()
+    if suffix == ".jsonl":
+        records: list[dict[str, object]] = []
+        for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip():
+                continue
+            payload = json.loads(line)
+            if isinstance(payload, dict):
+                payload.setdefault("source_record_id", f"{path.name}:{line_number}")
+                records.append(payload)
+        return records
+    if suffix == ".json":
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        return _extraction_records_from_payload(payload)
+    return _parse_extracted_treaty_text(path.read_text(encoding="utf-8"), source_key=str(path))
+
+
+def _extraction_records_from_payload(payload: object) -> list[dict[str, object]]:
+    if isinstance(payload, dict):
+        for key in ("extracted_records", "records", "items"):
+            if isinstance(payload.get(key), list):
+                return [item for item in payload[key] if isinstance(item, dict)]
+        if isinstance(payload.get("agreements"), list):
+            records: list[dict[str, object]] = []
+            for agreement in payload["agreements"]:
+                if not isinstance(agreement, dict):
+                    continue
+                records.extend(_agreement_contract_to_extraction_records(agreement))
+            return records
+        return [payload]
+    if isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
+    return []
+
+
+def _agreement_contract_to_extraction_records(agreement: dict[str, object]) -> list[dict[str, object]]:
+    metadata_raw = agreement.get("metadata") or agreement.get("agreement") or agreement
+    if not isinstance(metadata_raw, dict):
+        return []
+    slug = _record_slug(metadata_raw)
+    records: list[dict[str, object]] = [
+        {"record_type": "agreement", **metadata_raw},
+    ]
+    for article in agreement.get("articles", []):
+        if isinstance(article, dict):
+            records.append({"record_type": "article", "agreement_slug": slug, **article})
+    psr_items = agreement.get("psr_rules", agreement.get("psr", []))
+    if isinstance(psr_items, list):
+        for rule in psr_items:
+            if isinstance(rule, dict):
+                records.append({"record_type": "psr", "agreement_slug": slug, **rule})
+    for rule in agreement.get("core_rules", []):
+        if isinstance(rule, dict):
+            records.append({"record_type": "core_rule", "agreement_slug": slug, **rule})
+    return records
+
+
+def _append_extraction_record(
+    buckets: dict[str, _TreatyExtractionBucket],
+    raw_record: dict[str, object],
+    source_key: str,
+) -> None:
+    record_type = _normalize_record_type(raw_record)
+    slug = _record_slug(raw_record)
+    if not slug:
+        raise ValueError("agreement slug is required")
+    bucket = buckets.setdefault(slug, _TreatyExtractionBucket())
+
+    if record_type == "agreement":
+        metadata_payload = {**raw_record, "slug": slug}
+        bucket.metadata = TreatyMetadataFixture.model_validate(metadata_payload)
+        return
+    if bucket.metadata is None:
+        bucket.metadata = TreatyMetadataFixture(
+            slug=slug,
+            display_name=str(raw_record.get("display_name") or raw_record.get("agreement_name") or slug),
+            source=TreatySourceFixture(url_or_path=source_key),
+        )
+    if record_type == "article":
+        bucket.articles.append(TreatyArticleFixture.model_validate(raw_record))
+        return
+    if record_type == "psr":
+        bucket.psr_rules.append(TreatyPsrFixture.model_validate(raw_record))
+        return
+    if record_type == "core_rule":
+        bucket.core_rules.append(TreatyCoreRuleFixture.model_validate(raw_record))
+        return
+    raise ValueError(f"unsupported treaty extraction record type: {record_type}")
+
+
+def _normalize_record_type(raw_record: dict[str, object]) -> str:
+    value = raw_record.get("record_type") or raw_record.get("kind") or raw_record.get("type")
+    if value is None:
+        if "article_number" in raw_record or "article" in raw_record:
+            value = "article"
+        elif "hs_range" in raw_record or "code" in raw_record or "rule_text" in raw_record:
+            value = "psr"
+        elif "rule_type" in raw_record or "category" in raw_record:
+            value = "core_rule"
+        else:
+            value = "agreement"
+    normalized = re.sub(r"[^a-z0-9]+", "_", str(value).strip().lower()).strip("_")
+    return EXTRACTION_RECORD_ALIASES.get(normalized, normalized)
+
+
+def _record_slug(raw_record: dict[str, object]) -> str:
+    for key in ("agreement_slug", "slug", "agreement_id"):
+        value = raw_record.get(key)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
+def _parse_extracted_treaty_text(text: str, source_key: str) -> list[dict[str, object]]:
+    metadata: dict[str, object] = {
+        "record_type": "agreement",
+        "source": {"url_or_path": source_key},
+    }
+    records: list[dict[str, object]] = []
+    current: dict[str, object] | None = None
+    body_lines: list[str] = []
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        metadata_match = re.match(r"(?i)^(agreement_slug|slug|display_name|parties|source_url_or_path):\s*(.+)$", line)
+        if metadata_match and current is None:
+            _apply_text_metadata(metadata, metadata_match.group(1), metadata_match.group(2))
+            continue
+        heading = re.match(r"^##\s+(Article|PSR|Core)\s+([^:]+)(?::\s*(.*))?$", line, re.IGNORECASE)
+        if heading:
+            _flush_text_block(records, current, body_lines)
+            current = _new_text_block(
+                kind=heading.group(1),
+                identifier=heading.group(2),
+                title=heading.group(3) or "",
+                metadata=metadata,
+            )
+            body_lines = []
+            continue
+        field_match = re.match(r"(?i)^(rule|citation|anchor|description|category):\s*(.+)$", line)
+        if field_match and current is not None:
+            _apply_text_block_field(current, field_match.group(1), field_match.group(2))
+            continue
+        if current is not None:
+            body_lines.append(line)
+
+    _flush_text_block(records, current, body_lines)
+    if "slug" not in metadata:
+        raise ValueError(f"Extracted treaty text {source_key} is missing agreement_slug")
+    records.insert(0, metadata)
+    return records
+
+
+def _apply_text_metadata(metadata: dict[str, object], key: str, value: str) -> None:
+    normalized_key = key.lower()
+    if normalized_key == "agreement_slug":
+        metadata["slug"] = value.strip()
+    elif normalized_key == "parties":
+        metadata["parties"] = [part.strip() for part in re.split(r"[;,]", value) if part.strip()]
+    elif normalized_key == "source_url_or_path":
+        source = metadata.setdefault("source", {})
+        if isinstance(source, dict):
+            source["url_or_path"] = value.strip()
+    else:
+        metadata[normalized_key] = value.strip()
+
+
+def _new_text_block(
+    kind: str,
+    identifier: str,
+    title: str,
+    metadata: dict[str, object],
+) -> dict[str, object]:
+    slug = str(metadata.get("slug", "")).strip()
+    kind_lower = kind.lower()
+    if kind_lower == "article":
+        return {
+            "record_type": "article",
+            "agreement_slug": slug,
+            "article_number": identifier.strip(),
+            "title": title.strip(),
+        }
+    if kind_lower == "psr":
+        return {
+            "record_type": "psr",
+            "agreement_slug": slug,
+            "hs_range": identifier.strip(),
+            "description": title.strip() or None,
+        }
+    return {
+        "record_type": "core_rule",
+        "agreement_slug": slug,
+        "rule_type": identifier.strip(),
+        "title": title.strip(),
+    }
+
+
+def _apply_text_block_field(block: dict[str, object], key: str, value: str) -> None:
+    normalized_key = key.lower()
+    if normalized_key == "rule":
+        block["rule_text" if block.get("record_type") == "psr" else "text"] = value.strip()
+    elif normalized_key == "citation":
+        block["source_citation"] = value.strip()
+    elif normalized_key == "anchor":
+        block["citation_anchor"] = value.strip()
+    elif normalized_key == "category":
+        block["rule_type"] = value.strip()
+    else:
+        block[normalized_key] = value.strip()
+
+
+def _flush_text_block(
+    records: list[dict[str, object]],
+    block: dict[str, object] | None,
+    body_lines: list[str],
+) -> None:
+    if block is None:
+        return
+    body = " ".join(body_lines).strip()
+    if block.get("record_type") == "psr":
+        block.setdefault("rule_text", body)
+    else:
+        block.setdefault("text", body)
+    records.append(block)
+
+
 def _normalize_psr_rule(rule: TreatyPsrFixture) -> NormalizedTreatyPsrRule:
     hs_range, is_ex = normalize_hs_range(rule.hs_range)
     citation = _clean_text(rule.source_citation) or _clean_text(rule.citation_anchor)
@@ -570,6 +1062,43 @@ def _normalize_psr_rule(rule: TreatyPsrFixture) -> NormalizedTreatyPsrRule:
         source_citation=citation,
         citation_anchor=_clean_text(rule.citation_anchor),
     )
+
+
+def _serialize_origin_treaty_record(record: NormalizedOriginTreaty) -> dict[str, object]:
+    return {
+        "metadata": record.metadata.model_dump(mode="json", exclude_none=True),
+        "articles": [
+            article.model_dump(mode="json", exclude_none=True)
+            for article in record.articles
+        ],
+        "psr_rules": [
+            rule.model_dump(mode="json", exclude_none=True) for rule in record.psr_rules
+        ],
+        "core_rules": [
+            rule.model_dump(mode="json", exclude_none=True) for rule in record.core_rules
+        ],
+        "coverage": record.coverage.model_dump(mode="json"),
+    }
+
+
+def _loaded_coverage_categories(record: NormalizedOriginTreaty) -> list[str]:
+    categories: list[str] = []
+    if record.articles:
+        categories.append("articles")
+    if record.psr_rules:
+        categories.append("psr_rules")
+    categories.extend(
+        category
+        for category in REQUIRED_COVERAGE_CATEGORIES[2:]
+        if category in {rule.rule_type for rule in record.core_rules}
+    )
+    return categories
+
+
+def _format_effective_dates(start: str | None, end: str | None) -> str | None:
+    if start and end:
+        return f"{start}/{end}"
+    return start or end
 
 
 def _normalize_range_endpoint(endpoint: str, peer: str | None = None) -> str:
