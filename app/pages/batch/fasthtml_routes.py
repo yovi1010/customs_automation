@@ -1973,7 +1973,7 @@ def ReviewTable(
     )
 
 
-def OcrTextPanel(ocr_text: str, filename: str = "") -> object:
+def OcrTextPanel(ocr_text: str, filename: str = "", file_id: int | None = None) -> object:
     """Right-panel OCR text content.
 
     Returned standalone by the tab-switch route so only this panel is swapped
@@ -1986,6 +1986,12 @@ def OcrTextPanel(ocr_text: str, filename: str = "") -> object:
             name="document_filename",
             id="document-filename",
             value=filename,
+        ),
+        Input(
+            type="hidden",
+            name="document_file_id",
+            id="document-file-id",
+            value="" if file_id is None else str(file_id),
         ),
         Div(
             Div(
@@ -2755,7 +2761,11 @@ if (!window.__pdfDragHandlers[{fid}]) {{
             # instantly on tab click. Only the right (OCR text) panel is swapped via HTMX.
             Div(
                 Div(*pdf_panes, cls="verification-left", id="verification-left"),
-                OcrTextPanel(ocr_text, filename=active_file["filename"]),
+                OcrTextPanel(
+                    ocr_text,
+                    filename=active_file["filename"],
+                    file_id=active_file["id"],
+                ),
                 cls="verification-split",
             ),
             cls="verification-container animate-in workflow-content",

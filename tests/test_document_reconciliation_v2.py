@@ -135,11 +135,59 @@ def test_document_evidence_panel_renders_review_contract():
 def test_ocr_text_panel_refreshes_document_evidence_after_edits():
     from app.pages.batch.fasthtml_routes import OcrTextPanel
 
-    html = to_xml(OcrTextPanel(FREIGHT_INVOICE_TEXT, filename="inv_4.pdf")).lower()
+    html = to_xml(
+        OcrTextPanel(FREIGHT_INVOICE_TEXT, filename="inv_4.pdf", file_id=7)
+    ).lower()
 
     assert "document-evidence-panel" in html
     assert "document_filename" in html
+    assert "document_file_id" in html
     assert "inv_4.pdf" in html
+    assert 'value="7"' in html
     assert "/batch/document-evidence/preview" in html
     assert "refreshbatchdocumentevidence" in html
     assert "synchiddentext" in html
+
+
+def test_confirmed_batch_context_includes_all_available_ocr_documents():
+    from app.main import _build_verified_documents_context
+
+    files = [
+        {
+            "id": 1,
+            "filename": "commercial_invoice.pdf",
+            "is_primary": True,
+        },
+        {
+            "id": 2,
+            "filename": "freight_invoice.pdf",
+            "is_primary": False,
+        },
+    ]
+    form = {
+        "document_file_id": "2",
+        "document_filename": "freight_invoice.pdf",
+        "field_document_type": "Freight invoice",
+        "field_document_role": "Supporting transport",
+        "field_goods_candidate_1": "Zitrusfrüchte",
+        "field_goods_candidate_1_decision": "ignore",
+    }
+    primary_ocr = """
+    <table>
+    <tr><td>Product</td><td>Fresh oranges</td><td>1.200,00 EUR</td></tr>
+    </table>
+    """
+
+    context, active_file_id = _build_verified_documents_context(
+        files,
+        form,
+        FREIGHT_INVOICE_TEXT,
+        {1: primary_ocr},
+    )
+
+    assert active_file_id == 2
+    assert "--- commercial_invoice.pdf ---" in context
+    assert "--- freight_invoice.pdf ---" in context
+    assert "Fresh oranges" in context
+    assert "GOODS CANDIDATE 1: Zitrusfrüchte" in context
+    assert "GOODS CANDIDATE 1 DECISION: ignore" in context
