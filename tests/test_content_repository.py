@@ -297,6 +297,70 @@ def _create_nested_official_taric_measure_fixture(data_dir: Path) -> None:
     )
 
 
+def _create_applicability_taric_measure_fixture(data_dir: Path) -> None:
+    taric_dir = data_dir / "taric_measures"
+    taric_dir.mkdir(parents=True, exist_ok=True)
+    (taric_dir / "official_measures.json").write_text(
+        json.dumps(
+            {
+                "measures": [
+                    {
+                        "measure": {
+                            "sid": "broad-active-except-ru",
+                            "measureType": {"id": 277, "description": "Prohibition/restriction"},
+                            "goodsNomenclature": {"itemId": "8504403000"},
+                            "geographicalArea": {"id": "1011", "description": "ERGA OMNES"},
+                            "excludedGeographicalAreas": [{"id": "RU", "description": "Russia"}],
+                            "validity": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+                            "documentTypeCode": "Y",
+                            "documentCode": "Y901",
+                            "documentDescription": "Proof that restriction does not apply",
+                            "description": "Restriction applies unless proof document Y901 is declared.",
+                        }
+                    },
+                    {
+                        "measure": {
+                            "sid": "expired-cn",
+                            "measureType": {"id": 552, "description": "Anti-dumping duty"},
+                            "goodsNomenclature": {"itemId": "8504403000"},
+                            "geographicalArea": {"id": "CN", "description": "China"},
+                            "additionalCode": {"typeId": "A", "code": "123"},
+                            "validity": {"startDate": "2024-01-01", "endDate": "2025-12-31"},
+                            "description": "Expired ADD measure.",
+                        }
+                    },
+                    {
+                        "measure": {
+                            "sid": "future-cn",
+                            "measureType": {"id": 552, "description": "Anti-dumping duty"},
+                            "goodsNomenclature": {"itemId": "8504403000"},
+                            "geographicalArea": {"id": "CN", "description": "China"},
+                            "additionalCode": {"typeId": "A", "code": "124"},
+                            "validity": {"startDate": "2027-01-01"},
+                            "description": "Future ADD measure.",
+                        }
+                    },
+                    {
+                        "measure": {
+                            "sid": "group-br-ar",
+                            "measureType": {"id": 122, "description": "Tariff-rate quota"},
+                            "goodsNomenclature": {"itemId": "8504403000"},
+                            "geographicalArea": {
+                                "id": "1031",
+                                "description": "Fixture country group",
+                                "members": [{"id": "BR"}, {"id": "AR"}],
+                            },
+                            "validity": {"startDate": "2026-01-01", "endDate": "2026-12-31"},
+                            "quota": {"orderNumber": "09.7777"},
+                        }
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
 def test_content_bundle_builds_from_legacy_origin_fixture(tmp_path):
     """Bundle builder migrates legacy origin content into canonical tables."""
     data_dir = tmp_path / "data"
@@ -487,6 +551,58 @@ def test_content_repository_preserves_nested_official_taric_measure_metadata(tmp
     assert quota.document_code == "L001"
     assert quota.licence_required is True
     assert quota.metadata["conditions"][0]["document_code"] == "L001"
+
+
+def test_content_repository_filters_taric_measures_by_applicability(tmp_path):
+    """Repository applies date, country, exclusion, group, and additional-code filters."""
+    data_dir = tmp_path / "data"
+    _create_legacy_origin_db(data_dir / "origin_rules" / "origin.db")
+    _create_applicability_taric_measure_fixture(data_dir)
+    db_path, manifest_path = build_content_bundle(
+        output_dir=tmp_path / "bundle",
+        legacy_data_dir=data_dir,
+        corpus_version="test-corpus",
+    )
+
+    repo = ContentRepository(db_path, manifest_path)
+    reference_date = date(2026, 5, 19)
+
+    china_measures = repo.get_taric_measures(
+        "8504403000",
+        origin_country="CN",
+        reference_date=reference_date,
+    )
+    assert [measure.metadata["measure_sid"] for measure in china_measures] == [
+        "broad-active-except-ru"
+    ]
+    assert china_measures[0].document_code == "Y901"
+    assert china_measures[0].metadata["proof_required"] is True
+
+    assert (
+        repo.get_taric_measures(
+            "8504403000",
+            origin_country="RU",
+            reference_date=reference_date,
+        )
+        == []
+    )
+
+    brazil_measures = repo.get_taric_measures(
+        "8504403000",
+        origin_country="BR",
+        reference_date=reference_date,
+    )
+    assert [measure.metadata["measure_sid"] for measure in brazil_measures] == [
+        "broad-active-except-ru",
+        "group-br-ar",
+    ]
+
+    assert repo.get_taric_measures(
+        "8504403000",
+        origin_country="CN",
+        reference_date=date(2027, 5, 19),
+        additional_code="A124",
+    )[0].metadata["measure_sid"] == "future-cn"
 
 
 @pytest.mark.asyncio

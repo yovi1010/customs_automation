@@ -279,7 +279,11 @@ class TaricDutyService:
         if repo is None:
             return None
 
-        measures = repo.get_taric_measures(taric_code, origin_country=origin_country)
+        measures = repo.get_taric_measures(
+            taric_code,
+            origin_country=origin_country,
+            reference_date=date.today(),
+        )
         warnings: list[RegulatoryWarning] = []
         seen: set[tuple[int | None, str, str | None, str | None, str | None, str | None]] = set()
         for measure in measures:
