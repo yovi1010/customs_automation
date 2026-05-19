@@ -1318,7 +1318,7 @@ async def get(file_id: int, session):
         else:
             text_data = "No preview available for this file type."
 
-    return OcrTextPanel(text_data)
+    return OcrTextPanel(text_data, filename=active_file["filename"])
 
 
 @rt("/batch/file/{id}/stream")

@@ -3,6 +3,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentRole,
     DocumentType,
 )
+from fasthtml.core import to_xml
 
 
 FREIGHT_INVOICE_TEXT = """
@@ -108,3 +109,20 @@ def test_reconciler_extraction_items_match_legacy_batch_contract():
             "manual_signoff_required": True,
         }
     ]
+
+
+def test_document_evidence_panel_renders_review_contract():
+    from app.pages.batch.fasthtml_routes import DocumentEvidencePanel
+
+    html = to_xml(
+        DocumentEvidencePanel(FREIGHT_INVOICE_TEXT, filename="inv_4.pdf")
+    ).lower()
+
+    assert "evidence review" in html
+    assert "freight invoice" in html
+    assert "supporting transport" in html
+    assert "zitrusfrüchte" in html
+    assert "1.850,00 eur" in html
+    assert "field_document_type" in html
+    assert "field_goods_candidates" in html
+    assert "commercial invoice value missing" in html

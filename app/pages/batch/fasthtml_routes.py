@@ -4,6 +4,12 @@ from typing import cast
 from fasthtml.common import *
 
 from app.i18n import t
+from customs_assistant.batch.document_intelligence import (
+    DocumentBundle,
+    DocumentReconciler,
+    DocumentRole,
+    DocumentType,
+)
 from customs_assistant.batch.models import (
     BatchJob,
     ItemStatus,
@@ -1967,13 +1973,14 @@ def ReviewTable(
     )
 
 
-def OcrTextPanel(ocr_text: str) -> object:
+def OcrTextPanel(ocr_text: str, filename: str = "") -> object:
     """Right-panel OCR text content.
 
     Returned standalone by the tab-switch route so only this panel is swapped
     (no full-page blink).  Also used inline by OcrVerificationPanel on initial render.
     """
     return Div(
+        DocumentEvidencePanel(ocr_text, filename=filename),
         Div(
             Div(
                 I(cls="bi bi-file-text me-2"),
@@ -2128,6 +2135,215 @@ def OcrTextPanel(ocr_text: str) -> object:
 """),
         cls="verification-right",
         id="verification-right",
+    )
+
+
+def _document_role_label(role: DocumentRole) -> str:
+    """Return reviewer-facing document role label."""
+
+    labels = {
+        DocumentRole.PRIMARY_GOODS_INVOICE: "Primary goods invoice",
+        DocumentRole.SUPPORTING_TRANSPORT: "Supporting transport",
+        DocumentRole.SUPPORTING_ORIGIN: "Supporting origin evidence",
+        DocumentRole.SUPPORTING_PACKING: "Supporting packing evidence",
+        DocumentRole.SUPPORTING_VALUATION: "Supporting valuation evidence",
+        DocumentRole.IGNORE: "Ignored",
+        DocumentRole.UNKNOWN: "Unknown role",
+    }
+    return labels.get(role, role.value.replace("_", " ").title())
+
+
+def _document_type_label(document_type: DocumentType) -> str:
+    """Return reviewer-facing document type label."""
+
+    labels = {
+        DocumentType.COMMERCIAL_INVOICE: "Commercial invoice",
+        DocumentType.FREIGHT_INVOICE: "Freight invoice",
+        DocumentType.TRANSPORT_DOCUMENT: "Transport document",
+        DocumentType.PACKING_LIST: "Packing list",
+        DocumentType.PROOF_OF_ORIGIN: "Proof of origin",
+        DocumentType.SUPPLIER_DECLARATION: "Supplier declaration",
+        DocumentType.OTHER: "Other document",
+        DocumentType.UNKNOWN: "Unknown document",
+    }
+    return labels.get(document_type, document_type.value.replace("_", " ").title())
+
+
+def _evidence_excerpt(text: str, max_len: int = 140) -> str:
+    """Return compact evidence excerpt text."""
+
+    cleaned = " ".join((text or "").split())
+    if len(cleaned) <= max_len:
+        return cleaned
+    return cleaned[: max_len - 1].rstrip() + "..."
+
+
+def _evidence_review_status(bundle: DocumentBundle) -> tuple[str, str, str]:
+    """Return status label, Bootstrap-ish class, and icon for evidence review."""
+
+    if bundle.conflicts:
+        return "Contradictions need review", "danger", "bi-exclamation-octagon-fill"
+    if bundle.confirmation_requests or bundle.missing_information:
+        return "Review required", "warning", "bi-exclamation-triangle-fill"
+    if bundle.goods_candidates:
+        return "Ready to process", "success", "bi-check-circle-fill"
+    return "No goods candidates", "secondary", "bi-info-circle-fill"
+
+
+def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
+    """Render compact document-intelligence review before batch processing."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        ocr_text or "",
+        filename=filename,
+        source_type="ocr_verified",
+    )
+    document = bundle.documents[0] if bundle.documents else None
+    status_label, status_class, status_icon = _evidence_review_status(bundle)
+    goods_rows = []
+    for idx, candidate in enumerate(bundle.goods_candidates, 1):
+        excerpt = (
+            candidate.provenance[0].excerpt if candidate.provenance else candidate.description
+        )
+        value_label = (
+            f"{candidate.value} {candidate.currency}"
+            if candidate.value is not None
+            else "Value missing"
+        )
+        goods_rows.append(
+            Div(
+                Div(
+                    Span(str(idx), cls="vibe-doc-evidence-index"),
+                    Div(
+                        Div(candidate.description, cls="vibe-doc-evidence-main"),
+                        Div(
+                            value_label,
+                            cls=(
+                                "vibe-doc-evidence-meta text-warning"
+                                if candidate.value is None
+                                else "vibe-doc-evidence-meta"
+                            ),
+                        ),
+                    ),
+                    cls="d-flex align-items-start gap-2",
+                ),
+                Div(_evidence_excerpt(excerpt), cls="vibe-doc-evidence-excerpt"),
+                *[
+                    Div(
+                        I(cls="bi bi-exclamation-triangle-fill me-1"),
+                        missing,
+                        cls="vibe-doc-evidence-issue",
+                    )
+                    for missing in candidate.missing_information
+                ],
+                cls="vibe-doc-evidence-row",
+            )
+        )
+
+    freight_rows = []
+    for fact in bundle.valuation_evidence.freight_amounts[:3]:
+        excerpt = fact.provenance[0].excerpt if fact.provenance else ""
+        freight_rows.append(
+            Div(
+                Div(str(fact.value), cls="vibe-doc-evidence-main"),
+                Div(_evidence_excerpt(excerpt), cls="vibe-doc-evidence-excerpt"),
+                cls="vibe-doc-evidence-row compact",
+            )
+        )
+
+    issue_rows = []
+    for missing in bundle.missing_information:
+        issue_rows.append(
+            Div(
+                I(cls="bi bi-dot me-1"),
+                missing.replace("_", " "),
+                cls="vibe-doc-evidence-issue",
+            )
+        )
+    for confirmation in bundle.confirmation_requests:
+        issue_rows.append(
+            Div(
+                I(cls="bi bi-patch-question-fill me-1"),
+                confirmation.question,
+                cls="vibe-doc-evidence-issue",
+            )
+        )
+
+    hidden_fields = [
+        Input(
+            type="hidden",
+            name="field_document_type",
+            value=_document_type_label(document.document_type) if document else "Unknown",
+        ),
+        Input(
+            type="hidden",
+            name="field_document_role",
+            value=_document_role_label(document.role) if document else "Unknown",
+        ),
+        Input(
+            type="hidden",
+            name="field_goods_candidates",
+            value="; ".join(candidate.description for candidate in bundle.goods_candidates),
+        ),
+        Input(
+            type="hidden",
+            name="field_missing_document_information",
+            value="; ".join(bundle.missing_information),
+        ),
+    ]
+
+    return Div(
+        *hidden_fields,
+        Div(
+            Div(
+                Div(
+                    I(cls=f"bi {status_icon} me-2"),
+                    "Evidence review",
+                    cls="vibe-doc-evidence-title",
+                ),
+                Span(status_label, cls=f"vibe-doc-evidence-badge {status_class}"),
+                cls="d-flex align-items-center justify-content-between",
+            ),
+            Div(
+                Div(
+                    Span("Type", cls="vibe-doc-evidence-label"),
+                    Span(
+                        _document_type_label(document.document_type)
+                        if document
+                        else "Unknown document",
+                        cls="vibe-doc-evidence-value",
+                    ),
+                    cls="vibe-doc-evidence-kv",
+                ),
+                Div(
+                    Span("Role", cls="vibe-doc-evidence-label"),
+                    Span(
+                        _document_role_label(document.role) if document else "Unknown role",
+                        cls="vibe-doc-evidence-value",
+                    ),
+                    cls="vibe-doc-evidence-kv",
+                ),
+                cls="vibe-doc-evidence-summary",
+            ),
+            Div(
+                Div("Goods candidates", cls="vibe-doc-evidence-section-title"),
+                *(goods_rows or [Div("No goods candidates detected.", cls="vibe-doc-evidence-empty")]),
+                cls="vibe-doc-evidence-section",
+            ),
+            Div(
+                Div("Freight evidence", cls="vibe-doc-evidence-section-title"),
+                *(freight_rows or [Div("No freight values separated.", cls="vibe-doc-evidence-empty")]),
+                cls="vibe-doc-evidence-section",
+            ),
+            Div(
+                Div("Exceptions", cls="vibe-doc-evidence-section-title"),
+                *(issue_rows or [Div("No exceptions detected.", cls="vibe-doc-evidence-empty")]),
+                cls="vibe-doc-evidence-section",
+            ),
+            cls="vibe-doc-evidence-card",
+        ),
+        cls="vibe-doc-evidence-panel",
+        id="document-evidence-panel",
     )
 
 
@@ -2417,7 +2633,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                     t("ocr.confirm_process"),
                     hx_post="/batch/process/confirmed",
                     hx_target="#batch-view",
-                    hx_include="[name='ocr_text'], #batch-origin-controls input, #batch-origin-controls select",
+                    hx_include="[name='ocr_text'], [name^='field_'], #batch-origin-controls input, #batch-origin-controls select",
                     cls="vibe-btn-action fw-semibold",
                 ),
                 cls="verification-header",
@@ -2462,7 +2678,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
             # instantly on tab click. Only the right (OCR text) panel is swapped via HTMX.
             Div(
                 Div(*pdf_panes, cls="verification-left", id="verification-left"),
-                OcrTextPanel(ocr_text),
+                OcrTextPanel(ocr_text, filename=active_file["filename"]),
                 cls="verification-split",
             ),
             cls="verification-container animate-in workflow-content",
