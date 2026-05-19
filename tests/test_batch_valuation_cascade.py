@@ -161,6 +161,8 @@ async def test_regulatory_warnings_propagate_into_batch_item_and_breakdown():
     result = await valuator.valuate_item(item, job=job)
 
     assert result.regulatory_warnings
+    assert len(result.measure_risks) == 1
+    assert result.measure_risks[0].risk_category == "add_cvd"
     assert "Anti-dumping duty" in result.regulatory_warnings[0]
     assert "manufacturer-specific review required" in result.regulatory_warnings[0]
     assert "additional TARIC code review required" in result.regulatory_warnings[0]

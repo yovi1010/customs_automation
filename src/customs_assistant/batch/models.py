@@ -9,7 +9,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from customs_assistant.core.models import Alternative, ConfidenceLevel, ECJRuling
+from customs_assistant.core.models import (
+    Alternative,
+    ConfidenceLevel,
+    ECJRuling,
+    TaricMeasureRisk,
+)
 
 
 class JobStatus(str, Enum):
@@ -49,6 +54,29 @@ REGULATORY_FIELD_LABELS: dict[RegulatoryReviewField, str] = {
     RegulatoryReviewField.MANUAL_SIGNOFF: "Manual Signoff",
     RegulatoryReviewField.REVIEW_COMMENT: "Review Comment",
 }
+REGULATORY_REVIEW_FIELD_ORDER: tuple[RegulatoryReviewField, ...] = (
+    RegulatoryReviewField.MANUFACTURER,
+    RegulatoryReviewField.ADDITIONAL_TARIC_CODE,
+    RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT,
+    RegulatoryReviewField.QUOTA_CLAIMED,
+    RegulatoryReviewField.MANUAL_SIGNOFF,
+    RegulatoryReviewField.REVIEW_COMMENT,
+)
+
+_REVIEW_FIELD_ALIASES: dict[str, RegulatoryReviewField] = {
+    "manufacturer": RegulatoryReviewField.MANUFACTURER,
+    "additional_taric_code": RegulatoryReviewField.ADDITIONAL_TARIC_CODE,
+    "additional_code": RegulatoryReviewField.ADDITIONAL_TARIC_CODE,
+    "proof_or_licence_present": RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT,
+    "proof_or_licence": RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT,
+    "proof_or_license": RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT,
+    "licence": RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT,
+    "license": RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT,
+    "quota_claimed": RegulatoryReviewField.QUOTA_CLAIMED,
+    "quota_claim": RegulatoryReviewField.QUOTA_CLAIMED,
+    "manual_signoff": RegulatoryReviewField.MANUAL_SIGNOFF,
+    "review_comment": RegulatoryReviewField.REVIEW_COMMENT,
+}
 
 
 def _extract_measure_type_ids(warnings: list[str]) -> set[int]:
@@ -60,19 +88,109 @@ def _extract_measure_type_ids(warnings: list[str]) -> set[int]:
     return ids
 
 
+def _append_field(
+    fields: list[RegulatoryReviewField],
+    field: RegulatoryReviewField,
+) -> None:
+    """Append a regulatory review field once, preserving display order."""
+    if field not in fields:
+        fields.append(field)
+
+
+def _ordered_fields(fields: list[RegulatoryReviewField]) -> list[RegulatoryReviewField]:
+    """Return regulatory review fields in stable reviewer-facing order."""
+    field_set = set(fields)
+    return [field for field in REGULATORY_REVIEW_FIELD_ORDER if field in field_set]
+
+
+def _review_field_from_key(key: str) -> RegulatoryReviewField | None:
+    """Map shared TARIC risk review field keys to batch reviewer fields."""
+    return _REVIEW_FIELD_ALIASES.get(key.strip().lower())
+
+
+def _risk_requires_additional_code(risk: TaricMeasureRisk) -> bool:
+    """Return whether a structured risk needs ADD/CVD manufacturer/code review."""
+    return bool(
+        risk.risk_category == "add_cvd"
+        or risk.measure_type_id in REGULATORY_ADD_CVD_MEASURE_TYPES
+        or (
+            risk.additional_code is not None
+            and (
+                risk.additional_code.required
+                or bool(risk.additional_code.additional_code)
+                or bool(risk.additional_code.manufacturer_name)
+            )
+        )
+    )
+
+
+def _risk_requires_quota_review(risk: TaricMeasureRisk) -> bool:
+    """Return whether a structured risk needs quota claim review."""
+    return bool(
+        risk.risk_category == "quota"
+        or risk.measure_type_id in REGULATORY_QUOTA_MEASURE_TYPES
+        or (risk.quota is not None and risk.quota.exposed)
+    )
+
+
+def _risk_requires_proof_or_licence_review(risk: TaricMeasureRisk) -> bool:
+    """Return whether a structured risk needs proof/licence evidence review."""
+    return bool(
+        risk.risk_category in {"restriction", "licence", "proof"}
+        or risk.measure_type_id in REGULATORY_PROOF_LICENCE_MEASURE_TYPES
+        or (risk.quota is not None and risk.quota.licence_required)
+        or (
+            risk.licence_or_restriction is not None
+            and (
+                risk.licence_or_restriction.required
+                or risk.licence_or_restriction.blocking
+            )
+        )
+    )
+
+
+def _add_structured_risk_review_fields(
+    fields: list[RegulatoryReviewField],
+    measure_risks: list[TaricMeasureRisk],
+) -> None:
+    """Add reviewer fields required by structured TARIC measure risks."""
+    for risk in measure_risks:
+        for review_field in risk.review_fields:
+            mapped = _review_field_from_key(str(review_field))
+            if mapped is not None:
+                _append_field(fields, mapped)
+
+        if _risk_requires_additional_code(risk):
+            _append_field(fields, RegulatoryReviewField.MANUFACTURER)
+            _append_field(fields, RegulatoryReviewField.ADDITIONAL_TARIC_CODE)
+        if _risk_requires_proof_or_licence_review(risk):
+            _append_field(fields, RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT)
+        if _risk_requires_quota_review(risk):
+            _append_field(fields, RegulatoryReviewField.QUOTA_CLAIMED)
+
+    if measure_risks:
+        _append_field(fields, RegulatoryReviewField.MANUAL_SIGNOFF)
+        _append_field(fields, RegulatoryReviewField.REVIEW_COMMENT)
+
+
 def determine_regulatory_review_fields(
     measure_type_ids: list[int],
     warnings: list[str],
+    measure_risks: list[TaricMeasureRisk] | None = None,
 ) -> list[RegulatoryReviewField]:
     """Determine reviewer fields required for surfaced TARIC measures.
 
     Args:
         measure_type_ids: Structured TARIC measure type IDs from duty lookup.
         warnings: Human-readable TARIC warning strings.
+        measure_risks: Structured TARIC measure risk contracts from duty lookup.
 
     Returns:
         Ordered list of reviewer fields required before approval.
     """
+    fields: list[RegulatoryReviewField] = []
+    _add_structured_risk_review_fields(fields, measure_risks or [])
+
     ids = set(measure_type_ids) | _extract_measure_type_ids(warnings)
     warning_text = " ".join(warnings).lower()
     has_regulatory_risk = bool(ids or warning_text.strip())
@@ -96,26 +214,17 @@ def determine_regulatory_review_fields(
         )
     )
 
-    fields: list[RegulatoryReviewField] = []
     if requires_add_cvd:
-        fields.extend(
-            [
-                RegulatoryReviewField.MANUFACTURER,
-                RegulatoryReviewField.ADDITIONAL_TARIC_CODE,
-            ]
-        )
+        _append_field(fields, RegulatoryReviewField.MANUFACTURER)
+        _append_field(fields, RegulatoryReviewField.ADDITIONAL_TARIC_CODE)
     if requires_proof_or_licence:
-        fields.append(RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT)
+        _append_field(fields, RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT)
     if requires_quota:
-        fields.append(RegulatoryReviewField.QUOTA_CLAIMED)
+        _append_field(fields, RegulatoryReviewField.QUOTA_CLAIMED)
     if has_regulatory_risk:
-        fields.extend(
-            [
-                RegulatoryReviewField.MANUAL_SIGNOFF,
-                RegulatoryReviewField.REVIEW_COMMENT,
-            ]
-        )
-    return fields
+        _append_field(fields, RegulatoryReviewField.MANUAL_SIGNOFF)
+        _append_field(fields, RegulatoryReviewField.REVIEW_COMMENT)
+    return _ordered_fields(fields)
 
 class OriginCertificateEvidence(BaseModel):
     """Proof-of-origin document metadata extracted from supporting documents.
@@ -342,6 +451,7 @@ class ProcessedLineItem(BaseModel):
     duty_breakdown: str | None = None  # Markdown string explaining calculation
     regulatory_measure_type_ids: list[int] = Field(default_factory=list)
     regulatory_warnings: list[str] = Field(default_factory=list)
+    measure_risks: list[TaricMeasureRisk] = Field(default_factory=list)
     regulatory_citations: list[str] = Field(default_factory=list)
     # Legacy names kept while valuation and older exports migrate to regulatory_*.
     manufacturer_name: str | None = None
@@ -396,6 +506,7 @@ class ProcessedLineItem(BaseModel):
         fields = determine_regulatory_review_fields(
             self.regulatory_measure_type_ids,
             self.regulatory_warnings,
+            self.measure_risks,
         )
         missing_text = " ".join(self.missing_information).lower()
         if "manufacturer" in missing_text and RegulatoryReviewField.MANUFACTURER not in fields:
@@ -418,7 +529,7 @@ class ProcessedLineItem(BaseModel):
             self.manual_signoff_required or "manual signoff" in missing_text
         ) and RegulatoryReviewField.REVIEW_COMMENT not in fields:
             fields.append(RegulatoryReviewField.REVIEW_COMMENT)
-        return fields
+        return _ordered_fields(fields)
 
     def regulatory_review_required(self) -> bool:
         """Return whether this item needs TARIC regulatory review before approval.

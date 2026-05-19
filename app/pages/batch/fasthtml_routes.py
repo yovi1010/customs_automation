@@ -9,10 +9,12 @@ from customs_assistant.batch.models import (
     ItemStatus,
     JobStatus,
     REGULATORY_FIELD_LABELS,
+    REGULATORY_REVIEW_FIELD_ORDER,
     RegulatoryReviewField,
     determine_regulatory_review_fields,
 )
 from customs_assistant.core.config import get_config
+from customs_assistant.core.models import TaricMeasureRisk
 
 # Bootstrap Helper Components
 Card = lambda *c, **kwargs: Div(
@@ -99,6 +101,24 @@ def _int_list(value: object) -> list[int]:
     return ids
 
 
+def _measure_risks_from_data(value: object) -> list[TaricMeasureRisk]:
+    """Normalize serialized TARIC measure risk data into shared risk models."""
+    if value is None:
+        return []
+    raw_values = value if isinstance(value, (list, tuple)) else [value]
+    risks: list[TaricMeasureRisk] = []
+    for raw_value in raw_values:
+        if isinstance(raw_value, TaricMeasureRisk):
+            risks.append(raw_value)
+            continue
+        if isinstance(raw_value, dict):
+            try:
+                risks.append(TaricMeasureRisk.model_validate(raw_value))
+            except Exception:
+                continue
+    return risks
+
+
 def _optional_bool_from_data(value: object) -> bool | None:
     """Normalize form/model boolean values while preserving unanswered fields."""
     if isinstance(value, bool):
@@ -147,6 +167,7 @@ def _regulatory_review_fields_for_data(
     fields = determine_regulatory_review_fields(
         _int_list(item_data.get("regulatory_measure_type_ids")),
         _string_list(item_data.get("regulatory_warnings")),
+        _measure_risks_from_data(item_data.get("measure_risks")),
     )
     missing_text = " ".join(_string_list(item_data.get("missing_information"))).lower()
     manual_signoff_required = _optional_bool_from_data(
@@ -172,7 +193,7 @@ def _regulatory_review_fields_for_data(
         manual_signoff_required is True or "manual signoff" in missing_text
     ) and RegulatoryReviewField.REVIEW_COMMENT not in fields:
         fields.append(RegulatoryReviewField.REVIEW_COMMENT)
-    return fields
+    return _ordered_review_fields(fields)
 
 
 def _missing_regulatory_review_fields_for_data(
@@ -236,6 +257,108 @@ def _missing_regulatory_review_fields_for_data(
 def _field_labels(fields: list[RegulatoryReviewField]) -> str:
     """Render regulatory review fields as a comma-separated label string."""
     return ", ".join(REGULATORY_FIELD_LABELS[field] for field in fields)
+
+
+def _ordered_review_fields(
+    fields: list[RegulatoryReviewField],
+) -> list[RegulatoryReviewField]:
+    """Return regulatory review fields in stable reviewer-facing order."""
+    field_set = set(fields)
+    return [field for field in REGULATORY_REVIEW_FIELD_ORDER if field in field_set]
+
+
+def _risk_category_label(risk: TaricMeasureRisk) -> str:
+    """Return a reviewer-facing TARIC risk category label."""
+    labels = {
+        "add_cvd": "ADD/CVD",
+        "quota": "Quota",
+        "restriction": "Restriction",
+        "licence": "Licence",
+        "proof": "Proof",
+        "other": "Measure",
+    }
+    return labels.get(risk.risk_category, "Measure")
+
+
+def _risk_detail_lines(risk: TaricMeasureRisk) -> list[str]:
+    """Return compact detail lines for structured TARIC risk cards."""
+    details: list[str] = []
+    if risk.measure_type_id is not None:
+        details.append(f"Measure type {risk.measure_type_id}")
+    if risk.duty_expression:
+        details.append(risk.duty_expression)
+    if risk.additional_code is not None:
+        if risk.additional_code.additional_code:
+            details.append(f"Additional code {risk.additional_code.additional_code}")
+        if risk.additional_code.manufacturer_name:
+            details.append(f"Manufacturer {risk.additional_code.manufacturer_name}")
+    if risk.quota is not None:
+        if risk.quota.order_number:
+            details.append(f"Quota order {risk.quota.order_number}")
+        if risk.quota.licence_required:
+            details.append("Licence required")
+    if risk.licence_or_restriction is not None:
+        requirement = risk.licence_or_restriction
+        if requirement.document_code:
+            details.append(f"Document {requirement.document_code}")
+        if requirement.document_description:
+            details.append(requirement.document_description)
+        if requirement.blocking:
+            details.append("Blocking restriction")
+    if risk.regulation_oj_ref:
+        details.append(risk.regulation_oj_ref)
+    return details
+
+
+def _regulatory_measure_risk_cards(risks: list[TaricMeasureRisk]) -> object | None:
+    """Render structured TARIC measure risks for the batch detail panel."""
+    if not risks:
+        return None
+
+    cards: list[object] = []
+    for risk in risks:
+        is_blocking = bool(
+            risk.severity == "blocked"
+            or (
+                risk.licence_or_restriction is not None
+                and risk.licence_or_restriction.blocking
+            )
+        )
+        category_color = "#991B1B" if is_blocking else "#854D0E"
+        category_bg = "#FEE2E2" if is_blocking else "#FEF9C3"
+        cards.append(
+            Div(
+                Div(
+                    Span(
+                        _risk_category_label(risk),
+                        style=(
+                            f"font-size:11px; font-weight:700; color:{category_color}; "
+                            f"background:{category_bg}; border-radius:4px; padding:2px 6px;"
+                        ),
+                    ),
+                    Span(
+                        risk.label,
+                        style="font-size:13px; color:#0F172A; font-weight:600;",
+                    ),
+                    style="display:flex; align-items:center; gap:8px; margin-bottom:8px;",
+                ),
+                Ul(
+                    *[
+                        Li(
+                            detail,
+                            style="font-size:12px; color:#64748B; margin-bottom:4px;",
+                        )
+                        for detail in _risk_detail_lines(risk)
+                    ],
+                    style="padding-left:16px; margin-bottom:0;",
+                ),
+                style=(
+                    "padding:8px; border:1px solid #E2E8F0; border-radius:8px; "
+                    "background:#FFFFFF; margin-bottom:8px;"
+                ),
+            )
+        )
+    return Div(*cards, style="margin-bottom:8px;")
 
 
 def _regulatory_review_status(item_data: dict[str, object]) -> str:
@@ -701,6 +824,7 @@ def ItemDetailPanel(
     duty_rate = d.get("duty_rate")
     duty_amount = d.get("duty_amount")
     origin_country = d.get("origin_country", "N/A")
+    measure_risks = _measure_risks_from_data(d.get("measure_risks"))
     regulatory_warnings = [str(value) for value in d.get("regulatory_warnings", []) if value]
     regulatory_citations = [str(value) for value in d.get("regulatory_citations", []) if value]
     taric_measures_url = get_taric_url(taric_code)
@@ -818,6 +942,7 @@ def ItemDetailPanel(
         ),
         Div(
             Div("Regulatory Measures", style="font-size:12px; font-weight:500; color:#64748B; text-transform:uppercase; margin-bottom:0.5rem;"),
+            _regulatory_measure_risk_cards(measure_risks),
             Ul(
                 *[
                     Li(
@@ -827,7 +952,7 @@ def ItemDetailPanel(
                     for warning in regulatory_warnings
                 ],
                 style="padding-left:1rem; margin-bottom:0.5rem;",
-            ) if regulatory_warnings else P("No surfaced regulatory measures.", style="font-size:13px; color:#64748B; margin-bottom:0.5rem;"),
+            ) if regulatory_warnings and not measure_risks else P("No surfaced regulatory measures.", style="font-size:13px; color:#64748B; margin-bottom:0.5rem;") if not measure_risks else None,
             Div(
                 *[
                     Div(citation, style="font-size:12px; color:#64748B; margin-bottom:0.25rem;")
@@ -841,7 +966,7 @@ def ItemDetailPanel(
                 target="_blank",
                 rel="noopener",
                 style="font-size:12px; color:#2563EB; font-weight:500;",
-            ) if taric_measures_url and regulatory_warnings else None,
+            ) if taric_measures_url and (regulatory_warnings or measure_risks) else None,
             style="padding:0.75rem 0 0; border-top:1px solid #F1F5F9; margin-top:0.75rem;",
         ),
         style="padding:0.25rem 0;"
@@ -2661,15 +2786,30 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     function regulatoryReviewState(item) {{
         const warnings = item.regulatory_warnings || [];
         const ids = item.regulatory_measure_type_ids || [];
+        const risks = item.measure_risks || [];
         const warningText = warnings.join(' ').toLowerCase();
         const idSet = new Set(ids.map(function(id) {{ return Number(id); }}));
-        const hasRisk = ids.length > 0 || warningText.trim().length > 0;
+        const hasRisk = risks.length > 0 || ids.length > 0 || warningText.trim().length > 0;
         if (!hasRisk) return {{ status: '', blocked: false, missing: '' }};
 
         const missing = [];
-        const addCvd = idSet.has(552) || idSet.has(554) || warningText.includes('anti-dumping') || warningText.includes('countervailing') || warningText.includes('manufacturer-specific');
-        const quota = idSet.has(122) || idSet.has(123) || warningText.includes('quota');
-        const proof = idSet.has(277) || idSet.has(410) || idSet.has(430) || idSet.has(477) || warningText.includes('prohibition') || warningText.includes('restriction') || warningText.includes('licence') || warningText.includes('license') || warningText.includes('proof');
+        function hasReviewField(risk, fieldNames) {{
+            const fields = risk.review_fields || [];
+            return fields.some(function(field) {{ return fieldNames.includes(String(field)); }});
+        }}
+        const addCvd = idSet.has(552) || idSet.has(554) || warningText.includes('anti-dumping') || warningText.includes('countervailing') || warningText.includes('manufacturer-specific') || risks.some(function(risk) {{
+            const additionalCode = risk.additional_code || null;
+            return risk.risk_category === 'add_cvd' || risk.measure_type_id === 552 || risk.measure_type_id === 554 || hasReviewField(risk, ['manufacturer', 'additional_taric_code', 'additional_code']) || (additionalCode && (additionalCode.required || additionalCode.additional_code || additionalCode.manufacturer_name));
+        }});
+        const quota = idSet.has(122) || idSet.has(123) || warningText.includes('quota') || risks.some(function(risk) {{
+            const quotaInfo = risk.quota || null;
+            return risk.risk_category === 'quota' || risk.measure_type_id === 122 || risk.measure_type_id === 123 || hasReviewField(risk, ['quota_claimed', 'quota_claim']) || (quotaInfo && quotaInfo.exposed);
+        }});
+        const proof = idSet.has(277) || idSet.has(410) || idSet.has(430) || idSet.has(477) || warningText.includes('prohibition') || warningText.includes('restriction') || warningText.includes('licence') || warningText.includes('license') || warningText.includes('proof') || risks.some(function(risk) {{
+            const quotaInfo = risk.quota || null;
+            const requirement = risk.licence_or_restriction || null;
+            return ['restriction', 'licence', 'proof'].includes(risk.risk_category) || [277, 410, 430, 477].includes(risk.measure_type_id) || hasReviewField(risk, ['proof_or_licence_present', 'proof_or_licence', 'proof_or_license']) || (quotaInfo && quotaInfo.licence_required) || (requirement && (requirement.required || requirement.blocking));
+        }});
         const manufacturer = item.regulatory_manufacturer || item.manufacturer_name || '';
         const additionalCode = item.regulatory_additional_taric_code || item.additional_taric_code || '';
         const proofValue = item.regulatory_proof_or_licence_present ?? item.proof_or_licence_present;

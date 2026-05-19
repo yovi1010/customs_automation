@@ -16,6 +16,7 @@ from customs_assistant.batch.models import (
 )
 from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.llm_providers import get_llm_provider
+from customs_assistant.core.models import TaricMeasureRisk
 from customs_assistant.core.utils import retry_async
 from customs_assistant.valuation.models import TransportInvoiceExtraction, ValuationInput
 from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E, ValuationOrchestrator
@@ -274,8 +275,17 @@ JSON ONLY. No markdown."""
         citations_out: list[str] = []
         measure_type_ids: list[int] = []
         taric_url = _taric_measures_url(item.taric_code)
+        item.measure_risks = self._extract_measure_risks(val_result)
 
         for warning in getattr(val_result, "regulatory_warnings", []) or []:
+            if not item.measure_risks and hasattr(warning, "to_measure_risk"):
+                try:
+                    item.measure_risks.append(warning.to_measure_risk())
+                except Exception:
+                    logger.debug(
+                        "Could not convert regulatory warning to measure risk",
+                        exc_info=True,
+                    )
             measure_type_id = getattr(warning, "measure_type_id", None)
             label = getattr(warning, "label", None) or "Regulatory measure"
             oj_ref = getattr(warning, "regulation_oj_ref", None)
@@ -351,6 +361,28 @@ JSON ONLY. No markdown."""
 
         item.regulatory_measure_type_ids = measure_type_ids
         return warnings_out, citations_out
+
+    def _extract_measure_risks(self, val_result: Any) -> list[TaricMeasureRisk]:
+        """Return structured TARIC measure risks from a valuation result.
+
+        Args:
+            val_result: Valuation result or compatible test double.
+
+        Returns:
+            Validated TARIC measure risk contracts.
+        """
+
+        risks: list[TaricMeasureRisk] = []
+        for raw_risk in getattr(val_result, "measure_risks", []) or []:
+            if isinstance(raw_risk, TaricMeasureRisk):
+                risks.append(raw_risk)
+                continue
+            if isinstance(raw_risk, dict):
+                try:
+                    risks.append(TaricMeasureRisk.model_validate(raw_risk))
+                except Exception:
+                    logger.debug("Ignoring invalid TARIC measure risk payload", exc_info=True)
+        return risks
 
     async def valuate_item(self, item: ProcessedLineItem, job: BatchJob | None = None, language: str | None = None) -> ProcessedLineItem:
         """Process valuation natively for a classified item."""
