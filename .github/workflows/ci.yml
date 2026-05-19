@@ -34,6 +34,7 @@ jobs:
           tools/content_ingest
           tests/test_content_bundle_validation.py
           tests/test_content_ci_fixture.py
+          tests/test_content_contracts.py
           tests/test_content_repository.py
           tests/test_origin_treaty_ingestion.py
           tests/test_setup_data_wrapper.py
@@ -47,6 +48,7 @@ jobs:
           pytest
           tests/test_content_bundle_validation.py
           tests/test_content_ci_fixture.py
+          tests/test_content_contracts.py
           tests/test_content_repository.py
           tests/test_origin_content_wiring.py
           tests/test_origin_treaty_ingestion.py
