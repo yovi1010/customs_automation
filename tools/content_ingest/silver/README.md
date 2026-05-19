@@ -22,6 +22,20 @@ additional codes and manufacturers, quota order/balance/unit metadata,
 regulation and Official Journal references, validity dates, geographical areas,
 duty expressions, and condition document/proof/licence metadata.
 
+Normalize official-style JSON exports with:
+
+```powershell
+python tools/content_ingest/silver/normalize_taric_measures.py `
+  raw_official_measures.json `
+  --output src/customs_assistant/data/taric_measures/official_measures.json `
+  --report taric-measure-quality-report.json
+```
+
+The report counts valid/invalid records and highlights production-critical
+coverage gaps: ADD/CVD, quotas, licence/proof requirements, manufacturer review,
+missing regulation IDs, missing Official Journal references, missing validity
+start dates, and missing duty expressions.
+
 ## Origin Treaty Fixtures
 
 `fixtures/origin_treaty_sample.json` documents the offline contract for treaty
