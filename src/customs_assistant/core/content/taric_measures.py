@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal, TypeAlias
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 MeasureMetadataValue: TypeAlias = str | int | float | bool | None | list[object] | dict[str, object]
 JsonMapping: TypeAlias = Mapping[str, object]
@@ -793,6 +794,72 @@ class StructuredTaricMeasureRecord(BaseModel):
         return normalized
 
 
+class TaricMeasureImportIssue(BaseModel):
+    """Validation issue for a raw TARIC measure record.
+
+    Args:
+        record_index: Zero-based record index in the source payload.
+        reason: Human-readable validation failure.
+    """
+
+    record_index: int
+    reason: str
+
+
+class TaricMeasureImportReport(BaseModel):
+    """Quality report for normalized official TARIC measures.
+
+    Args:
+        source: Source filename or label, when provided.
+        total_records: Raw records found in the payload.
+        valid_records: Records that validated against the canonical model.
+        invalid_records: Records skipped due to validation errors.
+        measure_type_counts: Count of valid records by TARIC measure type ID.
+        goods_code_count: Number of unique goods codes in valid records.
+        origin_count: Number of unique country/geographical-area scopes.
+        add_cvd_count: Valid ADD/CVD records.
+        quota_count: Valid tariff-quota records.
+        licence_required_count: Records requiring licence evidence.
+        proof_required_count: Records requiring proof/certificate evidence.
+        manufacturer_required_count: Records requiring manufacturer/additional-code review.
+        missing_regulation_count: Records without regulation ID.
+        missing_oj_reference_count: Records without OJ reference.
+        missing_validity_start_count: Records without validity start date.
+        missing_duty_expression_count: Records without duty-expression text.
+        issues: Invalid record details.
+    """
+
+    source: str | None = None
+    total_records: int = 0
+    valid_records: int = 0
+    invalid_records: int = 0
+    measure_type_counts: dict[str, int] = Field(default_factory=dict)
+    goods_code_count: int = 0
+    origin_count: int = 0
+    add_cvd_count: int = 0
+    quota_count: int = 0
+    licence_required_count: int = 0
+    proof_required_count: int = 0
+    manufacturer_required_count: int = 0
+    missing_regulation_count: int = 0
+    missing_oj_reference_count: int = 0
+    missing_validity_start_count: int = 0
+    missing_duty_expression_count: int = 0
+    issues: list[TaricMeasureImportIssue] = Field(default_factory=list)
+
+
+class TaricMeasureNormalizationResult(BaseModel):
+    """Normalized official TARIC measures plus quality report.
+
+    Args:
+        records: Canonical records ready for ``official_measures.json``.
+        report: Quality report for the normalized records.
+    """
+
+    records: list[dict[str, object]] = Field(default_factory=list)
+    report: TaricMeasureImportReport
+
+
 def discover_structured_taric_measure_files(data_dir: Path) -> list[Path]:
     """Return structured TARIC measure fixture files under a data directory.
 
@@ -806,17 +873,7 @@ def discover_structured_taric_measure_files(data_dir: Path) -> list[Path]:
     return [data_dir / relative for relative in STRUCTURED_TARIC_MEASURE_FILES if (data_dir / relative).exists()]
 
 
-def load_structured_taric_measure_records(path: Path) -> list[StructuredTaricMeasureRecord]:
-    """Load structured TARIC measure records from a JSON fixture.
-
-    Args:
-        path: JSON file containing either a list of records or a ``records`` array.
-
-    Returns:
-        Validated structured TARIC measure records.
-    """
-
-    payload: object = json.loads(path.read_text(encoding="utf-8"))
+def _extract_record_payloads(payload: object) -> list[object]:
     if isinstance(payload, dict):
         records_payload = (
             payload.get("records")
@@ -830,9 +887,23 @@ def load_structured_taric_measure_records(path: Path) -> list[StructuredTaricMea
 
     if not isinstance(records_payload, list):
         return []
+    return records_payload
+
+
+def load_structured_taric_measure_records(path: Path) -> list[StructuredTaricMeasureRecord]:
+    """Load structured TARIC measure records from a JSON fixture.
+
+    Args:
+        path: JSON file containing either a list of records or a ``records`` array.
+
+    Returns:
+        Validated structured TARIC measure records.
+    """
+
+    payload: object = json.loads(path.read_text(encoding="utf-8"))
 
     records: list[StructuredTaricMeasureRecord] = []
-    for item in records_payload:
+    for item in _extract_record_payloads(payload):
         if isinstance(item, dict):
             records.append(StructuredTaricMeasureRecord.model_validate(item))
     return records
@@ -1097,3 +1168,100 @@ def build_measure_metadata(
         "condition_count": len(record.conditions),
     }
     return metadata
+
+
+def normalize_structured_taric_measure_payload(
+    payload: object,
+    source: str | None = None,
+) -> TaricMeasureNormalizationResult:
+    """Normalize raw official-style TARIC measure JSON.
+
+    Args:
+        payload: Raw JSON payload. Accepted shapes are a top-level list or a
+            mapping containing ``records``, ``measures``, ``items``, or ``data``.
+        source: Optional source label for diagnostics.
+
+    Returns:
+        Normalized records and quality report.
+    """
+
+    raw_records = _extract_record_payloads(payload)
+    records: list[dict[str, object]] = []
+    issues: list[TaricMeasureImportIssue] = []
+    measure_type_counts: Counter[str] = Counter()
+    goods_codes: set[str] = set()
+    origins: set[str] = set()
+    add_cvd_count = 0
+    quota_count = 0
+    licence_required_count = 0
+    proof_required_count = 0
+    manufacturer_required_count = 0
+    missing_regulation_count = 0
+    missing_oj_reference_count = 0
+    missing_validity_start_count = 0
+    missing_duty_expression_count = 0
+
+    for index, item in enumerate(raw_records):
+        if not isinstance(item, Mapping):
+            issues.append(
+                TaricMeasureImportIssue(
+                    record_index=index,
+                    reason="Record is not a JSON object",
+                )
+            )
+            continue
+        try:
+            record = StructuredTaricMeasureRecord.model_validate(item)
+        except ValidationError as exc:
+            issues.append(
+                TaricMeasureImportIssue(
+                    record_index=index,
+                    reason=str(exc).splitlines()[0],
+                )
+            )
+            continue
+
+        records.append(record.model_dump(mode="json", exclude_none=True))
+        measure_type_counts[str(record.measure_type_id)] += 1
+        goods_codes.add(normalize_measure_code(record.goods_nomenclature_code))
+        if origin := normalize_country_code(record.geographical_area_id):
+            origins.add(origin)
+        if record.measure_type_id in ADD_CVD_MEASURE_TYPES:
+            add_cvd_count += 1
+        if record.measure_type_id in QUOTA_MEASURE_TYPES or record.quota_order_number:
+            quota_count += 1
+        if licence_required(record):
+            licence_required_count += 1
+        if proof_required(record):
+            proof_required_count += 1
+        if manufacturer_required(record):
+            manufacturer_required_count += 1
+        if not record.regulation_id:
+            missing_regulation_count += 1
+        if not record.regulation_oj_ref:
+            missing_oj_reference_count += 1
+        if not record.valid_from:
+            missing_validity_start_count += 1
+        if not record.duty_expression:
+            missing_duty_expression_count += 1
+
+    report = TaricMeasureImportReport(
+        source=source,
+        total_records=len(raw_records),
+        valid_records=len(records),
+        invalid_records=len(issues),
+        measure_type_counts=dict(sorted(measure_type_counts.items())),
+        goods_code_count=len({code for code in goods_codes if code}),
+        origin_count=len(origins),
+        add_cvd_count=add_cvd_count,
+        quota_count=quota_count,
+        licence_required_count=licence_required_count,
+        proof_required_count=proof_required_count,
+        manufacturer_required_count=manufacturer_required_count,
+        missing_regulation_count=missing_regulation_count,
+        missing_oj_reference_count=missing_oj_reference_count,
+        missing_validity_start_count=missing_validity_start_count,
+        missing_duty_expression_count=missing_duty_expression_count,
+        issues=issues,
+    )
+    return TaricMeasureNormalizationResult(records=records, report=report)
