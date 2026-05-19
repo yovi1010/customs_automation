@@ -409,12 +409,14 @@ def load_origin_treaty_records(path: Path) -> list[NormalizedOriginTreaty]:
 def normalize_extracted_origin_treaties(
     paths: list[Path],
     corpus_version: str = "",
+    minimum_coverage_status: CoverageStatus | None = None,
 ) -> TreatyExtractionNormalizationResult:
     """Normalize raw extracted treaty JSON, JSONL, or text files.
 
     Args:
         paths: Offline extraction files to normalize.
         corpus_version: Optional corpus version for the emitted quality report.
+        minimum_coverage_status: Optional minimum coverage gate for accepted agreements.
 
     Returns:
         Normalized records plus coverage and quality reports.
@@ -466,6 +468,7 @@ def normalize_extracted_origin_treaties(
         total_records=inspected_count,
         invalid_records=invalid_records,
         corpus_version=corpus_version,
+        minimum_coverage_status=minimum_coverage_status,
     )
     return TreatyExtractionNormalizationResult(
         records=records,
@@ -647,6 +650,7 @@ def build_origin_treaty_quality_report(
     total_records: int,
     invalid_records: list[dict[str, object]],
     corpus_version: str = "",
+    minimum_coverage_status: CoverageStatus | None = None,
 ) -> ContentQualityReport:
     """Build a shared content-quality report for treaty normalization.
 
@@ -656,6 +660,7 @@ def build_origin_treaty_quality_report(
         total_records: Number of raw extraction records inspected.
         invalid_records: Invalid raw records with diagnostics.
         corpus_version: Optional corpus version for CI output.
+        minimum_coverage_status: Optional minimum coverage gate for accepted agreements.
 
     Returns:
         Content-quality report compatible with ``core.models``.
@@ -685,6 +690,13 @@ def build_origin_treaty_quality_report(
                     metadata={"category": category, "status": coverage.status},
                 )
             )
+    issues.extend(_build_structural_quality_issues(records))
+    issues.extend(
+        _build_quality_gate_issues(
+            coverage_reports=coverage_reports,
+            minimum_coverage_status=minimum_coverage_status,
+        )
+    )
 
     counts = {
         "agreements": len(records),
@@ -701,6 +713,9 @@ def build_origin_treaty_quality_report(
         "articles": sum(len(record.articles) for record in records),
         "psr_rules": sum(len(record.psr_rules) for record in records),
         "core_rules": sum(len(record.core_rules) for record in records),
+        "quality_gate_failures": sum(
+            1 for issue in issues if issue.metadata.get("quality_gate") is True
+        ),
     }
     return ContentQualityReport(
         source_family="origin_treaty",
@@ -951,13 +966,20 @@ def _parse_extracted_treaty_text(text: str, source_key: str) -> list[dict[str, o
         if metadata_match and current is None:
             _apply_text_metadata(metadata, metadata_match.group(1), metadata_match.group(2))
             continue
-        heading = re.match(r"^##\s+(Article|PSR|Core)\s+([^:]+)(?::\s*(.*))?$", line, re.IGNORECASE)
+        table_record = _parse_text_table_record(line, metadata)
+        if table_record is not None:
+            _flush_text_block(records, current, body_lines)
+            current = None
+            body_lines = []
+            records.append(table_record)
+            continue
+        heading = _parse_text_heading(line)
         if heading:
             _flush_text_block(records, current, body_lines)
             current = _new_text_block(
-                kind=heading.group(1),
-                identifier=heading.group(2),
-                title=heading.group(3) or "",
+                kind=heading["kind"],
+                identifier=heading["identifier"],
+                title=heading["title"],
                 metadata=metadata,
             )
             body_lines = []
@@ -974,6 +996,56 @@ def _parse_extracted_treaty_text(text: str, source_key: str) -> list[dict[str, o
         raise ValueError(f"Extracted treaty text {source_key} is missing agreement_slug")
     records.insert(0, metadata)
     return records
+
+
+def _parse_text_heading(line: str) -> dict[str, str] | None:
+    markdown = re.match(
+        r"^#{1,6}\s+(Article|PSR|Core)\s+([^:]+)(?::\s*(.*))?$",
+        line,
+        re.IGNORECASE,
+    )
+    if markdown:
+        return {
+            "kind": markdown.group(1),
+            "identifier": markdown.group(2),
+            "title": markdown.group(3) or "",
+        }
+
+    plain = re.match(
+        r"^(Article|PSR|Core)\s+(.+?)(?:\s+-\s+(.+))?$",
+        line,
+        re.IGNORECASE,
+    )
+    if plain:
+        return {
+            "kind": plain.group(1),
+            "identifier": plain.group(2),
+            "title": plain.group(3) or "",
+        }
+    return None
+
+
+def _parse_text_table_record(
+    line: str,
+    metadata: dict[str, object],
+) -> dict[str, object] | None:
+    parts = [part.strip() for part in line.strip("|").split("|")]
+    if len(parts) < 4 or parts[0].lower() != "psr":
+        return None
+    if parts[1].lower() in {"hs_range", "code", "heading"}:
+        return None
+    record: dict[str, object] = {
+        "record_type": "psr",
+        "agreement_slug": str(metadata.get("slug", "")).strip(),
+        "hs_range": parts[1],
+        "description": parts[2] or None,
+        "rule_text": parts[3],
+    }
+    if len(parts) > 4 and parts[4]:
+        record["source_citation"] = parts[4]
+    if len(parts) > 5 and parts[5]:
+        record["citation_anchor"] = parts[5]
+    return record
 
 
 def _apply_text_metadata(metadata: dict[str, object], key: str, value: str) -> None:
@@ -1049,6 +1121,101 @@ def _flush_text_block(
     records.append(block)
 
 
+def _build_structural_quality_issues(
+    records: list[NormalizedOriginTreaty],
+) -> list[ContentQualityIssue]:
+    issues: list[ContentQualityIssue] = []
+    for record in records:
+        source_key = _treaty_source_key(record)
+        seen_psr_ranges: set[str] = set()
+        for article in record.articles:
+            if article.citation_anchor is None:
+                issues.append(
+                    ContentQualityIssue(
+                        severity="warning",
+                        source_family="origin_treaty",
+                        source_key=source_key,
+                        code=record.metadata.slug,
+                        message="Treaty article is missing a citation anchor",
+                        metadata={"article_number": article.article_number},
+                    )
+                )
+        for rule in record.psr_rules:
+            if rule.hs_range in seen_psr_ranges:
+                issues.append(
+                    ContentQualityIssue(
+                        severity="warning",
+                        source_family="origin_treaty",
+                        source_key=source_key,
+                        code=record.metadata.slug,
+                        message="Duplicate treaty PSR range found",
+                        metadata={"hs_range": rule.hs_range},
+                    )
+                )
+            seen_psr_ranges.add(rule.hs_range)
+            if rule.source_citation is None and rule.citation_anchor is None:
+                issues.append(
+                    ContentQualityIssue(
+                        severity="warning",
+                        source_family="origin_treaty",
+                        source_key=source_key,
+                        code=record.metadata.slug,
+                        message="Treaty PSR row is missing source citation evidence",
+                        metadata={"hs_range": rule.hs_range},
+                    )
+                )
+        for rule in record.core_rules:
+            if rule.rule_type == "other":
+                issues.append(
+                    ContentQualityIssue(
+                        severity="warning",
+                        source_family="origin_treaty",
+                        source_key=source_key,
+                        code=record.metadata.slug,
+                        message="Treaty core rule could not be classified",
+                        metadata={"title": rule.title},
+                    )
+                )
+    return issues
+
+
+def _build_quality_gate_issues(
+    coverage_reports: list[AgreementCoverageReport],
+    minimum_coverage_status: CoverageStatus | None,
+) -> list[ContentQualityIssue]:
+    if minimum_coverage_status is None:
+        return []
+
+    issues: list[ContentQualityIssue] = []
+    for coverage in coverage_reports:
+        if _coverage_rank(coverage.status) >= _coverage_rank(minimum_coverage_status):
+            continue
+        issues.append(
+            ContentQualityIssue(
+                severity="blocked",
+                source_family="origin_treaty",
+                source_key=coverage.citations[0].url_or_path if coverage.citations else "",
+                code=coverage.agreement_slug,
+                message=(
+                    "Agreement coverage does not meet the required "
+                    f"{minimum_coverage_status} gate"
+                ),
+                metadata={
+                    "quality_gate": True,
+                    "required_status": minimum_coverage_status,
+                    "actual_status": coverage.status,
+                },
+            )
+        )
+    return issues
+
+
+def _treaty_source_key(record: NormalizedOriginTreaty) -> str:
+    if record.metadata.source is None:
+        return ""
+    return record.metadata.source.url_or_path or ""
+
+
 def _normalize_psr_rule(rule: TreatyPsrFixture) -> NormalizedTreatyPsrRule:
     hs_range, is_ex = normalize_hs_range(rule.hs_range)
     citation = _clean_text(rule.source_citation) or _clean_text(rule.citation_anchor)
@@ -1113,8 +1280,12 @@ def _normalize_range_endpoint(endpoint: str, peer: str | None = None) -> str:
 
 
 def _least_complete_status(left: CoverageStatus, right: CoverageStatus) -> CoverageStatus:
+    return left if _coverage_rank(left) <= _coverage_rank(right) else right
+
+
+def _coverage_rank(status: str) -> int:
     order = {"missing": 0, "metadata-only": 1, "partial": 2, "full": 3}
-    return left if order[left] <= order[right] else right
+    return order.get(status, -1)
 
 
 def _clean_text(value: str | None) -> str | None:
