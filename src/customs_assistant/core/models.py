@@ -143,6 +143,96 @@ TaricRiskCategory: TypeAlias = Literal[
 ContentCoverageStatus: TypeAlias = Literal["full", "partial", "metadata-only", "missing"]
 
 
+class EvidenceProvenance(BaseModel):
+    """Source location for a fact extracted from a user document.
+
+    Args:
+        source_document: File name or logical document identifier.
+        source_type: OCR, user text, table, model inference, or deterministic parser.
+        field_path: Stable field key the evidence supports.
+        excerpt: Short source excerpt shown to reviewers.
+        page_number: One-based page number when available.
+        table_id: OCR table identifier when available.
+        line_number: One-based text line number when available.
+        confidence: Extraction confidence from 0.0 to 1.0.
+    """
+
+    source_document: str = ""
+    source_type: str = "ocr"
+    field_path: str = ""
+    excerpt: str = ""
+    page_number: int | None = None
+    table_id: str | None = None
+    line_number: int | None = None
+    confidence: float = Field(default=0.75, ge=0.0, le=1.0)
+
+
+class EvidenceFact(BaseModel):
+    """Structured fact extracted or inferred from shipment documents.
+
+    Args:
+        key: Stable field key, such as goods.description or valuation.freight_amount.
+        value: JSON-compatible scalar or object value.
+        label: User-facing label.
+        confidence: Confidence from 0.0 to 1.0.
+        provenance: Source snippets supporting the fact.
+        material: Whether the fact affects a customs decision.
+        requires_confirmation: Whether the user must confirm before use.
+        notes: Reviewer-facing explanation.
+    """
+
+    key: str
+    value: CustomsMetadataValue
+    label: str = ""
+    confidence: float = Field(default=0.75, ge=0.0, le=1.0)
+    provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    material: bool = False
+    requires_confirmation: bool = False
+    notes: str = ""
+
+
+class EvidenceConflict(BaseModel):
+    """Contradiction or ambiguity found during document reconciliation.
+
+    Args:
+        field_key: Field affected by the conflict.
+        values: Conflicting values observed.
+        severity: Review severity.
+        explanation: Human-readable reason for escalation.
+        provenance: Evidence locations behind the conflict.
+    """
+
+    field_key: str
+    values: list[str] = Field(default_factory=list)
+    severity: ReviewSeverity = "review_required"
+    explanation: str = ""
+    provenance: list[EvidenceProvenance] = Field(default_factory=list)
+
+
+class ConfirmationRequest(BaseModel):
+    """User confirmation required before using an inferred material fact.
+
+    Args:
+        confirmation_id: Stable identifier for the requested confirmation.
+        field_key: Field being confirmed.
+        proposed_value: Proposed value to confirm or reject.
+        question: Focused reviewer-facing question.
+        reason: Why confirmation is required.
+        evidence: Supporting facts and snippets.
+        required: Whether processing should block without confirmation.
+        status: Confirmation state.
+    """
+
+    confirmation_id: str
+    field_key: str
+    proposed_value: CustomsMetadataValue
+    question: str
+    reason: str = ""
+    evidence: list[EvidenceFact] = Field(default_factory=list)
+    required: bool = True
+    status: Literal["pending", "confirmed", "rejected"] = "pending"
+
+
 class AdditionalCodeRequirement(BaseModel):
     """Additional TARIC code or manufacturer review requirement.
 

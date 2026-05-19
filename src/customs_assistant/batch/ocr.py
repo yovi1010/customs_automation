@@ -22,6 +22,7 @@ except ImportError:
     HAS_MISTRAL = False
 
 from customs_assistant.batch.models import UploadedInvoice
+from customs_assistant.batch.document_intelligence import DocumentReconciler
 from customs_assistant.core.config import get_settings, get_valuation_config
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.utils import retry_async
@@ -414,7 +415,14 @@ class DocumentExtractor:
                     logger.warning(f"Could not parse invoice date '{raw_date}', falling back to today")
 
             if not data.get("items") and text_content:
-                fallback_items = self._extract_transport_goods_items(text_content)
+                document_bundle = DocumentReconciler().reconcile_text(
+                    text_content,
+                    filename=invoice.filename,
+                    source_type=source or "ocr",
+                )
+                fallback_items = document_bundle.extraction_items()
+                if not fallback_items:
+                    fallback_items = self._extract_transport_goods_items(text_content)
                 if fallback_items:
                     logger.warning(
                         "LLM extraction returned no goods; recovered %d goods descriptor(s) "
