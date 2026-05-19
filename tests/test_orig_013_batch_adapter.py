@@ -599,6 +599,60 @@ class TestOcrFieldMapping:
         req = map_ocr_to_origin_request(ocr, trade_direction="import", hs_code="8471.30")
         assert req.hs_code == "8471.30"
 
+    def test_origin_request_includes_structured_evidence_bundle(self):
+        """OCR proof, BOM, manufacturing, and transport data map to OriginRequest.evidence."""
+        ocr = OcrDocumentFields(
+            proof_type_detected="EUR.1",
+            country_of_dispatch="Norway",
+            invoice_description="Control unit",
+            manufacturing_notes="Final assembly in Oslo",
+            bom_component_list={
+                "853400": {
+                    "description": "Circuit board",
+                    "origin_country": "KR",
+                    "value": "22.50",
+                    "citation": "BOM p. 2",
+                }
+            },
+            direct_transport=True,
+            direct_transport_evidence=["Through bill of lading, no transshipment."],
+            citations=["EUR.1 p. 1"],
+        )
+
+        req = map_ocr_to_origin_request(ocr, trade_direction="import", hs_code="8471.30")
+
+        assert req.evidence is not None
+        assert req.evidence.review_required is False
+        assert req.evidence.missing_evidence == []
+        assert req.evidence.proofs[0].evidence_type == "eur1"
+        assert req.evidence.proofs[0].status == "present"
+        assert req.evidence.bom_components[0].hs_code == "853400"
+        assert req.evidence.bom_components[0].country == "KR"
+        assert req.evidence.manufacturing_notes[0].value == "Control unit"
+        assert req.evidence.direct_transport is not None
+        assert req.evidence.direct_transport.status == "present"
+
+    def test_missing_origin_evidence_sets_review_required_bundle(self):
+        """Missing proof, BOM, and transport evidence is deterministic review metadata."""
+        export_req = map_ocr_to_origin_request(
+            OcrDocumentFields(country_of_dispatch="Canada"),
+            trade_direction="export",
+            hs_code="8471.30",
+        )
+        import_req = map_ocr_to_origin_request(
+            OcrDocumentFields(country_of_dispatch="Norway", proof_type_detected="EUR.1"),
+            trade_direction="import",
+            hs_code="8471.30",
+        )
+
+        assert export_req.evidence is not None
+        assert export_req.evidence.review_required is True
+        assert "proof_or_licence_present" in export_req.evidence.missing_evidence
+        assert "bom_components" in export_req.evidence.missing_evidence
+
+        assert import_req.evidence is not None
+        assert import_req.evidence.review_required is True
+        assert import_req.evidence.missing_evidence == ["direct_transport"]
 
 
 # ---------------------------------------------------------------------------
@@ -635,7 +689,7 @@ class TestAutoResolveLoop:
             manufacturing_notes="Fully manufactured",
         )
 
-        result = _run(
+        _run(
             processor.process_item(
                 ocr_fields=ocr,
                 trade_direction="export",

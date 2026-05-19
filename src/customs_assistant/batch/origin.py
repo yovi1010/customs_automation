@@ -19,6 +19,8 @@ from decimal import Decimal
 from pydantic import BaseModel, Field
 
 from customs_assistant.core.models import (
+    OriginEvidence,
+    OriginEvidenceBundle,
     OriginFlowResult,
     OriginRequest,
 )
@@ -91,6 +93,195 @@ OCR_FIELD_PRIORITY: dict[str, list[str]] = {
 }
 
 
+def _proof_evidence_type(proof_type: str | None) -> str:
+    """Return the canonical OriginEvidence type for an OCR proof label."""
+    normalized = (proof_type or "").lower().replace(".", "").replace("-", "_").replace(" ", "_")
+    proof_types: dict[str, str] = {
+        "eur1": "eur1",
+        "eur_1": "eur1",
+        "eur_med": "eur_med",
+        "rex": "rex",
+        "form_a": "other",
+        "statement_on_origin": "statement_on_origin",
+        "origin_declaration": "statement_on_origin",
+        "ltsd": "long_term_supplier_declaration",
+        "supplier_declaration": "supplier_declaration",
+    }
+    return proof_types.get(normalized, "other")
+
+
+def _component_evidence_from_bom(
+    component_key: str,
+    component: dict[str, str] | str,
+) -> OriginEvidence:
+    """Build structured origin evidence for one BOM component.
+
+    Args:
+        component_key: BOM dictionary key, often an HS code or component name.
+        component: Component details extracted from supporting documents.
+
+    Returns:
+        Structured BOM component evidence.
+    """
+    if isinstance(component, dict):
+        hs_code = _normalise_hs_code(
+            component.get("hs_code")
+            or component.get("input_hs_code")
+            or component.get("taric_code")
+            or component_key
+        )
+        description = _first_text(
+            component.get("component"),
+            component.get("name"),
+            component.get("description"),
+            component_key,
+        )
+        country = _first_text(component.get("country"), component.get("origin_country"))
+        value = _parse_decimal_amount(component.get("exw_value") or component.get("value"))
+        citation_text = _clean_text(component.get("citation"))
+        return OriginEvidence(
+            evidence_type="bom_component",
+            status="present",
+            value=description,
+            country=country,
+            document_reference=citation_text,
+            hs_code=hs_code,
+            component_description=description,
+            exw_value=value,
+            notes="BOM/component evidence extracted from supporting documents.",
+        )
+
+    text = _clean_text(component) or component_key
+    return OriginEvidence(
+        evidence_type="bom_component",
+        status="present",
+        value=text,
+        hs_code=_normalise_hs_code(component_key) or _normalise_hs_code(text),
+        component_description=text,
+        notes="BOM/component evidence extracted from supporting documents.",
+    )
+
+
+def _build_origin_evidence_bundle(
+    ocr_fields: OcrDocumentFields,
+    trade_direction: str,
+) -> OriginEvidenceBundle:
+    """Build an OriginEvidenceBundle from OCR/supporting-document fields.
+
+    Args:
+        ocr_fields: OCR-extracted fields for the batch line item.
+        trade_direction: Import or export flow using the evidence.
+
+    Returns:
+        Structured origin evidence with deterministic missing-evidence flags.
+    """
+    bundle = OriginEvidenceBundle()
+    proof_country = (
+        ocr_fields.claimed_origin_country
+        or ocr_fields.country_of_dispatch
+        or ocr_fields.exporter_country
+        or ocr_fields.seller_country
+        or ocr_fields.manufacturer_country
+    )
+
+    if ocr_fields.proof_type_detected:
+        bundle.proofs.append(
+            OriginEvidence(
+                evidence_type=_proof_evidence_type(ocr_fields.proof_type_detected),
+                status="present",
+                value=ocr_fields.proof_type_detected,
+                country=proof_country,
+                document_reference=ocr_fields.citations[0] if ocr_fields.citations else None,
+                notes="Proof of origin detected in supporting documents.",
+            )
+        )
+
+    if ocr_fields.bom_component_list:
+        for key, component in ocr_fields.bom_component_list.items():
+            bundle.bom_components.append(_component_evidence_from_bom(key, component))
+
+    for note in (ocr_fields.invoice_description, ocr_fields.manufacturing_notes):
+        text = _clean_text(note)
+        if text:
+            bundle.manufacturing_notes.append(
+                OriginEvidence(
+                    evidence_type="manufacturing_statement",
+                    status="present",
+                    value=text,
+                    country=ocr_fields.manufacturer_country or proof_country,
+                    notes="Manufacturing evidence extracted from invoice or supporting documents.",
+                )
+            )
+
+    direct_transport_text = "; ".join(ocr_fields.direct_transport_evidence)
+    if ocr_fields.direct_transport is not None or direct_transport_text:
+        bundle.direct_transport = OriginEvidence(
+            evidence_type="direct_transport",
+            status="present" if ocr_fields.direct_transport is True else "needs_review",
+            value=direct_transport_text or str(ocr_fields.direct_transport),
+            document_reference=ocr_fields.citations[0] if ocr_fields.citations else None,
+            notes=(
+                "Direct transport evidence supports the route."
+                if ocr_fields.direct_transport is True
+                else "Transport evidence requires reviewer confirmation."
+            ),
+        )
+
+    missing: list[str] = []
+    if not bundle.proofs:
+        missing.append("proof_or_licence_present")
+    if trade_direction == "export" and not bundle.bom_components:
+        missing.append("bom_components")
+    if trade_direction == "import" and bundle.proofs and bundle.direct_transport is None:
+        missing.append("direct_transport")
+
+    bundle.missing_evidence = missing
+    bundle.review_required = bool(missing)
+    return bundle
+
+
+def _mark_missing_evidence(
+    evidence: OriginEvidenceBundle | None,
+    missing_field: str,
+) -> OriginEvidenceBundle:
+    """Add a missing evidence marker to an evidence bundle.
+
+    Args:
+        evidence: Existing structured evidence, if any.
+        missing_field: OriginRequest or review field key that could not be filled.
+
+    Returns:
+        Evidence bundle marked review-required for the missing field.
+    """
+    bundle = evidence or OriginEvidenceBundle()
+    field_map = {
+        "bom_provided": "bom_components",
+        "proof_of_origin_available": "proof_or_licence_present",
+        "proof_of_origin_type": "proof_or_licence_present",
+        "direct_transport": "direct_transport",
+        "manufacturing_description": "manufacturing_notes",
+    }
+    evidence_key = field_map.get(missing_field, missing_field)
+    if evidence_key not in bundle.missing_evidence:
+        bundle.missing_evidence.append(evidence_key)
+    bundle.review_required = True
+    return bundle
+
+
+def _attach_evidence_to_origin_result(
+    flow_result: OriginFlowResult,
+    evidence: OriginEvidenceBundle | None,
+) -> None:
+    """Propagate batch evidence into nested OriginResult when available.
+
+    Args:
+        flow_result: Flow result returned by the origin engine.
+        evidence: Evidence bundle built from batch/supporting documents.
+    """
+    if flow_result.origin_result is not None and flow_result.origin_result.evidence is None:
+        flow_result.origin_result.evidence = evidence
+
+
 def map_ocr_to_origin_request(
     ocr_fields: OcrDocumentFields,
     trade_direction: str,
@@ -155,6 +346,7 @@ def map_ocr_to_origin_request(
 
     # hs_code: prefer OCR-detected, fall back to provided
     effective_hs_code = ocr_fields.hs_code or hs_code
+    evidence_bundle = _build_origin_evidence_bundle(ocr_fields, trade_direction)
 
     request = OriginRequest(
         trade_direction=trade_direction,
@@ -167,6 +359,7 @@ def map_ocr_to_origin_request(
         bom_provided=bom_provided,
         exw_price=exw_price,
         direct_transport=ocr_fields.direct_transport,
+        evidence=evidence_bundle,
         language=language or "en",  # ORIG-018: Pass language from batch config (default "en")
     )
     if ocr_fields.input_hs_codes:
@@ -317,6 +510,7 @@ class OriginBatchProcessor:
                 "no_agreement",
                 "conditions_not_met",
             ):
+                _attach_evidence_to_origin_result(flow_result, request.evidence)
                 # AUDIT-005: Flag if no proof in OCR but a preference agreement exists
                 proof_ocr_uncertainty = (
                     flow_result.status == "non_preferential"
@@ -354,6 +548,10 @@ class OriginBatchProcessor:
                     request.proof_of_origin_type = ocr_fields.proof_type_detected
                 else:
                     missing_information.append("proof_of_origin_available")
+                    request.evidence = _mark_missing_evidence(
+                        request.evidence,
+                        "proof_of_origin_available",
+                    )
                     break
                 continue
 
@@ -364,6 +562,7 @@ class OriginBatchProcessor:
                 if filled:
                     continue
                 missing_information.append(next_field)
+                request.evidence = _mark_missing_evidence(request.evidence, next_field)
                 break
 
             # --- Intermediate: requires_more_info ---
@@ -382,6 +581,7 @@ class OriginBatchProcessor:
                 else:
                     # Field not available in OCR data — flag for human review
                     missing_information.append(next_field)
+                    request.evidence = _mark_missing_evidence(request.evidence, next_field)
                     break
 
             # Unknown status — break out
@@ -412,6 +612,7 @@ class OriginBatchProcessor:
             and not request.proof_of_origin_available
             and bool(flow_result.agreement)
         )
+        _attach_evidence_to_origin_result(flow_result, request.evidence)
 
         return OriginBatchItemResult(
             flow_result=flow_result,
