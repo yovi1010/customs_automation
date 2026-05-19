@@ -21,6 +21,12 @@ from customs_assistant.batch.models import (
     ProcessedLineItem,
     RegulatoryReviewField,
 )
+from customs_assistant.core.models import (
+    AdditionalCodeRequirement,
+    LicenceOrRestrictionRequirement,
+    QuotaExposure,
+    TaricMeasureRisk,
+)
 
 
 class _FakeBatchProcessor:
@@ -44,6 +50,47 @@ def _quota_item() -> ProcessedLineItem:
         status=ItemStatus.SUCCESS,
         regulatory_measure_type_ids=[122],
         regulatory_warnings=["Tariff-rate quota (measure type 122)"],
+    )
+
+
+def _structured_risk_item() -> ProcessedLineItem:
+    return ProcessedLineItem(
+        line_number=4,
+        description="Steel fastener",
+        taric_code="7318159598",
+        status=ItemStatus.SUCCESS,
+        measure_risks=[
+            TaricMeasureRisk(
+                label="Anti-dumping duty",
+                measure_type_id=552,
+                risk_category="add_cvd",
+                additional_code=AdditionalCodeRequirement(required=True),
+                review_fields=["manufacturer", "additional_taric_code"],
+            ),
+            TaricMeasureRisk(
+                label="Tariff-rate quota",
+                measure_type_id=122,
+                risk_category="quota",
+                quota=QuotaExposure(
+                    exposed=True,
+                    order_number="09.1234",
+                    licence_required=True,
+                ),
+                review_fields=["quota_claimed", "proof_or_licence_present"],
+            ),
+            TaricMeasureRisk(
+                label="Import licence",
+                measure_type_id=477,
+                risk_category="licence",
+                licence_or_restriction=LicenceOrRestrictionRequirement(
+                    required=True,
+                    requirement_type="licence",
+                    document_code="L001",
+                    blocking=True,
+                ),
+                review_fields=["proof_or_licence_present", "manual_signoff"],
+            ),
+        ],
     )
 
 
@@ -86,6 +133,16 @@ def test_regulatory_review_fields_are_conditional():
         RegulatoryReviewField.REVIEW_COMMENT,
     ]
 
+    structured_item = _structured_risk_item()
+    assert structured_item.regulatory_review_fields() == [
+        RegulatoryReviewField.MANUFACTURER,
+        RegulatoryReviewField.ADDITIONAL_TARIC_CODE,
+        RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT,
+        RegulatoryReviewField.QUOTA_CLAIMED,
+        RegulatoryReviewField.MANUAL_SIGNOFF,
+        RegulatoryReviewField.REVIEW_COMMENT,
+    ]
+
 
 def test_detail_panel_shows_only_required_regulatory_fields():
     clean_html = to_xml(
@@ -107,6 +164,14 @@ def test_detail_panel_shows_only_required_regulatory_fields():
     assert "Review Comment" in quota_html
     assert "Manufacturer" not in quota_html
     assert "Additional TARIC Code" not in quota_html
+
+    structured_html = to_xml(ItemDetailPanel("job-structured", 0, _structured_risk_item()))
+    assert "ADD/CVD" in structured_html
+    assert "Quota order 09.1234" in structured_html
+    assert "Document L001" in structured_html
+    assert "Manufacturer" in structured_html
+    assert "Additional TARIC Code" in structured_html
+    assert "Proof/Licence Present" in structured_html
 
 
 def test_review_rows_guard_approval_checkbox_until_required_fields_are_complete():

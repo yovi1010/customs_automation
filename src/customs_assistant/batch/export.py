@@ -66,6 +66,71 @@ def _missing_regulatory_review_labels(item: ProcessedLineItem) -> str:
     )
 
 
+def _regulatory_measure_risk_summary(item: ProcessedLineItem) -> str:
+    """Render structured TARIC measure risks for export."""
+    summaries: list[str] = []
+    for risk in item.measure_risks:
+        parts = [risk.label]
+        if risk.measure_type_id is not None:
+            parts.append(f"measure type {risk.measure_type_id}")
+        parts.append(risk.risk_category)
+        if risk.quota is not None and risk.quota.order_number:
+            parts.append(f"quota {risk.quota.order_number}")
+        if risk.additional_code is not None and risk.additional_code.additional_code:
+            parts.append(f"additional code {risk.additional_code.additional_code}")
+        if (
+            risk.licence_or_restriction is not None
+            and risk.licence_or_restriction.document_code
+        ):
+            parts.append(f"document {risk.licence_or_restriction.document_code}")
+        summaries.append(" | ".join(parts))
+    return "; ".join(summaries)
+
+
+def _has_add_cvd_exposure(item: ProcessedLineItem) -> bool:
+    """Return whether structured or legacy data flags ADD/CVD exposure."""
+    return any(
+        risk.risk_category == "add_cvd" or risk.measure_type_id in {552, 554}
+        for risk in item.measure_risks
+    ) or any(
+        measure_type_id in {552, 554}
+        for measure_type_id in item.regulatory_measure_type_ids
+    )
+
+
+def _has_quota_exposure(item: ProcessedLineItem) -> bool:
+    """Return whether structured or legacy data flags quota exposure."""
+    return any(
+        risk.risk_category == "quota"
+        or risk.measure_type_id in {122, 123}
+        or (risk.quota is not None and risk.quota.exposed)
+        for risk in item.measure_risks
+    ) or any(
+        measure_type_id in {122, 123}
+        for measure_type_id in item.regulatory_measure_type_ids
+    )
+
+
+def _has_proof_licence_restriction_exposure(item: ProcessedLineItem) -> bool:
+    """Return whether structured or legacy data flags proof/licence exposure."""
+    return any(
+        risk.risk_category in {"restriction", "licence", "proof"}
+        or risk.measure_type_id in {277, 410, 430, 477}
+        or (risk.quota is not None and risk.quota.licence_required)
+        or (
+            risk.licence_or_restriction is not None
+            and (
+                risk.licence_or_restriction.required
+                or risk.licence_or_restriction.blocking
+            )
+        )
+        for risk in item.measure_risks
+    ) or any(
+        measure_type_id in {277, 410, 430, 477}
+        for measure_type_id in item.regulatory_measure_type_ids
+    )
+
+
 def _manual_signoff_required(item: ProcessedLineItem) -> bool:
     """Return whether either legacy or canonical review state requires signoff."""
     return item.manual_signoff_required or any(
@@ -148,6 +213,12 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Valuation Decided At": item.valuation_decided_at,
             "Valuation Correlation ID": item.valuation_correlation_id or "",
             "Regulatory Warnings": "; ".join(item.regulatory_warnings) if item.regulatory_warnings else "",
+            "Regulatory Measure Risks": _regulatory_measure_risk_summary(item),
+            "ADD/CVD Exposure": "Yes" if _has_add_cvd_exposure(item) else "No",
+            "Quota Exposure": "Yes" if _has_quota_exposure(item) else "No",
+            "Restriction/Licence/Proof Exposure": "Yes"
+            if _has_proof_licence_restriction_exposure(item)
+            else "No",
             "Regulatory Citations": "; ".join(item.regulatory_citations) if item.regulatory_citations else "",
             "Regulatory Review Required": _regulatory_review_labels(item),
             "Regulatory Review Missing Fields": _missing_regulatory_review_labels(item),
@@ -215,7 +286,8 @@ _AUDIT_HEADER_ORDER = [
     "Valuation Model Provider", "Valuation Model ID", "Valuation Prompt SHA",
     "Valuation TARIC Version", "Valuation Decided At",
     "Valuation Correlation ID", "Duty Breakdown", "Regulatory Warnings",
-    "Regulatory Citations", "Regulatory Review Required",
+    "Regulatory Measure Risks", "ADD/CVD Exposure", "Quota Exposure",
+    "Restriction/Licence/Proof Exposure", "Regulatory Citations", "Regulatory Review Required",
     "Regulatory Review Missing Fields", "Manufacturer", "Additional TARIC Code",
     "Proof/Licence Present", "Quota Claim", "Manual Signoff Required",
     "Manual Signoff Completed", "Manual Signoff Comment", "Manual Signoff",

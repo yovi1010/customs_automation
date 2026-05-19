@@ -11,6 +11,11 @@ from customs_assistant.batch.models import (
     ItemStatus,
     ProcessedLineItem,
 )
+from customs_assistant.core.models import (
+    LicenceOrRestrictionRequirement,
+    QuotaExposure,
+    TaricMeasureRisk,
+)
 
 
 def _make_items() -> list[ProcessedLineItem]:
@@ -67,6 +72,28 @@ def _make_items() -> list[ProcessedLineItem]:
             missing_information=["direct_transport"],
             regulatory_measure_type_ids=[122],
             regulatory_warnings=["Tariff-rate quota (measure type 122)"],
+            measure_risks=[
+                TaricMeasureRisk(
+                    label="Tariff-rate quota",
+                    measure_type_id=122,
+                    risk_category="quota",
+                    quota=QuotaExposure(
+                        exposed=True,
+                        order_number="09.1234",
+                        licence_required=True,
+                    ),
+                ),
+                TaricMeasureRisk(
+                    label="Import restriction",
+                    measure_type_id=277,
+                    risk_category="restriction",
+                    licence_or_restriction=LicenceOrRestrictionRequirement(
+                        required=True,
+                        requirement_type="restriction",
+                        document_code="Y123",
+                    ),
+                ),
+            ],
             regulatory_citations=["Tariff-rate quota | OJ L 2024/100 | https://example.test/taric"],
             regulatory_proof_or_licence_present=True,
             regulatory_quota_claimed=True,
@@ -148,6 +175,10 @@ def test_audit_sheet_has_lineage_fields():
     assert "Origin Citations" in headers
     assert "Duty Breakdown" in headers
     assert "Regulatory Warnings" in headers
+    assert "Regulatory Measure Risks" in headers
+    assert "ADD/CVD Exposure" in headers
+    assert "Quota Exposure" in headers
+    assert "Restriction/Licence/Proof Exposure" in headers
     assert "Regulatory Citations" in headers
     assert "Regulatory Review Required" in headers
     assert "Regulatory Review Missing Fields" in headers
@@ -178,12 +209,16 @@ def test_audit_sheet_has_lineage_fields():
     assert ws.cell(row=2, column=headers.index("Origin Citations") + 1).value == "Certificate p. 1"
     assert ws.cell(row=2, column=headers.index("Missing Information") + 1).value == "direct_transport"
     assert ws.cell(row=2, column=headers.index("Regulatory Warnings") + 1).value == "Tariff-rate quota (measure type 122)"
+    assert "Tariff-rate quota | measure type 122 | quota | quota 09.1234" in ws.cell(row=2, column=headers.index("Regulatory Measure Risks") + 1).value
+    assert ws.cell(row=2, column=headers.index("ADD/CVD Exposure") + 1).value == "No"
+    assert ws.cell(row=2, column=headers.index("Quota Exposure") + 1).value == "Yes"
+    assert ws.cell(row=2, column=headers.index("Restriction/Licence/Proof Exposure") + 1).value == "Yes"
     assert "OJ L 2024/100" in ws.cell(row=2, column=headers.index("Regulatory Citations") + 1).value
     assert ws.cell(row=2, column=headers.index("Proof/Licence Present") + 1).value == "Yes"
     assert ws.cell(row=2, column=headers.index("Quota Claim") + 1).value == "Yes"
     assert ws.cell(row=2, column=headers.index("Manual Signoff Required") + 1).value == "Yes"
     assert ws.cell(row=2, column=headers.index("Manual Signoff Completed") + 1).value == "Yes"
-    assert ws.cell(row=2, column=headers.index("Regulatory Review Required") + 1).value == "Quota Claim; Manual Signoff; Review Comment"
+    assert ws.cell(row=2, column=headers.index("Regulatory Review Required") + 1).value == "Proof/Licence Present; Quota Claim; Manual Signoff; Review Comment"
     assert ws.cell(row=2, column=headers.index("Regulatory Review Missing Fields") + 1).value is None
     assert ws.cell(row=2, column=headers.index("Manual Signoff") + 1).value == "Yes"
     assert ws.cell(row=2, column=headers.index("Review Comment") + 1).value == "Quota claim confirmed by reviewer."
