@@ -211,6 +211,80 @@ class DocumentExtractor:
 
         return items
 
+    def _rejected_goods_candidates(self, text_content: str) -> set[str]:
+        """Return goods candidate descriptions explicitly ignored by the reviewer.
+
+        Args:
+            text_content: Verified OCR context including field_* summary lines.
+
+        Returns:
+            Case-folded goods descriptions the reviewer rejected.
+        """
+
+        candidates: dict[str, str] = {}
+        decisions: dict[str, str] = {}
+        for line in text_content.splitlines():
+            candidate_match = re.match(
+                r"\s*GOODS CANDIDATE (?P<idx>\d+)\s*:\s*(?P<value>.+?)\s*$",
+                line,
+                flags=re.IGNORECASE,
+            )
+            if candidate_match:
+                candidates[candidate_match.group("idx")] = candidate_match.group(
+                    "value"
+                ).strip()
+                continue
+            decision_match = re.match(
+                r"\s*GOODS CANDIDATE (?P<idx>\d+) DECISION\s*:\s*(?P<value>.+?)\s*$",
+                line,
+                flags=re.IGNORECASE,
+            )
+            if decision_match:
+                decisions[decision_match.group("idx")] = decision_match.group(
+                    "value"
+                ).strip().lower()
+
+        rejected: set[str] = set()
+        for idx, decision in decisions.items():
+            if decision in {"ignore", "reject", "rejected", "no"} and candidates.get(idx):
+                rejected.add(candidates[idx].casefold())
+        return rejected
+
+    def _filter_rejected_goods_items(
+        self,
+        items: list[dict],
+        text_content: str,
+    ) -> list[dict]:
+        """Remove items the reviewer explicitly ignored in the evidence panel.
+
+        Args:
+            items: Extracted item dictionaries.
+            text_content: Verified OCR context including field_* summary lines.
+
+        Returns:
+            Items excluding rejected goods candidates.
+        """
+
+        rejected = self._rejected_goods_candidates(text_content)
+        if not rejected:
+            return items
+
+        filtered: list[dict] = []
+        for item in items:
+            description = str(item.get("description", "")).casefold()
+            if any(
+                description == candidate
+                or candidate in description
+                or description in candidate
+                for candidate in rejected
+            ):
+                logger.info(
+                    "Skipping reviewer-ignored goods candidate during extraction"
+                )
+                continue
+            filtered.append(item)
+        return filtered
+
     async def _extract_with_mistral_ocr(self, content: bytes, max_retries: int = 3) -> str:
         """Extract text from PDF using Mistral OCR with retry for transient errors."""
         api_key = get_settings().mistral_api_key
@@ -430,6 +504,12 @@ class DocumentExtractor:
                         len(fallback_items),
                     )
                     data["items"] = fallback_items
+
+            if data.get("items") and text_content:
+                data["items"] = self._filter_rejected_goods_items(
+                    data.get("items", []),
+                    text_content,
+                )
 
             return data.get("items", []), invoice_date
 

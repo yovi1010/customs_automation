@@ -126,6 +126,10 @@ def test_document_evidence_panel_renders_review_contract():
     assert "field_document_type" in html
     assert "field_goods_candidates" in html
     assert "commercial invoice value missing" in html
+    assert "field_goods_candidate_1" in html
+    assert "field_goods_candidate_1_decision" in html
+    assert "use for classification" in html
+    assert "ignore candidate" in html
 
 
 def test_ocr_text_panel_refreshes_document_evidence_after_edits():

@@ -2223,6 +2223,12 @@ def _evidence_excerpt(text: str, max_len: int = 140) -> str:
     return cleaned[: max_len - 1].rstrip() + "..."
 
 
+def _candidate_field_key(index: int) -> str:
+    """Return stable form key for a goods candidate confirmation."""
+
+    return f"field_goods_candidate_{index}"
+
+
 def _evidence_review_status(bundle: DocumentBundle) -> tuple[str, str, str]:
     """Return status label, Bootstrap-ish class, and icon for evidence review."""
 
@@ -2247,6 +2253,7 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
     status_label, status_class, status_icon = _evidence_review_status(bundle)
     goods_rows = []
     for idx, candidate in enumerate(bundle.goods_candidates, 1):
+        candidate_key = _candidate_field_key(idx)
         excerpt = (
             candidate.provenance[0].excerpt if candidate.provenance else candidate.description
         )
@@ -2281,6 +2288,31 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
                     )
                     for missing in candidate.missing_information
                 ],
+                Input(type="hidden", name=candidate_key, value=candidate.description),
+                Div(
+                    Label(
+                        Input(
+                            type="radio",
+                            name=f"{candidate_key}_decision",
+                            value="use",
+                            checked=True,
+                            cls="form-check-input me-1",
+                        ),
+                        "Use for classification",
+                        cls="vibe-doc-evidence-radio",
+                    ),
+                    Label(
+                        Input(
+                            type="radio",
+                            name=f"{candidate_key}_decision",
+                            value="ignore",
+                            cls="form-check-input me-1",
+                        ),
+                        "Ignore candidate",
+                        cls="vibe-doc-evidence-radio",
+                    ),
+                    cls="vibe-doc-evidence-controls",
+                ),
                 cls="vibe-doc-evidence-row",
             )
         )

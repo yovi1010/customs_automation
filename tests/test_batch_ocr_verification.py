@@ -147,3 +147,40 @@ async def test_transport_invoice_goods_descriptor_fallback():
     assert items[0]["currency"] == "EUR"
     assert items[0]["manual_signoff_required"] is True
     assert "Commercial invoice value missing" in " ".join(items[0]["missing_information"])
+
+
+@pytest.mark.asyncio
+async def test_rejected_transport_goods_candidate_is_not_reintroduced():
+    """Reviewer-ignored support-doc goods candidates are excluded from fallback extraction."""
+
+    provider = MagicMock()
+    provider.generate = AsyncMock(return_value=json.dumps({
+        "invoice_date": "12-03-2019",
+        "items": [],
+    }))
+    extractor = DocumentExtractor()
+    verified_text = """
+    === Verified Docs ===
+    VERIFIED SUMMARY:
+    GOODS CANDIDATE 1: Zitrusfrüchte
+    GOODS CANDIDATE 1 DECISION: ignore
+
+    LINE ITEMS / RAW CONTENT:
+    <table>
+    <tr><td>Produkt 33 EWP Zitrusfrüchte Gewicht 0 / 0 750,00 EUR o</td></tr>
+    <tr><td>Fracht</td><td>750,00 EUR</td></tr>
+    </table>
+    """
+    invoice = UploadedInvoice(
+        filename="transport.pdf",
+        file_type="pdf",
+        raw_content=b"unused",
+        additional_context=verified_text,
+        ocr_verified=True,
+    )
+
+    with patch("customs_assistant.batch.ocr.get_llm_provider", return_value=provider), \
+         patch("customs_assistant.batch.ocr.get_valuation_config"):
+        items, _invoice_date = await extractor.extract_items(invoice)
+
+    assert items == []

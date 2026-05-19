@@ -3997,3 +3997,27 @@ a.navbar-brand-custom {
     margin-top: 6px !important;
 }
 
+.vibe-doc-evidence-controls {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+    margin-top: 8px !important;
+}
+
+.vibe-doc-evidence-radio {
+    align-items: center !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 6px !important;
+    color: #334155 !important;
+    cursor: pointer !important;
+    display: inline-flex !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    gap: 4px !important;
+    padding: 6px 8px !important;
+}
+
+.vibe-doc-evidence-radio:hover {
+    background: #F8FAFC !important;
+}
+
