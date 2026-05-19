@@ -14,27 +14,31 @@ structured measure file is present.
 Supported structured TARIC measure locations are:
 
 - `data/taric_measures/official_measures.json`
+- `data/taric_measures/official_measures.xml`
 - `data/taric_cache/official_measures.json`
+- `data/taric_cache/official_measures.xml`
 - `data/taric_cache/structured_measures.json`
+- `data/taric_cache/structured_measures.xml`
 
 The importer preserves nested official-style measure data for ADD/CVD
 additional codes and manufacturers, quota order/balance/unit metadata,
 regulation and Official Journal references, validity dates, geographical areas,
 duty expressions, and condition document/proof/licence metadata.
 
-Normalize official-style JSON exports with:
+Normalize official-style JSON or XML exports with:
 
 ```powershell
 python tools/content_ingest/silver/normalize_taric_measures.py `
-  raw_official_measures.json `
+  raw_official_measures.json raw_official_measures.xml `
   --output src/customs_assistant/data/taric_measures/official_measures.json `
   --report taric-measure-quality-report.json
 ```
 
 The report counts valid/invalid records and highlights production-critical
 coverage gaps: ADD/CVD, quotas, licence/proof requirements, manufacturer review,
-missing regulation IDs, missing Official Journal references, missing validity
-start dates, and missing duty expressions.
+additional-code capture, condition-document capture, quota metadata,
+geographical group/exclusion scope, missing regulation IDs, missing Official
+Journal references, missing validity start dates, and missing duty expressions.
 
 ## Origin Treaty Fixtures
 

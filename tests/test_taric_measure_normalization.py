@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from customs_assistant.core.content.taric_measures import (
+    normalize_structured_taric_measure_file,
     normalize_structured_taric_measure_payload,
 )
 
@@ -116,6 +117,107 @@ def test_normalize_taric_measures_cli_writes_output_and_report(tmp_path: Path) -
     assert output_payload["records"][0]["measure_type_id"] == 554
     assert report_payload["valid_records"] == 1
     assert report_payload["measure_type_counts"] == {"554": 1}
+    assert report_payload["additional_code_count"] == 1
+
+
+def test_taric_measure_normalizer_reads_official_xml(tmp_path: Path) -> None:
+    """Official-style XML measure exports are normalized without a JSON pre-step."""
+    input_path = tmp_path / "official_measures.xml"
+    input_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<taric>
+  <measure>
+    <sid>xml-add-1</sid>
+    <measureType>
+      <id>552</id>
+      <description>Anti-dumping duty</description>
+    </measureType>
+    <goodsNomenclature>
+      <goodsNomenclatureItemId>7318156890</goodsNomenclatureItemId>
+    </goodsNomenclature>
+    <geographicalArea>
+      <id>CN</id>
+      <description>China</description>
+    </geographicalArea>
+    <additionalCode>
+      <typeId>A</typeId>
+      <additionalCodeId>123</additionalCodeId>
+      <description>Example Manufacturer</description>
+    </additionalCode>
+    <validity>
+      <startDate>2026-01-01</startDate>
+    </validity>
+    <measureGeneratingRegulation>
+      <id>R2026/123</id>
+      <officialJournal>
+        <series>L</series>
+        <number>2026/123</number>
+        <page>7</page>
+      </officialJournal>
+    </measureGeneratingRegulation>
+    <dutyExpression>
+      <formatted>39.7 %</formatted>
+    </dutyExpression>
+  </measure>
+  <measure>
+    <sid>xml-quota-1</sid>
+    <measureType>
+      <id>122</id>
+      <description>Tariff-rate quota</description>
+    </measureType>
+    <goodsNomenclature>
+      <itemId>1701991000</itemId>
+    </goodsNomenclature>
+    <geographicalArea>
+      <id>1031</id>
+      <members>
+        <country><id>BR</id></country>
+        <country><id>AR</id></country>
+      </members>
+    </geographicalArea>
+    <excludedGeographicalAreas>
+      <country><id>RU</id></country>
+    </excludedGeographicalAreas>
+    <validity>
+      <startDate>2026-01-01</startDate>
+    </validity>
+    <quota>
+      <orderNumber>09.1234</orderNumber>
+      <balance>
+        <amount>100</amount>
+        <unitCode>KGM</unitCode>
+      </balance>
+    </quota>
+    <measureConditions>
+      <certificate>
+        <typeCode>L</typeCode>
+        <code>L001</code>
+        <description>Import licence</description>
+      </certificate>
+      <requirementText>Presentation of a valid certificate.</requirementText>
+    </measureConditions>
+  </measure>
+</taric>
+""",
+        encoding="utf-8",
+    )
+
+    result = normalize_structured_taric_measure_file(input_path)
+
+    assert result.report.total_records == 2
+    assert result.report.valid_records == 2
+    assert result.report.add_cvd_count == 1
+    assert result.report.quota_count == 1
+    assert result.report.additional_code_count == 1
+    assert result.report.condition_count == 1
+    assert result.report.document_condition_count == 1
+    assert result.report.quota_metadata_count == 1
+    assert result.report.geographical_group_member_count == 2
+    assert result.report.geographical_exclusion_count == 1
+    assert result.records[0]["goods_nomenclature_code"] == "7318156890"
+    assert result.records[0]["regulation_oj_ref"] == "OJ L 2026/123, p. 7"
+    assert result.records[1]["geographical_area_members"] == ["BR", "AR"]
+    assert result.records[1]["excluded_countries"] == ["RU"]
 
 
 def test_taric_measure_normalizer_preserves_applicability_metadata() -> None:

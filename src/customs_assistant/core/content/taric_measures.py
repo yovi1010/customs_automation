@@ -7,9 +7,13 @@ import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Literal, TypeAlias
+from typing import TYPE_CHECKING, Literal, TypeAlias
 
+from defusedxml import ElementTree as SafeElementTree
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+if TYPE_CHECKING:
+    from xml.etree.ElementTree import Element
 
 MeasureMetadataValue: TypeAlias = str | int | float | bool | None | list[object] | dict[str, object]
 JsonMapping: TypeAlias = Mapping[str, object]
@@ -21,8 +25,11 @@ PROHIBITION_MEASURE_TYPES = {277, 410, 430, 477}
 
 STRUCTURED_TARIC_MEASURE_FILES = (
     Path("taric_measures") / "official_measures.json",
+    Path("taric_measures") / "official_measures.xml",
     Path("taric_cache") / "official_measures.json",
+    Path("taric_cache") / "official_measures.xml",
     Path("taric_cache") / "structured_measures.json",
+    Path("taric_cache") / "structured_measures.xml",
 )
 
 MEASURE_TYPE_LABELS: dict[int, str] = {
@@ -105,6 +112,71 @@ def _first_bool(data: JsonMapping, paths: Sequence[JsonPath]) -> bool | None:
     if lowered in {"0", "false", "no", "n"}:
         return False
     return None
+
+
+def _xml_local_name(tag: str) -> str:
+    if tag.startswith("{"):
+        return tag.rsplit("}", maxsplit=1)[-1]
+    return tag.rsplit(":", maxsplit=1)[-1]
+
+
+def _canonical_xml_key(tag: str) -> str:
+    local_name = _xml_local_name(tag).strip()
+    if not local_name:
+        return local_name
+    if "." not in local_name and "-" not in local_name and "_" not in local_name and " " not in local_name:
+        return local_name[:1].lower() + local_name[1:]
+
+    parts = [part for part in re.split(r"[\s._-]+", local_name) if part]
+    if not parts:
+        return local_name
+    normalized_parts = [part[:1].lower() + part[1:] for part in parts]
+    camel = normalized_parts[0] + "".join(part[:1].upper() + part[1:] for part in normalized_parts[1:])
+    if camel == "measureCondition":
+        return "measureConditions"
+    if camel == "measureConditionComponent":
+        return "measureConditionComponents"
+    return camel
+
+
+def _xml_element_to_object(element: Element) -> object:
+    children = list(element)
+    text = (element.text or "").strip()
+    payload: dict[str, object] = {
+        _canonical_xml_key(name): value.strip()
+        for name, value in element.attrib.items()
+        if value.strip()
+    }
+    if not children:
+        if payload:
+            if text:
+                payload["text"] = text
+            return payload
+        return text
+
+    for child in children:
+        child_key = _canonical_xml_key(child.tag)
+        child_value = _xml_element_to_object(child)
+        existing = payload.get(child_key)
+        if existing is None:
+            payload[child_key] = child_value
+        elif isinstance(existing, list):
+            existing.append(child_value)
+        else:
+            payload[child_key] = [existing, child_value]
+
+    if text:
+        payload.setdefault("text", text)
+    return payload
+
+
+def _parse_xml_payload(text: str) -> object:
+    root = SafeElementTree.fromstring(text)
+    root_key = _canonical_xml_key(root.tag)
+    root_payload = _xml_element_to_object(root)
+    if isinstance(root_payload, Mapping):
+        return {root_key: dict(root_payload)}
+    return {root_key: root_payload}
 
 
 def _set_first_text(target: dict[str, object], key: str, data: JsonMapping, paths: Sequence[JsonPath]) -> None:
@@ -206,6 +278,7 @@ def _collect_condition_payloads(data: JsonMapping) -> list[object]:
         "required_documents",
         "measure_conditions",
         "measureConditions",
+        "measureCondition",
     ):
         value = data.get(key)
         if isinstance(value, Mapping):
@@ -476,6 +549,7 @@ class StructuredTaricMeasureRecord(BaseModel):
             "goods_nomenclature_code",
             "goodsNomenclatureCode",
             "goods_nomenclature_item_id",
+            "goodsNomenclatureItemId",
             "goodsCode",
         ),
     )
@@ -520,7 +594,7 @@ class StructuredTaricMeasureRecord(BaseModel):
     )
     additional_code: str | None = Field(
         default=None,
-        validation_alias=AliasChoices("additional_code", "additionalCode", "additional_code_id"),
+        validation_alias=AliasChoices("additional_code", "additionalCode", "additional_code_id", "additionalCodeId"),
     )
     additional_code_description: str | None = Field(
         default=None,
@@ -865,6 +939,12 @@ class TaricMeasureImportReport(BaseModel):
         licence_required_count: Records requiring licence evidence.
         proof_required_count: Records requiring proof/certificate evidence.
         manufacturer_required_count: Records requiring manufacturer/additional-code review.
+        additional_code_count: Records carrying a normalized additional code.
+        condition_count: Total normalized condition rows.
+        document_condition_count: Condition rows carrying a document/certificate code.
+        quota_metadata_count: Quota records carrying order, balance, or unit metadata.
+        geographical_group_member_count: Total normalized country members in group scopes.
+        geographical_exclusion_count: Total normalized excluded countries.
         missing_regulation_count: Records without regulation ID.
         missing_oj_reference_count: Records without OJ reference.
         missing_validity_start_count: Records without validity start date.
@@ -884,6 +964,12 @@ class TaricMeasureImportReport(BaseModel):
     licence_required_count: int = 0
     proof_required_count: int = 0
     manufacturer_required_count: int = 0
+    additional_code_count: int = 0
+    condition_count: int = 0
+    document_condition_count: int = 0
+    quota_metadata_count: int = 0
+    geographical_group_member_count: int = 0
+    geographical_exclusion_count: int = 0
     missing_regulation_count: int = 0
     missing_oj_reference_count: int = 0
     missing_validity_start_count: int = 0
@@ -917,14 +1003,29 @@ def discover_structured_taric_measure_files(data_dir: Path) -> list[Path]:
 
 
 def _extract_record_payloads(payload: object) -> list[object]:
+    record_keys = (
+        "records",
+        "measures",
+        "measure",
+        "measureRecords",
+        "measureRecord",
+        "items",
+        "data",
+    )
     if isinstance(payload, dict):
-        records_payload = (
-            payload.get("records")
-            or payload.get("measures")
-            or payload.get("items")
-            or payload.get("data")
-            or []
-        )
+        for key in record_keys:
+            records_payload = payload.get(key)
+            if isinstance(records_payload, list):
+                return records_payload
+            if isinstance(records_payload, Mapping) and key in {"measure", "measureRecord"}:
+                return [records_payload]
+        if _looks_like_measure_payload(payload):
+            return [payload]
+        for value in payload.values():
+            records = _extract_record_payloads(value)
+            if records:
+                return records
+        return []
     else:
         records_payload = payload
 
@@ -933,17 +1034,53 @@ def _extract_record_payloads(payload: object) -> list[object]:
     return records_payload
 
 
-def load_structured_taric_measure_records(path: Path) -> list[StructuredTaricMeasureRecord]:
-    """Load structured TARIC measure records from a JSON fixture.
+def _looks_like_measure_payload(payload: JsonMapping) -> bool:
+    measure_keys = {
+        "measureType",
+        "measure_type",
+        "measureTypeId",
+        "measure_type_id",
+    }
+    goods_keys = {
+        "goodsNomenclature",
+        "goods_nomenclature",
+        "goodsNomenclatureCode",
+        "goodsNomenclatureItemId",
+        "goods_nomenclature_code",
+        "goods_nomenclature_item_id",
+        "goodsCode",
+    }
+    return any(key in payload for key in measure_keys) and any(key in payload for key in goods_keys)
+
+
+def load_structured_taric_measure_payload(path: Path) -> object:
+    """Load structured TARIC measure payloads from JSON or XML files.
 
     Args:
-        path: JSON file containing either a list of records or a ``records`` array.
+        path: Raw official-style JSON or XML measure export.
+
+    Returns:
+        Parsed JSON-like object ready for normalization.
+    """
+
+    text = path.read_text(encoding="utf-8")
+    stripped = text.lstrip()
+    if path.suffix.lower() == ".xml" or stripped.startswith("<"):
+        return _parse_xml_payload(text)
+    return json.loads(text)
+
+
+def load_structured_taric_measure_records(path: Path) -> list[StructuredTaricMeasureRecord]:
+    """Load structured TARIC measure records from a JSON or XML fixture.
+
+    Args:
+        path: File containing either a list of records or a ``records`` array.
 
     Returns:
         Validated structured TARIC measure records.
     """
 
-    payload: object = json.loads(path.read_text(encoding="utf-8"))
+    payload = load_structured_taric_measure_payload(path)
 
     records: list[StructuredTaricMeasureRecord] = []
     for item in _extract_record_payloads(payload):
@@ -1020,11 +1157,18 @@ def _country_codes_from_payload(value: object) -> list[str]:
             "members",
             "countries",
             "areas",
+            "country",
+            "geographicalArea",
             "children",
             "geographicalAreas",
             "excludedGeographicalAreas",
         ):
-            for child in _as_sequence(item_mapping.get(key)):
+            child_payload = item_mapping.get(key)
+            child_mapping = _as_mapping(child_payload)
+            if child_mapping is not None:
+                collect(child_mapping)
+                continue
+            for child in _as_sequence(child_payload):
                 collect(child)
 
     collect(value)
@@ -1330,6 +1474,12 @@ def normalize_structured_taric_measure_payload(
     licence_required_count = 0
     proof_required_count = 0
     manufacturer_required_count = 0
+    additional_code_count = 0
+    condition_count = 0
+    document_condition_count = 0
+    quota_metadata_count = 0
+    geographical_group_member_count = 0
+    geographical_exclusion_count = 0
     missing_regulation_count = 0
     missing_oj_reference_count = 0
     missing_validity_start_count = 0
@@ -1370,6 +1520,19 @@ def normalize_structured_taric_measure_payload(
             proof_required_count += 1
         if manufacturer_required(record):
             manufacturer_required_count += 1
+        if normalize_additional_code(record):
+            additional_code_count += 1
+        conditions = condition_metadata(record)
+        condition_count += len(conditions)
+        document_condition_count += sum(
+            1
+            for condition in conditions
+            if condition.get("document_code") or condition.get("document_type_code")
+        )
+        if record.quota_order_number or record.quota_balance or record.quota_unit:
+            quota_metadata_count += 1
+        geographical_group_member_count += len(record.geographical_area_members)
+        geographical_exclusion_count += len(record.excluded_countries)
         if not record.regulation_id:
             missing_regulation_count += 1
         if not record.regulation_oj_ref:
@@ -1392,6 +1555,12 @@ def normalize_structured_taric_measure_payload(
         licence_required_count=licence_required_count,
         proof_required_count=proof_required_count,
         manufacturer_required_count=manufacturer_required_count,
+        additional_code_count=additional_code_count,
+        condition_count=condition_count,
+        document_condition_count=document_condition_count,
+        quota_metadata_count=quota_metadata_count,
+        geographical_group_member_count=geographical_group_member_count,
+        geographical_exclusion_count=geographical_exclusion_count,
         missing_regulation_count=missing_regulation_count,
         missing_oj_reference_count=missing_oj_reference_count,
         missing_validity_start_count=missing_validity_start_count,
@@ -1399,3 +1568,17 @@ def normalize_structured_taric_measure_payload(
         issues=issues,
     )
     return TaricMeasureNormalizationResult(records=records, report=report)
+
+
+def normalize_structured_taric_measure_file(path: Path) -> TaricMeasureNormalizationResult:
+    """Normalize a structured TARIC measure JSON or XML file.
+
+    Args:
+        path: Official-style TARIC measure export.
+
+    Returns:
+        Normalized records and a quality report for the file.
+    """
+
+    payload = load_structured_taric_measure_payload(path)
+    return normalize_structured_taric_measure_payload(payload, source=str(path))

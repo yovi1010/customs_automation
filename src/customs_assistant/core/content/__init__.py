@@ -37,7 +37,9 @@ from customs_assistant.core.content.taric_measures import (
     StructuredTaricMeasureRecord,
     TaricMeasureConditionFixture,
     discover_structured_taric_measure_files,
+    load_structured_taric_measure_payload,
     load_structured_taric_measure_records,
+    normalize_structured_taric_measure_file,
 )
 
 __all__ = [
@@ -68,8 +70,10 @@ __all__ = [
     "classify_core_rule_type",
     "discover_origin_treaty_files",
     "discover_structured_taric_measure_files",
+    "load_structured_taric_measure_payload",
     "load_origin_treaty_records",
     "load_structured_taric_measure_records",
     "normalize_hs_range",
     "normalize_origin_treaty_fixture",
+    "normalize_structured_taric_measure_file",
 ]
