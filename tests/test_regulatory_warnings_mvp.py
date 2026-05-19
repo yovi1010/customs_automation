@@ -282,6 +282,46 @@ class TestDutyResultAndIntegration:
             "manual_signoff",
         ]
 
+    @pytest.mark.asyncio
+    async def test_get_taric_measure_risks_keeps_distinct_quota_orders(self):
+        """Separate quota/document exposures must not collapse during dedupe."""
+        service = TaricDutyService()
+
+        with patch.object(
+            service,
+            "get_regulatory_warnings",
+            new_callable=AsyncMock,
+            return_value=[
+                RegulatoryWarning(
+                    measure_type_id=122,
+                    label="Tariff-rate quota",
+                    risk_category="quota",
+                    regulation_oj_ref="OJ L 2026/456",
+                    quota_order_number="09.1234",
+                    document_code="L001",
+                ),
+                RegulatoryWarning(
+                    measure_type_id=122,
+                    label="Tariff-rate quota",
+                    risk_category="quota",
+                    regulation_oj_ref="OJ L 2026/456",
+                    quota_order_number="09.5678",
+                    document_code="L002",
+                ),
+            ],
+        ):
+            risks = await service.get_taric_measure_risks("1701991000", "BR")
+
+        assert [risk.quota.order_number for risk in risks if risk.quota] == [
+            "09.1234",
+            "09.5678",
+        ]
+        assert [
+            risk.licence_or_restriction.document_code
+            for risk in risks
+            if risk.licence_or_restriction
+        ] == ["L001", "L002"]
+
 
 class TestMeasureTypeConstants:
     """Verify the measure type ID constants."""

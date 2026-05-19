@@ -772,7 +772,17 @@ def _warnings_to_measure_risks(
     """
 
     risks: list[TaricMeasureRisk] = []
-    seen: set[tuple[int | None, str, str | None, str | None, str | None]] = set()
+    seen: set[
+        tuple[
+            int | None,
+            str,
+            str | None,
+            str | None,
+            str | None,
+            str | None,
+            str | None,
+        ]
+    ] = set()
     for warning in warnings:
         risk = warning.to_measure_risk()
         key = (
@@ -781,6 +791,10 @@ def _warnings_to_measure_risks(
             risk.regulation_oj_ref,
             risk.origin_country,
             risk.additional_code.additional_code if risk.additional_code else None,
+            risk.quota.order_number if risk.quota else None,
+            risk.licence_or_restriction.document_code
+            if risk.licence_or_restriction
+            else None,
         )
         if key in seen:
             continue
