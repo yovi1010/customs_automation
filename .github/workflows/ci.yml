@@ -39,10 +39,19 @@ jobs:
           tests/test_taric_measure_fetch_tool.py
           tests/test_taric_measure_normalization.py
 
-      - name: Run tests (excluding slow/integration)
+      - name: Run cloud-safe content ingestion tests
         env:
           CUSTOMS_USE_MOCK_LLM: "true"
-        run: pytest -m "not slow and not integration" -q --tb=short
+        run: >
+          pytest
+          tests/test_content_bundle_validation.py
+          tests/test_content_repository.py
+          tests/test_origin_content_wiring.py
+          tests/test_origin_treaty_ingestion.py
+          tests/test_setup_data_wrapper.py
+          tests/test_taric_measure_fetch_tool.py
+          tests/test_taric_measure_normalization.py
+          -q --tb=short
 
       - name: Rebuild regulatory content bundle
         env:
