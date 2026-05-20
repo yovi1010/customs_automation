@@ -75,6 +75,9 @@ def build_content_bundle(
     output_dir: str | Path | None = None,
     legacy_data_dir: str | Path | None = None,
     corpus_version: str | None = None,
+    origin_vector_index_path: str | Path | None = None,
+    origin_vector_index_checksum: str | None = None,
+    origin_vector_index_version: str | None = None,
 ) -> tuple[Path, Path]:
     """Build ``content.db`` and ``manifest.json``.
 
@@ -82,6 +85,9 @@ def build_content_bundle(
         output_dir: Directory where the bundle should be written.
         legacy_data_dir: Optional directory containing legacy data files.
         corpus_version: Optional explicit corpus version.
+        origin_vector_index_path: Optional Chroma vector-index path.
+        origin_vector_index_checksum: Optional checksum for the vector index.
+        origin_vector_index_version: Optional vector-index version label.
 
     Returns:
         Tuple of ``(content_db_path, manifest_path)``.
@@ -108,9 +114,11 @@ def build_content_bundle(
         "content_db_schema_version": SCHEMA_VERSION,
         "origin_chunk_count": 0,
         "origin_fts_count": 0,
-        "origin_vector_index_path": None,
-        "origin_vector_index_checksum": None,
-        "origin_vector_index_version": None,
+        "origin_vector_index_path": (
+            str(origin_vector_index_path) if origin_vector_index_path is not None else None
+        ),
+        "origin_vector_index_checksum": origin_vector_index_checksum,
+        "origin_vector_index_version": origin_vector_index_version,
         "db_path": str(db_path),
     }
 

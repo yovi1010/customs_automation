@@ -7,6 +7,27 @@ This stage builds the read-only runtime bundle:
 
 Run `python setup_data.py` from the repository root to build the current bundle.
 
+For a repeatable local production build, run the combined build-and-validate
+wrapper. It writes local artifacts by default and emits a diagnostics JSON file:
+
+```powershell
+python tools/content_ingest/gold/build_production_content.py `
+  --data-dir src/customs_assistant/data `
+  --output-dir src/customs_assistant/data/regulatory_content `
+  --corpus-version production-local-YYYYMMDD `
+  --diagnostics content-production-diagnostics.json
+```
+
+If a Chroma origin vector index has been built separately, record it in the
+manifest while keeping exact SQLite + FTS retrieval mandatory:
+
+```powershell
+python tools/content_ingest/gold/build_production_content.py `
+  --origin-vector-index-path C:\path\to\origin-chroma `
+  --origin-vector-index-checksum <sha256> `
+  --origin-vector-index-version production-local-YYYYMMDD
+```
+
 Validate the built bundle with:
 
 ```powershell
@@ -14,10 +35,12 @@ python tools/content_ingest/gold/validate_content_bundle.py `
   --diagnostics content-bundle-diagnostics.json
 ```
 
-The validator checks required table counts and manifest source checksums. CI
-builds a small tracked fixture bundle from `tools/content_ingest/ci_fixtures`
-and uploads the diagnostics JSON as a build artifact, so the cloud check does
-not depend on a developer machine's larger local data cache.
+The validator checks required table counts, manifest source checksums, manifest
+chunk/FTS count consistency, optional vector-index health, per-agreement origin
+coverage, and TARIC measure risk coverage. CI builds a small tracked fixture
+bundle from `tools/content_ingest/ci_fixtures` and uploads the diagnostics JSON
+as a build artifact, so the cloud check does not depend on a developer
+machine's larger local data cache.
 
 To reproduce the CI content build locally:
 

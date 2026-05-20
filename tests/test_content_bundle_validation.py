@@ -83,3 +83,21 @@ def test_validate_content_bundle_flags_missing_table_and_source(tmp_path: Path) 
     assert diagnostics.ok is False
     assert any(check.table == "taric_measures" and not check.ok for check in diagnostics.table_checks)
     assert diagnostics.source_checksum_checks[0].exists is False
+    assert diagnostics.blocking_issue_count >= 2
+
+
+def test_validate_content_bundle_flags_manifest_and_vector_mismatches(tmp_path: Path) -> None:
+    """Manifest row-count and optional vector-index mismatches fail validation."""
+    db_path, manifest_path, data_dir = _create_minimal_bundle(tmp_path)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["origin_chunk_count"] = 99
+    manifest["origin_fts_count"] = 1
+    manifest["origin_vector_index_path"] = "missing-chroma"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    diagnostics = validate_content_bundle(db_path, manifest_path, data_dir=data_dir)
+
+    assert diagnostics.ok is False
+    assert diagnostics.vector_index_check.exists is False
+    assert any("origin_chunk_count" in error for error in diagnostics.errors)
+    assert any("vector index" in error for error in diagnostics.errors)

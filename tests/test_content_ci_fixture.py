@@ -46,4 +46,11 @@ def test_ci_fixture_builds_a_valid_content_bundle(tmp_path: Path) -> None:
     }
     assert diagnostics.origin_chunk_count is not None
     assert diagnostics.origin_fts_count == diagnostics.origin_chunk_count
+    assert diagnostics.row_counts["origin_content_chunks"] == diagnostics.origin_chunk_count
+    assert diagnostics.blocking_issue_count == 0
     assert diagnostics.source_checksum_checks
+    assert diagnostics.agreement_coverage
+    assert any(report.status == "full" for report in diagnostics.agreement_coverage)
+    assert diagnostics.taric_measure_coverage.total_measure_count >= 1
+    assert diagnostics.taric_measure_coverage.add_cvd_count >= 1
+    assert diagnostics.taric_measure_coverage.quota_count >= 1

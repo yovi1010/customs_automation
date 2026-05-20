@@ -30,12 +30,27 @@ def main() -> int:
         "--corpus-version",
         help="Explicit corpus version to store in the manifest",
     )
+    parser.add_argument(
+        "--origin-vector-index-path",
+        help="Optional Chroma vector-index path to record in the manifest",
+    )
+    parser.add_argument(
+        "--origin-vector-index-checksum",
+        help="Optional checksum for the Chroma vector index",
+    )
+    parser.add_argument(
+        "--origin-vector-index-version",
+        help="Optional vector-index version label",
+    )
     args = parser.parse_args()
 
     db_path, manifest_path = build_content_bundle(
         output_dir=args.output_dir,
         legacy_data_dir=args.legacy_data_dir,
         corpus_version=args.corpus_version,
+        origin_vector_index_path=args.origin_vector_index_path,
+        origin_vector_index_checksum=args.origin_vector_index_checksum,
+        origin_vector_index_version=args.origin_vector_index_version,
     )
     print(f"Built regulatory content database: {db_path}")
     print(f"Built regulatory content manifest: {manifest_path}")
