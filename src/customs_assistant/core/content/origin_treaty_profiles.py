@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import re
+import zipfile
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from pathlib import Path
-from typing import Literal, TypeAlias
+from typing import TYPE_CHECKING, Literal, TypeAlias
+from xml.etree import ElementTree
 
 from pydantic import BaseModel, Field
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 OriginTreatyParserProfile: TypeAlias = Literal["generic", "pem", "ceta", "uk-eu", "eu-japan"]
 _PsrRowMode: TypeAlias = Literal["three_column", "two_column", "uk_eu_nested"]
@@ -71,6 +75,12 @@ class _HtmlTableRow:
 @dataclass(frozen=True)
 class _HtmlTable:
     rows: tuple[_HtmlTableRow, ...]
+
+
+@dataclass(frozen=True)
+class _ParsedTreatySource:
+    text_blocks: list[_HtmlTextBlock]
+    tables: list[_HtmlTable]
 
 
 class _OriginTreatyHtmlParser(HTMLParser):
@@ -305,16 +315,157 @@ def parse_origin_treaty_profile_records(
         raise ValueError("generic parser profile does not use profile extraction")
 
     config = PARSER_PROFILE_CONFIGS[normalized_profile]
-    text = path.read_text(encoding="utf-8")
-    parser = _OriginTreatyHtmlParser()
-    parser.feed(text)
+    source = _parse_profile_source(path)
 
     records: list[dict[str, object]] = [_metadata_record(path, config)]
-    article_records, core_rule_records = _article_records(parser.text_blocks, config)
+    article_records, core_rule_records = _article_records(source.text_blocks, config)
     records.extend(article_records)
-    records.extend(_psr_records(parser.tables, config))
+    records.extend(_psr_records(source.tables, config))
     records.extend(core_rule_records)
     return records
+
+
+def _parse_profile_source(path: Path) -> _ParsedTreatySource:
+    if path.suffix.lower() == ".zip":
+        return _parse_formex_texts(_read_zip_xml_texts(path))
+
+    text = path.read_text(encoding="utf-8")
+    if _looks_like_formex_xml(text):
+        return _parse_formex_texts([text])
+
+    parser = _OriginTreatyHtmlParser()
+    parser.feed(text)
+    return _ParsedTreatySource(
+        text_blocks=parser.text_blocks,
+        tables=parser.tables,
+    )
+
+
+def _read_zip_xml_texts(path: Path) -> list[str]:
+    texts: list[str] = []
+    with zipfile.ZipFile(path) as archive:
+        xml_names = sorted(
+            name
+            for name in archive.namelist()
+            if name.lower().endswith(".xml")
+        )
+        for name in xml_names:
+            texts.append(archive.read(name).decode("utf-8", errors="replace"))
+    return texts
+
+
+def _looks_like_formex_xml(text: str) -> bool:
+    stripped = text.lstrip()[:1000]
+    return (
+        stripped.startswith("<?xml")
+        and ("<DOC" in stripped or "<ARTICLE" in text[:10000] or "<TBL" in text[:10000])
+    )
+
+
+def _parse_formex_texts(xml_texts: list[str]) -> _ParsedTreatySource:
+    text_blocks: list[_HtmlTextBlock] = []
+    tables: list[_HtmlTable] = []
+    for text in xml_texts:
+        try:
+            root = ElementTree.fromstring(text)
+        except ElementTree.ParseError:
+            continue
+        text_blocks.extend(_formex_article_blocks(root))
+        tables.extend(_formex_tables(root))
+    return _ParsedTreatySource(text_blocks=text_blocks, tables=tables)
+
+
+def _formex_article_blocks(root: ElementTree.Element) -> list[_HtmlTextBlock]:
+    blocks: list[_HtmlTextBlock] = []
+    for article in root.iter():
+        if _formex_tag(article) != "ARTICLE":
+            continue
+        article_number = _formex_first_child_text(article, "TI.ART")
+        if not article_number:
+            continue
+        title = _formex_first_child_text(article, "STI.ART")
+        element_id = _formex_identifier(article)
+        blocks.append(
+            _HtmlTextBlock(
+                tag="article",
+                classes=("oj-ti-art",),
+                element_id=element_id,
+                text=article_number,
+            )
+        )
+        if title:
+            blocks.append(
+                _HtmlTextBlock(
+                    tag="title",
+                    classes=("oj-sti-art",),
+                    element_id=element_id,
+                    text=title,
+                )
+            )
+        body_parts = [
+            text
+            for child in article
+            if _formex_tag(child) not in {"TI.ART", "STI.ART"}
+            if (text := _formex_text(child))
+        ]
+        if body_parts:
+            blocks.append(
+                _HtmlTextBlock(
+                    tag="p",
+                    classes=("oj-normal",),
+                    element_id=element_id,
+                    text=" ".join(body_parts),
+                )
+            )
+    return blocks
+
+
+def _formex_tables(root: ElementTree.Element) -> list[_HtmlTable]:
+    tables: list[_HtmlTable] = []
+    for table in root.iter():
+        if _formex_tag(table) != "TBL":
+            continue
+        rows: list[_HtmlTableRow] = []
+        for row in table.iter():
+            if _formex_tag(row) != "ROW":
+                continue
+            cells = tuple(
+                _formex_text(cell) or ""
+                for cell in row
+                if _formex_tag(cell) == "CELL"
+            )
+            if any(cells):
+                rows.append(
+                    _HtmlTableRow(
+                        cells=cells,
+                        citation_anchor=_formex_identifier(row),
+                    )
+                )
+        if rows:
+            tables.append(_HtmlTable(rows=tuple(rows)))
+    return tables
+
+
+def _formex_first_child_text(
+    element: ElementTree.Element,
+    tag_name: str,
+) -> str | None:
+    for child in element:
+        if _formex_tag(child) == tag_name:
+            return _formex_text(child)
+    return None
+
+
+def _formex_text(element: ElementTree.Element) -> str | None:
+    return _clean_text(" ".join(element.itertext()))
+
+
+def _formex_identifier(element: ElementTree.Element) -> str | None:
+    return element.attrib.get("IDENTIFIER") or element.attrib.get("ID")
+
+
+def _formex_tag(element: ElementTree.Element) -> str:
+    return element.tag.rsplit("}", 1)[-1]
 
 
 def _metadata_record(

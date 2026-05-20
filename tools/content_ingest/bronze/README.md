@@ -33,8 +33,31 @@ silver TARIC measure normalizer before gold bundle builds.
 
 ## Origin Treaty Source Capture
 
-Raw treaty protocols, annexes, or OCR/transcription outputs can be copied into
-bronze storage with checksums and a repeatable manifest:
+Raw treaty protocols, annexes, or OCR/transcription outputs can be downloaded or
+copied into bronze storage with checksums and a repeatable manifest. The
+checked-in official source list covers the current EU-first treaty set:
+
+```powershell
+python tools/content_ingest/bronze/capture_origin_treaties.py `
+  --source-manifest tools/content_ingest/bronze/origin_treaty_official_sources.json `
+  --output-dir src/customs_assistant/data/origin_treaties/bronze
+```
+
+The source manifest stores Publications Office Cellar URLs, agreement slugs,
+display names, and parser profiles for each source. Silver treaty normalization
+can then consume the bronze manifest directly and apply the correct parser
+profile per source:
+
+```powershell
+python tools/content_ingest/silver/normalize_origin_treaties.py `
+  --bronze-manifest src/customs_assistant/data/origin_treaties/bronze/origin_treaty_manifest.json `
+  --output src/customs_assistant/data/origin_treaties/agreements.json `
+  --report origin-treaty-quality-report.json `
+  --coverage-report origin-treaty-coverage-report.json `
+  --minimum-coverage-status partial
+```
+
+Local files can also be captured explicitly:
 
 ```powershell
 python tools/content_ingest/bronze/capture_origin_treaties.py `
@@ -46,5 +69,5 @@ python tools/content_ingest/bronze/capture_origin_treaties.py `
 
 The helper writes immutable captured files named with their SHA-256 prefix and
 `origin_treaty_manifest.json` containing source path, captured path, byte count,
-checksum, capture timestamp, and optional agreement metadata. Silver treaty
-normalization can consume the manifest directly with `--bronze-manifest`.
+checksum, capture timestamp, optional agreement metadata, source title, content
+type, and parser profile.

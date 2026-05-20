@@ -1,0 +1,53 @@
+{
+  "source_family": "origin_treaty_official_sources",
+  "sources": [
+    {
+      "agreement_slug": "pem_2023",
+      "display_name": "PEM Convention (Revised Rules)",
+      "filename": "pem_revised_decision_2024_390.zip",
+      "parser_profile": "pem",
+      "source_title": "Decision No 1/2023 amending the PEM Convention [2024/390]",
+      "url": "https://publications.europa.eu/resource/cellar/2371884d-cecb-11ee-b9d9-01aa75ed71a1.0006.02/DOC_1"
+    },
+    {
+      "agreement_slug": "pem_2023",
+      "display_name": "PEM Convention (Transitional Provisions)",
+      "filename": "pem_transitional_decision_2025_17.zip",
+      "parser_profile": "pem",
+      "source_title": "Decision No 2/2024 on PEM transitional provisions [2025/17]",
+      "url": "https://publications.europa.eu/resource/cellar/b6c3b070-ce2e-11ef-be2a-01aa75ed71a1.0006.02/DOC_1"
+    },
+    {
+      "agreement_slug": "ceta",
+      "display_name": "CETA (EU-Canada)",
+      "filename": "ceta_celex_22017a0114_01.zip",
+      "parser_profile": "ceta",
+      "source_title": "Comprehensive Economic and Trade Agreement (CETA)",
+      "url": "https://publications.europa.eu/resource/cellar/0cf17703-d9e8-11e6-ad7c-01aa75ed71a1.0006.02/DOC_1"
+    },
+    {
+      "agreement_slug": "uk_eu",
+      "display_name": "EU-UK Trade and Cooperation Agreement",
+      "filename": "uk_eu_tca_celex_22021a0430_01.zip",
+      "parser_profile": "uk-eu",
+      "source_title": "EU-UK Trade and Cooperation Agreement",
+      "url": "https://publications.europa.eu/resource/cellar/a71c95f6-a99d-11eb-9585-01aa75ed71a1.0006.02/DOC_1"
+    },
+    {
+      "agreement_slug": "uk_eu",
+      "display_name": "EU-UK Trade and Cooperation Agreement",
+      "filename": "uk_eu_tca_annex_3_decision_2024_2837.zip",
+      "parser_profile": "uk-eu",
+      "source_title": "Decision No 1/2024 replacing EU-UK TCA Annex 3 Product Specific Rules of Origin [2024/2837]",
+      "url": "https://publications.europa.eu/resource/cellar/e80357c6-9bdf-11ef-a130-01aa75ed71a1.0006.02/DOC_1"
+    },
+    {
+      "agreement_slug": "eu_japan",
+      "display_name": "EU-Japan Economic Partnership Agreement",
+      "filename": "eu_japan_epa_celex_22018a1227_01.xhtml",
+      "parser_profile": "eu-japan",
+      "source_title": "Agreement between the European Union and Japan for an Economic Partnership",
+      "url": "https://publications.europa.eu/resource/cellar/d40c8f20-09a4-11e9-81b4-01aa75ed71a1.0006.02/DOC_1"
+    }
+  ]
+}

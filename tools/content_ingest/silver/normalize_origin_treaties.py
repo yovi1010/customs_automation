@@ -76,16 +76,30 @@ def main() -> int:
     args = parser.parse_args()
 
     input_paths = [Path(input_file) for input_file in args.inputs]
+    parser_profiles_by_path: dict[str, str | None] = {}
     for manifest_path in [Path(path) for path in args.bronze_manifest]:
-        input_paths.extend(_captured_paths_from_bronze_manifest(manifest_path))
+        captured_sources = _captured_sources_from_bronze_manifest(manifest_path)
+        input_paths.extend(path for path, _profile in captured_sources)
+        parser_profiles_by_path.update(
+            {
+                str(path): normalize_origin_treaty_parser_profile(profile)
+                for path, profile in captured_sources
+                if profile
+            }
+        )
     if not input_paths:
         parser.error("at least one input file or --bronze-manifest is required")
+
+    cli_parser_profile = normalize_origin_treaty_parser_profile(args.parser_profile)
+    if cli_parser_profile is not None:
+        parser_profiles_by_path = {}
 
     result = normalize_extracted_origin_treaties(
         input_paths,
         corpus_version=args.corpus_version,
         minimum_coverage_status=args.minimum_coverage_status,
-        parser_profile=normalize_origin_treaty_parser_profile(args.parser_profile),
+        parser_profile=cli_parser_profile,
+        parser_profiles_by_path=parser_profiles_by_path or None,
     )
     output_payload = serialize_origin_treaty_agreements(
         result.records,
@@ -129,21 +143,26 @@ def main() -> int:
     return 1 if has_blocking else 0
 
 
-def _captured_paths_from_bronze_manifest(manifest_path: Path) -> list[Path]:
+def _captured_sources_from_bronze_manifest(
+    manifest_path: Path,
+) -> list[tuple[Path, str | None]]:
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         return []
     sources = payload.get("sources")
     if not isinstance(sources, list):
         return []
-    paths: list[Path] = []
+    captured_sources: list[tuple[Path, str | None]] = []
     for source in sources:
         if not isinstance(source, dict):
             continue
         captured_path = source.get("captured_path")
         if isinstance(captured_path, str) and captured_path.strip():
-            paths.append(Path(captured_path))
-    return paths
+            profile = source.get("parser_profile")
+            captured_sources.append(
+                (Path(captured_path), profile if isinstance(profile, str) else None)
+            )
+    return captured_sources
 
 
 if __name__ == "__main__":

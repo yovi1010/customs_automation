@@ -82,7 +82,8 @@ python tools/content_ingest/silver/normalize_origin_treaties.py `
 ```
 
 Captured bronze manifests can be used as inputs without listing each captured
-file:
+file. If the bronze manifest records a `parser_profile` per source, those
+profiles are applied automatically:
 
 ```powershell
 python tools/content_ingest/silver/normalize_origin_treaties.py `

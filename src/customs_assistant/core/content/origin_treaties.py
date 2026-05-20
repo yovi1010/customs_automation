@@ -6,7 +6,7 @@ import json
 import re
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, TypeAlias
+from typing import TYPE_CHECKING, Literal, TypeAlias
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
@@ -20,6 +20,9 @@ from customs_assistant.core.models import (
     ContentQualityIssue,
     ContentQualityReport,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 CoverageStatus: TypeAlias = Literal["full", "partial", "metadata-only", "missing"]
 CoreRuleType: TypeAlias = Literal[
@@ -420,6 +423,7 @@ def normalize_extracted_origin_treaties(
     corpus_version: str = "",
     minimum_coverage_status: CoverageStatus | None = None,
     parser_profile: OriginTreatyParserProfile | None = None,
+    parser_profiles_by_path: Mapping[str, OriginTreatyParserProfile | None] | None = None,
 ) -> TreatyExtractionNormalizationResult:
     """Normalize raw extracted treaty JSON, JSONL, or text files.
 
@@ -428,6 +432,7 @@ def normalize_extracted_origin_treaties(
         corpus_version: Optional corpus version for the emitted quality report.
         minimum_coverage_status: Optional minimum coverage gate for accepted agreements.
         parser_profile: Optional source parser profile for non-JSON captures.
+        parser_profiles_by_path: Optional path-specific source parser profiles.
 
     Returns:
         Normalized records plus coverage and quality reports.
@@ -438,7 +443,12 @@ def normalize_extracted_origin_treaties(
     inspected_count = 0
 
     for path in paths:
-        for raw_record in _load_extraction_records(path, parser_profile=parser_profile):
+        path_profile = (
+            parser_profiles_by_path.get(str(path), parser_profile)
+            if parser_profiles_by_path is not None
+            else parser_profile
+        )
+        for raw_record in _load_extraction_records(path, parser_profile=path_profile):
             inspected_count += 1
             try:
                 _append_extraction_record(buckets, raw_record, source_key=str(path))
