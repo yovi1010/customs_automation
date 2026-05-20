@@ -18,6 +18,7 @@ from customs_assistant.core.content import ContentBundleNotFoundError, ContentRe
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.models import (
+    AgreementCoverageReport,
     ArticleSource,
     ChapterToleranceInfo,
     ConfidenceLevel,
@@ -64,6 +65,13 @@ def _has_country_signal(text: str) -> bool:
     words = set(text_lower.replace(".", "").replace(",", "").split())
     meaningful = words - known_tokens
     return len(meaningful) >= 1
+
+
+_ORIGIN_COVERAGE_CATEGORIES: tuple[str, ...] = (
+    "articles",
+    "psr_rules",
+    "core_rules",
+)
 
 
 # ============================================================================
@@ -347,6 +355,170 @@ class OriginEngine:
         )
         return result
 
+    def _agreement_coverage_report(
+        self,
+        agreement_slug: str | None,
+    ) -> AgreementCoverageReport | None:
+        """Build a user-visible content coverage report for an agreement.
+
+        Args:
+            agreement_slug: Canonical agreement slug, if one was resolved.
+
+        Returns:
+            Agreement coverage report, or ``None`` when no content repository or
+            agreement is available.
+        """
+
+        if self.content_repo is None or not agreement_slug:
+            return None
+        try:
+            coverage = self.content_repo.get_agreement_coverage(agreement_slug)
+        except Exception as exc:
+            logger.warning(
+                "Could not load origin content coverage for %s: %s",
+                agreement_slug,
+                exc,
+            )
+            return AgreementCoverageReport(
+                agreement_slug=agreement_slug,
+                display_name=AGREEMENT_NAMES.get(agreement_slug, agreement_slug),
+                status="missing",
+                missing_categories=list(_ORIGIN_COVERAGE_CATEGORIES),
+                content_manifest_version=self._content_manifest_version,
+                warnings=[
+                    (
+                        "Preliminary origin corpus: coverage diagnostics could not "
+                        "be loaded; verify against the official treaty text."
+                    )
+                ],
+            )
+
+        display_name = AGREEMENT_NAMES.get(agreement_slug, agreement_slug)
+        loaded_categories = [
+            category
+            for category in _ORIGIN_COVERAGE_CATEGORIES
+            if category not in coverage.missing_categories
+        ]
+        report = AgreementCoverageReport(
+            agreement_slug=coverage.agreement_slug,
+            display_name=display_name,
+            status=coverage.status,
+            loaded_categories=loaded_categories,
+            missing_categories=list(coverage.missing_categories),
+            content_manifest_version=self._content_manifest_version,
+        )
+        report.warnings.append(self._format_coverage_status(report))
+        return report
+
+    def _format_coverage_status(self, report: AgreementCoverageReport) -> str:
+        """Return a concise user-facing corpus coverage status string.
+
+        Args:
+            report: Agreement coverage report to summarize.
+
+        Returns:
+            Diagnostic text suitable for chat and batch result surfaces.
+        """
+
+        agreement = report.display_name or report.agreement_slug
+        version = (
+            f" corpus {report.content_manifest_version}"
+            if report.content_manifest_version
+            else ""
+        )
+        if report.status == "full":
+            return (
+                f"Authoritative origin corpus: {agreement}{version} includes "
+                "agreement articles, product-specific rules, and core origin rules."
+            )
+
+        missing = (
+            ", ".join(report.missing_categories)
+            if report.missing_categories
+            else "some treaty categories"
+        )
+        if report.status == "partial":
+            return (
+                f"Partial origin corpus: {agreement}{version} is missing {missing}; "
+                "treat affected origin findings as preliminary."
+            )
+
+        return (
+            f"Preliminary origin corpus: {agreement}{version} has "
+            f"{report.status} treaty coverage and is missing {missing}; verify "
+            "against the official treaty text before filing."
+        )
+
+    def _origin_vector_diagnostic(self) -> str | None:
+        """Return the optional origin-vector retrieval diagnostic.
+
+        Returns:
+            Diagnostic text when vector retrieval is disabled or unavailable.
+        """
+
+        if self.content_repo is None:
+            return None
+        try:
+            manifest = self.content_repo.get_manifest()
+        except Exception as exc:
+            logger.warning("Could not load origin vector manifest diagnostics: %s", exc)
+            return None
+
+        if not manifest.origin_vector_index_path:
+            return (
+                "Origin vector retrieval disabled for this corpus; exact rules "
+                "and FTS treaty text were used."
+            )
+
+        resolved_index_path = Path(manifest.origin_vector_index_path)
+        if not resolved_index_path.is_absolute():
+            resolved_index_path = self.content_repo.manifest_path.parent / resolved_index_path
+        if not resolved_index_path.exists():
+            return f"Origin vector index configured but missing: {resolved_index_path}"
+        return None
+
+    def _content_diagnostic_warnings(
+        self,
+        agreement_slug: str | None,
+    ) -> list[str]:
+        """Return deduplicated content diagnostics for an agreement.
+
+        Args:
+            agreement_slug: Canonical agreement slug, if available.
+
+        Returns:
+            User-visible content diagnostic strings.
+        """
+
+        warnings: list[str] = []
+        coverage = self._agreement_coverage_report(agreement_slug)
+        if coverage is not None:
+            warnings.extend(coverage.warnings)
+        vector_warning = self._origin_vector_diagnostic()
+        if vector_warning:
+            warnings.append(vector_warning)
+        return self._dedupe_warnings(warnings)
+
+    def _dedupe_warnings(self, warnings: list[str]) -> list[str]:
+        """Return warnings with blank and duplicate entries removed.
+
+        Args:
+            warnings: Warning strings from content, flow, and LLM paths.
+
+        Returns:
+            Ordered unique warning strings.
+        """
+
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for warning in warnings:
+            text = str(warning).strip()
+            if not text or text in seen:
+                continue
+            seen.add(text)
+            deduped.append(text)
+        return deduped
+
     @property
     def db(self):
         """Lazy load database connection (thread-safe)."""
@@ -462,6 +634,7 @@ class OriginEngine:
 
         # Get agreement-specific rules data
         agreement_rules = get_agreement_rules(agreement) if agreement else None
+        agreement_coverage = self._agreement_coverage_report(agreement)
 
         # Build context for LLM (core articles from SQLite + situational from ChromaDB)
         context = self._build_context(
@@ -482,7 +655,14 @@ class OriginEngine:
         tolerance_info = None
         proof_info = None
         insufficient_ops = []
-        warnings = []
+        warnings = (
+            list(agreement_coverage.warnings)
+            if agreement_coverage is not None
+            else []
+        )
+        vector_warning = self._origin_vector_diagnostic()
+        if vector_warning:
+            warnings.append(vector_warning)
         if self._hybrid_retriever is not None and self._hybrid_retriever.diagnostics:
             warnings.extend(self._hybrid_retriever.diagnostics)
             self._hybrid_retriever.diagnostics.clear()
@@ -633,7 +813,8 @@ class OriginEngine:
             tolerance=tolerance_info,
             proof_of_origin=proof_info,
             insufficient_operations=insufficient_ops[:5],  # Limit to top 5 relevant
-            warnings=warnings,
+            agreement_coverage=agreement_coverage,
+            warnings=self._dedupe_warnings(warnings),
             is_preliminary=True,
         ), {"hs_code": hs_code, "question": question, "agreement": agreement})
 
@@ -1444,7 +1625,7 @@ RULES:
             return OriginFlowResult(
                 status="no_agreement",
                 trade_direction="import",
-                warnings=warnings,
+                warnings=self._dedupe_warnings(warnings),
                 explanation=(
                     f"No preferential agreement with {request.partner_country}. "
                     "Non-preferential origin applies."
@@ -1475,7 +1656,7 @@ RULES:
                     "Do you hold any of these?"
                 ),
                 accepted_proofs=accepted_proofs,
-                warnings=warnings,
+                warnings=self._dedupe_warnings(warnings),
                 explanation=f"Agreement found: {agreement_name}. Preferential treatment requires valid proof of origin.",
             )
 
@@ -1494,7 +1675,7 @@ RULES:
                         "for preferential origin to apply."
                     ),
                     accepted_proofs=accepted_proofs,
-                    warnings=warnings,
+                    warnings=self._dedupe_warnings(warnings),
                     explanation=(
                         "Under most EU FTAs, goods must be transported directly from the partner "
                         "country to the EU customs territory. Transit through third countries "
@@ -1512,7 +1693,7 @@ RULES:
                     trade_direction="import",
                     agreement=agreement_name,
                     accepted_proofs=accepted_proofs,
-                    warnings=warnings,
+                    warnings=self._dedupe_warnings(warnings),
                     explanation=(
                         f"Proof of origin is available under {agreement_name} and goods "
                         f"travelled directly from {request.partner_country}. "
@@ -1532,7 +1713,7 @@ RULES:
                 trade_direction="import",
                 agreement=agreement_name,
                 accepted_proofs=accepted_proofs,
-                warnings=warnings + [transport_warning],
+                warnings=self._dedupe_warnings(warnings + [transport_warning]),
                 explanation=(
                     f"Proof of origin is available under {agreement_name}, but goods "
                     f"did not travel directly from {request.partner_country}. "
@@ -1554,7 +1735,7 @@ RULES:
                     "(e.g., retrospective proof, supplier declaration)?"
                 ),
                 accepted_proofs=accepted_proofs,
-                warnings=warnings,
+                warnings=self._dedupe_warnings(warnings),
                 explanation="Without proof of origin, preferential rates cannot be claimed.",
             )
 
@@ -1565,7 +1746,7 @@ RULES:
                 trade_direction="import",
                 agreement=agreement_name,
                 accepted_proofs=accepted_proofs,
-                warnings=warnings,
+                warnings=self._dedupe_warnings(warnings),
                 explanation=(
                     "No proof of origin available and no consultation requested. "
                     "Standard (MFN) tariff rates apply."
@@ -1607,7 +1788,9 @@ RULES:
         else:
             flow_status = "requires_more_info"
 
-        all_warnings = list(warnings) + list(origin_result.warnings)
+        all_warnings = self._dedupe_warnings(
+            list(warnings) + list(origin_result.warnings)
+        )
         return OriginFlowResult(
             status=flow_status,
             trade_direction="import",
@@ -1659,7 +1842,7 @@ RULES:
             return OriginFlowResult(
                 status="no_agreement",
                 trade_direction="export",
-                warnings=warnings,
+                warnings=self._dedupe_warnings(warnings),
                 explanation=(
                     f"No preferential agreement with {request.partner_country}. "
                     "Preferential origin cannot be granted."
@@ -1711,7 +1894,9 @@ RULES:
             next_field = self._determine_next_field_from_missing(
                 origin_result.missing_information
             )
-            all_warnings = list(warnings) + list(origin_result.warnings)
+            all_warnings = self._dedupe_warnings(
+                list(warnings) + list(origin_result.warnings)
+            )
             return OriginFlowResult(
                 status="requires_more_info",
                 trade_direction="export",
@@ -1727,7 +1912,9 @@ RULES:
 
         # Step 3a: Conditions not met
         if origin_result.status == "likely_does_not_qualify":
-            all_warnings = list(warnings) + list(origin_result.warnings)
+            all_warnings = self._dedupe_warnings(
+                list(warnings) + list(origin_result.warnings)
+            )
             return OriginFlowResult(
                 status="conditions_not_met",
                 trade_direction="export",
@@ -1756,7 +1943,9 @@ RULES:
                 ),
                 accepted_proofs=accepted_proofs,
                 origin_result=origin_result,
-                warnings=warnings,
+                warnings=self._dedupe_warnings(
+                    list(warnings) + list(origin_result.warnings)
+                ),
                 explanation=(
                     f"Product-specific rules (PSR) are met under {agreement_name}. "
                     "To claim preference on export, you must have the appropriate proof of origin "
@@ -1766,7 +1955,9 @@ RULES:
 
         # Step 4a: Has proof → preferential
         if request.proof_of_origin_available:
-            all_warnings = list(warnings) + list(origin_result.warnings)
+            all_warnings = self._dedupe_warnings(
+                list(warnings) + list(origin_result.warnings)
+            )
             return OriginFlowResult(
                 status="preferential",
                 trade_direction="export",
@@ -1782,7 +1973,9 @@ RULES:
             )
 
         # Step 4b: No proof → non_preferential
-        all_warnings = list(warnings) + list(origin_result.warnings)
+        all_warnings = self._dedupe_warnings(
+            list(warnings) + list(origin_result.warnings)
+        )
         return OriginFlowResult(
             status="non_preferential",
             trade_direction="export",
@@ -1857,5 +2050,9 @@ RULES:
         it from ``request.partner_country`` via ``_extract_agreement()``.
         """
         if request.agreement_slug:
-            return (request.agreement_slug, [])
-        return self._extract_agreement(request.partner_country)
+            agreement_slug = request.agreement_slug
+            warnings: list[str] = []
+        else:
+            agreement_slug, warnings = self._extract_agreement(request.partner_country)
+        warnings.extend(self._content_diagnostic_warnings(agreement_slug))
+        return agreement_slug, self._dedupe_warnings(warnings)

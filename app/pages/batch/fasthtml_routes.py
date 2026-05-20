@@ -532,6 +532,11 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
     )
     agreement_conditions_met = item_data.get("agreement_conditions_met")
     preference_eligible = item_data.get("preference_eligible")
+    origin_flow_status = item_data.get("origin_flow_status")
+    origin_reasoning = item_data.get("origin_reasoning")
+    origin_evidence = _string_list(item_data.get("origin_evidence"))
+    origin_citations = _string_list(item_data.get("origin_citations"))
+    missing_information = _string_list(item_data.get("missing_information"))
 
     if agreement_conditions_met is True or preference_eligible is True:
         conditions_indicator = Div(
@@ -569,8 +574,42 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
         Div(
             Div("Agreement Conditions Met", style=label_style),
             conditions_indicator,
-            style="margin-bottom:0;",
+            style="margin-bottom:1rem;",
         ),
+        Div(
+            Div("Origin Flow Status", style=label_style),
+            Div(str(origin_flow_status), style=value_style),
+            style="margin-bottom:1rem;",
+        ) if origin_flow_status else None,
+        Div(
+            Div("Origin Reasoning", style=label_style),
+            Div(str(origin_reasoning), style=value_style),
+            style="margin-bottom:1rem;",
+        ) if origin_reasoning else None,
+        Div(
+            Div("Missing Information", style=label_style),
+            Ul(
+                *[Li(item, style=value_style) for item in missing_information],
+                style="padding-left:1rem; margin-bottom:0;",
+            ),
+            style="margin-bottom:1rem;",
+        ) if missing_information else None,
+        Div(
+            Div("Origin Evidence & Diagnostics", style=label_style),
+            Ul(
+                *[Li(item, style=value_style) for item in origin_evidence],
+                style="padding-left:1rem; margin-bottom:0;",
+            ),
+            style="margin-bottom:1rem;",
+        ) if origin_evidence else None,
+        Div(
+            Div("Origin Citations", style=label_style),
+            Ul(
+                *[Li(item, style=value_style) for item in origin_citations],
+                style="padding-left:1rem; margin-bottom:0;",
+            ),
+            style="margin-bottom:0;",
+        ) if origin_citations else None,
         style="padding:1rem 0;",
     )
 

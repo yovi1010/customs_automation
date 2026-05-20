@@ -118,6 +118,8 @@ def test_normalize_taric_measures_cli_writes_output_and_report(tmp_path: Path) -
     assert report_payload["valid_records"] == 1
     assert report_payload["measure_type_counts"] == {"554": 1}
     assert report_payload["additional_code_count"] == 1
+    assert report_payload["coverage_gap_count"] > 0
+    assert "coverage_gaps" in report_payload
 
 
 def test_taric_measure_normalizer_reads_official_xml(tmp_path: Path) -> None:
@@ -312,3 +314,127 @@ def test_taric_measure_normalizer_emits_exposure_and_source_metadata() -> None:
     assert record["source_metadata"]["source_url"] == "https://example.test/dds2/taric/measures.jsp"
     assert record["source_metadata"]["source_record_index"] == 0
     assert record["source_metadata"]["query"]["taric_code"] == "7213911000"
+
+
+def test_taric_measure_normalizer_covers_trade_defence_quota_documents_and_regulations() -> None:
+    """Official-style wrappers preserve production ADD/CVD, quota, document, and OJ fields."""
+    payload = {
+        "sourceMetadata": {
+            "sourceUrl": "https://example.test/official-export.xml",
+            "statusCode": 200,
+            "contentType": "application/xml",
+            "bytes": 4096,
+        },
+        "data": {
+            "measureRecords": [
+                {
+                    "measureRecord": {
+                        "measureTypeId": 551,
+                        "measureType": "Provisional anti-dumping duty",
+                        "goodsNomenclatureCode": "7318156890",
+                        "geographicalArea": {"id": "CN", "description": "China"},
+                        "additionalCodeType": "A",
+                        "additionalCode": {
+                            "additionalCodeId": "777",
+                            "additionalCodeSid": "123456",
+                            "description": "Trade Defence Fasteners Ltd",
+                            "manufacturer": {
+                                "name": "Trade Defence Fasteners Ltd",
+                                "code": "TDFL",
+                            },
+                        },
+                        "validityPeriod": {"startDate": "2026-02-01"},
+                        "dutyExpression": [{"amount": "12.3", "unit": "%"}],
+                        "measureGeneratingRegulation": {
+                            "id": "R2026/0777",
+                            "officialJournal": {
+                                "series": "L",
+                                "number": "2026/777",
+                                "page": "8",
+                            },
+                        },
+                        "justificationRegulation": {
+                            "id": "R2025/0666",
+                            "officialJournal": {"series": "L", "number": "2025/666"},
+                        },
+                    }
+                },
+                {
+                    "measureRecord": {
+                        "measureType": {"id": 123, "description": "Tariff-rate quota"},
+                        "goodsNomenclature": {"itemId": "1701991000"},
+                        "geographicalArea": {"id": "BR", "description": "Brazil"},
+                        "validity": {"startDate": "2026-01-01"},
+                        "dutyExpression": {"formatted": "0 %"},
+                        "quotaDefinition": {
+                            "quotaOrderNumber": "09.5678",
+                            "availableBalance": {
+                                "amount": "500000",
+                                "measurementUnitCode": "KGM",
+                            },
+                            "criticalState": "Critical",
+                        },
+                        "regulations": {
+                            "regulation": {
+                                "id": "R2026/5678",
+                                "officialJournal": {"series": "L", "number": "2026/5678"},
+                            }
+                        },
+                        "measureConditions": {
+                            "measureCondition": {
+                                "conditionCode": "B",
+                                "measureConditionComponents": [
+                                    {
+                                        "certificate": {
+                                            "certificateType": "L",
+                                            "certificateId": "L001",
+                                            "description": "Import licence AGRIM",
+                                        }
+                                    }
+                                ],
+                                "conditionAction": {
+                                    "actionCode": "01",
+                                    "actionDescription": "Presentation required",
+                                },
+                                "requirementText": "Presentation of a valid import licence.",
+                            }
+                        },
+                    }
+                },
+            ]
+        },
+    }
+
+    result = normalize_structured_taric_measure_payload(payload, source="official-export.xml")
+
+    assert result.report.valid_records == 2
+    assert result.report.add_cvd_count == 1
+    assert result.report.add_cvd_additional_code_count == 1
+    assert result.report.add_cvd_manufacturer_count == 1
+    assert result.report.quota_order_number_count == 1
+    assert result.report.quota_balance_count == 1
+    assert result.report.quota_unit_count == 1
+    assert result.report.document_metadata_count == 1
+    assert result.report.source_metadata_count == 2
+    assert result.report.coverage_gaps == []
+
+    add_record = result.records[0]
+    assert add_record["add_cvd_exposure"] is True
+    assert add_record["risk_category"] == "add_cvd"
+    assert add_record["additional_taric_code"] == "A777"
+    assert add_record["additional_code_sid"] == "123456"
+    assert add_record["manufacturer_code"] == "TDFL"
+    assert add_record["regulation_oj_ref"] == "OJ L 2026/777, p. 8"
+    assert len(add_record["regulations"]) == 2
+    assert add_record["source_metadata"]["http_status_code"] == 200
+    assert add_record["source_metadata"]["byte_count"] == 4096
+
+    quota_record = result.records[1]
+    assert quota_record["quota_order_number"] == "09.5678"
+    assert quota_record["quota_balance"] == "500000"
+    assert quota_record["quota_unit"] == "KGM"
+    assert quota_record["quota_critical_state"] == "Critical"
+    assert quota_record["document_type_code"] == "L"
+    assert quota_record["document_code"] == "L001"
+    assert quota_record["conditions"][0]["condition_code"] == "B"
+    assert quota_record["conditions"][0]["action_code"] == "01"

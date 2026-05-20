@@ -1,7 +1,7 @@
 """Tests for OriginEngine regulatory content wiring."""
 
-from pathlib import Path
 import json
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -175,3 +175,82 @@ async def test_origin_hybrid_retriever_warns_when_vector_index_missing(tmp_path)
     assert articles
     assert engine._hybrid_retriever is not None
     assert any("vector index" in warning for warning in engine._hybrid_retriever.diagnostics)
+
+
+def test_origin_engine_resolves_relative_vector_diagnostic_path(tmp_path: Path) -> None:
+    """Relative vector-index diagnostics are resolved beside manifest.json."""
+    data_dir = tmp_path / "data"
+    _, manifest_path = build_content_bundle(
+        output_dir=data_dir / "regulatory_content",
+        legacy_data_dir=data_dir,
+        corpus_version="relative-vector-diagnostic-test",
+    )
+    (manifest_path.parent / "origin-chroma").mkdir()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["origin_vector_index_path"] = "origin-chroma"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    set_config(
+        CustomsConfig(
+            data_path=str(data_dir),
+            origin=_mock_config(),
+        )
+    )
+
+    with patch(
+        "customs_assistant.origin.engine.get_llm_provider",
+        return_value=_mock_origin_llm(),
+    ):
+        engine = OriginEngine()
+
+    assert engine._origin_vector_diagnostic() is None
+
+
+@pytest.mark.asyncio
+async def test_origin_query_surfaces_corpus_coverage_and_vector_disabled(tmp_path):
+    """Origin query results carry corpus status and vector-disabled diagnostics."""
+    data_dir = tmp_path / "data"
+    treaty_dir = data_dir / "origin_treaties"
+    treaty_dir.mkdir(parents=True)
+    (treaty_dir / "agreements.json").write_text(
+        SAMPLE_TREATY_FIXTURE.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    build_content_bundle(
+        output_dir=data_dir / "regulatory_content",
+        legacy_data_dir=data_dir,
+        corpus_version="coverage-vector-disabled-test",
+    )
+    set_config(
+        CustomsConfig(
+            data_path=str(data_dir),
+            origin=_mock_config(),
+        )
+    )
+
+    mock_llm = AsyncMock()
+    mock_llm.generate.return_value = (
+        '```json\n{"status": "requires_more_info", '
+        '"missing_information": ["BOM values"], '
+        '"analysis_steps": {"wholly_obtained_check": "", '
+        '"insufficient_operations_check": "", "psr_check": "", '
+        '"tolerance_check": ""}, "confidence": "low", '
+        '"explanation": "Need BOM values.", "conditions": []}```'
+    )
+    with patch(
+        "customs_assistant.origin.engine.get_llm_provider",
+        return_value=mock_llm,
+    ):
+        engine = OriginEngine()
+
+    result = await engine.query(
+        "620130",
+        "fixture_eu_example",
+    )
+
+    assert result.agreement_coverage is not None
+    assert result.agreement_coverage.status == "full"
+    assert result.agreement_coverage.content_manifest_version == (
+        "coverage-vector-disabled-test"
+    )
+    assert any("Authoritative origin corpus" in warning for warning in result.warnings)
+    assert any("vector retrieval disabled" in warning for warning in result.warnings)

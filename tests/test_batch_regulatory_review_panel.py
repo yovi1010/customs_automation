@@ -27,3 +27,27 @@ def test_item_detail_panel_renders_conditional_regulatory_review_fields() -> Non
     assert "name=\"regulatory_additional_taric_code\"" in html
     assert "name=\"regulatory_manual_signoff\"" in html
     assert "/batch/item/job-1/0/regulatory-review" in html
+
+
+def test_item_detail_panel_renders_origin_diagnostics() -> None:
+    """Batch detail panel exposes origin corpus and vector diagnostics."""
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Cotton shirt",
+        taric_code="6205200000",
+        origin_flow_status="review_required",
+        origin_reasoning="More BOM evidence is needed.",
+        missing_information=["bom_provided"],
+        origin_evidence=[
+            "Origin corpus status: partial (EU-UK TCA; corpus fixture-v1; missing core_rules).",
+            "Origin diagnostic: Origin vector retrieval disabled for this corpus; exact rules and FTS treaty text were used.",
+        ],
+        origin_citations=["Origin treaty | Annex ORIG-2"],
+    )
+
+    html = to_xml(ItemDetailPanel("job-1", 0, item)).lower()
+
+    assert "origin evidence &amp; diagnostics" in html
+    assert "origin corpus status: partial" in html
+    assert "origin vector retrieval disabled" in html
+    assert "origin treaty | annex orig-2" in html

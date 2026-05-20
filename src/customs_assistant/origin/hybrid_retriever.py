@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from customs_assistant.core.content import ContentRepository, OriginContentChunk
 from customs_assistant.core.embedding_providers import (
     EmbeddingProviderError,
     get_embedding_provider,
 )
 from customs_assistant.core.models import ArticleSource, HSRuleSource
+
+if TYPE_CHECKING:
+    from customs_assistant.core.content import ContentRepository, OriginContentChunk
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +150,7 @@ class OriginHybridRetriever:
         index_path = manifest.origin_vector_index_path
         if not index_path:
             return []
-        resolved_index_path = Path(index_path)
+        resolved_index_path = self._resolve_vector_index_path(index_path)
         if not resolved_index_path.exists():
             self.diagnostics.append(
                 f"Origin vector index configured but missing: {resolved_index_path}"
@@ -199,6 +202,12 @@ class OriginHybridRetriever:
             if len(merged) >= limit:
                 break
         return merged
+
+    def _resolve_vector_index_path(self, index_path: str) -> Path:
+        path = Path(index_path)
+        if path.is_absolute():
+            return path
+        return self.content_repo.manifest_path.parent / path
 
     def _chunk_to_article_source(self, chunk: OriginContentChunk) -> ArticleSource:
         article_number = str(

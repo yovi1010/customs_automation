@@ -397,6 +397,103 @@ def test_origin_treaty_parser_profile_extracts_formex_zip(
     }
 
 
+def test_ceta_profile_classifies_transport_through_third_country(
+    tmp_path: Path,
+) -> None:
+    """CETA transport-through-third-country wording is direct transport."""
+    fixture_path = tmp_path / "ceta_transport.html"
+    fixture_path.write_text(
+        """<!doctype html>
+<html><body>
+  <p class="oj-ti-art" id="ceta-transport-third-country">Article 14</p>
+  <p class="oj-sti-art">Transport through a third country</p>
+  <p class="oj-normal">Products remain under customs control while outside the territories of the Parties.</p>
+  <table class="oj-table">
+    <tr><th>Harmonized System classification</th><th>Product specific rule for sufficient production</th></tr>
+    <tr><td>16.04</td><td>Manufacture from wholly obtained fish.</td></tr>
+  </table>
+</body></html>
+""",
+        encoding="utf-8",
+    )
+
+    result = normalize_extracted_origin_treaties(
+        [fixture_path],
+        corpus_version="ceta-transport-wording-test",
+        parser_profile="ceta",
+    )
+
+    treaty = result.records[0]
+    assert any(rule.rule_type == "direct_transport" for rule in treaty.core_rules)
+    assert "direct_transport" not in treaty.coverage.missing_categories
+
+
+def test_eu_japan_profile_scopes_origin_articles_and_psr_tables(
+    tmp_path: Path,
+) -> None:
+    """EU-Japan profile ignores TOC noise and merges duplicate PSR ranges."""
+    fixture_path = tmp_path / "eu_japan_noise.html"
+    fixture_path.write_text(
+        """<!doctype html>
+<html><body>
+  <p class="oj-ti-art" id="japan-general">Article 1.1</p>
+  <p class="oj-sti-art">Objectives</p>
+  <p class="oj-normal">This general article should not be extracted for origin scope.</p>
+
+  <p class="oj-ti-art" id="japan-transport">Article 3.10</p>
+  <p class="oj-sti-art">Non-alteration</p>
+  <p class="oj-normal">Originating products shall not be altered in a third country.</p>
+
+  <table class="oj-table">
+    <tr><td>27.12.2018</td><td>EN</td><td>Official Journal of the European Union</td></tr>
+    <tr><td>Chapter 3</td><td>Rules of origin and origin procedures</td></tr>
+  </table>
+
+  <p class="oj-ti-grseq-1">ANNEX 3-B</p>
+  <table class="oj-table">
+    <tr>
+      <th>Column 1 Harmonized System classification (2017) including specific description</th>
+      <th>Column 2 Product specific rule of origin</th>
+    </tr>
+    <tr><td>Chapter 1</td><td>Live animals</td></tr>
+    <tr><td>01.01-01.06</td><td>All animals of Chapter 1 are wholly obtained.</td></tr>
+    <tr><td>87.01 -87.07 (3)</td><td>MaxNOM 45 % (EXW); or RVC 60 % (FOB).</td></tr>
+    <tr><td>87.08 (4)</td><td>CTH.</td></tr>
+    <tr><td>87.08 (4)</td><td>RVC 55 % (FOB).</td></tr>
+  </table>
+</body></html>
+""",
+        encoding="utf-8",
+    )
+
+    result = normalize_extracted_origin_treaties(
+        [fixture_path],
+        corpus_version="eu-japan-profile-scope-test",
+        parser_profile="eu-japan",
+    )
+
+    treaty = result.records[0]
+    ranges = [rule.hs_range for rule in treaty.psr_rules]
+    vehicle_parts_rule = next(
+        rule for rule in treaty.psr_rules if rule.hs_range == "8708"
+    )
+    duplicate_issues = [
+        issue
+        for issue in result.quality_report.issues
+        if issue.message == "Duplicate treaty PSR range found"
+    ]
+
+    assert [article.article_number for article in treaty.articles] == ["Article 3.10"]
+    assert "27122018" not in ranges
+    assert "Chapter 01" not in ranges
+    assert "8701-8707" in ranges
+    assert "87073" not in ranges
+    assert "8708" in ranges
+    assert "87084" not in ranges
+    assert vehicle_parts_rule.rule_text == "CTH. | RVC 55 % (FOB)."
+    assert duplicate_issues == []
+
+
 def test_origin_treaty_profile_content_bundle_resolves_aliases_and_anchors(
     tmp_path: Path,
 ) -> None:

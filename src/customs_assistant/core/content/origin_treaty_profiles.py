@@ -20,6 +20,35 @@ _PsrRowMode: TypeAlias = Literal["three_column", "two_column", "uk_eu_nested"]
 _TEXT_BLOCK_CLASSES = frozenset(
     {"oj-ti-art", "oj-sti-art", "oj-normal", "oj-ti-grseq-1"}
 )
+_PSR_RULE_HEADER_MARKERS = (
+    "product specific rule",
+    "product-specific rule",
+    "sufficient production",
+    "working or processing",
+)
+_RULE_TEXT_MARKERS = (
+    "wholly obtained",
+    "change from",
+    "change to",
+    "manufacture",
+    "manufacturing",
+    "production",
+    "produced",
+    "process",
+    "processing",
+    "cth",
+    "ctsh",
+    "cc",
+    "maxnom",
+    "rvc",
+    "value of non-originating",
+    "weaving",
+    "spinning",
+    "knitting",
+    "cutting",
+    "dyeing",
+    "printing",
+)
 
 
 class TreatyParserProfileConfig(BaseModel):
@@ -36,6 +65,7 @@ class TreatyParserProfileConfig(BaseModel):
         psr_source_citation: Human-readable PSR annex citation prefix.
         psr_row_mode: Table-row parser strategy.
         table_markers: Optional text markers that identify PSR tables.
+        article_number_patterns: Optional regex patterns for in-scope articles.
     """
 
     profile: OriginTreatyParserProfile
@@ -48,6 +78,7 @@ class TreatyParserProfileConfig(BaseModel):
     psr_source_citation: str
     psr_row_mode: _PsrRowMode
     table_markers: tuple[str, ...] = ()
+    article_number_patterns: tuple[str, ...] = ()
 
 
 @dataclass
@@ -253,6 +284,11 @@ PARSER_PROFILE_CONFIGS: dict[str, TreatyParserProfileConfig] = {
         aliases=("japan", "japanese", "eu-japan", "jefta", "epa"),
         psr_source_citation="EU-Japan EPA Annex 3-B",
         psr_row_mode="two_column",
+        table_markers=(
+            "column 2 product specific rule of origin",
+            "product-specific rule",
+        ),
+        article_number_patterns=(r"(?i)^article\s+3\.\d+\b",),
     ),
 }
 
@@ -498,6 +534,9 @@ def _article_records(
     for index, block in enumerate(blocks):
         if "oj-ti-art" not in block.classes:
             continue
+        article_number = block.text
+        if not _article_matches_profile(article_number, config):
+            continue
         title = ""
         paragraphs: list[str] = []
         for next_block in blocks[index + 1 :]:
@@ -511,7 +550,6 @@ def _article_records(
         body = "\n".join(paragraphs).strip()
         if not body:
             continue
-        article_number = block.text
         citation_anchor = block.element_id or _slugify(f"{config.slug}-{article_number}")
         articles.append(
             {
@@ -546,6 +584,7 @@ def _psr_records(
     for table in tables:
         if not _table_matches_profile(table, config):
             continue
+        rule_column_index = _table_rule_column_index(table, config)
         if config.psr_row_mode == "uk_eu_nested":
             records.extend(_uk_eu_nested_psr_records(table, config, start_index=len(records) + 1))
             continue
@@ -553,14 +592,29 @@ def _psr_records(
             cells = _non_empty_cells(row.cells)
             if not cells or _is_header_row(cells):
                 continue
-            code = cells[0]
+            code = _clean_hs_range_cell(cells[0])
             if not _looks_like_hs_range(code):
                 continue
-            description = cells[1] if len(cells) > 2 and config.psr_row_mode == "three_column" else None
-            if len(cells) > 3 and config.psr_row_mode == "three_column":
-                rule = " OR ".join(cell for cell in cells[2:] if cell and cell != "-")
+            if rule_column_index >= len(cells):
+                continue
+            description = (
+                cells[1]
+                if len(cells) > 2 and rule_column_index != 1
+                else None
+            )
+            if (
+                config.psr_row_mode == "three_column"
+                and rule_column_index < len(cells) - 1
+            ):
+                rule = " OR ".join(
+                    cell
+                    for cell in cells[rule_column_index:]
+                    if cell and cell != "-"
+                )
             else:
-                rule = cells[-1]
+                rule = cells[rule_column_index]
+            if _is_section_description_row(code, rule):
+                continue
             record = _psr_record(
                 config=config,
                 code=code,
@@ -571,7 +625,7 @@ def _psr_records(
             )
             if record is not None:
                 records.append(record)
-    return records
+    return _deduplicate_psr_records(records)
 
 
 def _uk_eu_nested_psr_records(
@@ -603,9 +657,10 @@ def _uk_eu_nested_psr_records(
         if len(cells) < 2 or _is_header_row(cells):
             continue
         first_cell = cells[0]
-        if _looks_like_hs_range(first_cell):
+        code = _clean_hs_range_cell(first_cell)
+        if _looks_like_hs_range(code):
             flush_current()
-            current_code = first_cell
+            current_code = code
             current_anchor = row.citation_anchor
             current_rules = _rule_cells(cells[1:])
             continue
@@ -647,11 +702,46 @@ def _table_matches_profile(
     return any(marker in table_text for marker in config.table_markers)
 
 
+def _article_matches_profile(
+    article_number: str,
+    config: TreatyParserProfileConfig,
+) -> bool:
+    if not config.article_number_patterns:
+        return True
+    return any(
+        re.match(pattern, article_number.strip())
+        for pattern in config.article_number_patterns
+    )
+
+
+def _table_rule_column_index(
+    table: _HtmlTable,
+    config: TreatyParserProfileConfig,
+) -> int:
+    for row in table.rows[:5]:
+        cells = _non_empty_cells(row.cells)
+        for index, cell in enumerate(cells):
+            normalized = cell.lower()
+            if any(marker in normalized for marker in _PSR_RULE_HEADER_MARKERS):
+                return index
+    if config.psr_row_mode == "three_column":
+        return 2
+    return 1
+
+
 def _profile_core_rule_type(title: str, text: str) -> str | None:
     haystack = re.sub(r"[^a-z0-9]+", "_", f"{title} {text[:500]}".lower()).strip("_")
     if "proof" in haystack or "statement_on_origin" in haystack or "certificate" in haystack:
         return "proof_requirements"
-    if "direct_transport" in haystack or "non_alteration" in haystack or "non_manipulation" in haystack:
+    if (
+        "direct_transport" in haystack
+        or "non_alteration" in haystack
+        or "non_manipulation" in haystack
+        or "transport_through_a_third_country" in haystack
+        or "transport_through_a_non_party" in haystack
+        or "proof_related_to_transport" in haystack
+        or "customs_control" in haystack
+    ):
         return "direct_transport"
     if "insufficient" in haystack or "minimal_operations" in haystack:
         return "insufficient_operations"
@@ -664,7 +754,16 @@ def _profile_core_rule_type(title: str, text: str) -> str | None:
 
 def _looks_like_hs_range(value: str) -> bool:
     text = value.strip()
+    if re.match(r"^\d{1,2}\.\d{1,2}\.\d{4}$", text):
+        return False
     return bool(re.match(r"(?i)^(?:ex\s+)?(?:cn\s+|hs\s+)?(?:chapter\s+)?\d{1,4}(?:[\s.\-\u2013\u2014]|\b)", text))
+
+
+def _clean_hs_range_cell(value: str) -> str:
+    cleaned = value.strip()
+    cleaned = re.sub(r"\s*\(\s*\d+\s*\)\s*$", "", cleaned)
+    cleaned = re.sub(r"\s*\[\s*\d+\s*\]\s*$", "", cleaned)
+    return cleaned.strip()
 
 
 def _is_header_row(cells: list[str]) -> bool:
@@ -674,6 +773,105 @@ def _is_header_row(cells: list[str]) -> bool:
 
 def _rule_cells(cells: list[str]) -> list[str]:
     return [_cleaned for cell in cells if (_cleaned := _clean_text(cell)) and _cleaned not in {"-", "—"}]
+
+
+def _is_section_description_row(code: str, rule: str) -> bool:
+    if not re.match(r"(?i)^chapter\s+\d{1,2}$", code.strip()):
+        return False
+    return not _looks_like_rule_text(rule)
+
+
+def _looks_like_rule_text(value: str) -> bool:
+    normalized = re.sub(r"[^a-z0-9%]+", " ", value.lower()).strip()
+    return any(marker in normalized for marker in _RULE_TEXT_MARKERS)
+
+
+def _deduplicate_psr_records(
+    records: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    merged_by_range: dict[str, dict[str, object]] = {}
+    ordered_keys: list[str] = []
+    for record in records:
+        key = _canonical_psr_range_key(str(record.get("hs_range", "")))
+        if key not in merged_by_range:
+            merged_by_range[key] = dict(record)
+            ordered_keys.append(key)
+            continue
+        _merge_duplicate_psr_record(merged_by_range[key], record)
+    return [merged_by_range[key] for key in ordered_keys]
+
+
+def _merge_duplicate_psr_record(
+    existing: dict[str, object],
+    duplicate: dict[str, object],
+) -> None:
+    existing_rule = _clean_text(str(existing.get("rule_text", ""))) or ""
+    duplicate_rule = _clean_text(str(duplicate.get("rule_text", ""))) or ""
+    if duplicate_rule and duplicate_rule not in _split_rule_alternatives(existing_rule):
+        existing["rule_text"] = f"{existing_rule} | {duplicate_rule}" if existing_rule else duplicate_rule
+
+    if existing.get("description") is None and duplicate.get("description") is not None:
+        existing["description"] = duplicate["description"]
+
+    existing_citation = _clean_text(str(existing.get("source_citation", ""))) or ""
+    duplicate_citation = _clean_text(str(duplicate.get("source_citation", ""))) or ""
+    if duplicate_citation and duplicate_citation not in _split_citations(existing_citation):
+        existing["source_citation"] = (
+            f"{existing_citation}; {duplicate_citation}"
+            if existing_citation
+            else duplicate_citation
+        )
+
+
+def _split_rule_alternatives(value: str) -> set[str]:
+    return {
+        alternative.strip()
+        for alternative in value.split(" | ")
+        if alternative.strip()
+    }
+
+
+def _split_citations(value: str) -> set[str]:
+    return {
+        citation.strip()
+        for citation in value.split("; ")
+        if citation.strip()
+    }
+
+
+def _canonical_psr_range_key(value: str) -> str:
+    text = " ".join(value.strip().lower().split())
+    is_ex = bool(re.match(r"^ex\b", text))
+    text = re.sub(r"^ex\b\.?\s*", "", text).strip()
+    text = re.sub(r"^(?:cn|hs)\b\.?\s*", "", text).strip()
+    chapter_match = re.match(r"^chapter\s+(\d{1,2})$", text)
+    if chapter_match:
+        prefix = "ex " if is_ex else ""
+        return f"{prefix}chapter {chapter_match.group(1).zfill(2)}"
+
+    endpoints = re.split(
+        r"\s*(?:-|to|through|\u2013|\u2014)\s*",
+        text,
+        maxsplit=1,
+    )
+    start = _canonical_range_endpoint(endpoints[0])
+    if len(endpoints) == 2:
+        end = _canonical_range_endpoint(endpoints[1], peer=start)
+        canonical = f"{start}-{end}" if start and end else start or end
+    else:
+        canonical = start
+    return f"ex {canonical}" if is_ex and canonical else canonical
+
+
+def _canonical_range_endpoint(endpoint: str, peer: str | None = None) -> str:
+    digits = re.sub(r"\D", "", endpoint or "")
+    if not digits:
+        return ""
+    if peer and len(digits) < len(peer):
+        return f"{peer[: len(peer) - len(digits)]}{digits}"
+    if len(digits) == 1:
+        return digits.zfill(2)
+    return digits
 
 
 def _non_empty_cells(cells: tuple[str, ...]) -> list[str]:

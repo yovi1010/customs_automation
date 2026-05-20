@@ -384,6 +384,66 @@ def test_content_bundle_builds_from_legacy_origin_fixture(tmp_path):
     assert manifest.origin_fts_count == manifest.origin_chunk_count
 
 
+def test_content_bundle_replaces_duplicate_origin_chunk_fts_rows(tmp_path: Path) -> None:
+    """Duplicate stable chunks replace FTS rows instead of inflating counts."""
+    data_dir = tmp_path / "data"
+    treaty_dir = data_dir / "origin_treaties"
+    treaty_dir.mkdir(parents=True)
+    treaty_dir.joinpath("agreements.json").write_text(
+        json.dumps(
+            {
+                "agreements": [
+                    {
+                        "metadata": {
+                            "slug": "fixture_duplicate",
+                            "display_name": "Fixture Duplicate Agreement",
+                        },
+                        "articles": [
+                            {
+                                "article_number": "Article 1",
+                                "title": "Originating products",
+                                "text": "Originating products must satisfy the protocol.",
+                                "citation_anchor": "article-1",
+                            },
+                            {
+                                "article_number": "Article 1",
+                                "title": "Originating products",
+                                "text": "Originating products must satisfy the protocol.",
+                                "citation_anchor": "article-1",
+                            },
+                        ],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    db_path, manifest_path = build_content_bundle(
+        output_dir=tmp_path / "bundle",
+        legacy_data_dir=data_dir,
+        corpus_version="duplicate-chunk-test",
+    )
+
+    repo = ContentRepository(db_path, manifest_path)
+    manifest = repo.get_manifest()
+    assert manifest.origin_fts_count == manifest.origin_chunk_count
+
+    conn = sqlite3.connect(db_path)
+    try:
+        chunk_count = conn.execute(
+            "SELECT COUNT(*) FROM origin_content_chunks WHERE agreement_slug = ?",
+            ("fixture_duplicate",),
+        ).fetchone()[0]
+        fts_count = conn.execute(
+            "SELECT COUNT(*) FROM origin_content_chunks_fts WHERE agreement_slug = ?",
+            ("fixture_duplicate",),
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert fts_count == chunk_count == 1
+
+
 def test_content_repository_returns_origin_rules_and_articles(tmp_path):
     """Repository resolves PSRs, articles, core rules, and coverage."""
     data_dir = tmp_path / "data"

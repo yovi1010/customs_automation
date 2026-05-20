@@ -40,6 +40,11 @@ def main() -> int:
         action="store_true",
         help="Write valid records even when invalid records are found",
     )
+    parser.add_argument(
+        "--fail-on-coverage-gaps",
+        action="store_true",
+        help="Return a non-zero exit when production coverage gaps are detected",
+    )
     args = parser.parse_args()
 
     all_records: list[dict[str, object]] = []
@@ -70,7 +75,12 @@ def main() -> int:
     print(rendered_report)
 
     has_invalid = int(report_payload["invalid_records"]) > 0
-    return 1 if has_invalid and not args.allow_invalid else 0
+    has_coverage_gaps = int(report_payload["coverage_gap_count"]) > 0
+    if has_invalid and not args.allow_invalid:
+        return 1
+    if has_coverage_gaps and args.fail_on_coverage_gaps:
+        return 1
+    return 0
 
 
 def _combine_reports(reports: list[TaricMeasureImportReport]) -> dict[str, object]:
@@ -79,6 +89,7 @@ def _combine_reports(reports: list[TaricMeasureImportReport]) -> dict[str, objec
     for report in reports:
         for measure_type, count in report.measure_type_counts.items():
             measure_type_counts[measure_type] = measure_type_counts.get(measure_type, 0) + count
+    coverage_gaps = sorted({gap for report in reports for gap in report.coverage_gaps})
 
     return {
         "source_count": len(reports),
@@ -94,6 +105,14 @@ def _combine_reports(reports: list[TaricMeasureImportReport]) -> dict[str, objec
             report.manufacturer_required_count for report in reports
         ),
         "additional_code_count": sum(report.additional_code_count for report in reports),
+        "add_cvd_additional_code_count": sum(
+            report.add_cvd_additional_code_count for report in reports
+        ),
+        "add_cvd_manufacturer_count": sum(report.add_cvd_manufacturer_count for report in reports),
+        "document_metadata_count": sum(report.document_metadata_count for report in reports),
+        "quota_order_number_count": sum(report.quota_order_number_count for report in reports),
+        "quota_balance_count": sum(report.quota_balance_count for report in reports),
+        "quota_unit_count": sum(report.quota_unit_count for report in reports),
         "condition_count": sum(report.condition_count for report in reports),
         "document_condition_count": sum(report.document_condition_count for report in reports),
         "quota_metadata_count": sum(report.quota_metadata_count for report in reports),
@@ -114,6 +133,8 @@ def _combine_reports(reports: list[TaricMeasureImportReport]) -> dict[str, objec
         "missing_duty_expression_count": sum(
             report.missing_duty_expression_count for report in reports
         ),
+        "coverage_gap_count": len(coverage_gaps),
+        "coverage_gaps": coverage_gaps,
         "source_reports": source_reports,
     }
 

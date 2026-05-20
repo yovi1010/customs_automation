@@ -851,6 +851,19 @@ def _present_text(value):
     return text
 
 
+def _unique_texts(values):
+    """Return ordered, non-empty unique display strings."""
+    items = []
+    seen = set()
+    for value in values:
+        text = _present_text(value)
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        items.append(text)
+    return items
+
+
 def _first_present(mapping, *keys):
     """Return the first present value from a dict-like object."""
     data = _as_dict(mapping)
@@ -1053,6 +1066,85 @@ def _render_origin_banners(data, origin):
             )
         )
 
+    coverage_report = _as_dict(_origin_get(data, origin, "agreement_coverage"))
+    coverage_report_warnings = []
+    if coverage_report:
+        coverage_report_warnings = _unique_texts(
+            _as_list(coverage_report.get("warnings"))
+        )
+        status = _present_text(coverage_report.get("status")).lower()
+        agreement = _present_text(
+            coverage_report.get("display_name")
+            or coverage_report.get("agreement_slug")
+        )
+        version = _present_text(coverage_report.get("content_manifest_version"))
+        missing_categories = _unique_texts(
+            _as_list(coverage_report.get("missing_categories"))
+        )
+        if status == "full":
+            title, tone, icon = "Authoritative origin corpus", "success", "bi-patch-check"
+            body = (
+                f"{agreement or 'Agreement'} content is loaded"
+                f"{f' from corpus {version}' if version else ''}."
+            )
+        elif status == "partial":
+            title, tone, icon = "Partial origin corpus", "warning", "bi-exclamation-triangle"
+            missing_text = (
+                f" Missing: {', '.join(missing_categories)}."
+                if missing_categories
+                else ""
+            )
+            body = (
+                f"{agreement or 'Agreement'} content is partially loaded"
+                f"{f' from corpus {version}' if version else ''}.{missing_text}"
+            )
+        else:
+            title, tone, icon = "Preliminary origin corpus", "warning", "bi-shield-exclamation"
+            missing_text = (
+                f" Missing: {', '.join(missing_categories)}."
+                if missing_categories
+                else ""
+            )
+            body = (
+                f"{agreement or 'Agreement'} content has {status or 'limited'} "
+                f"coverage{f' in corpus {version}' if version else ''}.{missing_text}"
+            )
+        banners.append(_OriginBanner(title, body, icon_cls=icon, tone=tone))
+
+    warning_sources = []
+    origin_data = _as_dict(origin) or {}
+    page_data = _as_dict(data) or {}
+    warning_sources.extend(_as_list(origin_data.get("warnings")))
+    warning_sources.extend(_as_list(page_data.get("warnings")))
+    flow = _as_dict(page_data.get("origin_flow") or page_data.get("flow_result"))
+    if flow:
+        warning_sources.extend(_as_list(flow.get("warnings")))
+    diagnostics = [
+        warning
+        for warning in _unique_texts(warning_sources)
+        if warning not in coverage_report_warnings
+    ]
+    if _origin_get(data, origin, "is_preliminary") is True and not any(
+        "preliminary" in warning.lower() for warning in diagnostics
+    ):
+        diagnostics.append(
+            "This is a preliminary origin assessment until BOM, production steps, and supplier evidence are complete."
+        )
+    if diagnostics:
+        diagnostic_text = "; ".join(diagnostics)
+        tone = "warning" if any(
+            term in diagnostic_text.lower()
+            for term in ("partial", "preliminary", "missing", "unavailable")
+        ) else "info"
+        banners.append(
+            _OriginBanner(
+                "Origin diagnostics",
+                diagnostic_text,
+                icon_cls="bi-activity",
+                tone=tone,
+            )
+        )
+
     coverage = (
         _origin_get(data, origin, "coverage")
         or _origin_get(data, origin, "coverage_banner")
@@ -1080,6 +1172,30 @@ def _render_origin_citations(data, origin):
     """Render citations from article, PSR, proof, and transport origin fields."""
     citation_rows = []
     origin_data = _as_dict(origin) or {}
+
+    coverage_report = _as_dict(origin_data.get("agreement_coverage"))
+    if coverage_report:
+        status = _present_text(coverage_report.get("status"))
+        agreement = _present_text(
+            coverage_report.get("display_name")
+            or coverage_report.get("agreement_slug")
+        )
+        version = _present_text(coverage_report.get("content_manifest_version"))
+        missing = _unique_texts(_as_list(coverage_report.get("missing_categories")))
+        detail_parts = []
+        if version:
+            detail_parts.append(f"Corpus {version}")
+        if missing:
+            detail_parts.append(f"Missing: {', '.join(missing)}")
+        citation_rows.append(
+            _compact_source_row(
+                f"Origin corpus coverage: {agreement or 'Agreement'}",
+                detail="; ".join(detail_parts),
+                meta=status,
+                badge=status.upper() if status else None,
+                icon_cls="bi-database-check",
+            )
+        )
 
     for article in _as_list(origin_data.get("relevant_articles")):
         if not isinstance(article, dict):

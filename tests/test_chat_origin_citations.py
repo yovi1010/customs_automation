@@ -109,6 +109,45 @@ def test_origin_state_renders_proof_transport_missing_and_coverage_banners() -> 
     assert "only invoice pages were reviewed" in html
 
 
+def test_origin_state_renders_corpus_coverage_and_vector_diagnostics() -> None:
+    """OriginState shows structured corpus status and vector fallback diagnostics."""
+    html = to_xml(
+        OriginState(
+            {
+                "origin": {
+                    "hs_code": "620442",
+                    "agreement": "EU-UK TCA",
+                    "status": "requires_more_info",
+                    "confidence": "low",
+                    "explanation": "More evidence is needed.",
+                    "agreement_coverage": {
+                        "agreement_slug": "uk_eu",
+                        "display_name": "EU-UK TCA",
+                        "status": "partial",
+                        "missing_categories": ["core_rules"],
+                        "content_manifest_version": "fixture-v1",
+                        "warnings": [
+                            "Partial origin corpus: EU-UK TCA corpus fixture-v1 is missing core_rules; treat affected origin findings as preliminary."
+                        ],
+                    },
+                    "warnings": [
+                        "Partial origin corpus: EU-UK TCA corpus fixture-v1 is missing core_rules; treat affected origin findings as preliminary.",
+                        "Origin vector retrieval disabled for this corpus; exact rules and FTS treaty text were used.",
+                    ],
+                    "is_preliminary": True,
+                }
+            }
+        )
+    ).lower()
+
+    assert "partial origin corpus" in html
+    assert "fixture-v1" in html
+    assert "core_rules" in html
+    assert "origin diagnostics" in html
+    assert "origin vector retrieval disabled" in html
+    assert "origin corpus coverage" in html
+
+
 def test_origin_state_ignores_missing_or_malformed_citations() -> None:
     """OriginState skips malformed source rows without crashing."""
     html = to_xml(

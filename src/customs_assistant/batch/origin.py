@@ -282,6 +282,94 @@ def _attach_evidence_to_origin_result(
         flow_result.origin_result.evidence = evidence
 
 
+def _append_unique_text(values: list[str], text: str | None) -> None:
+    """Append non-empty text to a list once.
+
+    Args:
+        values: Mutable string list.
+        text: Candidate text to append.
+    """
+
+    cleaned = _clean_text(text)
+    if cleaned and cleaned not in values:
+        values.append(cleaned)
+
+
+def _coverage_status_text(flow_result: OriginFlowResult) -> str | None:
+    """Return batch-facing origin corpus coverage text.
+
+    Args:
+        flow_result: Result returned by the origin engine.
+
+    Returns:
+        Human-readable corpus coverage status when available.
+    """
+
+    origin_result = flow_result.origin_result
+    if origin_result is None or origin_result.agreement_coverage is None:
+        return None
+
+    coverage = origin_result.agreement_coverage
+    agreement = coverage.display_name or coverage.agreement_slug
+    version = (
+        f"; corpus {coverage.content_manifest_version}"
+        if coverage.content_manifest_version
+        else ""
+    )
+    if coverage.status == "full":
+        status_label = "authoritative"
+    elif coverage.status == "partial":
+        status_label = "partial"
+    else:
+        status_label = "preliminary"
+
+    missing = (
+        f"; missing {', '.join(coverage.missing_categories)}"
+        if coverage.missing_categories
+        else ""
+    )
+    return f"Origin corpus status: {status_label} ({agreement}{version}{missing})."
+
+
+def _attach_flow_diagnostics_to_ocr_fields(
+    flow_result: OriginFlowResult,
+    ocr_fields: OcrDocumentFields,
+) -> None:
+    """Preserve origin diagnostics in batch evidence/citation output.
+
+    Args:
+        flow_result: Result returned by the origin engine.
+        ocr_fields: OCR fields that classification maps onto batch line items.
+    """
+
+    _append_unique_text(ocr_fields.evidence, _coverage_status_text(flow_result))
+    for warning in flow_result.warnings:
+        _append_unique_text(ocr_fields.evidence, f"Origin diagnostic: {warning}")
+    if flow_result.origin_result and flow_result.origin_result.is_preliminary:
+        _append_unique_text(
+            ocr_fields.evidence,
+            "Origin diagnostic: preferential origin assessment is preliminary.",
+        )
+
+    coverage = (
+        flow_result.origin_result.agreement_coverage
+        if flow_result.origin_result is not None
+        else None
+    )
+    if coverage is None:
+        return
+    for citation in coverage.citations:
+        parts = [
+            citation.title,
+            citation.citation,
+            citation.url_or_path,
+        ]
+        _append_unique_text(
+            ocr_fields.citations,
+            " | ".join(part for part in parts if part),
+        )
+
+
 def map_ocr_to_origin_request(
     ocr_fields: OcrDocumentFields,
     trade_direction: str,
@@ -511,6 +599,7 @@ class OriginBatchProcessor:
                 "conditions_not_met",
             ):
                 _attach_evidence_to_origin_result(flow_result, request.evidence)
+                _attach_flow_diagnostics_to_ocr_fields(flow_result, ocr_fields)
                 # AUDIT-005: Flag if no proof in OCR but a preference agreement exists
                 proof_ocr_uncertainty = (
                     flow_result.status == "non_preferential"
@@ -613,6 +702,7 @@ class OriginBatchProcessor:
             and bool(flow_result.agreement)
         )
         _attach_evidence_to_origin_result(flow_result, request.evidence)
+        _attach_flow_diagnostics_to_ocr_fields(flow_result, ocr_fields)
 
         return OriginBatchItemResult(
             flow_result=flow_result,

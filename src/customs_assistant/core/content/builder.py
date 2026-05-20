@@ -1072,6 +1072,10 @@ def _insert_origin_chunks(
             ),
         )
         conn.execute(
+            "DELETE FROM origin_content_chunks_fts WHERE chunk_id = ?",
+            (chunk_id,),
+        )
+        conn.execute(
             "INSERT OR REPLACE INTO origin_content_chunks_fts "
             "(chunk_id, agreement_slug, content_type, title, text, citation_anchor) "
             "VALUES (?, ?, ?, ?, ?, ?)",

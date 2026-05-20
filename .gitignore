@@ -51,14 +51,19 @@ logs/
 src/customs_assistant/data/hs_notes
 src/customs_assistant/data/cn_notes
 src/customs_assistant/data/taric_cache/
+src/customs_assistant/data/origin_treaties/
 src/customs_assistant/data/origin_rules/*.db
 src/customs_assistant/data/origin_rules/chroma_db/
+src/customs_assistant/data/regulatory_content/origin-chroma/
 src/customs_assistant/data/ecj_index/*.json
 src/customs_assistant/data/ecj_index/*.npy
 
 # Temporary Automation Artifacts
 pr_status.json
 prs.json
+content-production-diagnostics.json
+origin-treaty-coverage-report.json
+origin-treaty-quality-report.json
 
 # Keep directory structure but ignore contents
 !src/customs_assistant/data/.gitkeep

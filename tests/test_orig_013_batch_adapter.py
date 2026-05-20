@@ -18,8 +18,11 @@ from customs_assistant.batch.origin import (
     map_ocr_to_origin_request,
 )
 from customs_assistant.core.models import (
+    AgreementCoverageReport,
+    ConfidenceLevel,
     OriginFlowResult,
     OriginRequest,
+    OriginResult,
 )
 
 # ---------------------------------------------------------------------------
@@ -772,6 +775,53 @@ class TestAutoResolveLoop:
 
         assert engine.determine_origin.call_count == 1
         assert result.iterations == 1
+
+    def test_flow_diagnostics_are_preserved_in_batch_evidence(self):
+        """Content corpus and vector diagnostics remain visible in batch output."""
+        engine = _make_engine()
+        origin_result = OriginResult(
+            hs_code="620442",
+            agreement="EU-UK TCA",
+            status="requires_more_info",
+            confidence=ConfidenceLevel.LOW,
+            explanation="More data needed.",
+            agreement_coverage=AgreementCoverageReport(
+                agreement_slug="uk_eu",
+                display_name="EU-UK TCA",
+                status="partial",
+                missing_categories=["core_rules"],
+                content_manifest_version="fixture-v1",
+                warnings=[
+                    "Partial origin corpus: EU-UK TCA corpus fixture-v1 is missing core_rules."
+                ],
+            ),
+            warnings=[
+                "Partial origin corpus: EU-UK TCA corpus fixture-v1 is missing core_rules.",
+                "Origin vector retrieval disabled for this corpus; exact rules and FTS treaty text were used.",
+            ],
+        )
+        engine.determine_origin = AsyncMock(
+            return_value=_flow_result(
+                "preferential",
+                trade_direction="export",
+                origin_result=origin_result,
+                warnings=origin_result.warnings,
+            )
+        )
+        processor = OriginBatchProcessor(engine)
+
+        result = _run(
+            processor.process_item(
+                ocr_fields=OcrDocumentFields(country_of_dispatch="Canada"),
+                trade_direction="export",
+                hs_code="620442",
+            )
+        )
+
+        evidence_text = "\n".join(result.ocr_fields_used.evidence).lower()
+        assert "origin corpus status: partial" in evidence_text
+        assert "fixture-v1" in evidence_text
+        assert "origin vector retrieval disabled" in evidence_text
 
     def test_all_final_statuses_terminate_loop(self):
         """All four final statuses terminate the loop with auto_resolved=True."""
