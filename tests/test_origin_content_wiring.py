@@ -1,6 +1,7 @@
 """Tests for OriginEngine regulatory content wiring."""
 
 from pathlib import Path
+import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -9,6 +10,15 @@ from customs_assistant.core.config import CustomsConfig, LLMProvider, ModelConfi
 from customs_assistant.core.content.builder import build_content_bundle
 from customs_assistant.core.content.repository import ContentBundleNotFoundError
 from customs_assistant.origin.engine import OriginEngine
+
+SAMPLE_TREATY_FIXTURE = (
+    Path(__file__).resolve().parents[1]
+    / "tools"
+    / "content_ingest"
+    / "silver"
+    / "fixtures"
+    / "origin_treaty_sample.json"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -84,3 +94,84 @@ def test_origin_engine_legacy_memory_db_still_supports_fixtures():
 
     assert engine.content_repo is None
     assert engine.db.execute("SELECT COUNT(*) FROM hs_rules").fetchone()[0] == 0
+
+
+@pytest.mark.asyncio
+async def test_origin_engine_hybrid_retriever_uses_content_chunks(tmp_path):
+    """OriginEngine retrieves supporting origin context from FTS content chunks."""
+    data_dir = tmp_path / "data"
+    treaty_dir = data_dir / "origin_treaties"
+    treaty_dir.mkdir(parents=True)
+    (treaty_dir / "agreements.json").write_text(
+        SAMPLE_TREATY_FIXTURE.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    build_content_bundle(
+        output_dir=data_dir / "regulatory_content",
+        legacy_data_dir=data_dir,
+        corpus_version="hybrid-test-corpus",
+    )
+    set_config(
+        CustomsConfig(
+            data_path=str(data_dir),
+            origin=_mock_config(),
+        )
+    )
+
+    with patch(
+        "customs_assistant.origin.engine.get_llm_provider",
+        return_value=_mock_origin_llm(),
+    ):
+        engine = OriginEngine()
+
+    rules = engine._query_hs_rules("620130", "fixture_eu_example")
+    articles = await engine._query_articles(
+        "What proof and direct transport evidence is required?",
+        "fixture_eu_example",
+    )
+
+    assert rules
+    assert rules[0].hs_range == "ex 620120-620190"
+    assert articles
+    assert any("transport" in article.excerpt.lower() for article in articles)
+
+
+@pytest.mark.asyncio
+async def test_origin_hybrid_retriever_warns_when_vector_index_missing(tmp_path):
+    """Missing optional vector indexes do not block exact/FTS retrieval."""
+    data_dir = tmp_path / "data"
+    treaty_dir = data_dir / "origin_treaties"
+    treaty_dir.mkdir(parents=True)
+    (treaty_dir / "agreements.json").write_text(
+        SAMPLE_TREATY_FIXTURE.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    _, manifest_path = build_content_bundle(
+        output_dir=data_dir / "regulatory_content",
+        legacy_data_dir=data_dir,
+        corpus_version="hybrid-vector-test",
+    )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["origin_vector_index_path"] = str(tmp_path / "missing-chroma")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    set_config(
+        CustomsConfig(
+            data_path=str(data_dir),
+            origin=_mock_config(),
+        )
+    )
+
+    with patch(
+        "customs_assistant.origin.engine.get_llm_provider",
+        return_value=_mock_origin_llm(),
+    ):
+        engine = OriginEngine()
+
+    articles = await engine._query_articles(
+        "What proof of origin is required?",
+        "fixture_eu_example",
+    )
+
+    assert articles
+    assert engine._hybrid_retriever is not None
+    assert any("vector index" in warning for warning in engine._hybrid_retriever.diagnostics)
