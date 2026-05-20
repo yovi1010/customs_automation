@@ -30,6 +30,7 @@ from customs_assistant.core.models import (
     ProofOfOriginInfo,
     ToleranceInfo,
 )
+from customs_assistant.origin.hybrid_retriever import OriginHybridRetriever
 from customs_assistant.origin.core_article_store import CoreArticleStore
 from customs_assistant.origin.non_preferential_lite import determine_non_preferential_origin
 from customs_assistant.origin.rules_data import (
@@ -247,6 +248,11 @@ class OriginEngine:
         self._chroma = None
         self._collection = None
         self._core_store: CoreArticleStore | None = None
+        self._hybrid_retriever: OriginHybridRetriever | None = (
+            OriginHybridRetriever(self.content_repo, AGREEMENT_NAMES)
+            if self.content_repo is not None
+            else None
+        )
         config = get_origin_config()
         self.llm = get_llm_provider(config=config)
         self._model_provider = config.provider.value
@@ -477,6 +483,9 @@ class OriginEngine:
         proof_info = None
         insufficient_ops = []
         warnings = []
+        if self._hybrid_retriever is not None and self._hybrid_retriever.diagnostics:
+            warnings.extend(self._hybrid_retriever.diagnostics)
+            self._hybrid_retriever.diagnostics.clear()
 
         # Add disambiguation warnings from agreement extraction
         if disambiguation_warnings:
@@ -749,6 +758,11 @@ class OriginEngine:
                 if len(matches) >= 3:
                     break
 
+        if not matches and self._hybrid_retriever is not None:
+            resolved = self._hybrid_retriever.resolve_agreement_alias(text_lower)
+            if resolved is not None:
+                matches.append(resolved)
+
         # Return primary match (first one) or None if no matches
         primary = matches[0] if matches else None
         return (primary, warnings)
@@ -849,6 +863,8 @@ class OriginEngine:
 
         if self.content_repo is None:
             return []
+        if self._hybrid_retriever is not None:
+            return self._hybrid_retriever.query_hs_rules(hs_code, agreement)
 
         slugs = [agreement] if agreement else list(AGREEMENT_NAMES)
         rules: list[HSRuleSource] = []
@@ -927,6 +943,9 @@ class OriginEngine:
         Returns:
             Relevant agreement article sources.
         """
+
+        if self._hybrid_retriever is not None and agreement:
+            return await self._hybrid_retriever.query_articles(question, agreement)
 
         if self.content_repo is not None and agreement:
             try:
