@@ -17,9 +17,12 @@ DEFAULT_MINIMUM_TABLE_COUNTS: dict[str, int] = {
     "explanatory_notes": 1,
     "taric_measures": 1,
     "trade_agreements": 1,
+    "agreement_aliases": 1,
     "agreement_articles": 1,
     "origin_psr_rules": 1,
     "origin_core_rules": 1,
+    "origin_content_chunks": 1,
+    "origin_content_chunks_fts": 1,
 }
 
 
@@ -67,7 +70,11 @@ class ContentBundleDiagnostics(BaseModel):
         manifest_path: Validated manifest path.
         corpus_version: Corpus version from the manifest, if readable.
         schema_version: Schema version from the manifest, if readable.
+        content_db_schema_version: Runtime content DB schema version.
         build_timestamp: Build timestamp from the manifest, if readable.
+        origin_chunk_count: Origin chunk count reported by the manifest.
+        origin_fts_count: Origin FTS count reported by the manifest.
+        origin_vector_index_path: Optional vector index path from the manifest.
         table_checks: Per-table count checks.
         source_checksum_checks: Per-source checksum checks.
         errors: Validation errors that should fail CI/startup checks.
@@ -77,7 +84,11 @@ class ContentBundleDiagnostics(BaseModel):
     manifest_path: str
     corpus_version: str | None = None
     schema_version: str | None = None
+    content_db_schema_version: str | None = None
     build_timestamp: str | None = None
+    origin_chunk_count: int | None = None
+    origin_fts_count: int | None = None
+    origin_vector_index_path: str | None = None
     table_checks: list[TableCountCheck] = Field(default_factory=list)
     source_checksum_checks: list[SourceChecksumCheck] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
@@ -127,7 +138,15 @@ def validate_content_bundle(
     if manifest_payload is not None:
         diagnostics.corpus_version = _optional_text(manifest_payload.get("corpus_version"))
         diagnostics.schema_version = _optional_text(manifest_payload.get("schema_version"))
+        diagnostics.content_db_schema_version = _optional_text(
+            manifest_payload.get("content_db_schema_version")
+        )
         diagnostics.build_timestamp = _optional_text(manifest_payload.get("build_timestamp"))
+        diagnostics.origin_chunk_count = _optional_int(manifest_payload.get("origin_chunk_count"))
+        diagnostics.origin_fts_count = _optional_int(manifest_payload.get("origin_fts_count"))
+        diagnostics.origin_vector_index_path = _optional_text(
+            manifest_payload.get("origin_vector_index_path")
+        )
         if data_dir is not None:
             diagnostics.source_checksum_checks = _validate_source_checksums(
                 Path(data_dir),
@@ -250,3 +269,12 @@ def _optional_text(value: object) -> str | None:
     if value is None:
         return None
     return str(value)
+
+
+def _optional_int(value: object) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None

@@ -28,6 +28,14 @@ class ECJSearchMode(str, Enum):
     LLM = "llm"      # Uses LLM web search - expensive, real-time
 
 
+class EmbeddingProvider(str, Enum):
+    """Supported embedding providers for local/vector indexes."""
+
+    DISABLED = "disabled"
+    OPENAI = "openai"
+    OLLAMA = "ollama"
+
+
 class ModelConfig(BaseModel):
     """Configuration for a specific task's LLM."""
     provider: LLMProvider
@@ -157,6 +165,18 @@ class CustomsConfig(BaseModel):
             "CUSTOMS_REGULATORY_CONTENT_MANIFEST",
             os.path.join(self.regulatory_content_dir, "manifest.json"),
         )
+
+    # Optional embeddings for local vector indexes. Exact SQLite and FTS
+    # retrieval remain mandatory and must work when this is disabled.
+    embedding_provider: EmbeddingProvider = Field(
+        default=EmbeddingProvider(os.getenv("CUSTOMS_EMBEDDING_PROVIDER", "disabled"))
+    )
+    embedding_model: str = Field(
+        default=os.getenv("CUSTOMS_EMBEDDING_MODEL", "text-embedding-3-small")
+    )
+    ollama_base_url: str = Field(
+        default=os.getenv("CUSTOMS_OLLAMA_BASE_URL", "http://localhost:11434")
+    )
 
     # Logging
     log_level: str = Field(default=os.getenv("CUSTOMS_LOG_LEVEL", "INFO"))

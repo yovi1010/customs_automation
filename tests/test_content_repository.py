@@ -378,7 +378,10 @@ def test_content_bundle_builds_from_legacy_origin_fixture(tmp_path):
     repo = ContentRepository(db_path, manifest_path)
     manifest = repo.get_manifest()
     assert manifest.corpus_version == "test-corpus"
-    assert manifest.schema_version == "1"
+    assert manifest.schema_version == "2"
+    assert manifest.content_db_schema_version == "2"
+    assert manifest.origin_chunk_count >= 1
+    assert manifest.origin_fts_count == manifest.origin_chunk_count
 
 
 def test_content_repository_returns_origin_rules_and_articles(tmp_path):
@@ -401,6 +404,18 @@ def test_content_repository_returns_origin_rules_and_articles(tmp_path):
     articles = repo.get_agreement_articles("uk_eu", query="originating products")
     assert len(articles) == 1
     assert articles[0].article_number == "Article ORIG.2"
+
+    assert repo.resolve_agreement_alias("United Kingdom") == "uk_eu"
+    chunks = repo.search_origin_chunks(
+        "originating products",
+        agreement_slug="uk_eu",
+        content_types=["article"],
+    )
+    assert chunks
+    assert chunks[0].agreement_slug == "uk_eu"
+    assert chunks[0].content_type == "article"
+    assert "originating" in chunks[0].text.lower()
+    assert repo.get_origin_chunk(chunks[0].chunk_id) is not None
 
     core = repo.get_origin_core_rules("uk_eu")
     assert core.insufficient_operations == "Simple packing is insufficient."

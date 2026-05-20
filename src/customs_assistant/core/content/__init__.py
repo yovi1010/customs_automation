@@ -7,6 +7,7 @@ from customs_assistant.core.content.models import (
     ContentOriginRule,
     ExplanatoryNote,
     NomenclatureContext,
+    OriginContentChunk,
     OriginCoreRules,
     TaricMeasureRecord,
 )
@@ -55,6 +56,7 @@ __all__ = [
     "NormalizedTreatyArticle",
     "NormalizedTreatyCoreRule",
     "NormalizedTreatyPsrRule",
+    "OriginContentChunk",
     "OriginCoreRules",
     "OriginTreatyCoverage",
     "OriginTreatyFixture",

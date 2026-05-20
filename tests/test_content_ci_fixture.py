@@ -37,8 +37,13 @@ def test_ci_fixture_builds_a_valid_content_bundle(tmp_path: Path) -> None:
         "explanatory_notes",
         "taric_measures",
         "trade_agreements",
+        "agreement_aliases",
         "agreement_articles",
         "origin_psr_rules",
         "origin_core_rules",
+        "origin_content_chunks",
+        "origin_content_chunks_fts",
     }
+    assert diagnostics.origin_chunk_count is not None
+    assert diagnostics.origin_fts_count == diagnostics.origin_chunk_count
     assert diagnostics.source_checksum_checks

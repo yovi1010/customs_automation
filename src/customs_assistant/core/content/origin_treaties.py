@@ -98,6 +98,7 @@ class TreatyMetadataFixture(BaseModel):
         effective_to: Agreement validity end date.
         coverage_status: Optional explicit coverage status.
         source: Optional source-document metadata.
+        aliases: Alternative names that resolve to this agreement.
     """
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
@@ -112,6 +113,7 @@ class TreatyMetadataFixture(BaseModel):
     effective_to: str | None = None
     coverage_status: CoverageStatus | None = None
     source: TreatySourceFixture | None = None
+    aliases: list[str] = Field(default_factory=list)
 
 
 class TreatyArticleFixture(BaseModel):
@@ -250,6 +252,7 @@ class OriginTreatyFixture(BaseModel):
             "effective_to",
             "coverage_status",
             "source",
+            "aliases",
         }
         if "slug" not in data:
             return data
@@ -337,6 +340,7 @@ class NormalizedOriginTreaty(BaseModel):
         psr_rules: Normalized product-specific rules.
         core_rules: Normalized core origin rules.
         coverage: Calculated coverage signal.
+        aliases: Normalized lookup aliases for this agreement.
     """
 
     metadata: TreatyMetadataFixture
@@ -344,6 +348,7 @@ class NormalizedOriginTreaty(BaseModel):
     psr_rules: list[NormalizedTreatyPsrRule] = Field(default_factory=list)
     core_rules: list[NormalizedTreatyCoreRule] = Field(default_factory=list)
     coverage: OriginTreatyCoverage
+    aliases: list[str] = Field(default_factory=list)
 
 
 class TreatyExtractionNormalizationResult(BaseModel):
@@ -546,6 +551,14 @@ def normalize_origin_treaty_fixture(
         psr_rules=psr_rules,
         core_rules=core_rules,
         coverage=coverage,
+        aliases=_normalize_aliases(
+            [
+                *fixture.metadata.aliases,
+                fixture.metadata.slug,
+                fixture.metadata.display_name,
+                *fixture.metadata.parties,
+            ]
+        ),
     )
 
 
@@ -1245,6 +1258,7 @@ def _serialize_origin_treaty_record(record: NormalizedOriginTreaty) -> dict[str,
             rule.model_dump(mode="json", exclude_none=True) for rule in record.core_rules
         ],
         "coverage": record.coverage.model_dump(mode="json"),
+        "aliases": record.aliases,
     }
 
 
@@ -1277,6 +1291,18 @@ def _normalize_range_endpoint(endpoint: str, peer: str | None = None) -> str:
     if len(digits) == 1:
         return digits.zfill(2)
     return digits
+
+
+def _normalize_aliases(values: list[str]) -> list[str]:
+    aliases: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        normalized = re.sub(r"\s+", " ", str(value or "").strip().lower())
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        aliases.append(normalized)
+    return aliases
 
 
 def _least_complete_status(left: CoverageStatus, right: CoverageStatus) -> CoverageStatus:
