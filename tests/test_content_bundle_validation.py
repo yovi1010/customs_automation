@@ -14,9 +14,12 @@ REQUIRED_TABLES = [
     "explanatory_notes",
     "taric_measures",
     "trade_agreements",
+    "agreement_aliases",
     "agreement_articles",
     "origin_psr_rules",
     "origin_core_rules",
+    "origin_content_chunks",
+    "origin_content_chunks_fts",
 ]
 
 

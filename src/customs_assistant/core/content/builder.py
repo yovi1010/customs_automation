@@ -29,7 +29,46 @@ from customs_assistant.core.content.taric_measures import (
 )
 from customs_assistant.origin.rules_data import AGREEMENT_RULES
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
+ORIGIN_CHUNK_MAX_CHARS = 1800
+ORIGIN_CHUNK_OVERLAP_CHARS = 180
+
+DEFAULT_AGREEMENT_ALIASES: dict[str, tuple[str, ...]] = {
+    "pem_2023": (
+        "pem",
+        "pem convention",
+        "pem 2023",
+        "pan-euro-med",
+        "pan-euro",
+        "euro-mediterranean",
+    ),
+    "pem_original": ("pem original", "original pem", "pem original rules"),
+    "uk_eu": (
+        "uk",
+        "united kingdom",
+        "britain",
+        "brexit",
+        "tca",
+        "uk-eu",
+        "eu-uk",
+    ),
+    "ceta": ("ceta", "canada", "canadian", "eu-canada"),
+    "eu_japan": ("japan", "japanese", "eu-japan", "jefta", "epa"),
+    "eu_switzerland": ("switzerland", "swiss", "norway", "iceland", "liechtenstein", "efta"),
+    "evfta": ("evfta", "eu-vietnam", "vietnam", "eu-vn"),
+    "eu_korea": ("eu-korea", "korea", "south korea", "korea fta", "eu-kr"),
+    "eusfta": ("eusfta", "eu-singapore", "singapore", "eu-sg"),
+    "eu_turkey": ("eu-turkey", "turkey", "customs union", "atr"),
+    "gsp_standard": (
+        "gsp",
+        "gsp standard",
+        "standard gsp",
+        "generalised scheme of preferences",
+        "generalized scheme of preferences",
+    ),
+    "gsp_plus": ("gsp+", "gsp-plus", "gsp plus", "special incentive arrangement"),
+    "gsp_eba": ("eba", "everything but arms", "ldc", "least developed countries"),
+}
 
 
 def build_content_bundle(
@@ -66,6 +105,12 @@ def build_content_bundle(
         "build_timestamp": built_at.isoformat(),
         "source_checksums": source_checksums,
         "schema_version": SCHEMA_VERSION,
+        "content_db_schema_version": SCHEMA_VERSION,
+        "origin_chunk_count": 0,
+        "origin_fts_count": 0,
+        "origin_vector_index_path": None,
+        "origin_vector_index_checksum": None,
+        "origin_vector_index_version": None,
         "db_path": str(db_path),
     }
 
@@ -80,6 +125,8 @@ def build_content_bundle(
         _ingest_cn_notes(conn, data_dir)
         _ingest_taric_measures(conn, data_dir)
         _ingest_static_origin_rules(conn)
+        _refresh_manifest_counts(conn, manifest_payload)
+        _update_manifest(conn, manifest_payload)
         conn.commit()
     finally:
         conn.close()
@@ -101,7 +148,13 @@ def _create_schema(conn: sqlite3.Connection) -> None:
             corpus_version TEXT NOT NULL,
             build_timestamp TEXT NOT NULL,
             source_checksums TEXT NOT NULL,
-            schema_version TEXT NOT NULL
+            schema_version TEXT NOT NULL,
+            content_db_schema_version TEXT,
+            origin_chunk_count INTEGER NOT NULL DEFAULT 0,
+            origin_fts_count INTEGER NOT NULL DEFAULT 0,
+            origin_vector_index_path TEXT,
+            origin_vector_index_checksum TEXT,
+            origin_vector_index_version TEXT
         );
 
         CREATE TABLE source_documents (
@@ -161,6 +214,13 @@ def _create_schema(conn: sqlite3.Connection) -> None:
             coverage_status TEXT NOT NULL
         );
 
+        CREATE TABLE agreement_aliases (
+            alias TEXT PRIMARY KEY,
+            agreement_slug TEXT NOT NULL,
+            source TEXT,
+            FOREIGN KEY (agreement_slug) REFERENCES trade_agreements(slug)
+        );
+
         CREATE TABLE agreement_articles (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             agreement_slug TEXT NOT NULL,
@@ -199,8 +259,32 @@ def _create_schema(conn: sqlite3.Connection) -> None:
             FOREIGN KEY (source_document_id) REFERENCES source_documents(id)
         );
 
+        CREATE TABLE origin_content_chunks (
+            chunk_id TEXT PRIMARY KEY,
+            agreement_slug TEXT NOT NULL,
+            content_type TEXT NOT NULL,
+            title TEXT,
+            text TEXT NOT NULL,
+            source_document_id INTEGER,
+            citation_anchor TEXT,
+            checksum TEXT NOT NULL,
+            metadata TEXT,
+            FOREIGN KEY (agreement_slug) REFERENCES trade_agreements(slug),
+            FOREIGN KEY (source_document_id) REFERENCES source_documents(id)
+        );
+
+        CREATE VIRTUAL TABLE origin_content_chunks_fts USING fts5(
+            chunk_id UNINDEXED,
+            agreement_slug UNINDEXED,
+            content_type UNINDEXED,
+            title,
+            text,
+            citation_anchor UNINDEXED
+        );
+
         CREATE INDEX idx_origin_psr_agreement ON origin_psr_rules(agreement_slug);
         CREATE INDEX idx_articles_agreement ON agreement_articles(agreement_slug);
+        CREATE INDEX idx_origin_chunks_agreement ON origin_content_chunks(agreement_slug, content_type);
         CREATE INDEX idx_notes_type_code ON explanatory_notes(note_type, code_start, code_end);
         """
     )
@@ -209,14 +293,50 @@ def _create_schema(conn: sqlite3.Connection) -> None:
 def _insert_manifest(conn: sqlite3.Connection, payload: dict[str, object]) -> None:
     conn.execute(
         "INSERT INTO content_manifest "
-        "(corpus_version, build_timestamp, source_checksums, schema_version) "
-        "VALUES (?, ?, ?, ?)",
+        "(corpus_version, build_timestamp, source_checksums, schema_version, "
+        "content_db_schema_version, origin_chunk_count, origin_fts_count, "
+        "origin_vector_index_path, origin_vector_index_checksum, origin_vector_index_version) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             str(payload["corpus_version"]),
             str(payload["build_timestamp"]),
             json.dumps(payload["source_checksums"], sort_keys=True),
             str(payload["schema_version"]),
+            str(payload["content_db_schema_version"]),
+            int(payload["origin_chunk_count"]),
+            int(payload["origin_fts_count"]),
+            payload["origin_vector_index_path"],
+            payload["origin_vector_index_checksum"],
+            payload["origin_vector_index_version"],
         ),
+    )
+
+
+def _update_manifest(conn: sqlite3.Connection, payload: dict[str, object]) -> None:
+    conn.execute(
+        "UPDATE content_manifest SET "
+        "origin_chunk_count = ?, origin_fts_count = ?, "
+        "origin_vector_index_path = ?, origin_vector_index_checksum = ?, "
+        "origin_vector_index_version = ?",
+        (
+            int(payload["origin_chunk_count"]),
+            int(payload["origin_fts_count"]),
+            payload["origin_vector_index_path"],
+            payload["origin_vector_index_checksum"],
+            payload["origin_vector_index_version"],
+        ),
+    )
+
+
+def _refresh_manifest_counts(
+    conn: sqlite3.Connection,
+    payload: dict[str, object],
+) -> None:
+    payload["origin_chunk_count"] = int(
+        conn.execute("SELECT COUNT(*) FROM origin_content_chunks").fetchone()[0]
+    )
+    payload["origin_fts_count"] = int(
+        conn.execute("SELECT COUNT(*) FROM origin_content_chunks_fts").fetchone()[0]
     )
 
 
@@ -304,11 +424,17 @@ def _ingest_legacy_origin(conn: sqlite3.Connection, data_dir: Path) -> None:
                     "partial",
                 ),
             )
+            _insert_agreement_aliases(
+                conn,
+                row["slug"],
+                [row["slug"], row["name"] or "", *DEFAULT_AGREEMENT_ALIASES.get(row["slug"], ())],
+                source="legacy_origin",
+            )
 
         for row in legacy.execute(
             "SELECT agreement_slug, article, subtitle, text FROM articles"
         ):
-            conn.execute(
+            cursor = conn.execute(
                 "INSERT INTO agreement_articles "
                 "(agreement_slug, article_number, title, text, source_document_id, citation_anchor) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
@@ -320,6 +446,19 @@ def _ingest_legacy_origin(conn: sqlite3.Connection, data_dir: Path) -> None:
                     source_id,
                     row["article"] or "",
                 ),
+            )
+            _insert_origin_chunks(
+                conn,
+                agreement_slug=row["agreement_slug"],
+                content_type="article",
+                title=" ".join(part for part in (row["article"], row["subtitle"]) if part),
+                text=row["text"] or "",
+                source_document_id=source_id,
+                citation_anchor=row["article"] or f"article-{cursor.lastrowid}",
+                metadata={
+                    "article_number": row["article"] or "",
+                    "article_id": cursor.lastrowid,
+                },
             )
 
         hs_columns = {
@@ -367,6 +506,24 @@ def _ingest_legacy_origin(conn: sqlite3.Connection, data_dir: Path) -> None:
                         source_id,
                         row["article_type"],
                     ),
+                )
+                _insert_origin_chunks(
+                    conn,
+                    agreement_slug=row["agreement_slug"],
+                    content_type="core_rule",
+                    title=row["article_type"],
+                    text=row["text"],
+                    source_document_id=source_id,
+                    citation_anchor=row["article_type"],
+                    metadata={"rule_type": row["article_type"]},
+                )
+        if "agreement_aliases" in tables:
+            for row in legacy.execute("SELECT alias, agreement_slug FROM agreement_aliases"):
+                _insert_agreement_aliases(
+                    conn,
+                    row["agreement_slug"],
+                    [row["alias"]],
+                    source="legacy_origin",
                 )
     finally:
         legacy.close()
@@ -498,6 +655,21 @@ def _ingest_static_origin_rules(conn: sqlite3.Connection) -> None:
                 "metadata-only",
             ),
         )
+        _insert_agreement_aliases(
+            conn,
+            slug,
+            [slug, rules.agreement_name, *DEFAULT_AGREEMENT_ALIASES.get(slug, ())],
+            source="static_origin_rules",
+        )
+        should_seed_chunks = (
+            int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM origin_content_chunks WHERE agreement_slug = ?",
+                    (slug,),
+                ).fetchone()[0]
+            )
+            == 0
+        )
         core_payloads = {
             "insufficient_operations": (
                 "INSUFFICIENT OPERATIONS\n\n"
@@ -512,6 +684,17 @@ def _ingest_static_origin_rules(conn: sqlite3.Connection) -> None:
                 "(agreement_slug, rule_type, text, citation_anchor) VALUES (?, ?, ?, ?)",
                 (slug, rule_type, text, rule_type),
             )
+            if should_seed_chunks:
+                _insert_origin_chunks(
+                    conn,
+                    agreement_slug=slug,
+                    content_type="core_rule",
+                    title=rule_type,
+                    text=text,
+                    source_document_id=None,
+                    citation_anchor=rule_type,
+                    metadata={"rule_type": rule_type, "source": "static_origin_rules"},
+                )
 
 
 def _ingest_origin_treaties(conn: sqlite3.Connection, data_dir: Path) -> None:
@@ -570,6 +753,8 @@ def _insert_origin_treaty_record(
     conn.execute("DELETE FROM agreement_articles WHERE agreement_slug = ?", (slug,))
     conn.execute("DELETE FROM origin_psr_rules WHERE agreement_slug = ?", (slug,))
     conn.execute("DELETE FROM origin_core_rules WHERE agreement_slug = ?", (slug,))
+    _delete_origin_chunks_for_agreement(conn, slug)
+    conn.execute("DELETE FROM agreement_aliases WHERE agreement_slug = ?", (slug,))
     conn.execute(
         "INSERT INTO trade_agreements "
         "(slug, display_name, parties, scheme_type, effective_from, "
@@ -592,8 +777,14 @@ def _insert_origin_treaty_record(
             record.coverage.status,
         ),
     )
+    _insert_agreement_aliases(
+        conn,
+        slug,
+        record.aliases or [slug, record.metadata.display_name],
+        source="origin_treaty",
+    )
     for article in record.articles:
-        conn.execute(
+        cursor = conn.execute(
             "INSERT INTO agreement_articles "
             "(agreement_slug, article_number, title, text, source_document_id, "
             "citation_anchor) "
@@ -606,6 +797,19 @@ def _insert_origin_treaty_record(
                 source_id,
                 article.citation_anchor,
             ),
+        )
+        _insert_origin_chunks(
+            conn,
+            agreement_slug=slug,
+            content_type="article",
+            title=" ".join(part for part in (article.article_number, article.title) if part),
+            text=article.text,
+            source_document_id=source_id,
+            citation_anchor=article.citation_anchor or article.article_number,
+            metadata={
+                "article_number": article.article_number,
+                "article_id": cursor.lastrowid,
+            },
         )
     for rule in record.psr_rules:
         conn.execute(
@@ -637,6 +841,16 @@ def _insert_origin_treaty_record(
                 source_id,
                 rule.citation_anchor,
             ),
+        )
+        _insert_origin_chunks(
+            conn,
+            agreement_slug=slug,
+            content_type="core_rule",
+            title=rule.title or rule.rule_type,
+            text=rule.text,
+            source_document_id=source_id,
+            citation_anchor=rule.citation_anchor or rule.rule_type,
+            metadata={"rule_type": rule.rule_type},
         )
 
 
@@ -765,6 +979,146 @@ def _source_id(conn: sqlite3.Connection, path: str) -> int | None:
         (path,),
     ).fetchone()
     return int(row[0]) if row else None
+
+
+def _insert_agreement_aliases(
+    conn: sqlite3.Connection,
+    agreement_slug: str,
+    aliases: list[str] | tuple[str, ...],
+    source: str,
+) -> None:
+    for alias in aliases:
+        normalized = _normalize_alias(alias)
+        if not normalized:
+            continue
+        conn.execute(
+            "INSERT OR REPLACE INTO agreement_aliases (alias, agreement_slug, source) "
+            "VALUES (?, ?, ?)",
+            (normalized, agreement_slug, source),
+        )
+
+
+def _delete_origin_chunks_for_agreement(
+    conn: sqlite3.Connection,
+    agreement_slug: str,
+) -> None:
+    chunk_ids = [
+        row[0]
+        for row in conn.execute(
+            "SELECT chunk_id FROM origin_content_chunks WHERE agreement_slug = ?",
+            (agreement_slug,),
+        ).fetchall()
+    ]
+    conn.execute(
+        "DELETE FROM origin_content_chunks WHERE agreement_slug = ?",
+        (agreement_slug,),
+    )
+    if chunk_ids:
+        placeholders = ",".join("?" for _ in chunk_ids)
+        conn.execute(
+            f"DELETE FROM origin_content_chunks_fts WHERE chunk_id IN ({placeholders})",
+            tuple(chunk_ids),
+        )
+
+
+def _insert_origin_chunks(
+    conn: sqlite3.Connection,
+    agreement_slug: str,
+    content_type: str,
+    title: str | None,
+    text: str,
+    source_document_id: int | None,
+    citation_anchor: str | None,
+    metadata: dict[str, object],
+) -> None:
+    cleaned_text = _clean_content_text(text)
+    if not cleaned_text:
+        return
+
+    for index, chunk_text in enumerate(_chunk_content(cleaned_text), start=1):
+        checksum = hashlib.sha256(chunk_text.encode("utf-8")).hexdigest()
+        chunk_id = _origin_chunk_id(
+            agreement_slug=agreement_slug,
+            content_type=content_type,
+            citation_anchor=citation_anchor or title or content_type,
+            index=index,
+            checksum=checksum,
+        )
+        chunk_metadata = dict(metadata)
+        chunk_metadata["chunk_index"] = index
+        conn.execute(
+            "INSERT OR REPLACE INTO origin_content_chunks "
+            "(chunk_id, agreement_slug, content_type, title, text, "
+            "source_document_id, citation_anchor, checksum, metadata) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                chunk_id,
+                agreement_slug,
+                content_type,
+                title,
+                chunk_text,
+                source_document_id,
+                citation_anchor,
+                checksum,
+                json.dumps(chunk_metadata, sort_keys=True),
+            ),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO origin_content_chunks_fts "
+            "(chunk_id, agreement_slug, content_type, title, text, citation_anchor) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                chunk_id,
+                agreement_slug,
+                content_type,
+                title or "",
+                chunk_text,
+                citation_anchor or "",
+            ),
+        )
+
+
+def _origin_chunk_id(
+    agreement_slug: str,
+    content_type: str,
+    citation_anchor: str,
+    index: int,
+    checksum: str,
+) -> str:
+    stable_anchor = re.sub(r"[^a-z0-9]+", "-", citation_anchor.lower()).strip("-")
+    stable_anchor = stable_anchor[:60] or "chunk"
+    return f"{agreement_slug}:{content_type}:{stable_anchor}:{index}:{checksum[:12]}"
+
+
+def _chunk_content(text: str) -> list[str]:
+    if len(text) <= ORIGIN_CHUNK_MAX_CHARS:
+        return [text]
+
+    chunks: list[str] = []
+    start = 0
+    while start < len(text):
+        end = min(start + ORIGIN_CHUNK_MAX_CHARS, len(text))
+        if end < len(text):
+            paragraph_break = text.rfind("\n\n", start, end)
+            sentence_break = text.rfind(". ", start, end)
+            split_at = max(paragraph_break, sentence_break)
+            if split_at > start + ORIGIN_CHUNK_MAX_CHARS // 2:
+                end = split_at + 1
+        chunk = text[start:end].strip()
+        if chunk:
+            chunks.append(chunk)
+        if end >= len(text):
+            break
+        start = max(end - ORIGIN_CHUNK_OVERLAP_CHARS, start + 1)
+    return chunks
+
+
+def _clean_content_text(value: str) -> str:
+    return re.sub(r"\n{3,}", "\n\n", str(value or "").replace("\xa0", " ")).strip()
+
+
+def _normalize_alias(value: str) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip().lower())
 
 
 def _insert_nomenclature_node(

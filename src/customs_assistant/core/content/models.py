@@ -17,6 +17,12 @@ class ContentManifest(BaseModel):
         source_checksums: Mapping of source names to SHA-256 checksums.
         schema_version: SQLite schema version for the bundle.
         db_path: Optional path to the runtime SQLite database.
+        content_db_schema_version: Explicit runtime DB schema version.
+        origin_chunk_count: Number of indexed origin content chunks.
+        origin_fts_count: Number of SQLite FTS origin chunk rows.
+        origin_vector_index_path: Optional local vector index path.
+        origin_vector_index_checksum: Optional checksum for the vector index manifest.
+        origin_vector_index_version: Optional vector index version label.
     """
 
     corpus_version: str
@@ -24,6 +30,12 @@ class ContentManifest(BaseModel):
     source_checksums: dict[str, str] = Field(default_factory=dict)
     schema_version: str = "1"
     db_path: str | None = None
+    content_db_schema_version: str | None = None
+    origin_chunk_count: int = 0
+    origin_fts_count: int = 0
+    origin_vector_index_path: str | None = None
+    origin_vector_index_checksum: str | None = None
+    origin_vector_index_version: str | None = None
 
 
 class AgreementCoverage(BaseModel):
@@ -154,6 +166,36 @@ class AgreementArticle(BaseModel):
     source_document_id: int | None = None
     source_url_or_path: str | None = None
     citation_anchor: str | None = None
+
+
+class OriginContentChunk(BaseModel):
+    """Searchable origin treaty content chunk.
+
+    Args:
+        chunk_id: Stable chunk identifier.
+        agreement_slug: Canonical agreement slug.
+        content_type: Chunk family, for example article or core_rule.
+        title: Human-readable chunk title.
+        text: Chunk text.
+        source_document_id: Source document row ID.
+        source_url_or_path: URL or local path of the source.
+        citation_anchor: Stable citation anchor within the source.
+        checksum: SHA-256 checksum of the chunk text.
+        score: Optional retrieval score where higher is better.
+        metadata: Structured chunk metadata.
+    """
+
+    chunk_id: str
+    agreement_slug: str
+    content_type: str
+    title: str | None = None
+    text: str
+    source_document_id: int | None = None
+    source_url_or_path: str | None = None
+    citation_anchor: str | None = None
+    checksum: str
+    score: float | None = None
+    metadata: dict[str, ContentMetadataValue] = Field(default_factory=dict)
 
 
 class ContentOriginRule(BaseModel):

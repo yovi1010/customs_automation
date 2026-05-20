@@ -18,6 +18,7 @@ from customs_assistant.core.content.models import (
     ContentOriginRule,
     ExplanatoryNote,
     NomenclatureContext,
+    OriginContentChunk,
     OriginCoreRules,
     TaricMeasureRecord,
 )
@@ -84,10 +85,7 @@ class ContentRepository:
             payload = json.loads(self.manifest_path.read_text(encoding="utf-8"))
             return ContentManifest.model_validate(payload)
 
-        row = self.conn.execute(
-            "SELECT corpus_version, build_timestamp, source_checksums, "
-            "schema_version FROM content_manifest LIMIT 1"
-        ).fetchone()
+        row = self.conn.execute("SELECT * FROM content_manifest LIMIT 1").fetchone()
         if row is None:
             return ContentManifest(
                 corpus_version="unknown",
@@ -95,12 +93,43 @@ class ContentRepository:
                 schema_version="unknown",
                 db_path=str(self.db_path),
             )
+        columns = set(row.keys())
         return ContentManifest(
             corpus_version=row["corpus_version"],
             build_timestamp=datetime.fromisoformat(row["build_timestamp"]),
             source_checksums=json.loads(row["source_checksums"] or "{}"),
             schema_version=row["schema_version"],
             db_path=str(self.db_path),
+            content_db_schema_version=(
+                row["content_db_schema_version"]
+                if "content_db_schema_version" in columns
+                else row["schema_version"]
+            ),
+            origin_chunk_count=(
+                int(row["origin_chunk_count"])
+                if "origin_chunk_count" in columns and row["origin_chunk_count"] is not None
+                else 0
+            ),
+            origin_fts_count=(
+                int(row["origin_fts_count"])
+                if "origin_fts_count" in columns and row["origin_fts_count"] is not None
+                else 0
+            ),
+            origin_vector_index_path=(
+                row["origin_vector_index_path"]
+                if "origin_vector_index_path" in columns
+                else None
+            ),
+            origin_vector_index_checksum=(
+                row["origin_vector_index_checksum"]
+                if "origin_vector_index_checksum" in columns
+                else None
+            ),
+            origin_vector_index_version=(
+                row["origin_vector_index_version"]
+                if "origin_vector_index_version" in columns
+                else None
+            ),
         )
 
     def get_nomenclature_context(self, code: str) -> NomenclatureContext | None:
@@ -355,6 +384,91 @@ class ContentRepository:
             for row in rows
         ]
 
+    def resolve_agreement_alias(self, alias: str) -> str | None:
+        """Resolve a user-facing agreement alias to a canonical slug.
+
+        Args:
+            alias: Agreement name, country, acronym, or slug.
+
+        Returns:
+            Canonical agreement slug, or ``None`` when unknown.
+        """
+
+        normalized = self._normalize_alias(alias)
+        if not normalized:
+            return None
+        row = self.conn.execute(
+            "SELECT agreement_slug FROM agreement_aliases WHERE alias = ?",
+            (normalized,),
+        ).fetchone()
+        if row is not None:
+            return str(row["agreement_slug"])
+        agreement = self.conn.execute(
+            "SELECT slug FROM trade_agreements WHERE lower(slug) = ?",
+            (normalized,),
+        ).fetchone()
+        return str(agreement["slug"]) if agreement is not None else None
+
+    def get_origin_chunk(self, chunk_id: str) -> OriginContentChunk | None:
+        """Return one origin content chunk by stable ID.
+
+        Args:
+            chunk_id: Stable chunk identifier.
+
+        Returns:
+            Matching origin content chunk, or ``None``.
+        """
+
+        row = self.conn.execute(
+            "SELECT occ.chunk_id, occ.agreement_slug, occ.content_type, occ.title, "
+            "occ.text, occ.source_document_id, sd.url_or_path, occ.citation_anchor, "
+            "occ.checksum, occ.metadata "
+            "FROM origin_content_chunks occ "
+            "LEFT JOIN source_documents sd ON sd.id = occ.source_document_id "
+            "WHERE occ.chunk_id = ?",
+            (chunk_id,),
+        ).fetchone()
+        return self._origin_chunk_from_row(row) if row is not None else None
+
+    def search_origin_chunks(
+        self,
+        query: str,
+        agreement_slug: str | None = None,
+        content_types: list[str] | None = None,
+        limit: int = 8,
+    ) -> list[OriginContentChunk]:
+        """Search origin treaty chunks with SQLite FTS and LIKE fallback.
+
+        Args:
+            query: User query or retrieval text.
+            agreement_slug: Optional canonical agreement slug filter.
+            content_types: Optional chunk content-type filter.
+            limit: Maximum number of chunks.
+
+        Returns:
+            Ranked origin content chunks. Exact and FTS retrieval are deterministic
+            and do not require a vector index.
+        """
+
+        fts_query = self._build_fts_query(query)
+        if not fts_query:
+            return []
+
+        try:
+            return self._search_origin_chunks_fts(
+                fts_query=fts_query,
+                agreement_slug=agreement_slug,
+                content_types=content_types,
+                limit=limit,
+            )
+        except sqlite3.Error:
+            return self._search_origin_chunks_like(
+                query=query,
+                agreement_slug=agreement_slug,
+                content_types=content_types,
+                limit=limit,
+            )
+
     def get_agreement_coverage(self, agreement_slug: str) -> AgreementCoverage:
         """Return coverage status for an agreement.
 
@@ -429,9 +543,123 @@ class ContentRepository:
             direct_transport=values.get("direct_transport"),
         )
 
+    def _search_origin_chunks_fts(
+        self,
+        fts_query: str,
+        agreement_slug: str | None,
+        content_types: list[str] | None,
+        limit: int,
+    ) -> list[OriginContentChunk]:
+        clauses = ["origin_content_chunks_fts MATCH ?"]
+        params: list[object] = [fts_query]
+        if agreement_slug:
+            clauses.append("fts.agreement_slug = ?")
+            params.append(agreement_slug)
+        if content_types:
+            placeholders = ",".join("?" for _ in content_types)
+            clauses.append(f"fts.content_type IN ({placeholders})")
+            params.extend(content_types)
+        params.append(max(1, limit))
+        rows = self.conn.execute(
+            "SELECT occ.chunk_id, occ.agreement_slug, occ.content_type, occ.title, "
+            "occ.text, occ.source_document_id, sd.url_or_path, occ.citation_anchor, "
+            "occ.checksum, occ.metadata, -bm25(origin_content_chunks_fts) AS score "
+            "FROM origin_content_chunks_fts fts "
+            "JOIN origin_content_chunks occ ON occ.chunk_id = fts.chunk_id "
+            "LEFT JOIN source_documents sd ON sd.id = occ.source_document_id "
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY score DESC LIMIT ?",
+            tuple(params),
+        ).fetchall()
+        return [self._origin_chunk_from_row(row) for row in rows]
+
+    def _search_origin_chunks_like(
+        self,
+        query: str,
+        agreement_slug: str | None,
+        content_types: list[str] | None,
+        limit: int,
+    ) -> list[OriginContentChunk]:
+        terms = [term for term in re.split(r"\W+", query.lower()) if len(term) > 2]
+        if not terms:
+            return []
+        clauses = []
+        params: list[object] = []
+        for term in terms[:6]:
+            clauses.append("(lower(occ.title) LIKE ? OR lower(occ.text) LIKE ?)")
+            like = f"%{term}%"
+            params.extend([like, like])
+        if agreement_slug:
+            clauses.append("occ.agreement_slug = ?")
+            params.append(agreement_slug)
+        if content_types:
+            placeholders = ",".join("?" for _ in content_types)
+            clauses.append(f"occ.content_type IN ({placeholders})")
+            params.extend(content_types)
+        params.append(max(1, limit))
+        rows = self.conn.execute(
+            "SELECT occ.chunk_id, occ.agreement_slug, occ.content_type, occ.title, "
+            "occ.text, occ.source_document_id, sd.url_or_path, occ.citation_anchor, "
+            "occ.checksum, occ.metadata, NULL AS score "
+            "FROM origin_content_chunks occ "
+            "LEFT JOIN source_documents sd ON sd.id = occ.source_document_id "
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY occ.agreement_slug, occ.content_type, occ.chunk_id LIMIT ?",
+            tuple(params),
+        ).fetchall()
+        return [self._origin_chunk_from_row(row) for row in rows]
+
+    def _origin_chunk_from_row(self, row: sqlite3.Row) -> OriginContentChunk:
+        metadata = self._load_json_metadata(row["metadata"])
+        score = row["score"] if "score" in row.keys() else None
+        return OriginContentChunk(
+            chunk_id=row["chunk_id"],
+            agreement_slug=row["agreement_slug"],
+            content_type=row["content_type"],
+            title=row["title"],
+            text=row["text"],
+            source_document_id=row["source_document_id"],
+            source_url_or_path=row["url_or_path"],
+            citation_anchor=row["citation_anchor"],
+            checksum=row["checksum"],
+            score=float(score) if score is not None else None,
+            metadata=metadata,
+        )
+
     @staticmethod
     def _normalize_code(code: str) -> str:
         return re.sub(r"\D", "", code or "")
+
+    @staticmethod
+    def _normalize_alias(value: str) -> str:
+        return re.sub(r"\s+", " ", str(value or "").strip().lower())
+
+    @staticmethod
+    def _build_fts_query(query: str) -> str:
+        terms = [
+            term.lower()
+            for term in re.split(r"\W+", query or "")
+            if len(term) > 2
+        ]
+        return " OR ".join(f"{term}*" for term in terms[:8])
+
+    @staticmethod
+    def _load_json_metadata(value: str | None) -> dict[str, ContentMetadataValue]:
+        if not value:
+            return {}
+        try:
+            decoded = json.loads(value)
+        except json.JSONDecodeError:
+            return {}
+        if not isinstance(decoded, dict):
+            return {}
+        normalized: dict[str, ContentMetadataValue] = {}
+        for key, item in decoded.items():
+            normalized_item = ContentRepository._normalize_json_value(item)
+            if normalized_item is _INVALID_JSON_VALUE:
+                continue
+            normalized[str(key)] = normalized_item
+        return normalized
 
     @staticmethod
     def _normalize_area_code(value: str | None) -> str | None:
