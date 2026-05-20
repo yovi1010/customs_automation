@@ -46,6 +46,7 @@ from app.db.safe_delete import safe_delete
 from app.errors import friendly_error
 from app.i18n import get_lang, set_lang, t
 from app.pages.batch.fasthtml_routes import (
+    DocumentEvidencePanel,
     FileQueueList,
     ItemDetailPanel,
     OcrLoadingContainer,
@@ -76,11 +77,17 @@ from app.pages.chat.fasthtml_routes import (
 from app.pages.landing.routes import render_landing
 from app.state import assistant, batch_processor
 from app.uploads import UploadValidationError, validate_upload
+from customs_assistant.batch.document_intelligence import (
+    DocumentBundle,
+    DocumentInput,
+    DocumentReconciler,
+)
 from customs_assistant.batch.models import (
     REGULATORY_FIELD_LABELS,
     ItemStatus,
     JobStatus,
     ProcessedLineItem,
+    SupportingDocContext,
     UploadedInvoice,
 )
 from customs_assistant.core.logging_config import setup_logging
@@ -212,6 +219,230 @@ def _batch_origin_config_from_form(form) -> dict[str, object]:
         "trade_agreement": _form_text(form, "trade_agreement"),
         "manufacturing_location": _form_text(form, "manufacturing_location"),
     }
+
+
+def _form_summary_lines(form) -> list[str]:
+    """Return reviewer evidence summary lines from field_* form inputs."""
+
+    summary_parts: list[str] = []
+    for key in sorted(form.keys()):
+        value = form[key]
+        if key == "field_origin_context":
+            continue
+        if key.startswith("field_") and value:
+            label = key[6:].replace("_", " ").upper()
+            summary_parts.append(f"{label}: {value}")
+    return summary_parts
+
+
+def _document_summary_from_reconciler(filename: str, text: str) -> list[str]:
+    """Build deterministic field-style summary lines for one OCR document."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        text,
+        filename=filename,
+        source_type="ocr_cache",
+    )
+    document = bundle.documents[0] if bundle.documents else None
+    lines: list[str] = []
+    if document:
+        lines.append(f"DOCUMENT TYPE: {document.document_type.value}")
+        lines.append(f"DOCUMENT ROLE: {document.role.value}")
+    if bundle.goods_candidates:
+        lines.append(
+            "GOODS CANDIDATES: "
+            + "; ".join(candidate.description for candidate in bundle.goods_candidates)
+        )
+    for idx, candidate in enumerate(bundle.goods_candidates, 1):
+        lines.append(f"GOODS CANDIDATE {idx}: {candidate.description}")
+        lines.append(f"GOODS CANDIDATE {idx} DECISION: use")
+    if bundle.missing_information:
+        lines.append(
+            "MISSING DOCUMENT INFORMATION: "
+            + "; ".join(bundle.missing_information)
+        )
+    origin_context = bundle.origin_supporting_context()
+    if origin_context.get("claimed_origin_country"):
+        lines.append(f"CLAIMED ORIGIN: {origin_context['claimed_origin_country']}")
+    if origin_context.get("country_of_dispatch"):
+        lines.append(f"COUNTRY OF DISPATCH: {origin_context['country_of_dispatch']}")
+    certificates = origin_context.get("origin_certificates")
+    if isinstance(certificates, list) and certificates:
+        proof_labels = []
+        for certificate in certificates:
+            if isinstance(certificate, dict) and certificate.get("cert_type"):
+                proof_labels.append(str(certificate["cert_type"]))
+            elif certificate:
+                proof_labels.append(str(certificate))
+        if proof_labels:
+            lines.append("ORIGIN PROOF: " + "; ".join(proof_labels))
+    supplier_declarations = origin_context.get("supplier_declarations")
+    if isinstance(supplier_declarations, list) and supplier_declarations:
+        lines.append("SUPPLIER DECLARATION: present")
+    bom_components = origin_context.get("bom_components")
+    if isinstance(bom_components, list) and bom_components:
+        lines.append("BOM COMPONENTS: " + "; ".join(str(item) for item in bom_components))
+    direct_transport = origin_context.get("direct_transport_evidence")
+    if isinstance(direct_transport, list) and direct_transport:
+        lines.append(
+            "DIRECT TRANSPORT EVIDENCE: "
+            + "; ".join(str(item) for item in direct_transport)
+        )
+    if origin_context.get("shipping_route"):
+        lines.append(f"SHIPPING ROUTE: {origin_context['shipping_route']}")
+    return lines
+
+
+def _origin_context_summary_lines(context: dict[str, object]) -> list[str]:
+    """Build stable text summary lines from deterministic origin context."""
+
+    lines: list[str] = []
+    if context.get("claimed_origin_country"):
+        lines.append(f"SHIPMENT CLAIMED ORIGIN: {context['claimed_origin_country']}")
+    if context.get("country_of_dispatch"):
+        lines.append(f"SHIPMENT DISPATCH COUNTRY: {context['country_of_dispatch']}")
+    certificates = context.get("origin_certificates")
+    if isinstance(certificates, list) and certificates:
+        proof_labels = []
+        for certificate in certificates:
+            if isinstance(certificate, dict) and certificate.get("cert_type"):
+                proof_labels.append(str(certificate["cert_type"]))
+            elif certificate:
+                proof_labels.append(str(certificate))
+        if proof_labels:
+            lines.append("SHIPMENT ORIGIN PROOF: " + "; ".join(proof_labels))
+    bom_components = context.get("bom_components")
+    if isinstance(bom_components, list) and bom_components:
+        lines.append(f"SHIPMENT BOM COMPONENT COUNT: {len(bom_components)}")
+    direct_transport = context.get("direct_transport_evidence")
+    if isinstance(direct_transport, list) and direct_transport:
+        lines.append(
+            "SHIPMENT DIRECT TRANSPORT EVIDENCE: "
+            + "; ".join(str(item) for item in direct_transport)
+        )
+    if context.get("shipping_route"):
+        lines.append(f"SHIPMENT SHIPPING ROUTE: {context['shipping_route']}")
+    return lines
+
+
+def _document_inputs_from_verified_context(
+    files: list[dict],
+    active_file_id: int | None,
+    active_ocr_text: str,
+    ocr_cache: dict[int, str],
+) -> list[DocumentInput]:
+    """Build document inputs from verified OCR text and cache."""
+
+    inputs: list[DocumentInput] = []
+    for file_record in files:
+        file_id = int(file_record["id"])
+        text = active_ocr_text if file_id == active_file_id else ocr_cache.get(file_id, "")
+        if not text:
+            continue
+        inputs.append(
+            DocumentInput(
+                filename=str(file_record["filename"]),
+                text=text,
+                file_id=file_id,
+                is_primary=bool(file_record.get("is_primary")),
+                source_type="ocr_verified" if file_id == active_file_id else "ocr_cache",
+            )
+        )
+    return inputs
+
+
+def _active_document_id_from_form(form) -> int | None:
+    """Return active OCR document id posted by the verification panel."""
+
+    value = _form_text(form, "document_file_id")
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
+def _build_verified_documents_context(
+    files: list[dict],
+    form,
+    active_ocr_text: str,
+    ocr_cache: dict[int, str],
+) -> tuple[str, int | None, DocumentBundle]:
+    """Build shipment-level verified context from all available OCR documents.
+
+    Args:
+        files: Uploaded batch file records.
+        form: Submitted verification form data.
+        active_ocr_text: OCR text from the active editable panel.
+        ocr_cache: Server-side OCR cache keyed by file id.
+
+    Returns:
+        Tuple of full verified context text, active file id, and shipment bundle.
+    """
+
+    active_file_id = _active_document_id_from_form(form)
+    active_filename = _form_text(form, "document_filename")
+    if active_file_id is None and active_filename:
+        active_file_id = next(
+            (
+                int(file_record["id"])
+                for file_record in files
+                if str(file_record["filename"]) == active_filename
+            ),
+            None,
+        )
+    submitted_summary = _form_summary_lines(form)
+    document_inputs = _document_inputs_from_verified_context(
+        files,
+        active_file_id,
+        active_ocr_text,
+        ocr_cache,
+    )
+    shipment_bundle = DocumentReconciler().reconcile_documents(document_inputs)
+    shipment_origin_context = shipment_bundle.origin_supporting_context()
+    sections: list[str] = ["=== Verified Shipment Documents ==="]
+    shipment_summary = [
+        f"SHIPMENT BUNDLE ID: {shipment_bundle.bundle_id}",
+        f"PRIMARY GOODS DOCUMENT: {shipment_bundle.primary_goods_document or 'not detected'}",
+    ]
+    if shipment_bundle.supporting_documents:
+        shipment_summary.append(
+            "SUPPORTING DOCUMENTS: " + "; ".join(shipment_bundle.supporting_documents)
+        )
+    if shipment_bundle.conflicts:
+        shipment_summary.append(
+            "SHIPMENT CONFLICTS: "
+            + "; ".join(conflict.explanation for conflict in shipment_bundle.conflicts)
+        )
+    shipment_summary.extend(_origin_context_summary_lines(shipment_origin_context))
+    sections.append(
+        "=== Shipment Evidence Bundle ===\n" + "\n".join(shipment_summary)
+    )
+    for file_record in files:
+        file_id = int(file_record["id"])
+        filename = str(file_record["filename"])
+        text = active_ocr_text if file_id == active_file_id else ocr_cache.get(file_id, "")
+        if not text:
+            sections.append(
+                f"--- {filename} ---\n"
+                "VERIFIED SUMMARY:\nOCR text not available at confirmation time.\n\n"
+                "LINE ITEMS / RAW CONTENT:\n"
+            )
+            continue
+
+        summary_lines = (
+            submitted_summary
+            if file_id == active_file_id and submitted_summary
+            else _document_summary_from_reconciler(filename, text)
+        )
+        sections.append(
+            f"--- {filename} ---\n"
+            f"VERIFIED SUMMARY:\n{chr(10).join(summary_lines)}\n\n"
+            f"LINE ITEMS / RAW CONTENT:\n{text}"
+        )
+
+    return "\n\n".join(sections), active_file_id, shipment_bundle
 
 # Initialize FastHTML app
 # live=False prevents the common Starlette/Uvicorn WebSocket disconnect RuntimeError on Windows.
@@ -1240,39 +1471,31 @@ async def post(request, session):
     session_id = session.get("session_id") or ""
     # After user hits "Confirm & Process" on OCR screen
     form = await request.form()
-    ocr_text = form.get("ocr_text", "")
+    ocr_text = str(form.get("ocr_text", ""))
     origin_config = _batch_origin_config_from_form(form)
-
-    # Collect all summary fields (field_...) to ensure user edits are preserved
-    summary_parts = []
-    # Sort keys to maintain some order (Header fields first, then footer)
-    for k in sorted(form.keys()):
-        v = form[k]
-        if k.startswith("field_") and v:
-            # Try to restore a readable label
-            label = k[6:].replace("_", " ").upper()
-            summary_parts.append(f"{label}: {v}")
-
-    summary_text = "\n".join(summary_parts)
 
     files = list(get_session_batch_files(session_id))
     primary_file = next((f for f in files if f["is_primary"]), files[0])
     ext = primary_file["filename"].split(".")[-1].lower()
-
-    # Ensure ocr_text (Raw/AG Grid JSON) and summary fields are included
-    # We prefix it with === Verified Docs === to simulate callbacks_ocr behavior.
-    context_text = (
-        f"=== Verified Docs ===\n"
-        f"--- {primary_file['filename']} ---\n"
-        f"VERIFIED SUMMARY:\n{summary_text}\n\n"
-        f"LINE ITEMS / RAW CONTENT:\n{ocr_text}"
+    context_text, active_file_id, shipment_bundle = _build_verified_documents_context(
+        files,
+        form,
+        ocr_text,
+        _ocr_cache,
     )
+    if active_file_id is not None:
+        _ocr_cache[active_file_id] = ocr_text
+        _session_file_map[active_file_id] = session_id
 
     invoice = UploadedInvoice(
         filename=primary_file["filename"],
         file_type=ext,
         raw_content=primary_file["content"],
         additional_context=context_text,
+        supporting_docs_context=context_text,
+        supporting_context=SupportingDocContext.model_validate(
+            shipment_bundle.origin_supporting_context()
+        ),
         ocr_verified=True,
     )
 
@@ -1280,6 +1503,20 @@ async def post(request, session):
         invoice, origin_config=origin_config, language=get_lang()
     )
     return UploadProgressContainer(job_id)
+
+
+@rt("/batch/document-evidence/preview")
+async def post(request):
+    """Return refreshed document evidence for edited OCR text."""
+
+    form = await request.form()
+    ocr_text = (
+        _form_text(form, "ocr_text")
+        or _form_text(form, "ocr_text_raw")
+        or ""
+    )
+    filename = _form_text(form, "document_filename") or ""
+    return DocumentEvidencePanel(ocr_text, filename=filename)
 
 
 @rt("/batch/verify/{file_id}")
@@ -1318,7 +1555,11 @@ async def get(file_id: int, session):
         else:
             text_data = "No preview available for this file type."
 
-    return OcrTextPanel(text_data)
+    return OcrTextPanel(
+        text_data,
+        filename=active_file["filename"],
+        file_id=active_file["id"],
+    )
 
 
 @rt("/batch/file/{id}/stream")

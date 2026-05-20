@@ -3,8 +3,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from customs_assistant.batch.models import UploadedInvoice
+from customs_assistant.batch.models import SupportingDocContext, UploadedInvoice
 from customs_assistant.batch.ocr import DocumentExtractor
+from customs_assistant.batch.processor import merge_supporting_context
 from customs_assistant.core.config import get_settings
 
 
@@ -147,3 +148,78 @@ async def test_transport_invoice_goods_descriptor_fallback():
     assert items[0]["currency"] == "EUR"
     assert items[0]["manual_signoff_required"] is True
     assert "Commercial invoice value missing" in " ".join(items[0]["missing_information"])
+
+
+@pytest.mark.asyncio
+async def test_rejected_transport_goods_candidate_is_not_reintroduced():
+    """Reviewer-ignored support-doc goods candidates are excluded from fallback extraction."""
+
+    provider = MagicMock()
+    provider.generate = AsyncMock(return_value=json.dumps({
+        "invoice_date": "12-03-2019",
+        "items": [],
+    }))
+    extractor = DocumentExtractor()
+    verified_text = """
+    === Verified Docs ===
+    VERIFIED SUMMARY:
+    GOODS CANDIDATE 1: Zitrusfrüchte
+    GOODS CANDIDATE 1 DECISION: ignore
+
+    LINE ITEMS / RAW CONTENT:
+    <table>
+    <tr><td>Produkt 33 EWP Zitrusfrüchte Gewicht 0 / 0 750,00 EUR o</td></tr>
+    <tr><td>Fracht</td><td>750,00 EUR</td></tr>
+    </table>
+    """
+    invoice = UploadedInvoice(
+        filename="transport.pdf",
+        file_type="pdf",
+        raw_content=b"unused",
+        additional_context=verified_text,
+        ocr_verified=True,
+    )
+
+    with patch("customs_assistant.batch.ocr.get_llm_provider", return_value=provider), \
+         patch("customs_assistant.batch.ocr.get_valuation_config"):
+        items, _invoice_date = await extractor.extract_items(invoice)
+
+    assert items == []
+
+
+def test_deterministic_supporting_context_is_merged_with_llm_context():
+    """Document reconciliation facts survive sparse LLM context extraction."""
+
+    extracted = SupportingDocContext(
+        origin_certificates=[],
+        country_of_origin=None,
+        raw_summary="LLM summary",
+    )
+    deterministic = SupportingDocContext(
+        origin_certificates=[
+            {
+                "cert_type": "EUR.1",
+                "details": "Movement Certificate EUR.1",
+                "citation": "eur1.pdf line 2",
+            }
+        ],
+        claimed_origin_country="Norway",
+        country_of_dispatch="Norway",
+        direct_transport_hint=True,
+        direct_transport_evidence=[
+            "Goods transported directly under a single transport document."
+        ],
+        raw_summary="Deterministic summary",
+    )
+
+    merged = merge_supporting_context(extracted, deterministic)
+
+    assert merged is not None
+    assert merged.origin_certificates == deterministic.origin_certificates
+    assert merged.claimed_origin_country == "Norway"
+    assert merged.country_of_dispatch == "Norway"
+    assert merged.direct_transport_hint is True
+    assert merged.direct_transport_evidence == [
+        "Goods transported directly under a single transport document."
+    ]
+    assert merged.raw_summary.startswith("Deterministic summary")

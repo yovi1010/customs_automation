@@ -3851,3 +3851,173 @@ a.navbar-brand-custom {
     color: #0F172A !important;
 }
 
+/* ============================================
+   DOCUMENT EVIDENCE REVIEW
+   ============================================ */
+.vibe-doc-evidence-panel {
+    padding: 16px 16px 0 16px !important;
+    flex-shrink: 0 !important;
+}
+
+.vibe-doc-evidence-card {
+    background: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    padding: 16px !important;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
+}
+
+.vibe-doc-evidence-title {
+    display: flex !important;
+    align-items: center !important;
+    color: #0F172A !important;
+    font-size: 14px !important;
+    font-weight: 700 !important;
+}
+
+.vibe-doc-evidence-badge {
+    border-radius: 999px !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    padding: 4px 8px !important;
+    white-space: nowrap !important;
+}
+
+.vibe-doc-evidence-badge.success {
+    background: #DCFCE7 !important;
+    color: #166534 !important;
+}
+
+.vibe-doc-evidence-badge.warning {
+    background: #FEF9C3 !important;
+    color: #854D0E !important;
+}
+
+.vibe-doc-evidence-badge.danger {
+    background: #FEE2E2 !important;
+    color: #991B1B !important;
+}
+
+.vibe-doc-evidence-badge.secondary {
+    background: #F1F5F9 !important;
+    color: #475569 !important;
+}
+
+.vibe-doc-evidence-summary {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+    margin-top: 16px !important;
+}
+
+.vibe-doc-evidence-kv {
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 6px !important;
+    padding: 8px !important;
+    min-width: 0 !important;
+}
+
+.vibe-doc-evidence-label {
+    display: block !important;
+    color: #64748B !important;
+    font-size: 11px !important;
+    font-weight: 700 !important;
+    text-transform: uppercase !important;
+    margin-bottom: 4px !important;
+}
+
+.vibe-doc-evidence-value {
+    color: #0F172A !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+}
+
+.vibe-doc-evidence-section {
+    margin-top: 16px !important;
+}
+
+.vibe-doc-evidence-section-title {
+    color: #64748B !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    text-transform: uppercase !important;
+    margin-bottom: 8px !important;
+}
+
+.vibe-doc-evidence-row {
+    border-top: 1px solid #E2E8F0 !important;
+    padding: 8px 0 !important;
+}
+
+.vibe-doc-evidence-row:first-of-type {
+    border-top: none !important;
+}
+
+.vibe-doc-evidence-row.compact {
+    padding: 6px 0 !important;
+}
+
+.vibe-doc-evidence-index {
+    align-items: center !important;
+    background: #EFF6FF !important;
+    border-radius: 999px !important;
+    color: #2563EB !important;
+    display: inline-flex !important;
+    font-size: 11px !important;
+    font-weight: 700 !important;
+    height: 20px !important;
+    justify-content: center !important;
+    min-width: 20px !important;
+}
+
+.vibe-doc-evidence-main {
+    color: #0F172A !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+}
+
+.vibe-doc-evidence-meta,
+.vibe-doc-evidence-excerpt,
+.vibe-doc-evidence-empty,
+.vibe-doc-evidence-issue {
+    color: #64748B !important;
+    font-size: 12px !important;
+    line-height: 1.4 !important;
+}
+
+.vibe-doc-evidence-excerpt {
+    margin-top: 4px !important;
+}
+
+.vibe-doc-evidence-issue {
+    display: flex !important;
+    align-items: flex-start !important;
+    color: #854D0E !important;
+    gap: 4px !important;
+    margin-top: 6px !important;
+}
+
+.vibe-doc-evidence-controls {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+    margin-top: 8px !important;
+}
+
+.vibe-doc-evidence-radio {
+    align-items: center !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 6px !important;
+    color: #334155 !important;
+    cursor: pointer !important;
+    display: inline-flex !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    gap: 4px !important;
+    padding: 6px 8px !important;
+}
+
+.vibe-doc-evidence-radio:hover {
+    background: #F8FAFC !important;
+}
+
