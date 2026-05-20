@@ -4,7 +4,11 @@ import hashlib
 import json
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
+
+import httpx
+import pytest
 
 from customs_assistant.core.content.builder import build_content_bundle
 from customs_assistant.core.content.origin_treaties import (
@@ -17,7 +21,11 @@ from customs_assistant.core.content.origin_treaties import (
 )
 from customs_assistant.core.content.repository import ContentRepository
 from tools.content_ingest.bronze.capture_origin_treaties import (
+    OriginTreatyBronzeManifest,
+    OriginTreatySourceSpec,
+    capture_origin_treaty_source_urls,
     capture_origin_treaty_sources,
+    load_origin_treaty_source_specs,
     write_origin_treaty_manifest,
 )
 
@@ -60,6 +68,13 @@ PROFILE_FIXTURES = {
         "japan-row-8703",
     ),
 }
+OFFICIAL_SOURCE_MANIFEST = (
+    Path(__file__).resolve().parents[1]
+    / "tools"
+    / "content_ingest"
+    / "bronze"
+    / "origin_treaty_official_sources.json"
+)
 
 
 def test_origin_treaty_fixture_preserves_citations_and_normalizes_ranges() -> None:
@@ -319,6 +334,69 @@ def test_origin_treaty_parser_profiles_extract_known_treaty_fixtures() -> None:
         assert treaty.metadata.source.url_or_path == str(fixture_path)
 
 
+def test_origin_treaty_parser_profile_extracts_formex_zip(
+    tmp_path: Path,
+) -> None:
+    """Known treaty profiles can parse official Cellar Formex XML ZIP captures."""
+    formex_zip = tmp_path / "ceta_formex.zip"
+    formex_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<DOC>
+  <ARTICLE IDENTIFIER="ceta-proof">
+    <TI.ART>Article 18</TI.ART>
+    <STI.ART>Proof of origin</STI.ART>
+    <ALINEA>A statement on origin is required.</ALINEA>
+  </ARTICLE>
+  <ARTICLE IDENTIFIER="ceta-cumulation">
+    <TI.ART>Article 3</TI.ART>
+    <STI.ART>Cumulation</STI.ART>
+    <ALINEA>Materials originating in a Party may be cumulated.</ALINEA>
+  </ARTICLE>
+  <ARTICLE IDENTIFIER="ceta-insufficient">
+    <TI.ART>Article 7</TI.ART>
+    <STI.ART>Insufficient production</STI.ART>
+    <ALINEA>Minimal operations do not confer origin.</ALINEA>
+  </ARTICLE>
+  <ARTICLE IDENTIFIER="ceta-transport">
+    <TI.ART>Article 14</TI.ART>
+    <STI.ART>Non-alteration</STI.ART>
+    <ALINEA>Goods must not be altered during transport.</ALINEA>
+  </ARTICLE>
+  <TBL>
+    <CORPUS>
+      <ROW>
+        <CELL><P>Harmonized System classification</P></CELL>
+        <CELL><P>Product specific rule for sufficient production</P></CELL>
+      </ROW>
+      <ROW IDENTIFIER="ceta-formex-row-1604">
+        <CELL><P>1604</P></CELL>
+        <CELL><P>Manufacture from wholly obtained fish.</P></CELL>
+      </ROW>
+    </CORPUS>
+  </TBL>
+</DOC>
+"""
+    with zipfile.ZipFile(formex_zip, "w") as archive:
+        archive.writestr("L_2017011EN.01049101.xml", formex_xml)
+
+    result = normalize_extracted_origin_treaties(
+        [formex_zip],
+        corpus_version="formex-profile-test",
+        parser_profile="ceta",
+    )
+
+    treaty = result.records[0]
+    assert treaty.metadata.slug == "ceta"
+    assert treaty.coverage.status == "full"
+    assert treaty.psr_rules[0].hs_range == "1604"
+    assert treaty.psr_rules[0].citation_anchor == "ceta-formex-row-1604"
+    assert {rule.rule_type for rule in treaty.core_rules} >= {
+        "proof_requirements",
+        "cumulation",
+        "insufficient_operations",
+        "direct_transport",
+    }
+
+
 def test_origin_treaty_profile_content_bundle_resolves_aliases_and_anchors(
     tmp_path: Path,
 ) -> None:
@@ -468,6 +546,9 @@ def test_origin_treaty_bronze_capture_checksums_and_manifest_input(
         output_dir=bronze_dir,
         agreement_slug="eu_tableland",
         display_name="EU Tableland Agreement",
+        source_url="https://example.test/eu-tableland-origin",
+        source_title="EU Tableland Origin Protocol",
+        parser_profile="generic",
     )
     manifest_path = bronze_dir / "origin_treaty_manifest.json"
     write_origin_treaty_manifest(manifest, manifest_path)
@@ -476,6 +557,10 @@ def test_origin_treaty_bronze_capture_checksums_and_manifest_input(
     expected_checksum = hashlib.sha256(source_bytes).hexdigest()
     assert manifest.sources[0].sha256 == expected_checksum
     assert Path(manifest.sources[0].captured_path).read_bytes() == source_bytes
+    assert manifest.sources[0].source_url == "https://example.test/eu-tableland-origin"
+    assert manifest.sources[0].source_title == "EU Tableland Origin Protocol"
+    assert manifest.sources[0].parser_profile == "generic"
+    assert manifest.sources[0].content_type == "text/plain"
 
     completed = subprocess.run(
         [
@@ -503,6 +588,153 @@ def test_origin_treaty_bronze_capture_checksums_and_manifest_input(
     assert treaty["psr_rules"][0]["hs_range"] == "ex 620120-620190"
     assert treaty["psr_rules"][0]["citation_anchor"] == "row-6201"
     assert treaty["coverage"]["status"] == "partial"
+
+
+def test_origin_treaty_official_source_manifest_is_valid() -> None:
+    """Checked-in official source manifest carries per-source parser profiles."""
+    manifest = load_origin_treaty_source_specs(OFFICIAL_SOURCE_MANIFEST)
+
+    assert manifest.source_family == "origin_treaty_official_sources"
+    assert len(manifest.sources) >= 6
+    assert {source.agreement_slug for source in manifest.sources} >= {
+        "ceta",
+        "eu_japan",
+        "pem_2023",
+        "uk_eu",
+    }
+    assert all(source.url.startswith("https://") for source in manifest.sources)
+    assert all(source.parser_profile for source in manifest.sources)
+
+
+@pytest.mark.asyncio
+async def test_origin_treaty_url_capture_downloads_source_specs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """URL capture downloads official sources and records HTTP metadata."""
+
+    async def fake_get(self: httpx.AsyncClient, url: str) -> httpx.Response:
+        assert self.headers["User-Agent"] == "test-agent"
+        request = httpx.Request("GET", url)
+        return httpx.Response(
+            200,
+            content=b"<html><body>Official treaty source</body></html>",
+            headers={"content-type": "text/html; charset=utf-8"},
+            request=request,
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    manifest = await capture_origin_treaty_source_urls(
+        source_specs=[
+            OriginTreatySourceSpec(
+                url="https://example.test/ceta",
+                agreement_slug="ceta",
+                display_name="CETA",
+                parser_profile="ceta",
+                source_title="Comprehensive Economic and Trade Agreement",
+                filename="ceta-official.html",
+            )
+        ],
+        output_dir=tmp_path / "bronze",
+        user_agent="test-agent",
+    )
+
+    captured = manifest.sources[0]
+    captured_path = Path(captured.captured_path)
+    assert captured.source_path == "https://example.test/ceta"
+    assert captured.source_url == "https://example.test/ceta"
+    assert captured.agreement_slug == "ceta"
+    assert captured.display_name == "CETA"
+    assert captured.parser_profile == "ceta"
+    assert captured.content_type == "text/html; charset=utf-8"
+    assert captured_path.name.startswith("ceta-official_")
+    assert captured_path.suffix == ".html"
+    assert captured_path.read_bytes() == b"<html><body>Official treaty source</body></html>"
+
+
+@pytest.mark.asyncio
+async def test_origin_treaty_url_capture_rejects_empty_sources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """URL capture fails closed when an official source returns no bytes."""
+
+    async def fake_get(self: httpx.AsyncClient, url: str) -> httpx.Response:
+        request = httpx.Request("GET", url)
+        return httpx.Response(
+            200,
+            content=b"",
+            headers={"content-type": "text/html; charset=utf-8"},
+            request=request,
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    with pytest.raises(ValueError, match="returned no content"):
+        await capture_origin_treaty_source_urls(
+            source_specs=[OriginTreatySourceSpec(url="https://example.test/empty")],
+            output_dir=tmp_path / "bronze",
+        )
+
+
+def test_origin_treaty_bronze_manifest_supports_mixed_parser_profiles(
+    tmp_path: Path,
+) -> None:
+    """Silver CLI applies per-source parser profiles from one bronze manifest."""
+    bronze_dir = tmp_path / "bronze"
+    ceta_manifest = capture_origin_treaty_sources(
+        source_paths=[PROFILE_FIXTURES["ceta"][0]],
+        output_dir=bronze_dir,
+        agreement_slug="ceta",
+        display_name="CETA",
+        parser_profile="ceta",
+    )
+    japan_manifest = capture_origin_treaty_sources(
+        source_paths=[PROFILE_FIXTURES["eu-japan"][0]],
+        output_dir=bronze_dir,
+        agreement_slug="eu_japan",
+        display_name="EU-Japan Economic Partnership Agreement",
+        parser_profile="eu-japan",
+    )
+    manifest = OriginTreatyBronzeManifest(
+        sources=[*ceta_manifest.sources, *japan_manifest.sources]
+    )
+    manifest_path = bronze_dir / "origin_treaty_manifest.json"
+    write_origin_treaty_manifest(manifest, manifest_path)
+    output_path = tmp_path / "origin_treaties" / "agreements.json"
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "tools/content_ingest/silver/normalize_origin_treaties.py",
+            "--bronze-manifest",
+            str(manifest_path),
+            "--output",
+            str(output_path),
+            "--corpus-version",
+            "mixed-profile-bronze-test",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert '"source_family": "origin_treaty"' in completed.stdout
+    payload = json.loads(output_path.read_text(encoding="utf-8"))
+    agreements = {
+        agreement["metadata"]["slug"]: agreement
+        for agreement in payload["agreements"]
+    }
+    assert set(agreements) == {"ceta", "eu_japan"}
+    assert agreements["ceta"]["coverage"]["status"] == "full"
+    assert agreements["eu_japan"]["coverage"]["status"] == "full"
+    assert agreements["ceta"]["psr_rules"][0]["citation_anchor"] == "ceta-row-1604"
+    assert (
+        agreements["eu_japan"]["psr_rules"][0]["citation_anchor"]
+        == "japan-row-8703"
+    )
 
 
 def test_origin_treaty_silver_quality_gate_blocks_low_coverage(
