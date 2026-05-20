@@ -16,6 +16,7 @@ from customs_assistant.batch.models import (
     ItemStatus,
     JobStatus,
     ProcessedLineItem,
+    SupportingDocContext,
     UploadedInvoice,
 )
 from customs_assistant.batch.ocr import DocumentExtractor
@@ -25,6 +26,86 @@ from customs_assistant.core.config import get_settings
 from customs_assistant.core.session import CustomsAssistant
 
 logger = logging.getLogger(__name__)
+
+
+_SUPPORTING_CONTEXT_LIST_FIELDS = (
+    "origin_certificates",
+    "supplier_declarations",
+    "bom_components",
+    "input_hs_codes",
+    "origin_evidence",
+    "origin_citations",
+    "direct_transport_evidence",
+    "material_specs",
+    "technical_details",
+    "intended_use_notes",
+)
+
+_SUPPORTING_CONTEXT_SCALAR_FIELDS = (
+    "seller_country",
+    "exporter_country",
+    "manufacturer_country",
+    "country_of_dispatch",
+    "country_of_origin",
+    "claimed_origin_country",
+    "exw_price",
+    "shipping_route",
+    "direct_transport_hint",
+    "incoterm_mentioned",
+    "freight_to_eu_border",
+    "freight_internal_eu",
+    "freight_total",
+    "freight_split_detected",
+    "insurance_cost",
+    "buyer_seller_related",
+    "royalties_or_license_fees",
+    "assists_or_tooling",
+)
+
+
+def merge_supporting_context(
+    extracted: SupportingDocContext | None,
+    deterministic: SupportingDocContext | None,
+) -> SupportingDocContext | None:
+    """Merge deterministic document evidence into LLM-extracted context.
+
+    Args:
+        extracted: Context extracted by the LLM from verified document text.
+        deterministic: Context extracted by the document reconciler.
+
+    Returns:
+        Merged supporting context, or None when both inputs are absent.
+    """
+
+    if extracted is None:
+        return deterministic
+    if deterministic is None:
+        return extracted
+
+    merged = extracted.model_dump(mode="python")
+    deterministic_data = deterministic.model_dump(mode="python", exclude_none=True)
+
+    for field_name in _SUPPORTING_CONTEXT_LIST_FIELDS:
+        existing_values = list(merged.get(field_name) or [])
+        seen = {repr(item) for item in existing_values}
+        for item in deterministic_data.get(field_name) or []:
+            key = repr(item)
+            if key not in seen:
+                existing_values.append(item)
+                seen.add(key)
+        merged[field_name] = existing_values
+
+    for field_name in _SUPPORTING_CONTEXT_SCALAR_FIELDS:
+        value = deterministic_data.get(field_name)
+        if value is not None and merged.get(field_name) in (None, "", []):
+            merged[field_name] = value
+
+    raw_parts = [
+        deterministic.raw_summary or "",
+        extracted.raw_summary or "",
+    ]
+    merged["raw_summary"] = "\n\n".join(part for part in raw_parts if part)[:3000] or None
+    return SupportingDocContext.model_validate(merged)
 
 
 class BatchProcessor:
@@ -212,8 +293,15 @@ class BatchProcessor:
                 job_supporting_context = await self.valuator.extract_supporting_context(
                     ctx_for_support
                 )
+                job_supporting_context = merge_supporting_context(
+                    job_supporting_context,
+                    invoice.supporting_context,
+                )
                 with self._lock:
                     job.supporting_context = job_supporting_context
+            elif invoice.supporting_context is not None:
+                with self._lock:
+                    job.supporting_context = invoice.supporting_context
 
             with self._lock:
                 job.total_items = len(raw_items)

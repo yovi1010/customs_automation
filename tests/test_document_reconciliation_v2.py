@@ -275,6 +275,7 @@ def test_confirmed_batch_context_includes_all_available_ocr_documents():
         "field_document_role": "Supporting transport",
         "field_goods_candidate_1": "Zitrusfrüchte",
         "field_goods_candidate_1_decision": "ignore",
+        "field_origin_context": '{"origin_certificates": [{"cert_type": "EUR.1"}]}',
     }
     primary_ocr = """
     <table>
@@ -282,7 +283,7 @@ def test_confirmed_batch_context_includes_all_available_ocr_documents():
     </table>
     """
 
-    context, active_file_id = _build_verified_documents_context(
+    context, active_file_id, bundle = _build_verified_documents_context(
         files,
         form,
         FREIGHT_INVOICE_TEXT,
@@ -290,8 +291,63 @@ def test_confirmed_batch_context_includes_all_available_ocr_documents():
     )
 
     assert active_file_id == 2
+    assert bundle.primary_goods_document == "commercial_invoice.pdf"
     assert "--- commercial_invoice.pdf ---" in context
     assert "--- freight_invoice.pdf ---" in context
+    assert "=== Shipment Evidence Bundle ===" in context
+    assert "PRIMARY GOODS DOCUMENT: commercial_invoice.pdf" in context
     assert "Fresh oranges" in context
     assert "GOODS CANDIDATE 1: Zitrusfrüchte" in context
     assert "GOODS CANDIDATE 1 DECISION: ignore" in context
+    assert "ORIGIN CONTEXT:" not in context
+
+
+def test_confirmed_batch_bundle_carries_origin_context_from_all_documents():
+    from app.main import _build_verified_documents_context
+
+    files = [
+        {
+            "id": 1,
+            "filename": "commercial_invoice.pdf",
+            "is_primary": True,
+        },
+        {
+            "id": 2,
+            "filename": "eur1.pdf",
+            "is_primary": False,
+        },
+    ]
+    primary_ocr = """
+    Commercial Invoice
+    Product Fresh oranges
+    Quantity 100 cartons
+    Unit price 12.00 EUR
+    Goods value 1.200,00 EUR
+    """
+    origin_doc = """
+    Movement Certificate EUR.1
+    Country of origin: Norway
+    Country of dispatch: Norway
+    Goods transported directly under a single transport document.
+    """
+
+    context, active_file_id, bundle = _build_verified_documents_context(
+        files,
+        {"document_file_id": "1", "document_filename": "commercial_invoice.pdf"},
+        primary_ocr,
+        {2: origin_doc},
+    )
+    origin_context = bundle.origin_supporting_context()
+
+    assert active_file_id == 1
+    assert origin_context["claimed_origin_country"] == "Norway"
+    assert origin_context["country_of_dispatch"] == "Norway"
+    assert origin_context["origin_certificates"] == [
+            {
+                "cert_type": "EUR.1",
+                "details": "Movement Certificate EUR.1",
+                "citation": "eur1.pdf line 1",
+            }
+        ]
+    assert "SHIPMENT ORIGIN PROOF: EUR.1" in context
+    assert "SHIPMENT DIRECT TRANSPORT EVIDENCE:" in context

@@ -3,8 +3,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from customs_assistant.batch.models import UploadedInvoice
+from customs_assistant.batch.models import SupportingDocContext, UploadedInvoice
 from customs_assistant.batch.ocr import DocumentExtractor
+from customs_assistant.batch.processor import merge_supporting_context
 from customs_assistant.core.config import get_settings
 
 
@@ -184,3 +185,41 @@ async def test_rejected_transport_goods_candidate_is_not_reintroduced():
         items, _invoice_date = await extractor.extract_items(invoice)
 
     assert items == []
+
+
+def test_deterministic_supporting_context_is_merged_with_llm_context():
+    """Document reconciliation facts survive sparse LLM context extraction."""
+
+    extracted = SupportingDocContext(
+        origin_certificates=[],
+        country_of_origin=None,
+        raw_summary="LLM summary",
+    )
+    deterministic = SupportingDocContext(
+        origin_certificates=[
+            {
+                "cert_type": "EUR.1",
+                "details": "Movement Certificate EUR.1",
+                "citation": "eur1.pdf line 2",
+            }
+        ],
+        claimed_origin_country="Norway",
+        country_of_dispatch="Norway",
+        direct_transport_hint=True,
+        direct_transport_evidence=[
+            "Goods transported directly under a single transport document."
+        ],
+        raw_summary="Deterministic summary",
+    )
+
+    merged = merge_supporting_context(extracted, deterministic)
+
+    assert merged is not None
+    assert merged.origin_certificates == deterministic.origin_certificates
+    assert merged.claimed_origin_country == "Norway"
+    assert merged.country_of_dispatch == "Norway"
+    assert merged.direct_transport_hint is True
+    assert merged.direct_transport_evidence == [
+        "Goods transported directly under a single transport document."
+    ]
+    assert merged.raw_summary.startswith("Deterministic summary")

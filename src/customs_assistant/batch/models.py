@@ -390,6 +390,7 @@ class UploadedInvoice(BaseModel):
     raw_content: bytes
     additional_context: str | None = None  # User-provided context (emails, instructions)
     supporting_docs_context: str | None = None  # Full context incl. transport/other docs (for supporting context extraction)
+    supporting_context: SupportingDocContext | None = None  # Deterministic context from document reconciliation
     upload_timestamp: datetime = Field(default_factory=datetime.now)
     ocr_verified: bool = False  # Whether OCR text was verified by user
     transport_data: dict[str, Any] | None = None  # Extracted transport invoice data (from Layer 2 ingestion)

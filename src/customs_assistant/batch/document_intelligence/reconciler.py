@@ -304,7 +304,9 @@ class DocumentReconciler:
         primary_names = {document.filename for document in inputs if document.is_primary}
         for record in records:
             if record.filename in primary_names and record.role != DocumentRole.IGNORE:
-                return record if record.role == DocumentRole.PRIMARY_GOODS_INVOICE else None
+                if record.role == DocumentRole.SUPPORTING_TRANSPORT:
+                    return None
+                return record
         return None
 
     def _merge_goods_candidates(
