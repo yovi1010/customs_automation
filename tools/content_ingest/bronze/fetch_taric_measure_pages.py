@@ -27,6 +27,8 @@ def build_taric_measures_url(
     area: str = "",
     measure_type: str = "",
     additional_code: str = "",
+    order_number: str = "",
+    regulation: str = "",
 ) -> str:
     """Build an official DDS2 TARIC measures consultation URL.
 
@@ -37,6 +39,8 @@ def build_taric_measures_url(
         area: Optional geographical-area filter.
         measure_type: Optional measure-type filter.
         additional_code: Optional TARIC additional-code filter.
+        order_number: Optional quota order-number filter.
+        regulation: Optional regulation filter.
 
     Returns:
         Fully qualified TARIC measures URL.
@@ -57,8 +61,8 @@ def build_taric_measures_url(
         "search_text": "goods",
         "textSearch": "",
         "LangDescr": language,
-        "OrderNum": "",
-        "Regulation": "",
+        "OrderNum": order_number,
+        "Regulation": regulation,
         "measStartDat": "",
         "measEndDat": "",
         "DatePicker": simulation_date.strftime("%d-%m-%Y"),
@@ -71,6 +75,11 @@ async def fetch_taric_measure_page(
     taric_code: str,
     simulation_date: date,
     language: str,
+    area: str = "",
+    measure_type: str = "",
+    additional_code: str = "",
+    order_number: str = "",
+    regulation: str = "",
 ) -> tuple[str, str]:
     """Fetch one raw TARIC measures page.
 
@@ -79,6 +88,11 @@ async def fetch_taric_measure_page(
         taric_code: TARIC/CN code to query.
         simulation_date: TARIC simulation date.
         language: DDS language code.
+        area: Optional geographical-area filter.
+        measure_type: Optional measure-type filter.
+        additional_code: Optional TARIC additional-code filter.
+        order_number: Optional quota order-number filter.
+        regulation: Optional regulation filter.
 
     Returns:
         Tuple of ``(url, response_text)``.
@@ -87,7 +101,16 @@ async def fetch_taric_measure_page(
         httpx.HTTPStatusError: If the official site returns an error status.
     """
 
-    url = build_taric_measures_url(taric_code, simulation_date, language)
+    url = build_taric_measures_url(
+        taric_code,
+        simulation_date,
+        language,
+        area=area,
+        measure_type=measure_type,
+        additional_code=additional_code,
+        order_number=order_number,
+        regulation=regulation,
+    )
     response = await client.get(url)
     response.raise_for_status()
     return url, response.text
@@ -98,6 +121,11 @@ async def fetch_many(
     simulation_date: date,
     language: str,
     output_dir: Path,
+    area: str = "",
+    measure_type: str = "",
+    additional_code: str = "",
+    order_number: str = "",
+    regulation: str = "",
 ) -> list[dict[str, object]]:
     """Fetch several raw TARIC measures pages.
 
@@ -106,6 +134,11 @@ async def fetch_many(
         simulation_date: TARIC simulation date.
         language: DDS language code.
         output_dir: Destination directory for HTML and metadata.
+        area: Optional geographical-area filter.
+        measure_type: Optional measure-type filter.
+        additional_code: Optional TARIC additional-code filter.
+        order_number: Optional quota order-number filter.
+        regulation: Optional regulation filter.
 
     Returns:
         Bronze metadata records for fetched pages.
@@ -121,12 +154,37 @@ async def fetch_many(
                 taric_code=taric_code,
                 simulation_date=simulation_date,
                 language=language,
+                area=area,
+                measure_type=measure_type,
+                additional_code=additional_code,
+                order_number=order_number,
+                regulation=regulation,
             )
             stem = f"taric_measures_{taric_code}_{language}_{simulation_date:%Y%m%d}"
             html_path = output_dir / f"{stem}.html"
             html_path.write_text(html, encoding="utf-8")
             metadata.append(
                 {
+                    "source_family": "taric_official_measures",
+                    "source_metadata": {
+                        "source_family": "taric_official_measures",
+                        "source_file": str(html_path),
+                        "source_url": url,
+                        "source_title": f"DDS2 TARIC measures for {taric_code}",
+                        "language": language,
+                        "checksum_sha256": _sha256_text(html),
+                        "fetched_at": datetime.now(UTC).isoformat(),
+                        "query": {
+                            "taric_code": taric_code,
+                            "simulation_date": simulation_date.isoformat(),
+                            "language": language,
+                            "area": area,
+                            "measure_type": measure_type,
+                            "additional_code": additional_code,
+                            "order_number": order_number,
+                            "regulation": regulation,
+                        },
+                    },
                     "taric_code": taric_code,
                     "language": language,
                     "simulation_date": simulation_date.isoformat(),
@@ -150,6 +208,11 @@ def main() -> int:
     parser.add_argument("--taric-code", action="append", required=True)
     parser.add_argument("--simulation-date", required=True, help="YYYY-MM-DD")
     parser.add_argument("--language", default="en")
+    parser.add_argument("--area", default="")
+    parser.add_argument("--measure-type", default="")
+    parser.add_argument("--additional-code", default="")
+    parser.add_argument("--order-number", default="")
+    parser.add_argument("--regulation", default="")
     parser.add_argument("--output-dir", required=True)
     args = parser.parse_args()
 
@@ -159,6 +222,11 @@ def main() -> int:
             simulation_date=date.fromisoformat(args.simulation_date),
             language=args.language,
             output_dir=Path(args.output_dir),
+            area=args.area,
+            measure_type=args.measure_type,
+            additional_code=args.additional_code,
+            order_number=args.order_number,
+            regulation=args.regulation,
         )
     )
     metadata_path = Path(args.output_dir) / "metadata.json"

@@ -103,6 +103,7 @@ def _combine_reports(reports: list[TaricMeasureImportReport]) -> dict[str, objec
         "geographical_exclusion_count": sum(
             report.geographical_exclusion_count for report in reports
         ),
+        "source_metadata_count": sum(report.source_metadata_count for report in reports),
         "missing_regulation_count": sum(report.missing_regulation_count for report in reports),
         "missing_oj_reference_count": sum(
             report.missing_oj_reference_count for report in reports

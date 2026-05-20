@@ -293,6 +293,130 @@ def _collect_condition_payloads(data: JsonMapping) -> list[object]:
     return payloads
 
 
+def _source_query_values(data: JsonMapping) -> dict[str, str]:
+    query_paths: dict[str, tuple[JsonPath, ...]] = {
+        "taric_code": ("taric_code", "taricCode", "Taric", "goods_nomenclature_code"),
+        "simulation_date": ("simulation_date", "simulationDate", "SimDate", "DatePicker"),
+        "language": ("language", "Lang", "lang"),
+        "area": ("area", "Area", "geographical_area_id"),
+        "measure_type": ("measure_type", "measureType", "MeasType"),
+        "additional_code": ("additional_code", "additionalCode", "AdditionalCode"),
+        "order_number": ("order_number", "orderNumber", "OrderNum"),
+        "regulation": ("regulation", "Regulation", "regulation_id"),
+        "start_publication": ("start_publication", "startPublication", "StartPub"),
+        "end_publication": ("end_publication", "endPublication", "EndPub"),
+        "measure_start_date": ("measure_start_date", "measureStartDate", "measStartDat"),
+        "measure_end_date": ("measure_end_date", "measureEndDate", "measEndDat"),
+    }
+    query: dict[str, str] = {}
+    for key, paths in query_paths.items():
+        value = _first_text(data, paths)
+        if value is not None:
+            query[key] = value
+    return query
+
+
+def _extract_source_metadata_values(data: JsonMapping) -> dict[str, object]:
+    metadata: dict[str, object] = {}
+
+    for nested_key in ("source_metadata", "sourceMetadata", "provenance"):
+        nested = _as_mapping(data.get(nested_key))
+        if nested is not None:
+            metadata.update(_extract_source_metadata_values(nested))
+
+    source_payload = _as_mapping(data.get("source"))
+    if source_payload is not None:
+        metadata.update(_extract_source_metadata_values(source_payload))
+
+    field_paths: dict[str, tuple[JsonPath, ...]] = {
+        "source_family": ("source_family", "sourceFamily"),
+        "source": ("source", "source_label", "sourceLabel", "label"),
+        "source_file": ("source_file", "sourceFile", "path", "file", "filename"),
+        "source_url": ("source_url", "sourceUrl", "url", "uri"),
+        "source_title": ("source_title", "sourceTitle", "title"),
+        "language": ("language", "Lang", "lang"),
+        "fetched_at": ("fetched_at", "fetchedAt", "retrieved_at", "retrievedAt", "captured_at", "capturedAt"),
+        "checksum_sha256": ("checksum_sha256", "checksumSha256", "sha256", "checksum"),
+    }
+    for key, paths in field_paths.items():
+        value = _first_text(data, paths)
+        if value is not None:
+            metadata[key] = value
+
+    query: dict[str, str] = {}
+    existing_query = _as_mapping(data.get("query"))
+    if existing_query is not None:
+        query.update(_source_query_values(existing_query))
+    request_payload = _as_mapping(data.get("request"))
+    if request_payload is not None:
+        query.update(_source_query_values(request_payload))
+    filters_payload = _as_mapping(data.get("filters"))
+    if filters_payload is not None:
+        query.update(_source_query_values(filters_payload))
+    query.update(_source_query_values(data))
+    if query:
+        existing = metadata.get("query")
+        if isinstance(existing, dict):
+            query = {**{str(key): str(value) for key, value in existing.items()}, **query}
+        metadata["query"] = query
+
+    return metadata
+
+
+class TaricMeasureSourceMetadata(BaseModel):
+    """Source and fetch provenance for normalized TARIC measure records.
+
+    Args:
+        source_family: Source family identifier for content lineage.
+        source: Human-readable source label supplied by the input payload.
+        source_record_index: Zero-based record index in the source payload.
+        source_file: Local file path or captured bronze artifact path.
+        source_url: Official source URL, when available.
+        source_title: Human-readable source title.
+        language: Source language code.
+        fetched_at: Timestamp when the source was captured.
+        checksum_sha256: SHA-256 checksum of the captured source.
+        query: Fetch or extraction query parameters used to produce the source.
+    """
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    source_family: str = Field(
+        default="taric_official_measures",
+        validation_alias=AliasChoices("source_family", "sourceFamily"),
+    )
+    source: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("source", "source_label", "sourceLabel", "label"),
+    )
+    source_record_index: int | None = Field(
+        default=None,
+        validation_alias=AliasChoices("source_record_index", "sourceRecordIndex", "record_index"),
+    )
+    source_file: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("source_file", "sourceFile", "path", "file", "filename"),
+    )
+    source_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("source_url", "sourceUrl", "url", "uri"),
+    )
+    source_title: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("source_title", "sourceTitle", "title"),
+    )
+    language: str | None = Field(default=None, validation_alias=AliasChoices("language", "Lang", "lang"))
+    fetched_at: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("fetched_at", "fetchedAt", "retrieved_at", "retrievedAt"),
+    )
+    checksum_sha256: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("checksum_sha256", "checksumSha256", "sha256", "checksum"),
+    )
+    query: dict[str, str] = Field(default_factory=dict)
+
+
 class TaricMeasureConditionFixture(BaseModel):
     """Document, certificate, or licence condition for a TARIC measure.
 
@@ -514,8 +638,14 @@ class StructuredTaricMeasureRecord(BaseModel):
         excluded_countries: Countries excluded from a broad geographical-area measure.
         additional_code_type_id: TARIC additional-code type.
         additional_code: TARIC additional code, often required for ADD/CVD.
+        additional_taric_code: Declaration-ready TARIC additional code.
         additional_code_description: Additional-code or manufacturer description.
         manufacturer_name: Manufacturer/exporter covered by an ADD/CVD additional code.
+        add_cvd_exposure: Whether this record is an ADD/CVD exposure.
+        quota_exposure: Whether this record is a quota exposure.
+        risk_category: Declaration-facing risk category for this measure.
+        manufacturer_required: Whether manufacturer/additional-code review is required.
+        proof_required: Whether proof/certificate evidence is required.
         valid_from: Measure validity start date.
         valid_to: Measure validity end date.
         duty_expression: Raw duty expression text.
@@ -529,6 +659,7 @@ class StructuredTaricMeasureRecord(BaseModel):
         document_description: Human-readable document or licence text.
         licence_required: Whether the measure requires a licence document.
         conditions: Additional measure condition records.
+        source_metadata: Source and fetch provenance for this record.
     """
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
@@ -596,6 +727,10 @@ class StructuredTaricMeasureRecord(BaseModel):
         default=None,
         validation_alias=AliasChoices("additional_code", "additionalCode", "additional_code_id", "additionalCodeId"),
     )
+    additional_taric_code: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("additional_taric_code", "additionalTaricCode"),
+    )
     additional_code_description: str | None = Field(
         default=None,
         validation_alias=AliasChoices(
@@ -607,6 +742,26 @@ class StructuredTaricMeasureRecord(BaseModel):
     manufacturer_name: str | None = Field(
         default=None,
         validation_alias=AliasChoices("manufacturer_name", "manufacturerName", "exporter_name"),
+    )
+    add_cvd_exposure: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("add_cvd_exposure", "addCvdExposure"),
+    )
+    quota_exposure: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("quota_exposure", "quotaExposure"),
+    )
+    risk_category: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("risk_category", "riskCategory"),
+    )
+    manufacturer_required: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("manufacturer_required", "manufacturerRequired"),
+    )
+    proof_required: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("proof_required", "proofRequired"),
     )
     valid_from: str | None = Field(
         default=None,
@@ -683,6 +838,10 @@ class StructuredTaricMeasureRecord(BaseModel):
         default_factory=list,
         validation_alias=AliasChoices("conditions", "documents", "measure_conditions", "measureConditions"),
     )
+    source_metadata: TaricMeasureSourceMetadata | None = Field(
+        default=None,
+        validation_alias=AliasChoices("source_metadata", "sourceMetadata"),
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -710,6 +869,10 @@ class StructuredTaricMeasureRecord(BaseModel):
         measure_type = _first_mapping(normalized, (("measureType",), ("measure_type",)))
         geographical_area = _first_mapping(normalized, (("geographicalArea",), ("geographical_area",)))
         additional_code = _first_mapping(normalized, (("additionalCode",), ("additional_code",)))
+        additional_code_type = _first_mapping(
+            normalized,
+            (("additionalCodeType",), ("additional_code_type",), ("additionalCode", "type")),
+        )
         quota = _first_mapping(normalized, (("quota",), ("quotaOrderNumber",), ("quotaDefinition",)))
         regulation = _first_mapping(
             normalized,
@@ -723,6 +886,15 @@ class StructuredTaricMeasureRecord(BaseModel):
         goods = _first_mapping(normalized, (("goodsNomenclature",), ("goods_nomenclature",)))
         validity = _first_mapping(normalized, (("validity",), ("validityPeriod",), ("validity_period",)))
         duty = _first_value(normalized, ("dutyExpression", "duty_expression", "dutyRate", "duty_rate"))
+        document = _first_mapping(
+            normalized,
+            (
+                ("document",),
+                ("certificate",),
+                ("requiredDocument",),
+                ("required_document",),
+            ),
+        )
 
         _set_first_text(normalized, "measure_sid", normalized, ("measure_sid", "measureSid", "sid", "measureSidId"))
         if measure_type is not None:
@@ -787,6 +959,13 @@ class StructuredTaricMeasureRecord(BaseModel):
         )
         if excluded_countries:
             normalized["excluded_countries"] = excluded_countries
+        if additional_code_type is not None:
+            _set_first_text(
+                normalized,
+                "additional_code_type_id",
+                additional_code_type,
+                ("id", "typeId", "code", "additionalCodeTypeId", "additional_code_type_id"),
+            )
         if additional_code is not None:
             _set_first_text(
                 normalized,
@@ -818,6 +997,13 @@ class StructuredTaricMeasureRecord(BaseModel):
                     ("manufacturer", "name"),
                     ("exporter", "name"),
                 ),
+            )
+        else:
+            _set_first_text(
+                normalized,
+                "additional_code",
+                normalized,
+                ("additionalCode", "additional_code", "additionalCodeId", "additional_code_id"),
             )
         if quota is not None:
             _set_first_text(
@@ -862,6 +1048,45 @@ class StructuredTaricMeasureRecord(BaseModel):
             oj_ref = _format_oj_reference(regulation)
             if oj_ref and normalized.get("regulation_oj_ref") in (None, ""):
                 normalized["regulation_oj_ref"] = oj_ref
+        if document is not None:
+            _set_first_text(
+                normalized,
+                "document_type_code",
+                document,
+                (
+                    "document_type_code",
+                    "documentTypeCode",
+                    "certificate_type_code",
+                    "certificateTypeCode",
+                    "typeCode",
+                    "type",
+                ),
+            )
+            _set_first_text(
+                normalized,
+                "document_code",
+                document,
+                (
+                    "document_code",
+                    "documentCode",
+                    "certificate_code",
+                    "certificateCode",
+                    "code",
+                    "id",
+                ),
+            )
+            _set_first_text(
+                normalized,
+                "document_description",
+                document,
+                (
+                    "description",
+                    "text",
+                    "documentDescription",
+                    "certificateDescription",
+                    "name",
+                ),
+            )
         if validity is not None:
             _set_first_text(
                 normalized,
@@ -945,6 +1170,7 @@ class TaricMeasureImportReport(BaseModel):
         quota_metadata_count: Quota records carrying order, balance, or unit metadata.
         geographical_group_member_count: Total normalized country members in group scopes.
         geographical_exclusion_count: Total normalized excluded countries.
+        source_metadata_count: Records carrying source/fetch provenance.
         missing_regulation_count: Records without regulation ID.
         missing_oj_reference_count: Records without OJ reference.
         missing_validity_start_count: Records without validity start date.
@@ -970,6 +1196,7 @@ class TaricMeasureImportReport(BaseModel):
     quota_metadata_count: int = 0
     geographical_group_member_count: int = 0
     geographical_exclusion_count: int = 0
+    source_metadata_count: int = 0
     missing_regulation_count: int = 0
     missing_oj_reference_count: int = 0
     missing_validity_start_count: int = 0
@@ -987,6 +1214,57 @@ class TaricMeasureNormalizationResult(BaseModel):
 
     records: list[dict[str, object]] = Field(default_factory=list)
     report: TaricMeasureImportReport
+
+
+def _source_metadata_from_payload(
+    payload: object,
+    source: str | None,
+) -> TaricMeasureSourceMetadata | None:
+    values: dict[str, object] = {}
+    payload_mapping = _as_mapping(payload)
+    if payload_mapping is not None:
+        values.update(_extract_source_metadata_values(payload_mapping))
+    if source:
+        values.setdefault("source", source)
+        values.setdefault("source_file", source)
+    if not values:
+        return None
+    return TaricMeasureSourceMetadata.model_validate(values)
+
+
+def _record_source_metadata(
+    item: JsonMapping,
+    *,
+    base: TaricMeasureSourceMetadata | None,
+    source: str | None,
+    index: int,
+) -> TaricMeasureSourceMetadata | None:
+    values: dict[str, object] = base.model_dump(mode="json", exclude_none=True) if base else {}
+    base_query = values.get("query") if isinstance(values.get("query"), dict) else {}
+
+    record_values = _extract_source_metadata_values(item)
+    nested_measure = _first_mapping(item, (("measure",), ("measureRecord",), ("measure_record",)))
+    if nested_measure is not None:
+        record_values.update(_extract_source_metadata_values(nested_measure))
+
+    record_query = record_values.pop("query", {})
+    if isinstance(record_query, dict):
+        values["query"] = {
+            **{str(key): str(value) for key, value in base_query.items()},
+            **{str(key): str(value) for key, value in record_query.items()},
+        }
+    elif base_query:
+        values["query"] = {str(key): str(value) for key, value in base_query.items()}
+
+    values.update(record_values)
+    if source:
+        values.setdefault("source", source)
+        values.setdefault("source_file", source)
+    values["source_record_index"] = index
+
+    if len(values) == 1:
+        return None
+    return TaricMeasureSourceMetadata.model_validate(values)
 
 
 def discover_structured_taric_measure_files(data_dir: Path) -> list[Path]:
@@ -1206,6 +1484,27 @@ def measure_metadata_kind(record: StructuredTaricMeasureRecord) -> Literal["quot
     return "restriction"
 
 
+def measure_risk_category(record: StructuredTaricMeasureRecord) -> Literal["add_cvd", "quota", "licence", "restriction", "other"]:
+    """Return the declaration-facing risk category for a TARIC measure.
+
+    Args:
+        record: Structured TARIC measure record.
+
+    Returns:
+        Stable risk category used by review UI and exports.
+    """
+
+    if record.measure_type_id in ADD_CVD_MEASURE_TYPES:
+        return "add_cvd"
+    if record.measure_type_id in QUOTA_MEASURE_TYPES or record.quota_order_number:
+        return "quota"
+    if licence_required(record):
+        return "licence"
+    if record.measure_type_id in PROHIBITION_MEASURE_TYPES:
+        return "restriction"
+    return "other"
+
+
 def normalize_additional_code(record: StructuredTaricMeasureRecord) -> str | None:
     """Return the declaration-ready TARIC additional code.
 
@@ -1216,6 +1515,9 @@ def normalize_additional_code(record: StructuredTaricMeasureRecord) -> str | Non
         Normalized additional code, combining type and code when fixtures split them.
     """
 
+    if record.additional_taric_code:
+        normalized = re.sub(r"\s+", "", record.additional_taric_code.strip().upper())
+        return normalized or None
     if not record.additional_code:
         return None
     code = record.additional_code.strip().upper()
@@ -1236,7 +1538,8 @@ def manufacturer_required(record: StructuredTaricMeasureRecord) -> bool:
     """
 
     return bool(
-        record.measure_type_id in ADD_CVD_MEASURE_TYPES
+        record.manufacturer_required
+        or record.measure_type_id in ADD_CVD_MEASURE_TYPES
         or record.manufacturer_name
         or record.additional_code_description
     )
@@ -1291,7 +1594,8 @@ def proof_required(record: StructuredTaricMeasureRecord) -> bool:
         if text
     )
     return bool(
-        record.document_code
+        record.proof_required
+        or record.document_code
         or record.document_type_code
         or record.licence_required
         or _looks_like_proof(top_level_text)
@@ -1382,6 +1686,93 @@ def condition_metadata(record: StructuredTaricMeasureRecord) -> list[dict[str, M
     return payloads
 
 
+def _source_metadata_payload(
+    source_metadata: TaricMeasureSourceMetadata | None,
+) -> dict[str, MeasureMetadataValue] | None:
+    if source_metadata is None:
+        return None
+    payload = source_metadata.model_dump(mode="json", exclude_none=True)
+    if payload.get("query") == {}:
+        payload.pop("query")
+    return {key: value for key, value in payload.items() if value not in (None, "", {})}
+
+
+def _country_applicability(record: StructuredTaricMeasureRecord) -> dict[str, MeasureMetadataValue]:
+    members = [
+        country
+        for country in (normalize_country_code(country) for country in record.geographical_area_members)
+        if country is not None
+    ]
+    excluded = [
+        country
+        for country in (normalize_country_code(country) for country in record.excluded_countries)
+        if country is not None
+    ]
+    normalized_area = normalize_country_code(record.geographical_area_id)
+    return {
+        "geographical_area_id": record.geographical_area_id,
+        "normalized_geographical_area_id": normalized_area,
+        "geographical_area_description": record.geographical_area_description,
+        "members": members,
+        "excluded_countries": excluded,
+        "applies_to_all_countries": normalized_area is None and not members,
+    }
+
+
+def normalized_measure_record_payload(
+    record: StructuredTaricMeasureRecord,
+    source_metadata: TaricMeasureSourceMetadata | None,
+) -> dict[str, object]:
+    """Build the canonical JSON payload for ``official_measures.json``.
+
+    Args:
+        record: Validated TARIC measure record.
+        source_metadata: Source/fetch provenance for this source record.
+
+    Returns:
+        JSON-compatible normalized measure payload.
+    """
+
+    payload = record.model_dump(mode="json", exclude_none=True)
+    country_applicability = _country_applicability(record)
+    payload["goods_nomenclature_code"] = normalize_measure_code(record.goods_nomenclature_code)
+    payload["geographical_area_members"] = country_applicability["members"]
+    payload["excluded_countries"] = country_applicability["excluded_countries"]
+    payload["country_applicability"] = {
+        key: value
+        for key, value in country_applicability.items()
+        if value not in (None, "", [])
+    }
+    additional_code = normalize_additional_code(record)
+    if additional_code:
+        payload["additional_taric_code"] = additional_code
+    payload["add_cvd_exposure"] = record.measure_type_id in ADD_CVD_MEASURE_TYPES
+    payload["quota_exposure"] = record.measure_type_id in QUOTA_MEASURE_TYPES or bool(record.quota_order_number)
+    payload["risk_category"] = measure_risk_category(record)
+    payload["manufacturer_required"] = manufacturer_required(record)
+    payload["licence_required"] = licence_required(record)
+    payload["proof_required"] = proof_required(record)
+
+    document_type_code = primary_document_type_code(record)
+    document_code = primary_document_code(record)
+    document_description = primary_document_description(record)
+    if document_type_code:
+        payload["document_type_code"] = document_type_code
+    if document_code:
+        payload["document_code"] = document_code
+    if document_description:
+        payload["document_description"] = document_description
+
+    conditions = condition_metadata(record)
+    if conditions:
+        payload["conditions"] = conditions
+
+    source_payload = _source_metadata_payload(source_metadata or record.source_metadata)
+    if source_payload:
+        payload["source_metadata"] = source_payload
+    return payload
+
+
 def build_measure_metadata(
     record: StructuredTaricMeasureRecord,
     source_document_id: int | None,
@@ -1404,12 +1795,22 @@ def build_measure_metadata(
         }
     )
     conditions = condition_metadata(record)
+    source_metadata = _source_metadata_payload(record.source_metadata)
+    country_applicability = _country_applicability(record)
+    risk_category = measure_risk_category(record)
+    additional_code = normalize_additional_code(record)
     metadata: dict[str, MeasureMetadataValue] = {
         "source_family": "taric_official_measures",
         "source_document_id": source_document_id,
+        "source_metadata": source_metadata,
+        "source_url": source_metadata.get("source_url") if source_metadata else None,
+        "source_file": source_metadata.get("source_file") if source_metadata else None,
         "measure_sid": record.measure_sid,
         "measure_type_id": record.measure_type_id,
         "measure_type": measure_label(record),
+        "risk_category": risk_category,
+        "add_cvd_exposure": record.measure_type_id in ADD_CVD_MEASURE_TYPES,
+        "quota_exposure": record.measure_type_id in QUOTA_MEASURE_TYPES or bool(record.quota_order_number),
         "description": record.description,
         "geographical_area_id": normalize_country_code(record.geographical_area_id),
         "geographical_area_description": record.geographical_area_description,
@@ -1425,8 +1826,10 @@ def build_measure_metadata(
             if country is not None
         ]
         or None,
+        "country_applicability": country_applicability,
         "additional_code_type_id": record.additional_code_type_id,
-        "additional_code": normalize_additional_code(record),
+        "additional_code": additional_code,
+        "additional_taric_code": additional_code,
         "additional_code_description": record.additional_code_description,
         "manufacturer_name": record.manufacturer_name,
         "manufacturer_required": manufacturer_required(record),
@@ -1464,6 +1867,7 @@ def normalize_structured_taric_measure_payload(
     """
 
     raw_records = _extract_record_payloads(payload)
+    base_source_metadata = _source_metadata_from_payload(payload, source)
     records: list[dict[str, object]] = []
     issues: list[TaricMeasureImportIssue] = []
     measure_type_counts: Counter[str] = Counter()
@@ -1480,6 +1884,7 @@ def normalize_structured_taric_measure_payload(
     quota_metadata_count = 0
     geographical_group_member_count = 0
     geographical_exclusion_count = 0
+    source_metadata_count = 0
     missing_regulation_count = 0
     missing_oj_reference_count = 0
     missing_validity_start_count = 0
@@ -1505,7 +1910,13 @@ def normalize_structured_taric_measure_payload(
             )
             continue
 
-        records.append(record.model_dump(mode="json", exclude_none=True))
+        source_metadata = _record_source_metadata(
+            item,
+            base=base_source_metadata,
+            source=source,
+            index=index,
+        )
+        records.append(normalized_measure_record_payload(record, source_metadata))
         measure_type_counts[str(record.measure_type_id)] += 1
         goods_codes.add(normalize_measure_code(record.goods_nomenclature_code))
         if origin := normalize_country_code(record.geographical_area_id):
@@ -1533,6 +1944,8 @@ def normalize_structured_taric_measure_payload(
             quota_metadata_count += 1
         geographical_group_member_count += len(record.geographical_area_members)
         geographical_exclusion_count += len(record.excluded_countries)
+        if source_metadata or record.source_metadata:
+            source_metadata_count += 1
         if not record.regulation_id:
             missing_regulation_count += 1
         if not record.regulation_oj_ref:
@@ -1561,6 +1974,7 @@ def normalize_structured_taric_measure_payload(
         quota_metadata_count=quota_metadata_count,
         geographical_group_member_count=geographical_group_member_count,
         geographical_exclusion_count=geographical_exclusion_count,
+        source_metadata_count=source_metadata_count,
         missing_regulation_count=missing_regulation_count,
         missing_oj_reference_count=missing_oj_reference_count,
         missing_validity_start_count=missing_validity_start_count,

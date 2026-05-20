@@ -14,6 +14,8 @@ def test_build_taric_measures_url_uses_simulation_date_and_code() -> None:
         area="CN",
         measure_type="552",
         additional_code="A123",
+        order_number="09.1234",
+        regulation="R2026/123",
     )
 
     assert url.startswith("https://ec.europa.eu/taxation_customs/dds2/taric/measures.jsp?")
@@ -24,3 +26,5 @@ def test_build_taric_measures_url_uses_simulation_date_and_code() -> None:
     assert "Area=CN" in url
     assert "MeasType=552" in url
     assert "AdditionalCode=A123" in url
+    assert "OrderNum=09.1234" in url
+    assert "Regulation=R2026%2F123" in url

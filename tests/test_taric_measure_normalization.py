@@ -261,3 +261,54 @@ def test_taric_measure_normalizer_preserves_applicability_metadata() -> None:
     assert record["geographical_area_members"] == ["BR", "AR"]
     assert record["excluded_countries"] == ["RU"]
     assert record["document_code"] == "Y901"
+
+
+def test_taric_measure_normalizer_emits_exposure_and_source_metadata() -> None:
+    """Canonical records expose review flags and source/fetch provenance."""
+    payload = {
+        "source_metadata": {
+            "source_url": "https://example.test/dds2/taric/measures.jsp",
+            "language": "en",
+            "checksum_sha256": "abc123",
+            "query": {
+                "taric_code": "7213911000",
+                "simulation_date": "2026-05-20",
+                "area": "CN",
+            },
+        },
+        "measures": [
+            {
+                "measure": {
+                    "sid": "add-2",
+                    "measureType": {"id": 552, "description": "Anti-dumping duty"},
+                    "goodsNomenclature": {"itemId": "7213911000"},
+                    "geographicalArea": {"id": "CN", "description": "China"},
+                    "additionalCodeType": {"id": "A"},
+                    "additionalCode": {
+                        "additionalCodeId": "999",
+                        "description": "Example Steel Co.",
+                    },
+                    "validityStartDate": "2026-01-01",
+                    "measureGeneratingRegulation": {
+                        "id": "R2026/123",
+                        "officialJournal": {"series": "L", "number": "2026/123"},
+                    },
+                }
+            }
+        ],
+    }
+
+    result = normalize_structured_taric_measure_payload(payload, source="raw-official.json")
+
+    assert result.report.source_metadata_count == 1
+    record = result.records[0]
+    assert record["add_cvd_exposure"] is True
+    assert record["risk_category"] == "add_cvd"
+    assert record["manufacturer_required"] is True
+    assert record["additional_taric_code"] == "A999"
+    assert record["regulation_oj_ref"] == "OJ L 2026/123"
+    assert record["country_applicability"]["geographical_area_id"] == "CN"
+    assert record["source_metadata"]["source_file"] == "raw-official.json"
+    assert record["source_metadata"]["source_url"] == "https://example.test/dds2/taric/measures.jsp"
+    assert record["source_metadata"]["source_record_index"] == 0
+    assert record["source_metadata"]["query"]["taric_code"] == "7213911000"

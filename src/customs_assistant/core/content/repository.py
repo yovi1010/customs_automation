@@ -55,6 +55,7 @@ class ContentRepository:
         )
         self._lock = threading.RLock()
         self._conn: sqlite3.Connection | None = None
+        self._table_cache: dict[str, bool] = {}
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -397,17 +398,20 @@ class ContentRepository:
         normalized = self._normalize_alias(alias)
         if not normalized:
             return None
+        if self._table_exists("agreement_aliases"):
+            row = self.conn.execute(
+                "SELECT agreement_slug FROM agreement_aliases WHERE alias = ?",
+                (normalized,),
+            ).fetchone()
+            if row is not None:
+                return str(row["agreement_slug"])
+        if not self._table_exists("trade_agreements"):
+            return None
         row = self.conn.execute(
-            "SELECT agreement_slug FROM agreement_aliases WHERE alias = ?",
-            (normalized,),
-        ).fetchone()
-        if row is not None:
-            return str(row["agreement_slug"])
-        agreement = self.conn.execute(
             "SELECT slug FROM trade_agreements WHERE lower(slug) = ?",
             (normalized,),
         ).fetchone()
-        return str(agreement["slug"]) if agreement is not None else None
+        return str(row["slug"]) if row is not None else None
 
     def get_origin_chunk(self, chunk_id: str) -> OriginContentChunk | None:
         """Return one origin content chunk by stable ID.
@@ -419,6 +423,8 @@ class ContentRepository:
             Matching origin content chunk, or ``None``.
         """
 
+        if not self._table_exists("origin_content_chunks"):
+            return None
         row = self.conn.execute(
             "SELECT occ.chunk_id, occ.agreement_slug, occ.content_type, occ.title, "
             "occ.text, occ.source_document_id, sd.url_or_path, occ.citation_anchor, "
@@ -452,6 +458,8 @@ class ContentRepository:
 
         fts_query = self._build_fts_query(query)
         if not fts_query:
+            return []
+        if not self._table_exists("origin_content_chunks"):
             return []
 
         try:
@@ -550,6 +558,8 @@ class ContentRepository:
         content_types: list[str] | None,
         limit: int,
     ) -> list[OriginContentChunk]:
+        if not self._table_exists("origin_content_chunks_fts"):
+            raise sqlite3.OperationalError("origin_content_chunks_fts is unavailable")
         clauses = ["origin_content_chunks_fts MATCH ?"]
         params: list[object] = [fts_query]
         if agreement_slug:
@@ -625,6 +635,19 @@ class ContentRepository:
             score=float(score) if score is not None else None,
             metadata=metadata,
         )
+
+    def _table_exists(self, table_name: str) -> bool:
+        with self._lock:
+            cached = self._table_cache.get(table_name)
+            if cached is not None:
+                return cached
+            row = self.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?",
+                (table_name,),
+            ).fetchone()
+            exists = row is not None
+            self._table_cache[table_name] = exists
+            return exists
 
     @staticmethod
     def _normalize_code(code: str) -> str:

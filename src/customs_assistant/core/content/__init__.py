@@ -37,9 +37,11 @@ from customs_assistant.core.content.repository import (
 from customs_assistant.core.content.taric_measures import (
     StructuredTaricMeasureRecord,
     TaricMeasureConditionFixture,
+    TaricMeasureSourceMetadata,
     discover_structured_taric_measure_files,
     load_structured_taric_measure_payload,
     load_structured_taric_measure_records,
+    measure_risk_category,
     normalize_structured_taric_measure_file,
 )
 
@@ -62,6 +64,7 @@ __all__ = [
     "OriginTreatyFixture",
     "StructuredTaricMeasureRecord",
     "TaricMeasureConditionFixture",
+    "TaricMeasureSourceMetadata",
     "TaricMeasureRecord",
     "TreatyArticleFixture",
     "TreatyCoreRuleFixture",
@@ -75,6 +78,7 @@ __all__ = [
     "load_structured_taric_measure_payload",
     "load_origin_treaty_records",
     "load_structured_taric_measure_records",
+    "measure_risk_category",
     "normalize_hs_range",
     "normalize_origin_treaty_fixture",
     "normalize_structured_taric_measure_file",
