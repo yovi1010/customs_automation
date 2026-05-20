@@ -34,6 +34,22 @@ python tools/content_ingest/silver/normalize_taric_measures.py `
   --report taric-measure-quality-report.json
 ```
 
+TARIC XLSX export ZIPs or directories from the browser/raw-data download can
+also be normalized directly. The parser joins the `Measures`,
+`Measure_Conditions`, `Measure_Footnotes`, `Add_Codes`, `Certificates`, and
+`Footnotes` tables into the same `official_measures.json` contract:
+
+```powershell
+python tools/content_ingest/silver/normalize_taric_xlsx_export.py `
+  "C:\Users\vikto\Downloads\TARIC_20260519 19_15.zip" `
+  --output src/customs_assistant/data/taric_measures/official_measures.json `
+  --report taric-xlsx-quality-report.json
+```
+
+Daily update ZIPs should be replayed onto a retained baseline export before the
+result is treated as a full production corpus. A single daily ZIP only contains
+the changed rows for that publication window.
+
 The report counts valid/invalid records and highlights production-critical
 coverage gaps: ADD/CVD, quotas, licence/proof requirements, manufacturer review,
 additional-code capture, condition-document capture, quota metadata,

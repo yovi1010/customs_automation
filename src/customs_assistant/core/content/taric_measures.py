@@ -399,6 +399,10 @@ def _source_query_values(data: JsonMapping) -> dict[str, str]:
         "end_publication": ("end_publication", "endPublication", "EndPub"),
         "measure_start_date": ("measure_start_date", "measureStartDate", "measStartDat"),
         "measure_end_date": ("measure_end_date", "measureEndDate", "measEndDat"),
+        "publication_action": ("publication_action", "publicationAction", "publish", "PUBLISH"),
+        "record_sequence_number": ("record_sequence_number", "recordSequenceNumber", "REC_SEQ_NUM"),
+        "source_workbook": ("source_workbook", "sourceWorkbook"),
+        "source_sheet": ("source_sheet", "sourceSheet"),
     }
     query: dict[str, str] = {}
     for key, paths in query_paths.items():
@@ -833,6 +837,40 @@ class TaricMeasureConditionFixture(BaseModel):
         return normalized
 
 
+class TaricMeasureFootnoteFixture(BaseModel):
+    """Footnote metadata attached to a TARIC measure.
+
+    Args:
+        footnote_id: TARIC footnote identifier.
+        description: Human-readable footnote text.
+        language: Footnote language code, when supplied.
+        valid_from: Footnote validity start date, when supplied.
+        valid_to: Footnote validity end date, when supplied.
+    """
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    footnote_id: str = Field(
+        validation_alias=AliasChoices("footnote_id", "footnoteId", "id", "code", "footnote"),
+    )
+    description: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("description", "text", "descr", "DESCR"),
+    )
+    language: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("language", "lang", "LANG_COD"),
+    )
+    valid_from: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("valid_from", "validity_start_date", "startDate"),
+    )
+    valid_to: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("valid_to", "validity_end_date", "endDate"),
+    )
+
+
 class StructuredTaricMeasureRecord(BaseModel):
     """Official-style TARIC measure record used by offline fixtures.
 
@@ -874,6 +912,7 @@ class StructuredTaricMeasureRecord(BaseModel):
         document_description: Human-readable document or licence text.
         licence_required: Whether the measure requires a licence document.
         conditions: Additional measure condition records.
+        footnotes: Footnote metadata attached to the measure.
         source_metadata: Source and fetch provenance for this record.
     """
 
@@ -1073,6 +1112,7 @@ class StructuredTaricMeasureRecord(BaseModel):
         default_factory=list,
         validation_alias=AliasChoices("conditions", "documents", "measure_conditions", "measureConditions"),
     )
+    footnotes: list[TaricMeasureFootnoteFixture] = Field(default_factory=list)
     source_metadata: TaricMeasureSourceMetadata | None = Field(
         default=None,
         validation_alias=AliasChoices("source_metadata", "sourceMetadata"),
@@ -2141,6 +2181,10 @@ def build_measure_metadata(
     )
     conditions = condition_metadata(record)
     regulations = regulation_metadata(record)
+    footnotes = [
+        footnote.model_dump(mode="json", exclude_none=True)
+        for footnote in record.footnotes
+    ]
     source_metadata = _source_metadata_payload(record.source_metadata)
     country_applicability = _country_applicability(record)
     risk_category = measure_risk_category(record)
@@ -2197,6 +2241,11 @@ def build_measure_metadata(
         "conditions": conditions or None,
         "condition_document_codes": ", ".join(condition_codes) if condition_codes else None,
         "condition_count": len(record.conditions),
+        "footnotes": footnotes or None,
+        "footnote_ids": ", ".join(
+            footnote.footnote_id for footnote in record.footnotes if footnote.footnote_id
+        )
+        or None,
     }
     return metadata
 

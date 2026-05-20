@@ -42,12 +42,18 @@ from customs_assistant.core.content.repository import (
 from customs_assistant.core.content.taric_measures import (
     StructuredTaricMeasureRecord,
     TaricMeasureConditionFixture,
+    TaricMeasureFootnoteFixture,
     TaricMeasureSourceMetadata,
     discover_structured_taric_measure_files,
     load_structured_taric_measure_payload,
     load_structured_taric_measure_records,
     measure_risk_category,
     normalize_structured_taric_measure_file,
+)
+from customs_assistant.core.content.taric_xlsx import (
+    TaricXlsxNormalizationResult,
+    TaricXlsxPackageSummary,
+    normalize_taric_xlsx_package,
 )
 
 __all__ = [
@@ -65,13 +71,16 @@ __all__ = [
     "NormalizedTreatyPsrRule",
     "OriginContentChunk",
     "OriginCoreRules",
-    "OriginTreatyParserProfile",
     "OriginTreatyCoverage",
     "OriginTreatyFixture",
+    "OriginTreatyParserProfile",
     "StructuredTaricMeasureRecord",
     "TaricMeasureConditionFixture",
-    "TaricMeasureSourceMetadata",
+    "TaricMeasureFootnoteFixture",
     "TaricMeasureRecord",
+    "TaricMeasureSourceMetadata",
+    "TaricXlsxNormalizationResult",
+    "TaricXlsxPackageSummary",
     "TreatyArticleFixture",
     "TreatyCoreRuleFixture",
     "TreatyMetadataFixture",
@@ -81,13 +90,14 @@ __all__ = [
     "classify_core_rule_type",
     "discover_origin_treaty_files",
     "discover_structured_taric_measure_files",
-    "load_structured_taric_measure_payload",
     "load_origin_treaty_records",
+    "load_structured_taric_measure_payload",
     "load_structured_taric_measure_records",
     "measure_risk_category",
     "normalize_hs_range",
     "normalize_origin_treaty_fixture",
     "normalize_structured_taric_measure_file",
+    "normalize_taric_xlsx_package",
     "parse_origin_treaty_profile_records",
     "parser_profile_choices",
 ]
