@@ -14,6 +14,10 @@ from customs_assistant.core.content.origin_treaties import (  # noqa: E402
     normalize_extracted_origin_treaties,
     serialize_origin_treaty_agreements,
 )
+from customs_assistant.core.content.origin_treaty_profiles import (  # noqa: E402
+    normalize_origin_treaty_parser_profile,
+    parser_profile_choices,
+)
 
 
 def main() -> int:
@@ -63,6 +67,12 @@ def main() -> int:
         choices=["metadata-only", "partial", "full"],
         help="Fail when any normalized agreement is below this coverage status",
     )
+    parser.add_argument(
+        "--parser-profile",
+        default="generic",
+        choices=parser_profile_choices(),
+        help="Treat non-JSON inputs as a known treaty source profile",
+    )
     args = parser.parse_args()
 
     input_paths = [Path(input_file) for input_file in args.inputs]
@@ -75,6 +85,7 @@ def main() -> int:
         input_paths,
         corpus_version=args.corpus_version,
         minimum_coverage_status=args.minimum_coverage_status,
+        parser_profile=normalize_origin_treaty_parser_profile(args.parser_profile),
     )
     output_payload = serialize_origin_treaty_agreements(
         result.records,

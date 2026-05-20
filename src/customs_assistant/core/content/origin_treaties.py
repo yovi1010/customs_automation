@@ -10,6 +10,10 @@ from typing import Literal, TypeAlias
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
+from customs_assistant.core.content.origin_treaty_profiles import (
+    OriginTreatyParserProfile,
+    parse_origin_treaty_profile_records,
+)
 from customs_assistant.core.models import (
     AgreementCoverageReport,
     Citation,
@@ -415,6 +419,7 @@ def normalize_extracted_origin_treaties(
     paths: list[Path],
     corpus_version: str = "",
     minimum_coverage_status: CoverageStatus | None = None,
+    parser_profile: OriginTreatyParserProfile | None = None,
 ) -> TreatyExtractionNormalizationResult:
     """Normalize raw extracted treaty JSON, JSONL, or text files.
 
@@ -422,6 +427,7 @@ def normalize_extracted_origin_treaties(
         paths: Offline extraction files to normalize.
         corpus_version: Optional corpus version for the emitted quality report.
         minimum_coverage_status: Optional minimum coverage gate for accepted agreements.
+        parser_profile: Optional source parser profile for non-JSON captures.
 
     Returns:
         Normalized records plus coverage and quality reports.
@@ -432,7 +438,7 @@ def normalize_extracted_origin_treaties(
     inspected_count = 0
 
     for path in paths:
-        for raw_record in _load_extraction_records(path):
+        for raw_record in _load_extraction_records(path, parser_profile=parser_profile):
             inspected_count += 1
             try:
                 _append_extraction_record(buckets, raw_record, source_key=str(path))
@@ -848,7 +854,10 @@ def _fixtures_from_payload(payload: object) -> list[OriginTreatyFixture]:
     return []
 
 
-def _load_extraction_records(path: Path) -> list[dict[str, object]]:
+def _load_extraction_records(
+    path: Path,
+    parser_profile: OriginTreatyParserProfile | None = None,
+) -> list[dict[str, object]]:
     suffix = path.suffix.lower()
     if suffix == ".jsonl":
         records: list[dict[str, object]] = []
@@ -863,6 +872,8 @@ def _load_extraction_records(path: Path) -> list[dict[str, object]]:
     if suffix == ".json":
         payload = json.loads(path.read_text(encoding="utf-8"))
         return _extraction_records_from_payload(payload)
+    if parser_profile is not None:
+        return parse_origin_treaty_profile_records(path, parser_profile)
     return _parse_extracted_treaty_text(path.read_text(encoding="utf-8"), source_key=str(path))
 
 

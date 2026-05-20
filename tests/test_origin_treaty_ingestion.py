@@ -29,6 +29,37 @@ SAMPLE_TREATY_FIXTURE = (
     / "fixtures"
     / "origin_treaty_sample.json"
 )
+PROFILE_FIXTURE_DIR = SAMPLE_TREATY_FIXTURE.with_name("origin_profiles")
+PROFILE_FIXTURES = {
+    "pem": (
+        PROFILE_FIXTURE_DIR / "pem_profile_fixture.html",
+        "pem_2023",
+        "ex 620120-620190",
+        "pan-euro-med",
+        "pem-row-6201",
+    ),
+    "ceta": (
+        PROFILE_FIXTURE_DIR / "ceta_profile_fixture.html",
+        "ceta",
+        "1604",
+        "canada",
+        "ceta-row-1604",
+    ),
+    "uk-eu": (
+        PROFILE_FIXTURE_DIR / "uk_eu_profile_fixture.html",
+        "uk_eu",
+        "8504",
+        "united kingdom",
+        "uk-row-8504",
+    ),
+    "eu-japan": (
+        PROFILE_FIXTURE_DIR / "eu_japan_profile_fixture.html",
+        "eu_japan",
+        "8703",
+        "jefta",
+        "japan-row-8703",
+    ),
+}
 
 
 def test_origin_treaty_fixture_preserves_citations_and_normalizes_ranges() -> None:
@@ -265,6 +296,75 @@ def test_origin_treaty_extraction_jsonl_emits_coverage_and_quality_reports(
     assert output_payload["agreements"][0]["coverage"]["status"] == "partial"
 
 
+def test_origin_treaty_parser_profiles_extract_known_treaty_fixtures() -> None:
+    """Known treaty parser profiles emit normalized records with anchors and aliases."""
+    for profile, (fixture_path, slug, expected_range, alias, expected_anchor) in PROFILE_FIXTURES.items():
+        result = normalize_extracted_origin_treaties(
+            [fixture_path],
+            corpus_version=f"{profile}-profile-test",
+            parser_profile=profile,
+        )
+
+        assert len(result.records) == 1
+        treaty = result.records[0]
+        assert treaty.metadata.slug == slug
+        assert treaty.coverage.status == "full"
+        assert treaty.coverage.missing_categories == []
+        assert alias in treaty.aliases
+        assert all(article.citation_anchor for article in treaty.articles)
+        assert treaty.psr_rules[0].hs_range == expected_range
+        assert treaty.psr_rules[0].citation_anchor == expected_anchor
+        assert treaty.psr_rules[0].source_citation is not None
+        assert treaty.metadata.source is not None
+        assert treaty.metadata.source.url_or_path == str(fixture_path)
+
+
+def test_origin_treaty_profile_content_bundle_resolves_aliases_and_anchors(
+    tmp_path: Path,
+) -> None:
+    """Profile-normalized agreements keep aliases and citation anchors in content.db."""
+    fixture_path = PROFILE_FIXTURE_DIR / "eu_japan_profile_fixture.html"
+    result = normalize_extracted_origin_treaties(
+        [fixture_path],
+        corpus_version="profile-bundle-test",
+        parser_profile="eu-japan",
+    )
+    data_dir = tmp_path / "data"
+    treaty_dir = data_dir / "origin_treaties"
+    treaty_dir.mkdir(parents=True)
+    (treaty_dir / "agreements.json").write_text(
+        json.dumps(
+            serialize_origin_treaty_agreements(
+                result.records,
+                source_files=[str(fixture_path)],
+            ),
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    db_path, manifest_path = build_content_bundle(
+        output_dir=tmp_path / "bundle",
+        legacy_data_dir=data_dir,
+        corpus_version="profile-bundle-test",
+    )
+    repo = ContentRepository(db_path, manifest_path)
+
+    assert repo.resolve_agreement_alias("JEFTA") == "eu_japan"
+    articles = repo.get_agreement_articles("eu_japan", query="originating products")
+    assert articles[0].citation_anchor == "japan-art-3-2"
+    rules = repo.get_origin_rules("eu_japan", "870321")
+    assert rules[0].source_citation == "EU-Japan EPA Annex 3-B, row 8703"
+    chunks = repo.search_origin_chunks(
+        "statement on origin",
+        agreement_slug="eu_japan",
+        content_types=["core_rule"],
+    )
+    assert any(chunk.citation_anchor == "japan-proof" for chunk in chunks)
+
+
 def test_origin_treaty_normalizer_cli_writes_agreements_and_reports(
     tmp_path: Path,
 ) -> None:
@@ -448,3 +548,37 @@ def test_origin_treaty_silver_quality_gate_blocks_low_coverage(
     blocked = [issue for issue in quality["issues"] if issue["severity"] == "blocked"]
     assert blocked[0]["code"] == "eu_gate_fixture"
     assert blocked[0]["metadata"]["required_status"] == "full"
+
+
+def test_origin_treaty_normalizer_cli_supports_parser_profiles(
+    tmp_path: Path,
+) -> None:
+    """Silver CLI applies profile-specific treaty parsers to captured sources."""
+    for profile, (fixture_path, slug, expected_range, alias, expected_anchor) in PROFILE_FIXTURES.items():
+        output_path = tmp_path / profile / "origin_treaties" / "agreements.json"
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "tools/content_ingest/silver/normalize_origin_treaties.py",
+                str(fixture_path),
+                "--parser-profile",
+                profile,
+                "--output",
+                str(output_path),
+                "--corpus-version",
+                f"{profile}-cli-profile-test",
+            ],
+            cwd=Path(__file__).resolve().parents[1],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        assert '"source_family": "origin_treaty"' in completed.stdout
+        payload = json.loads(output_path.read_text(encoding="utf-8"))
+        treaty = payload["agreements"][0]
+        assert treaty["metadata"]["slug"] == slug
+        assert treaty["coverage"]["status"] == "full"
+        assert alias in treaty["aliases"]
+        assert treaty["psr_rules"][0]["hs_range"] == expected_range
+        assert treaty["psr_rules"][0]["citation_anchor"] == expected_anchor

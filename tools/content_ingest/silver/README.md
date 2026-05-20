@@ -97,12 +97,18 @@ The normalizer accepts:
 - the existing `agreements.json` shape,
 - JSON/JSONL extraction records with `record_type`/`kind` values of
   `agreement`, `article`, `psr`, or `core_rule`,
+- profile-parsed PEM, CETA, UK-EU, and EU-Japan HTML/text captures via
+  `--parser-profile pem|ceta|uk-eu|eu-japan`,
 - simple extracted text files with `agreement_slug:`, `display_name:`,
   `parties:`, and `## Article`, `## PSR`, or `## Core` section headings,
 - plain `Article ... - Title`, `PSR ... - Description`, and
   `Core ... - Title` headings,
 - pipe-delimited PSR rows:
   `| PSR | hs_range | description | rule_text | citation | anchor |`.
+
+Profile parsing injects the canonical agreement metadata and aliases while
+preserving article/PSR citation anchors from source IDs, falling back to stable
+generated anchors when a row has no source ID.
 
 Reports use the shared `AgreementCoverageReport` and `ContentQualityReport`
 contracts when available. Partial coverage is reported as a warning; invalid

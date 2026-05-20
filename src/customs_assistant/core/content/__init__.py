@@ -30,6 +30,11 @@ from customs_assistant.core.content.origin_treaties import (
     normalize_hs_range,
     normalize_origin_treaty_fixture,
 )
+from customs_assistant.core.content.origin_treaty_profiles import (
+    OriginTreatyParserProfile,
+    parse_origin_treaty_profile_records,
+    parser_profile_choices,
+)
 from customs_assistant.core.content.repository import (
     ContentBundleNotFoundError,
     ContentRepository,
@@ -58,6 +63,7 @@ __all__ = [
     "NormalizedTreatyPsrRule",
     "OriginContentChunk",
     "OriginCoreRules",
+    "OriginTreatyParserProfile",
     "OriginTreatyCoverage",
     "OriginTreatyFixture",
     "StructuredTaricMeasureRecord",
@@ -78,4 +84,6 @@ __all__ = [
     "normalize_hs_range",
     "normalize_origin_treaty_fixture",
     "normalize_structured_taric_measure_file",
+    "parse_origin_treaty_profile_records",
+    "parser_profile_choices",
 ]
