@@ -26,6 +26,19 @@ SENSITIVE_KEY_PARTS = {
     "token",
     "value",
 }
+SAFE_TOKEN_COUNT_KEYS = {
+    "input_token_estimate",
+    "input_tokens",
+    "output_token_estimate",
+    "output_tokens",
+    "total_token_estimate",
+    "total_tokens",
+    "prompt_tokens",
+    "completion_tokens",
+    "token_count",
+    "token_count_estimate",
+    "estimated_tokens",
+}
 EMAIL_PATTERN = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
 BEARER_TOKEN_PATTERN = re.compile(
     r"\bBearer\s+[A-Z0-9._~+/-]+=*",
@@ -142,4 +155,6 @@ def redact_text(value: str) -> str:
 
 def _is_sensitive_key(key: str) -> bool:
     normalized = re.sub(r"[^a-z0-9]+", "_", key.lower())
+    if normalized in SAFE_TOKEN_COUNT_KEYS:
+        return False
     return any(part in normalized for part in SENSITIVE_KEY_PARTS)
