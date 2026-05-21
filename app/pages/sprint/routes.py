@@ -252,15 +252,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-019",
         title="Create a worktree protection checklist",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Add a repeatable checklist or script that reports worktree path, branch, "
             "dirty status, upstream, commits ahead/behind master, untracked files, "
             "and whether the branch is already contained in master."
         ),
-        notes="Prevents useful local work from being lost during branch cleanup.",
-        branch="codex/worktree-protection-checklist",
+        notes="Read-only worktree protection CLI now reports cleanup risk in Markdown or JSON.",
+        branch="ticket-SPR-019",
     ),
     SprintTask(
         ticket_id="SPR-020",
@@ -599,15 +599,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-046",
         title="Golden benchmark suite for customs scenarios",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Create a versioned benchmark set of representative products and documents "
             "with expected classification candidates, origin outcomes, valuation paths, "
             "risk flags, and audit outputs."
         ),
-        notes="Use this to measure regressions as prompts, content, and rules change.",
-        branch="codex/customs-golden-benchmark",
+        notes="Deterministic benchmark contracts, fixture, loader, and schema tests are ready for review.",
+        branch="ticket-SPR-046",
     ),
     SprintTask(
         ticket_id="SPR-047",
@@ -651,15 +651,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-050",
         title="Customer discovery validation plan",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Interview customs brokers, import compliance managers, e-commerce operators, "
             "freight forwarders, and consultants to validate the two workflows, top pain "
             "points, trust requirements, pricing signals, and must-have integrations."
         ),
-        notes="Use findings to decide whether Product Master, Batch Review, or Origin Qualification is the next wedge.",
-        branch="master",
+        notes="Discovery plan now defines personas, questions, scoring, thresholds, and synthesis outputs.",
+        branch="ticket-SPR-050",
     ),
     SprintTask(
         ticket_id="SPR-051",
