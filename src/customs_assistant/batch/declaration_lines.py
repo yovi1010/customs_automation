@@ -1,0 +1,467 @@
+"""Normalize extracted declaration facts into declaration line items."""
+
+from __future__ import annotations
+
+import re
+from enum import StrEnum
+
+from pydantic import BaseModel, Field
+
+from customs_assistant.batch.document_intelligence import (  # noqa: TC001
+    DeclarationFact,
+    DeclarationFactBundle,
+    DeclarationGoodsLine,
+    DeclarationMissingSourceWarning,
+)
+from customs_assistant.core.models import EvidenceProvenance
+
+
+class DeclarationLineControlType(StrEnum):
+    """Reviewer controls for normalized declaration lines."""
+
+    SPLIT = "split"
+    MERGE = "merge"
+    DUPLICATE_REVIEW = "duplicate_review"
+    PRODUCT_MASTER_MATCH = "product_master_match"
+
+
+class ProductMasterRecord(BaseModel):
+    """Reusable importer product-master record.
+
+    Args:
+        sku: Stable product SKU.
+        description: Product-master description.
+        taric_code: Previously approved TARIC code.
+        origin_country: Default or usual origin country.
+        supplier: Default supplier.
+        unit: Default quantity unit.
+        aliases: Additional normalized labels or supplier names.
+    """
+
+    sku: str
+    description: str
+    taric_code: str | None = None
+    origin_country: str | None = None
+    supplier: str | None = None
+    unit: str | None = None
+    aliases: list[str] = Field(default_factory=list)
+
+
+class ProductMasterMatch(BaseModel):
+    """Product-master match attached to a declaration line.
+
+    Args:
+        sku: Matched SKU.
+        description: Matched product description.
+        score: Deterministic token-overlap score.
+        matched_by: Matching strategy label.
+        taric_code: Prior TARIC code from the master record.
+        origin_country: Prior/default origin country from the master record.
+        supplier: Prior/default supplier from the master record.
+    """
+
+    sku: str
+    description: str
+    score: float = Field(ge=0.0, le=1.0)
+    matched_by: str
+    taric_code: str | None = None
+    origin_country: str | None = None
+    supplier: str | None = None
+
+
+class DeclarationLineControl(BaseModel):
+    """Reviewer control surfaced for a normalized declaration line.
+
+    Args:
+        control_type: Control family.
+        reason: Reviewer-facing explanation.
+        related_line_ids: Other normalized lines involved.
+        blocking: Whether the line should wait for reviewer action.
+    """
+
+    control_type: DeclarationLineControlType
+    reason: str
+    related_line_ids: list[str] = Field(default_factory=list)
+    blocking: bool = False
+
+
+class DeclarationDocumentReference(BaseModel):
+    """Source document reference for a normalized declaration line.
+
+    Args:
+        source_document: Source document file name.
+        field_path: Source field path.
+        excerpt: Source excerpt.
+        page_number: One-based page number when available.
+        row_number: One-based row number when available.
+        line_number: One-based line number when available.
+        confidence: Source confidence.
+    """
+
+    source_document: str = ""
+    field_path: str = ""
+    excerpt: str = ""
+    page_number: int | None = None
+    row_number: int | None = None
+    line_number: int | None = None
+    confidence: float = Field(default=0.75, ge=0.0, le=1.0)
+
+    def to_provenance(self) -> EvidenceProvenance:
+        """Return this reference as shared evidence provenance.
+
+        Returns:
+            Evidence provenance for audit/export layers.
+        """
+
+        return EvidenceProvenance(
+            source_document=self.source_document,
+            field_path=self.field_path,
+            excerpt=self.excerpt,
+            page_number=self.page_number,
+            line_number=self.line_number,
+            confidence=self.confidence,
+        )
+
+
+class NormalizedDeclarationLine(BaseModel):
+    """Declaration line item normalized from extracted goods facts.
+
+    Args:
+        line_id: Stable normalized line identifier.
+        source_line_id: Source extracted goods line identifier.
+        sku: Product SKU from source facts or product-master match.
+        description: Declaration goods description.
+        quantity: Quantity value.
+        unit: Quantity unit.
+        net_mass: Net mass text.
+        gross_mass: Gross mass text.
+        package_count: Package count text.
+        package_type: Package type text.
+        value: Line value text.
+        currency: Currency code.
+        origin_country: Goods origin country.
+        supplier: Supplier or seller.
+        hs_code: Source HS/CN/TARIC code, when present.
+        document_references: Source references supporting the line.
+        confidence: Aggregate normalized-line confidence.
+        duplicate_group_id: Duplicate group identifier.
+        duplicate_of_line_id: Canonical duplicate line, if any.
+        product_master_match: Best product-master match.
+        controls: Reviewer split/merge/duplicate controls.
+        missing_source_warnings: Missing-source warnings inherited from facts.
+    """
+
+    line_id: str
+    source_line_id: str
+    sku: str | None = None
+    description: str
+    quantity: float | None = None
+    unit: str | None = None
+    net_mass: str | None = None
+    gross_mass: str | None = None
+    package_count: str | None = None
+    package_type: str | None = None
+    value: str | None = None
+    currency: str = "EUR"
+    origin_country: str | None = None
+    supplier: str | None = None
+    hs_code: str | None = None
+    document_references: list[DeclarationDocumentReference] = Field(default_factory=list)
+    confidence: float = Field(default=0.7, ge=0.0, le=1.0)
+    duplicate_group_id: str | None = None
+    duplicate_of_line_id: str | None = None
+    product_master_match: ProductMasterMatch | None = None
+    controls: list[DeclarationLineControl] = Field(default_factory=list)
+    missing_source_warnings: list[DeclarationMissingSourceWarning] = Field(default_factory=list)
+
+
+class DeclarationLineNormalizationResult(BaseModel):
+    """Result of declaration line-item normalization.
+
+    Args:
+        lines: Normalized declaration lines.
+        duplicate_groups: Map of duplicate group IDs to line IDs.
+        split_merge_controls: Reviewer controls requiring line split or merge review.
+        missing_source_warnings: Shipment-level warnings inherited from extraction.
+    """
+
+    lines: list[NormalizedDeclarationLine] = Field(default_factory=list)
+    duplicate_groups: dict[str, list[str]] = Field(default_factory=dict)
+    split_merge_controls: list[DeclarationLineControl] = Field(default_factory=list)
+    missing_source_warnings: list[DeclarationMissingSourceWarning] = Field(default_factory=list)
+
+
+def normalize_declaration_lines(
+    fact_bundle: DeclarationFactBundle,
+    *,
+    product_master: list[ProductMasterRecord] | None = None,
+) -> DeclarationLineNormalizationResult:
+    """Normalize extracted declaration goods facts into declaration lines.
+
+    Args:
+        fact_bundle: Extracted declaration fact bundle from document intelligence.
+        product_master: Optional product-master records used for SKU reuse.
+
+    Returns:
+        Normalized declaration lines with duplicate/product-master controls.
+    """
+
+    records = product_master or []
+    lines = [
+        _normalize_goods_line(
+            goods_line,
+            fact_bundle,
+            index=index,
+            product_master=records,
+        )
+        for index, goods_line in enumerate(fact_bundle.goods.lines, 1)
+        if goods_line.description is not None
+    ]
+    duplicate_groups = _apply_duplicate_controls(lines)
+    split_merge_controls = _line_level_controls(lines)
+    return DeclarationLineNormalizationResult(
+        lines=lines,
+        duplicate_groups=duplicate_groups,
+        split_merge_controls=split_merge_controls,
+        missing_source_warnings=[
+            warning.model_copy(deep=True)
+            for warning in fact_bundle.missing_source_warnings
+        ],
+    )
+
+
+def _normalize_goods_line(
+    goods_line: DeclarationGoodsLine,
+    fact_bundle: DeclarationFactBundle,
+    *,
+    index: int,
+    product_master: list[ProductMasterRecord],
+) -> NormalizedDeclarationLine:
+    description = _fact_text(goods_line.description) or ""
+    supplier = _fact_text(fact_bundle.parties.seller) or _fact_text(fact_bundle.parties.exporter)
+    match = _match_product_master(description, supplier, product_master)
+    sku = _extract_sku(description) or (match.sku if match else None)
+    line = NormalizedDeclarationLine(
+        line_id=f"decl-line-{index:03d}",
+        source_line_id=goods_line.line_id,
+        sku=sku,
+        description=description,
+        quantity=_fact_float(goods_line.quantity),
+        unit=_fact_text(goods_line.unit) or (match.unit if match else None),
+        net_mass=_fact_text(fact_bundle.packages.net_weight),
+        gross_mass=_fact_text(fact_bundle.packages.gross_weight),
+        package_count=_fact_text(goods_line.package_count) or _fact_text(fact_bundle.packages.package_count),
+        package_type=_fact_text(fact_bundle.packages.package_type),
+        value=_fact_text(goods_line.value),
+        currency=_fact_text(goods_line.currency) or _fact_text(fact_bundle.currencies.transaction_currency) or "EUR",
+        origin_country=_fact_text(goods_line.origin_country)
+        or _fact_text(fact_bundle.countries.origin_country)
+        or (match.origin_country if match else None),
+        supplier=supplier or (match.supplier if match else None),
+        hs_code=_fact_text(goods_line.hs_code) or (match.taric_code if match else None),
+        document_references=_document_references_for_line(goods_line),
+        confidence=_line_confidence(goods_line),
+        product_master_match=match,
+        missing_source_warnings=_line_warnings(goods_line),
+    )
+    if match is not None:
+        line.controls.append(
+            DeclarationLineControl(
+                control_type=DeclarationLineControlType.PRODUCT_MASTER_MATCH,
+                reason=f"Matched reusable product master SKU {match.sku}.",
+                related_line_ids=[line.line_id],
+            )
+        )
+    return line
+
+
+def _apply_duplicate_controls(
+    lines: list[NormalizedDeclarationLine],
+) -> dict[str, list[str]]:
+    groups: dict[str, list[NormalizedDeclarationLine]] = {}
+    for line in lines:
+        key = _duplicate_key(line)
+        groups.setdefault(key, []).append(line)
+
+    duplicate_groups: dict[str, list[str]] = {}
+    group_index = 1
+    for grouped_lines in groups.values():
+        if len(grouped_lines) < 2:
+            continue
+        group_id = f"dup-{group_index:03d}"
+        group_index += 1
+        canonical = grouped_lines[0]
+        duplicate_groups[group_id] = [line.line_id for line in grouped_lines]
+        for line in grouped_lines:
+            line.duplicate_group_id = group_id
+            if line is not canonical:
+                line.duplicate_of_line_id = canonical.line_id
+            line.controls.append(
+                DeclarationLineControl(
+                    control_type=DeclarationLineControlType.DUPLICATE_REVIEW,
+                    reason="Potential duplicate declaration line; review before export.",
+                    related_line_ids=duplicate_groups[group_id],
+                    blocking=True,
+                )
+            )
+    return duplicate_groups
+
+
+def _line_level_controls(
+    lines: list[NormalizedDeclarationLine],
+) -> list[DeclarationLineControl]:
+    controls: list[DeclarationLineControl] = []
+    by_document: dict[str, list[str]] = {}
+    for line in lines:
+        for reference in line.document_references:
+            if reference.source_document:
+                by_document.setdefault(reference.source_document, []).append(line.line_id)
+
+        description_lower = line.description.lower()
+        if any(separator in description_lower for separator in (" and ", " / ", ";")):
+            control = DeclarationLineControl(
+                control_type=DeclarationLineControlType.SPLIT,
+                reason="Goods description may contain multiple products and should be reviewed for split lines.",
+                related_line_ids=[line.line_id],
+                blocking=True,
+            )
+            line.controls.append(control)
+            controls.append(control)
+
+    for line_ids in by_document.values():
+        unique_ids = list(dict.fromkeys(line_ids))
+        if len(unique_ids) < 2:
+            continue
+        control = DeclarationLineControl(
+            control_type=DeclarationLineControlType.MERGE,
+            reason="Multiple normalized lines share the same source document; review whether quantities or packages should be merged.",
+            related_line_ids=unique_ids,
+        )
+        controls.append(control)
+    return controls
+
+
+def _match_product_master(
+    description: str,
+    supplier: str | None,
+    product_master: list[ProductMasterRecord],
+) -> ProductMasterMatch | None:
+    best: ProductMasterMatch | None = None
+    for record in product_master:
+        candidates = [record.description, *record.aliases]
+        for candidate in candidates:
+            score = _token_score(description, candidate)
+            if supplier and record.supplier and supplier.casefold() == record.supplier.casefold():
+                score = min(1.0, score + 0.1)
+            if score < 0.5:
+                continue
+            if best is None or score > best.score:
+                best = ProductMasterMatch(
+                    sku=record.sku,
+                    description=record.description,
+                    score=score,
+                    matched_by="token_overlap",
+                    taric_code=record.taric_code,
+                    origin_country=record.origin_country,
+                    supplier=record.supplier,
+                )
+    return best
+
+
+def _document_references_for_line(
+    goods_line: DeclarationGoodsLine,
+) -> list[DeclarationDocumentReference]:
+    references: list[DeclarationDocumentReference] = []
+    seen: set[tuple[str, str, int | None]] = set()
+    for fact in goods_line.facts():
+        for anchor in fact.anchors:
+            key = (anchor.source_document, anchor.field_path, anchor.line_number)
+            if key in seen:
+                continue
+            seen.add(key)
+            references.append(
+                DeclarationDocumentReference(
+                    source_document=anchor.source_document,
+                    field_path=anchor.field_path,
+                    excerpt=anchor.excerpt,
+                    page_number=anchor.page_number,
+                    row_number=anchor.row_number,
+                    line_number=anchor.line_number,
+                    confidence=anchor.confidence,
+                )
+            )
+    return references
+
+
+def _line_warnings(
+    goods_line: DeclarationGoodsLine,
+) -> list[DeclarationMissingSourceWarning]:
+    warnings: list[DeclarationMissingSourceWarning] = []
+    seen: set[str] = set()
+    for fact in goods_line.facts():
+        for warning in fact.missing_source_warnings:
+            if warning.field_key in seen:
+                continue
+            seen.add(warning.field_key)
+            warnings.append(warning.model_copy(deep=True))
+    for warning in goods_line.missing_source_warnings:
+        if warning.field_key not in seen:
+            warnings.append(warning.model_copy(deep=True))
+    return warnings
+
+
+def _line_confidence(goods_line: DeclarationGoodsLine) -> float:
+    facts = goods_line.facts()
+    if not facts:
+        return goods_line.confidence
+    return round(sum(fact.confidence for fact in facts) / len(facts), 3)
+
+
+def _duplicate_key(line: NormalizedDeclarationLine) -> str:
+    return "|".join(
+        (
+            _normalize_text(line.sku or ""),
+            _normalize_text(line.description),
+            _normalize_text(line.origin_country or ""),
+            _normalize_text(line.value or ""),
+            _normalize_text(line.currency),
+        )
+    )
+
+
+def _token_score(left: str, right: str) -> float:
+    left_tokens = set(_tokens(left))
+    right_tokens = set(_tokens(right))
+    if not left_tokens or not right_tokens:
+        return 0.0
+    return len(left_tokens & right_tokens) / len(left_tokens | right_tokens)
+
+
+def _tokens(value: str) -> list[str]:
+    return [token for token in re.split(r"\W+", value.casefold()) if len(token) > 2]
+
+
+def _normalize_text(value: str) -> str:
+    return " ".join(_tokens(value))
+
+
+def _extract_sku(description: str) -> str | None:
+    match = re.search(r"\bSKU\s*[:#-]?\s*([A-Z0-9][A-Z0-9._/-]{2,})\b", description, re.IGNORECASE)
+    return match.group(1).upper() if match else None
+
+
+def _fact_text(fact: DeclarationFact | None) -> str | None:
+    if fact is None or fact.value is None:
+        return None
+    text = str(fact.value).strip()
+    return text or None
+
+
+def _fact_float(fact: DeclarationFact | None) -> float | None:
+    text = _fact_text(fact)
+    if text is None:
+        return None
+    try:
+        return float(text.replace(",", "."))
+    except ValueError:
+        return None

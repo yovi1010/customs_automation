@@ -715,7 +715,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-053",
         title="Ideal flow step 3: normalize declaration line items",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Reconcile extracted goods rows into declaration line items with SKU, "
@@ -724,10 +724,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "and product-master matching."
         ),
         notes=(
-            "Competitive positioning: repeated importers buy speed through line reuse, "
-            "catalog matching, and fewer manual spreadsheet corrections."
+            "Declaration fact bundles now normalize into line items with duplicate "
+            "review, split/merge controls, source references, and product-master matching."
         ),
-        branch="codex/declaration-line-normalization",
+        branch="ticket-SPR-053",
     ),
     SprintTask(
         ticket_id="SPR-054",
