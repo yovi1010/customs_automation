@@ -305,15 +305,18 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-023",
         title="Production TARIC diagnostics dashboard",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Expose production diagnostics for TARIC measure counts, origin-country "
             "coverage, ADD/CVD coverage, quota coverage, licence/proof coverage, "
             "additional-code coverage, validity dates, OJ references, and blocking gaps."
         ),
-        notes="The current diagnostics show many zero-coverage fields; make this visible before users rely on the data.",
-        branch="codex/taric-diagnostics-dashboard",
+        notes=(
+            "Admin dashboard now renders content-bundle TARIC coverage metrics and "
+            "blocking data gaps from production diagnostics."
+        ),
+        branch="ticket-SPR-023",
     ),
     SprintTask(
         ticket_id="SPR-024",

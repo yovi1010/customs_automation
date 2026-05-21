@@ -83,6 +83,10 @@ from app.pages.sprint.routes import (
     sprint_owner_password,
     verify_sprint_password,
 )
+from app.pages.taric_diagnostics.routes import (
+    load_taric_diagnostics,
+    render_taric_diagnostics_page,
+)
 from app.state import assistant, batch_processor
 from app.uploads import UploadValidationError, validate_upload
 from customs_assistant.batch.document_intelligence import (
@@ -699,6 +703,13 @@ async def post_sprint_login(request, session):
         session[SPRINT_SESSION_KEY] = True
         return render_sprint_page()
     return render_sprint_login(invalid=True)
+
+
+@rt("/admin/taric-diagnostics")
+async def get_taric_diagnostics(session=None):
+    if not sprint_is_authorized(session or {}):
+        return PlainTextResponse("TARIC diagnostics require admin access.", status_code=403)
+    return layout(render_taric_diagnostics_page(load_taric_diagnostics()), show_back=True)
 
 
 @rt("/chat")
