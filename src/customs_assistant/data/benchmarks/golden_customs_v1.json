@@ -1,0 +1,962 @@
+{
+  "benchmark_id": "golden-customs-v1",
+  "schema_version": "1.0",
+  "version": "2026.05",
+  "description": "Deterministic local benchmark set for representative customs classification, origin, valuation, risk, and audit expectations. The fixture is intentionally offline and contains no live LLM/API calls.",
+  "scenarios": [
+    {
+      "scenario_id": "steel-rebar-china-add-cvd",
+      "title": "Steel rebar imported from China with ADD/CVD review",
+      "mode": "batch",
+      "tags": [
+        "classification",
+        "add-cvd",
+        "valuation-cif",
+        "manual-review"
+      ],
+      "product": {
+        "description": "Hot-rolled ribbed concrete reinforcing bars of non-alloy steel",
+        "materials": [
+          "non-alloy steel",
+          "ribbed reinforcing bar",
+          "hot-rolled"
+        ],
+        "intended_use": "Concrete reinforcement in construction",
+        "origin_country": "CN",
+        "dispatch_country": "CN",
+        "import_market": "EU",
+        "invoice_value": "18000.00",
+        "currency": "USD",
+        "quantity": "24000",
+        "unit": "KGM",
+        "incoterm": "CIF",
+        "context_notes": [
+          "CIF named place is Rotterdam",
+          "Mill certificate confirms non-alloy steel and ribbed surface"
+        ]
+      },
+      "documents": [
+        {
+          "document_id": "steel-invoice",
+          "document_type": "invoice",
+          "file_name": "steel_rebar_china_invoice.pdf",
+          "summary": "Commercial invoice for ribbed steel reinforcing bars with CIF Rotterdam terms.",
+          "fields": [
+            {
+              "key": "goods.description",
+              "value": "Ribbed concrete reinforcing bars, non-alloy steel",
+              "source_ref": "steel_rebar_china_invoice.pdf p.1 line 3",
+              "material": true
+            },
+            {
+              "key": "invoice.incoterm",
+              "value": "CIF Rotterdam",
+              "source_ref": "steel_rebar_china_invoice.pdf p.1 totals",
+              "material": true
+            },
+            {
+              "key": "invoice.value",
+              "value": "18000.00 USD",
+              "source_ref": "steel_rebar_china_invoice.pdf p.1 totals",
+              "material": true
+            }
+          ]
+        },
+        {
+          "document_id": "steel-mill-certificate",
+          "document_type": "certificate",
+          "file_name": "steel_rebar_china_mill_certificate.pdf",
+          "summary": "Mill certificate with steel grade and reinforcing-bar characteristics.",
+          "fields": [
+            {
+              "key": "material.grade",
+              "value": "Non-alloy hot-rolled steel",
+              "source_ref": "steel_rebar_china_mill_certificate.pdf p.1 chemical analysis",
+              "material": true
+            },
+            {
+              "key": "origin.country",
+              "value": "CN",
+              "source_ref": "steel_rebar_china_mill_certificate.pdf p.1 origin statement",
+              "material": true
+            }
+          ]
+        }
+      ],
+      "expected_classification": {
+        "candidates": [
+          {
+            "rank": 1,
+            "code": "7214200000",
+            "description": "Bars and rods of iron or non-alloy steel, hot-rolled, with indentations, ribs, grooves or other deformations",
+            "confidence": "medium",
+            "rationale": "The material and ribbed hot-rolled form point to reinforcing bars under heading 7214."
+          },
+          {
+            "rank": 2,
+            "code": "7214993900",
+            "description": "Other bars and rods of iron or non-alloy steel, not further worked than forged, hot-rolled, hot-drawn or hot-extruded",
+            "confidence": "low",
+            "rationale": "Fallback candidate if ribbed/deformed reinforcing-bar evidence is not accepted."
+          }
+        ],
+        "required_legal_notes": [
+          "Section XV notes",
+          "Chapter 72 heading text",
+          "GIR 1 and GIR 6"
+        ],
+        "ambiguity_drivers": [
+          "Whether the bars have qualifying ribs or deformations",
+          "Whether alloy content changes Chapter 72 subheading selection"
+        ]
+      },
+      "expected_origin": {
+        "status": "non_preferential_only",
+        "agreement": "No preferential agreement claimed for China-to-EU import",
+        "rule": "UCC Article 60 non-preferential origin route; preferential origin should not be inferred",
+        "required_documents": [
+          "origin statement or certificate for non-preferential review when requested"
+        ],
+        "missing_evidence": [
+          "preferential proof not applicable"
+        ],
+        "evidence_refs": [
+          "steel-mill-certificate:origin.country"
+        ],
+        "confidence": "medium",
+        "explanation": "The benchmark expects no preferential-origin benefit and preserves origin only for regulatory applicability."
+      },
+      "expected_valuation": {
+        "method": "transaction_value",
+        "method_label": "Transaction Value (UCC Article 70)",
+        "declared_incoterm": "CIF",
+        "customs_value_basis": "Invoice CIF value includes international freight and insurance to the EU border.",
+        "adjustments": [
+          {
+            "adjustment_type": "included",
+            "label": "Commercial invoice value",
+            "amount": "18000.00",
+            "currency": "USD",
+            "reason": "Invoice amount is the starting transaction value."
+          },
+          {
+            "adjustment_type": "included",
+            "label": "Freight and insurance to EU border",
+            "reason": "CIF terms include these costs in the declared price."
+          }
+        ],
+        "fallback_triggers": [],
+        "manual_review_required": false
+      },
+      "expected_risk_flags": [
+        {
+          "category": "add_cvd",
+          "severity": "review_required",
+          "label": "Potential anti-dumping or countervailing duty exposure for China-origin steel",
+          "required_review_fields": [
+            "manufacturer",
+            "additional_taric_code",
+            "manual_signoff",
+            "review_comment"
+          ],
+          "evidence_refs": [
+            "steel-mill-certificate:origin.country",
+            "expected_classification:7214200000"
+          ]
+        },
+        {
+          "category": "manual_review",
+          "severity": "review_required",
+          "label": "Reviewer must confirm manufacturer/additional-code evidence before declaration",
+          "required_review_fields": [
+            "manufacturer",
+            "additional_taric_code"
+          ],
+          "evidence_refs": [
+            "steel-invoice:goods.description"
+          ]
+        }
+      ],
+      "audit_expectations": [
+        {
+          "domain": "classification",
+          "decision_id_prefix": "bench-steel-classification",
+          "required_lineage_fields": [
+            "decision_id",
+            "taric_version",
+            "source_refs"
+          ],
+          "required_evidence_refs": [
+            "steel-invoice:goods.description",
+            "steel-mill-certificate:material.grade"
+          ],
+          "expected_output_fields": [
+            "taric_code",
+            "candidate_codes",
+            "legal_notes_used"
+          ],
+          "notes": "The audit output should explain why the ribbed reinforcing-bar candidate outranks the generic bar candidate."
+        },
+        {
+          "domain": "origin",
+          "decision_id_prefix": "bench-steel-origin",
+          "required_lineage_fields": [
+            "decision_id",
+            "agreement_version",
+            "source_refs"
+          ],
+          "required_evidence_refs": [
+            "steel-mill-certificate:origin.country"
+          ],
+          "expected_output_fields": [
+            "origin_country",
+            "preferential_status",
+            "regulatory_applicability"
+          ],
+          "notes": "Origin should support risk applicability without creating a preferential finding."
+        },
+        {
+          "domain": "valuation",
+          "decision_id_prefix": "bench-steel-valuation",
+          "required_lineage_fields": [
+            "decision_id",
+            "valuation_method",
+            "source_refs"
+          ],
+          "required_evidence_refs": [
+            "steel-invoice:invoice.value",
+            "steel-invoice:invoice.incoterm"
+          ],
+          "expected_output_fields": [
+            "valuation_method",
+            "customs_value_basis",
+            "adjustments"
+          ],
+          "notes": "The valuation path should not add freight again when CIF is already declared."
+        }
+      ]
+    },
+    {
+      "scenario_id": "cotton-shirt-eu-uk-origin",
+      "title": "Cotton T-shirt exported from the EU to the UK with proof of origin",
+      "mode": "chat",
+      "tags": [
+        "preferential-origin",
+        "uk-eu-tca",
+        "textiles",
+        "audit"
+      ],
+      "product": {
+        "description": "Men's knitted cotton T-shirt manufactured in Bulgaria from EU-origin fabric",
+        "materials": [
+          "cotton knitted fabric",
+          "EU-origin fabric"
+        ],
+        "intended_use": "Retail apparel",
+        "origin_country": "BG",
+        "dispatch_country": "BG",
+        "import_market": "GB",
+        "invoice_value": "6400.00",
+        "currency": "EUR",
+        "quantity": "1200",
+        "unit": "PCE",
+        "incoterm": "EXW",
+        "context_notes": [
+          "Statement on origin is printed on the invoice",
+          "Direct transport from Bulgaria to the United Kingdom is declared"
+        ]
+      },
+      "documents": [
+        {
+          "document_id": "shirt-invoice-origin",
+          "document_type": "invoice",
+          "file_name": "cotton_shirt_eu_uk_invoice.pdf",
+          "summary": "Invoice with statement on origin and EXW commercial value.",
+          "fields": [
+            {
+              "key": "goods.description",
+              "value": "Men's knitted cotton T-shirt",
+              "source_ref": "cotton_shirt_eu_uk_invoice.pdf p.1 line 1",
+              "material": true
+            },
+            {
+              "key": "origin.statement",
+              "value": "Statement on origin for EU preferential origin",
+              "source_ref": "cotton_shirt_eu_uk_invoice.pdf p.1 footer",
+              "material": true
+            },
+            {
+              "key": "invoice.incoterm",
+              "value": "EXW Sofia",
+              "source_ref": "cotton_shirt_eu_uk_invoice.pdf p.1 terms",
+              "material": true
+            }
+          ]
+        },
+        {
+          "document_id": "shirt-bom",
+          "document_type": "bill_of_materials",
+          "file_name": "cotton_shirt_eu_uk_bom.xlsx",
+          "summary": "Bill of materials showing EU-origin fabric and local assembly.",
+          "fields": [
+            {
+              "key": "bom.component.fabric.origin",
+              "value": "EU",
+              "source_ref": "cotton_shirt_eu_uk_bom.xlsx sheet BOM row 2",
+              "material": true
+            },
+            {
+              "key": "manufacturing.operation",
+              "value": "Cutting and sewing in Bulgaria",
+              "source_ref": "cotton_shirt_eu_uk_bom.xlsx sheet Process row 4",
+              "material": true
+            }
+          ]
+        }
+      ],
+      "expected_classification": {
+        "candidates": [
+          {
+            "rank": 1,
+            "code": "6109100000",
+            "description": "T-shirts, singlets and other vests, knitted or crocheted, of cotton",
+            "confidence": "high",
+            "rationale": "The product is a knitted cotton T-shirt for retail apparel."
+          },
+          {
+            "rank": 2,
+            "code": "6109902000",
+            "description": "T-shirts, singlets and other vests, knitted or crocheted, of textile materials other than cotton",
+            "confidence": "low",
+            "rationale": "Fallback only if material evidence contradicts cotton."
+          }
+        ],
+        "required_legal_notes": [
+          "Section XI notes",
+          "Chapter 61 heading text",
+          "GIR 1 and GIR 6"
+        ],
+        "ambiguity_drivers": [
+          "Whether the garment is knitted or woven",
+          "Whether cotton is the chief material"
+        ]
+      },
+      "expected_origin": {
+        "status": "likely_qualifies",
+        "agreement": "EU-UK Trade and Cooperation Agreement",
+        "rule": "Product-specific textile rule satisfied by EU-origin fabric and manufacturing in the EU",
+        "required_documents": [
+          "statement on origin",
+          "bill of materials",
+          "direct transport evidence"
+        ],
+        "missing_evidence": [],
+        "evidence_refs": [
+          "shirt-invoice-origin:origin.statement",
+          "shirt-bom:bom.component.fabric.origin",
+          "shirt-bom:manufacturing.operation"
+        ],
+        "confidence": "medium",
+        "explanation": "The proof statement, EU-origin fabric, and manufacturing operation support a preferential-origin outcome."
+      },
+      "expected_valuation": {
+        "method": "transaction_value",
+        "method_label": "Transaction Value (commercial export value)",
+        "declared_incoterm": "EXW",
+        "customs_value_basis": "EXW invoice value is retained as the commercial value; import-side freight handling belongs to the destination customs calculation.",
+        "adjustments": [
+          {
+            "adjustment_type": "included",
+            "label": "EXW invoice value",
+            "amount": "6400.00",
+            "currency": "EUR",
+            "reason": "The fixture expects the value to remain traceable for audit."
+          },
+          {
+            "adjustment_type": "excluded",
+            "label": "Destination-side freight",
+            "reason": "No freight amount is provided in the benchmark fixture."
+          }
+        ],
+        "fallback_triggers": [],
+        "manual_review_required": false
+      },
+      "expected_risk_flags": [
+        {
+          "category": "origin_evidence",
+          "severity": "info",
+          "label": "Preferential origin depends on proof statement and BOM evidence",
+          "required_review_fields": [
+            "supplier_declaration",
+            "bom_components",
+            "direct_transport"
+          ],
+          "evidence_refs": [
+            "shirt-invoice-origin:origin.statement",
+            "shirt-bom:bom.component.fabric.origin"
+          ]
+        }
+      ],
+      "audit_expectations": [
+        {
+          "domain": "classification",
+          "decision_id_prefix": "bench-shirt-classification",
+          "required_lineage_fields": [
+            "decision_id",
+            "taric_version",
+            "source_refs"
+          ],
+          "required_evidence_refs": [
+            "shirt-invoice-origin:goods.description"
+          ],
+          "expected_output_fields": [
+            "taric_code",
+            "candidate_codes",
+            "classification_reasoning"
+          ],
+          "notes": "The candidate set should preserve the material-driven cotton/non-cotton distinction."
+        },
+        {
+          "domain": "origin",
+          "decision_id_prefix": "bench-shirt-origin",
+          "required_lineage_fields": [
+            "decision_id",
+            "agreement_version",
+            "source_refs"
+          ],
+          "required_evidence_refs": [
+            "shirt-invoice-origin:origin.statement",
+            "shirt-bom:bom.component.fabric.origin"
+          ],
+          "expected_output_fields": [
+            "agreement",
+            "origin_status",
+            "required_documents"
+          ],
+          "notes": "Origin audit output should show both the proof and the manufacturing/BOM basis."
+        },
+        {
+          "domain": "valuation",
+          "decision_id_prefix": "bench-shirt-valuation",
+          "required_lineage_fields": [
+            "decision_id",
+            "valuation_method",
+            "source_refs"
+          ],
+          "required_evidence_refs": [
+            "shirt-invoice-origin:invoice.incoterm"
+          ],
+          "expected_output_fields": [
+            "valuation_method",
+            "customs_value_basis",
+            "adjustments"
+          ],
+          "notes": "The benchmark keeps valuation deterministic without inventing destination freight."
+        }
+      ]
+    },
+    {
+      "scenario_id": "battery-pack-korea-fob",
+      "title": "Lithium-ion battery pack imported from Korea under FOB terms",
+      "mode": "document",
+      "tags": [
+        "battery",
+        "valuation-fob",
+        "preferential-origin-review",
+        "proof"
+      ],
+      "product": {
+        "description": "Rechargeable lithium-ion battery pack for industrial equipment",
+        "materials": [
+          "lithium-ion cells",
+          "battery management circuit",
+          "plastic enclosure"
+        ],
+        "intended_use": "Power module for industrial control equipment",
+        "origin_country": "KR",
+        "dispatch_country": "KR",
+        "import_market": "EU",
+        "invoice_value": "12000.00",
+        "currency": "EUR",
+        "quantity": "80",
+        "unit": "PCE",
+        "incoterm": "FOB",
+        "context_notes": [
+          "Freight invoice is supplied separately",
+          "Preferential proof under the EU-Korea agreement is not included"
+        ]
+      },
+      "documents": [
+        {
+          "document_id": "battery-invoice",
+          "document_type": "invoice",
+          "file_name": "battery_pack_korea_invoice.pdf",
+          "summary": "FOB invoice for rechargeable lithium-ion battery packs.",
+          "fields": [
+            {
+              "key": "goods.description",
+              "value": "Rechargeable lithium-ion battery pack",
+              "source_ref": "battery_pack_korea_invoice.pdf p.1 line 2",
+              "material": true
+            },
+            {
+              "key": "invoice.incoterm",
+              "value": "FOB Busan",
+              "source_ref": "battery_pack_korea_invoice.pdf p.1 terms",
+              "material": true
+            },
+            {
+              "key": "invoice.value",
+              "value": "12000.00 EUR",
+              "source_ref": "battery_pack_korea_invoice.pdf p.1 totals",
+              "material": true
+            }
+          ]
+        },
+        {
+          "document_id": "battery-freight",
+          "document_type": "transport",
+          "file_name": "battery_pack_korea_freight_invoice.pdf",
+          "summary": "Freight invoice with cost to the EU border.",
+          "fields": [
+            {
+              "key": "freight.to_eu_border",
+              "value": "900.00 EUR",
+              "source_ref": "battery_pack_korea_freight_invoice.pdf p.1 charge table",
+              "material": true
+            },
+            {
+              "key": "insurance.amount",
+              "value": "120.00 EUR",
+              "source_ref": "battery_pack_korea_freight_invoice.pdf p.1 charge table",
+              "material": true
+            }
+          ]
+        },
+        {
+          "document_id": "battery-technical-sheet",
+          "document_type": "technical_sheet",
+          "file_name": "battery_pack_korea_technical_sheet.pdf",
+          "summary": "Technical sheet confirming lithium-ion chemistry.",
+          "fields": [
+            {
+              "key": "technical.chemistry",
+              "value": "Lithium-ion",
+              "source_ref": "battery_pack_korea_technical_sheet.pdf p.1 specifications",
+              "material": true
+            }
+          ]
+        }
+      ],
+      "expected_classification": {
+        "candidates": [
+          {
+            "rank": 1,
+            "code": "8507600000",
+            "description": "Lithium-ion accumulators",
+            "confidence": "high",
+            "rationale": "The product is a rechargeable lithium-ion battery pack."
+          },
+          {
+            "rank": 2,
+            "code": "8507800000",
+            "description": "Other electric accumulators",
+            "confidence": "low",
+            "rationale": "Fallback only if lithium-ion chemistry is not evidenced."
+          }
+        ],
+        "required_legal_notes": [
+          "Section XVI notes",
+          "Heading 8507 text",
+          "GIR 1 and GIR 6"
+        ],
+        "ambiguity_drivers": [
+          "Whether the item is a standalone accumulator or part of another machine",
+          "Whether lithium-ion chemistry is evidenced"
+        ]
+      },
+      "expected_origin": {
+        "status": "requires_more_info",
+        "agreement": "EU-Korea Free Trade Agreement",
+        "rule": "Preferential treatment requires valid proof of origin and direct-transport evidence",
+        "required_documents": [
+          "origin declaration",
+          "direct transport evidence"
+        ],
+        "missing_evidence": [
+          "origin declaration",
+          "direct transport evidence"
+        ],
+        "evidence_refs": [
+          "battery-invoice:goods.description"
+        ],
+        "confidence": "low",
+        "explanation": "Korean origin may be eligible, but the fixture intentionally omits proof so the harness expects a review-needed outcome."
+      },
+      "expected_valuation": {
+        "method": "transaction_value",
+        "method_label": "Transaction Value (UCC Article 70)",
+        "declared_incoterm": "FOB",
+        "customs_value_basis": "FOB invoice value plus freight and insurance to the EU border.",
+        "adjustments": [
+          {
+            "adjustment_type": "included",
+            "label": "FOB invoice value",
+            "amount": "12000.00",
+            "currency": "EUR",
+            "reason": "Invoice price is the starting transaction value."
+          },
+          {
+            "adjustment_type": "addition",
+            "label": "Freight to EU border",
+            "amount": "900.00",
+            "currency": "EUR",
+            "reason": "FOB terms require adding transport to the EU border."
+          },
+          {
+            "adjustment_type": "addition",
+            "label": "Insurance to EU border",
+            "amount": "120.00",
+            "currency": "EUR",
+            "reason": "Insurance to the EU border is dutiable under the transaction-value path."
+          }
+        ],
+        "fallback_triggers": [],
+        "manual_review_required": true
+      },
+      "expected_risk_flags": [
+        {
+          "category": "proof",
+          "severity": "review_required",
+          "label": "Preferential proof missing for EU-Korea origin claim",
+          "required_review_fields": [
+            "proof_or_licence_present",
+            "manual_signoff"
+          ],
+          "evidence_refs": [
+            "battery-invoice:goods.description"
+          ]
+        },
+        {
+          "category": "valuation_adjustment",
+          "severity": "review_required",
+          "label": "FOB valuation requires freight and insurance additions",
+          "required_review_fields": [
+            "manual_signoff",
+            "review_comment"
+          ],
+          "evidence_refs": [
+            "battery-freight:freight.to_eu_border",
+            "battery-freight:insurance.amount"
+          ]
+        }
+      ],
+      "audit_expectations": [
+        {
+          "domain": "classification",
+          "decision_id_prefix": "bench-battery-classification",
+          "required_lineage_fields": [
+            "decision_id",
+            "taric_version",
+            "source_refs"
+          ],
+          "required_evidence_refs": [
+            "battery-invoice:goods.description",
+            "battery-technical-sheet:technical.chemistry"
+          ],
+          "expected_output_fields": [
+            "taric_code",
+            "candidate_codes",
+            "technical_evidence"
+          ],
+          "notes": "The audit output should cite the chemistry evidence for heading 8507."
+        },
+        {
+          "domain": "origin",
+          "decision_id_prefix": "bench-battery-origin",
+          "required_lineage_fields": [
+            "decision_id",
+            "agreement_version",
+            "source_refs"
+          ],
+          "required_evidence_refs": [
+            "battery-invoice:goods.description"
+          ],
+          "expected_output_fields": [
+            "agreement",
+            "origin_status",
+            "missing_evidence"
+          ],
+          "notes": "The benchmark expects a needs-more-info result rather than assuming preferential origin."
+        },
+        {
+          "domain": "valuation",
+          "decision_id_prefix": "bench-battery-valuation",
+          "required_lineage_fields": [
+            "decision_id",
+            "valuation_method",
+            "source_refs"
+          ],
+          "required_evidence_refs": [
+            "battery-invoice:invoice.value",
+            "battery-freight:freight.to_eu_border",
+            "battery-freight:insurance.amount"
+          ],
+          "expected_output_fields": [
+            "valuation_method",
+            "customs_value_basis",
+            "adjustments"
+          ],
+          "notes": "The valuation audit should show freight and insurance additions separately."
+        }
+      ]
+    },
+    {
+      "scenario_id": "frozen-beef-brazil-quota-proof",
+      "title": "Frozen boneless beef imported from Brazil with quota and certificate review",
+      "mode": "batch",
+      "tags": [
+        "food",
+        "quota",
+        "licence",
+        "valuation-cif"
+      ],
+      "product": {
+        "description": "Frozen boneless bovine meat cuts packed in cartons",
+        "materials": [
+          "boneless bovine meat",
+          "frozen food product"
+        ],
+        "intended_use": "Food service distribution",
+        "origin_country": "BR",
+        "dispatch_country": "BR",
+        "import_market": "EU",
+        "invoice_value": "42000.00",
+        "currency": "EUR",
+        "quantity": "21000",
+        "unit": "KGM",
+        "incoterm": "CIF",
+        "context_notes": [
+          "Quota claim is present but licence evidence is incomplete",
+          "Veterinary certificate is referenced by number only"
+        ]
+      },
+      "documents": [
+        {
+          "document_id": "beef-invoice",
+          "document_type": "invoice",
+          "file_name": "frozen_beef_brazil_invoice.pdf",
+          "summary": "CIF invoice for frozen boneless beef cartons.",
+          "fields": [
+            {
+              "key": "goods.description",
+              "value": "Frozen boneless bovine meat cuts",
+              "source_ref": "frozen_beef_brazil_invoice.pdf p.1 line 1",
+              "material": true
+            },
+            {
+              "key": "invoice.incoterm",
+              "value": "CIF Antwerp",
+              "source_ref": "frozen_beef_brazil_invoice.pdf p.1 terms",
+              "material": true
+            },
+            {
+              "key": "invoice.value",
+              "value": "42000.00 EUR",
+              "source_ref": "frozen_beef_brazil_invoice.pdf p.1 totals",
+              "material": true
+            }
+          ]
+        },
+        {
+          "document_id": "beef-health-certificate",
+          "document_type": "certificate",
+          "file_name": "frozen_beef_brazil_health_certificate.pdf",
+          "summary": "Health certificate reference with incomplete document evidence.",
+          "fields": [
+            {
+              "key": "certificate.reference",
+              "value": "Veterinary certificate referenced but not attached in full",
+              "source_ref": "frozen_beef_brazil_health_certificate.pdf p.1 header",
+              "material": true
+            },
+            {
+              "key": "origin.country",
+              "value": "BR",
+              "source_ref": "frozen_beef_brazil_health_certificate.pdf p.1 origin field",
+              "material": true
+            }
+          ]
+        },
+        {
+          "document_id": "beef-quota-note",
+          "document_type": "certificate",
+          "file_name": "frozen_beef_brazil_quota_note.pdf",
+          "summary": "Quota note referencing an import allocation without proof of claim acceptance.",
+          "fields": [
+            {
+              "key": "quota.claimed",
+              "value": "Quota requested; allocation confirmation missing",
+              "source_ref": "frozen_beef_brazil_quota_note.pdf p.1 remarks",
+              "material": true
+            }
+          ]
+        }
+      ],
+      "expected_classification": {
+        "candidates": [
+          {
+            "rank": 1,
+            "code": "0202309000",
+            "description": "Meat of bovine animals, frozen, boneless, other",
+            "confidence": "medium",
+            "rationale": "The goods are frozen boneless bovine meat cuts."
+          },
+          {
+            "rank": 2,
+            "code": "0202209000",
+            "description": "Other cuts of meat of bovine animals, frozen, with bone in",
+            "confidence": "low",
+            "rationale": "Fallback only if boneless evidence is contradicted."
+          }
+        ],
+        "required_legal_notes": [
+          "Chapter 2 heading text",
+          "GIR 1 and GIR 6"
+        ],
+        "ambiguity_drivers": [
+          "Whether the cuts are boneless",
+          "Whether the goods are fresh/chilled or frozen"
+        ]
+      },
+      "expected_origin": {
+        "status": "non_preferential_only",
+        "agreement": "No preferential claim in benchmark fixture",
+        "rule": "Origin retained for sanitary, quota, and tariff-measure applicability",
+        "required_documents": [
+          "health certificate",
+          "quota allocation evidence when quota is claimed"
+        ],
+        "missing_evidence": [
+          "quota allocation confirmation",
+          "complete health certificate"
+        ],
+        "evidence_refs": [
+          "beef-health-certificate:origin.country",
+          "beef-quota-note:quota.claimed"
+        ],
+        "confidence": "medium",
+        "explanation": "The scenario expects non-preferential origin handling with regulatory evidence review."
+      },
+      "expected_valuation": {
+        "method": "transaction_value",
+        "method_label": "Transaction Value (UCC Article 70)",
+        "declared_incoterm": "CIF",
+        "customs_value_basis": "Invoice CIF value includes freight and insurance to the EU border.",
+        "adjustments": [
+          {
+            "adjustment_type": "included",
+            "label": "CIF invoice value",
+            "amount": "42000.00",
+            "currency": "EUR",
+            "reason": "Invoice amount is the starting transaction value."
+          },
+          {
+            "adjustment_type": "included",
+            "label": "Freight and insurance to EU border",
+            "reason": "CIF terms include these costs in the declared price."
+          }
+        ],
+        "fallback_triggers": [],
+        "manual_review_required": false
+      },
+      "expected_risk_flags": [
+        {
+          "category": "quota",
+          "severity": "review_required",
+          "label": "Quota claim requires allocation or licence evidence",
+          "required_review_fields": [
+            "quota_claimed",
+            "proof_or_licence_present",
+            "manual_signoff",
+            "review_comment"
+          ],
+          "evidence_refs": [
+            "beef-quota-note:quota.claimed"
+          ]
+        },
+        {
+          "category": "licence",
+          "severity": "blocked",
+          "label": "Food/veterinary certificate must be complete before declaration approval",
+          "required_review_fields": [
+            "proof_or_licence_present",
+            "manual_signoff",
+            "review_comment"
+          ],
+          "evidence_refs": [
+            "beef-health-certificate:certificate.reference"
+          ]
+        }
+      ],
+      "audit_expectations": [
+        {
+          "domain": "classification",
+          "decision_id_prefix": "bench-beef-classification",
+          "required_lineage_fields": [
+            "decision_id",
+            "taric_version",
+            "source_refs"
+          ],
+          "required_evidence_refs": [
+            "beef-invoice:goods.description"
+          ],
+          "expected_output_fields": [
+            "taric_code",
+            "candidate_codes",
+            "classification_reasoning"
+          ],
+          "notes": "The audit output should preserve the frozen/boneless facts used for classification."
+        },
+        {
+          "domain": "origin",
+          "decision_id_prefix": "bench-beef-origin",
+          "required_lineage_fields": [
+            "decision_id",
+            "agreement_version",
+            "source_refs"
+          ],
+          "required_evidence_refs": [
+            "beef-health-certificate:origin.country",
+            "beef-quota-note:quota.claimed"
+          ],
+          "expected_output_fields": [
+            "origin_country",
+            "origin_status",
+            "missing_evidence"
+          ],
+          "notes": "Origin audit output should drive regulatory applicability without preferential treatment."
+        },
+        {
+          "domain": "valuation",
+          "decision_id_prefix": "bench-beef-valuation",
+          "required_lineage_fields": [
+            "decision_id",
+            "valuation_method",
+            "source_refs"
+          ],
+          "required_evidence_refs": [
+            "beef-invoice:invoice.value",
+            "beef-invoice:invoice.incoterm"
+          ],
+          "expected_output_fields": [
+            "valuation_method",
+            "customs_value_basis",
+            "adjustments"
+          ],
+          "notes": "The valuation audit should keep CIF freight/insurance from being duplicated."
+        }
+      ]
+    }
+  ]
+}

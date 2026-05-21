@@ -599,15 +599,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-046",
         title="Golden benchmark suite for customs scenarios",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Create a versioned benchmark set of representative products and documents "
             "with expected classification candidates, origin outcomes, valuation paths, "
             "risk flags, and audit outputs."
         ),
-        notes="Use this to measure regressions as prompts, content, and rules change.",
-        branch="codex/customs-golden-benchmark",
+        notes="Deterministic benchmark contracts, fixture, loader, and schema tests are ready for review.",
+        branch="ticket-SPR-046",
     ),
     SprintTask(
         ticket_id="SPR-047",
