@@ -120,14 +120,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-009",
         title="Replay TARIC baseline plus deltas",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Apply TARIC publication actions in order so INSERT, UPDATE, and delete-like rows "
             "produce one current normalized TARIC state."
         ),
-        notes="Daily ZIPs are patches, not standalone corpora.",
-        branch="codex/taric-delta-replay",
+        notes="Superseded by SPR-022, which carries the current-state replay scope.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-010",
@@ -156,26 +156,26 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-012",
         title="Expand official origin treaty coverage",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Add official-source ingestion for remaining agreements such as EU-Korea, "
             "Switzerland/EFTA, Turkey, Singapore, Vietnam, and GSP variants."
         ),
-        notes="Priority treaties PEM 2023, CETA, EU-Japan, and UK-EU are already ingested.",
-        branch="codex/origin-treaty-expansion",
+        notes="Superseded by SPR-027, which carries the active treaty-coverage expansion scope.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-013",
         title="Triage UK-EU duplicate PSR warnings",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Decide how original TCA rules and Annex 3 update rows should coexist, then "
             "suppress or resolve expected duplicate range diagnostics without losing citations."
         ),
-        notes="Current warnings are non-blocking but noisy.",
-        branch="codex/origin-psr-quality",
+        notes="Superseded by SPR-028, merged in PR #217 with validity-aware PSR diagnostics.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-014",
@@ -234,17 +234,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-018",
         title="Retire merged local worktrees safely",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Confirm merged worktrees are contained in master, record their status, "
             "and remove only after preserving branches and any local edits."
         ),
         notes=(
-            "origin-hybrid-runtime-v2 and origin-treaty-ingestion-v2 are contained "
-            "in master with no uncommitted files. taric-importer-v2 and "
-            "treaty-ingestion-v2 have pushed historical branches that appear "
-            "superseded by merged PRs but should be tagged or archived before deletion."
+            "Completed during worktree cleanup; stale local and remote ticket branches "
+            "were removed after preserving active TARIC review-field work."
         ),
         branch="master",
     ),
@@ -277,15 +275,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-021",
         title="Authoritative TARIC relationship joins",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.READY,
         owner="Codex",
         description=(
             "Complete relationship joins across goods nomenclature, measures, "
             "measure conditions, footnotes, certificates, regulations, geographical "
             "areas, additional codes, quota order numbers, and declarability."
         ),
-        notes="Critical path for turning TARIC warnings from demo quality into compliance-grade review data.",
-        branch="codex/taric-relationship-joins",
+        notes="Ready wave 1: critical path for compliance-grade TARIC review data.",
+        branch="ticket-SPR-021",
     ),
     SprintTask(
         ticket_id="SPR-022",
@@ -316,15 +314,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-024",
         title="Declaration measure risk matrix",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.READY,
         owner="Codex",
         description=(
             "Map official TARIC measure types into stable risk categories and review "
             "controls: ADD/CVD, quotas, suspensions, prohibitions, restrictions, "
             "licences, certificates, surveillance, additional codes, and manual signoff."
         ),
-        notes="Customs users need to know what blocks approval and what evidence must be collected.",
-        branch="codex/declaration-risk-matrix",
+        notes="Ready wave 1: builds on SPR-017 review metadata and clarifies declaration blockers.",
+        branch="ticket-SPR-024",
     ),
     SprintTask(
         ticket_id="SPR-025",
@@ -407,15 +405,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-031",
         title="Classification attribute schema by chapter",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.READY,
         owner="Codex",
         description=(
             "Define chapter/section-specific product attributes that must be collected "
             "for reliable classification, such as material, function, composition, "
             "gender/size, power rating, alcohol strength, packaging, and intended use."
         ),
-        notes="Better structured questions reduce hallucinated codes and improve batch extraction.",
-        branch="codex/classification-attribute-schema",
+        notes="Ready wave 1: contract-first classification work that can proceed independently.",
+        branch="ticket-SPR-031",
     ),
     SprintTask(
         ticket_id="SPR-032",
@@ -624,28 +622,28 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-048",
         title="Security and sensitive-data logging audit",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.READY,
         owner="Codex",
         description=(
             "Review logs, exports, uploads, and audit trails for API keys, company names, "
             "invoice values, supplier data, and commercially sensitive snippets; enforce "
             "INFO-level redaction."
         ),
-        notes="This is mandatory before real customer documents are processed.",
-        branch="codex/security-logging-audit",
+        notes="Ready wave 1: mandatory before real customer documents are processed.",
+        branch="ticket-SPR-048",
     ),
     SprintTask(
         ticket_id="SPR-049",
         title="Compliance disclaimer and responsibility model",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.READY,
         owner="Codex",
         description=(
             "Define product wording and UI states that make clear the assistant drafts "
             "classifications and calculations for human review, with final responsibility "
             "held by the declarant/broker."
         ),
-        notes="Avoid overclaiming authority while still making the tool practically useful.",
-        branch="codex/compliance-responsibility-model",
+        notes="Ready wave 1: low-conflict product risk reduction before broader pilot work.",
+        branch="ticket-SPR-049",
     ),
     SprintTask(
         ticket_id="SPR-050",
@@ -663,7 +661,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-051",
         title="Ideal flow step 1: declaration document intake",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.READY,
         owner="Codex",
         description=(
             "Build a batch declaration intake workspace that accepts invoices, packing "
@@ -672,10 +670,9 @@ SPRINT_TASKS: list[SprintTask] = [
             "checksum, source type, upload actor, job ID, and immutable evidence lineage."
         ),
         notes=(
-            "Competitive positioning: match AI-native intake tools while differentiating "
-            "with customs-specific evidence lineage from the first upload."
+            "Ready wave 1: starts the declaration MVP with evidence lineage from the first upload."
         ),
-        branch="codex/declaration-intake-workspace",
+        branch="ticket-SPR-051",
     ),
     SprintTask(
         ticket_id="SPR-052",
@@ -885,7 +882,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-064",
         title="Step-level telemetry for declaration workflow",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.READY,
         owner="Codex",
         description=(
             "Instrument ideal-flow steps 1-11 with start, success, retry, fallback, "
@@ -894,10 +891,9 @@ SPRINT_TASKS: list[SprintTask] = [
             "bands, latency, token/cost estimates, and exception class per step."
         ),
         notes=(
-            "Operational value: on remote machines, support per-job debugging, stuck-step "
-            "alerts, SLA reporting, and customer-safe support diagnostics."
+            "Ready wave 1: observability can be added alongside the declaration MVP without blocking UI work."
         ),
-        branch="codex/declaration-step-telemetry",
+        branch="ticket-SPR-064",
     ),
     SprintTask(
         ticket_id="SPR-065",
