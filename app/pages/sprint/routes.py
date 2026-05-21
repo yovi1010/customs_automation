@@ -219,18 +219,17 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-017",
         title="Merge protected TARIC review-field metadata",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Port the taric-official-measures-v2 review-field metadata changes onto "
             "current master, run focused TARIC measure tests, and commit once green."
         ),
         notes=(
-            "Useful for customs review queues because the normalizer can tag "
-            "manufacturer, additional-code, quota, licence/proof, manual signoff, "
-            "and blocked-measure requirements at ingestion time."
+            "Review-field metadata now tags manufacturer, additional-code, quota, "
+            "licence/proof, manual signoff, and blocked-measure requirements."
         ),
-        branch="codex/taric-measure-review-fields",
+        branch="ticket-SPR-017",
     ),
     SprintTask(
         ticket_id="SPR-018",
