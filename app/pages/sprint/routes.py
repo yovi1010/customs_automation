@@ -262,15 +262,18 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-020",
         title="Run manual end-to-end compliance smoke tests",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Exercise chat and batch flows with representative electronics, textiles, "
             "steel, wine, beef, and battery scenarios; record wording, citations, "
             "origin warnings, regulatory risks, review gates, exports, and lineage."
         ),
-        notes="This expands SPR-014 into a structured evidence-based smoke-test pack.",
-        branch="codex/manual-compliance-smoke-tests",
+        notes=(
+            "Structured smoke-test manifest and runbook are under verification; "
+            "pending an actual dated UI run before marking Done."
+        ),
+        branch="ticket-SPR-020",
     ),
     SprintTask(
         ticket_id="SPR-021",
