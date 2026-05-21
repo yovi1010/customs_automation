@@ -50,6 +50,25 @@ Daily update ZIPs should be replayed onto a retained baseline export before the
 result is treated as a full production corpus. A single daily ZIP only contains
 the changed rows for that publication window.
 
+Full monthly/baseline Excel packages can also be staged table-for-table before
+relationship joins or replay logic are applied. The staging parser classifies
+the official baseline workbooks for duties import/export, measure conditions,
+measure footnotes, measure exclusions, legal basis, geographical areas,
+additional codes, Box 44 certificates, declarable codes, nomenclature,
+nomenclature footnotes, footnote descriptions, and CCT exchange rates:
+
+```powershell
+python tools/content_ingest/silver/normalize_taric_baseline.py `
+  "C:\Users\vikto\Downloads\TARIC\TARIC DATA\2026\May" `
+  --output data\taric_baseline_staging.json `
+  --report taric-baseline-report.json
+```
+
+Use `--metadata-only` for quick completeness checks when you only need row
+counts and source diagnostics. Correlation tables, dual-use/REACH mappings,
+CBAM guidance, F-gases, deforestation, and other top-level regulatory files are
+supplementary content sources rather than core TARIC baseline tables.
+
 The report counts valid/invalid records and highlights production-critical
 coverage gaps: ADD/CVD, quotas, licence/proof requirements, manufacturer review,
 additional-code capture, condition-document capture, quota metadata,
