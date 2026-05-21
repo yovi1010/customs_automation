@@ -1,18 +1,20 @@
 """Typed document-reconciliation models for batch ingestion."""
 
-from enum import Enum
+from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
 from customs_assistant.core.models import (
     ConfirmationRequest,
+    CustomsMetadataValue,
     EvidenceConflict,
     EvidenceFact,
     EvidenceProvenance,
+    ReviewSeverity,
 )
 
 
-class DocumentType(str, Enum):
+class DocumentType(StrEnum):
     """Detected customs document family."""
 
     COMMERCIAL_INVOICE = "commercial_invoice"
@@ -25,7 +27,7 @@ class DocumentType(str, Enum):
     UNKNOWN = "unknown"
 
 
-class DocumentRole(str, Enum):
+class DocumentRole(StrEnum):
     """How a document should be used by downstream customs workflows."""
 
     PRIMARY_GOODS_INVOICE = "primary_goods_invoice"
@@ -127,6 +129,467 @@ class GoodsLineCandidate(BaseModel):
     requires_confirmation: bool = False
 
 
+class DeclarationFactCategory(StrEnum):
+    """Declaration fact families extracted from shipment documents."""
+
+    SHIPMENT = "shipment"
+    PARTY = "party"
+    PACKAGE = "package"
+    TRANSPORT = "transport"
+    INVOICE = "invoice"
+    CURRENCY = "currency"
+    INCOTERM = "incoterm"
+    COUNTRY = "country"
+    REFERENCE_NUMBER = "reference_number"
+    GOODS = "goods"
+
+
+class DeclarationSourceAnchor(BaseModel):
+    """Page, row, or line location supporting one declaration fact.
+
+    Args:
+        source_document: File name or logical document identifier.
+        source_type: OCR/cache/excel/user source family.
+        field_path: Stable declaration field key supported by the anchor.
+        excerpt: Short source text shown to reviewers.
+        page_number: One-based page number when available.
+        row_number: One-based row number within the page or sheet when available.
+        line_number: One-based normalized line number across the source text.
+        table_id: OCR table or sheet identifier when available.
+        confidence: Anchor confidence from 0.0 to 1.0.
+    """
+
+    source_document: str = ""
+    source_type: str = "ocr"
+    field_path: str = ""
+    excerpt: str = ""
+    page_number: int | None = None
+    row_number: int | None = None
+    line_number: int | None = None
+    table_id: str | None = None
+    confidence: float = Field(default=0.75, ge=0.0, le=1.0)
+
+    def to_provenance(self) -> EvidenceProvenance:
+        """Convert the anchor into the shared evidence provenance contract.
+
+        Returns:
+            Evidence provenance with page, table, and line anchors preserved.
+        """
+
+        return EvidenceProvenance(
+            source_document=self.source_document,
+            source_type=self.source_type,
+            field_path=self.field_path,
+            excerpt=self.excerpt,
+            page_number=self.page_number,
+            table_id=self.table_id,
+            line_number=self.line_number,
+            confidence=self.confidence,
+        )
+
+
+class DeclarationMissingSourceWarning(BaseModel):
+    """Warning that a declaration fact lacks an expected corroborating source.
+
+    Args:
+        field_key: Declaration field affected by the missing source.
+        message: Reviewer-facing warning.
+        expected_sources: Document families expected to support the fact.
+        severity: Review severity.
+        related_fact_keys: Existing fact keys related to the warning.
+    """
+
+    field_key: str
+    message: str
+    expected_sources: list[DocumentType] = Field(default_factory=list)
+    severity: ReviewSeverity = "warning"
+    related_fact_keys: list[str] = Field(default_factory=list)
+
+
+class DeclarationFact(BaseModel):
+    """Single typed declaration fact with reviewable source anchors.
+
+    Args:
+        key: Stable declaration field key.
+        category: Declaration fact family.
+        value: JSON-compatible fact value.
+        label: User-facing label.
+        confidence: Extraction confidence from 0.0 to 1.0.
+        anchors: Source anchors supporting the fact.
+        material: Whether the fact can affect declaration completion.
+        requires_confirmation: Whether a reviewer should confirm the fact.
+        contradictions: Contradictions attached directly to this fact.
+        missing_source_warnings: Missing-source warnings attached to this fact.
+        notes: Reviewer-facing explanation.
+    """
+
+    key: str
+    category: DeclarationFactCategory
+    value: CustomsMetadataValue
+    label: str = ""
+    confidence: float = Field(default=0.75, ge=0.0, le=1.0)
+    anchors: list[DeclarationSourceAnchor] = Field(default_factory=list)
+    material: bool = False
+    requires_confirmation: bool = False
+    contradictions: list[str] = Field(default_factory=list)
+    missing_source_warnings: list[DeclarationMissingSourceWarning] = Field(default_factory=list)
+    notes: str = ""
+
+    def to_evidence_fact(self) -> EvidenceFact:
+        """Convert to the shared evidence fact contract.
+
+        Returns:
+            EvidenceFact with all anchors preserved as provenance records.
+        """
+
+        return EvidenceFact(
+            key=self.key,
+            value=self.value,
+            label=self.label,
+            confidence=self.confidence,
+            provenance=[anchor.to_provenance() for anchor in self.anchors],
+            material=self.material,
+            requires_confirmation=self.requires_confirmation,
+            notes=self.notes,
+        )
+
+
+class ShipmentDeclarationFacts(BaseModel):
+    """Shipment-level declaration facts."""
+
+    shipment_reference: DeclarationFact | None = None
+    shipment_date: DeclarationFact | None = None
+    route_summary: DeclarationFact | None = None
+
+    def facts(self) -> list[DeclarationFact]:
+        """Return populated shipment facts.
+
+        Returns:
+            Non-empty declaration facts.
+        """
+
+        return _present_facts(
+            self.shipment_reference,
+            self.shipment_date,
+            self.route_summary,
+        )
+
+
+class PartyDeclarationFacts(BaseModel):
+    """Seller, buyer, exporter, importer, and transport party facts."""
+
+    seller: DeclarationFact | None = None
+    buyer: DeclarationFact | None = None
+    exporter: DeclarationFact | None = None
+    importer: DeclarationFact | None = None
+    consignee: DeclarationFact | None = None
+    shipper: DeclarationFact | None = None
+    carrier: DeclarationFact | None = None
+
+    def facts(self) -> list[DeclarationFact]:
+        """Return populated party facts.
+
+        Returns:
+            Non-empty declaration facts.
+        """
+
+        return _present_facts(
+            self.seller,
+            self.buyer,
+            self.exporter,
+            self.importer,
+            self.consignee,
+            self.shipper,
+            self.carrier,
+        )
+
+
+class PackageDeclarationFacts(BaseModel):
+    """Package, quantity, and mass facts for the shipment."""
+
+    package_count: DeclarationFact | None = None
+    package_type: DeclarationFact | None = None
+    gross_weight: DeclarationFact | None = None
+    net_weight: DeclarationFact | None = None
+
+    def facts(self) -> list[DeclarationFact]:
+        """Return populated package facts.
+
+        Returns:
+            Non-empty declaration facts.
+        """
+
+        return _present_facts(
+            self.package_count,
+            self.package_type,
+            self.gross_weight,
+            self.net_weight,
+        )
+
+
+class TransportDeclarationFacts(BaseModel):
+    """Transport route, mode, carrier, and equipment facts."""
+
+    mode: DeclarationFact | None = None
+    route_from: DeclarationFact | None = None
+    route_to: DeclarationFact | None = None
+    carrier: DeclarationFact | None = None
+    vessel_or_vehicle: DeclarationFact | None = None
+    container_number: DeclarationFact | None = None
+    direct_transport: DeclarationFact | None = None
+
+    def facts(self) -> list[DeclarationFact]:
+        """Return populated transport facts.
+
+        Returns:
+            Non-empty declaration facts.
+        """
+
+        return _present_facts(
+            self.mode,
+            self.route_from,
+            self.route_to,
+            self.carrier,
+            self.vessel_or_vehicle,
+            self.container_number,
+            self.direct_transport,
+        )
+
+
+class InvoiceDeclarationFacts(BaseModel):
+    """Commercial invoice facts."""
+
+    invoice_number: DeclarationFact | None = None
+    invoice_date: DeclarationFact | None = None
+    goods_value: DeclarationFact | None = None
+    total_amount: DeclarationFact | None = None
+
+    def facts(self) -> list[DeclarationFact]:
+        """Return populated invoice facts.
+
+        Returns:
+            Non-empty declaration facts.
+        """
+
+        return _present_facts(
+            self.invoice_number,
+            self.invoice_date,
+            self.goods_value,
+            self.total_amount,
+        )
+
+
+class CurrencyDeclarationFacts(BaseModel):
+    """Currency facts from amounts and currency labels."""
+
+    transaction_currency: DeclarationFact | None = None
+    freight_currency: DeclarationFact | None = None
+
+    def facts(self) -> list[DeclarationFact]:
+        """Return populated currency facts.
+
+        Returns:
+            Non-empty declaration facts.
+        """
+
+        return _present_facts(self.transaction_currency, self.freight_currency)
+
+
+class IncotermDeclarationFacts(BaseModel):
+    """Incoterm code and named-place facts."""
+
+    incoterm: DeclarationFact | None = None
+    named_place: DeclarationFact | None = None
+
+    def facts(self) -> list[DeclarationFact]:
+        """Return populated incoterm facts.
+
+        Returns:
+            Non-empty declaration facts.
+        """
+
+        return _present_facts(self.incoterm, self.named_place)
+
+
+class CountryDeclarationFacts(BaseModel):
+    """Country facts relevant to declaration routing and origin review."""
+
+    origin_country: DeclarationFact | None = None
+    dispatch_country: DeclarationFact | None = None
+    destination_country: DeclarationFact | None = None
+    seller_country: DeclarationFact | None = None
+    buyer_country: DeclarationFact | None = None
+
+    def facts(self) -> list[DeclarationFact]:
+        """Return populated country facts.
+
+        Returns:
+            Non-empty declaration facts.
+        """
+
+        return _present_facts(
+            self.origin_country,
+            self.dispatch_country,
+            self.destination_country,
+            self.seller_country,
+            self.buyer_country,
+        )
+
+
+class ReferenceNumberDeclarationFacts(BaseModel):
+    """Reference numbers used to connect declaration documents."""
+
+    invoice_number: DeclarationFact | None = None
+    order_number: DeclarationFact | None = None
+    shipment_reference: DeclarationFact | None = None
+    transport_reference: DeclarationFact | None = None
+    container_number: DeclarationFact | None = None
+
+    def facts(self) -> list[DeclarationFact]:
+        """Return populated reference-number facts.
+
+        Returns:
+            Non-empty declaration facts.
+        """
+
+        return _present_facts(
+            self.invoice_number,
+            self.order_number,
+            self.shipment_reference,
+            self.transport_reference,
+            self.container_number,
+        )
+
+
+class DeclarationGoodsLine(BaseModel):
+    """Typed facts for one extracted goods row.
+
+    Args:
+        line_id: Stable goods line identifier.
+        description: Goods description fact.
+        quantity: Quantity fact.
+        unit: Unit fact.
+        value: Line value fact.
+        currency: Line currency fact.
+        origin_country: Line origin country fact.
+        hs_code: HS/CN/TARIC code fact when present.
+        package_count: Package count fact linked to the goods row.
+        source_document_type: Document type where the row was found.
+        confidence: Aggregate goods-row confidence.
+        missing_source_warnings: Row-level missing-source warnings.
+    """
+
+    line_id: str
+    description: DeclarationFact | None = None
+    quantity: DeclarationFact | None = None
+    unit: DeclarationFact | None = None
+    value: DeclarationFact | None = None
+    currency: DeclarationFact | None = None
+    origin_country: DeclarationFact | None = None
+    hs_code: DeclarationFact | None = None
+    package_count: DeclarationFact | None = None
+    source_document_type: DocumentType = DocumentType.UNKNOWN
+    confidence: float = Field(default=0.7, ge=0.0, le=1.0)
+    missing_source_warnings: list[DeclarationMissingSourceWarning] = Field(default_factory=list)
+
+    def facts(self) -> list[DeclarationFact]:
+        """Return populated goods-line facts.
+
+        Returns:
+            Non-empty declaration facts.
+        """
+
+        return _present_facts(
+            self.description,
+            self.quantity,
+            self.unit,
+            self.value,
+            self.currency,
+            self.origin_country,
+            self.hs_code,
+            self.package_count,
+        )
+
+
+class GoodsDeclarationFacts(BaseModel):
+    """Collection of extracted goods lines."""
+
+    lines: list[DeclarationGoodsLine] = Field(default_factory=list)
+
+    def facts(self) -> list[DeclarationFact]:
+        """Return all populated goods facts.
+
+        Returns:
+            Non-empty goods facts across all lines.
+        """
+
+        facts: list[DeclarationFact] = []
+        for line in self.lines:
+            facts.extend(line.facts())
+        return facts
+
+
+class DeclarationFactBundle(BaseModel):
+    """Typed declaration facts extracted from the shipment document bundle.
+
+    Args:
+        shipment: Shipment-level facts.
+        parties: Party facts.
+        packages: Package and mass facts.
+        transport: Transport facts.
+        invoice: Invoice facts.
+        currencies: Currency facts.
+        incoterms: Incoterm facts.
+        countries: Country facts.
+        reference_numbers: Reference-number facts.
+        goods: Goods row facts.
+        conflicts: Contradictions detected across declaration facts.
+        missing_source_warnings: Missing-source warnings across declaration facts.
+    """
+
+    shipment: ShipmentDeclarationFacts = Field(default_factory=ShipmentDeclarationFacts)
+    parties: PartyDeclarationFacts = Field(default_factory=PartyDeclarationFacts)
+    packages: PackageDeclarationFacts = Field(default_factory=PackageDeclarationFacts)
+    transport: TransportDeclarationFacts = Field(default_factory=TransportDeclarationFacts)
+    invoice: InvoiceDeclarationFacts = Field(default_factory=InvoiceDeclarationFacts)
+    currencies: CurrencyDeclarationFacts = Field(default_factory=CurrencyDeclarationFacts)
+    incoterms: IncotermDeclarationFacts = Field(default_factory=IncotermDeclarationFacts)
+    countries: CountryDeclarationFacts = Field(default_factory=CountryDeclarationFacts)
+    reference_numbers: ReferenceNumberDeclarationFacts = Field(default_factory=ReferenceNumberDeclarationFacts)
+    goods: GoodsDeclarationFacts = Field(default_factory=GoodsDeclarationFacts)
+    conflicts: list[EvidenceConflict] = Field(default_factory=list)
+    missing_source_warnings: list[DeclarationMissingSourceWarning] = Field(default_factory=list)
+
+    def all_facts(self) -> list[DeclarationFact]:
+        """Return every extracted declaration fact.
+
+        Returns:
+            Flattened list of all populated declaration facts.
+        """
+
+        facts: list[DeclarationFact] = []
+        for group in (
+            self.shipment,
+            self.parties,
+            self.packages,
+            self.transport,
+            self.invoice,
+            self.currencies,
+            self.incoterms,
+            self.countries,
+            self.reference_numbers,
+            self.goods,
+        ):
+            facts.extend(group.facts())
+        return facts
+
+
+def _present_facts(*facts: DeclarationFact | None) -> list[DeclarationFact]:
+    """Return non-empty declaration facts preserving input order."""
+
+    return [fact for fact in facts if fact is not None]
+
+
 class ValuationEvidence(BaseModel):
     """Valuation-related facts extracted from shipment documents."""
 
@@ -171,6 +634,7 @@ class DocumentBundle(BaseModel):
         valuation_evidence: Valuation evidence separated from goods candidates.
         origin_evidence: Origin evidence separated from goods candidates.
         transport_evidence: Transport and freight evidence.
+        declaration_facts: Structured declaration facts with source anchors.
         missing_information: Shipment-level missing fields.
         conflicts: Contradictory evidence requiring review.
         confirmation_requests: Material facts requiring user confirmation.
@@ -186,6 +650,7 @@ class DocumentBundle(BaseModel):
     valuation_evidence: ValuationEvidence = Field(default_factory=ValuationEvidence)
     origin_evidence: DocumentOriginEvidence = Field(default_factory=DocumentOriginEvidence)
     transport_evidence: TransportEvidence = Field(default_factory=TransportEvidence)
+    declaration_facts: DeclarationFactBundle = Field(default_factory=DeclarationFactBundle)
     missing_information: list[str] = Field(default_factory=list)
     conflicts: list[EvidenceConflict] = Field(default_factory=list)
     confirmation_requests: list[ConfirmationRequest] = Field(default_factory=list)

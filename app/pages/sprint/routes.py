@@ -698,7 +698,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-052",
         title="Ideal flow step 2: shipment fact extraction",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Extract structured shipment, party, package, transport, invoice, currency, "
@@ -707,10 +707,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "source warnings for every extracted declaration fact."
         ),
         notes=(
-            "Competitive positioning: brokers need reviewable extraction, not a black-box "
-            "document parser; every field should be traceable back to evidence."
+            "Typed declaration fact bundles are wired into document reconciliation "
+            "with source anchors, missing-source warnings, and conflict detection."
         ),
-        branch="codex/declaration-fact-extraction",
+        branch="ticket-SPR-052",
     ),
     SprintTask(
         ticket_id="SPR-053",
