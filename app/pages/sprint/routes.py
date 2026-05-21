@@ -295,15 +295,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-022",
         title="Replay TARIC daily deltas into current state",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Apply daily TARIC publication actions in chronological order on top of "
             "the baseline so INSERT, UPDATE, end-date, and delete-like rows produce "
             "one queryable current-state content bundle."
         ),
-        notes="Daily ZIPs are patches; without replay the runtime cannot claim current TARIC authority.",
-        branch="codex/taric-delta-current-state",
+        notes="Worktree created for the next parallel implementation wave; daily ZIP replay will build current TARIC state.",
+        branch="ticket-SPR-022",
     ),
     SprintTask(
         ticket_id="SPR-023",
@@ -340,7 +340,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-025",
         title="Rules-of-origin deterministic evaluator",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Add a deterministic evaluator for common PSR forms: wholly obtained, "
@@ -348,8 +348,8 @@ SPRINT_TASKS: list[SprintTask] = [
             "specific processing, textile rules, tolerances, cumulation, and "
             "insufficient operations."
         ),
-        notes="Use RAG for citations and explanation; use deterministic checks for qualification logic wherever possible.",
-        branch="codex/origin-deterministic-evaluator",
+        notes="Worktree created for the next parallel implementation wave; deterministic checks will complement RAG citations.",
+        branch="ticket-SPR-025",
     ),
     SprintTask(
         ticket_id="SPR-026",
@@ -509,28 +509,28 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-038",
         title="Document evidence reconciliation hardening",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Improve multi-document reconciliation for invoice, packing list, "
             "certificate, supplier declaration, transport document, and BOM evidence; "
             "surface contradictions and confidence per extracted fact."
         ),
-        notes="This builds on the existing document intelligence and evidence bundle foundation.",
-        branch="codex/document-evidence-hardening",
+        notes="Worktree created for the next parallel implementation wave; scope builds on document intelligence evidence bundles.",
+        branch="ticket-SPR-038",
     ),
     SprintTask(
         ticket_id="SPR-039",
         title="Valuation method cascade review surface",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Expose the UCC Article 70-74 cascade in the UI with required data, "
             "fallback reasons, additions, deductions, currency rate, incoterm logic, "
             "related-party checks, assists, royalties, and manual method D/E/F inputs."
         ),
-        notes="Valuation is relevant, but users need a transparent calculator and missing-data workflow.",
-        branch="codex/valuation-cascade-review",
+        notes="Worktree created for the next parallel implementation wave; focus is a transparent cascade review surface.",
+        branch="ticket-SPR-039",
     ),
     SprintTask(
         ticket_id="SPR-040",
@@ -735,7 +735,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-054",
         title="Ideal flow step 4: classify lines with reviewer workbench",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Run classification per normalized line, show candidate TARIC codes with "
@@ -744,10 +744,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "advance to declaration approval."
         ),
         notes=(
-            "Competitive positioning: incumbents manage declarations; this product must "
-            "win trust by making classification reasoning faster to review than doing it manually."
+            "Worktree created for the next parallel implementation wave; reviewer workbench "
+            "should make classification reasoning faster to verify than manual review."
         ),
-        branch="codex/declaration-classification-workbench",
+        branch="ticket-SPR-054",
     ),
     SprintTask(
         ticket_id="SPR-055",
