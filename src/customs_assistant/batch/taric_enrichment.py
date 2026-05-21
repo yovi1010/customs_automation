@@ -1,0 +1,369 @@
+"""Declaration line enrichment with TARIC measure risks."""
+
+from __future__ import annotations
+
+from datetime import date  # noqa: TC003
+from typing import Protocol
+
+from pydantic import BaseModel, Field
+
+from customs_assistant.core.duty_expression import DutyExpression  # noqa: TC001
+from customs_assistant.core.duty_service import DutyResult, TaricDutyService
+from customs_assistant.core.models import ReviewFieldKey, TaricMeasureRisk  # noqa: TC001
+
+
+class DeclarationTaricLineContext(BaseModel):
+    """Approved declaration line context used for TARIC enrichment.
+
+    Args:
+        line_id: Stable declaration line identifier.
+        taric_code: Approved TARIC/CN/HS code.
+        origin_country: Origin or geographical context.
+        reference_date: Date used to evaluate validity.
+        additional_code: Reviewer-supplied additional TARIC code.
+        preferential_agreements: Potential preferential agreements to review.
+    """
+
+    line_id: str
+    taric_code: str
+    origin_country: str | None = None
+    reference_date: date | str | None = None
+    additional_code: str | None = None
+    preferential_agreements: list[str] = Field(default_factory=list)
+
+
+class DeclarationTaricReviewAction(BaseModel):
+    """Reviewer action required by enriched TARIC measures.
+
+    Args:
+        action_id: Stable action identifier.
+        label: Human-readable action label.
+        category: Risk category that triggered the action.
+        field_key: Reviewer field to collect, when applicable.
+        blocking: Whether declaration approval should wait for this action.
+        reason: Reviewer-facing explanation.
+        measure_type_id: TARIC measure type ID that triggered the action.
+        citation: Regulation, OJ, document, or source URL reference.
+    """
+
+    action_id: str
+    label: str
+    category: str
+    field_key: ReviewFieldKey | None = None
+    blocking: bool = False
+    reason: str = ""
+    measure_type_id: int | None = None
+    citation: str | None = None
+
+
+class PreferentialOpportunity(BaseModel):
+    """Preference or suspension opportunity for a declaration line.
+
+    Args:
+        label: Opportunity label.
+        reason: Reviewer-facing reason.
+        source: Source category, such as agreement context or TARIC suspension.
+        review_required: Whether reviewer evidence is needed before use.
+    """
+
+    label: str
+    reason: str
+    source: str
+    review_required: bool = True
+
+
+class DeclarationTaricEnrichment(BaseModel):
+    """TARIC measure enrichment result for one declaration line.
+
+    Args:
+        line_id: Declaration line identifier.
+        taric_code: Approved TARIC/CN/HS code.
+        origin_country: Origin or geographical context.
+        mfn_duty_rate: MFN duty rate from duty lookup, when available.
+        duty_expression: Parsed duty expression when available.
+        measure_risks: Structured TARIC measure risks.
+        preferential_opportunities: Preference/suspension opportunities.
+        review_actions: Reviewer actions required before approval/export.
+        blocking_action_count: Number of blocking review actions.
+        regulatory_summary: Compact reviewer-facing summary.
+    """
+
+    line_id: str
+    taric_code: str
+    origin_country: str | None = None
+    mfn_duty_rate: float | None = None
+    duty_expression: DutyExpression | None = None
+    measure_risks: list[TaricMeasureRisk] = Field(default_factory=list)
+    preferential_opportunities: list[PreferentialOpportunity] = Field(default_factory=list)
+    review_actions: list[DeclarationTaricReviewAction] = Field(default_factory=list)
+    blocking_action_count: int = 0
+    regulatory_summary: str = ""
+
+
+class DeclarationTaricRiskProvider(Protocol):
+    """Async provider contract for TARIC duty and risk lookup."""
+
+    async def get_duty_rate_with_warnings(
+        self,
+        taric_code: str,
+        origin_country: str,
+    ) -> DutyResult:
+        """Fetch duty/risk result for one TARIC context.
+
+        Args:
+            taric_code: TARIC/CN/HS code.
+            origin_country: Origin country or empty string.
+
+        Returns:
+            Duty result with structured measure risks.
+        """
+
+
+async def enrich_declaration_taric_line(
+    context: DeclarationTaricLineContext,
+    *,
+    duty_service: DeclarationTaricRiskProvider | None = None,
+) -> DeclarationTaricEnrichment:
+    """Enrich an approved declaration line with TARIC duty and measure risks.
+
+    Args:
+        context: Approved declaration line context.
+        duty_service: Optional async duty/risk provider. Defaults to TaricDutyService.
+
+    Returns:
+        Declaration-facing TARIC enrichment with review actions.
+    """
+
+    service = duty_service or TaricDutyService()
+    result = await service.get_duty_rate_with_warnings(
+        context.taric_code,
+        context.origin_country or "",
+    )
+    risks = list(result.measure_risks)
+    opportunities = _preferential_opportunities(context, risks)
+    review_actions = _review_actions_for_risks(risks)
+    return DeclarationTaricEnrichment(
+        line_id=context.line_id,
+        taric_code=context.taric_code,
+        origin_country=context.origin_country,
+        mfn_duty_rate=result.rate,
+        duty_expression=result.duty_expression,
+        measure_risks=risks,
+        preferential_opportunities=opportunities,
+        review_actions=review_actions,
+        blocking_action_count=sum(1 for action in review_actions if action.blocking),
+        regulatory_summary=_summary(result.rate, risks, review_actions, opportunities),
+    )
+
+
+def _preferential_opportunities(
+    context: DeclarationTaricLineContext,
+    risks: list[TaricMeasureRisk],
+) -> list[PreferentialOpportunity]:
+    opportunities = [
+        PreferentialOpportunity(
+            label=agreement,
+            reason="Potential preferential agreement supplied by declaration context; proof and origin rule evidence must be reviewed.",
+            source="agreement_context",
+        )
+        for agreement in context.preferential_agreements
+    ]
+    for risk in risks:
+        if risk.risk_category != "suspension":
+            continue
+        opportunities.append(
+            PreferentialOpportunity(
+                label=risk.label,
+                reason="TARIC suspension measure may reduce or suspend duty if conditions are met.",
+                source="taric_suspension",
+            )
+        )
+    return opportunities
+
+
+def _review_actions_for_risks(
+    risks: list[TaricMeasureRisk],
+) -> list[DeclarationTaricReviewAction]:
+    actions: list[DeclarationTaricReviewAction] = []
+    seen: set[tuple[str, str | None, int | None]] = set()
+    for risk in risks:
+        _append_additional_code_actions(actions, seen, risk)
+        _append_quota_actions(actions, seen, risk)
+        _append_licence_certificate_actions(actions, seen, risk)
+        _append_blocking_restriction_actions(actions, seen, risk)
+        if risk.risk_category == "suspension":
+            _append_action(
+                actions,
+                seen,
+                risk,
+                label="Review suspension conditions",
+                category="suspension",
+                field_key="manual_signoff",
+                blocking=False,
+                reason="Suspension exposure needs reviewer confirmation before applying reduced duty.",
+            )
+        if risk.review_fields or risk.severity in {"review_required", "blocked"}:
+            _append_action(
+                actions,
+                seen,
+                risk,
+                label="Manual TARIC signoff",
+                category="manual_signoff",
+                field_key="manual_signoff",
+                blocking=risk.severity == "blocked",
+                reason="Structured TARIC measure requires reviewer signoff.",
+            )
+    return actions
+
+
+def _append_additional_code_actions(
+    actions: list[DeclarationTaricReviewAction],
+    seen: set[tuple[str, str | None, int | None]],
+    risk: TaricMeasureRisk,
+) -> None:
+    requirement = risk.additional_code
+    if not (
+        risk.risk_category == "add_cvd"
+        or (requirement is not None and requirement.required)
+        or "additional_taric_code" in risk.review_fields
+    ):
+        return
+    _append_action(
+        actions,
+        seen,
+        risk,
+        label="Confirm manufacturer/exporter",
+        category="add_cvd",
+        field_key="manufacturer",
+        blocking=True,
+        reason="ADD/CVD exposure may be manufacturer-specific.",
+    )
+    _append_action(
+        actions,
+        seen,
+        risk,
+        label="Confirm additional TARIC code",
+        category="additional_code",
+        field_key="additional_taric_code",
+        blocking=True,
+        reason="Additional TARIC code is required or likely required for this measure.",
+    )
+
+
+def _append_quota_actions(
+    actions: list[DeclarationTaricReviewAction],
+    seen: set[tuple[str, str | None, int | None]],
+    risk: TaricMeasureRisk,
+) -> None:
+    if risk.risk_category != "quota" and not (risk.quota and risk.quota.exposed):
+        return
+    _append_action(
+        actions,
+        seen,
+        risk,
+        label="Review quota claim",
+        category="quota",
+        field_key="quota_claimed",
+        blocking=bool(risk.quota and risk.quota.licence_required),
+        reason="Quota exposure must be reviewed before using a preferential quota rate.",
+    )
+
+
+def _append_licence_certificate_actions(
+    actions: list[DeclarationTaricReviewAction],
+    seen: set[tuple[str, str | None, int | None]],
+    risk: TaricMeasureRisk,
+) -> None:
+    requirement = risk.licence_or_restriction
+    if not (
+        risk.risk_category in {"licence", "proof", "surveillance"}
+        or (requirement is not None and requirement.required)
+    ):
+        return
+    _append_action(
+        actions,
+        seen,
+        risk,
+        label="Confirm licence or certificate evidence",
+        category="licence_certificate",
+        field_key="proof_or_licence_present",
+        blocking=bool(requirement and requirement.blocking),
+        reason="TARIC measure requires proof, licence, certificate, or surveillance evidence.",
+    )
+
+
+def _append_blocking_restriction_actions(
+    actions: list[DeclarationTaricReviewAction],
+    seen: set[tuple[str, str | None, int | None]],
+    risk: TaricMeasureRisk,
+) -> None:
+    if risk.risk_category not in {"prohibition", "restriction"} and risk.severity != "blocked":
+        return
+    _append_action(
+        actions,
+        seen,
+        risk,
+        label="Resolve prohibition or restriction",
+        category="prohibition_restriction",
+        field_key="manual_signoff",
+        blocking=True,
+        reason="A prohibition, restriction, or blocked TARIC measure must be resolved before export.",
+    )
+
+
+def _append_action(
+    actions: list[DeclarationTaricReviewAction],
+    seen: set[tuple[str, str | None, int | None]],
+    risk: TaricMeasureRisk,
+    *,
+    label: str,
+    category: str,
+    field_key: ReviewFieldKey | None,
+    blocking: bool,
+    reason: str,
+) -> None:
+    key = (category, field_key, risk.measure_type_id)
+    if key in seen:
+        return
+    seen.add(key)
+    actions.append(
+        DeclarationTaricReviewAction(
+            action_id=f"{category}:{field_key or 'review'}:{risk.measure_type_id or 'unknown'}",
+            label=label,
+            category=category,
+            field_key=field_key,
+            blocking=blocking,
+            reason=reason,
+            measure_type_id=risk.measure_type_id,
+            citation=_risk_citation(risk),
+        )
+    )
+
+
+def _risk_citation(risk: TaricMeasureRisk) -> str | None:
+    if risk.regulation_oj_ref:
+        return risk.regulation_oj_ref
+    if risk.regulation_id:
+        return risk.regulation_id
+    if risk.source_url:
+        return risk.source_url
+    if risk.citations:
+        return risk.citations[0].citation or risk.citations[0].title
+    return None
+
+
+def _summary(
+    rate: float | None,
+    risks: list[TaricMeasureRisk],
+    actions: list[DeclarationTaricReviewAction],
+    opportunities: list[PreferentialOpportunity],
+) -> str:
+    rate_text = f"MFN duty {rate:g}%" if rate is not None else "MFN duty unavailable"
+    risk_count = len(risks)
+    blocking_count = sum(1 for action in actions if action.blocking)
+    opportunity_count = len(opportunities)
+    return (
+        f"{rate_text}; {risk_count} TARIC measure risk(s); "
+        f"{blocking_count} blocking review action(s); "
+        f"{opportunity_count} preference/suspension opportunity(ies)."
+    )

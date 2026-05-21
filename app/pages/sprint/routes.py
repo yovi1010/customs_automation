@@ -749,7 +749,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-055",
         title="Ideal flow step 5: enrich lines with TARIC measures",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Fetch current TARIC measures for each approved code and country context, "
@@ -758,10 +758,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "codes, validity dates, and blocking review actions."
         ),
         notes=(
-            "Competitive positioning: move beyond filing-form automation by warning users "
-            "why a declaration may be blocked before submission."
+            "Async declaration TARIC enrichment now converts duty-service risks into "
+            "MFN duty, preference/suspension opportunities, and blocking reviewer actions."
         ),
-        branch="codex/declaration-taric-enrichment",
+        branch="ticket-SPR-055",
     ),
     SprintTask(
         ticket_id="SPR-056",
