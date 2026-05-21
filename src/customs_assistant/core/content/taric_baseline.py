@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 BaselineCellValue: TypeAlias = str | int | float | bool | None
 WorkbookSource: TypeAlias = tuple[Path, Path | None]
+MeasureRelationshipKey: TypeAlias = tuple[str, str, str, str, str, str, str]
 
 SOURCE_FAMILY = "taric_baseline_xlsx"
 
@@ -35,6 +36,42 @@ DATE_COLUMNS = {
     "mbship_start_date",
     "publ_date",
     "start_date",
+}
+
+BASELINE_COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
+    "action_code": ("meas_action", "meas_act_code", "action_code"),
+    "additional_code": ("add_code", "additional_code"),
+    "amount": ("cond_amount", "amount"),
+    "certificate_code": ("certificate", "certificate_code"),
+    "condition_code": ("meas_cond", "meas_cond_code", "condition_code"),
+    "country_group": ("country_group",),
+    "description": ("description", "descr_text", "descr"),
+    "end_date": ("end_date",),
+    "excluded_country": ("excluded_country", "excluded_country_code"),
+    "footnote_code": ("footnote", "footnote_code"),
+    "geographical_area": (
+        "origin_code",
+        "dest_code",
+        "or_dest",
+        "geogr_area",
+        "origin",
+        "destination",
+    ),
+    "goods_code": ("goods_code",),
+    "language": ("language", "lang_cod"),
+    "legal_base": ("legal_base", "regulation"),
+    "member_country": ("member_country",),
+    "measurement_unit": ("meas_unit", "cond_meas_unit"),
+    "measurement_unit_qualifier": ("meas_unit_qual", "cond_meas_unit_qual"),
+    "measure_type_code": ("meas_type_code", "meas_typ_id", "meas_type"),
+    "monetary_unit": ("mon_unit", "cond_mon_unit"),
+    "official_journal": ("off_journal", "official_journal"),
+    "order_number": ("order_no", "order_num", "ord_numb"),
+    "page": ("page",),
+    "published_date": ("publ_date", "publication_date"),
+    "sequence": ("sequence", "meas_cond_seq"),
+    "start_date": ("start_date",),
+    "is_declarable": ("is_leaf", "declarable", "is_declarable"),
 }
 
 
@@ -146,6 +183,180 @@ class TaricBaselineIssue(BaseModel):
     reason: str
 
 
+class TaricBaselineJoinedLegalBasis(BaseModel):
+    """Legal-basis metadata attached to a staged measure.
+
+    Args:
+        legal_base: Regulation or legal-base identifier from the measure row.
+        official_journal: Official Journal reference, when present.
+        page: Official Journal page, when present.
+        published_date: Publication date, when present.
+        source_row_id: Source legal-basis row fingerprint.
+    """
+
+    legal_base: str
+    official_journal: str | None = None
+    page: str | None = None
+    published_date: str | None = None
+    source_row_id: str | None = None
+
+
+class TaricBaselineJoinedCondition(BaseModel):
+    """Condition row attached to a staged TARIC measure.
+
+    Args:
+        condition_code: TARIC measure condition code.
+        sequence: Condition sequence number.
+        certificate_code: Required document or certificate code.
+        certificate_description: Human-readable certificate description.
+        action_code: TARIC action code for the condition.
+        amount: Optional condition amount.
+        monetary_unit: Optional monetary unit.
+        measurement_unit: Optional measurement unit.
+        measurement_unit_qualifier: Optional measurement unit qualifier.
+        source_row_id: Source condition row fingerprint.
+    """
+
+    condition_code: str | None = None
+    sequence: str | None = None
+    certificate_code: str | None = None
+    certificate_description: str | None = None
+    action_code: str | None = None
+    amount: str | None = None
+    monetary_unit: str | None = None
+    measurement_unit: str | None = None
+    measurement_unit_qualifier: str | None = None
+    source_row_id: str
+
+
+class TaricBaselineJoinedFootnote(BaseModel):
+    """Footnote row attached to a staged TARIC measure or nomenclature node.
+
+    Args:
+        footnote_code: TARIC footnote code.
+        description: Human-readable footnote text, when known.
+        source_row_id: Source footnote-link row fingerprint.
+    """
+
+    footnote_code: str
+    description: str | None = None
+    source_row_id: str
+
+
+class TaricBaselineJoinedExclusion(BaseModel):
+    """Geographical exclusion attached to a staged TARIC measure.
+
+    Args:
+        excluded_country_code: Country excluded from the broader measure scope.
+        excluded_country_description: Human-readable country description.
+        source_row_id: Source exclusion row fingerprint.
+    """
+
+    excluded_country_code: str
+    excluded_country_description: str | None = None
+    source_row_id: str
+
+
+class TaricBaselineJoinedNomenclature(BaseModel):
+    """Nomenclature or declarability context attached to a staged measure.
+
+    Args:
+        goods_code: Matched goods nomenclature code.
+        description: English nomenclature description, when known.
+        is_declarable: Whether the matched node is declarable.
+        source_row_id: Source nomenclature or declarable-code row fingerprint.
+    """
+
+    goods_code: str
+    description: str | None = None
+    is_declarable: bool | None = None
+    source_row_id: str | None = None
+
+
+class TaricBaselineJoinedMeasure(BaseModel):
+    """A staged import/export measure enriched with related baseline tables.
+
+    Args:
+        measure_id: Stable joined-measure fingerprint.
+        measure_table: Source measure table identifier.
+        goods_code: TARIC goods code from the measure row.
+        additional_code: TARIC additional code, when present.
+        additional_code_description: Human-readable additional-code description.
+        order_number: Quota/order number, when present.
+        start_date: Measure validity start date.
+        end_date: Measure validity end date.
+        geographical_area_id: Origin or destination area code.
+        geographical_area_description: Human-readable area description.
+        geographical_area_members: Member countries when the area is a group.
+        measure_type_code: TARIC measure type code.
+        duty_expression: Duty expression text.
+        legal_basis: Joined legal-basis metadata.
+        nomenclature: Joined nomenclature/declarability context.
+        nomenclature_footnotes: Footnotes attached to the nomenclature node.
+        conditions: Joined measure conditions.
+        footnotes: Joined measure footnotes.
+        exclusions: Joined measure exclusions.
+        source_workbook: Source workbook for lineage.
+        source_row_number: One-based source row number.
+        source_row_id: Source measure row fingerprint.
+    """
+
+    measure_id: str
+    measure_table: Literal["import_measures", "export_measures"]
+    goods_code: str
+    additional_code: str | None = None
+    additional_code_description: str | None = None
+    order_number: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    geographical_area_id: str | None = None
+    geographical_area_description: str | None = None
+    geographical_area_members: list[str] = Field(default_factory=list)
+    measure_type_code: str | None = None
+    duty_expression: str | None = None
+    legal_basis: TaricBaselineJoinedLegalBasis | None = None
+    nomenclature: TaricBaselineJoinedNomenclature | None = None
+    nomenclature_footnotes: list[TaricBaselineJoinedFootnote] = Field(default_factory=list)
+    conditions: list[TaricBaselineJoinedCondition] = Field(default_factory=list)
+    footnotes: list[TaricBaselineJoinedFootnote] = Field(default_factory=list)
+    exclusions: list[TaricBaselineJoinedExclusion] = Field(default_factory=list)
+    source_workbook: str
+    source_row_number: int
+    source_row_id: str
+
+
+class TaricBaselineRelationshipSummary(BaseModel):
+    """Diagnostics for baseline relationship joins.
+
+    Args:
+        joined_measure_count: Number of staged duties enriched as joined measures.
+        import_measure_count: Number of joined import measures.
+        export_measure_count: Number of joined export measures.
+        condition_count: Number of joined condition rows.
+        measure_footnote_count: Number of joined measure-footnote rows.
+        exclusion_count: Number of joined exclusion rows.
+        legal_basis_count: Number of measures with legal-basis metadata.
+        geographical_area_count: Number of measures with area descriptions.
+        additional_code_description_count: Number of measures with additional-code descriptions.
+        certificate_description_count: Number of condition rows with certificate descriptions.
+        declarable_context_count: Number of measures with declarability context.
+        nomenclature_context_count: Number of measures with nomenclature descriptions.
+    """
+
+    joined_measure_count: int = 0
+    import_measure_count: int = 0
+    export_measure_count: int = 0
+    condition_count: int = 0
+    measure_footnote_count: int = 0
+    exclusion_count: int = 0
+    legal_basis_count: int = 0
+    geographical_area_count: int = 0
+    additional_code_description_count: int = 0
+    certificate_description_count: int = 0
+    declarable_context_count: int = 0
+    nomenclature_context_count: int = 0
+
+
 class TaricBaselineStagingState(BaseModel):
     """Full normalized TARIC baseline staging state.
 
@@ -159,6 +370,8 @@ class TaricBaselineStagingState(BaseModel):
         workbooks: Source workbook diagnostics.
         tables: Normalized baseline tables with staged rows.
         table_summaries: Per-table diagnostics.
+        joined_measures: Import/export measures joined to related TARIC tables.
+        relationship_summary: Diagnostics for relationship joins.
         issues: Non-fatal staging issues.
     """
 
@@ -171,6 +384,10 @@ class TaricBaselineStagingState(BaseModel):
     workbooks: list[TaricBaselineWorkbookSummary] = Field(default_factory=list)
     tables: list[TaricBaselineTable] = Field(default_factory=list)
     table_summaries: list[TaricBaselineTableSummary] = Field(default_factory=list)
+    joined_measures: list[TaricBaselineJoinedMeasure] = Field(default_factory=list)
+    relationship_summary: TaricBaselineRelationshipSummary = Field(
+        default_factory=TaricBaselineRelationshipSummary
+    )
     issues: list[TaricBaselineIssue] = Field(default_factory=list)
 
     def table_by_id(self, table_id: str) -> TaricBaselineTable | None:
@@ -217,6 +434,7 @@ class TaricBaselineStagingState(BaseModel):
             "table_summaries": [
                 summary.model_dump(mode="json") for summary in self.table_summaries
             ],
+            "relationship_summary": self.relationship_summary.model_dump(mode="json"),
             "workbooks": [workbook.model_dump(mode="json") for workbook in self.workbooks],
             "issues": [issue.model_dump(mode="json") for issue in self.issues],
         }
@@ -439,6 +657,8 @@ def _load_workbooks(
         for table in sorted(tables_by_id.values(), key=lambda item: item.table_id)
     ]
     total_row_count = sum(summary.row_count for summary in table_summaries)
+    tables = sorted(tables_by_id.values(), key=lambda item: item.table_id)
+    joined_measures = _build_joined_measures(tables) if include_rows else []
     return TaricBaselineStagingState(
         source=str(source_path),
         source_checksum_sha256=_file_checksum(source_path) if source_path.is_file() else None,
@@ -446,8 +666,10 @@ def _load_workbooks(
         table_count=len(tables_by_id),
         total_row_count=total_row_count,
         workbooks=workbook_summaries,
-        tables=sorted(tables_by_id.values(), key=lambda item: item.table_id),
+        tables=tables,
         table_summaries=table_summaries,
+        joined_measures=joined_measures,
+        relationship_summary=_relationship_summary(joined_measures),
         issues=issues,
     )
 
@@ -612,6 +834,393 @@ def _classify_table(headers: list[str], workbook_name: str, sheet_name: str) -> 
     if {"mon_unit_cod", "mon_unit_cod_1", "dat_start", "dat_end", "exch_rate"} <= header_set:
         return "exchange_rates"
     return None
+
+
+def _build_joined_measures(tables: list[TaricBaselineTable]) -> list[TaricBaselineJoinedMeasure]:
+    tables_by_id = {table.table_id: table for table in tables}
+    additional_code_descriptions = _description_lookup(
+        _table_rows(tables_by_id, "additional_code_descriptions"),
+        key_column="additional_code",
+    )
+    certificate_descriptions = _description_lookup(
+        _table_rows(tables_by_id, "certificate_descriptions"),
+        key_column="certificate_code",
+    )
+    footnote_descriptions = _description_lookup(
+        _table_rows(tables_by_id, "footnote_descriptions"),
+        key_column="footnote_code",
+    )
+    geographical_area_descriptions = _description_lookup(
+        _table_rows(tables_by_id, "geographical_area_descriptions"),
+        key_column="geographical_area",
+    )
+    geographical_area_members = _geographical_area_membership_lookup(
+        _table_rows(tables_by_id, "geographical_area_memberships")
+    )
+    legal_basis = _legal_basis_lookup(_table_rows(tables_by_id, "legal_basis"))
+    declarable_codes = _goods_row_lookup(_table_rows(tables_by_id, "declarable_codes"))
+    nomenclature = _goods_row_lookup(_table_rows(tables_by_id, "nomenclature"))
+    nomenclature_footnotes = _nomenclature_footnote_lookup(
+        _table_rows(tables_by_id, "nomenclature_footnotes"),
+        footnote_descriptions,
+    )
+
+    conditions_by_key = _relationship_lookup(_table_rows(tables_by_id, "measure_conditions"))
+    footnotes_by_key = _relationship_lookup(_table_rows(tables_by_id, "measure_footnotes"))
+    exclusions_by_key = _relationship_lookup(_table_rows(tables_by_id, "measure_exclusions"))
+
+    joined_measures: list[TaricBaselineJoinedMeasure] = []
+    for measure_table in ("import_measures", "export_measures"):
+        for row in _table_rows(tables_by_id, measure_table):
+            key = _relationship_key(row)
+            goods_code = _text_value(row.values, "goods_code")
+            goods_lookup_key = _goods_lookup_key(goods_code)
+            area_id = _area_code(row)
+            additional_code = _upper_text(row.values, "additional_code")
+            matched_nomenclature = _best_goods_match(nomenclature, goods_lookup_key)
+            matched_declarable = _best_goods_match(declarable_codes, goods_lookup_key)
+            joined_measures.append(
+                TaricBaselineJoinedMeasure(
+                    measure_id=_joined_measure_id(row, measure_table),
+                    measure_table=measure_table,
+                    goods_code=goods_code,
+                    additional_code=additional_code or None,
+                    additional_code_description=additional_code_descriptions.get(additional_code),
+                    order_number=_optional_text(_order_number(_text_value(row.values, "order_number"))),
+                    start_date=_optional_text(_date_value(row.values, "start_date")),
+                    end_date=_optional_text(_date_value(row.values, "end_date")),
+                    geographical_area_id=area_id or None,
+                    geographical_area_description=geographical_area_descriptions.get(area_id),
+                    geographical_area_members=geographical_area_members.get(area_id, []),
+                    measure_type_code=_optional_text(_text_value(row.values, "measure_type_code")),
+                    duty_expression=_optional_text(_text_value(row.values, "duty")),
+                    legal_basis=_joined_legal_basis(row, legal_basis),
+                    nomenclature=_joined_nomenclature(
+                        nomenclature_row=matched_nomenclature,
+                        declarable_row=matched_declarable,
+                        fallback_goods_code=goods_code,
+                    ),
+                    nomenclature_footnotes=nomenclature_footnotes.get(
+                        _goods_lookup_key(_row_goods_code(matched_nomenclature) or goods_code),
+                        [],
+                    ),
+                    conditions=[
+                        _joined_condition(condition_row, certificate_descriptions)
+                        for condition_row in conditions_by_key.get(key, [])
+                    ],
+                    footnotes=[
+                        _joined_footnote(footnote_row, footnote_descriptions)
+                        for footnote_row in footnotes_by_key.get(key, [])
+                        if _upper_text(footnote_row.values, "footnote_code")
+                    ],
+                    exclusions=[
+                        _joined_exclusion(exclusion_row, geographical_area_descriptions)
+                        for exclusion_row in exclusions_by_key.get(key, [])
+                        if _upper_text(exclusion_row.values, "excluded_country")
+                    ],
+                    source_workbook=row.source_workbook,
+                    source_row_number=row.source_row_number,
+                    source_row_id=row.row_id,
+                )
+            )
+    return joined_measures
+
+
+def _relationship_summary(
+    joined_measures: list[TaricBaselineJoinedMeasure],
+) -> TaricBaselineRelationshipSummary:
+    return TaricBaselineRelationshipSummary(
+        joined_measure_count=len(joined_measures),
+        import_measure_count=sum(1 for measure in joined_measures if measure.measure_table == "import_measures"),
+        export_measure_count=sum(1 for measure in joined_measures if measure.measure_table == "export_measures"),
+        condition_count=sum(len(measure.conditions) for measure in joined_measures),
+        measure_footnote_count=sum(len(measure.footnotes) for measure in joined_measures),
+        exclusion_count=sum(len(measure.exclusions) for measure in joined_measures),
+        legal_basis_count=sum(1 for measure in joined_measures if measure.legal_basis is not None),
+        geographical_area_count=sum(
+            1 for measure in joined_measures if measure.geographical_area_description is not None
+        ),
+        additional_code_description_count=sum(
+            1 for measure in joined_measures if measure.additional_code_description is not None
+        ),
+        certificate_description_count=sum(
+            1
+            for measure in joined_measures
+            for condition in measure.conditions
+            if condition.certificate_description is not None
+        ),
+        declarable_context_count=sum(
+            1
+            for measure in joined_measures
+            if measure.nomenclature is not None and measure.nomenclature.is_declarable is not None
+        ),
+        nomenclature_context_count=sum(
+            1
+            for measure in joined_measures
+            if measure.nomenclature is not None and measure.nomenclature.description is not None
+        ),
+    )
+
+
+def _table_rows(
+    tables_by_id: dict[str, TaricBaselineTable],
+    table_id: str,
+) -> list[TaricBaselineRow]:
+    table = tables_by_id.get(table_id)
+    return [] if table is None else table.rows
+
+
+def _description_lookup(
+    rows: list[TaricBaselineRow],
+    *,
+    key_column: str,
+) -> dict[str, str]:
+    lookup: dict[str, str] = {}
+    for row in rows:
+        if _upper_text(row.values, "language") not in {"", "EN"}:
+            continue
+        key = _upper_text(row.values, key_column)
+        description = _text_value(row.values, "description")
+        if key and description:
+            lookup[key] = description
+    return lookup
+
+
+def _geographical_area_membership_lookup(rows: list[TaricBaselineRow]) -> dict[str, list[str]]:
+    lookup: dict[str, list[str]] = defaultdict(list)
+    for row in rows:
+        group = _upper_text(row.values, "country_group")
+        member = _upper_text(row.values, "member_country")
+        if group and member and member not in lookup[group]:
+            lookup[group].append(member)
+    return {key: sorted(values) for key, values in lookup.items()}
+
+
+def _legal_basis_lookup(rows: list[TaricBaselineRow]) -> dict[str, TaricBaselineJoinedLegalBasis]:
+    lookup: dict[str, TaricBaselineJoinedLegalBasis] = {}
+    for row in rows:
+        legal_base = _text_value(row.values, "legal_base")
+        if not legal_base:
+            continue
+        lookup[_legal_basis_key(legal_base)] = TaricBaselineJoinedLegalBasis(
+            legal_base=legal_base,
+            official_journal=_optional_text(_text_value(row.values, "official_journal")),
+            page=_optional_text(_text_value(row.values, "page")),
+            published_date=_optional_text(_date_value(row.values, "published_date")),
+            source_row_id=row.row_id,
+        )
+    return lookup
+
+
+def _goods_row_lookup(rows: list[TaricBaselineRow]) -> dict[str, TaricBaselineRow]:
+    lookup: dict[str, TaricBaselineRow] = {}
+    for row in rows:
+        key = _goods_lookup_key(_text_value(row.values, "goods_code"))
+        if key:
+            lookup[key] = row
+    return lookup
+
+
+def _nomenclature_footnote_lookup(
+    rows: list[TaricBaselineRow],
+    footnote_descriptions: dict[str, str],
+) -> dict[str, list[TaricBaselineJoinedFootnote]]:
+    lookup: dict[str, list[TaricBaselineJoinedFootnote]] = defaultdict(list)
+    for row in rows:
+        key = _goods_lookup_key(_text_value(row.values, "goods_code"))
+        footnote_code = _upper_text(row.values, "footnote_code")
+        if key and footnote_code:
+            lookup[key].append(
+                TaricBaselineJoinedFootnote(
+                    footnote_code=footnote_code,
+                    description=footnote_descriptions.get(footnote_code),
+                    source_row_id=row.row_id,
+                )
+            )
+    return dict(lookup)
+
+
+def _relationship_lookup(rows: list[TaricBaselineRow]) -> dict[MeasureRelationshipKey, list[TaricBaselineRow]]:
+    lookup: dict[MeasureRelationshipKey, list[TaricBaselineRow]] = defaultdict(list)
+    for row in rows:
+        lookup[_relationship_key(row)].append(row)
+    return dict(lookup)
+
+
+def _relationship_key(row: TaricBaselineRow) -> MeasureRelationshipKey:
+    return (
+        _goods_lookup_key(_text_value(row.values, "goods_code")),
+        _upper_text(row.values, "additional_code"),
+        _order_number(_text_value(row.values, "order_number")),
+        _date_value(row.values, "start_date"),
+        _date_value(row.values, "end_date"),
+        _area_code(row),
+        _upper_text(row.values, "measure_type_code"),
+    )
+
+
+def _area_code(row: TaricBaselineRow) -> str:
+    return _upper_text(row.values, "geographical_area")
+
+
+def _joined_legal_basis(
+    row: TaricBaselineRow,
+    legal_basis: dict[str, TaricBaselineJoinedLegalBasis],
+) -> TaricBaselineJoinedLegalBasis | None:
+    key = _legal_basis_key(_text_value(row.values, "legal_base"))
+    return legal_basis.get(key)
+
+
+def _joined_condition(
+    row: TaricBaselineRow,
+    certificate_descriptions: dict[str, str],
+) -> TaricBaselineJoinedCondition:
+    certificate_code = _upper_text(row.values, "certificate_code")
+    return TaricBaselineJoinedCondition(
+        condition_code=_optional_text(_text_value(row.values, "condition_code")),
+        sequence=_optional_text(_text_value(row.values, "sequence")),
+        certificate_code=certificate_code or None,
+        certificate_description=certificate_descriptions.get(certificate_code),
+        action_code=_optional_text(_text_value(row.values, "action_code")),
+        amount=_optional_text(_text_value(row.values, "amount")),
+        monetary_unit=_optional_text(_text_value(row.values, "monetary_unit")),
+        measurement_unit=_optional_text(_text_value(row.values, "measurement_unit")),
+        measurement_unit_qualifier=_optional_text(
+            _text_value(row.values, "measurement_unit_qualifier")
+        ),
+        source_row_id=row.row_id,
+    )
+
+
+def _joined_footnote(
+    row: TaricBaselineRow,
+    footnote_descriptions: dict[str, str],
+) -> TaricBaselineJoinedFootnote:
+    footnote_code = _upper_text(row.values, "footnote_code")
+    return TaricBaselineJoinedFootnote(
+        footnote_code=footnote_code,
+        description=footnote_descriptions.get(footnote_code),
+        source_row_id=row.row_id,
+    )
+
+
+def _joined_exclusion(
+    row: TaricBaselineRow,
+    geographical_area_descriptions: dict[str, str],
+) -> TaricBaselineJoinedExclusion:
+    excluded_country = _upper_text(row.values, "excluded_country")
+    return TaricBaselineJoinedExclusion(
+        excluded_country_code=excluded_country,
+        excluded_country_description=geographical_area_descriptions.get(excluded_country),
+        source_row_id=row.row_id,
+    )
+
+
+def _joined_nomenclature(
+    *,
+    nomenclature_row: TaricBaselineRow | None,
+    declarable_row: TaricBaselineRow | None,
+    fallback_goods_code: str,
+) -> TaricBaselineJoinedNomenclature | None:
+    if nomenclature_row is None and declarable_row is None:
+        return None
+    source_row = nomenclature_row or declarable_row
+    return TaricBaselineJoinedNomenclature(
+        goods_code=_row_goods_code(source_row) or fallback_goods_code,
+        description=(
+            _optional_text(_text_value(nomenclature_row.values, "description"))
+            if nomenclature_row is not None
+            else None
+        ),
+        is_declarable=(
+            _bool_value(declarable_row.values, "is_declarable")
+            if declarable_row is not None
+            else None
+        ),
+        source_row_id=source_row.row_id if source_row is not None else None,
+    )
+
+
+def _best_goods_match(
+    rows_by_goods: dict[str, TaricBaselineRow],
+    goods_lookup_key: str,
+) -> TaricBaselineRow | None:
+    if not goods_lookup_key:
+        return None
+    if goods_lookup_key in rows_by_goods:
+        return rows_by_goods[goods_lookup_key]
+    matching_keys = [
+        key
+        for key in rows_by_goods
+        if key.startswith(goods_lookup_key) or goods_lookup_key.startswith(key)
+    ]
+    if not matching_keys:
+        return None
+    best_key = min(matching_keys, key=lambda key: (abs(len(key) - len(goods_lookup_key)), key))
+    return rows_by_goods[best_key]
+
+
+def _row_goods_code(row: TaricBaselineRow | None) -> str:
+    return "" if row is None else _text_value(row.values, "goods_code")
+
+
+def _joined_measure_id(row: TaricBaselineRow, measure_table: str) -> str:
+    raw = json.dumps(
+        {
+            "measure_table": measure_table,
+            "relationship_key": _relationship_key(row),
+            "source_row_id": row.row_id,
+        },
+        sort_keys=True,
+        ensure_ascii=True,
+    )
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    return f"taric-baseline-measure-{digest}"
+
+
+def _text_value(values: dict[str, BaselineCellValue], column: str) -> str:
+    for candidate in BASELINE_COLUMN_ALIASES.get(column, (column,)):
+        value = values.get(candidate)
+        if value in (None, ""):
+            continue
+        return str(value).strip()
+    return ""
+
+
+def _upper_text(values: dict[str, BaselineCellValue], column: str) -> str:
+    return _text_value(values, column).upper()
+
+
+def _optional_text(value: str) -> str | None:
+    return value or None
+
+
+def _bool_value(values: dict[str, BaselineCellValue], column: str) -> bool | None:
+    text = _text_value(values, column).strip().lower()
+    if text in {"1", "true", "yes", "y"}:
+        return True
+    if text in {"0", "false", "no", "n"}:
+        return False
+    return None
+
+
+def _date_value(values: dict[str, BaselineCellValue], column: str) -> str:
+    return _text_value(values, column)
+
+
+def _goods_lookup_key(value: str) -> str:
+    return re.sub(r"\D+", "", value)
+
+
+def _order_number(value: str) -> str:
+    text = value.strip()
+    if re.fullmatch(r"\d{6}", text):
+        return f"{text[:2]}.{text[2:]}"
+    return text
+
+
+def _legal_basis_key(value: str) -> str:
+    return re.sub(r"\s+", " ", value).strip().upper()
 
 
 def _has_any(values: set[str], *candidates: str) -> bool:

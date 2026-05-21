@@ -42,7 +42,7 @@ def test_taric_baseline_package_stages_known_tables(tmp_path: Path) -> None:
         "nomenclature_footnotes",
     } <= table_ids
     assert result.workbook_count == 15
-    assert result.total_row_count == 15
+    assert result.total_row_count == 16
     assert result.issues == []
 
     import_measures = result.table_by_id("import_measures")
@@ -64,6 +64,35 @@ def test_taric_baseline_package_stages_known_tables(tmp_path: Path) -> None:
         "origin_code",
         "meas_type_code",
     ]
+    assert result.relationship_summary.joined_measure_count == 3
+    assert result.relationship_summary.import_measure_count == 2
+    assert result.relationship_summary.export_measure_count == 1
+    assert result.relationship_summary.condition_count == 1
+    assert result.relationship_summary.measure_footnote_count == 1
+    assert result.relationship_summary.exclusion_count == 1
+    assert result.relationship_summary.additional_code_description_count == 1
+    assert result.relationship_summary.certificate_description_count == 1
+    assert result.relationship_summary.nomenclature_context_count == 2
+
+    joined_import = next(
+        measure for measure in result.joined_measures if measure.additional_code == "A123"
+    )
+    assert joined_import.additional_code_description == "Example Fasteners Ltd"
+    assert joined_import.geographical_area_description == "China"
+    assert joined_import.legal_basis is not None
+    assert joined_import.legal_basis.official_journal == "L 123"
+    assert joined_import.nomenclature is not None
+    assert joined_import.nomenclature.description == "Other screws and bolts"
+    assert joined_import.nomenclature.is_declarable is True
+    assert joined_import.nomenclature_footnotes[0].footnote_code == "NC001"
+    assert joined_import.conditions[0].certificate_description == "Import licence AGRIM"
+    assert joined_import.footnotes[0].description == "Anti-dumping footnote"
+
+    broad_measure = next(
+        measure for measure in result.joined_measures if measure.measure_type_code == "277"
+    )
+    assert broad_measure.geographical_area_members == ["BR"]
+    assert broad_measure.exclusions[0].excluded_country_code == "RU"
 
 
 def test_taric_baseline_cli_writes_staging_state_and_report(tmp_path: Path) -> None:
@@ -94,8 +123,9 @@ def test_taric_baseline_cli_writes_staging_state_and_report(tmp_path: Path) -> N
     output_payload = json.loads(output_path.read_text(encoding="utf-8"))
     report_payload = json.loads(report_path.read_text(encoding="utf-8"))
     assert output_payload["source_family"] == "taric_baseline_xlsx"
-    assert report_payload["total_row_count"] == 15
-    assert report_payload["table_row_counts"]["import_measures"] == 1
+    assert report_payload["total_row_count"] == 16
+    assert report_payload["table_row_counts"]["import_measures"] == 2
+    assert report_payload["relationship_summary"]["joined_measure_count"] == 3
     assert report_payload["table_summaries"][0]["table_id"]
 
 
@@ -252,6 +282,7 @@ def _build_baseline_folder(path: Path) -> None:
                     "Meas. type code",
                 ],
                 ["7318156890", "A123", "", "13-05-2026", "", "", "China", "Anti-dumping duty", "Regulation 2026/123", "39.7 %", "CN", "552"],
+                ["7318156890", "", "", "13-05-2026", "", "", "GSP Countries", "Import control", "Regulation 2026/123", "Conditional", "1031", "277"],
             ],
         ),
         "Footnotes descriptions.xlsx": (
@@ -333,7 +364,7 @@ def _build_baseline_folder(path: Path) -> None:
                     "Meas. type code",
                     "Excluded country",
                 ],
-                ["7318156890", "", "", "13-05-2026", "", "ERGA OMNES", "Import control", "Russia", "1011", "277", "RU"],
+                ["7318156890", "", "", "13-05-2026", "", "GSP Countries", "Import control", "Russia", "1031", "277", "RU"],
             ],
         ),
         "Measure footnotes.xlsx": (

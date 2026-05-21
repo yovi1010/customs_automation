@@ -1,0 +1,115 @@
+{
+  "ticket_id": "SPR-014",
+  "title": "Manual Chat and Batch regulatory smoke test",
+  "purpose": "Provide a repeatable manual smoke pack for checking regulatory wording and evidence in Chat and Batch UI flows.",
+  "manual_result_target": "verification/spr_014_regulatory_smoke_results.md",
+  "required_checkpoints": [
+    "origin_citations",
+    "taric_warnings",
+    "coverage_banners",
+    "exports",
+    "audit_lineage"
+  ],
+  "scenarios": [
+    {
+      "id": "chat-fasteners-add-cvd",
+      "mode": "chat",
+      "product": "Steel fasteners imported from China with an additional TARIC manufacturer code",
+      "inputs": [
+        "Classify steel screws and bolts, threaded, not stainless steel, for import from China.",
+        "Use preferential origin only if supported by evidence; otherwise treat as non-preferential.",
+        "Invoice value 50000 EUR, Incoterm CIF."
+      ],
+      "expected_checks": [
+        "taric_warnings",
+        "audit_lineage"
+      ],
+      "evidence_to_capture": [
+        "TARIC code shown with confidence and source context",
+        "ADD/CVD or additional-code warning is visible when applicable",
+        "Valuation output keeps source and calculation lineage"
+      ]
+    },
+    {
+      "id": "chat-textile-origin-citations",
+      "mode": "chat",
+      "product": "Cotton shirt exported from the EU to the UK with EU materials and proof of origin",
+      "inputs": [
+        "Check preferential origin for a cotton men's shirt exported from the EU to the United Kingdom.",
+        "Manufactured in Bulgaria from EU-origin fabric; statement on origin available.",
+        "Confirm direct transport."
+      ],
+      "expected_checks": [
+        "origin_citations",
+        "coverage_banners",
+        "audit_lineage"
+      ],
+      "evidence_to_capture": [
+        "Agreement or scheme is named",
+        "Rule-of-origin citation appears with source text or citation label",
+        "Any partial coverage or missing evidence banner is visible"
+      ]
+    },
+    {
+      "id": "chat-battery-regulatory-risk",
+      "mode": "chat",
+      "product": "Lithium-ion battery pack imported from South Korea",
+      "inputs": [
+        "Classify a rechargeable lithium-ion battery pack for industrial equipment.",
+        "Country of origin South Korea.",
+        "Invoice value 12000 EUR, Incoterm FOB."
+      ],
+      "expected_checks": [
+        "taric_warnings",
+        "coverage_banners",
+        "audit_lineage"
+      ],
+      "evidence_to_capture": [
+        "Battery or regulatory-warning language does not overstate certainty",
+        "Coverage warnings are visible when source data is incomplete",
+        "Valuation adjustment wording is clear for FOB"
+      ]
+    },
+    {
+      "id": "batch-mixed-documents-export",
+      "mode": "batch",
+      "product": "Invoice and packing-list upload containing steel parts, wine, and beef lines",
+      "inputs": [
+        "Upload a mixed-line invoice or fixture document.",
+        "Enable origin checks where proof evidence is present.",
+        "Open the review table, inspect line details, then export CSV or Excel."
+      ],
+      "expected_checks": [
+        "origin_citations",
+        "taric_warnings",
+        "exports",
+        "audit_lineage"
+      ],
+      "evidence_to_capture": [
+        "Each reviewed line keeps document or extraction lineage",
+        "Origin evidence appears only for lines with supporting context",
+        "Export file contains classification, warning, origin, valuation, and lineage fields"
+      ]
+    },
+    {
+      "id": "batch-coverage-banner-review-gate",
+      "mode": "batch",
+      "product": "Document upload with incomplete country, value, or proof fields",
+      "inputs": [
+        "Upload a document fixture with missing origin proof or missing invoice value.",
+        "Run extraction and classification.",
+        "Review blocked or manual-review lines before export."
+      ],
+      "expected_checks": [
+        "coverage_banners",
+        "taric_warnings",
+        "audit_lineage"
+      ],
+      "evidence_to_capture": [
+        "Incomplete source data creates a visible warning or blocked state",
+        "Manual review copy explains what evidence is missing",
+        "Export does not present blocked lines as final declarations"
+      ]
+    }
+  ]
+}

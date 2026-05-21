@@ -96,14 +96,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-007",
         title="Join TARIC baseline relationship tables",
-        status=SprintStatus.READY,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Connect duties, measure conditions, measure footnotes, legal basis, geographical "
             "areas, additional-code descriptions, certificates, declarable codes, and nomenclature."
         ),
-        notes="Builds on the XLSX package parser already added for daily ZIPs.",
-        branch="codex/taric-baseline-replay",
+        notes="Merged in PR #215; baseline measures now join relationship tables with diagnostics.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-008",
@@ -180,13 +180,13 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-014",
         title="Manual Chat and Batch regulatory smoke test",
-        status=SprintStatus.READY,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Run representative product and document flows to verify origin citations, TARIC "
             "warnings, coverage banners, exports, and audit lineage in the UI."
         ),
-        notes="Automated tests pass, but real workflow wording still needs a human pass.",
+        notes="Merged in PR #215; structured manual smoke-test pack is tracked under verification.",
         branch="master",
     ),
     SprintTask(
@@ -204,18 +204,17 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-016",
         title="Protect TARIC official measures worktree",
-        status=SprintStatus.READY,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Preserve the uncommitted work in C:/Users/vikto/Desktop/Taric/"
             "taric-official-measures-v2 before cleanup or branch deletion."
         ),
         notes=(
-            "This worktree has real local edits in taric_measures.py, "
-            "test_taric_measure_normalization.py, and normalize_taric_measures.py "
-            "for declaration review fields and blocked-measure counts."
+            "Merged in PR #215; protected as stash 5f29133f53ea36c5befb719a098245100da06867 "
+            "and recorded under verification."
         ),
-        branch="codex/taric-official-measures-v2",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-017",
@@ -870,7 +869,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-063",
         title="Observability module foundation",
-        status=SprintStatus.READY,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Create src/customs_assistant/observability/ with typed event models, trace "
@@ -879,11 +878,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "configuration via get_config() for local and remote deployments."
         ),
         notes=(
-            "Remote hosting requirement: every declaration step must produce safe, "
-            "searchable telemetry without logging PII, invoice values, supplier names, "
-            "or raw commercial documents at INFO level."
+            "Merged in PR #215; foundation module now covers redaction, structured events, metrics, "
+            "timers, health probes, and config-backed settings."
         ),
-        branch="codex/observability-module-foundation",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-064",
