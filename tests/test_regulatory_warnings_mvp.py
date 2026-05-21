@@ -98,6 +98,23 @@ SOAP_RESPONSE_CLEAN = """<?xml version="1.0" encoding="UTF-8"?>
    </soapenv:Body>
 </soapenv:Envelope>"""
 
+SOAP_RESPONSE_WITH_PROOF_ONLY = """<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"
+                  xmlns:goo="http://goodsNomenclatureForWS.ws.taric.dds.s/">
+   <soapenv:Body>
+      <goo:goodsMeasForWsResponse>
+         <goo:measure>
+            <goo:measureTypeId>999</goo:measureTypeId>
+            <goo:goodsCode>8504403000</goo:goodsCode>
+            <goo:countryCode>US</goo:countryCode>
+            <goo:description>Surveillance certificate must be presented.</goo:description>
+            <goo:documentTypeCode>Y</goo:documentTypeCode>
+            <goo:documentCode>Y900</goo:documentCode>
+         </goo:measure>
+      </goo:goodsMeasForWsResponse>
+   </soapenv:Body>
+</soapenv:Envelope>"""
+
 
 class TestParseRegulatoryWarnings:
     """Test _parse_regulatory_warnings static method."""
@@ -155,6 +172,7 @@ class TestParseRegulatoryWarnings:
         assert warnings[0].label == "Prohibition/restriction"
         assert warnings[0].regulation_oj_ref == "OJ L 2022/567"
         assert warnings[0].risk_category == "restriction"
+        assert warnings[0].severity == "review_required"
         assert warnings[0].licence_required is True
         assert "proof_or_licence" in warnings[0].review_fields
 
@@ -164,6 +182,17 @@ class TestParseRegulatoryWarnings:
         warnings = service._parse_regulatory_warnings(SOAP_RESPONSE_CLEAN)
 
         assert len(warnings) == 0
+
+    def test_proof_only_measure_is_not_filtered_before_matrix(self):
+        """Document/proof measures outside legacy IDs still surface via the matrix."""
+        service = TaricDutyService()
+        warnings = service._parse_regulatory_warnings(SOAP_RESPONSE_WITH_PROOF_ONLY)
+
+        assert len(warnings) == 1
+        assert warnings[0].measure_type_id == 999
+        assert warnings[0].risk_category == "surveillance"
+        assert warnings[0].document_code == "Y900"
+        assert "proof_or_licence" in warnings[0].review_fields
 
     def test_malformed_xml_returns_empty(self):
         """Malformed XML should not crash, just return empty list."""

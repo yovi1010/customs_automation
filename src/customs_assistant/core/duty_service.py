@@ -20,14 +20,20 @@ from customs_assistant.core.content.repository import (
 )
 from customs_assistant.core.duty_expression import DutyExpression, DutyType, parse_all_duty_expressions
 from customs_assistant.core.models import RegulatoryWarning, TaricMeasureRisk
+from customs_assistant.core.taric_risk_matrix import (
+    ADD_CVD_MEASURE_TYPES,
+    QUOTA_MEASURE_TYPES,
+    RESTRICTION_MEASURE_TYPES,
+    TaricMeasureRiskMatrixInput,
+    evaluate_taric_measure_risk,
+)
 
 logger = logging.getLogger(__name__)
 
 
 # Measure type IDs that require regulatory warnings (MVP-203)
-ADD_MEASURE_TYPES = {552, 554}
-QUOTA_MEASURE_TYPES = {122, 123}
-PROHIBITION_MEASURE_TYPES = {277, 410, 430, 477}
+ADD_MEASURE_TYPES = ADD_CVD_MEASURE_TYPES
+PROHIBITION_MEASURE_TYPES = RESTRICTION_MEASURE_TYPES
 REGULATORY_MEASURE_TYPES = ADD_MEASURE_TYPES | QUOTA_MEASURE_TYPES | PROHIBITION_MEASURE_TYPES
 
 MEASURE_TYPE_LABELS: dict[int, str] = {
@@ -288,8 +294,6 @@ class TaricDutyService:
         seen: set[tuple[int | None, str, str | None, str | None, str | None, str | None]] = set()
         for measure in measures:
             measure_type_id = _resolve_measure_type_id(measure.measure_type_id, measure.measure_type)
-            if measure_type_id is not None and measure_type_id not in REGULATORY_MEASURE_TYPES:
-                continue
             label = measure.measure_type or (
                 MEASURE_TYPE_LABELS.get(measure_type_id, f"Measure type {measure_type_id}")
                 if measure_type_id is not None
@@ -306,25 +310,25 @@ class TaricDutyService:
             if key in seen:
                 continue
             seen.add(key)
-            warnings.append(
-                _build_regulatory_warning(
-                    measure_type_id=measure_type_id or 0,
-                    label=label,
-                    regulation_oj_ref=measure.regulation_oj_ref,
-                    manufacturer_required=measure.manufacturer_required or (measure_type_id in ADD_MEASURE_TYPES),
-                    origin_country=measure.origin_country,
-                    additional_code=measure.additional_code,
-                    valid_from=measure.valid_from,
-                    valid_to=measure.valid_to,
-                    duty_expression=measure.duty_expression,
-                    quota_order_number=measure.quota_order_number,
-                    document_code=measure.document_code,
-                    document_type_code=measure.document_type_code,
-                    licence_required=measure.licence_required,
-                    metadata=measure.metadata,
-                    source_url=measure.regulation_url or TARIC_WEB_URL_TEMPLATE.format(code=taric_code),
-                )
+            warning = _build_regulatory_warning(
+                measure_type_id=measure_type_id or 0,
+                label=label,
+                regulation_oj_ref=measure.regulation_oj_ref,
+                manufacturer_required=measure.manufacturer_required or (measure_type_id in ADD_MEASURE_TYPES),
+                origin_country=measure.origin_country,
+                additional_code=measure.additional_code,
+                valid_from=measure.valid_from,
+                valid_to=measure.valid_to,
+                duty_expression=measure.duty_expression,
+                quota_order_number=measure.quota_order_number,
+                document_code=measure.document_code,
+                document_type_code=measure.document_type_code,
+                licence_required=measure.licence_required,
+                metadata=measure.metadata,
+                source_url=measure.regulation_url or TARIC_WEB_URL_TEMPLATE.format(code=taric_code),
             )
+            if _should_surface_regulatory_warning(warning):
+                warnings.append(warning)
 
         return warnings
 
@@ -413,9 +417,6 @@ class TaricDutyService:
                 if measure_type_id is None:
                     continue
 
-                if measure_type_id not in REGULATORY_MEASURE_TYPES:
-                    continue
-
                 oj_ref = _find_text(measure, "regulationOjRef") or _find_text(measure, "measureOjRef")
                 origin_country = _find_text(measure, "countryCode") or _find_text(measure, "geographicalAreaId")
                 additional_code = (
@@ -457,26 +458,26 @@ class TaricDutyService:
                     "licence_required": bool(document_code and measure_type_id in QUOTA_MEASURE_TYPES),
                 }
 
-                warnings.append(
-                    _build_regulatory_warning(
-                        measure_type_id=measure_type_id,
-                        label=label,
-                        regulation_oj_ref=oj_ref,
-                        origin_country=origin_country,
-                        additional_code=additional_code,
-                        valid_from=valid_from,
-                        valid_to=valid_to,
-                        duty_expression=duty_expression,
-                        quota_order_number=quota_order_number,
-                        document_code=document_code,
-                        document_type_code=document_type_code,
-                        licence_required=bool(
-                            measure_type_id in PROHIBITION_MEASURE_TYPES
-                            or (document_code and measure_type_id in QUOTA_MEASURE_TYPES)
-                        ),
-                        metadata=metadata,
-                    )
+                warning = _build_regulatory_warning(
+                    measure_type_id=measure_type_id,
+                    label=label,
+                    regulation_oj_ref=oj_ref,
+                    origin_country=origin_country,
+                    additional_code=additional_code,
+                    valid_from=valid_from,
+                    valid_to=valid_to,
+                    duty_expression=duty_expression,
+                    quota_order_number=quota_order_number,
+                    document_code=document_code,
+                    document_type_code=document_type_code,
+                    licence_required=bool(
+                        measure_type_id in PROHIBITION_MEASURE_TYPES
+                        or (document_code and measure_type_id in QUOTA_MEASURE_TYPES)
+                    ),
+                    metadata=metadata,
                 )
+                if _should_surface_regulatory_warning(warning):
+                    warnings.append(warning)
 
         return warnings
 
@@ -853,47 +854,58 @@ def _build_regulatory_warning(
     if not document_code:
         document_code = _extract_document_code(description)
 
-    risk_category = _risk_category_for_measure(measure_type_id, description)
     resolved_manufacturer_required = (
         manufacturer_required
         if manufacturer_required is not None
         else measure_type_id in ADD_MEASURE_TYPES
     )
-    additional_code_required = resolved_manufacturer_required or bool(additional_code)
     resolved_licence_required = (
         licence_required
         if licence_required is not None
         else _requires_licence(measure_type_id, description, document_description)
     )
-    manual_signoff_required = risk_category in {"add_cvd", "quota", "restriction", "licence"}
-    severity = _severity_for_measure(risk_category, description)
+    risk_decision = evaluate_taric_measure_risk(
+        TaricMeasureRiskMatrixInput(
+            measure_type_id=measure_type_id,
+            label=label,
+            description=description,
+            additional_code=additional_code,
+            manufacturer_required=resolved_manufacturer_required,
+            quota_order_number=quota_order_number,
+            document_type_code=document_type_code,
+            document_code=document_code,
+            document_description=document_description,
+            licence_required=resolved_licence_required,
+            proof_required=bool(document_code or document_type_code),
+        )
+    )
     review_fields = _review_fields_for_warning(
-        risk_category=risk_category,
+        risk_category=risk_decision.risk_category,
         manufacturer_required=resolved_manufacturer_required,
-        additional_code_required=additional_code_required,
-        licence_required=resolved_licence_required,
-        manual_signoff_required=manual_signoff_required,
+        additional_code_required=risk_decision.additional_code_required,
+        licence_required=risk_decision.licence_required or risk_decision.proof_required,
+        manual_signoff_required=risk_decision.manual_signoff_required,
     )
 
     return RegulatoryWarning(
         measure_type_id=measure_type_id,
         label=label,
         regulation_oj_ref=regulation_oj_ref,
-        manufacturer_required=resolved_manufacturer_required,
-        risk_category=risk_category,
-        severity=severity,
-        additional_code_required=additional_code_required,
+        manufacturer_required=risk_decision.manufacturer_required,
+        risk_category=risk_decision.risk_category,
+        severity=risk_decision.severity,
+        additional_code_required=risk_decision.additional_code_required,
         origin_country=origin_country,
         additional_code=additional_code,
         valid_from=_warning_date(valid_from),
         valid_to=_warning_date(valid_to),
         duty_expression=duty_expression,
         quota_order_number=quota_order_number,
-        licence_required=resolved_licence_required,
+        licence_required=risk_decision.licence_required,
         document_code=document_code,
         document_type_code=document_type_code,
         document_description=document_description,
-        manual_signoff_required=manual_signoff_required,
+        manual_signoff_required=risk_decision.manual_signoff_required,
         review_fields=review_fields,
         source_url=source_url,
         summary=description,
@@ -901,6 +913,12 @@ def _build_regulatory_warning(
             key: value
             for key, value in metadata.items()
             if isinstance(value, str | int | float | bool) or value is None
+        }
+        | {
+            "risk_rationale": risk_decision.rationale,
+            "risk_controls": ", ".join(risk_decision.controls),
+            "quota_claim_required": risk_decision.quota_claim_required,
+            "proof_required": risk_decision.proof_required,
         },
     )
 
@@ -916,6 +934,21 @@ def _metadata_text(metadata: dict[str, object], *keys: str) -> str | None:
         if text and text.lower() != "none":
             return text
     return None
+
+
+def _should_surface_regulatory_warning(warning: RegulatoryWarning) -> bool:
+    """Return whether a matrix-classified warning needs declaration review."""
+
+    return bool(
+        warning.risk_category != "other"
+        or warning.review_fields
+        or warning.additional_code_required
+        or warning.quota_order_number
+        or warning.licence_required
+        or warning.document_code
+        or warning.document_type_code
+        or warning.manual_signoff_required
+    )
 
 
 def _warning_date(value: str | None) -> date | str | None:

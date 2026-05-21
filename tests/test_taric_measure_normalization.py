@@ -83,7 +83,7 @@ def test_taric_measure_normalizer_reports_compliance_coverage() -> None:
     assert result.report.proof_required_count == 2
     assert result.report.manufacturer_required_count == 1
     assert result.report.declaration_review_required_count == 3
-    assert result.report.blocked_measure_count == 1
+    assert result.report.blocked_measure_count == 0
     assert result.records[0]["additional_code"] == "123"
     assert result.records[0]["review_fields"] == [
         "manufacturer",
@@ -95,7 +95,9 @@ def test_taric_measure_normalizer_reports_compliance_coverage() -> None:
         "proof_or_licence_present",
         "manual_signoff",
     ]
-    assert result.records[2]["blocked_measure"] is True
+    assert result.records[2]["blocked_measure"] is False
+    assert result.records[2]["risk_category"] == "restriction"
+    assert result.records[2]["risk_severity"] == "review_required"
     assert result.records[2]["review_fields"] == [
         "proof_or_licence_present",
         "manual_signoff",

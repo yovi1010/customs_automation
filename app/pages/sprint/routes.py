@@ -314,14 +314,17 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-024",
         title="Declaration measure risk matrix",
-        status=SprintStatus.READY,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Map official TARIC measure types into stable risk categories and review "
             "controls: ADD/CVD, quotas, suspensions, prohibitions, restrictions, "
             "licences, certificates, surveillance, additional codes, and manual signoff."
         ),
-        notes="Ready wave 1: builds on SPR-017 review metadata and clarifies declaration blockers.",
+        notes=(
+            "Implemented shared TARIC risk matrix with stable categories, review "
+            "controls, blocker severity, and duty-service/normalizer wiring."
+        ),
         branch="ticket-SPR-024",
     ),
     SprintTask(

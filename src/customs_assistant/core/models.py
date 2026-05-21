@@ -135,9 +135,13 @@ OriginEvidenceType: TypeAlias = Literal[
 TaricRiskCategory: TypeAlias = Literal[
     "add_cvd",
     "quota",
+    "suspension",
+    "prohibition",
     "restriction",
     "licence",
     "proof",
+    "surveillance",
+    "additional_code",
     "other",
 ]
 ContentCoverageStatus: TypeAlias = Literal["full", "partial", "metadata-only", "missing"]
@@ -1017,16 +1021,26 @@ class RegulatoryWarning(BaseModel):
             licence_required=self.licence_required,
             metadata=self.metadata,
         )
+        licence_requirement_required = bool(
+            self.licence_required
+            or self.risk_category in {
+                "prohibition",
+                "restriction",
+                "licence",
+                "proof",
+                "surveillance",
+            }
+            or self.document_code
+            or self.document_type_code
+        )
         licence_or_restriction = LicenceOrRestrictionRequirement(
-            required=self.licence_required or self.risk_category in {"restriction", "licence"},
+            required=licence_requirement_required,
             requirement_type=requirement_type,
             document_type_code=self.document_type_code,
             document_code=self.document_code,
             document_description=self.document_description,
             blocking=self.severity == "blocked" or requirement_type == "prohibition",
-            evidence_status="needs_review"
-            if self.licence_required or self.risk_category in {"restriction", "licence"}
-            else "not_applicable",
+            evidence_status="needs_review" if licence_requirement_required else "not_applicable",
             citation=citation,
         )
         return TaricMeasureRisk(
@@ -1099,7 +1113,18 @@ def _normalize_risk_category(
     value: str,
     measure_type_id: int | None = None,
 ) -> TaricRiskCategory:
-    if value in {"add_cvd", "quota", "restriction", "licence", "proof", "other"}:
+    if value in {
+        "add_cvd",
+        "quota",
+        "suspension",
+        "prohibition",
+        "restriction",
+        "licence",
+        "proof",
+        "surveillance",
+        "additional_code",
+        "other",
+    }:
         normalized = value
     else:
         normalized = "other"
@@ -1179,16 +1204,20 @@ def _licence_requirement_type(
     licence_required: bool,
     metadata: dict[str, CustomsMetadataValue],
 ) -> Literal["licence", "proof", "restriction", "prohibition", "condition", "other"]:
-    if severity == "blocked":
+    if severity == "blocked" or risk_category == "prohibition":
         return "prohibition"
     if licence_required:
         return "licence"
     if _metadata_bool(metadata, "proof_required", "certificate_required"):
         return "proof"
+    if risk_category == "proof":
+        return "proof"
     if risk_category == "restriction":
         return "restriction"
     if risk_category == "licence":
         return "licence"
+    if risk_category == "surveillance":
+        return "condition"
     return "other"
 
 
