@@ -108,14 +108,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-008",
         title="Create TARIC daily delta downloader",
-        status=SprintStatus.BLOCKED,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Scrape or query the official raw-data folder, detect new daily ZIPs, download them, "
             "and store immutable bronze artifacts with timestamps and checksums."
         ),
-        notes="Needs the official folder URL or browser entry point used for the TARIC daily ZIPs.",
-        branch="codex/taric-delta-downloader",
+        notes="DDS2 daily-publications URL is wired into a bronze ZIP downloader with manifest-based skip detection.",
+        branch="ticket-SPR-008",
     ),
     SprintTask(
         ticket_id="SPR-009",
