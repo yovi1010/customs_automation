@@ -635,14 +635,17 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-049",
         title="Compliance disclaimer and responsibility model",
-        status=SprintStatus.READY,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Define product wording and UI states that make clear the assistant drafts "
             "classifications and calculations for human review, with final responsibility "
             "held by the declarant/broker."
         ),
-        notes="Ready wave 1: low-conflict product risk reduction before broader pilot work.",
+        notes=(
+            "Implemented reusable advisory-draft responsibility notice across landing, chat, "
+            "and batch workflows; awaiting review."
+        ),
         branch="ticket-SPR-049",
     ),
     SprintTask(

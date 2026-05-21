@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fasthtml.common import *
 
+from app.components.banner import responsibility_notice
 from app.i18n import t
 
 
@@ -2362,6 +2363,7 @@ def render_chat_page(session_id: str = ""):
     history = [m for m in history if m.get("content") != "welcome"]
 
     return Div(
+        responsibility_notice(),
         # Split View
         Div(
             # Left: Chat Panel

@@ -3,6 +3,7 @@ from typing import cast
 
 from fasthtml.common import *
 
+from app.components.banner import responsibility_notice
 from app.i18n import t
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
@@ -11,11 +12,11 @@ from customs_assistant.batch.document_intelligence import (
     DocumentType,
 )
 from customs_assistant.batch.models import (
+    REGULATORY_FIELD_LABELS,
+    REGULATORY_REVIEW_FIELD_ORDER,
     BatchJob,
     ItemStatus,
     JobStatus,
-    REGULATORY_FIELD_LABELS,
-    REGULATORY_REVIEW_FIELD_ORDER,
     RegulatoryReviewField,
     determine_regulatory_review_fields,
 )
@@ -1860,6 +1861,7 @@ def ReviewTable(
     return Div(
         WorkflowHeader("review"),
         Div(
+            responsibility_notice(),
             _build_progress_header(total, processed, is_complete, progress_pct),
             # Header with progress — replaced inline for initial render only
             # Main layout: table + detail panel
@@ -3472,6 +3474,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
 def render_batch_page(session_id: str = ""):
     return Div(
         WorkflowHeader("upload"),
+        responsibility_notice(),
         Div(
             Div(UploadZone(), id="upload-section"),
             FileQueueList(session_id=session_id),
