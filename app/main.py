@@ -75,6 +75,7 @@ from app.pages.chat.fasthtml_routes import (
     render_chat_page,
 )
 from app.pages.landing.routes import render_landing
+from app.pages.sprint.routes import render_sprint_page
 from app.state import assistant, batch_processor
 from app.uploads import UploadValidationError, validate_upload
 from customs_assistant.batch.document_intelligence import (
@@ -664,6 +665,11 @@ async def post(request, session):
 @rt("/")
 async def get():
     return layout(render_landing())
+
+
+@rt("/sprint")
+async def get_sprint():
+    return layout(render_sprint_page(), show_back=True)
 
 
 @rt("/chat")
