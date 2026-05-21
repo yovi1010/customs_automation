@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import zipfile
 from typing import TYPE_CHECKING
@@ -142,6 +143,38 @@ def test_taric_baseline_zip_preserves_nested_workbook_lineage(tmp_path: Path) ->
         "2026/May/Duties Import 01-99.xlsx",
     ]
     assert len({row.row_id for row in import_measures.rows}) == 2
+
+
+def test_taric_baseline_loader_handles_broken_worksheet_dimension(tmp_path: Path) -> None:
+    """Official exports with ``dimension ref="A1"`` still stream all rows."""
+
+    workbook_path = tmp_path / "Box 44 codes of the SAD.xlsx"
+    _write_workbook(
+        workbook_path,
+        "Export Worksheet",
+        [
+            [
+                "Certificate code",
+                "Language",
+                "Description",
+                "Start date",
+                "Description start date",
+                "End date",
+            ],
+            ["A001", "EN", "Certificate of authenticity", "01-01-2026", "01-01-2026", ""],
+            ["Y901", "EN", "Proof document", "01-01-2026", "01-01-2026", ""],
+        ],
+    )
+    _force_sheet_dimension_a1(workbook_path)
+
+    result = load_taric_baseline_package(tmp_path)
+
+    summary = result.summary_by_table_id("certificate_descriptions")
+    assert summary is not None
+    assert summary.row_count == 2
+    certificates = result.table_by_id("certificate_descriptions")
+    assert certificates is not None
+    assert [row.values["certificate_code"] for row in certificates.rows] == ["A001", "Y901"]
 
 
 def _build_baseline_folder(path: Path) -> None:
@@ -347,3 +380,23 @@ def _write_workbook(path: Path, sheet_name: str, rows: list[list[object]]) -> No
     for row in rows:
         worksheet.append(row)
     workbook.save(path)
+
+
+def _force_sheet_dimension_a1(path: Path) -> None:
+    replacement_path = path.with_suffix(".tmp.xlsx")
+    with zipfile.ZipFile(path, "r") as source, zipfile.ZipFile(
+        replacement_path,
+        "w",
+        compression=zipfile.ZIP_DEFLATED,
+    ) as target:
+        for info in source.infolist():
+            payload = source.read(info.filename)
+            if info.filename == "xl/worksheets/sheet1.xml":
+                payload = re.sub(
+                    b'<dimension ref="[^"]+"/>',
+                    b'<dimension ref="A1"/>',
+                    payload,
+                    count=1,
+                )
+            target.writestr(info, payload)
+    replacement_path.replace(path)

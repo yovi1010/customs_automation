@@ -201,6 +201,7 @@ def _load_package_tables(workbook_paths: Iterable[Path]) -> dict[str, list[RowPa
         workbook = load_workbook(workbook_path, read_only=True, data_only=True)
         try:
             for worksheet in workbook.worksheets:
+                _reset_worksheet_dimensions(worksheet)
                 rows = list(worksheet.iter_rows(values_only=True))
                 if not rows:
                     continue
@@ -289,6 +290,12 @@ def _clean_cell(value: object) -> CellValue:
     if isinstance(value, (int, float, bool, date, datetime)):
         return value
     return str(value).strip()
+
+
+def _reset_worksheet_dimensions(worksheet: object) -> None:
+    reset_dimensions = getattr(worksheet, "reset_dimensions", None)
+    if callable(reset_dimensions):
+        reset_dimensions()
 
 
 def _description_lookup(

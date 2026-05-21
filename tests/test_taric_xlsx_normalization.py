@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import zipfile
 from typing import TYPE_CHECKING
@@ -216,6 +217,7 @@ def test_taric_xlsx_package_accepts_official_baseline_headers(tmp_path: Path) ->
     }
     for filename, (sheet_name, rows) in files.items():
         _write_workbook(tmp_path / filename, sheet_name, rows)
+    _force_sheet_dimension_a1(tmp_path / "Box 44 codes of the SAD.xlsx")
 
     result = normalize_taric_xlsx_package(tmp_path)
 
@@ -429,3 +431,23 @@ def _write_workbook(path: Path, sheet_name: str, rows: list[list[str]]) -> None:
     for row in rows:
         worksheet.append(row)
     workbook.save(path)
+
+
+def _force_sheet_dimension_a1(path: Path) -> None:
+    replacement_path = path.with_suffix(".tmp.xlsx")
+    with zipfile.ZipFile(path, "r") as source, zipfile.ZipFile(
+        replacement_path,
+        "w",
+        compression=zipfile.ZIP_DEFLATED,
+    ) as target:
+        for info in source.infolist():
+            payload = source.read(info.filename)
+            if info.filename == "xl/worksheets/sheet1.xml":
+                payload = re.sub(
+                    b'<dimension ref="[^"]+"/>',
+                    b'<dimension ref="A1"/>',
+                    payload,
+                    count=1,
+                )
+            target.writestr(info, payload)
+    replacement_path.replace(path)

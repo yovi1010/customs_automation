@@ -397,6 +397,7 @@ def _load_workbooks(
                 )
             )
             for worksheet in workbook.worksheets:
+                _reset_worksheet_dimensions(worksheet)
                 staged_sheet = _stage_worksheet(
                     workbook_path=workbook_path,
                     source_workbook=source_workbook,
@@ -649,6 +650,12 @@ def _source_workbook_label(workbook_path: Path, source_root: Path | None) -> str
 
 def _row_has_value(row: tuple[object, ...]) -> bool:
     return any(value not in (None, "") for value in row)
+
+
+def _reset_worksheet_dimensions(worksheet: object) -> None:
+    reset_dimensions = getattr(worksheet, "reset_dimensions", None)
+    if callable(reset_dimensions):
+        reset_dimensions()
 
 
 def _clean_header_text(value: object) -> str:
