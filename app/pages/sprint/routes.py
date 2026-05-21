@@ -900,7 +900,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-064",
         title="Step-level telemetry for declaration workflow",
-        status=SprintStatus.READY,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Instrument ideal-flow steps 1-11 with start, success, retry, fallback, "
@@ -909,7 +909,8 @@ SPRINT_TASKS: list[SprintTask] = [
             "bands, latency, token/cost estimates, and exception class per step."
         ),
         notes=(
-            "Ready wave 1: observability can be added alongside the declaration MVP without blocking UI work."
+            "Implemented typed declaration step telemetry helpers with safe metadata redaction, "
+            "token/cost preservation, counters, duration observations, and focused tests."
         ),
         branch="ticket-SPR-064",
     ),
