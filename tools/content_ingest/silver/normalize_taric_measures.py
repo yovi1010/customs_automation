@@ -133,6 +133,10 @@ def _combine_reports(reports: list[TaricMeasureImportReport]) -> dict[str, objec
         "missing_duty_expression_count": sum(
             report.missing_duty_expression_count for report in reports
         ),
+        "declaration_review_required_count": sum(
+            report.declaration_review_required_count for report in reports
+        ),
+        "blocked_measure_count": sum(report.blocked_measure_count for report in reports),
         "coverage_gap_count": len(coverage_gaps),
         "coverage_gaps": coverage_gaps,
         "source_reports": source_reports,

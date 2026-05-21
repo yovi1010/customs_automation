@@ -1501,6 +1501,8 @@ class TaricMeasureImportReport(BaseModel):
         missing_oj_reference_count: Records without OJ reference.
         missing_validity_start_count: Records without validity start date.
         missing_duty_expression_count: Records without duty-expression text.
+        declaration_review_required_count: Records that require reviewer evidence/signoff.
+        blocked_measure_count: Records that should block automatic approval.
         coverage_gaps: Actionable production coverage gaps detected from the counts.
         issues: Invalid record details.
     """
@@ -1534,6 +1536,8 @@ class TaricMeasureImportReport(BaseModel):
     missing_oj_reference_count: int = 0
     missing_validity_start_count: int = 0
     missing_duty_expression_count: int = 0
+    declaration_review_required_count: int = 0
+    blocked_measure_count: int = 0
     coverage_gaps: list[str] = Field(default_factory=list)
     issues: list[TaricMeasureImportIssue] = Field(default_factory=list)
 
@@ -1971,6 +1975,56 @@ def proof_required(record: StructuredTaricMeasureRecord) -> bool:
     )
 
 
+def declaration_review_fields(record: StructuredTaricMeasureRecord) -> list[str]:
+    """Return declaration review fields required by this TARIC measure.
+
+    Args:
+        record: Structured TARIC measure record.
+
+    Returns:
+        Stable review-field keys used by batch UI and exports.
+    """
+
+    fields: list[str] = []
+    if manufacturer_required(record):
+        fields.append("manufacturer")
+    if manufacturer_required(record) or normalize_additional_code(record):
+        fields.append("additional_taric_code")
+    if record.measure_type_id in QUOTA_MEASURE_TYPES or record.quota_order_number:
+        fields.append("quota_claimed")
+    if licence_required(record) or proof_required(record):
+        fields.append("proof_or_licence_present")
+    if fields or record.measure_type_id in PROHIBITION_MEASURE_TYPES:
+        fields.append("manual_signoff")
+    return list(dict.fromkeys(fields))
+
+
+def declaration_review_required(record: StructuredTaricMeasureRecord) -> bool:
+    """Return whether a measure needs reviewer evidence or signoff.
+
+    Args:
+        record: Structured TARIC measure record.
+
+    Returns:
+        ``True`` when declaration-facing review fields are required.
+    """
+
+    return bool(declaration_review_fields(record))
+
+
+def blocked_measure(record: StructuredTaricMeasureRecord) -> bool:
+    """Return whether the measure should block automatic approval.
+
+    Args:
+        record: Structured TARIC measure record.
+
+    Returns:
+        ``True`` for prohibition/restriction measure types.
+    """
+
+    return record.measure_type_id in PROHIBITION_MEASURE_TYPES
+
+
 def primary_document_code(record: StructuredTaricMeasureRecord) -> str | None:
     """Return the primary document or certificate code for a measure.
 
@@ -2137,6 +2191,11 @@ def normalized_measure_record_payload(
     payload["manufacturer_required"] = manufacturer_required(record)
     payload["licence_required"] = licence_required(record)
     payload["proof_required"] = proof_required(record)
+    payload["declaration_review_required"] = declaration_review_required(record)
+    payload["blocked_measure"] = blocked_measure(record)
+    review_fields = declaration_review_fields(record)
+    if review_fields:
+        payload["review_fields"] = review_fields
 
     document_type_code = primary_document_type_code(record)
     document_code = primary_document_code(record)
@@ -2238,6 +2297,9 @@ def build_measure_metadata(
         "document_description": primary_document_description(record),
         "licence_required": licence_required(record),
         "proof_required": proof_required(record),
+        "declaration_review_required": declaration_review_required(record),
+        "blocked_measure": blocked_measure(record),
+        "review_fields": declaration_review_fields(record) or None,
         "conditions": conditions or None,
         "condition_document_codes": ", ".join(condition_codes) if condition_codes else None,
         "condition_count": len(record.conditions),
@@ -2330,6 +2392,8 @@ def normalize_structured_taric_measure_payload(
     missing_oj_reference_count = 0
     missing_validity_start_count = 0
     missing_duty_expression_count = 0
+    declaration_review_required_count = 0
+    blocked_measure_count = 0
 
     for index, item in enumerate(raw_records):
         if not isinstance(item, Mapping):
@@ -2410,6 +2474,10 @@ def normalize_structured_taric_measure_payload(
             missing_validity_start_count += 1
         if not record.duty_expression:
             missing_duty_expression_count += 1
+        if declaration_review_required(record):
+            declaration_review_required_count += 1
+        if blocked_measure(record):
+            blocked_measure_count += 1
 
     report = TaricMeasureImportReport(
         source=source,
@@ -2441,6 +2509,8 @@ def normalize_structured_taric_measure_payload(
         missing_oj_reference_count=missing_oj_reference_count,
         missing_validity_start_count=missing_validity_start_count,
         missing_duty_expression_count=missing_duty_expression_count,
+        declaration_review_required_count=declaration_review_required_count,
+        blocked_measure_count=blocked_measure_count,
         issues=issues,
     )
     report.coverage_gaps = _production_coverage_gaps(report)

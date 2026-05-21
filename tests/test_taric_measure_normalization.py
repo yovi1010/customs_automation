@@ -52,6 +52,18 @@ def test_taric_measure_normalizer_reports_compliance_coverage() -> None:
                     ],
                 }
             },
+            {
+                "measure": {
+                    "sid": "restriction-1",
+                    "measureType": {"id": 277, "description": "Prohibition/restriction"},
+                    "goodsNomenclature": {"itemId": "8504403000"},
+                    "geographicalArea": {"id": "RU", "description": "Russia"},
+                    "validity": {"startDate": "2026-01-01"},
+                    "documentTypeCode": "Y",
+                    "documentCode": "Y901",
+                    "documentDescription": "Proof that restriction does not apply",
+                }
+            },
             {"measureType": {"description": "Broken"}},
             "not-an-object",
         ]
@@ -59,18 +71,35 @@ def test_taric_measure_normalizer_reports_compliance_coverage() -> None:
 
     result = normalize_structured_taric_measure_payload(payload, source="official.json")
 
-    assert len(result.records) == 2
+    assert len(result.records) == 3
     assert result.report.source == "official.json"
-    assert result.report.total_records == 4
-    assert result.report.valid_records == 2
+    assert result.report.total_records == 5
+    assert result.report.valid_records == 3
     assert result.report.invalid_records == 2
-    assert result.report.measure_type_counts == {"122": 1, "552": 1}
+    assert result.report.measure_type_counts == {"122": 1, "277": 1, "552": 1}
     assert result.report.add_cvd_count == 1
     assert result.report.quota_count == 1
     assert result.report.licence_required_count == 1
-    assert result.report.proof_required_count == 1
+    assert result.report.proof_required_count == 2
     assert result.report.manufacturer_required_count == 1
+    assert result.report.declaration_review_required_count == 3
+    assert result.report.blocked_measure_count == 1
     assert result.records[0]["additional_code"] == "123"
+    assert result.records[0]["review_fields"] == [
+        "manufacturer",
+        "additional_taric_code",
+        "manual_signoff",
+    ]
+    assert result.records[1]["review_fields"] == [
+        "quota_claimed",
+        "proof_or_licence_present",
+        "manual_signoff",
+    ]
+    assert result.records[2]["blocked_measure"] is True
+    assert result.records[2]["review_fields"] == [
+        "proof_or_licence_present",
+        "manual_signoff",
+    ]
 
 
 def test_normalize_taric_measures_cli_writes_output_and_report(tmp_path: Path) -> None:
@@ -120,6 +149,12 @@ def test_normalize_taric_measures_cli_writes_output_and_report(tmp_path: Path) -
     assert report_payload["additional_code_count"] == 1
     assert report_payload["coverage_gap_count"] > 0
     assert "coverage_gaps" in report_payload
+    assert report_payload["declaration_review_required_count"] == 1
+    assert output_payload["records"][0]["review_fields"] == [
+        "manufacturer",
+        "additional_taric_code",
+        "manual_signoff",
+    ]
 
 
 def test_taric_measure_normalizer_reads_official_xml(tmp_path: Path) -> None:
