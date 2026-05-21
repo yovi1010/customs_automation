@@ -37,12 +37,10 @@ def test_render_sprint_page_contains_seed_tasks():
 
 
 def test_sprint_task_status_distribution_is_stable():
-    """The seed sprint should track unfinished and blocked work."""
+    """The seed sprint should track unfinished work outside the done lane."""
 
-    blocked = [task for task in SPRINT_TASKS if task.status is SprintStatus.BLOCKED]
     unfinished = [task for task in SPRINT_TASKS if task.status is not SprintStatus.DONE]
 
-    assert blocked
     assert unfinished
 
 

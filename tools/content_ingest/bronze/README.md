@@ -31,6 +31,23 @@ This stores raw HTML and metadata with checksums. It is a bronze capture tool;
 structured official JSON/XML exports should still be normalized through the
 silver TARIC measure normalizer before gold bundle builds.
 
+## TARIC Daily Publication ZIP Capture
+
+Official DDS2 TARIC daily update ZIPs can be detected and captured from the
+daily-publications page. The helper parses the publication table, compares it
+with an existing bronze manifest, downloads only new ZIPs by default, and writes
+immutable checksum-suffixed files plus `taric_daily_publications_manifest.json`:
+
+```powershell
+python tools/content_ingest/bronze/fetch_taric_daily_publications.py `
+  --output-dir src/customs_assistant/data/taric_daily_publications/bronze `
+  --limit 10
+```
+
+Use `--dry-run` to inspect the currently listed files without downloading them,
+`--since-date YYYY-MM-DD` to constrain the publication window, and `--force` to
+redownload files that already appear in the manifest.
+
 ## Origin Treaty Source Capture
 
 Raw treaty protocols, annexes, or OCR/transcription outputs can be downloaded or
