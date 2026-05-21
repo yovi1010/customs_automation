@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
 from customs_assistant.core.models import (
     Alternative,
     ConfidenceLevel,
@@ -394,6 +395,7 @@ class UploadedInvoice(BaseModel):
     upload_timestamp: datetime = Field(default_factory=datetime.now)
     ocr_verified: bool = False  # Whether OCR text was verified by user
     transport_data: dict[str, Any] | None = None  # Extracted transport invoice data (from Layer 2 ingestion)
+    declaration_evidence_lineage: list[DeclarationEvidenceLineage] = Field(default_factory=list)
 
 class ProcessedLineItem(BaseModel):
     """A single line item from an invoice with processing results."""
@@ -478,6 +480,11 @@ class ProcessedLineItem(BaseModel):
     valuation_taric_version: str | None = None
     valuation_decided_at: datetime | None = None
     valuation_correlation_id: str | None = None
+
+    # Declaration evidence lineage captured during document intake
+    declaration_evidence_ids: list[str] = Field(default_factory=list)
+    declaration_source_types: list[str] = Field(default_factory=list)
+    declaration_lineage_json: list[str] = Field(default_factory=list)
 
     # Overall status
     status: ItemStatus = ItemStatus.PENDING
@@ -627,6 +634,9 @@ class BatchJob(BaseModel):
 
     # Transport invoice data (extracted via Layer 2 ingestion pipeline)
     transport_data: dict[str, Any] | None = None
+
+    # Declaration evidence lineage retained for audit/export handoff
+    declaration_evidence_lineage: list[DeclarationEvidenceLineage] = Field(default_factory=list)
 
     # Origin context (collected from user before processing)
     check_origin: bool = False

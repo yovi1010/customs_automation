@@ -40,17 +40,82 @@ CardBody = lambda *c, **kwargs: Div(
     **{k: v for k, v in kwargs.items() if k != "cls"},
 )
 
+
+def _is_duplicate_column_error(exc: Exception) -> bool:
+    """Return whether a schema error is a harmless duplicate-column race.
+
+    Args:
+        exc: Exception raised by the database layer.
+
+    Returns:
+        True when another worker already added the requested column.
+    """
+
+    return "duplicate column name" in str(exc).lower()
+
+
+def _add_batch_file_column(column_name: str, column_type: str) -> None:
+    """Add a batch_files column while tolerating concurrent startup races.
+
+    Args:
+        column_name: Trusted schema column name.
+        column_type: SQLite column type.
+
+    Returns:
+        None.
+
+    Raises:
+        Exception: If the schema change fails for any reason other than a
+            duplicate column created by another worker.
+    """
+
+    try:
+        db.execute(f"ALTER TABLE batch_files ADD COLUMN {column_name} {column_type}")
+    except Exception as exc:
+        if not _is_duplicate_column_error(exc):
+            raise
+
+
 # Database for batch files
 db = database("data/batch_files.db")
 batch_files = db.t.batch_files
 if batch_files not in db.t:
-    batch_files.create(id=int, filename=str, content=bytes, is_primary=bool, session_id=str, pk="id")
+    batch_files.create(
+        id=int,
+        filename=str,
+        content=bytes,
+        is_primary=bool,
+        session_id=str,
+        checksum_sha256=str,
+        source_type=str,
+        upload_actor=str,
+        intake_job_id=str,
+        evidence_id=str,
+        mime_type=str,
+        size_bytes=int,
+        storage_uri=str,
+        immutable_lineage_json=str,
+        pk="id",
+    )
 else:
-    cols = [c.name for c in batch_files.columns]
-    if "session_id" not in cols:
-        db.execute("ALTER TABLE batch_files ADD COLUMN session_id TEXT")
-        db.execute("UPDATE batch_files SET session_id = 'legacy' WHERE session_id IS NULL")
-
+    with db.conn:
+        cols = [c.name for c in batch_files.columns]
+        if "session_id" not in cols:
+            _add_batch_file_column("session_id", "TEXT")
+            db.execute("UPDATE batch_files SET session_id = 'legacy' WHERE session_id IS NULL")
+        for column_name, column_type in {
+            "checksum_sha256": "TEXT",
+            "source_type": "TEXT",
+            "upload_actor": "TEXT",
+            "intake_job_id": "TEXT",
+            "evidence_id": "TEXT",
+            "mime_type": "TEXT",
+            "size_bytes": "INTEGER",
+            "storage_uri": "TEXT",
+            "immutable_lineage_json": "TEXT",
+        }.items():
+            if column_name not in cols:
+                _add_batch_file_column(column_name, column_type)
 
 def get_taric_url(taric_code: str | None, lang: str = "en") -> str | None:
     """Build a link to the EU TARIC measures page for a given code."""
@@ -2971,10 +3036,96 @@ def UploadProgressContainer(
     )
 
 
+def _file_size_label(value: object) -> str:
+    """Return a compact file-size label for the queue row.
+
+    Args:
+        value: Raw byte count from the batch file row.
+
+    Returns:
+        Human-readable file size.
+    """
+
+    try:
+        size = int(value or 0)
+    except (TypeError, ValueError):
+        size = 0
+    if size >= 1024 * 1024:
+        return f"{size / (1024 * 1024):.1f} MB"
+    if size >= 1024:
+        return f"{size / 1024:.1f} KB"
+    return f"{size} B"
+
+
+def _source_type_label(value: object) -> str:
+    """Return a user-facing declaration source label.
+
+    Args:
+        value: Stored declaration source type.
+
+    Returns:
+        Human-readable label for reviewers.
+    """
+
+    labels: dict[str, str] = {
+        "invoice": "Invoice",
+        "packing_list": "Packing list",
+        "transport_document": "Transport document",
+        "certificate": "Certificate",
+        "supplier_declaration": "Supplier declaration",
+        "bom": "BOM",
+        "catalog_spreadsheet": "Catalog spreadsheet",
+        "product_master": "Product master",
+        "other": "Other evidence",
+    }
+    return labels.get(str(value or "other"), "Other evidence")
+
+
+def _lineage_json_field(row: object, field_name: str) -> str:
+    """Read one display-safe value from stored immutable lineage JSON.
+
+    Args:
+        row: Batch file row with optional immutable_lineage_json.
+        field_name: Lineage field to extract.
+
+    Returns:
+        String value suitable for reviewer-facing metadata.
+    """
+
+    raw = row.get("immutable_lineage_json") if hasattr(row, "get") else ""
+    if not raw:
+        return ""
+    try:
+        payload = json.loads(str(raw))
+    except json.JSONDecodeError:
+        return ""
+    value = payload.get(field_name)
+    return "" if value is None else str(value)
+
+
+def _captured_at_label(value: str) -> str:
+    """Return a compact captured-at label for queue metadata.
+
+    Args:
+        value: ISO timestamp from immutable lineage JSON.
+
+    Returns:
+        Human-readable captured timestamp.
+    """
+
+    return value[:19].replace("T", " ") if value else ""
+
+
 def FileQueueItem(f):
     """Component for a single file in the queue."""
     icon = get_file_icon(f["filename"])
     is_primary = f["is_primary"]
+    checksum = str(f.get("checksum_sha256") or "")
+    evidence_id = str(f.get("evidence_id") or "")
+    intake_job_id = str(f.get("intake_job_id") or "")
+    upload_actor = str(f.get("upload_actor") or "")
+    captured_at = _captured_at_label(_lineage_json_field(f, "captured_at"))
+    source_type = _source_type_label(f.get("source_type"))
 
     badge_cls = "file-badge-primary" if is_primary else "file-badge-supporting"
     badge_text = (
@@ -2988,7 +3139,19 @@ def FileQueueItem(f):
                 Div(f["filename"], cls="fw-medium text-slate-900 small"),
                 Div(
                     Span(badge_text, cls=f"file-badge {badge_cls} me-2"),
-                    Span("2.4 MB", cls="text-muted small"),
+                    Span(source_type, cls="file-badge file-badge-supporting me-2"),
+                    Span(_file_size_label(f.get("size_bytes")), cls="text-muted small me-2"),
+                    Span(f"SHA {checksum[:8]}" if checksum else "Checksum pending", cls="text-muted small"),
+                    cls="d-flex align-items-center mt-1",
+                ),
+                Div(
+                    Span(f"Evidence {evidence_id}" if evidence_id else "Evidence pending", cls="text-muted small me-2"),
+                    Span(f"Job {intake_job_id}" if intake_job_id else "Job pending", cls="text-muted small"),
+                    cls="d-flex align-items-center mt-1",
+                ),
+                Div(
+                    Span(f"Uploaded by {upload_actor}" if upload_actor else "Uploader pending", cls="text-muted small me-2"),
+                    Span(f"Captured {captured_at}" if captured_at else "Capture pending", cls="text-muted small"),
                     cls="d-flex align-items-center mt-1",
                 ),
             ),
