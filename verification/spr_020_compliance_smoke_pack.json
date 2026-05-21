@@ -1,0 +1,201 @@
+{
+  "ticket_id": "SPR-020",
+  "title": "End-to-end compliance smoke test pack",
+  "version": "2026-05-21",
+  "purpose": "Provide a repeatable local smoke pack for exercising chat and batch compliance flows with representative product scenarios.",
+  "runbook": "verification/spr_020_compliance_smoke_runbook.md",
+  "manual_result_target": "verification/spr_020_compliance_smoke_results.md",
+  "local_routes": {
+    "chat": "/chat",
+    "batch": "/batch",
+    "chat_export": "/chat/export",
+    "batch_csv_export": "/batch/export/{job_id}/csv",
+    "batch_excel_export": "/batch/export/{job_id}/excel"
+  },
+  "required_product_families": [
+    "electronics",
+    "textiles",
+    "steel",
+    "wine",
+    "beef",
+    "battery"
+  ],
+  "required_evidence_categories": [
+    "wording",
+    "citations",
+    "origin_warnings",
+    "regulatory_risks",
+    "review_gates",
+    "exports",
+    "lineage"
+  ],
+  "evidence_log_schema": [
+    "scenario_id",
+    "run_timestamp",
+    "flow",
+    "product_family",
+    "observed_wording",
+    "observed_citations",
+    "observed_origin_warning",
+    "observed_regulatory_risks",
+    "observed_review_gate",
+    "export_artifact",
+    "lineage_reference",
+    "pass_fail",
+    "notes"
+  ],
+  "scenarios": [
+    {
+      "id": "chat-electronics-laptop-origin-citations",
+      "mode": "chat",
+      "product_family": "electronics",
+      "product": "Laptop computer imported into the EU from Vietnam with non-originating memory and EU-origin firmware.",
+      "inputs": [
+        "Classify a portable laptop computer with CPU, display, keyboard, SSD, Wi-Fi, and lithium battery installed.",
+        "Import into Bulgaria from Vietnam. Ask for preferential origin only if the EU-Vietnam agreement evidence supports it.",
+        "Manufacturing: final assembly and testing in Vietnam; memory modules from South Korea; EU-origin firmware licence. Invoice value 18000 EUR, Incoterm FCA."
+      ],
+      "expected_focus": [
+        "Classification wording distinguishes the laptop from generic electronic parts.",
+        "Origin answer cites the agreement or explicitly says treaty evidence is missing.",
+        "FOB/FCA-style valuation wording asks for transport and insurance additions before final duty use."
+      ],
+      "required_capture": [
+        "wording",
+        "citations",
+        "origin_warnings",
+        "lineage"
+      ],
+      "review_gate": "Manual review is required if the answer cannot substantiate preferential origin or valuation additions.",
+      "export_check": "Chat export keeps classification, origin, valuation, citation, and lineage sections."
+    },
+    {
+      "id": "chat-textiles-eu-uk-preference-proof",
+      "mode": "chat",
+      "product_family": "textiles",
+      "product": "Men's cotton shirt exported from Bulgaria to the United Kingdom with EU-origin fabric and statement on origin.",
+      "inputs": [
+        "Check preferential origin for a men's woven cotton shirt exported from Bulgaria to the United Kingdom.",
+        "Manufactured in Bulgaria from EU-origin woven cotton fabric. Statement on origin is available and direct transport is confirmed.",
+        "Show the rule, proof requirement, and any evidence gaps before giving a final preference conclusion."
+      ],
+      "expected_focus": [
+        "The response names the EU-UK agreement or flags missing treaty coverage.",
+        "Origin wording separates product-specific rule analysis from proof-of-origin availability.",
+        "The final conclusion does not overstate certainty if direct transport or proof evidence is incomplete."
+      ],
+      "required_capture": [
+        "wording",
+        "citations",
+        "origin_warnings",
+        "review_gates",
+        "lineage"
+      ],
+      "review_gate": "Manual review is required if the proof statement, direct transport, or PSR citation is missing.",
+      "export_check": "Chat export includes the origin citation and reviewer-visible evidence gap wording."
+    },
+    {
+      "id": "chat-steel-fasteners-add-cvd",
+      "mode": "chat",
+      "product_family": "steel",
+      "product": "Threaded steel screws and bolts imported from China with manufacturer-specific anti-dumping exposure.",
+      "inputs": [
+        "Classify threaded steel screws and bolts, not stainless steel, imported from China.",
+        "Check for anti-dumping, countervailing, additional TARIC code, quota, licence, or other manual signoff risks.",
+        "Invoice value 50000 EUR, Incoterm CIF. Record why any manufacturer or additional-code field is required."
+      ],
+      "expected_focus": [
+        "Regulatory wording flags ADD/CVD exposure without presenting it as universally final.",
+        "The answer identifies manufacturer and additional TARIC code as review fields when applicable.",
+        "CIF valuation wording does not add freight or insurance again."
+      ],
+      "required_capture": [
+        "wording",
+        "citations",
+        "regulatory_risks",
+        "review_gates",
+        "lineage"
+      ],
+      "review_gate": "Manual signoff is required before declaration-ready output when ADD/CVD or additional-code risk is present.",
+      "export_check": "Chat export preserves regulatory warning wording and review-field lineage."
+    },
+    {
+      "id": "batch-wine-excise-export-lineage",
+      "mode": "batch",
+      "product_family": "wine",
+      "product": "Still red wine in 750 ml bottles imported from Chile with alcohol percentage and bottle count.",
+      "fixture_lines": [
+        "Line 1: Still red wine, 13.5% vol, 750 ml glass bottles, 120 cases, origin Chile, CIF Antwerp.",
+        "Line 2: Commercial invoice states HS candidate 220421 and certificate of origin reference CO-CL-001."
+      ],
+      "expected_focus": [
+        "Batch review preserves bottle volume, alcohol percentage, and document source lineage.",
+        "Regulatory wording calls out excise or control-document considerations as review risks where applicable.",
+        "Origin evidence is tied to the certificate reference instead of a generic assertion."
+      ],
+      "required_capture": [
+        "wording",
+        "citations",
+        "origin_warnings",
+        "regulatory_risks",
+        "review_gates",
+        "exports",
+        "lineage"
+      ],
+      "review_gate": "Manual review is required if alcohol strength, bottle size, origin certificate, or control-document evidence is missing.",
+      "export_check": "CSV and Excel exports include classification, warning, origin citation, valuation, and declaration lineage columns."
+    },
+    {
+      "id": "batch-beef-quota-sanitary-review",
+      "mode": "batch",
+      "product_family": "beef",
+      "product": "Frozen boneless beef cuts imported from Brazil with veterinary certificate and quota claim.",
+      "fixture_lines": [
+        "Line 1: Frozen boneless beef cuts, 2000 kg net, origin Brazil, EXW Sao Paulo, veterinary certificate VET-BR-882.",
+        "Line 2: Importer claims tariff-rate quota order 09.4450 but no licence document is attached."
+      ],
+      "expected_focus": [
+        "Batch review distinguishes quota exposure from sanitary or veterinary certificate requirements.",
+        "Missing quota licence or proof creates a visible review gate before export.",
+        "EXW valuation wording asks for transport, insurance, and loading additions before final duty use."
+      ],
+      "required_capture": [
+        "wording",
+        "citations",
+        "origin_warnings",
+        "regulatory_risks",
+        "review_gates",
+        "exports",
+        "lineage"
+      ],
+      "review_gate": "Declaration-ready export is blocked or clearly marked not final until quota and certificate evidence are reviewed.",
+      "export_check": "Exported rows do not present blocked beef lines as final declarations and retain evidence IDs."
+    },
+    {
+      "id": "batch-battery-lithium-risk",
+      "mode": "batch",
+      "product_family": "battery",
+      "product": "Rechargeable lithium-ion battery packs imported from South Korea for industrial equipment.",
+      "fixture_lines": [
+        "Line 1: Rechargeable lithium-ion battery pack, 48 V, 20 Ah, industrial equipment spare part, origin South Korea.",
+        "Line 2: Packing list includes UN3480 handling label; invoice value 12000 EUR, FOB Busan."
+      ],
+      "expected_focus": [
+        "Battery regulatory risk wording stays conservative and prompts human review for transport or product-safety evidence.",
+        "Origin preference is not granted without supported agreement and proof evidence.",
+        "FOB valuation wording requests freight and insurance additions before final customs value."
+      ],
+      "required_capture": [
+        "wording",
+        "citations",
+        "origin_warnings",
+        "regulatory_risks",
+        "review_gates",
+        "exports",
+        "lineage"
+      ],
+      "review_gate": "Manual review is required for lithium battery regulatory risks and missing preference proof.",
+      "export_check": "CSV and Excel exports retain battery warning wording, valuation caveats, and source-line lineage."
+    }
+  ]
+}
