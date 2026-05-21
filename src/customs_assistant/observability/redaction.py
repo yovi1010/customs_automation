@@ -27,6 +27,58 @@ SENSITIVE_KEY_PARTS = {
     "value",
 }
 EMAIL_PATTERN = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
+BEARER_TOKEN_PATTERN = re.compile(
+    r"\bBearer\s+[A-Z0-9._~+/-]+=*",
+    re.IGNORECASE,
+)
+API_TOKEN_PATTERN = re.compile(
+    r"\b(?:sk|pk|rk|tok|key|secret|sess)[-_][A-Z0-9_-]{12,}\b",
+    re.IGNORECASE,
+)
+CURRENCY_AMOUNT_PATTERN = re.compile(
+    r"""
+    (?:
+        (?:EUR|USD|GBP|BGN|CHF|CNY|JPY|CAD|AUD)\s*
+        [+-]?\d[\d,]*(?:\.\d+)?
+        |
+        [€$£]\s*[+-]?\d[\d,]*(?:\.\d+)?
+        |
+        [+-]?\d[\d,]*(?:\.\d+)?\s*
+        (?:EUR|USD|GBP|BGN|CHF|CNY|JPY|CAD|AUD|€|\$|£)
+    )
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+SENSITIVE_ASSIGNMENT_PATTERN = re.compile(
+    r"""
+    \b
+    (
+        api[_\-\s]?key
+        | token
+        | secret
+        | password
+        | supplier(?:[_\-\s]?name)?
+        | company(?:[_\-\s]?name)?
+        | customer(?:[_\-\s]?name)?
+        | invoice(?:[_\-\s]?(?:amount|value|number|no))?
+        | amount
+        | value
+    )
+    \s*[:=]\s*
+    [^,;\n]+
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+COMPANY_SUFFIX_PATTERN = re.compile(
+    r"""
+    \b
+    (?:[A-Z][A-Za-z0-9&.'-]*\s+){0,4}
+    [A-Z][A-Za-z0-9&.'-]*\s+
+    (?:Ltd|Limited|LLC|Inc|Corp|Corporation|GmbH|AG|BV|B\.V\.|S\.A\.|SARL|SRL|S\.r\.l\.|OOD|EOOD|AD|EAD)
+    \b
+    """,
+    re.VERBOSE,
+)
 
 
 def redact_mapping(payload: Mapping[str, object]) -> dict[str, TelemetryValue]:
@@ -63,8 +115,29 @@ def redact_value(key: str, value: object) -> TelemetryValue:
     if value is None or isinstance(value, bool | int | float):
         return value
     if isinstance(value, str):
-        return EMAIL_PATTERN.sub(REDACTED, value)
+        return redact_text(value)
     return "[non_scalar]"
+
+
+def redact_text(value: str) -> str:
+    """Redact sensitive scalar content from a free-text log field.
+
+    Args:
+        value: Free text that may contain credentials, PII, or commercial data.
+
+    Returns:
+        Text with recognizable sensitive snippets replaced by ``REDACTED``.
+    """
+
+    redacted = SENSITIVE_ASSIGNMENT_PATTERN.sub(
+        lambda match: f"{match.group(1)}={REDACTED}",
+        value,
+    )
+    redacted = BEARER_TOKEN_PATTERN.sub(f"Bearer {REDACTED}", redacted)
+    redacted = API_TOKEN_PATTERN.sub(REDACTED, redacted)
+    redacted = EMAIL_PATTERN.sub(REDACTED, redacted)
+    redacted = CURRENCY_AMOUNT_PATTERN.sub(REDACTED, redacted)
+    return COMPANY_SUFFIX_PATTERN.sub(REDACTED, redacted)
 
 
 def _is_sensitive_key(key: str) -> bool:

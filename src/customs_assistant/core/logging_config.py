@@ -1,11 +1,20 @@
-"""
-Logging configuration for Customs Assistant.
-Captures full interaction flow from user input to LLM response.
-"""
+"""Logging configuration for Customs Assistant."""
 
+from __future__ import annotations
+
+import hashlib
 import logging
+import re
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+from customs_assistant.observability import REDACTED, redact_mapping, redact_text, redact_value
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    from customs_assistant.observability.models import TelemetryValue
 
 # Create logs directory if it doesn't exist
 LOGS_DIR = Path("logs")
@@ -14,15 +23,45 @@ LOGS_DIR.mkdir(exist_ok=True)
 # Generate timestamped log file
 timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 LOG_FILE = LOGS_DIR / f"customs_assistant_{timestamp}.log"
+TEXT_DIGEST_LENGTH = 12
+SAFE_CONTEXT_TEXT_PATTERN = re.compile(r"^[A-Za-z0-9_.:/\\-]{1,96}$")
 
 
-def setup_logging(log_level=logging.DEBUG, log_dir: str = None):
+class SensitiveDataFormatter(logging.Formatter):
+    """Formatter that redacts recognizable sensitive text at INFO and above.
+
+    Args:
+        fmt: Logging format string.
+        datefmt: Optional datetime format string.
+        style: Logging format style.
+        validate: Whether to validate the format string.
     """
-    Set up logging configuration for the entire application.
-    
+
+    def format(self, record: logging.LogRecord) -> str:
+        """Format a log record and redact sensitive INFO+ content.
+
+        Args:
+            record: Log record to format.
+
+        Returns:
+            A formatted log line safe for INFO-level sinks.
+        """
+
+        formatted = super().format(record)
+        if record.levelno < logging.INFO:
+            return formatted
+        return redact_text(formatted)
+
+
+def setup_logging(log_level: int = logging.DEBUG, log_dir: str | None = None) -> Path:
+    """Set up logging configuration for the entire application.
+
     Args:
         log_level: Logging level (default: DEBUG for maximum detail)
         log_dir: Custom log directory (default: ./logs)
+
+    Returns:
+        Path to the active log file.
     """
     global LOGS_DIR, LOG_FILE
 
@@ -33,7 +72,7 @@ def setup_logging(log_level=logging.DEBUG, log_dir: str = None):
         LOG_FILE = LOGS_DIR / f"customs_assistant_{timestamp}.log"
 
     # Create formatter
-    formatter = logging.Formatter(
+    formatter = SensitiveDataFormatter(
         fmt='%(asctime)s | %(levelname)-8s | %(name)s | %(message)s',
         datefmt='%Y-%m-%d %H:%M:%S'
     )
@@ -62,31 +101,69 @@ def setup_logging(log_level=logging.DEBUG, log_dir: str = None):
     return LOG_FILE
 
 
-def log_separator(logger, title=""):
+def log_separator(logger: logging.Logger, title: str = "") -> None:
     """Add a visual separator in logs for readability."""
     logger.info("=" * 80)
     if title:
-        logger.info(f"  {title}")
+        logger.info("  %s", title)
         logger.info("=" * 80)
+
+
+def _safe_text_summary(value: str) -> str:
+    """Return non-reversible metadata for sensitive free text.
+
+    Args:
+        value: Text to summarize without disclosing content.
+
+    Returns:
+        Length and SHA-256 digest prefix for correlating repeated values.
+    """
+
+    digest = hashlib.sha256(value.encode("utf-8", errors="replace")).hexdigest()
+    return f"[redacted_text length={len(value)} sha256={digest[:TEXT_DIGEST_LENGTH]}]"
+
+
+def _safe_context_value(key: str, value: object) -> TelemetryValue:
+    """Return a value safe for ERROR-level context logging.
+
+    Args:
+        key: Context field name.
+        value: Context field value.
+
+    Returns:
+        Redacted scalar value or a non-reversible summary for free text.
+    """
+
+    redacted = redact_value(key, value)
+    if redacted == REDACTED or not isinstance(value, str):
+        return redacted
+    safe_text = redact_text(value)
+    if safe_text == REDACTED or SAFE_CONTEXT_TEXT_PATTERN.fullmatch(safe_text):
+        return safe_text
+    return _safe_text_summary(value)
 
 
 # ============================================================================
 # User Input Logging
 # ============================================================================
 
-def log_user_input(user_message: str, session_id: str = None, input_type: str = 'initial'):
+def log_user_input(
+    user_message: str,
+    session_id: str | None = None,
+    input_type: str = "initial",
+) -> None:
     """Log user input."""
     logger = logging.getLogger('user_input')
     log_separator(logger, f"NEW USER INPUT - Session: {session_id or 'N/A'}")
-    logger.info(f"Input type: {input_type}")
-    logger.info(f"User message: {user_message}")
+    logger.info("Input type: %s", redact_text(input_type))
+    logger.info("User message: %s", _safe_text_summary(user_message))
 
 
 # ============================================================================
 # Prompt & LLM Logging
 # ============================================================================
 
-def log_prompt_construction(level: str, context_length: int, candidates_count: int = 0):
+def log_prompt_construction(level: str, context_length: int, candidates_count: int = 0) -> None:
     """Log prompt construction details."""
     logger = logging.getLogger('prompt_builder')
     logger.debug(f"Building prompt for: {level}")
@@ -95,7 +172,7 @@ def log_prompt_construction(level: str, context_length: int, candidates_count: i
     logger.debug(f"  - Context length: {context_length} characters")
 
 
-def log_full_prompt(prompt_text: str):
+def log_full_prompt(prompt_text: str) -> None:
     """Log the complete prompt sent to LLM."""
     logger = logging.getLogger('prompt_builder')
     log_separator(logger, "FULL PROMPT TO LLM")
@@ -103,16 +180,25 @@ def log_full_prompt(prompt_text: str):
     log_separator(logger)
 
 
-def log_llm_request(provider: str, model: str, task: str, item_description: str = None):
+def log_llm_request(
+    provider: str,
+    model: str,
+    task: str,
+    item_description: str | None = None,
+) -> None:
     """Log LLM request details."""
     logger = logging.getLogger('llm_call')
-    logger.info(f"Calling LLM: {provider}/{model}")
-    logger.info(f"  - Task: {task}")
+    logger.info("Calling LLM: %s/%s", redact_text(provider), redact_text(model))
+    logger.info("  - Task: %s", redact_text(task))
     if item_description:
-        logger.info(f"  - Item: {item_description[:100]}...")
+        logger.info("  - Item: %s", _safe_text_summary(item_description))
 
 
-def log_llm_response(response_text: str, tokens_used: int = None, duration_ms: int = None):
+def log_llm_response(
+    response_text: str,
+    tokens_used: int | None = None,
+    duration_ms: int | None = None,
+) -> None:
     """Log LLM response."""
     logger = logging.getLogger('llm_call')
     log_separator(logger, "LLM RESPONSE")
@@ -128,16 +214,24 @@ def log_llm_response(response_text: str, tokens_used: int = None, duration_ms: i
 # Classification Logging
 # ============================================================================
 
-def log_classification_start(session_id: str, description: str, material: str = None):
+def log_classification_start(
+    session_id: str,
+    description: str,
+    material: str | None = None,
+) -> None:
     """Log start of classification."""
     logger = logging.getLogger('classification')
     log_separator(logger, f"CLASSIFICATION START - Session: {session_id}")
-    logger.info(f"Description: {description}")
+    logger.info("Description: %s", _safe_text_summary(description))
     if material:
-        logger.info(f"Material: {material}")
+        logger.info("Material: %s", _safe_text_summary(material))
 
 
-def log_context_retrieved(chapters: list[str], hs_notes_length: int, cn_notes_length: int):
+def log_context_retrieved(
+    chapters: Sequence[str],
+    hs_notes_length: int,
+    cn_notes_length: int,
+) -> None:
     """Log context retrieval."""
     logger = logging.getLogger('classification')
     logger.info(f"Retrieved context for chapters: {chapters}")
@@ -151,7 +245,7 @@ def log_classification_result(
     confidence: str,
     reasoning: str,
     duration_s: float
-):
+) -> None:
     """Log the classification result."""
     logger = logging.getLogger('classification')
     log_separator(logger, f"CLASSIFICATION RESULT - Session: {session_id}")
@@ -162,27 +256,31 @@ def log_classification_result(
     log_separator(logger)
 
 
-def log_clarification_needed(session_id: str, question: str, options: list[str] = None):
+def log_clarification_needed(
+    session_id: str,
+    question: str,
+    options: Sequence[str] | None = None,
+) -> None:
     """Log when clarification is needed."""
     logger = logging.getLogger('classification')
     logger.info(f"Session {session_id}: Clarification needed")
-    logger.info(f"  Question: {question}")
+    logger.info("  Question: %s", _safe_text_summary(question))
     if options:
-        logger.info(f"  Options: {options}")
+        logger.info("  Options count: %s", len(options))
 
 
 # ============================================================================
 # ECJ Search Logging
 # ============================================================================
 
-def log_ecj_search(taric_code: str, description: str):
+def log_ecj_search(taric_code: str, description: str) -> None:
     """Log ECJ search initiation."""
     logger = logging.getLogger('ecj_search')
     logger.info(f"Searching ECJ rulings for: {taric_code}")
     logger.debug(f"Product: {description}")
 
 
-def log_ecj_results(rulings_count: int, case_numbers: list[str] = None):
+def log_ecj_results(rulings_count: int, case_numbers: Sequence[str] | None = None) -> None:
     """Log ECJ search results."""
     logger = logging.getLogger('ecj_search')
     logger.info(f"Found {rulings_count} relevant ECJ rulings")
@@ -195,7 +293,7 @@ def log_ecj_results(rulings_count: int, case_numbers: list[str] = None):
 # Origin Logging
 # ============================================================================
 
-def log_origin_query(hs_code: str, agreement: str = None):
+def log_origin_query(hs_code: str, agreement: str | None = None) -> None:
     """Log origin determination query."""
     logger = logging.getLogger('origin')
     logger.info(f"Origin query for HS: {hs_code}")
@@ -203,7 +301,7 @@ def log_origin_query(hs_code: str, agreement: str = None):
         logger.info(f"  Agreement: {agreement}")
 
 
-def log_origin_result(qualifies: bool, agreement: str, rule_summary: str):
+def log_origin_result(qualifies: bool, agreement: str, rule_summary: str) -> None:
     """Log origin determination result."""
     logger = logging.getLogger('origin')
     logger.info(f"Origin result: {'QUALIFIES' if qualifies else 'DOES NOT QUALIFY'}")
@@ -215,7 +313,11 @@ def log_origin_result(qualifies: bool, agreement: str, rule_summary: str):
 # Session Logging
 # ============================================================================
 
-def log_session_event(session_id: str, event_type: str, details: dict = None):
+def log_session_event(
+    session_id: str,
+    event_type: str,
+    details: Mapping[str, object] | None = None,
+) -> None:
     """Log session state changes and events."""
     logger = logging.getLogger('session')
     logger.info(f"Session {session_id}: {event_type}")
@@ -224,7 +326,7 @@ def log_session_event(session_id: str, event_type: str, details: dict = None):
             logger.debug(f"  - {key}: {value}")
 
 
-def log_stage_transition(session_id: str, from_stage: str, to_stage: str):
+def log_stage_transition(session_id: str, from_stage: str, to_stage: str) -> None:
     """Log session stage transitions."""
     logger = logging.getLogger('session')
     logger.info(f"Session {session_id}: {from_stage} -> {to_stage}")
@@ -234,11 +336,17 @@ def log_stage_transition(session_id: str, from_stage: str, to_stage: str):
 # Error Logging
 # ============================================================================
 
-def log_error(error_type: str, error_message: str, context: dict = None):
+def log_error(
+    error_type: str,
+    error_message: str,
+    context: Mapping[str, object] | None = None,
+) -> None:
     """Log errors with context."""
     logger = logging.getLogger('error')
-    logger.error(f"ERROR: {error_type}")
-    logger.error(f"Message: {error_message}")
+    logger.error("ERROR: %s", redact_text(error_type))
+    logger.error("Message: %s", _safe_text_summary(error_message))
     if context:
-        for key, value in context.items():
-            logger.error(f"  {key}: {value}")
+        redacted_context = redact_mapping(context)
+        for key in redacted_context:
+            safe_value = _safe_context_value(key, context[key])
+            logger.error("  %s: %s", redact_text(key), safe_value)

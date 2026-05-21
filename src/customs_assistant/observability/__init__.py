@@ -13,7 +13,12 @@ from customs_assistant.observability.models import (
     TelemetryStatus,
     TelemetryValue,
 )
-from customs_assistant.observability.redaction import REDACTED, redact_mapping, redact_value
+from customs_assistant.observability.redaction import (
+    REDACTED,
+    redact_mapping,
+    redact_text,
+    redact_value,
+)
 
 __all__ = [
     "REDACTED",
@@ -33,5 +38,6 @@ __all__ = [
     "health_registry",
     "metrics_registry",
     "redact_mapping",
+    "redact_text",
     "redact_value",
 ]
