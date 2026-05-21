@@ -75,7 +75,14 @@ from app.pages.chat.fasthtml_routes import (
     render_chat_page,
 )
 from app.pages.landing.routes import render_landing
-from app.pages.sprint.routes import render_sprint_page
+from app.pages.sprint.routes import (
+    SPRINT_SESSION_KEY,
+    render_sprint_login,
+    render_sprint_page,
+    sprint_is_authorized,
+    sprint_owner_password,
+    verify_sprint_password,
+)
 from app.state import assistant, batch_processor
 from app.uploads import UploadValidationError, validate_upload
 from customs_assistant.batch.document_intelligence import (
@@ -668,8 +675,24 @@ async def get():
 
 
 @rt("/sprint")
-async def get_sprint():
-    return layout(render_sprint_page(), show_back=True)
+async def get_sprint(session=None):
+    if not sprint_owner_password():
+        return PlainTextResponse(
+            "Sprint board is disabled. Set CUSTOMS_SPRINT_PASSWORD or CUSTOMS_ADMIN_PASSWORD to enable it.",
+            status_code=403,
+        )
+    if sprint_is_authorized(session or {}):
+        return layout(render_sprint_page(), show_back=True)
+    return layout(render_sprint_login(), show_back=False)
+
+
+@rt("/sprint/login")
+async def post_sprint_login(request, session):
+    form = await request.form()
+    if verify_sprint_password(form.get("password")):
+        session[SPRINT_SESSION_KEY] = True
+        return render_sprint_page()
+    return render_sprint_login(invalid=True)
 
 
 @rt("/chat")

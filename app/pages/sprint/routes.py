@@ -1,5 +1,7 @@
 """FastHTML sprint tracker page."""
 
+import hmac
+import os
 from enum import StrEnum
 
 from fasthtml.common import *
@@ -31,6 +33,7 @@ class SprintTask(BaseModel):
 
 SPRINT_TITLE = "Sprint Tracker"
 SPRINT_GOAL = "Keep one clear view of what we are building, what is blocked, and what is done."
+SPRINT_SESSION_KEY = "sprint_owner_auth"
 
 SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
@@ -199,6 +202,127 @@ SPRINT_TASKS: list[SprintTask] = [
         branch="codex/test-noise-cleanup",
     ),
 ]
+
+
+def sprint_owner_password() -> str:
+    """Return the configured sprint owner password.
+
+    Returns:
+        The dedicated sprint password, falling back to the admin password when
+        a dedicated value is not configured.
+    """
+
+    return os.getenv("CUSTOMS_SPRINT_PASSWORD") or os.getenv("CUSTOMS_ADMIN_PASSWORD", "")
+
+
+def sprint_is_authorized(session: object) -> bool:
+    """Return whether the current session may view the sprint board.
+
+    Args:
+        session: FastHTML/Starlette session mapping.
+
+    Returns:
+        ``True`` when the session has sprint-owner or existing admin auth.
+    """
+
+    if not isinstance(session, dict):
+        return False
+    return bool(session.get(SPRINT_SESSION_KEY) or session.get("admin_auth"))
+
+
+def verify_sprint_password(password: object) -> bool:
+    """Validate a submitted sprint-board password.
+
+    Args:
+        password: Password value from a submitted form.
+
+    Returns:
+        ``True`` when a password is configured and the submitted value matches.
+    """
+
+    configured = sprint_owner_password()
+    if not configured or not isinstance(password, str):
+        return False
+    return hmac.compare_digest(password, configured)
+
+
+def render_sprint_login(*, invalid: bool = False) -> object:
+    """Render the owner-only sprint-board login form.
+
+    Args:
+        invalid: Whether to show an invalid-password message.
+
+    Returns:
+        A FastHTML element tree for the password gate.
+    """
+
+    return Div(
+        Style(
+            """
+            .sprint-login-shell {
+                background: #F8FAFC;
+                min-height: calc(100vh - 56px);
+                padding: 24px;
+                display: flex;
+                align-items: flex-start;
+                justify-content: center;
+                font-family: Inter, Segoe UI, Roboto, sans-serif;
+            }
+            .sprint-login-panel {
+                background: #FFFFFF;
+                border: 1px solid #E2E8F0;
+                border-radius: 8px;
+                padding: 24px;
+                margin-top: 48px;
+                width: 100%;
+                max-width: 480px;
+                box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+            }
+            .sprint-login-title {
+                font-size: 20px;
+                font-weight: 700;
+                color: #0F172A;
+                margin-bottom: 8px;
+            }
+            .sprint-login-copy {
+                color: #475569;
+                font-size: 14px;
+                line-height: 1.5;
+                margin-bottom: 16px;
+            }
+            """
+        ),
+        Div(
+            H1("Owner sprint board", cls="sprint-login-title"),
+            P("Enter the owner password to view repository planning tickets.", cls="sprint-login-copy"),
+            Form(
+                Input(
+                    type="password",
+                    name="password",
+                    placeholder="Owner password",
+                    cls="form-control mb-3",
+                    autocomplete="current-password",
+                ),
+                Button("Open board", type="submit", cls="btn btn-primary"),
+                *(
+                    [
+                        P(
+                            "Invalid password. Try again.",
+                            cls="text-danger small mt-3 mb-0",
+                        )
+                    ]
+                    if invalid
+                    else []
+                ),
+                hx_post="/sprint/login",
+                hx_target="#sprint-owner-content",
+                hx_swap="outerHTML",
+            ),
+            id="sprint-owner-content",
+            cls="sprint-login-panel",
+        ),
+        cls="sprint-login-shell",
+    )
 
 
 def _status_class(status: SprintStatus) -> str:
