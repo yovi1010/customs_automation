@@ -98,6 +98,12 @@ from customs_assistant.batch.models import (
     SupportingDocContext,
     UploadedInvoice,
 )
+from customs_assistant.core.declaration_intake import (
+    DeclarationEvidenceLineage,
+    create_declaration_intake_record,
+    declaration_intake_job_id,
+    declaration_upload_actor,
+)
 from customs_assistant.core.logging_config import setup_logging
 
 
@@ -1374,21 +1380,177 @@ async def get_batch(session):
     return layout(render_batch_page(session_id=session_id))
 
 
+def _batch_row_value(row: object, key: str, default: object = None) -> object:
+    """Read a value from FastLite row-like objects.
+
+    Args:
+        row: Batch file row or mapping-like test double.
+        key: Column name.
+        default: Value returned when the column is absent.
+
+    Returns:
+        Column value or the provided default.
+    """
+
+    getter = getattr(row, "get", None)
+    if callable(getter):
+        return getter(key, default)
+    return getattr(row, key, default)
+
+
+def _batch_row_id(row: object) -> int | None:
+    """Return a batch row ID when it can be parsed.
+
+    Args:
+        row: Batch file row.
+
+    Returns:
+        Integer row ID, or None for malformed rows.
+    """
+
+    try:
+        return int(_batch_row_value(row, "id"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _get_session_batch_file(session_id: str, file_id: int) -> object | None:
+    """Return a batch file only when it belongs to the active session.
+
+    Args:
+        session_id: Current session identifier.
+        file_id: Requested batch file ID.
+
+    Returns:
+        Matching session-scoped row, or None.
+    """
+
+    for row in get_session_batch_files(session_id):
+        if _batch_row_id(row) == file_id:
+            return row
+    return None
+
+
+def _set_primary_batch_file(session_id: str, file_id: int) -> bool:
+    """Set a primary file after verifying it belongs to the active session.
+
+    Args:
+        session_id: Current session identifier.
+        file_id: Batch file ID requested by the UI.
+
+    Returns:
+        True when the target file was found and updated.
+    """
+
+    existing = list(get_session_batch_files(session_id))
+    if not any(_batch_row_id(row) == file_id for row in existing):
+        return False
+    for row in existing:
+        row_id = _batch_row_id(row)
+        if row_id is not None:
+            batch_files.update({"is_primary": False}, row_id)
+    batch_files.update({"is_primary": True}, file_id)
+    return True
+
+
+def _batch_file_content(row: object) -> bytes:
+    """Return uploaded file bytes from a batch file row.
+
+    Args:
+        row: Batch file row.
+
+    Returns:
+        Uploaded bytes, or an empty payload if storage is malformed.
+    """
+
+    content = _batch_row_value(row, "content", b"")
+    if isinstance(content, bytes):
+        return content
+    if isinstance(content, memoryview):
+        return content.tobytes()
+    return b""
+
+
+def _batch_file_mime_type(row: object) -> str:
+    """Return the safest available MIME type for a batch file row.
+
+    Args:
+        row: Batch file row.
+
+    Returns:
+        Stored MIME type or a conservative fallback.
+    """
+
+    stored = str(_batch_row_value(row, "mime_type", "") or "")
+    if stored:
+        return stored
+    filename = str(_batch_row_value(row, "filename", "") or "").lower()
+    if filename.endswith(".pdf"):
+        return "application/pdf"
+    if filename.endswith((".jpg", ".jpeg")):
+        return "image/jpeg"
+    if filename.endswith(".webp"):
+        return "image/webp"
+    if filename.endswith(".gif"):
+        return "image/gif"
+    if filename.endswith(".png"):
+        return "image/png"
+    return "application/octet-stream"
+
+
+def _declaration_lineage_for_files(files: list[object]) -> list[DeclarationEvidenceLineage]:
+    """Parse immutable declaration lineage stored with batch files.
+
+    Args:
+        files: Session-scoped batch file rows.
+
+    Returns:
+        Validated lineage records available to downstream processing.
+    """
+
+    lineages: list[DeclarationEvidenceLineage] = []
+    for row in files:
+        raw = str(_batch_row_value(row, "immutable_lineage_json", "") or "")
+        if not raw:
+            continue
+        try:
+            lineages.append(DeclarationEvidenceLineage.model_validate_json(raw))
+        except ValueError:
+            logger.warning(
+                "Skipping invalid declaration lineage metadata for batch file %s",
+                _batch_row_value(row, "id", "unknown"),
+            )
+    return lineages
+
+
 @rt("/batch/upload")
 async def post(files: list[UploadFile], session):
     try:
         session_id = session.get("session_id") or ""
+        intake_job_id = declaration_intake_job_id(session_id)
+        upload_actor = declaration_upload_actor(session_id)
         existing = list(get_session_batch_files(session_id))
         current_session_bytes = sum(len(f.get("content", b"")) for f in existing)
 
+        upload_sequence = len(existing)
         for f in files:
             if f.filename:
+                upload_sequence += 1
                 content = await f.read()
                 try:
                     validated = validate_upload(f.filename, content, current_session_bytes)
                 except UploadValidationError as e:
                     logger.warning("Upload rejected: %s", e)
                     return ErrorState(str(e), "upload-error")
+                intake_record = create_declaration_intake_record(
+                    filename=validated.filename,
+                    content=validated.content,
+                    mime_type=validated.mime_type,
+                    session_id=session_id,
+                    upload_actor=upload_actor,
+                    intake_job_id=intake_job_id,
+                    upload_sequence=upload_sequence,
+                )
                 current_session_bytes += validated.size_bytes
                 is_first = len(existing) == 0
                 batch_files.insert(
@@ -1396,6 +1558,15 @@ async def post(files: list[UploadFile], session):
                     content=validated.content,
                     is_primary=is_first,
                     session_id=session_id,
+                    checksum_sha256=intake_record.checksum_sha256,
+                    source_type=intake_record.source_type,
+                    upload_actor=intake_record.upload_actor,
+                    intake_job_id=intake_record.intake_job_id,
+                    evidence_id=intake_record.evidence_id,
+                    mime_type=intake_record.mime_type,
+                    size_bytes=intake_record.size_bytes,
+                    storage_uri=intake_record.storage_uri or "",
+                    immutable_lineage_json=intake_record.lineage_json(),
                 )
                 existing.append({"filename": validated.filename, "content": validated.content})
         return FileQueueList(session_id=session_id)
@@ -1419,10 +1590,7 @@ def delete(id: int, session):
 @rt("/batch/file/{id}/primary")
 def post(id: int, session):
     session_id = session.get("session_id") or ""
-    existing = list(get_session_batch_files(session_id))
-    for f in existing:
-        batch_files.update({"is_primary": False}, f["id"])
-    batch_files.update({"is_primary": True}, id)
+    _set_primary_batch_file(session_id, id)
     return FileQueueList(session_id=session_id)
 
 
@@ -1448,6 +1616,7 @@ async def post(request, session):
             file_type=ext,
             raw_content=primary_file["content"],
             additional_context=_form_text(form, "context") or "Processed via FastHTML Batch",
+            declaration_evidence_lineage=_declaration_lineage_for_files(files),
         )
 
         job_id = batch_processor.submit_job(
@@ -1526,6 +1695,7 @@ async def post(request, session):
             shipment_bundle.origin_supporting_context()
         ),
         ocr_verified=True,
+        declaration_evidence_lineage=_declaration_lineage_for_files(files),
     )
 
     job_id = batch_processor.submit_job(
@@ -1592,13 +1762,13 @@ async def get(file_id: int, session):
 
 
 @rt("/batch/file/{id}/stream")
-def get(id: int):
+def get(id: int, session):
     # stream raw bytes into the PDF iframe
-    f = batch_files.get(id)
+    session_id = session.get("session_id") or ""
+    f = _get_session_batch_file(session_id, id)
     if not f:
-        return "Not found"
-    mime = "application/pdf" if f["filename"].endswith(".pdf") else "image/png"
-    return Response(content=f["content"], media_type=mime)
+        return PlainTextResponse("Not found", status_code=404)
+    return Response(content=_batch_file_content(f), media_type=_batch_file_mime_type(f))
 
 
 @rt("/batch/status/{job_id}")

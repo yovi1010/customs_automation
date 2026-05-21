@@ -677,7 +677,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-051",
         title="Ideal flow step 1: declaration document intake",
-        status=SprintStatus.READY,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Build a batch declaration intake workspace that accepts invoices, packing "
@@ -686,7 +686,9 @@ SPRINT_TASKS: list[SprintTask] = [
             "checksum, source type, upload actor, job ID, and immutable evidence lineage."
         ),
         notes=(
-            "Ready wave 1: starts the declaration MVP with evidence lineage from the first upload."
+            "Implemented declaration intake lineage for batch uploads: checksum, "
+            "source type, upload actor, intake job, evidence ID, and immutable "
+            "lineage JSON."
         ),
         branch="ticket-SPR-051",
     ),

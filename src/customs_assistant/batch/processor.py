@@ -23,6 +23,7 @@ from customs_assistant.batch.ocr import DocumentExtractor
 from customs_assistant.batch.rate_limiter import RateLimiter
 from customs_assistant.batch.valuation import BatchValuator
 from customs_assistant.core.config import get_settings
+from customs_assistant.core.declaration_intake import DeclarationEvidenceLineage
 from customs_assistant.core.session import CustomsAssistant
 
 logger = logging.getLogger(__name__)
@@ -108,6 +109,48 @@ def merge_supporting_context(
     return SupportingDocContext.model_validate(merged)
 
 
+def _declaration_evidence_ids(lineage: list[DeclarationEvidenceLineage]) -> list[str]:
+    """Return stable declaration evidence IDs for audit handoff.
+
+    Args:
+        lineage: Validated declaration evidence records from upload intake.
+
+    Returns:
+        Evidence IDs in upload order.
+    """
+
+    return [record.evidence_id for record in lineage]
+
+
+def _declaration_source_types(lineage: list[DeclarationEvidenceLineage]) -> list[str]:
+    """Return declaration source types for audit handoff.
+
+    Args:
+        lineage: Validated declaration evidence records from upload intake.
+
+    Returns:
+        Source type values in upload order.
+    """
+
+    return [record.source_type for record in lineage]
+
+
+def _declaration_lineage_json(lineage: list[DeclarationEvidenceLineage]) -> list[str]:
+    """Serialize declaration lineage for result/export audit fields.
+
+    Args:
+        lineage: Validated declaration evidence records from upload intake.
+
+    Returns:
+        Compact JSON payloads in upload order.
+    """
+
+    return [
+        record.model_dump_json(by_alias=False, exclude_none=True)
+        for record in lineage
+    ]
+
+
 class BatchProcessor:
     """
     Orchestrates batch processing of invoices.
@@ -166,7 +209,12 @@ class BatchProcessor:
         """
         self._cleanup_stale_jobs()
         job_id = str(uuid.uuid4())
-        job = BatchJob(job_id=job_id, status=JobStatus.PROCESSING, language=language)
+        job = BatchJob(
+            job_id=job_id,
+            status=JobStatus.PROCESSING,
+            language=language,
+            declaration_evidence_lineage=invoice.declaration_evidence_lineage,
+        )
         if origin_config:
             job.check_origin = origin_config.get("check_origin", False)
             job.target_market = origin_config.get("target_market")
@@ -320,6 +368,15 @@ class BatchProcessor:
                     missing_information=list(raw.get("missing_information", []) or []),
                     manual_signoff_required=bool(
                         raw.get("manual_signoff_required", False)
+                    ),
+                    declaration_evidence_ids=_declaration_evidence_ids(
+                        invoice.declaration_evidence_lineage
+                    ),
+                    declaration_source_types=_declaration_source_types(
+                        invoice.declaration_evidence_lineage
+                    ),
+                    declaration_lineage_json=_declaration_lineage_json(
+                        invoice.declaration_evidence_lineage
                     ),
                 )
                 logger.debug(
