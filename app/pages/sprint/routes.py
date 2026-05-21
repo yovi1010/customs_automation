@@ -108,14 +108,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-008",
         title="Create TARIC daily delta downloader",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Scrape or query the official raw-data folder, detect new daily ZIPs, download them, "
             "and store immutable bronze artifacts with timestamps and checksums."
         ),
-        notes="DDS2 daily-publications URL is wired into a bronze ZIP downloader with manifest-based skip detection.",
-        branch="ticket-SPR-008",
+        notes="Merged in PR #214; DDS2 daily-publications ZIPs now capture into bronze with manifest-based skip detection.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-009",
@@ -200,6 +200,467 @@ SPRINT_TASKS: list[SprintTask] = [
         ),
         notes="Not blocking, but it makes future test runs harder to read.",
         branch="codex/test-noise-cleanup",
+    ),
+    SprintTask(
+        ticket_id="SPR-016",
+        title="Protect TARIC official measures worktree",
+        status=SprintStatus.READY,
+        owner="Codex",
+        description=(
+            "Preserve the uncommitted work in C:/Users/vikto/Desktop/Taric/"
+            "taric-official-measures-v2 before cleanup or branch deletion."
+        ),
+        notes=(
+            "This worktree has real local edits in taric_measures.py, "
+            "test_taric_measure_normalization.py, and normalize_taric_measures.py "
+            "for declaration review fields and blocked-measure counts."
+        ),
+        branch="codex/taric-official-measures-v2",
+    ),
+    SprintTask(
+        ticket_id="SPR-017",
+        title="Merge protected TARIC review-field metadata",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Port the taric-official-measures-v2 review-field metadata changes onto "
+            "current master, run focused TARIC measure tests, and commit once green."
+        ),
+        notes=(
+            "Useful for customs review queues because the normalizer can tag "
+            "manufacturer, additional-code, quota, licence/proof, manual signoff, "
+            "and blocked-measure requirements at ingestion time."
+        ),
+        branch="codex/taric-measure-review-fields",
+    ),
+    SprintTask(
+        ticket_id="SPR-018",
+        title="Retire merged local worktrees safely",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Confirm merged worktrees are contained in master, record their status, "
+            "and remove only after preserving branches and any local edits."
+        ),
+        notes=(
+            "origin-hybrid-runtime-v2 and origin-treaty-ingestion-v2 are contained "
+            "in master with no uncommitted files. taric-importer-v2 and "
+            "treaty-ingestion-v2 have pushed historical branches that appear "
+            "superseded by merged PRs but should be tagged or archived before deletion."
+        ),
+        branch="master",
+    ),
+    SprintTask(
+        ticket_id="SPR-019",
+        title="Create a worktree protection checklist",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Add a repeatable checklist or script that reports worktree path, branch, "
+            "dirty status, upstream, commits ahead/behind master, untracked files, "
+            "and whether the branch is already contained in master."
+        ),
+        notes="Prevents useful local work from being lost during branch cleanup.",
+        branch="codex/worktree-protection-checklist",
+    ),
+    SprintTask(
+        ticket_id="SPR-020",
+        title="Run manual end-to-end compliance smoke tests",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Exercise chat and batch flows with representative electronics, textiles, "
+            "steel, wine, beef, and battery scenarios; record wording, citations, "
+            "origin warnings, regulatory risks, review gates, exports, and lineage."
+        ),
+        notes="This expands SPR-014 into a structured evidence-based smoke-test pack.",
+        branch="codex/manual-compliance-smoke-tests",
+    ),
+    SprintTask(
+        ticket_id="SPR-021",
+        title="Authoritative TARIC relationship joins",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Complete relationship joins across goods nomenclature, measures, "
+            "measure conditions, footnotes, certificates, regulations, geographical "
+            "areas, additional codes, quota order numbers, and declarability."
+        ),
+        notes="Critical path for turning TARIC warnings from demo quality into compliance-grade review data.",
+        branch="codex/taric-relationship-joins",
+    ),
+    SprintTask(
+        ticket_id="SPR-022",
+        title="Replay TARIC daily deltas into current state",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Apply daily TARIC publication actions in chronological order on top of "
+            "the baseline so INSERT, UPDATE, end-date, and delete-like rows produce "
+            "one queryable current-state content bundle."
+        ),
+        notes="Daily ZIPs are patches; without replay the runtime cannot claim current TARIC authority.",
+        branch="codex/taric-delta-current-state",
+    ),
+    SprintTask(
+        ticket_id="SPR-023",
+        title="Production TARIC diagnostics dashboard",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Expose production diagnostics for TARIC measure counts, origin-country "
+            "coverage, ADD/CVD coverage, quota coverage, licence/proof coverage, "
+            "additional-code coverage, validity dates, OJ references, and blocking gaps."
+        ),
+        notes="The current diagnostics show many zero-coverage fields; make this visible before users rely on the data.",
+        branch="codex/taric-diagnostics-dashboard",
+    ),
+    SprintTask(
+        ticket_id="SPR-024",
+        title="Declaration measure risk matrix",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Map official TARIC measure types into stable risk categories and review "
+            "controls: ADD/CVD, quotas, suspensions, prohibitions, restrictions, "
+            "licences, certificates, surveillance, additional codes, and manual signoff."
+        ),
+        notes="Customs users need to know what blocks approval and what evidence must be collected.",
+        branch="codex/declaration-risk-matrix",
+    ),
+    SprintTask(
+        ticket_id="SPR-025",
+        title="Rules-of-origin deterministic evaluator",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Add a deterministic evaluator for common PSR forms: wholly obtained, "
+            "CTH, CTSH, CC, value-added thresholds, max non-originating material, "
+            "specific processing, textile rules, tolerances, cumulation, and "
+            "insufficient operations."
+        ),
+        notes="Use RAG for citations and explanation; use deterministic checks for qualification logic wherever possible.",
+        branch="codex/origin-deterministic-evaluator",
+    ),
+    SprintTask(
+        ticket_id="SPR-026",
+        title="Origin evidence-to-rule matching",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Connect BOM components, input HS codes, supplier declarations, "
+            "manufacturing notes, EXW value, proof of origin, and direct transport "
+            "evidence to specific PSR requirements and missing-field prompts."
+        ),
+        notes="Turns origin from a narrative answer into a reviewable compliance checklist.",
+        branch="codex/origin-evidence-matching",
+    ),
+    SprintTask(
+        ticket_id="SPR-027",
+        title="Expand official origin treaty coverage",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Ingest official treaty articles and PSR annexes for EU-Korea, "
+            "EU-Switzerland/EFTA, EU-Turkey related origin regimes, EU-Singapore, "
+            "EU-Vietnam, GSP Standard, GSP+, and EBA."
+        ),
+        notes="Current full coverage is strongest for PEM 2023, CETA, EU-Japan, and UK-EU.",
+        branch="codex/origin-treaty-coverage-expansion",
+    ),
+    SprintTask(
+        ticket_id="SPR-028",
+        title="Resolve UK-EU duplicate PSR diagnostics",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Decide how original TCA PSR rows and Annex 3 updates coexist, then "
+            "deduplicate expected warnings while preserving effective dates and citations."
+        ),
+        notes="This keeps quality reports useful instead of noisy.",
+        branch="codex/uk-eu-psr-deduplication",
+    ),
+    SprintTask(
+        ticket_id="SPR-029",
+        title="Origin vector index production decision",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Decide whether production should ship FTS-only, OpenAI vectors, Ollama "
+            "vectors, or optional sidecar vectors; document the cost, rebuild, and "
+            "fallback behavior."
+        ),
+        notes="Vector retrieval is optional today; exact PSR and FTS already work.",
+        branch="codex/origin-vector-production-decision",
+    ),
+    SprintTask(
+        ticket_id="SPR-030",
+        title="Classification candidate comparison workbench",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Show top candidate TARIC codes side by side with hierarchy, GIR reasoning, "
+            "legal notes, CN notes, BTI references, ECJ references, duty rate, and "
+            "regulatory exposure before final confirmation."
+        ),
+        notes="Customs specialists need to verify logic, not just receive one code.",
+        branch="codex/classification-candidate-workbench",
+    ),
+    SprintTask(
+        ticket_id="SPR-031",
+        title="Classification attribute schema by chapter",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Define chapter/section-specific product attributes that must be collected "
+            "for reliable classification, such as material, function, composition, "
+            "gender/size, power rating, alcohol strength, packaging, and intended use."
+        ),
+        notes="Better structured questions reduce hallucinated codes and improve batch extraction.",
+        branch="codex/classification-attribute-schema",
+    ),
+    SprintTask(
+        ticket_id="SPR-032",
+        title="BTI and ECJ refresh pipeline",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Schedule or document refresh of BTI daily publications and ECJ local "
+            "index data, including freshness indicators in runtime and audit exports."
+        ),
+        notes="Precedent value depends on freshness and source traceability.",
+        branch="codex/bti-ecj-refresh-pipeline",
+    ),
+    SprintTask(
+        ticket_id="SPR-033",
+        title="Product master and decision history",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Add persistent product records with prior classifications, origin "
+            "determinations, valuation notes, evidence attachments, reviewer signoff, "
+            "validity dates, and change history."
+        ),
+        notes="This is the natural third workflow after chat investigation and batch processing.",
+        branch="codex/product-master-decision-history",
+    ),
+    SprintTask(
+        ticket_id="SPR-034",
+        title="Regulatory change impact monitor",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Compare new TARIC, BTI, ECJ, CN note, and origin treaty content against "
+            "stored product decisions and flag items that need re-review."
+        ),
+        notes="This is where a compliance product becomes sticky after initial classification.",
+        branch="codex/regulatory-change-impact-monitor",
+    ),
+    SprintTask(
+        ticket_id="SPR-035",
+        title="Reusable audit evidence pack",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Generate an audit packet containing product facts, source excerpts, "
+            "classification reasoning, origin qualification checks, valuation method, "
+            "TARIC measures, evidence provenance, reviewer decisions, and lineage IDs."
+        ),
+        notes="Competitors emphasize audit trails; this app should make them inspection-ready.",
+        branch="codex/audit-evidence-pack",
+    ),
+    SprintTask(
+        ticket_id="SPR-036",
+        title="Human approval and role controls",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Introduce explicit reviewer roles and approval states for prepared, "
+            "reviewed, approved, blocked, superseded, and filed decisions."
+        ),
+        notes="AI can draft; customs responsibility remains with a human reviewer.",
+        branch="codex/human-approval-controls",
+    ),
+    SprintTask(
+        ticket_id="SPR-037",
+        title="Batch review queue filters and assignments",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Add queue filters for low confidence, blocked regulatory risk, missing "
+            "origin proof, missing valuation data, duplicate products, assigned owner, "
+            "and approval status."
+        ),
+        notes="High-volume users need work management, not just a table of results.",
+        branch="codex/batch-review-queue",
+    ),
+    SprintTask(
+        ticket_id="SPR-038",
+        title="Document evidence reconciliation hardening",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Improve multi-document reconciliation for invoice, packing list, "
+            "certificate, supplier declaration, transport document, and BOM evidence; "
+            "surface contradictions and confidence per extracted fact."
+        ),
+        notes="This builds on the existing document intelligence and evidence bundle foundation.",
+        branch="codex/document-evidence-hardening",
+    ),
+    SprintTask(
+        ticket_id="SPR-039",
+        title="Valuation method cascade review surface",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Expose the UCC Article 70-74 cascade in the UI with required data, "
+            "fallback reasons, additions, deductions, currency rate, incoterm logic, "
+            "related-party checks, assists, royalties, and manual method D/E/F inputs."
+        ),
+        notes="Valuation is relevant, but users need a transparent calculator and missing-data workflow.",
+        branch="codex/valuation-cascade-review",
+    ),
+    SprintTask(
+        ticket_id="SPR-040",
+        title="Landed cost and duty calculation confidence",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Report duty-rate source, duty expression parsing, exchange-rate source, "
+            "quota assumptions, preferential vs MFN rate choice, VAT/excise exclusions, "
+            "and calculation confidence."
+        ),
+        notes="Avoid presenting landed cost as final when regulatory or origin assumptions are unresolved.",
+        branch="codex/landed-cost-confidence",
+    ),
+    SprintTask(
+        ticket_id="SPR-041",
+        title="ERP and spreadsheet import mapping",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Add import mappings for product catalog spreadsheets and common ERP item "
+            "fields: SKU, part number, supplier, description, material, use, origin, "
+            "value, currency, weight, and historical classification."
+        ),
+        notes="Adjacent GTM tools win by integrating with product masters and SAP-style workflows.",
+        branch="codex/product-catalog-import-mapping",
+    ),
+    SprintTask(
+        ticket_id="SPR-042",
+        title="Declaration export roadmap",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Define export targets for CSV, Excel, audit JSON, broker handoff, XML, "
+            "and future national customs declaration formats, with field completeness checks."
+        ),
+        notes="Batch value increases sharply when outputs are declaration-ready.",
+        branch="codex/declaration-export-roadmap",
+    ),
+    SprintTask(
+        ticket_id="SPR-043",
+        title="UI design system consolidation",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Consolidate styles.css and custom.css around DESIGN.md tokens, remove "
+            "legacy overlap, reduce !important usage, and create reusable components "
+            "for panels, evidence cards, risk badges, accordions, and review controls."
+        ),
+        notes="The current design direction is right, but CSS sprawl will slow future feature work.",
+        branch="codex/ui-design-system-consolidation",
+    ),
+    SprintTask(
+        ticket_id="SPR-044",
+        title="Operational landing dashboard",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Replace the simple mode picker with an operations dashboard showing "
+            "open review items, blocked risks, recent decisions, content version, "
+            "coverage warnings, and entry points into investigation and batch queues."
+        ),
+        notes="Keep the two workflows, but make the first screen useful to recurring users.",
+        branch="codex/operations-dashboard",
+    ),
+    SprintTask(
+        ticket_id="SPR-045",
+        title="Source citation UX upgrade",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Standardize source cards across classification, origin, valuation, and "
+            "batch with source family, citation anchor, effective date, excerpt, "
+            "confidence, official URL/path, and coverage status."
+        ),
+        notes="Trust in customs software comes from source transparency.",
+        branch="codex/source-citation-ux",
+    ),
+    SprintTask(
+        ticket_id="SPR-046",
+        title="Golden benchmark suite for customs scenarios",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Create a versioned benchmark set of representative products and documents "
+            "with expected classification candidates, origin outcomes, valuation paths, "
+            "risk flags, and audit outputs."
+        ),
+        notes="Use this to measure regressions as prompts, content, and rules change.",
+        branch="codex/customs-golden-benchmark",
+    ),
+    SprintTask(
+        ticket_id="SPR-047",
+        title="Model-cost and latency guardrails",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Add per-workflow latency and cost estimates, cache reuse, local retrieval "
+            "fallbacks, batch rate limiting visibility, and clear warnings when live "
+            "web/LLM lookups are disabled."
+        ),
+        notes="Compliance users can tolerate review time, but they need predictable batch throughput.",
+        branch="codex/model-cost-latency-guardrails",
+    ),
+    SprintTask(
+        ticket_id="SPR-048",
+        title="Security and sensitive-data logging audit",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Review logs, exports, uploads, and audit trails for API keys, company names, "
+            "invoice values, supplier data, and commercially sensitive snippets; enforce "
+            "INFO-level redaction."
+        ),
+        notes="This is mandatory before real customer documents are processed.",
+        branch="codex/security-logging-audit",
+    ),
+    SprintTask(
+        ticket_id="SPR-049",
+        title="Compliance disclaimer and responsibility model",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Define product wording and UI states that make clear the assistant drafts "
+            "classifications and calculations for human review, with final responsibility "
+            "held by the declarant/broker."
+        ),
+        notes="Avoid overclaiming authority while still making the tool practically useful.",
+        branch="codex/compliance-responsibility-model",
+    ),
+    SprintTask(
+        ticket_id="SPR-050",
+        title="Customer discovery validation plan",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Interview customs brokers, import compliance managers, e-commerce operators, "
+            "freight forwarders, and consultants to validate the two workflows, top pain "
+            "points, trust requirements, pricing signals, and must-have integrations."
+        ),
+        notes="Use findings to decide whether Product Master, Batch Review, or Origin Qualification is the next wedge.",
+        branch="master",
     ),
 ]
 
