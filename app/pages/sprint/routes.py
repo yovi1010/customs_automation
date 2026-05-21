@@ -252,15 +252,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-019",
         title="Create a worktree protection checklist",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Add a repeatable checklist or script that reports worktree path, branch, "
             "dirty status, upstream, commits ahead/behind master, untracked files, "
             "and whether the branch is already contained in master."
         ),
-        notes="Prevents useful local work from being lost during branch cleanup.",
-        branch="codex/worktree-protection-checklist",
+        notes="Read-only worktree protection CLI now reports cleanup risk in Markdown or JSON.",
+        branch="ticket-SPR-019",
     ),
     SprintTask(
         ticket_id="SPR-020",
