@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+from contextlib import suppress
 from datetime import date, datetime
 from difflib import SequenceMatcher
 
@@ -72,7 +73,7 @@ class ChunkedExtractor:
                 if json_match:
                     data = json.loads(json_match.group())
                 else:
-                    raise ValueError("Could not parse JSON")
+                    raise ValueError("Could not parse JSON") from None
 
             header_data = data.get("header")
             header = InvoiceHeader(**header_data) if header_data else None
@@ -110,8 +111,9 @@ class ChunkedExtractor:
 
         if best_header:
             logger.info(f"Best header from chunk {best_idx + 1}: "
-                        f"invoice={best_header.invoice_number}, currency={best_header.currency}, "
-                        f"completeness={best_score}/{len(best_header.model_fields)}")
+                        f"invoice={'found' if best_header.invoice_number else 'missing'}, "
+                        f"currency={'found' if best_header.currency else 'missing'}, "
+                        f"completeness={best_score}/{len(InvoiceHeader.model_fields)}")
             return best_header
 
         logger.warning("No header found in any chunk")
@@ -196,9 +198,7 @@ class ChunkedExtractor:
 
         inv_date = None
         if best_header.invoice_date:
-            try:
+            with suppress(ValueError):
                 inv_date = datetime.strptime(best_header.invoice_date, "%d-%m-%Y").date()
-            except ValueError:
-                pass
 
         return final_items, inv_date

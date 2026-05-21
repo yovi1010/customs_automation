@@ -7,6 +7,7 @@ import inspect
 import json
 import logging
 import re
+from contextlib import suppress
 from datetime import UTC, datetime
 
 from customs_assistant.classification.bti_search import BTISearchEngine
@@ -71,7 +72,7 @@ CLASSIFICATION_PROMPT_TEMPLATE = """Classify the following item into a 10-digit 
 2. Then identify the 4-digit heading
 3. Refine to 6-digit subheading using HS explanatory notes
 4. Refine to 8-digit CN code using CN explanatory notes
-5. Add the final 2 TARIC digits (usually 00, but CHECK if specific measures apply). 
+5. Add the final 2 TARIC digits (usually 00, but CHECK if specific measures apply).
    - Note: 4-digit and 6-digit codes should be fully expanded to 8 or 10 digits based on the specific product nature.
    - Do NOT default to .00.00 if a more specific subheading exists (e.g. .90.00).
 
@@ -142,19 +143,19 @@ If none of the codes clearly match, respond with:
 class TARICClassifier:
     """
     One-shot TARIC classifier with clarification support.
-    
+
     Uses hierarchical context retrieval (only loads relevant chapters)
     but performs classification in a single LLM call.
     """
 
     def __init__(
         self,
-        data_path: str = None,
-        llm_provider: BaseLLMProvider = None,
+        data_path: str | None = None,
+        llm_provider: BaseLLMProvider | None = None,
     ):
         """
         Initialize the classifier.
-        
+
         Args:
             data_path: Path to HS/CN data files
             llm_provider: LLM provider instance (default: from config.py)
@@ -169,6 +170,7 @@ class TARICClassifier:
         self._model_provider = config.provider.value
         self._model_id = config.model
         self._taric_version = get_config().taric_version
+        self._closed = False
         self._prompt_sha = hashlib.sha256(
             CLASSIFICATION_SYSTEM_PROMPT.encode("utf-8")
         ).hexdigest()[:12]
@@ -177,10 +179,10 @@ class TARICClassifier:
     async def classify(self, item: Item) -> ClassificationResult:
         """
         Classify an item into a TARIC code.
-        
+
         Args:
             item: Item to classify with description and optional details
-            
+
         Returns:
             ClassificationResult with code, reasoning, and confidence
         """
@@ -231,10 +233,13 @@ class TARICClassifier:
         result = self._parse_response(response)
 
         # Validate and Refine if necessary
-        if result.taric_code and not result.needs_clarification:
+        if (
+            result.taric_code
+            and not result.needs_clarification
+            and result.taric_code.endswith("00")
+        ):
             # Resolve last 2 digits if LLM defaulted to '00' suffix
-            if result.taric_code.endswith("00"):
-                result = await self._resolve_additional_digits(item, result)
+            result = await self._resolve_additional_digits(item, result)
 
         if result.taric_code and not result.needs_clarification:
             # Check if declarable
@@ -649,15 +654,12 @@ Respond with JSON:
         """
         # Step 1: Get valid codes from local cache, trying progressively shorter prefixes
         valid_codes = None
-        used_prefix = prefix
-
         for prefix_len in [len(prefix), 8, 6, 4]:
             if prefix_len > len(prefix):
                 continue
             check_prefix = prefix[:prefix_len]
             valid_codes = await self.duty_service.get_valid_children(check_prefix, max_results=30)
             if valid_codes:
-                used_prefix = check_prefix
                 logger.info(f"Found valid codes using prefix {check_prefix} (original: {prefix})")
                 break
 
@@ -848,7 +850,7 @@ Output ONLY a JSON list of strings, e.g.:
             best_guess = data.get("best_guess_code", "").replace(".", "").replace(" ", "")
             if best_guess:
                 best_guess = best_guess.ljust(10, "0")[:10]
-                # Validate that the chapter looks plausible (01–99)
+                # Validate that the chapter looks plausible (01-99)
                 try:
                     chapter = int(best_guess[:2])
                     if not (1 <= chapter <= 99):
@@ -922,33 +924,72 @@ Output ONLY a JSON list of strings, e.g.:
             needs_clarification=False,
         )
 
-    def close(self):
-        """Close resources (BTI database connection)."""
-        if hasattr(self, 'bti_search') and self.bti_search:
-            self.bti_search.close()
-            logger.info("Closed BTI search engine")
+    @staticmethod
+    def _close_resource(resource: object, *, log: bool) -> None:
+        """Close a dependency, passing the logging flag when supported."""
+        close_method = getattr(resource, "close", None)
+        if not callable(close_method):
+            return
 
-        if hasattr(self, 'ecj_search') and self.ecj_search:
-            self.ecj_search.close()
-            logger.info("Closed ECJ search engine")
+        try:
+            parameters = inspect.signature(close_method).parameters
+        except (TypeError, ValueError):
+            close_method()
+            return
 
-        if hasattr(self, 'llm') and self.llm:
+        if "log" in parameters:
+            close_method(log=log)
+            return
+
+        close_method()
+
+    def close(self, *, log: bool = True) -> None:
+        """Close classifier resources.
+
+        Args:
+            log: Whether to emit cleanup log messages.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+        if getattr(self, "_closed", False):
+            return
+
+        self._closed = True
+
+        if hasattr(self, "bti_search") and self.bti_search:
+            self._close_resource(self.bti_search, log=log)
+            if log:
+                logger.info("Closed BTI search engine")
+
+        if hasattr(self, "ecj_search") and self.ecj_search:
+            self._close_resource(self.ecj_search, log=log)
+            if log:
+                logger.info("Closed ECJ search engine")
+
+        if hasattr(self, "llm") and self.llm:
             import asyncio
             # We can't await in sync close, but if this is called from async context (likely) or __del__ (sync)
             # logic gets tricky. Best effort:
             try:
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    loop.create_task(self.llm.close())
-                else:
-                    # Loop closed, can't clean up async resources gracefully
-                    pass
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                # No running loop, can't clean up async resources gracefully.
+                pass
             except Exception as e:
-                logger.warning(f"Could not close LLM provider: {e}")
+                if log:
+                    logger.warning(f"Could not close LLM provider: {e}")
+            else:
+                try:
+                    self._llm_close_task = loop.create_task(self.llm.close())
+                except Exception as e:
+                    if log:
+                        logger.warning(f"Could not close LLM provider: {e}")
 
     def __del__(self):
         """Cleanup on deletion."""
-        try:
-            self.close()
-        except Exception:
-            pass  # Ignore errors during cleanup
+        with suppress(Exception):
+            self.close(log=False)

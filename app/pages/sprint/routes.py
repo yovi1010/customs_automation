@@ -192,14 +192,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-015",
         title="Clean test-suite noise",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Remove classifier destructor logging errors after pytest closes streams and address "
             "Pydantic deprecation warnings around model_fields access."
         ),
-        notes="Not blocking, but it makes future test runs harder to read.",
-        branch="codex/test-noise-cleanup",
+        notes="Destructor cleanup and Pydantic model_fields warning noise are covered by focused regressions.",
+        branch="ticket-SPR-015",
     ),
     SprintTask(
         ticket_id="SPR-016",
