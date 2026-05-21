@@ -99,6 +99,10 @@ class TaricMeasureRecord(BaseModel):
 
     Args:
         code: TARIC or CN code covered by the measure.
+        goods_description: Official goods nomenclature description.
+        goods_level: Nomenclature level such as CN8 or TARIC10.
+        goods_parent_code: Parent goods nomenclature code.
+        declarable: Whether the measure's goods code is declarable.
         measure_type: Human-readable measure type label.
         measure_type_id: TARIC measure type ID when known.
         origin_country: Origin country scope when known.
@@ -123,6 +127,10 @@ class TaricMeasureRecord(BaseModel):
     """
 
     code: str
+    goods_description: str | None = None
+    goods_level: str | None = None
+    goods_parent_code: str | None = None
+    declarable: bool | None = None
     measure_type: str
     measure_type_id: int | None = None
     origin_country: str | None = None

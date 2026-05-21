@@ -291,6 +291,10 @@ class ContentRepository:
             metadata = self._load_measure_metadata(row["quota_metadata"], row["restriction_metadata"])
             measure = TaricMeasureRecord(
                 code=row["code"] or "",
+                goods_description=self._coerce_text(metadata.get("goods_nomenclature_description")),
+                goods_level=self._coerce_text(metadata.get("goods_nomenclature_level")),
+                goods_parent_code=self._coerce_text(metadata.get("goods_nomenclature_parent_code")),
+                declarable=self._coerce_optional_bool(metadata.get("goods_nomenclature_declarable")),
                 measure_type=row["measure_type"] or "",
                 measure_type_id=self._coerce_int(metadata.get("measure_type_id")),
                 origin_country=row["origin_country"],
@@ -803,6 +807,12 @@ class ContentRepository:
         if isinstance(value, (int, float)):
             return value != 0
         return str(value).strip().lower() in {"1", "true", "yes", "y"}
+
+    @staticmethod
+    def _coerce_optional_bool(value: object) -> bool | None:
+        if value is None or value == "":
+            return None
+        return ContentRepository._coerce_bool(value)
 
     @staticmethod
     def _load_measure_metadata(
