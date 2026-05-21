@@ -4,7 +4,7 @@ Define all models, providers, and settings here.
 """
 
 import os
-from enum import Enum
+from enum import StrEnum
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 load_dotenv()
 
 
-class LLMProvider(str, Enum):
+class LLMProvider(StrEnum):
     """Supported LLM providers."""
     OPENAI = "openai"
     DEEPSEEK = "deepseek"
@@ -22,13 +22,13 @@ class LLMProvider(str, Enum):
     OLLAMA = "ollama"  # Local models via Ollama (free, requires local setup)
 
 
-class ECJSearchMode(str, Enum):
+class ECJSearchMode(StrEnum):
     """ECJ search mode: local (embeddings) vs llm (web search)."""
     LOCAL = "local"  # Uses local embeddings - cheap, fast, offline
     LLM = "llm"      # Uses LLM web search - expensive, real-time
 
 
-class EmbeddingProvider(str, Enum):
+class EmbeddingProvider(StrEnum):
     """Supported embedding providers for local/vector indexes."""
 
     DISABLED = "disabled"
@@ -58,7 +58,7 @@ class ECBConfig(BaseModel):
 class CustomsConfig(BaseModel):
     """
     Main configuration for Customs Assistant.
-    
+
     Override via environment variables:
     - CUSTOMS_CLASSIFICATION_PROVIDER=openai
     - CUSTOMS_CLASSIFICATION_MODEL=gpt-5-mini
@@ -181,6 +181,23 @@ class CustomsConfig(BaseModel):
     # Logging
     log_level: str = Field(default=os.getenv("CUSTOMS_LOG_LEVEL", "INFO"))
     log_dir: str = Field(default=os.getenv("CUSTOMS_LOG_DIR", "logs"))
+
+    # Observability
+    observability_enabled: bool = Field(
+        default=os.getenv("CUSTOMS_OBSERVABILITY_ENABLED", "true").lower() == "true"
+    )
+    observability_service_name: str = Field(
+        default=os.getenv("CUSTOMS_OBSERVABILITY_SERVICE_NAME", "customs-assistant")
+    )
+    observability_log_level: str = Field(
+        default=os.getenv("CUSTOMS_OBSERVABILITY_LOG_LEVEL", "INFO")
+    )
+    observability_remote_endpoint: str | None = Field(
+        default=os.getenv("CUSTOMS_OBSERVABILITY_REMOTE_ENDPOINT") or None
+    )
+    observability_health_stale_seconds: int = Field(
+        default=int(os.getenv("CUSTOMS_OBSERVABILITY_HEALTH_STALE_SECONDS", "300"))
+    )
 
     # Rate limiting for batch processing
     # Default 30 RPM (Paid Tier)
