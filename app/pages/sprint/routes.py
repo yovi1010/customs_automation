@@ -96,14 +96,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-007",
         title="Join TARIC baseline relationship tables",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Connect duties, measure conditions, measure footnotes, legal basis, geographical "
             "areas, additional-code descriptions, certificates, declarable codes, and nomenclature."
         ),
-        notes="Implemented joined baseline measures with relationship diagnostics and focused tests.",
-        branch="ticket-SPR-007-014-016-063",
+        notes="Merged in PR #215; baseline measures now join relationship tables with diagnostics.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-008",
@@ -180,14 +180,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-014",
         title="Manual Chat and Batch regulatory smoke test",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Run representative product and document flows to verify origin citations, TARIC "
             "warnings, coverage banners, exports, and audit lineage in the UI."
         ),
-        notes="Structured manual smoke-test pack added under verification with coverage guard tests.",
-        branch="ticket-SPR-007-014-016-063",
+        notes="Merged in PR #215; structured manual smoke-test pack is tracked under verification.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-015",
@@ -204,17 +204,17 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-016",
         title="Protect TARIC official measures worktree",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Preserve the uncommitted work in C:/Users/vikto/Desktop/Taric/"
             "taric-official-measures-v2 before cleanup or branch deletion."
         ),
         notes=(
-            "Protected as stash 5f29133f53ea36c5befb719a098245100da06867 and recorded in verification; "
-            "the worktree remains dirty for inspection."
+            "Merged in PR #215; protected as stash 5f29133f53ea36c5befb719a098245100da06867 "
+            "and recorded under verification."
         ),
-        branch="ticket-SPR-007-014-016-063",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-017",
@@ -869,7 +869,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-063",
         title="Observability module foundation",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Create src/customs_assistant/observability/ with typed event models, trace "
@@ -878,10 +878,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "configuration via get_config() for local and remote deployments."
         ),
         notes=(
-            "Foundation module implemented with redaction, structured events, metrics, timers, health probes, "
-            "and config-backed settings."
+            "Merged in PR #215; foundation module now covers redaction, structured events, metrics, "
+            "timers, health probes, and config-backed settings."
         ),
-        branch="ticket-SPR-007-014-016-063",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-064",

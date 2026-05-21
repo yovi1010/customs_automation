@@ -20,8 +20,11 @@ For this repo:
 
 - the sprint overview lives in `app/pages/sprint/routes.py`
 - local verification is the source of truth
-- GitHub CI and OpenCode review do not block progress or merge unless the user
-  explicitly says otherwise
+- GitHub CI does not block progress or merge unless the user explicitly says
+  otherwise
+- OpenCode GitHub Actions, OpenCode reviews, and OpenCode workflow runs are
+  skipped for Codex work; do not invoke them, wait on them, rerun them, or treat
+  them as a coding gate
 
 ## Working Model
 
@@ -144,9 +147,11 @@ Default PR behavior:
 - base branch: `master`
 - open a PR with a short summary and test evidence
 
-GitHub CI and OpenCode review are not blocking gates for now. If local checks
-pass but GitHub checks are pending or failing, Codex should report that clearly
-and continue according to user instruction.
+GitHub CI is not a blocking gate for now. OpenCode GitHub Actions, OpenCode
+reviews, and OpenCode workflow runs are skipped entirely for Codex work. If
+local checks pass but GitHub checks are pending, failing, or unstable, Codex
+should report that clearly and continue according to user instruction without
+waiting on those external workflows.
 
 ### 6. Merge And Cleanup
 
