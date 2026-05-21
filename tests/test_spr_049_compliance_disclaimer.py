@@ -1,0 +1,41 @@
+"""Tests for SPR-049 compliance responsibility messaging."""
+
+from fasthtml.core import to_xml
+
+from app.components.banner import RESPONSIBILITY_NOTICE_BODY, responsibility_notice
+from app.pages.batch.fasthtml_routes import render_batch_page
+from app.pages.chat.fasthtml_routes import render_chat_page
+from app.pages.landing.routes import render_landing
+from app.pages.sprint.routes import SPRINT_TASKS, SprintStatus
+
+
+def test_responsibility_notice_states_advisory_draft_and_human_owner() -> None:
+    """The shared notice should state the customs responsibility model clearly."""
+
+    html = to_xml(responsibility_notice())
+
+    assert "AI draft only" in html
+    assert "advisory drafts for human review" in html
+    assert "declarant or customs broker remains responsible" in html
+    assert "before any customs submission" in html
+
+
+def test_responsibility_notice_appears_on_product_entry_points() -> None:
+    """Landing, chat, and batch workflows should expose the same disclaimer."""
+
+    for html in (
+        to_xml(render_landing()),
+        to_xml(render_chat_page(session_id="")),
+        to_xml(render_batch_page(session_id="spr-049")),
+    ):
+        assert RESPONSIBILITY_NOTICE_BODY in html
+
+
+def test_spr_049_ticket_is_in_review_on_ticket_branch() -> None:
+    """The sprint board should reflect the implemented SPR-049 state."""
+
+    task = next(task for task in SPRINT_TASKS if task.ticket_id == "SPR-049")
+
+    assert task.status is SprintStatus.REVIEW
+    assert task.branch == "ticket-SPR-049"
+    assert "reusable advisory-draft responsibility notice" in task.notes

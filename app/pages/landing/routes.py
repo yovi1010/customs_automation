@@ -1,5 +1,6 @@
 from fasthtml.common import *
 
+from app.components.banner import responsibility_notice
 from app.i18n import t
 
 
@@ -172,6 +173,11 @@ def render_landing():
             ),
             cls="d-grid gap-4 w-100 px-3",
             style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); max-width: 800px; margin: 0 auto;",
+        ),
+        Div(
+            responsibility_notice(),
+            cls="w-100 px-3 mt-4",
+            style="max-width: 960px;",
         ),
         # System Limitations Banner (Ticket 6)
         # Muted palette: Ghost White (#F8FAFC) background, 1px Slate-200 border, Slate-700 text
