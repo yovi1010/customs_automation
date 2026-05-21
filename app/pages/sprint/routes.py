@@ -192,14 +192,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-015",
         title="Clean test-suite noise",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Remove classifier destructor logging errors after pytest closes streams and address "
             "Pydantic deprecation warnings around model_fields access."
         ),
-        notes="Destructor cleanup and Pydantic model_fields warning noise are covered by focused regressions.",
-        branch="ticket-SPR-015",
+        notes="Merged in PR #219; destructor cleanup and Pydantic warning noise have focused regressions.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-016",
@@ -252,15 +252,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-019",
         title="Create a worktree protection checklist",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Add a repeatable checklist or script that reports worktree path, branch, "
             "dirty status, upstream, commits ahead/behind master, untracked files, "
             "and whether the branch is already contained in master."
         ),
-        notes="Read-only worktree protection CLI now reports cleanup risk in Markdown or JSON.",
-        branch="ticket-SPR-019",
+        notes="Merged in PR #218; read-only worktree protection CLI reports cleanup risk in Markdown or JSON.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-020",
@@ -370,14 +370,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-028",
         title="Resolve UK-EU duplicate PSR diagnostics",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Decide how original TCA PSR rows and Annex 3 updates coexist, then "
             "deduplicate expected warnings while preserving effective dates and citations."
         ),
-        notes="Validity-aware PSR revisions now coexist without noisy duplicate range warnings.",
-        branch="ticket-SPR-028",
+        notes="Merged in PR #217; validity-aware PSR revisions coexist without noisy duplicate range warnings.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-029",
@@ -599,15 +599,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-046",
         title="Golden benchmark suite for customs scenarios",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Create a versioned benchmark set of representative products and documents "
             "with expected classification candidates, origin outcomes, valuation paths, "
             "risk flags, and audit outputs."
         ),
-        notes="Deterministic benchmark contracts, fixture, loader, and schema tests are ready for review.",
-        branch="ticket-SPR-046",
+        notes="Merged in PR #216; deterministic benchmark contracts, fixture, loader, and schema tests are in master.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-047",
@@ -651,15 +651,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-050",
         title="Customer discovery validation plan",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Interview customs brokers, import compliance managers, e-commerce operators, "
             "freight forwarders, and consultants to validate the two workflows, top pain "
             "points, trust requirements, pricing signals, and must-have integrations."
         ),
-        notes="Discovery plan now defines personas, questions, scoring, thresholds, and synthesis outputs.",
-        branch="ticket-SPR-050",
+        notes="Merged in PR #220; discovery plan defines personas, questions, scoring, thresholds, and synthesis outputs.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-051",
