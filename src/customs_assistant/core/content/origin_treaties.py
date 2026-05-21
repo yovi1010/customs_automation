@@ -544,7 +544,9 @@ def normalize_origin_treaty_fixture(
         for article in fixture.articles
         if article.text.strip()
     ]
-    psr_rules = [_normalize_psr_rule(rule) for rule in fixture.psr_rules if rule.rule_text.strip()]
+    psr_rules = _deduplicate_normalized_psr_rules(
+        [_normalize_psr_rule(rule) for rule in fixture.psr_rules if rule.rule_text.strip()]
+    )
     core_rules = [
         NormalizedTreatyCoreRule(
             rule_type=classify_core_rule_type(rule.rule_type, rule.title, rule.text),
@@ -620,6 +622,75 @@ def calculate_origin_treaty_coverage(
         status = _least_complete_status(status, explicit_status)
 
     return OriginTreatyCoverage(status=status, missing_categories=missing)
+
+
+def _deduplicate_normalized_psr_rules(
+    rules: list[NormalizedTreatyPsrRule],
+) -> list[NormalizedTreatyPsrRule]:
+    merged_by_revision: dict[tuple[str, str, str], NormalizedTreatyPsrRule] = {}
+    ordered_keys: list[tuple[str, str, str]] = []
+    for rule in rules:
+        key = _psr_revision_key(rule)
+        if key not in merged_by_revision:
+            merged_by_revision[key] = rule
+            ordered_keys.append(key)
+            continue
+        merged_by_revision[key] = _merge_normalized_psr_rule(
+            merged_by_revision[key],
+            rule,
+        )
+    return [merged_by_revision[key] for key in ordered_keys]
+
+
+def _merge_normalized_psr_rule(
+    existing: NormalizedTreatyPsrRule,
+    duplicate: NormalizedTreatyPsrRule,
+) -> NormalizedTreatyPsrRule:
+    return existing.model_copy(
+        update={
+            "description": existing.description or duplicate.description,
+            "rule_text": _append_unique_text(
+                existing.rule_text,
+                duplicate.rule_text,
+                separator=" | ",
+            ),
+            "source_citation": _append_unique_text(
+                existing.source_citation,
+                duplicate.source_citation,
+                separator="; ",
+            ),
+            "citation_anchor": _append_unique_text(
+                existing.citation_anchor,
+                duplicate.citation_anchor,
+                separator="; ",
+            ),
+        }
+    )
+
+
+def _append_unique_text(
+    existing: str | None,
+    candidate: str | None,
+    separator: str,
+) -> str | None:
+    existing_text = _clean_text(existing)
+    candidate_text = _clean_text(candidate)
+    if not existing_text:
+        return candidate_text
+    if not candidate_text:
+        return existing_text
+    existing_parts = {part.strip() for part in existing_text.split(separator) if part.strip()}
+    if candidate_text in existing_parts:
+        return existing_text
+    return f"{existing_text}{separator}{candidate_text}"
+
+
+def _psr_revision_key(rule: NormalizedTreatyPsrRule) -> tuple[str, str, str]:
+    return (
+        rule.hs_range,
+        rule.valid_from or "",
+        rule.valid_to or "",
+    )
 
 
 def build_agreement_coverage_report(
@@ -1161,7 +1232,7 @@ def _build_structural_quality_issues(
     issues: list[ContentQualityIssue] = []
     for record in records:
         source_key = _treaty_source_key(record)
-        seen_psr_ranges: set[str] = set()
+        seen_psr_revisions: set[tuple[str, str, str]] = set()
         for article in record.articles:
             if article.citation_anchor is None:
                 issues.append(
@@ -1175,7 +1246,8 @@ def _build_structural_quality_issues(
                     )
                 )
         for rule in record.psr_rules:
-            if rule.hs_range in seen_psr_ranges:
+            revision_key = _psr_revision_key(rule)
+            if revision_key in seen_psr_revisions:
                 issues.append(
                     ContentQualityIssue(
                         severity="warning",
@@ -1183,10 +1255,14 @@ def _build_structural_quality_issues(
                         source_key=source_key,
                         code=record.metadata.slug,
                         message="Duplicate treaty PSR range found",
-                        metadata={"hs_range": rule.hs_range},
+                        metadata={
+                            "hs_range": rule.hs_range,
+                            "valid_from": rule.valid_from,
+                            "valid_to": rule.valid_to,
+                        },
                     )
                 )
-            seen_psr_ranges.add(rule.hs_range)
+            seen_psr_revisions.add(revision_key)
             if rule.source_citation is None and rule.citation_anchor is None:
                 issues.append(
                     ContentQualityIssue(

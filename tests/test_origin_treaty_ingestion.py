@@ -334,6 +334,66 @@ def test_origin_treaty_parser_profiles_extract_known_treaty_fixtures() -> None:
         assert treaty.metadata.source.url_or_path == str(fixture_path)
 
 
+def test_origin_treaty_quality_allows_distinct_psr_revisions(
+    tmp_path: Path,
+) -> None:
+    """Distinct validity windows keep UK-EU PSR revisions from noisy duplicate warnings."""
+    jsonl_path = tmp_path / "uk_eu_psr_revisions.jsonl"
+    records = [
+        {
+            "record_type": "agreement",
+            "slug": "uk_eu",
+            "display_name": "EU-UK Trade and Cooperation Agreement",
+            "parties": ["EU", "United Kingdom"],
+        },
+        {
+            "record_type": "psr",
+            "agreement_slug": "uk_eu",
+            "hs_range": "8504",
+            "rule_text": "CTH.",
+            "valid_from": "2021-01-01",
+            "valid_to": "2024-12-31",
+            "source_citation": "EU-UK TCA Annex ORIG-2, row 8504",
+            "citation_anchor": "tca-row-8504",
+        },
+        {
+            "record_type": "psr",
+            "agreement_slug": "uk_eu",
+            "hs_range": "8504",
+            "rule_text": "CTH; or MaxNOM 50 % (EXW).",
+            "valid_from": "2025-01-01",
+            "source_citation": "Decision No 1/2024 Annex 3, row 8504",
+            "citation_anchor": "annex-3-row-8504",
+        },
+    ]
+    jsonl_path.write_text(
+        "\n".join(json.dumps(record) for record in records),
+        encoding="utf-8",
+    )
+
+    result = normalize_extracted_origin_treaties(
+        [jsonl_path],
+        corpus_version="uk-eu-psr-revision-test",
+    )
+
+    treaty = result.records[0]
+    duplicate_issues = [
+        issue
+        for issue in result.quality_report.issues
+        if issue.message == "Duplicate treaty PSR range found"
+    ]
+
+    assert duplicate_issues == []
+    assert [rule.valid_from for rule in treaty.psr_rules] == [
+        "2021-01-01",
+        "2025-01-01",
+    ]
+    assert {rule.source_citation for rule in treaty.psr_rules} == {
+        "EU-UK TCA Annex ORIG-2, row 8504",
+        "Decision No 1/2024 Annex 3, row 8504",
+    }
+
+
 def test_origin_treaty_parser_profile_extracts_formex_zip(
     tmp_path: Path,
 ) -> None:
