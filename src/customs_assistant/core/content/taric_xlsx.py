@@ -34,7 +34,22 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "COND_MON_UNIT": ("COND_MON_UNIT", "MON_UNIT"),
     "DESCR": ("DESCR", "DESCRIPTION", "DESCR_TEXT"),
     "DESCR_TEXT": ("DESCR_TEXT", "DESCRIPTION", "DESCR"),
-    "GEOGR_AREA": ("GEOGR_AREA", "ORIGIN_CODE", "DEST_CODE", "ORIGIN", "DESTINATION"),
+    "GEOGR_AREA": (
+        "GEOGR_AREA",
+        "GEOGRAPHICAL_AREA_ID",
+        "ORIGIN_CODE",
+        "DEST_CODE",
+        "ORIGIN",
+        "DESTINATION",
+    ),
+    "GEOGR_AREA_DESCRIPTION": (
+        "GEOGR_AREA_DESCRIPTION",
+        "GEOGRAPHICAL_AREA_DESCRIPTION",
+        "COUNTRY_DESCRIPTION",
+        "ORIGIN_DESCRIPTION",
+        "DESTINATION_DESCRIPTION",
+    ),
+    "GOODS_CODE": ("GOODS_CODE", "GOODS_NOMENCLATURE_CODE", "ITEM_ID"),
     "LANG_COD": ("LANG_COD", "LANGUAGE"),
     "MEAS_ACT_CODE": ("MEAS_ACT_CODE", "MEAS_ACTION"),
     "MEAS_COND_CODE": ("MEAS_COND_CODE", "MEAS_COND"),
@@ -61,6 +76,13 @@ class TaricXlsxPackageSummary(BaseModel):
         add_code_description_count: Number of English additional-code descriptions found.
         certificate_description_count: Number of English certificate descriptions found.
         footnote_description_count: Number of English footnote descriptions found.
+        geographical_area_count: Number of geographical-area descriptions found.
+        goods_nomenclature_count: Number of goods nomenclature rows found.
+        declarable_goods_count: Number of goods rows marked or inferred declarable.
+        measure_nomenclature_join_count: Measures joined to a goods nomenclature row.
+        measure_geographical_area_join_count: Measures joined to a geographical-area description.
+        orphan_condition_count: Measure condition rows that did not join to a measure.
+        orphan_footnote_count: Measure footnote rows that did not join to a measure.
     """
 
     source: str
@@ -73,6 +95,13 @@ class TaricXlsxPackageSummary(BaseModel):
     add_code_description_count: int = 0
     certificate_description_count: int = 0
     footnote_description_count: int = 0
+    geographical_area_count: int = 0
+    goods_nomenclature_count: int = 0
+    declarable_goods_count: int = 0
+    measure_nomenclature_join_count: int = 0
+    measure_geographical_area_join_count: int = 0
+    orphan_condition_count: int = 0
+    orphan_footnote_count: int = 0
 
 
 class TaricXlsxNormalizationResult(BaseModel):
@@ -87,6 +116,38 @@ class TaricXlsxNormalizationResult(BaseModel):
     records: list[dict[str, object]] = Field(default_factory=list)
     report: TaricMeasureImportReport
     package_summary: TaricXlsxPackageSummary
+
+
+class _GoodsNomenclatureJoin(BaseModel):
+    """Goods nomenclature metadata joined to a measure row."""
+
+    code: str
+    description: str | None = None
+    level: str
+    parent_code: str | None = None
+    declarable: bool = False
+    source_workbook: str | None = None
+    source_sheet: str | None = None
+    record_sequence_number: str | None = None
+
+
+class _DescriptionJoin(BaseModel):
+    """Description metadata joined from a relationship table."""
+
+    description: str
+    source_workbook: str | None = None
+    source_sheet: str | None = None
+    record_sequence_number: str | None = None
+
+
+class _RelationshipBuildResult(BaseModel):
+    """Payload records plus relationship diagnostics from XLSX joins."""
+
+    records: list[dict[str, object]] = Field(default_factory=list)
+    measure_nomenclature_join_count: int = 0
+    measure_geographical_area_join_count: int = 0
+    orphan_condition_count: int = 0
+    orphan_footnote_count: int = 0
 
 
 def normalize_taric_xlsx_package(path: Path) -> TaricXlsxNormalizationResult:
@@ -115,25 +176,35 @@ def normalize_taric_xlsx_package(path: Path) -> TaricXlsxNormalizationResult:
     if not measures:
         raise ValueError(f"No TARIC measure rows found in {source_path}")
 
-    payload_records = _build_payload_records(
+    additional_code_descriptions = _description_lookup(
+        tables["additional_codes"],
+        key_column="ADD_CODE",
+        description_column="DESCR_TEXT",
+    )
+    certificate_descriptions = _description_lookup(
+        tables["certificates"],
+        key_column="CERTIFICATE",
+        description_column="DESCR",
+    )
+    footnote_descriptions = _description_lookup(
+        tables["footnotes"],
+        key_column="FOOTNOTE",
+        description_column="DESCR",
+    )
+    geographical_area_descriptions = _geographical_area_lookup(
+        tables["geographical_areas"],
+    )
+    goods_nomenclature = _goods_nomenclature_lookup(tables["goods_nomenclature"])
+
+    relationship_result = _build_payload_records(
         measures=measures,
         conditions=tables["conditions"],
         measure_footnotes=tables["measure_footnotes"],
-        additional_code_descriptions=_description_lookup(
-            tables["additional_codes"],
-            key_column="ADD_CODE",
-            description_column="DESCR_TEXT",
-        ),
-        certificate_descriptions=_description_lookup(
-            tables["certificates"],
-            key_column="CERTIFICATE",
-            description_column="DESCR",
-        ),
-        footnote_descriptions=_description_lookup(
-            tables["footnotes"],
-            key_column="FOOTNOTE",
-            description_column="DESCR",
-        ),
+        additional_code_descriptions=additional_code_descriptions,
+        certificate_descriptions=certificate_descriptions,
+        footnote_descriptions=footnote_descriptions,
+        geographical_area_descriptions=geographical_area_descriptions,
+        goods_nomenclature=goods_nomenclature,
         source_path=source_path,
         source_checksum=_file_checksum(source_path) if source_path.is_file() else None,
     )
@@ -141,7 +212,7 @@ def normalize_taric_xlsx_package(path: Path) -> TaricXlsxNormalizationResult:
         {
             "source_family": "taric_official_measures",
             "source": str(source_path),
-            "records": payload_records,
+            "records": relationship_result.records,
         },
         source=str(source_path),
     )
@@ -153,27 +224,16 @@ def normalize_taric_xlsx_package(path: Path) -> TaricXlsxNormalizationResult:
         measure_count=len(measures),
         condition_count=len(tables["conditions"]),
         measure_footnote_count=len(tables["measure_footnotes"]),
-        add_code_description_count=len(
-            _description_lookup(
-                tables["additional_codes"],
-                key_column="ADD_CODE",
-                description_column="DESCR_TEXT",
-            )
-        ),
-        certificate_description_count=len(
-            _description_lookup(
-                tables["certificates"],
-                key_column="CERTIFICATE",
-                description_column="DESCR",
-            )
-        ),
-        footnote_description_count=len(
-            _description_lookup(
-                tables["footnotes"],
-                key_column="FOOTNOTE",
-                description_column="DESCR",
-            )
-        ),
+        add_code_description_count=len(additional_code_descriptions),
+        certificate_description_count=len(certificate_descriptions),
+        footnote_description_count=len(footnote_descriptions),
+        geographical_area_count=len(geographical_area_descriptions),
+        goods_nomenclature_count=len(goods_nomenclature),
+        declarable_goods_count=sum(1 for item in goods_nomenclature.values() if item.declarable),
+        measure_nomenclature_join_count=relationship_result.measure_nomenclature_join_count,
+        measure_geographical_area_join_count=relationship_result.measure_geographical_area_join_count,
+        orphan_condition_count=relationship_result.orphan_condition_count,
+        orphan_footnote_count=relationship_result.orphan_footnote_count,
     )
     return TaricXlsxNormalizationResult(
         records=normalized.records,
@@ -224,6 +284,7 @@ def _load_package_tables(workbook_paths: Iterable[Path]) -> dict[str, list[RowPa
         "additional_codes",
         "certificates",
         "footnotes",
+        "geographical_areas",
         "goods_nomenclature",
     ):
         tables.setdefault(kind, [])
@@ -238,39 +299,54 @@ def _canonical_header(value: object) -> str:
 
 def _table_kind(headers: list[str]) -> str | None:
     header_set = set(headers)
-    if {"GOODS_CODE", "MEAS_TYP_ID", "DUTY", "GEOGR_AREA"} <= header_set:
+    has_goods_code = _has_header(header_set, "GOODS_CODE")
+    has_geographical_area = _has_header(header_set, "GEOGR_AREA")
+    if has_goods_code and {"MEAS_TYP_ID", "DUTY"} <= header_set and has_geographical_area:
         return "measures"
-    if {"GOODS_CODE", "DUTY"} <= header_set and (
+    if has_goods_code and "DUTY" in header_set and (
         "MEAS_TYPE_CODE" in header_set or "MEAS_TYP_ID" in header_set
     ) and (
-        "ORIGIN_CODE" in header_set or "DEST_CODE" in header_set or "GEOGR_AREA" in header_set
+        "ORIGIN_CODE" in header_set
+        or "DEST_CODE" in header_set
+        or "GEOGR_AREA" in header_set
+        or "GEOGRAPHICAL_AREA_ID" in header_set
     ):
         return "measures"
-    if {"GOODS_CODE", "MEAS_COND_CODE", "MEAS_ACT_CODE"} <= header_set:
+    if has_goods_code and {"MEAS_COND_CODE", "MEAS_ACT_CODE"} <= header_set:
         return "conditions"
-    if {"GOODS_CODE", "MEAS_COND", "MEAS_ACTION"} <= header_set:
+    if has_goods_code and {"MEAS_COND", "MEAS_ACTION"} <= header_set:
         return "conditions"
-    if {"GOODS_CODE", "MEAS_TYPE", "FOOTNOTE"} <= header_set:
+    if has_goods_code and {"MEAS_TYPE", "FOOTNOTE"} <= header_set:
         return "measure_footnotes"
-    if {"GOODS_CODE", "MEAS_TYPE_CODE", "FOOTNOTE"} <= header_set:
+    if has_goods_code and {"MEAS_TYPE_CODE", "FOOTNOTE"} <= header_set:
         return "measure_footnotes"
-    if {"ADD_CODE", "DESCR_TEXT"} <= header_set and "GOODS_CODE" not in header_set:
+    if {"ADD_CODE", "DESCR_TEXT"} <= header_set and not has_goods_code:
         return "additional_codes"
-    if {"ADD_CODE", "DESCRIPTION", "LANGUAGE"} <= header_set and "GOODS_CODE" not in header_set:
+    if {"ADD_CODE", "DESCRIPTION", "LANGUAGE"} <= header_set and not has_goods_code:
         return "additional_codes"
     if {"CERTIFICATE", "DESCR"} <= header_set:
         return "certificates"
     if {"CERTIFICATE_CODE", "DESCRIPTION"} <= header_set:
         return "certificates"
-    if {"FOOTNOTE", "DESCR"} <= header_set and "GOODS_CODE" not in header_set:
+    if {"FOOTNOTE", "DESCR"} <= header_set and not has_goods_code:
         return "footnotes"
-    if {"FOOTNOTE", "DESCRIPTION"} <= header_set and "GOODS_CODE" not in header_set:
+    if {"FOOTNOTE", "DESCRIPTION"} <= header_set and not has_goods_code:
         return "footnotes"
-    if {"GOODS_CODE", "HIER_POS", "DESCR_TEXT"} <= header_set:
+    if {"GEOGR_AREA", "DESCR"} <= header_set and not has_goods_code:
+        return "geographical_areas"
+    if {"GEOGR_AREA", "DESCRIPTION"} <= header_set and not has_goods_code:
+        return "geographical_areas"
+    if {"GEOGRAPHICAL_AREA_ID", "DESCRIPTION"} <= header_set:
+        return "geographical_areas"
+    if has_goods_code and {"HIER_POS", "DESCR_TEXT"} <= header_set:
         return "goods_nomenclature"
-    if {"GOODS_CODE", "HIER_POS", "DESCRIPTION"} <= header_set:
+    if has_goods_code and {"HIER_POS", "DESCRIPTION"} <= header_set:
         return "goods_nomenclature"
     return None
+
+
+def _has_header(header_set: set[str], column: str) -> bool:
+    return any(candidate in header_set for candidate in COLUMN_ALIASES.get(column, (column,)))
 
 
 def _row_payload(headers: list[str], values: tuple[object, ...]) -> RowPayload:
@@ -315,6 +391,65 @@ def _description_lookup(
     return lookup
 
 
+def _geographical_area_lookup(rows: list[RowPayload]) -> dict[str, _DescriptionJoin]:
+    lookup: dict[str, _DescriptionJoin] = {}
+    for row in rows:
+        if _text(row, "LANG_COD").upper() not in {"", "EN"}:
+            continue
+        key = _text(row, "GEOGR_AREA").upper()
+        description = _text(row, "GEOGR_AREA_DESCRIPTION", "DESCR_TEXT", "DESCR", "DESCRIPTION")
+        if key and description:
+            lookup[key] = _DescriptionJoin(
+                description=description,
+                source_workbook=_text(row, "_SOURCE_WORKBOOK") or None,
+                source_sheet=_text(row, "_SOURCE_SHEET") or None,
+                record_sequence_number=_text(row, "REC_SEQ_NUM") or None,
+            )
+    return lookup
+
+
+def _goods_nomenclature_lookup(rows: list[RowPayload]) -> dict[str, _GoodsNomenclatureJoin]:
+    indexed_rows: dict[str, RowPayload] = {}
+    for row in rows:
+        if _text(row, "LANG_COD").upper() not in {"", "EN"}:
+            continue
+        code = _normalize_goods_code(_text(row, "GOODS_CODE"))
+        if not code:
+            continue
+        indexed_rows[code] = row
+
+    children_by_parent: dict[str, list[str]] = defaultdict(list)
+    for code in indexed_rows:
+        for length in (8, 6, 4, 2):
+            if len(code) > length and code[:length] in indexed_rows:
+                children_by_parent[code[:length]].append(code)
+                break
+
+    return {
+        code: _goods_nomenclature_join(code, row, children_by_parent)
+        for code, row in sorted(indexed_rows.items())
+    }
+
+
+def _goods_nomenclature_join(
+    code: str,
+    row: RowPayload,
+    children_by_parent: Mapping[str, list[str]],
+) -> _GoodsNomenclatureJoin:
+    description = _text(row, "DESCR_TEXT")
+    parent_code = _goods_parent_code(code, row)
+    return _GoodsNomenclatureJoin(
+        code=code,
+        description=description or None,
+        level=_goods_level(code),
+        parent_code=parent_code,
+        declarable=_goods_declarable(code, row, children_by_parent),
+        source_workbook=_text(row, "_SOURCE_WORKBOOK") or None,
+        source_sheet=_text(row, "_SOURCE_SHEET") or None,
+        record_sequence_number=_text(row, "REC_SEQ_NUM") or None,
+    )
+
+
 def _build_payload_records(
     *,
     measures: list[RowPayload],
@@ -323,9 +458,11 @@ def _build_payload_records(
     additional_code_descriptions: Mapping[str, str],
     certificate_descriptions: Mapping[str, str],
     footnote_descriptions: Mapping[str, str],
+    geographical_area_descriptions: Mapping[str, _DescriptionJoin],
+    goods_nomenclature: Mapping[str, _GoodsNomenclatureJoin],
     source_path: Path,
     source_checksum: str | None,
-) -> list[dict[str, object]]:
+) -> _RelationshipBuildResult:
     conditions_by_key: dict[MeasureKey, list[RowPayload]] = defaultdict(list)
     for condition in conditions:
         conditions_by_key[_relationship_key(condition)].append(condition)
@@ -335,20 +472,44 @@ def _build_payload_records(
         footnotes_by_key[_relationship_key(footnote)].append(footnote)
 
     records: list[dict[str, object]] = []
+    matched_condition_rows = 0
+    matched_footnote_rows = 0
+    measure_nomenclature_join_count = 0
+    measure_geographical_area_join_count = 0
     for index, measure in enumerate(measures):
         key = _measure_key(measure)
         additional_code = _text(measure, "ADD_CODE").upper()
         additional_code_type_id, additional_code_id = _split_additional_code(additional_code)
+        measure_conditions = conditions_by_key.get(key, [])
+        matched_condition_rows += len(measure_conditions)
+        measure_footnote_rows = footnotes_by_key.get(key, [])
+        matched_footnote_rows += len(measure_footnote_rows)
         footnotes = [
             _footnote_payload(row, footnote_descriptions)
-            for row in footnotes_by_key.get(key, [])
+            for row in measure_footnote_rows
         ]
         footnotes = [footnote for footnote in footnotes if footnote]
+        goods_join = _best_goods_nomenclature_join(_text(measure, "GOODS_CODE"), goods_nomenclature)
+        if goods_join is not None:
+            measure_nomenclature_join_count += 1
+        geographical_area_id = _text(measure, "GEOGR_AREA")
+        geographical_area_join = _geographical_area_description(
+            measure,
+            geographical_area_descriptions,
+        )
+        if geographical_area_join is not None:
+            measure_geographical_area_join_count += 1
+        geographical_area_description = geographical_area_join.description if geographical_area_join else None
         record: dict[str, object] = {
             "measure_sid": _measure_sid(measure, index),
             "measure_type_id": _int_text(measure, "MEAS_TYP_ID"),
             "goods_nomenclature_code": _text(measure, "GOODS_CODE"),
-            "geographical_area_id": _text(measure, "GEOGR_AREA"),
+            "goods_nomenclature_description": goods_join.description if goods_join else None,
+            "goods_nomenclature_level": goods_join.level if goods_join else None,
+            "goods_nomenclature_parent_code": goods_join.parent_code if goods_join else None,
+            "goods_nomenclature_declarable": goods_join.declarable if goods_join else None,
+            "geographical_area_id": geographical_area_id,
+            "geographical_area_description": geographical_area_description,
             "additional_code_type_id": additional_code_type_id,
             "additional_code": additional_code_id,
             "additional_taric_code": additional_code or None,
@@ -362,7 +523,7 @@ def _build_payload_records(
             "description": _measure_description(measure, footnotes),
             "conditions": [
                 _condition_payload(row, certificate_descriptions)
-                for row in conditions_by_key.get(key, [])
+                for row in measure_conditions
             ],
             "source_metadata": {
                 "source": "taric_xlsx_export",
@@ -375,12 +536,39 @@ def _build_payload_records(
                     "publication_action": _text(measure, "PUBLISH"),
                     "record_sequence_number": _text(measure, "REC_SEQ_NUM"),
                 },
+                "relationships": {
+                    "goods_nomenclature_joined": goods_join is not None,
+                    "goods_nomenclature_joined_code": goods_join.code if goods_join else None,
+                    "goods_nomenclature_source_workbook": goods_join.source_workbook if goods_join else None,
+                    "goods_nomenclature_source_sheet": goods_join.source_sheet if goods_join else None,
+                    "goods_nomenclature_record_sequence_number": (
+                        goods_join.record_sequence_number if goods_join else None
+                    ),
+                    "geographical_area_joined": bool(geographical_area_description),
+                    "geographical_area_source_workbook": (
+                        geographical_area_join.source_workbook if geographical_area_join else None
+                    ),
+                    "geographical_area_source_sheet": (
+                        geographical_area_join.source_sheet if geographical_area_join else None
+                    ),
+                    "geographical_area_record_sequence_number": (
+                        geographical_area_join.record_sequence_number if geographical_area_join else None
+                    ),
+                    "condition_rows_joined": len(measure_conditions),
+                    "footnote_rows_joined": len(measure_footnote_rows),
+                },
             },
         }
         if footnotes:
             record["footnotes"] = footnotes
         records.append(_drop_empty(record))
-    return records
+    return _RelationshipBuildResult(
+        records=records,
+        measure_nomenclature_join_count=measure_nomenclature_join_count,
+        measure_geographical_area_join_count=measure_geographical_area_join_count,
+        orphan_condition_count=max(len(conditions) - matched_condition_rows, 0),
+        orphan_footnote_count=max(len(measure_footnotes) - matched_footnote_rows, 0),
+    )
 
 
 def _relationship_key(row: RowPayload) -> MeasureKey:
@@ -475,6 +663,65 @@ def _quota_order_number(value: str) -> str:
     if re.fullmatch(r"\d{6}", text):
         return f"{text[:2]}.{text[2:]}"
     return text
+
+
+def _normalize_goods_code(value: str) -> str:
+    return re.sub(r"\D+", "", value)
+
+
+def _goods_level(code: str) -> str:
+    if len(code) >= 10:
+        return "TARIC10"
+    if len(code) >= 8:
+        return "CN8"
+    return f"HS{len(code)}"
+
+
+def _goods_parent_code(code: str, row: RowPayload) -> str | None:
+    explicit_parent = _normalize_goods_code(_text(row, "PARENT_CODE", "PARENT_GOODS_CODE"))
+    if explicit_parent:
+        return explicit_parent
+    for length in (8, 6, 4, 2):
+        if len(code) > length:
+            return code[:length]
+    return None
+
+
+def _goods_declarable(
+    code: str,
+    row: RowPayload,
+    children_by_parent: Mapping[str, list[str]],
+) -> bool:
+    explicit = _text(row, "DECLARABLE", "DECLARABLE_IND", "DECLARABLE_FLAG")
+    if explicit:
+        return explicit.strip().upper() in {"1", "Y", "YES", "TRUE", "T"}
+    if len(code) >= 10:
+        return True
+    return len(children_by_parent.get(code, [])) == 0 and len(code) >= 8
+
+
+def _best_goods_nomenclature_join(
+    goods_code: str,
+    goods_nomenclature: Mapping[str, _GoodsNomenclatureJoin],
+) -> _GoodsNomenclatureJoin | None:
+    code = _normalize_goods_code(goods_code)
+    for length in (10, 8, 6, 4, 2):
+        if len(code) >= length and code[:length] in goods_nomenclature:
+            return goods_nomenclature[code[:length]]
+    return None
+
+
+def _geographical_area_description(
+    measure: RowPayload,
+    descriptions: Mapping[str, _DescriptionJoin],
+) -> _DescriptionJoin | None:
+    area_id = _text(measure, "GEOGR_AREA").upper()
+    if area_id and area_id in descriptions:
+        return descriptions[area_id]
+    direct = _text(measure, "GEOGR_AREA_DESCRIPTION")
+    if direct and direct.upper() != area_id:
+        return _DescriptionJoin(description=direct)
+    return None
 
 
 def _regulation_id(value: str) -> str | None:

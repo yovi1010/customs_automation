@@ -275,14 +275,18 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-021",
         title="Authoritative TARIC relationship joins",
-        status=SprintStatus.READY,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Complete relationship joins across goods nomenclature, measures, "
             "measure conditions, footnotes, certificates, regulations, geographical "
             "areas, additional codes, quota order numbers, and declarability."
         ),
-        notes="Ready wave 1: critical path for compliance-grade TARIC review data.",
+        notes=(
+            "Implemented canonical TARIC XLSX joins for goods nomenclature, "
+            "declarability, geographical areas, conditions, footnotes, "
+            "certificates, regulations, additional codes, and quotas."
+        ),
         branch="ticket-SPR-021",
     ),
     SprintTask(

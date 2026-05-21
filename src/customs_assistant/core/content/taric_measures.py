@@ -447,6 +447,14 @@ def _extract_source_metadata_values(data: JsonMapping) -> dict[str, object]:
         if value is not None:
             metadata[key] = value
 
+    relationships_payload = _as_mapping(data.get("relationships"))
+    if relationships_payload is not None:
+        metadata["relationships"] = {
+            str(key): value
+            for key, value in relationships_payload.items()
+            if isinstance(value, str | int | float | bool) or value is None
+        }
+
     query: dict[str, str] = {}
     existing_query = _as_mapping(data.get("query"))
     if existing_query is not None:
@@ -481,6 +489,7 @@ class TaricMeasureSourceMetadata(BaseModel):
         fetched_at: Timestamp when the source was captured.
         checksum_sha256: SHA-256 checksum of the captured source.
         query: Fetch or extraction query parameters used to produce the source.
+        relationships: Diagnostics for XLSX relationship joins that produced this record.
     """
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
@@ -531,6 +540,7 @@ class TaricMeasureSourceMetadata(BaseModel):
         validation_alias=AliasChoices("byte_count", "byteCount", "bytes"),
     )
     query: dict[str, str] = Field(default_factory=dict)
+    relationships: dict[str, object] = Field(default_factory=dict)
 
 
 class TaricMeasureRegulationFixture(BaseModel):
@@ -879,6 +889,10 @@ class StructuredTaricMeasureRecord(BaseModel):
         measure_type_id: TARIC measure type ID.
         measure_type: Human-readable measure type label.
         goods_nomenclature_code: CN or TARIC goods nomenclature code.
+        goods_nomenclature_description: Official goods nomenclature description.
+        goods_nomenclature_level: Nomenclature level such as CN8 or TARIC10.
+        goods_nomenclature_parent_code: Parent goods nomenclature code.
+        goods_nomenclature_declarable: Whether the goods code is declarable.
         geographical_area_id: Country or area code to which the measure applies.
         geographical_area_description: Human-readable country or area name.
         geographical_area_members: Country members of a regional/geographical area.
@@ -936,6 +950,34 @@ class StructuredTaricMeasureRecord(BaseModel):
             "goods_nomenclature_item_id",
             "goodsNomenclatureItemId",
             "goodsCode",
+        ),
+    )
+    goods_nomenclature_description: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "goods_nomenclature_description",
+            "goodsNomenclatureDescription",
+            "goods_description",
+            "goodsDescription",
+        ),
+    )
+    goods_nomenclature_level: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("goods_nomenclature_level", "goodsNomenclatureLevel"),
+    )
+    goods_nomenclature_parent_code: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "goods_nomenclature_parent_code",
+            "goodsNomenclatureParentCode",
+        ),
+    )
+    goods_nomenclature_declarable: bool | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "goods_nomenclature_declarable",
+            "goodsNomenclatureDeclarable",
+            "declarable",
         ),
     )
     geographical_area_id: str | None = Field(
@@ -2261,6 +2303,10 @@ def build_measure_metadata(
         "add_cvd_exposure": is_add_cvd_measure(record),
         "quota_exposure": is_quota_measure(record),
         "description": record.description,
+        "goods_nomenclature_description": record.goods_nomenclature_description,
+        "goods_nomenclature_level": record.goods_nomenclature_level,
+        "goods_nomenclature_parent_code": record.goods_nomenclature_parent_code,
+        "goods_nomenclature_declarable": record.goods_nomenclature_declarable,
         "geographical_area_id": normalize_country_code(record.geographical_area_id),
         "geographical_area_description": record.geographical_area_description,
         "geographical_area_members": [

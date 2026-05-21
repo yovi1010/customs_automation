@@ -361,6 +361,39 @@ def _create_applicability_taric_measure_fixture(data_dir: Path) -> None:
     )
 
 
+def _create_joined_taric_measure_fixture(data_dir: Path) -> None:
+    taric_dir = data_dir / "taric_measures"
+    taric_dir.mkdir(parents=True, exist_ok=True)
+    (taric_dir / "official_measures.json").write_text(
+        json.dumps(
+            {
+                "source": "joined official TARIC export",
+                "records": [
+                    {
+                        "measure_sid": "joined-add-7318156890-cn-a777",
+                        "measure_type_id": 552,
+                        "measure_type": "Anti-dumping duty",
+                        "goods_nomenclature_code": "7318156890",
+                        "goods_nomenclature_description": "Threaded fasteners of iron or steel",
+                        "goods_nomenclature_level": "TARIC10",
+                        "goods_nomenclature_parent_code": "73181568",
+                        "goods_nomenclature_declarable": True,
+                        "geographical_area_id": "CN",
+                        "geographical_area_description": "China",
+                        "additional_code_type_id": "A",
+                        "additional_code": "777",
+                        "additional_code_description": "Example Fasteners Ltd",
+                        "valid_from": "2026-05-13",
+                        "duty_expression": "39.7 %",
+                        "regulation_id": "R2026/0777",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
 def test_content_bundle_builds_from_legacy_origin_fixture(tmp_path):
     """Bundle builder migrates legacy origin content into canonical tables."""
     data_dir = tmp_path / "data"
@@ -678,6 +711,30 @@ def test_content_repository_filters_taric_measures_by_applicability(tmp_path):
         reference_date=date(2027, 5, 19),
         additional_code="A124",
     )[0].metadata["measure_sid"] == "future-cn"
+
+
+def test_content_repository_exposes_taric_relationship_metadata(tmp_path: Path) -> None:
+    """Repository returns goods, area, additional-code, and declarability joins."""
+    data_dir = tmp_path / "data"
+    _create_legacy_origin_db(data_dir / "origin_rules" / "origin.db")
+    _create_joined_taric_measure_fixture(data_dir)
+    db_path, manifest_path = build_content_bundle(
+        output_dir=tmp_path / "bundle",
+        legacy_data_dir=data_dir,
+        corpus_version="joined-taric-relationships",
+    )
+
+    repo = ContentRepository(db_path, manifest_path)
+
+    measure = repo.get_taric_measures("7318156890", origin_country="CN")[0]
+
+    assert measure.goods_description == "Threaded fasteners of iron or steel"
+    assert measure.goods_level == "TARIC10"
+    assert measure.goods_parent_code == "73181568"
+    assert measure.declarable is True
+    assert measure.geographical_area_description == "China"
+    assert measure.additional_code_description == "Example Fasteners Ltd"
+    assert measure.metadata["goods_nomenclature_declarable"] is True
 
 
 @pytest.mark.asyncio

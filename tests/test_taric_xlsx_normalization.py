@@ -33,17 +33,40 @@ def test_taric_xlsx_package_normalizes_measures_and_relationships(tmp_path: Path
     assert result.package_summary.measure_count == 2
     assert result.package_summary.condition_count == 1
     assert result.package_summary.measure_footnote_count == 1
+    assert result.package_summary.goods_nomenclature_count == 4
+    assert result.package_summary.declarable_goods_count == 2
+    assert result.package_summary.geographical_area_count == 2
+    assert result.package_summary.measure_nomenclature_join_count == 2
+    assert result.package_summary.measure_geographical_area_join_count == 2
+    assert result.package_summary.orphan_condition_count == 0
+    assert result.package_summary.orphan_footnote_count == 0
 
     add_record = result.records[0]
     assert add_record["goods_nomenclature_code"] == "7318156890"
+    assert add_record["goods_nomenclature_description"] == "Threaded fasteners of iron or steel"
+    assert add_record["goods_nomenclature_level"] == "TARIC10"
+    assert add_record["goods_nomenclature_parent_code"] == "73181568"
+    assert add_record["goods_nomenclature_declarable"] is True
+    assert add_record["geographical_area_description"] == "China"
     assert add_record["additional_taric_code"] == "A123"
     assert add_record["additional_code_description"] == "Example Fasteners Ltd"
     assert add_record["regulation_id"] == "R2026/123"
     assert add_record["valid_from"] == "2026-05-13"
     assert add_record["source_metadata"]["query"]["publication_action"] == "INSERT"
+    assert add_record["source_metadata"]["relationships"]["goods_nomenclature_joined"] is True
+    assert (
+        add_record["source_metadata"]["relationships"]["goods_nomenclature_source_workbook"]
+        == "Goods_Nomenclature_20260519_1915.xlsx"
+    )
+    assert (
+        add_record["source_metadata"]["relationships"]["geographical_area_source_workbook"]
+        == "Geographical_Areas_20260519_1915.xlsx"
+    )
     assert add_record["footnotes"][0]["description"] == "Anti-dumping footnote"
 
     quota_record = result.records[1]
+    assert quota_record["goods_nomenclature_description"] == "Refined sugar"
+    assert quota_record["geographical_area_description"] == "Brazil"
     assert quota_record["quota_order_number"] == "09.1234"
     assert quota_record["document_type_code"] == "L"
     assert quota_record["document_code"] == "L001"
@@ -101,6 +124,7 @@ def test_taric_xlsx_package_accepts_official_baseline_headers(tmp_path: Path) ->
                     "Duty",
                     "Origin code",
                     "Meas. type code",
+                    "Description",
                 ],
                 [
                     "7318156890",
@@ -109,12 +133,13 @@ def test_taric_xlsx_package_accepts_official_baseline_headers(tmp_path: Path) ->
                     "13-05-2026",
                     "",
                     "",
-                    "China",
+                    "",
                     "Anti-dumping duty",
                     "Regulation 2026/123",
                     "39.7 % ",
                     "CN",
                     "552",
+                    "Measure row text must not become area description",
                 ],
             ],
         ),
@@ -214,6 +239,13 @@ def test_taric_xlsx_package_accepts_official_baseline_headers(tmp_path: Path) ->
                 ["CD001", "EN", "Anti-dumping footnote", "", "", ""],
             ],
         ),
+        "Geographical areas.xlsx": (
+            "Geographical areas",
+            [
+                ["Geographical area id", "Language", "Description", "Start date", "End date"],
+                ["CN", "EN", "People's Republic of China", "", ""],
+            ],
+        ),
     }
     for filename, (sheet_name, rows) in files.items():
         _write_workbook(tmp_path / filename, sheet_name, rows)
@@ -228,6 +260,7 @@ def test_taric_xlsx_package_accepts_official_baseline_headers(tmp_path: Path) ->
     assert record["goods_nomenclature_code"] == "7318156890"
     assert record["measure_type_id"] == 552
     assert record["geographical_area_id"] == "CN"
+    assert record["geographical_area_description"] == "People's Republic of China"
     assert record["additional_taric_code"] == "A123"
     assert record["additional_code_description"] == "Example Fasteners Ltd"
     assert record["valid_from"] == "2026-05-13"
@@ -407,6 +440,32 @@ def _build_taric_xlsx_package(tmp_path: Path) -> Path:
                     "REC_SEQ_NUM",
                 ],
                 ["CD001", "EN", "Anti-dumping footnote", "INSERT", "", "", "", "7"],
+            ],
+        ),
+        "Geographical_Areas_20260519_1915.xlsx": (
+            "Geographical_Areas",
+            [
+                ["GEOGR_AREA", "LANG_COD", "DESCR", "PUBLISH", "REC_SEQ_NUM"],
+                ["CN", "EN", "China", "INSERT", "8"],
+                ["BR", "EN", "Brazil", "INSERT", "9"],
+            ],
+        ),
+        "Goods_Nomenclature_20260519_1915.xlsx": (
+            "Goods_Nomenclature",
+            [
+                [
+                    "GOODS_NOMENCLATURE_CODE",
+                    "HIER_POS",
+                    "LANG_COD",
+                    "DESCR_TEXT",
+                    "DECLARABLE",
+                    "PUBLISH",
+                    "REC_SEQ_NUM",
+                ],
+                ["731815", "1", "EN", "Threaded articles", "0", "INSERT", "10"],
+                ["73181568", "2", "EN", "Other threaded fasteners", "0", "INSERT", "11"],
+                ["7318156890", "3", "EN", "Threaded fasteners of iron or steel", "1", "INSERT", "12"],
+                ["1701991000", "1", "EN", "Refined sugar", "1", "INSERT", "13"],
             ],
         ),
     }
