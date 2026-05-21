@@ -155,6 +155,7 @@ Set `CUSTOMS_USE_MOCK_LLM=true` to replace all LLM calls with instant pre-define
 ```bash
 # Start web app with mock LLM
 CUSTOMS_USE_MOCK_LLM=true python app/main.py
+.\.venv\Scripts\python.exe app\main.py
 
 # Run tests without API costs
 CUSTOMS_USE_MOCK_LLM=true python -m pytest tests/
