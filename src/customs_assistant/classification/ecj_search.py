@@ -83,7 +83,7 @@ class ECJSearchEngine:
     def __init__(self, llm_provider: BaseLLMProvider = None, mode: ECJSearchMode = None):
         """
         Initialize the ECJ search engine.
-        
+
         Args:
             llm_provider: LLM provider (auto-configured from config.py if not provided)
             mode: Search mode (LOCAL or LLM). If None, uses config setting.
@@ -119,12 +119,12 @@ class ECJSearchEngine:
     ) -> list[ECJRuling]:
         """
         Search for relevant ECJ rulings.
-        
+
         Args:
             taric_code: 10-digit TARIC code
             product_description: Description of the product
             max_results: Maximum number of rulings to return
-            
+
         Returns:
             List of relevant ECJ rulings
         """
@@ -465,11 +465,11 @@ Return your findings in JSON format as specified."""
     ) -> list[ECJRuling]:
         """
         Search ECJ rulings by keywords (alternative method).
-        
+
         Args:
             keywords: Search keywords (e.g., ["frozen", "beef", "offal"])
             max_results: Maximum results
-            
+
         Returns:
             List of relevant rulings
         """
@@ -492,12 +492,23 @@ Return your findings in JSON format as specified."""
             logger.error(f"ECJ keyword search failed: {e}")
             return []
 
-    def close(self):
-        """Close resources (httpx client)."""
+    def close(self, *, log: bool = True) -> None:
+        """Close resources.
+
+        Args:
+            log: Whether to emit cleanup log messages.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
         if hasattr(self, '_http_client') and self._http_client:
             self._http_client.close()
-            logger.info("ECJSearchEngine: httpx client closed")
+            if log:
+                logger.info("ECJSearchEngine: httpx client closed")
 
     def __del__(self):
         """Destructor to ensure cleanup."""
-        self.close()
+        self.close(log=False)

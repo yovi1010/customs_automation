@@ -4,7 +4,7 @@ Pydantic models for batch processing.
 
 import re
 from datetime import date, datetime
-from enum import Enum
+from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,12 +17,12 @@ from customs_assistant.core.models import (
 )
 
 
-class JobStatus(str, Enum):
+class JobStatus(StrEnum):
     PROCESSING = "processing"
     COMPLETE = "complete"
     ERROR = "error"
 
-class ItemStatus(str, Enum):
+class ItemStatus(StrEnum):
     """Processing status for individual line items."""
     PENDING = "pending"
     SUCCESS = "success"
@@ -32,7 +32,7 @@ class ItemStatus(str, Enum):
     REQUIRES_INPUT = "requires_input"  # AUDIT-007: Needs human-provided data (e.g. Methods D/E)
 
 
-class RegulatoryReviewField(str, Enum):
+class RegulatoryReviewField(StrEnum):
     """Reviewer fields required before approving a TARIC regulatory measure."""
 
     MANUFACTURER = "manufacturer"
@@ -372,7 +372,7 @@ class InvoiceHeader(BaseModel):
 
     def completeness_score(self) -> int:
         """Count of non-empty fields. Used to pick the best header across chunks."""
-        return sum(1 for f in self.model_fields if getattr(self, f, ""))
+        return sum(1 for f in type(self).model_fields if getattr(self, f, ""))
 
 
 class ChunkResult(BaseModel):
