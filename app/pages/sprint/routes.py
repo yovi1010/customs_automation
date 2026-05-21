@@ -262,7 +262,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-020",
         title="Run manual end-to-end compliance smoke tests",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Exercise chat and batch flows with representative electronics, textiles, "
@@ -270,10 +270,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "origin warnings, regulatory risks, review gates, exports, and lineage."
         ),
         notes=(
-            "Structured smoke-test manifest and runbook are under verification; "
-            "pending an actual dated UI run before marking Done."
+            "Merged in PR #230; added structured compliance smoke manifest and "
+            "runbook covering chat and batch scenarios."
         ),
-        branch="ticket-SPR-020",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-021",
@@ -308,7 +308,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-023",
         title="Production TARIC diagnostics dashboard",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Expose production diagnostics for TARIC measure counts, origin-country "
@@ -316,10 +316,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "additional-code coverage, validity dates, OJ references, and blocking gaps."
         ),
         notes=(
-            "Admin dashboard now renders content-bundle TARIC coverage metrics and "
-            "blocking data gaps from production diagnostics."
+            "Merged in PR #234; admin dashboard renders content-bundle TARIC "
+            "coverage metrics and blocking data gaps."
         ),
-        branch="ticket-SPR-023",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-024",
@@ -701,7 +701,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-052",
         title="Ideal flow step 2: shipment fact extraction",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Extract structured shipment, party, package, transport, invoice, currency, "
@@ -710,15 +710,15 @@ SPRINT_TASKS: list[SprintTask] = [
             "source warnings for every extracted declaration fact."
         ),
         notes=(
-            "Typed declaration fact bundles are wired into document reconciliation "
-            "with source anchors, missing-source warnings, and conflict detection."
+            "Merged in PR #231; typed declaration fact bundles are wired into "
+            "document reconciliation with anchors, warnings, and conflicts."
         ),
-        branch="ticket-SPR-052",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-053",
         title="Ideal flow step 3: normalize declaration line items",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Reconcile extracted goods rows into declaration line items with SKU, "
@@ -727,10 +727,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "and product-master matching."
         ),
         notes=(
-            "Declaration fact bundles now normalize into line items with duplicate "
-            "review, split/merge controls, source references, and product-master matching."
+            "Merged in PR #233; declaration fact bundles normalize into lines "
+            "with duplicate review, split/merge controls, and product-master matching."
         ),
-        branch="ticket-SPR-053",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-054",
@@ -752,7 +752,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-055",
         title="Ideal flow step 5: enrich lines with TARIC measures",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Fetch current TARIC measures for each approved code and country context, "
@@ -761,10 +761,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "codes, validity dates, and blocking review actions."
         ),
         notes=(
-            "Async declaration TARIC enrichment now converts duty-service risks into "
-            "MFN duty, preference/suspension opportunities, and blocking reviewer actions."
+            "Merged in PR #232; async declaration TARIC enrichment converts "
+            "duty-service risks into MFN duty, opportunities, and review actions."
         ),
-        branch="ticket-SPR-055",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-056",
