@@ -27,6 +27,25 @@ CellValue = str | int | float | bool | date | datetime | None
 RowPayload = dict[str, CellValue]
 MeasureKey = tuple[str, str, str, str, str, str, str]
 
+COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
+    "CERTIFICATE": ("CERTIFICATE", "CERTIFICATE_CODE"),
+    "COND_MEAS_UNIT": ("COND_MEAS_UNIT", "MEAS_UNIT"),
+    "COND_MEAS_UNIT_QUAL": ("COND_MEAS_UNIT_QUAL", "MEAS_UNIT_QUAL"),
+    "COND_MON_UNIT": ("COND_MON_UNIT", "MON_UNIT"),
+    "DESCR": ("DESCR", "DESCRIPTION", "DESCR_TEXT"),
+    "DESCR_TEXT": ("DESCR_TEXT", "DESCRIPTION", "DESCR"),
+    "GEOGR_AREA": ("GEOGR_AREA", "ORIGIN_CODE", "DEST_CODE", "ORIGIN", "DESTINATION"),
+    "LANG_COD": ("LANG_COD", "LANGUAGE"),
+    "MEAS_ACT_CODE": ("MEAS_ACT_CODE", "MEAS_ACTION"),
+    "MEAS_COND_CODE": ("MEAS_COND_CODE", "MEAS_COND"),
+    "MEAS_TYPE": ("MEAS_TYPE", "MEAS_TYPE_CODE", "MEAS_TYP_ID"),
+    "MEAS_TYP_ID": ("MEAS_TYP_ID", "MEAS_TYPE_CODE", "MEAS_TYPE"),
+    "ORDER_NUM": ("ORDER_NUM", "ORDER_NO", "ORD_NUMB"),
+    "ORD_NUMB": ("ORD_NUMB", "ORDER_NO", "ORDER_NUM"),
+    "ORIGIN": ("ORIGIN", "ORIGIN_CODE", "DEST_CODE", "GEOGR_AREA", "DESTINATION"),
+    "REGULATION": ("REGULATION", "LEGAL_BASE"),
+}
+
 
 class TaricXlsxPackageSummary(BaseModel):
     """Summary of a TARIC XLSX export package.
@@ -220,17 +239,35 @@ def _table_kind(headers: list[str]) -> str | None:
     header_set = set(headers)
     if {"GOODS_CODE", "MEAS_TYP_ID", "DUTY", "GEOGR_AREA"} <= header_set:
         return "measures"
+    if {"GOODS_CODE", "DUTY"} <= header_set and (
+        "MEAS_TYPE_CODE" in header_set or "MEAS_TYP_ID" in header_set
+    ) and (
+        "ORIGIN_CODE" in header_set or "DEST_CODE" in header_set or "GEOGR_AREA" in header_set
+    ):
+        return "measures"
     if {"GOODS_CODE", "MEAS_COND_CODE", "MEAS_ACT_CODE"} <= header_set:
+        return "conditions"
+    if {"GOODS_CODE", "MEAS_COND", "MEAS_ACTION"} <= header_set:
         return "conditions"
     if {"GOODS_CODE", "MEAS_TYPE", "FOOTNOTE"} <= header_set:
         return "measure_footnotes"
+    if {"GOODS_CODE", "MEAS_TYPE_CODE", "FOOTNOTE"} <= header_set:
+        return "measure_footnotes"
     if {"ADD_CODE", "DESCR_TEXT"} <= header_set and "GOODS_CODE" not in header_set:
+        return "additional_codes"
+    if {"ADD_CODE", "DESCRIPTION", "LANGUAGE"} <= header_set and "GOODS_CODE" not in header_set:
         return "additional_codes"
     if {"CERTIFICATE", "DESCR"} <= header_set:
         return "certificates"
+    if {"CERTIFICATE_CODE", "DESCRIPTION"} <= header_set:
+        return "certificates"
     if {"FOOTNOTE", "DESCR"} <= header_set and "GOODS_CODE" not in header_set:
         return "footnotes"
+    if {"FOOTNOTE", "DESCRIPTION"} <= header_set and "GOODS_CODE" not in header_set:
+        return "footnotes"
     if {"GOODS_CODE", "HIER_POS", "DESCR_TEXT"} <= header_set:
+        return "goods_nomenclature"
+    if {"GOODS_CODE", "HIER_POS", "DESCRIPTION"} <= header_set:
         return "goods_nomenclature"
     return None
 
@@ -346,7 +383,7 @@ def _relationship_key(row: RowPayload) -> MeasureKey:
         _quota_order_number(_text(row, "ORDER_NUM", "ORD_NUMB")),
         _date_text(row.get("START_DATE")),
         _date_text(row.get("END_DATE")),
-        _text(row, "ORIGIN", "ORIGIN_CODE", "GEOGR_AREA"),
+        _text(row, "ORIGIN_CODE", "DEST_CODE", "GEOGR_AREA", "ORIGIN"),
         _text(row, "MEAS_TYPE", "MEAS_TYP_ID"),
     )
 
@@ -365,16 +402,17 @@ def _measure_key(row: RowPayload) -> MeasureKey:
 
 def _text(row: Mapping[str, object], *columns: str) -> str:
     for column in columns:
-        value = row.get(column)
-        if value in (None, ""):
-            continue
-        if isinstance(value, datetime):
-            return value.date().isoformat()
-        if isinstance(value, date):
-            return value.isoformat()
-        text = str(value).strip()
-        if text:
-            return text
+        for candidate in COLUMN_ALIASES.get(column, (column,)):
+            value = row.get(candidate)
+            if value in (None, ""):
+                continue
+            if isinstance(value, datetime):
+                return value.date().isoformat()
+            if isinstance(value, date):
+                return value.isoformat()
+            text = str(value).strip()
+            if text:
+                return text
     return ""
 
 
@@ -398,7 +436,15 @@ def _date_text(value: object) -> str:
     text = str(value).strip()
     if not text:
         return ""
-    for fmt in ("%d/%m/%Y %H:%M", "%d/%m/%Y %H:%M:%S", "%d/%m/%Y", "%Y-%m-%d"):
+    for fmt in (
+        "%d/%m/%Y %H:%M",
+        "%d/%m/%Y %H:%M:%S",
+        "%d/%m/%Y",
+        "%d-%m-%Y %H:%M",
+        "%d-%m-%Y %H:%M:%S",
+        "%d-%m-%Y",
+        "%Y-%m-%d",
+    ):
         try:
             return datetime.strptime(text, fmt).date().isoformat()
         except ValueError:

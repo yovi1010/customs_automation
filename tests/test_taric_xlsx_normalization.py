@@ -80,6 +80,161 @@ def test_taric_xlsx_cli_writes_official_measures_payload(tmp_path: Path) -> None
     assert report_payload["package_summary"]["measure_count"] == 2
 
 
+def test_taric_xlsx_package_accepts_official_baseline_headers(tmp_path: Path) -> None:
+    """May 2026-style baseline headers normalize into official measure records."""
+
+    files = {
+        "Duties Import 01-99.xlsx": (
+            "Duties Import 01-99",
+            [
+                [
+                    "Goods code",
+                    "Add code",
+                    "Order No.",
+                    "Start date",
+                    "End date",
+                    "RED_IND",
+                    "Origin",
+                    "Measure type",
+                    "Legal base",
+                    "Duty",
+                    "Origin code",
+                    "Meas. type code",
+                ],
+                [
+                    "7318156890",
+                    "A123",
+                    "",
+                    "13-05-2026",
+                    "",
+                    "",
+                    "China",
+                    "Anti-dumping duty",
+                    "Regulation 2026/123",
+                    "39.7 % ",
+                    "CN",
+                    "552",
+                ],
+            ],
+        ),
+        "Measure conditions.xlsx": (
+            "Measure conditions",
+            [
+                [
+                    "Goods code",
+                    "Add code",
+                    "Order No.",
+                    "Start date",
+                    "End date",
+                    "Origin code",
+                    "Meas. type code",
+                    "Meas. cond",
+                    "Sequence",
+                    "Certificate",
+                    "Cond. amount",
+                    "Mon. unit",
+                    "Meas. unit",
+                    "Meas. unit qual",
+                    "Meas. action",
+                ],
+                [
+                    "7318156890",
+                    "A123",
+                    "",
+                    "13-05-2026",
+                    "",
+                    "CN",
+                    "552",
+                    "B",
+                    "1",
+                    "L001",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "01",
+                ],
+            ],
+        ),
+        "Measure footnotes.xlsx": (
+            "Measure footnotes",
+            [
+                [
+                    "Goods code",
+                    "Add code",
+                    "Order No.",
+                    "Origin code",
+                    "Start date",
+                    "End date",
+                    "Meas. type code",
+                    "Origin",
+                    "Measure type",
+                    "Footnote",
+                ],
+                [
+                    "7318156890",
+                    "A123",
+                    "",
+                    "CN",
+                    "13-05-2026",
+                    "",
+                    "552",
+                    "China",
+                    "Anti-dumping duty",
+                    "CD001",
+                ],
+            ],
+        ),
+        "Additional codes descriptions.xlsx": (
+            "Additional codes descriptions",
+            [
+                ["Add code", "Language", "Description", "Start date", "Descr. start date", "End date"],
+                ["A123", "EN", "Example Fasteners Ltd", "", "", ""],
+            ],
+        ),
+        "Box 44 codes of the SAD.xlsx": (
+            "Export Worksheet",
+            [
+                [
+                    "Certificate code",
+                    "Language",
+                    "Description",
+                    "Start date",
+                    "Description start date",
+                    "End date",
+                ],
+                ["L001", "EN", "Import licence AGRIM", "", "", ""],
+            ],
+        ),
+        "Footnotes descriptions.xlsx": (
+            "Footnotes descriptions",
+            [
+                ["Footnote", "Language", "Description", "Start date", "Descr. start date", "End date"],
+                ["CD001", "EN", "Anti-dumping footnote", "", "", ""],
+            ],
+        ),
+    }
+    for filename, (sheet_name, rows) in files.items():
+        _write_workbook(tmp_path / filename, sheet_name, rows)
+
+    result = normalize_taric_xlsx_package(tmp_path)
+
+    assert result.report.valid_records == 1
+    assert result.report.condition_count == 1
+    assert result.package_summary.measure_count == 1
+    record = result.records[0]
+    assert record["goods_nomenclature_code"] == "7318156890"
+    assert record["measure_type_id"] == 552
+    assert record["geographical_area_id"] == "CN"
+    assert record["additional_taric_code"] == "A123"
+    assert record["additional_code_description"] == "Example Fasteners Ltd"
+    assert record["valid_from"] == "2026-05-13"
+    assert record["duty_expression"] == "39.7 %"
+    assert record["document_code"] == "L001"
+    assert record["conditions"][0]["description"] == "Import licence AGRIM"
+    assert record["footnotes"][0]["description"] == "Anti-dumping footnote"
+
+
 def _build_taric_xlsx_package(tmp_path: Path) -> Path:
     files = {
         "Measures_20260519_1915.xlsx": (
