@@ -12,6 +12,13 @@ from typing import TYPE_CHECKING, Literal, TypeAlias
 from defusedxml import ElementTree as SafeElementTree
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from customs_assistant.core.taric_risk_matrix import (
+    RESTRICTION_MEASURE_TYPES,
+    TaricMeasureRiskMatrixDecision,
+    TaricMeasureRiskMatrixInput,
+    evaluate_taric_measure_risk,
+)
+
 if TYPE_CHECKING:
     from xml.etree.ElementTree import Element
 
@@ -19,9 +26,7 @@ MeasureMetadataValue: TypeAlias = str | int | float | bool | None | list[object]
 JsonMapping: TypeAlias = Mapping[str, object]
 JsonPath: TypeAlias = str | tuple[str, ...]
 
-ADD_CVD_MEASURE_TYPES = {552, 554}
-QUOTA_MEASURE_TYPES = {122, 123}
-PROHIBITION_MEASURE_TYPES = {277, 410, 430, 477}
+PROHIBITION_MEASURE_TYPES = RESTRICTION_MEASURE_TYPES
 
 STRUCTURED_TARIC_MEASURE_FILES = (
     Path("taric_measures") / "official_measures.json",
@@ -1864,6 +1869,40 @@ def measure_metadata_kind(record: StructuredTaricMeasureRecord) -> Literal["quot
     return "restriction"
 
 
+def measure_risk_matrix_decision(
+    record: StructuredTaricMeasureRecord,
+) -> TaricMeasureRiskMatrixDecision:
+    """Return the shared declaration risk-matrix decision for a TARIC measure.
+
+    Args:
+        record: Structured TARIC measure record.
+
+    Returns:
+        Risk category, severity, review controls, and required review fields.
+
+    Raises:
+        pydantic.ValidationError: If the risk matrix decision cannot be validated.
+    """
+
+    return evaluate_taric_measure_risk(
+        TaricMeasureRiskMatrixInput(
+            measure_type_id=record.measure_type_id,
+            label=measure_label(record),
+            description=record.description,
+            additional_code=normalize_additional_code(record),
+            manufacturer_required=record.manufacturer_required,
+            manufacturer_name=record.manufacturer_name,
+            manufacturer_code=record.manufacturer_code,
+            quota_order_number=record.quota_order_number,
+            document_type_code=primary_document_type_code(record),
+            document_code=primary_document_code(record),
+            document_description=primary_document_description(record),
+            licence_required=record.licence_required or any(condition.licence_required for condition in record.conditions),
+            proof_required=record.proof_required or any(condition.proof_required for condition in record.conditions),
+        )
+    )
+
+
 def is_add_cvd_measure(record: StructuredTaricMeasureRecord) -> bool:
     """Return whether a measure is anti-dumping or countervailing.
 
@@ -1874,13 +1913,7 @@ def is_add_cvd_measure(record: StructuredTaricMeasureRecord) -> bool:
         ``True`` for known ADD/CVD type IDs or labels containing trade-defence terms.
     """
 
-    label = (record.measure_type or "").lower()
-    return bool(
-        record.measure_type_id in ADD_CVD_MEASURE_TYPES
-        or "anti-dumping" in label
-        or "antidumping" in label
-        or "countervailing" in label
-    )
+    return measure_risk_matrix_decision(record).add_cvd_exposure
 
 
 def is_quota_measure(record: StructuredTaricMeasureRecord) -> bool:
@@ -1893,11 +1926,10 @@ def is_quota_measure(record: StructuredTaricMeasureRecord) -> bool:
         ``True`` for known quota type IDs, quota order numbers, or quota labels.
     """
 
-    label = (record.measure_type or "").lower()
-    return bool(record.measure_type_id in QUOTA_MEASURE_TYPES or record.quota_order_number or "quota" in label)
+    return measure_risk_matrix_decision(record).quota_exposure
 
 
-def measure_risk_category(record: StructuredTaricMeasureRecord) -> Literal["add_cvd", "quota", "licence", "restriction", "other"]:
+def measure_risk_category(record: StructuredTaricMeasureRecord) -> str:
     """Return the declaration-facing risk category for a TARIC measure.
 
     Args:
@@ -1907,15 +1939,7 @@ def measure_risk_category(record: StructuredTaricMeasureRecord) -> Literal["add_
         Stable risk category used by review UI and exports.
     """
 
-    if is_add_cvd_measure(record):
-        return "add_cvd"
-    if is_quota_measure(record):
-        return "quota"
-    if licence_required(record):
-        return "licence"
-    if record.measure_type_id in PROHIBITION_MEASURE_TYPES:
-        return "restriction"
-    return "other"
+    return measure_risk_matrix_decision(record).risk_category
 
 
 def normalize_additional_code(record: StructuredTaricMeasureRecord) -> str | None:
@@ -1950,13 +1974,7 @@ def manufacturer_required(record: StructuredTaricMeasureRecord) -> bool:
         ``True`` for ADD/CVD measures or manufacturer-specific additional codes.
     """
 
-    return bool(
-        record.manufacturer_required
-        or is_add_cvd_measure(record)
-        or record.manufacturer_name
-        or record.manufacturer_code
-        or record.additional_code_description
-    )
+    return measure_risk_matrix_decision(record).manufacturer_required
 
 
 def licence_required(record: StructuredTaricMeasureRecord) -> bool:
@@ -1969,22 +1987,7 @@ def licence_required(record: StructuredTaricMeasureRecord) -> bool:
         ``True`` when the record or one of its conditions marks a licence.
     """
 
-    top_level_text = " ".join(
-        text
-        for text in (
-            record.document_type_code,
-            record.document_code,
-            record.document_description,
-            record.description,
-        )
-        if text
-    )
-    return bool(
-        record.licence_required
-        or (record.document_type_code or "").upper() == "L"
-        or _looks_like_licence(top_level_text)
-        or any(condition.licence_required for condition in record.conditions)
-    )
+    return measure_risk_matrix_decision(record).licence_required
 
 
 def proof_required(record: StructuredTaricMeasureRecord) -> bool:
@@ -1997,24 +2000,7 @@ def proof_required(record: StructuredTaricMeasureRecord) -> bool:
         ``True`` when one of the measure conditions signals proof evidence.
     """
 
-    top_level_text = " ".join(
-        text
-        for text in (
-            record.document_type_code,
-            record.document_code,
-            record.document_description,
-            record.description,
-        )
-        if text
-    )
-    return bool(
-        record.proof_required
-        or record.document_code
-        or record.document_type_code
-        or record.licence_required
-        or _looks_like_proof(top_level_text)
-        or any(condition.proof_required for condition in record.conditions)
-    )
+    return measure_risk_matrix_decision(record).proof_required
 
 
 def declaration_review_fields(record: StructuredTaricMeasureRecord) -> list[str]:
@@ -2027,18 +2013,7 @@ def declaration_review_fields(record: StructuredTaricMeasureRecord) -> list[str]
         Stable review-field keys used by batch UI and exports.
     """
 
-    fields: list[str] = []
-    if manufacturer_required(record):
-        fields.append("manufacturer")
-    if manufacturer_required(record) or normalize_additional_code(record):
-        fields.append("additional_taric_code")
-    if record.measure_type_id in QUOTA_MEASURE_TYPES or record.quota_order_number:
-        fields.append("quota_claimed")
-    if licence_required(record) or proof_required(record):
-        fields.append("proof_or_licence_present")
-    if fields or record.measure_type_id in PROHIBITION_MEASURE_TYPES:
-        fields.append("manual_signoff")
-    return list(dict.fromkeys(fields))
+    return list(measure_risk_matrix_decision(record).review_fields)
 
 
 def declaration_review_required(record: StructuredTaricMeasureRecord) -> bool:
@@ -2064,7 +2039,7 @@ def blocked_measure(record: StructuredTaricMeasureRecord) -> bool:
         ``True`` for prohibition/restriction measure types.
     """
 
-    return record.measure_type_id in PROHIBITION_MEASURE_TYPES
+    return measure_risk_matrix_decision(record).blocked
 
 
 def primary_document_code(record: StructuredTaricMeasureRecord) -> str | None:
@@ -2216,6 +2191,7 @@ def normalized_measure_record_payload(
 
     payload = record.model_dump(mode="json", exclude_none=True)
     country_applicability = _country_applicability(record)
+    risk_decision = measure_risk_matrix_decision(record)
     payload["goods_nomenclature_code"] = normalize_measure_code(record.goods_nomenclature_code)
     payload["geographical_area_members"] = country_applicability["members"]
     payload["excluded_countries"] = country_applicability["excluded_countries"]
@@ -2227,15 +2203,21 @@ def normalized_measure_record_payload(
     additional_code = normalize_additional_code(record)
     if additional_code:
         payload["additional_taric_code"] = additional_code
-    payload["add_cvd_exposure"] = is_add_cvd_measure(record)
-    payload["quota_exposure"] = is_quota_measure(record)
-    payload["risk_category"] = measure_risk_category(record)
-    payload["manufacturer_required"] = manufacturer_required(record)
-    payload["licence_required"] = licence_required(record)
-    payload["proof_required"] = proof_required(record)
-    payload["declaration_review_required"] = declaration_review_required(record)
-    payload["blocked_measure"] = blocked_measure(record)
-    review_fields = declaration_review_fields(record)
+    payload["add_cvd_exposure"] = risk_decision.add_cvd_exposure
+    payload["quota_exposure"] = risk_decision.quota_exposure
+    payload["risk_category"] = risk_decision.risk_category
+    payload["risk_severity"] = risk_decision.severity
+    payload["risk_controls"] = risk_decision.controls
+    payload["risk_rationale"] = risk_decision.rationale
+    payload["manufacturer_required"] = risk_decision.manufacturer_required
+    payload["additional_code_required"] = risk_decision.additional_code_required
+    payload["quota_claim_required"] = risk_decision.quota_claim_required
+    payload["licence_required"] = risk_decision.licence_required
+    payload["proof_required"] = risk_decision.proof_required
+    payload["manual_signoff_required"] = risk_decision.manual_signoff_required
+    payload["declaration_review_required"] = bool(risk_decision.review_fields)
+    payload["blocked_measure"] = risk_decision.blocked
+    review_fields = list(risk_decision.review_fields)
     if review_fields:
         payload["review_fields"] = review_fields
 
@@ -2288,7 +2270,7 @@ def build_measure_metadata(
     ]
     source_metadata = _source_metadata_payload(record.source_metadata)
     country_applicability = _country_applicability(record)
-    risk_category = measure_risk_category(record)
+    risk_decision = measure_risk_matrix_decision(record)
     additional_code = normalize_additional_code(record)
     metadata: dict[str, MeasureMetadataValue] = {
         "source_family": "taric_official_measures",
@@ -2299,9 +2281,12 @@ def build_measure_metadata(
         "measure_sid": record.measure_sid,
         "measure_type_id": record.measure_type_id,
         "measure_type": measure_label(record),
-        "risk_category": risk_category,
-        "add_cvd_exposure": is_add_cvd_measure(record),
-        "quota_exposure": is_quota_measure(record),
+        "risk_category": risk_decision.risk_category,
+        "risk_severity": risk_decision.severity,
+        "risk_controls": risk_decision.controls or None,
+        "risk_rationale": risk_decision.rationale,
+        "add_cvd_exposure": risk_decision.add_cvd_exposure,
+        "quota_exposure": risk_decision.quota_exposure,
         "description": record.description,
         "goods_nomenclature_description": record.goods_nomenclature_description,
         "goods_nomenclature_level": record.goods_nomenclature_level,
@@ -2329,7 +2314,8 @@ def build_measure_metadata(
         "additional_code_description": record.additional_code_description,
         "manufacturer_name": record.manufacturer_name,
         "manufacturer_code": record.manufacturer_code,
-        "manufacturer_required": manufacturer_required(record),
+        "manufacturer_required": risk_decision.manufacturer_required,
+        "additional_code_required": risk_decision.additional_code_required,
         "regulation_id": record.regulation_id,
         "regulation_oj_ref": record.regulation_oj_ref,
         "regulation_url": record.regulation_url,
@@ -2341,11 +2327,13 @@ def build_measure_metadata(
         "document_type_code": primary_document_type_code(record),
         "document_code": primary_document_code(record),
         "document_description": primary_document_description(record),
-        "licence_required": licence_required(record),
-        "proof_required": proof_required(record),
-        "declaration_review_required": declaration_review_required(record),
-        "blocked_measure": blocked_measure(record),
-        "review_fields": declaration_review_fields(record) or None,
+        "licence_required": risk_decision.licence_required,
+        "proof_required": risk_decision.proof_required,
+        "quota_claim_required": risk_decision.quota_claim_required,
+        "manual_signoff_required": risk_decision.manual_signoff_required,
+        "declaration_review_required": bool(risk_decision.review_fields),
+        "blocked_measure": risk_decision.blocked,
+        "review_fields": list(risk_decision.review_fields) or None,
         "conditions": conditions or None,
         "condition_document_codes": ", ".join(condition_codes) if condition_codes else None,
         "condition_count": len(record.conditions),
