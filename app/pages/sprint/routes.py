@@ -405,7 +405,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-031",
         title="Classification attribute schema by chapter",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Define chapter/section-specific product attributes that must be collected "
@@ -413,10 +413,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "gender/size, power rating, alcohol strength, packaging, and intended use."
         ),
         notes=(
-            "Implemented typed classification attribute schema registry with curated "
-            "chapter groups and classifier context checklist wiring."
+            "Merged in #225: typed classification attribute schema registry with "
+            "curated chapter groups and classifier context checklist wiring."
         ),
-        branch="ticket-SPR-031",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-032",
@@ -625,7 +625,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-048",
         title="Security and sensitive-data logging audit",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Review logs, exports, uploads, and audit trails for API keys, company names, "
@@ -633,15 +633,15 @@ SPRINT_TASKS: list[SprintTask] = [
             "INFO-level redaction."
         ),
         notes=(
-            "Implemented legacy logging redaction, sanitized UI traceback logging, and "
-            "added regression coverage for sensitive INFO/ERROR output."
+            "Merged in #223: legacy logging redaction, sanitized UI traceback logging, "
+            "and regression coverage for sensitive INFO/ERROR output."
         ),
-        branch="ticket-SPR-048",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-049",
         title="Compliance disclaimer and responsibility model",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Define product wording and UI states that make clear the assistant drafts "
@@ -649,10 +649,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "held by the declarant/broker."
         ),
         notes=(
-            "Implemented reusable advisory-draft responsibility notice across landing, chat, "
-            "and batch workflows; awaiting review."
+            "Merged in #224: reusable advisory-draft responsibility notice across "
+            "landing, chat, and batch workflows."
         ),
-        branch="ticket-SPR-049",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-050",
