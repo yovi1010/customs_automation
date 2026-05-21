@@ -739,6 +739,11 @@ class DocumentReconciler:
         """Extract package and weight facts from one line."""
 
         package_match = self._PACKAGE_RE.search(line)
+        if package_match and package_match.group("type").lower() in {
+            "pcs",
+            "pieces",
+        } and any(marker in line.lower() for marker in ("product", "quantity")):
+            package_match = None
         if package_match and bundle.packages.package_count is None:
             bundle.packages.package_count = self._make_declaration_fact(
                 key="package.package_count",
