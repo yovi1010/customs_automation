@@ -621,7 +621,8 @@ class ContentRepository:
 
     def _origin_chunk_from_row(self, row: sqlite3.Row) -> OriginContentChunk:
         metadata = self._load_json_metadata(row["metadata"])
-        score = row["score"] if "score" in row.keys() else None
+        row_keys = row.keys()
+        score = row["score"] if "score" in row_keys else None
         return OriginContentChunk(
             chunk_id=row["chunk_id"],
             agreement_slug=row["agreement_slug"],

@@ -370,14 +370,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-028",
         title="Resolve UK-EU duplicate PSR diagnostics",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Decide how original TCA PSR rows and Annex 3 updates coexist, then "
             "deduplicate expected warnings while preserving effective dates and citations."
         ),
-        notes="This keeps quality reports useful instead of noisy.",
-        branch="codex/uk-eu-psr-deduplication",
+        notes="Validity-aware PSR revisions now coexist without noisy duplicate range warnings.",
+        branch="ticket-SPR-028",
     ),
     SprintTask(
         ticket_id="SPR-029",
