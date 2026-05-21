@@ -5,7 +5,6 @@ All exceptions are mapped to friendly messages with short correlation IDs.
 """
 
 import re
-from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -81,14 +80,15 @@ class TestLogError:
     """Tests for log_error()."""
 
     def test_logs_traceback_with_correlation_id(self, caplog):
-        """log_error must include the correlation ID and a traceback."""
+        """log_error includes the correlation ID and stack without raw text."""
         try:
             raise ValueError("boom")
         except Exception as exc:
             log_error(exc, "ab12cd")
         assert "ab12cd" in caplog.text
         assert "Traceback" in caplog.text
-        assert "boom" in caplog.text
+        assert "ValueError" in caplog.text
+        assert "boom" not in caplog.text
 
     def test_extra_context(self, caplog):
         """Optional extra_context is included in the log line."""
@@ -120,7 +120,7 @@ class TestFriendlyError:
     def test_user_message_does_not_contain_raw_exception(self):
         """The user-facing message must NOT contain the raw exception text."""
         exc = ValueError("super_secret_api_key=abc123")
-        msg, cid = friendly_error(exc)
+        msg, _cid = friendly_error(exc)
         assert "super_secret_api_key" not in msg
         assert "abc123" not in msg
 
@@ -165,17 +165,9 @@ def _can_import_app_main() -> bool:
         return False
 
 
-@pytest.fixture
-def mock_assistant_process_error():
-    """Mock assistant.process_message to raise a simulated LLM error."""
-    with patch("app.main.assistant") as mock_assist:
-        mock_assist.process_message = MagicMock(side_effect=RuntimeError("openai.RateLimitError(429)"))
-        yield mock_assist
-
-
 @pytest.mark.asyncio
 @pytest.mark.skipif(not _can_import_fasthtml(), reason="Requires fasthtml package")
-async def test_chat_process_does_not_leak_traceback(mock_assistant_process_error):
+async def test_chat_process_does_not_leak_traceback():
     """MVP-102 acceptance test.
 
     When assistant.process_message raises, the response body must contain:
@@ -186,12 +178,6 @@ async def test_chat_process_does_not_leak_traceback(mock_assistant_process_error
     - The raw exception text (e.g. 'openai.RateLimitError')
     - A Python traceback
     """
-    from app.main import get
-
-    # Rebuild the route function reference — in FastHTML the rt-decorated
-    # function is the same name.  We call the /chat/process/{msg_id} handler.
-    route = get.__wrapped__ if hasattr(get, "__wrapped__") else get
-
     # We cannot call the route directly without a real FastHTML test client,
     # so we test the *response components* produced by the error path.
     # The actual route logic is reproduced below, using the same helpers.

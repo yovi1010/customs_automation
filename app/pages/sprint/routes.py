@@ -622,14 +622,17 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-048",
         title="Security and sensitive-data logging audit",
-        status=SprintStatus.READY,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Review logs, exports, uploads, and audit trails for API keys, company names, "
             "invoice values, supplier data, and commercially sensitive snippets; enforce "
             "INFO-level redaction."
         ),
-        notes="Ready wave 1: mandatory before real customer documents are processed.",
+        notes=(
+            "Implemented legacy logging redaction, sanitized UI traceback logging, and "
+            "added regression coverage for sensitive INFO/ERROR output."
+        ),
         branch="ticket-SPR-048",
     ),
     SprintTask(

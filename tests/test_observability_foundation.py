@@ -16,6 +16,7 @@ from customs_assistant.observability import (
     emit_event,
     health_registry,
     redact_mapping,
+    redact_text,
 )
 
 
@@ -37,6 +38,22 @@ def test_redaction_removes_sensitive_commercial_metadata() -> None:
     assert redacted["operator_email"] == REDACTED
     assert redacted["measure_type"] == "552"
     assert redacted["line_count"] == 3
+
+
+def test_redact_text_masks_sensitive_free_text() -> None:
+    """Free-text redaction catches common PII, credential, and value patterns."""
+
+    redacted = redact_text(
+        "Acme Imports Ltd invoice value 50000 EUR for broker@example.com "
+        "with api_key=sk-test-1234567890abcdef and supplier=Hidden Factory"
+    )
+
+    assert "Acme Imports" not in redacted
+    assert "50000" not in redacted
+    assert "broker@example.com" not in redacted
+    assert "sk-test" not in redacted
+    assert "Hidden Factory" not in redacted
+    assert REDACTED in redacted
 
 
 def test_build_event_uses_config_and_context_without_raw_metadata() -> None:

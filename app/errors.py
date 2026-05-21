@@ -10,6 +10,8 @@ import logging
 import traceback
 import uuid
 
+from customs_assistant.observability import REDACTED, redact_text
+
 logger = logging.getLogger(__name__)
 
 #: User-facing messages keyed by exception type.
@@ -60,7 +62,7 @@ def log_error(
     logger_instance: logging.Logger | None = None,
     extra_context: str | None = None,
 ) -> None:
-    """Log the full exception with a correlation ID.
+    """Log a sanitized exception traceback with a correlation ID.
 
     Args:
         exc: The exception that was raised.
@@ -69,10 +71,20 @@ def log_error(
         extra_context: Optional extra context string (e.g. endpoint path).
     """
     log = logger_instance or logger
-    tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-    ctx = f" [{extra_context}]" if extra_context else ""
+    frames = traceback.extract_tb(exc.__traceback__)
+    stack = "\n".join(
+        f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}'
+        for frame in frames
+    )
+    tb = f"Traceback (most recent call last):\n{stack}" if stack else "Traceback unavailable"
+    ctx = f" [{redact_text(extra_context)}]" if extra_context else ""
     log.error(
-        f"Error code: {correlation_id}{ctx}\n{tb}",
+        "Error code: %s%s\n%s: %s\n%s",
+        correlation_id,
+        ctx,
+        type(exc).__name__,
+        REDACTED,
+        tb,
     )
 
 
