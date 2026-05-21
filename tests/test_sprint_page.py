@@ -60,6 +60,32 @@ def test_sprint_page_contains_outstanding_content_tickets():
         assert title in html
 
 
+def test_sprint_page_contains_declaration_flow_and_observability_tickets():
+    """The board should seed the declaration workflow and remote observability work."""
+
+    html = str(render_sprint_page())
+
+    expected_titles = [
+        "Ideal flow step 1: declaration document intake",
+        "Ideal flow step 2: shipment fact extraction",
+        "Ideal flow step 3: normalize declaration line items",
+        "Ideal flow step 4: classify lines with reviewer workbench",
+        "Ideal flow step 5: enrich lines with TARIC measures",
+        "Ideal flow step 6: origin preference determination",
+        "Ideal flow step 7: valuation and duty worksheet",
+        "Ideal flow step 8: declaration completeness resolver",
+        "Ideal flow step 9: human approval and exception queue",
+        "Ideal flow step 10: declaration-ready export",
+        "Ideal flow step 11: filing handoff adapters",
+        "Competitive positioning pilot package",
+        "Observability module foundation",
+        "Step-level telemetry for declaration workflow",
+        "Remote operations dashboard and alerts",
+    ]
+    for title in expected_titles:
+        assert title in html
+
+
 def test_sprint_login_renders_owner_password_gate():
     """The sprint board should have an owner-only password gate."""
 

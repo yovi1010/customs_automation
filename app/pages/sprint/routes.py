@@ -662,6 +662,263 @@ SPRINT_TASKS: list[SprintTask] = [
         notes="Use findings to decide whether Product Master, Batch Review, or Origin Qualification is the next wedge.",
         branch="master",
     ),
+    SprintTask(
+        ticket_id="SPR-051",
+        title="Ideal flow step 1: declaration document intake",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Build a batch declaration intake workspace that accepts invoices, packing "
+            "lists, transport documents, certificates, supplier declarations, BOMs, "
+            "catalog spreadsheets, and product-master exports; store each file with "
+            "checksum, source type, upload actor, job ID, and immutable evidence lineage."
+        ),
+        notes=(
+            "Competitive positioning: match AI-native intake tools while differentiating "
+            "with customs-specific evidence lineage from the first upload."
+        ),
+        branch="codex/declaration-intake-workspace",
+    ),
+    SprintTask(
+        ticket_id="SPR-052",
+        title="Ideal flow step 2: shipment fact extraction",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Extract structured shipment, party, package, transport, invoice, currency, "
+            "incoterm, country, reference-number, and goods facts into typed Pydantic "
+            "models; attach confidence, page/row anchors, contradictions, and missing "
+            "source warnings for every extracted declaration fact."
+        ),
+        notes=(
+            "Competitive positioning: brokers need reviewable extraction, not a black-box "
+            "document parser; every field should be traceable back to evidence."
+        ),
+        branch="codex/declaration-fact-extraction",
+    ),
+    SprintTask(
+        ticket_id="SPR-053",
+        title="Ideal flow step 3: normalize declaration line items",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Reconcile extracted goods rows into declaration line items with SKU, "
+            "description, quantity, net/gross mass, packages, value, currency, origin, "
+            "supplier, document references, duplicate detection, split/merge controls, "
+            "and product-master matching."
+        ),
+        notes=(
+            "Competitive positioning: repeated importers buy speed through line reuse, "
+            "catalog matching, and fewer manual spreadsheet corrections."
+        ),
+        branch="codex/declaration-line-normalization",
+    ),
+    SprintTask(
+        ticket_id="SPR-054",
+        title="Ideal flow step 4: classify lines with reviewer workbench",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Run classification per normalized line, show candidate TARIC codes with "
+            "GIR reasoning, chapter attributes, legal notes, BTI/ECJ context, confidence, "
+            "required clarifications, and a reviewer decision record before any line can "
+            "advance to declaration approval."
+        ),
+        notes=(
+            "Competitive positioning: incumbents manage declarations; this product must "
+            "win trust by making classification reasoning faster to review than doing it manually."
+        ),
+        branch="codex/declaration-classification-workbench",
+    ),
+    SprintTask(
+        ticket_id="SPR-055",
+        title="Ideal flow step 5: enrich lines with TARIC measures",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Fetch current TARIC measures for each approved code and country context, "
+            "then surface MFN duty, preferential opportunities, ADD/CVD exposure, quotas, "
+            "licences, certificates, prohibitions, restrictions, suspensions, additional "
+            "codes, validity dates, and blocking review actions."
+        ),
+        notes=(
+            "Competitive positioning: move beyond filing-form automation by warning users "
+            "why a declaration may be blocked before submission."
+        ),
+        branch="codex/declaration-taric-enrichment",
+    ),
+    SprintTask(
+        ticket_id="SPR-056",
+        title="Ideal flow step 6: origin preference determination",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Evaluate preferential origin per line using agreement selection, source "
+            "country, destination market, PSR matching, BOM inputs, supplier declarations, "
+            "cumulation, direct transport, proof type, and deterministic pass/fail/missing "
+            "evidence states with treaty citations."
+        ),
+        notes=(
+            "Competitive positioning: origin should be a measurable qualification checklist, "
+            "not only a generated explanation."
+        ),
+        branch="codex/declaration-origin-preference",
+    ),
+    SprintTask(
+        ticket_id="SPR-057",
+        title="Ideal flow step 7: valuation and duty worksheet",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Create a declaration valuation worksheet that applies the UCC Article 70-74 "
+            "cascade, incoterm adjustments, assists, royalties, commissions, freight, "
+            "insurance, deductions, related-party flags, ECB currency conversion, duty "
+            "expressions, and reviewer overrides per line and shipment."
+        ),
+        notes=(
+            "Competitive positioning: declaration preparation becomes valuable when duty "
+            "exposure and valuation assumptions are transparent before filing."
+        ),
+        branch="codex/declaration-valuation-worksheet",
+    ),
+    SprintTask(
+        ticket_id="SPR-058",
+        title="Ideal flow step 8: declaration completeness resolver",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Map normalized shipment and line facts to a declaration field checklist, "
+            "show missing or contradictory data, group blockers by responsible role, "
+            "generate targeted follow-up questions, and prevent approval until required "
+            "fields and evidence gates are satisfied or explicitly waived."
+        ),
+        notes=(
+            "Competitive positioning: customs teams need exception management and field "
+            "readiness, especially before handing work to a broker or filing system."
+        ),
+        branch="codex/declaration-completeness-resolver",
+    ),
+    SprintTask(
+        ticket_id="SPR-059",
+        title="Ideal flow step 9: human approval and exception queue",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Implement reviewer queues for prepared, needs-info, blocked, approved, "
+            "rejected, superseded, and ready-for-export declarations; require reviewer "
+            "signoff for classification, origin, valuation, TARIC measures, waivers, "
+            "and final declaration readiness."
+        ),
+        notes=(
+            "Competitive positioning: market the workflow as controlled AI-assisted "
+            "preparation with customs experts in the loop, not autonomous filing."
+        ),
+        branch="codex/declaration-human-approval-queue",
+    ),
+    SprintTask(
+        ticket_id="SPR-060",
+        title="Ideal flow step 10: declaration-ready export",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Generate declaration-ready exports including Excel, CSV, audit JSON, broker "
+            "handoff packages, EUCDM-aligned field maps, SAD/CDS-ready data shapes where "
+            "applicable, and an evidence dossier with content versions, citations, reviewer "
+            "decisions, and unresolved assumptions."
+        ),
+        notes=(
+            "Competitive positioning: start with high-quality handoff packages before "
+            "competing directly with certified filing systems."
+        ),
+        branch="codex/declaration-ready-export",
+    ),
+    SprintTask(
+        ticket_id="SPR-061",
+        title="Ideal flow step 11: filing handoff adapters",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Design connector boundaries for broker software, customs declaration systems, "
+            "ERP exports, and future national filing APIs; support outbound payloads, "
+            "submission status import, broker comments, correction loops, and filed-reference "
+            "capture without making direct filing a launch dependency."
+        ),
+        notes=(
+            "Competitive positioning: wedge into existing broker/importer operations as "
+            "the preparation and audit layer, then expand toward integrations."
+        ),
+        branch="codex/declaration-filing-handoff-adapters",
+    ),
+    SprintTask(
+        ticket_id="SPR-062",
+        title="Competitive positioning pilot package",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Package the declaration workflow for pilot customers with ideal ICPs, sample "
+            "document sets, benchmark scenarios, success metrics, pricing hypotheses, "
+            "liability language, broker/importer handoff expectations, and a demo path "
+            "that proves time saved, error reduction, and audit readiness."
+        ),
+        notes=(
+            "Target small and mid-sized EU/UK brokers, importers with repeated SKUs, "
+            "freight-forwarder customs desks, and trade-compliance consultants before "
+            "large SAP GTS-heavy enterprises."
+        ),
+        branch="codex/competitive-positioning-pilot",
+    ),
+    SprintTask(
+        ticket_id="SPR-063",
+        title="Observability module foundation",
+        status=SprintStatus.READY,
+        owner="Codex",
+        description=(
+            "Create src/customs_assistant/observability/ with typed event models, trace "
+            "IDs, job IDs, document IDs, line IDs, correlation IDs, structured logging, "
+            "redaction helpers, metrics counters, duration timers, health probes, and "
+            "configuration via get_config() for local and remote deployments."
+        ),
+        notes=(
+            "Remote hosting requirement: every declaration step must produce safe, "
+            "searchable telemetry without logging PII, invoice values, supplier names, "
+            "or raw commercial documents at INFO level."
+        ),
+        branch="codex/observability-module-foundation",
+    ),
+    SprintTask(
+        ticket_id="SPR-064",
+        title="Step-level telemetry for declaration workflow",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Instrument ideal-flow steps 1-11 with start, success, retry, fallback, "
+            "blocked, human-review, export, and failure events; record LLM provider, "
+            "model family, retrieval source counts, TARIC content version, confidence "
+            "bands, latency, token/cost estimates, and exception class per step."
+        ),
+        notes=(
+            "Operational value: on remote machines, support per-job debugging, stuck-step "
+            "alerts, SLA reporting, and customer-safe support diagnostics."
+        ),
+        branch="codex/declaration-step-telemetry",
+    ),
+    SprintTask(
+        ticket_id="SPR-065",
+        title="Remote operations dashboard and alerts",
+        status=SprintStatus.BACKLOG,
+        owner="Codex",
+        description=(
+            "Add an authenticated operations view for remote deployments showing live "
+            "batch jobs, step progress, queue depth, error rates, blocked declarations, "
+            "content bundle version, stale-data warnings, worker health, last heartbeat, "
+            "and alert hooks for failed or stuck declaration steps."
+        ),
+        notes=(
+            "Competitive positioning: reliability and transparent support operations are "
+            "part of the product, especially for brokers using the tool daily."
+        ),
+        branch="codex/remote-operations-dashboard",
+    ),
 ]
 
 
