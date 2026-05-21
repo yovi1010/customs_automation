@@ -651,15 +651,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-050",
         title="Customer discovery validation plan",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Interview customs brokers, import compliance managers, e-commerce operators, "
             "freight forwarders, and consultants to validate the two workflows, top pain "
             "points, trust requirements, pricing signals, and must-have integrations."
         ),
-        notes="Use findings to decide whether Product Master, Batch Review, or Origin Qualification is the next wedge.",
-        branch="master",
+        notes="Discovery plan now defines personas, questions, scoring, thresholds, and synthesis outputs.",
+        branch="ticket-SPR-050",
     ),
     SprintTask(
         ticket_id="SPR-051",
