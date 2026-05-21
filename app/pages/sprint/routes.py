@@ -84,14 +84,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-006",
         title="Load full TARIC baseline database export",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Accept the complete TARIC Excel database package and parse all baseline tables into "
             "a normalized local staging state."
         ),
-        notes="Full baseline XLSX folders now stage into normalized table-level JSON with diagnostics.",
-        branch="ticket-SPR-006",
+        notes="Merged in PR #213; baseline XLSX folders now stage into normalized table-level JSON.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-007",
