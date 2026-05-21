@@ -275,7 +275,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-021",
         title="Authoritative TARIC relationship joins",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Complete relationship joins across goods nomenclature, measures, "
@@ -283,11 +283,11 @@ SPRINT_TASKS: list[SprintTask] = [
             "areas, additional codes, quota order numbers, and declarability."
         ),
         notes=(
-            "Implemented canonical TARIC XLSX joins for goods nomenclature, "
+            "Merged in PR #226; implemented canonical TARIC XLSX joins for goods nomenclature, "
             "declarability, geographical areas, conditions, footnotes, "
             "certificates, regulations, additional codes, and quotas."
         ),
-        branch="ticket-SPR-021",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-022",
@@ -318,7 +318,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-024",
         title="Declaration measure risk matrix",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Map official TARIC measure types into stable risk categories and review "
@@ -326,10 +326,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "licences, certificates, surveillance, additional codes, and manual signoff."
         ),
         notes=(
-            "Implemented shared TARIC risk matrix with stable categories, review "
+            "Merged in PR #227; implemented shared TARIC risk matrix with stable categories, review "
             "controls, blocker severity, and duty-service/normalizer wiring."
         ),
-        branch="ticket-SPR-024",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-025",
@@ -677,7 +677,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-051",
         title="Ideal flow step 1: declaration document intake",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Build a batch declaration intake workspace that accepts invoices, packing "
@@ -686,11 +686,11 @@ SPRINT_TASKS: list[SprintTask] = [
             "checksum, source type, upload actor, job ID, and immutable evidence lineage."
         ),
         notes=(
-            "Implemented declaration intake lineage for batch uploads: checksum, "
+            "Merged in PR #229; implemented declaration intake lineage for batch uploads: checksum, "
             "source type, upload actor, intake job, evidence ID, and immutable "
             "lineage JSON."
         ),
-        branch="ticket-SPR-051",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-052",
@@ -900,7 +900,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-064",
         title="Step-level telemetry for declaration workflow",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Instrument ideal-flow steps 1-11 with start, success, retry, fallback, "
@@ -909,10 +909,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "bands, latency, token/cost estimates, and exception class per step."
         ),
         notes=(
-            "Implemented typed declaration step telemetry helpers with safe metadata redaction, "
+            "Merged in PR #228; implemented typed declaration step telemetry helpers with safe metadata redaction, "
             "token/cost preservation, counters, duration observations, and focused tests."
         ),
-        branch="ticket-SPR-064",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-065",
