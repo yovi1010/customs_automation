@@ -405,14 +405,17 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-031",
         title="Classification attribute schema by chapter",
-        status=SprintStatus.READY,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Define chapter/section-specific product attributes that must be collected "
             "for reliable classification, such as material, function, composition, "
             "gender/size, power rating, alcohol strength, packaging, and intended use."
         ),
-        notes="Ready wave 1: contract-first classification work that can proceed independently.",
+        notes=(
+            "Implemented typed classification attribute schema registry with curated "
+            "chapter groups and classifier context checklist wiring."
+        ),
         branch="ticket-SPR-031",
     ),
     SprintTask(

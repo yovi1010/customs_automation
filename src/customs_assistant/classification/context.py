@@ -7,6 +7,7 @@ import json
 import logging
 from pathlib import Path
 
+from customs_assistant.classification.attribute_schema import AttributeSchemaRegistry, normalize_chapter
 from customs_assistant.core.config import get_classification_config
 from customs_assistant.core.llm_providers import get_llm_provider
 
@@ -19,7 +20,7 @@ class ContextEngine:
     Uses hierarchical retrieval - only loads notes for relevant chapters.
     """
 
-    def __init__(self, data_path: str = None):
+    def __init__(self, data_path: str | None = None):
         """Initialize with path to data directory."""
         if data_path:
             self.data_path = Path(data_path)
@@ -29,6 +30,7 @@ class ContextEngine:
 
         self.hs_data: dict = {}
         self.cn_data: dict = {}
+        self.attribute_schema_registry = AttributeSchemaRegistry()
         self._load_data()
 
     def _find_data_path(self) -> Path:
@@ -54,7 +56,7 @@ class ContextEngine:
             hs_path = self.data_path / "HS_expl_notes" / "parser" / "customs_hierarchy.json"
 
         if hs_path.exists():
-            with open(hs_path, encoding='utf-8') as f:
+            with open(hs_path, encoding="utf-8") as f:
                 self.hs_data = json.load(f)
             logger.info(f"Loaded HS notes from {hs_path}")
         else:
@@ -66,7 +68,7 @@ class ContextEngine:
             cn_path = self.data_path / "CN_expl_notes" / "cn_notes_parsed.json"
 
         if cn_path.exists():
-            with open(cn_path, encoding='utf-8') as f:
+            with open(cn_path, encoding="utf-8") as f:
                 self.cn_data = json.load(f)
             logger.info(f"Loaded CN notes from {cn_path}")
         else:
@@ -143,10 +145,10 @@ class ContextEngine:
     def get_chapter_context(self, chapter_numbers: list[str]) -> str:
         """
         Get HS notes for specific chapters.
-        
+
         Args:
             chapter_numbers: List of 2-digit chapter codes, e.g., ["02", "05"]
-            
+
         Returns:
             Formatted context string with legal and explanatory notes
         """
@@ -155,14 +157,11 @@ class ContextEngine:
 
         context_parts = []
 
-        # Collect all chapters from sections and root level
-        all_chapters_with_context = []
         for item in self.hs_data:
             if not isinstance(item, dict):
                 continue
 
             chapters_to_check = []
-            section_info = item.get("roman_id", "N/A")
 
             if "chapters" in item:
                 chapters_to_check = item.get("chapters", [])
@@ -214,10 +213,10 @@ class ContextEngine:
     def get_cn_context(self, hs_code_prefix: str) -> str:
         """
         Get CN explanatory notes for a specific HS code prefix.
-        
+
         Args:
             hs_code_prefix: 4 or 6 digit HS code prefix
-            
+
         Returns:
             CN notes for codes matching that prefix
         """
@@ -241,7 +240,9 @@ class ContextEngine:
 
         return "\n".join(notes)
 
-    async def identify_chapters_via_llm(self, description: str, material: str | None = None, intended_use: str | None = None) -> list[str] | None:
+    async def identify_chapters_via_llm(
+        self, description: str, material: str | None = None, intended_use: str | None = None
+    ) -> list[str] | None:
         """
         Use LLM to identify the most likely HS chapters for a product.
 
@@ -271,12 +272,18 @@ Use: {intended_use or "Not specified"}"""
                 prompt=prompt,
                 system="You are a customs classification expert. Return only a JSON array of 2-digit HS chapters.",
                 temperature=0.0,
-                max_tokens=50
+                max_tokens=50,
             )
 
             if isinstance(result, list):
-                # Ensure all elements are 2-digit strings
-                chapters = [str(c).zfill(2) for c in result if str(c).isdigit()]
+                chapters = []
+                for candidate in result:
+                    try:
+                        chapter = normalize_chapter(str(candidate))
+                    except ValueError:
+                        continue
+                    if chapter not in chapters:
+                        chapters.append(chapter)
                 return chapters[:5] if chapters else None
 
             return None
@@ -288,10 +295,10 @@ Use: {intended_use or "Not specified"}"""
         """
         Quick heuristic to identify likely chapters from item description.
         Uses keyword matching - no LLM call needed.
-        
+
         Args:
             description: Item description
-            
+
         Returns:
             List of 2-digit chapter codes
         """
@@ -410,7 +417,9 @@ Use: {intended_use or "Not specified"}"""
 
         return matched_chapters[:5]  # Limit to 5 chapters max
 
-    async def get_classification_context(self, description: str, material: str | None = None, intended_use: str | None = None) -> str:
+    async def get_classification_context(
+        self, description: str, material: str | None = None, intended_use: str | None = None
+    ) -> str:
         """
         Get complete context for classification.
         Combines section notes + relevant chapter HS notes + CN notes.
@@ -444,8 +453,7 @@ Use: {intended_use or "Not specified"}"""
         # Append truncation warning if any sections were truncated
         if truncation_warnings:
             warning_msg = (
-                "\n\n⚠️ LEGAL NOTES TRUNCATED — not all section notes could be included. "
-                "Verify exclusions manually."
+                "\n\n⚠️ LEGAL NOTES TRUNCATED — not all section notes could be included. Verify exclusions manually."
             )
             if parts:
                 parts[-1] += warning_msg
@@ -457,6 +465,10 @@ Use: {intended_use or "Not specified"}"""
         if chapter_context:
             parts.append("# HS Explanatory Notes\n" + chapter_context)
 
+        attribute_schema_context = self.attribute_schema_registry.format_schema_context(chapters)
+        if attribute_schema_context:
+            parts.append(attribute_schema_context)
+
         # CN notes for refinement (6→8 digits)
         # We'll add these after initial classification when we know the heading
 
@@ -465,10 +477,10 @@ Use: {intended_use or "Not specified"}"""
     def get_cn_refinement_context(self, hs_code_6: str) -> str:
         """
         Get CN notes for refining 6-digit to 8-digit code.
-        
+
         Args:
             hs_code_6: 6-digit HS code
-            
+
         Returns:
             CN notes context for 6→8 digit refinement
         """
