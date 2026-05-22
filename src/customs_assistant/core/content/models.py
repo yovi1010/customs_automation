@@ -23,6 +23,12 @@ class ContentManifest(BaseModel):
         origin_vector_index_path: Optional local vector index path.
         origin_vector_index_checksum: Optional checksum for the vector index manifest.
         origin_vector_index_version: Optional vector index version label.
+        source_document_count: Number of source documents loaded into the bundle.
+        nomenclature_node_count: Number of loaded nomenclature nodes.
+        explanatory_note_count: Number of loaded explanatory notes.
+        taric_measure_count: Number of loaded TARIC measure rows.
+        trade_agreement_count: Number of loaded trade agreement rows.
+        row_counts: Runtime SQLite row counts captured at build time.
     """
 
     corpus_version: str
@@ -36,6 +42,12 @@ class ContentManifest(BaseModel):
     origin_vector_index_path: str | None = None
     origin_vector_index_checksum: str | None = None
     origin_vector_index_version: str | None = None
+    source_document_count: int = 0
+    nomenclature_node_count: int = 0
+    explanatory_note_count: int = 0
+    taric_measure_count: int = 0
+    trade_agreement_count: int = 0
+    row_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class AgreementCoverage(BaseModel):

@@ -33,6 +33,21 @@ SCHEMA_VERSION = "2"
 ORIGIN_CHUNK_MAX_CHARS = 1800
 ORIGIN_CHUNK_OVERLAP_CHARS = 180
 
+CONTENT_ROW_COUNT_TABLES = (
+    "content_manifest",
+    "source_documents",
+    "nomenclature_nodes",
+    "explanatory_notes",
+    "taric_measures",
+    "trade_agreements",
+    "agreement_aliases",
+    "agreement_articles",
+    "origin_psr_rules",
+    "origin_core_rules",
+    "origin_content_chunks",
+    "origin_content_chunks_fts",
+)
+
 DEFAULT_AGREEMENT_ALIASES: dict[str, tuple[str, ...]] = {
     "pem_2023": (
         "pem",
@@ -119,6 +134,12 @@ def build_content_bundle(
         ),
         "origin_vector_index_checksum": origin_vector_index_checksum,
         "origin_vector_index_version": origin_vector_index_version,
+        "source_document_count": 0,
+        "nomenclature_node_count": 0,
+        "explanatory_note_count": 0,
+        "taric_measure_count": 0,
+        "trade_agreement_count": 0,
+        "row_counts": {},
         "db_path": str(db_path),
     }
 
@@ -340,12 +361,18 @@ def _refresh_manifest_counts(
     conn: sqlite3.Connection,
     payload: dict[str, object],
 ) -> None:
-    payload["origin_chunk_count"] = int(
-        conn.execute("SELECT COUNT(*) FROM origin_content_chunks").fetchone()[0]
-    )
-    payload["origin_fts_count"] = int(
-        conn.execute("SELECT COUNT(*) FROM origin_content_chunks_fts").fetchone()[0]
-    )
+    row_counts = {
+        table: int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+        for table in CONTENT_ROW_COUNT_TABLES
+    }
+    payload["row_counts"] = row_counts
+    payload["source_document_count"] = row_counts["source_documents"]
+    payload["nomenclature_node_count"] = row_counts["nomenclature_nodes"]
+    payload["explanatory_note_count"] = row_counts["explanatory_notes"]
+    payload["taric_measure_count"] = row_counts["taric_measures"]
+    payload["trade_agreement_count"] = row_counts["trade_agreements"]
+    payload["origin_chunk_count"] = row_counts["origin_content_chunks"]
+    payload["origin_fts_count"] = row_counts["origin_content_chunks_fts"]
 
 
 def _insert_source_documents(

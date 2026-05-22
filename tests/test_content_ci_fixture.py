@@ -1,5 +1,6 @@
 """Tests for the cloud-safe regulatory content CI fixture."""
 
+import json
 from pathlib import Path
 
 from customs_assistant.core.content.builder import build_content_bundle
@@ -47,6 +48,7 @@ def test_ci_fixture_builds_a_valid_content_bundle(tmp_path: Path) -> None:
     assert diagnostics.origin_chunk_count is not None
     assert diagnostics.origin_fts_count == diagnostics.origin_chunk_count
     assert diagnostics.row_counts["origin_content_chunks"] == diagnostics.origin_chunk_count
+    assert diagnostics.manifest_row_counts["taric_measures"] == diagnostics.row_counts["taric_measures"]
     assert diagnostics.blocking_issue_count == 0
     assert diagnostics.source_checksum_checks
     assert diagnostics.agreement_coverage
@@ -54,3 +56,6 @@ def test_ci_fixture_builds_a_valid_content_bundle(tmp_path: Path) -> None:
     assert diagnostics.taric_measure_coverage.total_measure_count >= 1
     assert diagnostics.taric_measure_coverage.add_cvd_count >= 1
     assert diagnostics.taric_measure_coverage.quota_count >= 1
+
+    manifest_payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest_payload["taric_measure_count"] == diagnostics.row_counts["taric_measures"]

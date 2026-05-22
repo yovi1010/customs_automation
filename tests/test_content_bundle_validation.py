@@ -93,11 +93,14 @@ def test_validate_content_bundle_flags_manifest_and_vector_mismatches(tmp_path: 
     manifest["origin_chunk_count"] = 99
     manifest["origin_fts_count"] = 1
     manifest["origin_vector_index_path"] = "missing-chroma"
+    manifest["row_counts"] = {"taric_measures": 99}
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
     diagnostics = validate_content_bundle(db_path, manifest_path, data_dir=data_dir)
 
     assert diagnostics.ok is False
+    assert diagnostics.manifest_row_counts["taric_measures"] == 99
     assert diagnostics.vector_index_check.exists is False
     assert any("origin_chunk_count" in error for error in diagnostics.errors)
+    assert any("row_counts.taric_measures" in error for error in diagnostics.errors)
     assert any("vector index" in error for error in diagnostics.errors)
