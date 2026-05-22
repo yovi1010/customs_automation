@@ -18,6 +18,25 @@ python tools/content_ingest/gold/build_production_content.py `
   --diagnostics content-production-diagnostics.json
 ```
 
+When a normalized TARIC baseline and daily publications are available, let the
+production wrapper rebuild the current-state measures before building the
+SQLite bundle:
+
+```powershell
+python tools/content_ingest/gold/build_production_content.py `
+  --data-dir src/customs_assistant/data `
+  --output-dir src/customs_assistant/data/regulatory_content `
+  --taric-baseline "C:\path\to\baseline-or-full-export" `
+  --taric-delta "C:\path\to\TARIC_20260520_1915.zip" `
+  --taric-delta "C:\path\to\TARIC_20260521_1915.zip" `
+  --corpus-version production-local-YYYYMMDD `
+  --diagnostics content-production-diagnostics.json
+```
+
+This writes `src/customs_assistant/data/taric_measures/official_measures.json`,
+rebuilds `content.db`, refreshes manifest row counts, and includes replay
+diagnostics under `taric_state_replay` in the production diagnostics JSON.
+
 If a Chroma origin vector index has been built separately, record it in the
 manifest while keeping exact SQLite + FTS retrieval mandatory:
 

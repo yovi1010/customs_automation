@@ -162,6 +162,7 @@ class ContentBundleDiagnostics(BaseModel):
         origin_vector_index_checksum: Optional vector index checksum from the manifest.
         origin_vector_index_version: Optional vector index version from the manifest.
         row_counts: SQLite row counts for validated runtime tables.
+        manifest_row_counts: Runtime row counts captured in the manifest.
         agreement_coverage: Per-agreement origin coverage diagnostics.
         taric_measure_coverage: TARIC measure coverage diagnostics.
         vector_index_check: Optional vector index health check.
@@ -183,6 +184,7 @@ class ContentBundleDiagnostics(BaseModel):
     origin_vector_index_checksum: str | None = None
     origin_vector_index_version: str | None = None
     row_counts: dict[str, int] = Field(default_factory=dict)
+    manifest_row_counts: dict[str, int] = Field(default_factory=dict)
     agreement_coverage: list[AgreementCoverageDiagnostic] = Field(default_factory=list)
     taric_measure_coverage: TaricMeasureCoverageDiagnostic = Field(
         default_factory=TaricMeasureCoverageDiagnostic
@@ -253,6 +255,7 @@ def validate_content_bundle(
         diagnostics.origin_vector_index_version = _optional_text(
             manifest_payload.get("origin_vector_index_version")
         )
+        diagnostics.manifest_row_counts = _manifest_row_counts(manifest_payload)
         diagnostics.vector_index_check = _validate_vector_index(
             diagnostics.origin_vector_index_path,
             diagnostics.origin_vector_index_checksum,
@@ -559,7 +562,27 @@ def _validate_manifest_count_consistency(
         )
     if chunk_rows is not None and fts_rows is not None and chunk_rows != fts_rows:
         errors.append("Origin chunk and FTS row counts do not match")
+    for table, manifest_count in sorted(diagnostics.manifest_row_counts.items()):
+        actual_count = diagnostics.row_counts.get(table)
+        if actual_count is None or manifest_count == actual_count:
+            continue
+        errors.append(f"Manifest row_counts.{table} does not match {table} row count")
     return errors
+
+
+def _manifest_row_counts(manifest_payload: Mapping[str, object]) -> dict[str, int]:
+    counts = manifest_payload.get("row_counts")
+    if not isinstance(counts, Mapping):
+        return {}
+
+    normalized: dict[str, int] = {}
+    for table, value in counts.items():
+        if not isinstance(table, str):
+            continue
+        parsed = _optional_int(value)
+        if parsed is not None:
+            normalized[table] = parsed
+    return normalized
 
 
 def _has_columns(conn: sqlite3.Connection, table: str, required: set[str]) -> bool:
