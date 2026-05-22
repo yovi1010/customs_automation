@@ -876,6 +876,222 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
     )
 
 
+def _classification_workbench_data(item_data: dict[str, object]) -> dict[str, object]:
+    """Return declaration classification workbench data for an item."""
+
+    raw_workbench = item_data.get("classification_workbench")
+    if isinstance(raw_workbench, dict):
+        return raw_workbench
+    model_dump = getattr(raw_workbench, "model_dump", None)
+    if callable(model_dump):
+        return cast("dict[str, object]", model_dump())
+
+    taric_code = _text_value(item_data, "taric_code")
+    if not taric_code or taric_code == "N/A":
+        return {}
+
+    candidates: list[dict[str, object]] = [
+        {
+            "rank": 1,
+            "taric_code": taric_code,
+            "description": _text_value_any(item_data, "taric_description", "description"),
+            "source": "model_primary",
+            "reasoning": _text_value(item_data, "classification_reasoning"),
+            "selected": True,
+        }
+    ]
+    alternatives = item_data.get("alternatives")
+    if isinstance(alternatives, list):
+        for raw_alternative in alternatives:
+            alternative = _item_to_dict(raw_alternative)
+            code = _text_value(alternative, "code")
+            if not code:
+                continue
+            candidates.append(
+                {
+                    "rank": len(candidates) + 1,
+                    "taric_code": code,
+                    "description": _text_value(alternative, "description"),
+                    "source": "model_alternative",
+                    "reasoning": _text_value(alternative, "reason_rejected"),
+                    "selected": False,
+                }
+            )
+
+    confidence = item_data.get("classification_confidence") or "medium"
+    if hasattr(confidence, "value"):
+        confidence = confidence.value
+    review_actions: list[dict[str, object]] = []
+    if str(confidence).lower() in {"low", "medium"}:
+        review_actions.append(
+            {
+                "label": "Review classification confidence",
+                "reason": _text_value_any(
+                    item_data,
+                    "confidence_reasoning",
+                    "clarification_needed",
+                    "classification_reasoning",
+                )
+                or "Reviewer should confirm the classification before declaration approval.",
+                "blocking": str(confidence).lower() == "low",
+            }
+        )
+    return {
+        "candidates": candidates,
+        "confidence": str(confidence).lower(),
+        "confidence_reasoning": _text_value(item_data, "confidence_reasoning"),
+        "gir_reasoning": _text_value(item_data, "classification_reasoning"),
+        "legal_notes": _string_list(item_data.get("legal_notes")),
+        "ecj_references": _ecj_references_from_item_data(item_data),
+        "review_actions": review_actions,
+        "can_advance_to_taric_enrichment": not review_actions,
+    }
+
+
+def _ecj_references_from_item_data(item_data: dict[str, object]) -> list[str]:
+    """Return compact ECJ references from serialized item data."""
+
+    rulings = item_data.get("ecj_rulings")
+    if not isinstance(rulings, list):
+        return []
+    references: list[str] = []
+    for raw_ruling in rulings:
+        ruling = _item_to_dict(raw_ruling)
+        case_number = _text_value(ruling, "case_number")
+        title = _text_value(ruling, "title")
+        if case_number and title:
+            references.append(f"{case_number}: {title}")
+        elif case_number:
+            references.append(case_number)
+    return references
+
+
+def _classification_workbench_panel(item_data: dict[str, object]) -> object | None:
+    """Render the declaration classification workbench summary."""
+
+    workbench = _classification_workbench_data(item_data)
+    if not workbench:
+        return None
+
+    candidates = workbench.get("candidates")
+    candidate_cards: list[object] = []
+    if isinstance(candidates, list):
+        for raw_candidate in candidates[:5]:
+            candidate = _item_to_dict(raw_candidate)
+            code = _text_value(candidate, "taric_code")
+            if not code:
+                continue
+            selected = bool(candidate.get("selected"))
+            candidate_cards.append(
+                Div(
+                    Div(
+                        Span(
+                            f"#{_text_value(candidate, 'rank') or len(candidate_cards) + 1}",
+                            style="font-size:12px; font-weight:600; color:#64748B;",
+                        ),
+                        Span(
+                            code,
+                            style=(
+                                "font-family:'JetBrains Mono', monospace; font-size:13px; "
+                                "font-weight:600; color:#0F172A;"
+                            ),
+                        ),
+                        Span(
+                            "Selected" if selected else str(candidate.get("source") or "Candidate").replace("_", " ").title(),
+                            style=(
+                                "font-size:11px; font-weight:600; color:#166534; background:#DCFCE7; "
+                                "border-radius:999px; padding:2px 8px;"
+                            )
+                            if selected
+                            else (
+                                "font-size:11px; font-weight:600; color:#64748B; background:#F8FAFC; "
+                                "border-radius:999px; padding:2px 8px;"
+                            ),
+                        ),
+                        style="display:flex; align-items:center; gap:8px; margin-bottom:4px;",
+                    ),
+                    Div(
+                        _text_value(candidate, "description") or "No description supplied.",
+                        style="font-size:13px; color:#334155; margin-bottom:4px;",
+                    ),
+                    Div(
+                        _text_value(candidate, "reasoning"),
+                        style="font-size:12px; color:#64748B;",
+                    )
+                    if _text_value(candidate, "reasoning")
+                    else None,
+                    style="border:1px solid #E2E8F0; border-radius:8px; padding:12px; margin-bottom:8px;",
+                )
+            )
+
+    legal_notes = _string_list(workbench.get("legal_notes"))
+    bti_refs = _string_list(workbench.get("bti_references"))
+    ecj_refs = _string_list(workbench.get("ecj_references"))
+    attribute_prompts = _string_list(workbench.get("chapter_attribute_prompts"))
+    review_actions = workbench.get("review_actions")
+    action_rows: list[object] = []
+    if isinstance(review_actions, list):
+        for raw_action in review_actions:
+            action = _item_to_dict(raw_action)
+            action_rows.append(
+                Li(
+                    Span(_text_value(action, "label"), style="font-weight:600; color:#0F172A;"),
+                    Span(f" - {_text_value(action, 'reason')}", style="color:#64748B;"),
+                    style="font-size:13px; margin-bottom:4px;",
+                )
+            )
+
+    ready = bool(workbench.get("can_advance_to_taric_enrichment"))
+    return Div(
+        Div(
+            Span(
+                f"{str(workbench.get('confidence') or 'unknown').upper()} confidence",
+                cls=f"vibe-conf-pill vibe-conf-{workbench.get('confidence') or 'medium'}",
+            ),
+            Span(
+                "Ready for TARIC enrichment" if ready else "Reviewer approval required",
+                style=(
+                    "font-size:12px; font-weight:600; color:#166534;"
+                    if ready
+                    else "font-size:12px; font-weight:600; color:#854D0E;"
+                ),
+            ),
+            style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;",
+        ),
+        Div(*candidate_cards) if candidate_cards else P("No candidate codes available.", style="font-size:13px; color:#64748B;"),
+        Div(
+            Div("GIR reasoning", style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase;"),
+            P(str(workbench.get("gir_reasoning") or "No reasoning supplied."), style="font-size:13px; color:#334155; margin:4px 0 0;"),
+            style="border-top:1px solid #F1F5F9; padding-top:12px; margin-top:12px;",
+        ),
+        _classification_context_section("Legal context", [*legal_notes[:5], *[f"BTI: {ref}" for ref in bti_refs[:3]], *[f"ECJ: {ref}" for ref in ecj_refs[:3]]]),
+        _classification_context_section("Chapter attributes to verify", attribute_prompts[:6]),
+        Div(
+            Div("Reviewer actions", style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase;"),
+            Ul(*action_rows, style="padding-left:18px; margin:4px 0 0;")
+            if action_rows
+            else P("No blocking classification actions.", style="font-size:13px; color:#64748B; margin:4px 0 0;"),
+            style="border-top:1px solid #F1F5F9; padding-top:12px; margin-top:12px;",
+        ),
+        style="padding:16px;",
+    )
+
+
+def _classification_context_section(title: str, rows: list[str]) -> object:
+    """Render a compact classification context list."""
+
+    return Div(
+        Div(title, style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase;"),
+        Ul(
+            *[Li(row, style="font-size:13px; color:#334155; margin-bottom:4px;") for row in rows],
+            style="padding-left:18px; margin:4px 0 0;",
+        )
+        if rows
+        else P("No context surfaced.", style="font-size:13px; color:#64748B; margin:4px 0 0;"),
+        style="border-top:1px solid #F1F5F9; padding-top:12px; margin-top:12px;",
+    )
+
+
 def _boolean_review_select(
     name: str,
     input_id: str,
@@ -1318,6 +1534,7 @@ def ItemDetailPanel(
             style="padding:0.25rem 0;"
         )
     )
+    classification_workbench_content = _classification_workbench_panel(d)
 
     return Div(
         Div(
@@ -1444,6 +1661,13 @@ def ItemDetailPanel(
                     d,
                     approval_guard_fields=approval_guard_fields,
                 ),
+                make_flush_accordion(
+                    "Classification workbench",
+                    classification_workbench_content,
+                    f"classification-workbench-{job_id}-{idx}",
+                )
+                if classification_workbench_content
+                else None,
                 make_flush_accordion(t("panel.classification_hierarchy"), hierarchy_content, f"hierarchy-{job_id}-{idx}")
                 if hierarchy_content
                 else None,
