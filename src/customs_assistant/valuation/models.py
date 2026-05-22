@@ -5,6 +5,13 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from customs_assistant.core.models import (  # noqa: F401  re-export
+    DutyExpressionParsingReport,
+    DutyRateSourceReport,
+    ExchangeRateSourceReport,
+    LandedCostConfidence,
+    QuotaAssumptionReport,
+    RateChoiceReport,
+    TaxExclusionReport,
     ValuationAdjustmentReview,
     ValuationBreakdown,
     ValuationCascadeMethodReview,

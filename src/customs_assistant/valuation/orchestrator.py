@@ -8,18 +8,31 @@ Orchestrates the customs valuation process, handling:
 
 import hashlib
 import logging
+from contextvars import ContextVar
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 from customs_assistant.core.config import get_config, get_valuation_config
-from customs_assistant.core.duty_service import TaricDutyService
+from customs_assistant.core.duty_expression import display_duty_expression
+from customs_assistant.core.duty_service import (
+    TARIC_WEB_URL_TEMPLATE,
+    DutyResult,
+    TaricDutyService,
+)
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.models import (
     ConfidenceLevel,
+    DutyExpressionParsingReport,
+    DutyRateSourceReport,
+    ExchangeRateSourceReport,
     InvoiceAnalysis,
     Item,
+    LandedCostConfidence,
+    QuotaAssumptionReport,
+    RateChoiceReport,
+    TaxExclusionReport,
     ValuationBreakdown,
     ValuationResult,
     ValuationStep,
@@ -66,6 +79,10 @@ logger = logging.getLogger(__name__)
 # interactive data collection for Methods D or E.
 METHOD_AWAITING_D = "Awaiting Method D Data"
 METHOD_AWAITING_E = "Awaiting Method E Data"
+_DUTY_VALUATION_INPUT: ContextVar[ValuationInput | None] = ContextVar(
+    "duty_valuation_input",
+    default=None,
+)
 
 
 def _lineage_text(value: object) -> str | None:
@@ -73,6 +90,54 @@ def _lineage_text(value: object) -> str | None:
     if isinstance(value, str):
         return value
     return None
+
+
+def _item_text(item_info: object, attr_name: str) -> str | None:
+    """Return a stripped item attribute only when it is concrete text."""
+    value = getattr(item_info, attr_name, None)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _item_bool(item_info: object, attr_name: str) -> bool:
+    """Return a bool item attribute without treating mocks as truthy."""
+    value = getattr(item_info, attr_name, None)
+    return value if isinstance(value, bool) else False
+
+
+def _lower_confidence(
+    current: ConfidenceLevel | None,
+    candidate: ConfidenceLevel,
+) -> ConfidenceLevel:
+    """Return the lower-confidence value from two confidence levels."""
+    if current is None:
+        return candidate
+    current_level = ConfidenceLevel(current)
+    rank = {
+        ConfidenceLevel.LOW: 0,
+        ConfidenceLevel.MEDIUM: 1,
+        ConfidenceLevel.HIGH: 2,
+    }
+    return current_level if rank[current_level] <= rank[candidate] else candidate
+
+
+def _ecb_customs_reference_date(invoice_date: date) -> date:
+    """Return the ECB customs reference date for an invoice date."""
+    first_day_of_current_month = invoice_date.replace(day=1)
+    current_day = first_day_of_current_month - timedelta(days=1)
+    wednesdays: list[date] = []
+
+    while current_day.month == (first_day_of_current_month - timedelta(days=1)).month:
+        if current_day.weekday() == 2:
+            wednesdays.append(current_day)
+        current_day -= timedelta(days=1)
+
+    if len(wednesdays) >= 2:
+        return wednesdays[1]
+    if wednesdays:
+        return wednesdays[0]
+    raise ValueError("No Wednesday found in previous month for ECB customs reference date.")
 
 
 class ValuationOrchestrator:
@@ -295,7 +360,7 @@ class ValuationOrchestrator:
             logger.error(f"Error collecting missing data: {e}")
             if "BLOCKED" in str(e) or isinstance(e, TransferPricingRequiredError):
                 raise
-            raise ValueError(f"Failed to process missing data: {e!s}")
+            raise ValueError(f"Failed to process missing data: {e!s}") from e
 
     def apply_transport_data(
         self,
@@ -449,6 +514,12 @@ class ValuationOrchestrator:
                 val_input = self._create_valuation_input(input_data)
             except ValueError as e:
                 result = self._create_failure_result(str(e))
+                self._attach_landed_cost_confidence(
+                    result,
+                    item_info,
+                    None,
+                    duty_lookup_attempted=False,
+                )
                 self._stamp_result(result, input_data, item_info)
                 return result
         else:
@@ -462,6 +533,12 @@ class ValuationOrchestrator:
                 "Please provide the total invoice value manually."
             )
             attach_valuation_cascade_review(result, val_input, item_info=item_info)
+            self._attach_landed_cost_confidence(
+                result,
+                item_info,
+                val_input,
+                duty_lookup_attempted=False,
+            )
             self._stamp_result(result, val_input, item_info)
             return result
 
@@ -655,19 +732,15 @@ class ValuationOrchestrator:
         # D/E result is not treated as a final result by the caller).
         # The conversation handler intercepts sentinel results and calls
         # calculate_method_f() directly when D/E are declined.
-        if not core_result or core_result.valuation_method in (METHOD_AWAITING_D, METHOD_AWAITING_E):
-            # Sentinel: return as-is for the conversation handler to process.
-            # But if somehow core_result is None, try Method F directly.
-            if not core_result:
-                core_result = await self.calculate_method_f(val_input, item_info)
+        if not core_result:
+            core_result = await self.calculate_method_f(val_input, item_info)
 
         # --- Fallback ---
-        if not core_result or core_result.valuation_method == "Failed":
-            if not core_result:
-                core_result = self._create_failure_result(
-                    "All valuation methods (A through F) exhausted. "
-                    "Manual valuation is required per UCC Articles 74(2)-(3)."
-                )
+        if not core_result:
+            core_result = self._create_failure_result(
+                "All valuation methods (A through F) exhausted. "
+                "Manual valuation is required per UCC Articles 74(2)-(3)."
+            )
 
         # VAL-106: If the base price was manually provided after extraction failure,
         # flag the result for audit review.
@@ -701,7 +774,7 @@ class ValuationOrchestrator:
             core_result.confidence = ConfidenceLevel.MEDIUM
 
         # Enrich with duty calculation before stamping so the ID covers final result fields.
-        core_result = await self._enrich_with_duty(core_result, item_info)
+        core_result = await self._enrich_with_duty_for_input(core_result, item_info, val_input)
         attach_valuation_cascade_review(core_result, val_input, item_info=item_info)
         self._stamp_result(core_result, val_input, item_info)
         return core_result
@@ -752,6 +825,12 @@ class ValuationOrchestrator:
                 val_input,
                 item_info=item_info,
                 deductive_input=deductive_input,
+            )
+            self._attach_landed_cost_confidence(
+                result,
+                item_info,
+                val_input,
+                duty_lookup_attempted=False,
             )
             self._stamp_result(result, val_input, item_info)
             return result
@@ -816,7 +895,7 @@ class ValuationOrchestrator:
             ],
         )
 
-        result = await self._enrich_with_duty(result, item_info)
+        result = await self._enrich_with_duty_for_input(result, item_info, val_input)
         attach_valuation_cascade_review(
             result,
             val_input,
@@ -924,7 +1003,7 @@ class ValuationOrchestrator:
             ],
         )
 
-        result = await self._enrich_with_duty(result, item_info)
+        result = await self._enrich_with_duty_for_input(result, item_info, val_input)
         attach_valuation_cascade_review(
             result,
             val_input,
@@ -1014,7 +1093,7 @@ class ValuationOrchestrator:
                 "Manual valuation is required per UCC Articles 74(2)-(3)."
             )
 
-        core_result = await self._enrich_with_duty(core_result, item_info)
+        core_result = await self._enrich_with_duty_for_input(core_result, item_info, val_input)
         attach_valuation_cascade_review(core_result, val_input, item_info=item_info)
         self._stamp_result(core_result, val_input, item_info)
         return core_result
@@ -1055,13 +1134,51 @@ class ValuationOrchestrator:
             logger.warning(f"Currency conversion failed for {currency}: {e}")
         return amount
 
-    async def _enrich_with_duty(self, result: ValuationResult, item_info: Item) -> ValuationResult:
+    async def _enrich_with_duty_for_input(
+        self,
+        result: ValuationResult,
+        item_info: Item,
+        val_input: ValuationInput,
+    ) -> ValuationResult:
+        """Enrich with duty while preserving the legacy two-argument hook.
+
+        Args:
+            result: Valuation result to enrich.
+            item_info: Product and origin facts used for duty context.
+            val_input: Valuation input used for confidence metadata.
+
+        Returns:
+            Duty-enriched valuation result.
+
+        Raises:
+            Exception: Propagates unexpected failures from the enrichment hook.
+        """
+
+        token = _DUTY_VALUATION_INPUT.set(val_input)
+        try:
+            return await self._enrich_with_duty(result, item_info)
+        finally:
+            _DUTY_VALUATION_INPUT.reset(token)
+
+    async def _enrich_with_duty(
+        self,
+        result: ValuationResult,
+        item_info: Item,
+        val_input: ValuationInput | None = None,
+    ) -> ValuationResult:
         """Enrich the valuation result with duty calculation."""
+        val_input = val_input or _DUTY_VALUATION_INPUT.get()
         if result.valuation_method == "Failed":
+            self._attach_landed_cost_confidence(
+                result,
+                item_info,
+                val_input,
+                duty_lookup_attempted=False,
+            )
             return result
 
-        taric_code = getattr(item_info, 'taric_code', None) or "0000000000"
-        origin_country = getattr(item_info, 'country_of_origin', None)
+        taric_code = _item_text(item_info, "taric_code") or "0000000000"
+        origin_country = _item_text(item_info, "country_of_origin")
 
         if not origin_country:
             result.duty_rate = None
@@ -1071,10 +1188,20 @@ class ValuationOrchestrator:
                 "BLOCKED: Country of origin is required for duty calculation. "
                 "Cannot produce a compliant calculation without it."
             )
+            self._attach_landed_cost_confidence(
+                result,
+                item_info,
+                val_input,
+                duty_lookup_attempted=False,
+            )
             return result
 
+        duty_result: DutyResult | None = None
+        duty_error: str | None = None
         try:
             duty_result = await self.duty_service.get_duty_rate_with_warnings(taric_code, origin_country)
+            if not isinstance(duty_result, DutyResult):
+                raise TypeError("Duty service returned an invalid duty result.")
             duty_rate_float = duty_result.rate
 
             # Surface regulatory warnings (ADD/CVD, quotas, prohibitions)
@@ -1142,6 +1269,8 @@ class ValuationOrchestrator:
 
         except Exception as e:
             logger.warning(f"Failed to calculate duty: {e}")
+            duty_error = str(e)
+            duty_result = None
             result.duty_rate = None
             result.duty_amount = None
             result.total_landed_cost = None
@@ -1150,13 +1279,523 @@ class ValuationOrchestrator:
                 "Cannot produce a compliant landed cost without a confirmed duty rate."
             )
 
+        self._attach_landed_cost_confidence(
+            result,
+            item_info,
+            val_input,
+            duty_result=duty_result,
+            duty_lookup_attempted=True,
+            duty_error=duty_error,
+        )
         return result
+
+    def _attach_landed_cost_confidence(
+        self,
+        result: ValuationResult,
+        item_info: Item,
+        val_input: ValuationInput | None,
+        duty_result: DutyResult | None = None,
+        duty_lookup_attempted: bool = False,
+        duty_error: str | None = None,
+    ) -> None:
+        """Attach landed-cost confidence metadata to a valuation result.
+
+        Args:
+            result: Valuation result to mutate.
+            item_info: Product and origin facts used for duty context.
+            val_input: Valuation input used for FX and invoice-date context.
+            duty_result: Duty lookup result, when a lookup was attempted.
+            duty_lookup_attempted: Whether the duty service was called.
+            duty_error: Recoverable duty lookup error text.
+
+        Returns:
+            None.
+
+        Raises:
+            ValueError: If Pydantic rejects the assembled confidence contract.
+        """
+
+        confidence = self._build_landed_cost_confidence(
+            result=result,
+            item_info=item_info,
+            val_input=val_input,
+            duty_result=duty_result,
+            duty_lookup_attempted=duty_lookup_attempted,
+            duty_error=duty_error,
+        )
+        result.landed_cost_confidence = confidence
+        result.confidence = _lower_confidence(result.confidence, confidence.calculation_confidence)
+
+    def _build_landed_cost_confidence(
+        self,
+        result: ValuationResult,
+        item_info: Item,
+        val_input: ValuationInput | None,
+        duty_result: DutyResult | None,
+        duty_lookup_attempted: bool,
+        duty_error: str | None,
+    ) -> LandedCostConfidence:
+        """Build the landed-cost confidence contract for a valuation result.
+
+        Args:
+            result: Valuation result being reported.
+            item_info: Product and origin facts used for duty context.
+            val_input: Valuation input used for FX and invoice-date context.
+            duty_result: Duty lookup result, when available.
+            duty_lookup_attempted: Whether duty lookup was attempted.
+            duty_error: Recoverable duty lookup error text.
+
+        Returns:
+            Structured landed-cost confidence report.
+
+        Raises:
+            ValueError: If an invalid confidence contract is assembled.
+        """
+
+        unresolved: list[str] = []
+        duty_rate_source = self._build_duty_rate_source(
+            result=result,
+            item_info=item_info,
+            duty_result=duty_result,
+            duty_lookup_attempted=duty_lookup_attempted,
+            duty_error=duty_error,
+        )
+        duty_expression_parsing = self._build_duty_expression_parsing(
+            result=result,
+            duty_result=duty_result,
+            duty_lookup_attempted=duty_lookup_attempted,
+        )
+        exchange_rate_source = self._build_exchange_rate_source(result, val_input)
+        quota_assumptions = self._build_quota_assumptions(result)
+        rate_choice = self._build_rate_choice(result, item_info, quota_assumptions)
+        tax_exclusions = TaxExclusionReport()
+
+        if result.valuation_method == "Failed":
+            unresolved.append("Customs valuation failed; landed cost is blocked until valuation is resolved.")
+
+        if not _item_text(item_info, "country_of_origin"):
+            unresolved.append("Country of origin is missing, so the duty rate cannot be confirmed.")
+
+        if duty_error:
+            unresolved.append("Duty lookup failed and must be retried or manually confirmed.")
+        elif duty_lookup_attempted and (duty_result is None or duty_result.rate is None):
+            unresolved.append("TARIC duty lookup returned no confirmed duty rate.")
+
+        if duty_expression_parsing.manual_calculation_required:
+            unresolved.append(
+                "Specific or compound duty expression requires manual calculation before landed cost is final."
+            )
+
+        if exchange_rate_source.evidence_status == "missing":
+            unresolved.append("Exchange-rate source is missing for a non-EUR valuation currency.")
+
+        if quota_assumptions.review_required:
+            unresolved.append("Tariff-rate quota exposure must be reviewed before using a quota or MFN assumption.")
+
+        if rate_choice.review_required:
+            unresolved.append("Preferential-rate eligibility was supplied but this calculation uses the MFN/TARIC rate.")
+
+        if result.total_landed_cost is None and result.valuation_method != "Failed":
+            landed_cost_note = "Total landed cost is unavailable until duty assumptions are resolved."
+            if landed_cost_note not in unresolved:
+                unresolved.append(landed_cost_note)
+
+        if result.total_landed_cost is None or result.valuation_method == "Failed":
+            status = "blocked"
+            calculation_confidence = ConfidenceLevel.LOW
+        elif unresolved:
+            status = "provisional"
+            calculation_confidence = ConfidenceLevel.MEDIUM
+        else:
+            status = "final"
+            calculation_confidence = ConfidenceLevel.HIGH
+
+        calculation_confidence = _lower_confidence(result.confidence, calculation_confidence)
+        review_required = status != "final"
+        summary = self._landed_cost_summary(status, calculation_confidence, unresolved)
+
+        return LandedCostConfidence(
+            status=status,
+            calculation_confidence=calculation_confidence,
+            summary=summary,
+            duty_rate_source=duty_rate_source,
+            duty_expression_parsing=duty_expression_parsing,
+            exchange_rate_source=exchange_rate_source,
+            quota_assumptions=quota_assumptions,
+            rate_choice=rate_choice,
+            tax_exclusions=tax_exclusions,
+            unresolved_assumptions=unresolved,
+            review_required=review_required,
+        )
+
+    def _build_duty_rate_source(
+        self,
+        result: ValuationResult,
+        item_info: Item,
+        duty_result: DutyResult | None,
+        duty_lookup_attempted: bool,
+        duty_error: str | None,
+    ) -> DutyRateSourceReport:
+        """Build duty-rate source metadata.
+
+        Args:
+            result: Valuation result being reported.
+            item_info: Product and origin facts used for duty context.
+            duty_result: Duty lookup result, when available.
+            duty_lookup_attempted: Whether duty lookup was attempted.
+            duty_error: Recoverable duty lookup error text.
+
+        Returns:
+            Structured duty-rate source report.
+
+        Raises:
+            ValueError: If source metadata cannot be validated.
+        """
+
+        taric_code = _item_text(item_info, "taric_code") or "0000000000"
+        origin_country = _item_text(item_info, "country_of_origin")
+        source_reference = TARIC_WEB_URL_TEMPLATE.format(code=taric_code) if taric_code != "0000000000" else None
+
+        if not duty_lookup_attempted:
+            return DutyRateSourceReport(
+                source_type="not_attempted",
+                source_name="Duty lookup not attempted",
+                taric_code=taric_code,
+                origin_country=origin_country,
+                source_reference=source_reference,
+                evidence_status="missing",
+                notes=["Duty lookup requires a country of origin and declarable TARIC code."],
+            )
+
+        if duty_error:
+            return DutyRateSourceReport(
+                source_type="unavailable",
+                source_name="EU TARIC duty lookup failed",
+                taric_code=taric_code,
+                origin_country=origin_country,
+                source_reference=source_reference,
+                evidence_status="missing",
+                notes=[duty_error],
+            )
+
+        if duty_result and duty_result.rate is not None:
+            if duty_result.rate == -1.0:
+                duty_rate = None
+                duty_rate_unit = "specific_or_compound"
+            else:
+                duty_rate = result.duty_rate
+                duty_rate_unit = "percent"
+
+            return DutyRateSourceReport(
+                source_type="taric_service",
+                source_name="EU TARIC duty lookup",
+                taric_code=taric_code,
+                origin_country=origin_country,
+                duty_rate=duty_rate,
+                duty_rate_unit=duty_rate_unit,
+                source_reference=source_reference,
+                evidence_status="present",
+                notes=["Duty rate was returned by the configured TARIC duty service."],
+            )
+
+        return DutyRateSourceReport(
+            source_type="unavailable",
+            source_name="EU TARIC duty lookup returned no rate",
+            taric_code=taric_code,
+            origin_country=origin_country,
+            source_reference=source_reference,
+            evidence_status="missing",
+            notes=["No confirmed duty rate was available for landed-cost calculation."],
+        )
+
+    def _build_duty_expression_parsing(
+        self,
+        result: ValuationResult,
+        duty_result: DutyResult | None,
+        duty_lookup_attempted: bool,
+    ) -> DutyExpressionParsingReport:
+        """Build duty-expression parsing metadata.
+
+        Args:
+            result: Valuation result being reported.
+            duty_result: Duty lookup result, when available.
+            duty_lookup_attempted: Whether duty lookup was attempted.
+
+        Returns:
+            Structured duty-expression parsing report.
+
+        Raises:
+            ValueError: If parsing metadata cannot be validated.
+        """
+
+        expression = duty_result.duty_expression if duty_result else result.duty_expression
+        if expression is not None:
+            parsed_type = str(expression.duty_type)
+            status_by_type = {
+                "ad_valorem": "parsed_ad_valorem",
+                "specific": "parsed_specific",
+                "compound": "parsed_compound",
+            }
+            status = status_by_type.get(parsed_type, "unparsed")
+            manual_required = parsed_type in {"specific", "compound"}
+            return DutyExpressionParsingReport(
+                status=status,
+                raw_expression=expression.raw_text,
+                parsed_type=parsed_type,
+                display_text=display_duty_expression(expression),
+                manual_calculation_required=manual_required,
+                notes=["Parsed structured TARIC duty expression."],
+            )
+
+        if result.duty_rate is not None and result.duty_rate >= 0:
+            return DutyExpressionParsingReport(
+                status="ad_valorem_rate",
+                parsed_type="ad_valorem",
+                display_text=f"{result.duty_rate}%",
+                manual_calculation_required=False,
+                notes=["Percentage duty rate returned; no specific or compound expression was needed."],
+            )
+
+        if duty_lookup_attempted and duty_result and duty_result.rate == -1.0:
+            return DutyExpressionParsingReport(
+                status="unparsed",
+                manual_calculation_required=True,
+                notes=["Specific or compound duty was detected, but no structured expression was parsed."],
+            )
+
+        return DutyExpressionParsingReport(
+            status="not_available" if duty_lookup_attempted else "not_required",
+            manual_calculation_required=False,
+            notes=["No duty expression was available for parsing."],
+        )
+
+    def _build_exchange_rate_source(
+        self,
+        result: ValuationResult,
+        val_input: ValuationInput | None,
+    ) -> ExchangeRateSourceReport:
+        """Build exchange-rate source metadata.
+
+        Args:
+            result: Valuation result being reported.
+            val_input: Valuation input used for currency context.
+
+        Returns:
+            Structured exchange-rate source report.
+
+        Raises:
+            ValueError: If exchange-rate metadata cannot be validated.
+        """
+
+        currency = val_input.currency if val_input else result.currency
+        invoice_date = val_input.invoice_date if val_input else None
+
+        if currency == "EUR":
+            return ExchangeRateSourceReport(
+                source_type="not_applicable",
+                source_name="No exchange conversion required",
+                currency=currency,
+                invoice_date=invoice_date,
+                exchange_rate=Decimal("1.0"),
+                evidence_status="not_applicable",
+                notes=["Invoice currency is EUR."],
+            )
+
+        if result.exchange_rate_used is not None:
+            reference_date = _ecb_customs_reference_date(invoice_date) if invoice_date else None
+            return ExchangeRateSourceReport(
+                source_type="ecb",
+                source_name="ECB customs reference exchange rate",
+                currency=currency,
+                invoice_date=invoice_date,
+                reference_date=reference_date,
+                exchange_rate=result.exchange_rate_used,
+                evidence_status="present",
+                notes=[
+                    "Currency conversion uses the customs rule based on the penultimate Wednesday "
+                    "of the previous month."
+                ],
+            )
+
+        return ExchangeRateSourceReport(
+            source_type="unavailable",
+            source_name="Exchange rate source missing",
+            currency=currency,
+            invoice_date=invoice_date,
+            evidence_status="missing",
+            notes=["A non-EUR landed-cost output requires an auditable exchange-rate source."],
+        )
+
+    def _build_quota_assumptions(self, result: ValuationResult) -> QuotaAssumptionReport:
+        """Build quota assumption metadata.
+
+        Args:
+            result: Valuation result being reported.
+
+        Returns:
+            Structured quota assumption report.
+
+        Raises:
+            ValueError: If quota metadata cannot be validated.
+        """
+
+        quota_order_numbers: list[str] = []
+        quota_present = False
+        licence_required = False
+
+        for risk in result.measure_risks:
+            if risk.risk_category == "quota" or risk.quota is not None:
+                quota_present = True
+                if risk.quota and risk.quota.order_number and risk.quota.order_number not in quota_order_numbers:
+                    quota_order_numbers.append(risk.quota.order_number)
+                if risk.quota and risk.quota.licence_required:
+                    licence_required = True
+
+        for warning in result.regulatory_warnings:
+            if warning.risk_category == "quota" or warning.measure_type_id in {122, 123}:
+                quota_present = True
+                if warning.quota_order_number and warning.quota_order_number not in quota_order_numbers:
+                    quota_order_numbers.append(warning.quota_order_number)
+                licence_required = licence_required or warning.licence_required
+
+        if not quota_present:
+            return QuotaAssumptionReport()
+
+        notes = ["Quota rate was not automatically applied to the landed-cost calculation."]
+        if licence_required:
+            notes.append("Quota evidence includes a licence or proof requirement.")
+
+        return QuotaAssumptionReport(
+            quota_applicable=True,
+            quota_order_numbers=quota_order_numbers,
+            assumption=(
+                "MFN/default TARIC duty is used unless quota order eligibility, balance, "
+                "and licence/proof evidence are confirmed."
+            ),
+            evidence_status="needs_review",
+            review_required=True,
+            notes=notes,
+        )
+
+    def _build_rate_choice(
+        self,
+        result: ValuationResult,
+        item_info: Item,
+        quota_assumptions: QuotaAssumptionReport,
+    ) -> RateChoiceReport:
+        """Build preferential-versus-MFN rate choice metadata.
+
+        Args:
+            result: Valuation result being reported.
+            item_info: Product and origin facts used for preference context.
+            quota_assumptions: Quota assumptions found for the result.
+
+        Returns:
+            Structured rate-choice report.
+
+        Raises:
+            ValueError: If rate-choice metadata cannot be validated.
+        """
+
+        preference_agreement = (
+            _item_text(item_info, "preference_agreement")
+            or _item_text(item_info, "trade_agreement")
+            or _item_text(item_info, "preferential_agreement")
+        )
+        preference_status = _item_text(item_info, "preference_status")
+        preferential_claimed = (
+            _item_bool(item_info, "preference_eligible")
+            or preference_agreement is not None
+            or preference_status == "preferential"
+        )
+
+        if result.duty_rate is None:
+            return RateChoiceReport(
+                selected_basis="unknown",
+                preferential_claimed=preferential_claimed,
+                preferential_agreement=preference_agreement,
+                explanation="No duty rate was confirmed, so no MFN or preferential choice can be finalized.",
+                review_required=True,
+            )
+
+        if preferential_claimed and result.duty_rate == Decimal("0"):
+            return RateChoiceReport(
+                selected_basis="preferential",
+                preferential_claimed=True,
+                preferential_agreement=preference_agreement,
+                explanation="A zero duty rate is being treated as preferential only if proof and origin rules are confirmed.",
+                review_required=False,
+            )
+
+        if preferential_claimed:
+            return RateChoiceReport(
+                selected_basis="mfn",
+                preferential_claimed=True,
+                preferential_agreement=preference_agreement,
+                explanation=(
+                    "The calculation uses the TARIC/MFN duty rate. Preferential treatment was not "
+                    "applied because proof and rate eligibility were not confirmed in valuation."
+                ),
+                review_required=True,
+            )
+
+        if quota_assumptions.quota_applicable:
+            return RateChoiceReport(
+                selected_basis="mfn",
+                preferential_claimed=False,
+                preferential_agreement=None,
+                explanation="The calculation uses the MFN/default TARIC rate while quota eligibility is under review.",
+                review_required=True,
+            )
+
+        return RateChoiceReport(
+            selected_basis="mfn",
+            preferential_claimed=False,
+            preferential_agreement=None,
+            explanation="The calculation uses the MFN/default TARIC duty rate; no preferential claim was supplied.",
+            review_required=False,
+        )
+
+    @staticmethod
+    def _landed_cost_summary(
+        status: str,
+        calculation_confidence: ConfidenceLevel,
+        unresolved: list[str],
+    ) -> str:
+        """Build a compact landed-cost confidence summary.
+
+        Args:
+            status: Final, provisional, or blocked landed-cost status.
+            calculation_confidence: Overall calculation confidence.
+            unresolved: Unresolved assumptions.
+
+        Returns:
+            Human-readable summary.
+
+        Raises:
+            None.
+        """
+
+        if status == "final":
+            return (
+                f"Landed cost is final within current scope with {calculation_confidence.value} confidence. "
+                "VAT and excise remain excluded."
+            )
+        if status == "provisional":
+            return (
+                f"Landed cost is provisional with {calculation_confidence.value} confidence; "
+                f"{len(unresolved)} assumption(s) require review."
+            )
+        return (
+            f"Landed cost is blocked with {calculation_confidence.value} confidence; "
+            f"{len(unresolved)} assumption(s) must be resolved."
+        )
 
     def _convert_historical_result(
         self,
         historical_result: MethodBResult | MethodCResult,
         target_currency: str = "EUR",
-        invoice_date: date = None,
+        invoice_date: date | None = None,
         query_qty: Decimal | None = None,
         query_unit: str | None = None,
     ) -> ValuationResult:
