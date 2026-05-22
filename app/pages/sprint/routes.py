@@ -295,15 +295,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-022",
         title="Replay TARIC daily deltas into current state",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Apply daily TARIC publication actions in chronological order on top of "
             "the baseline so INSERT, UPDATE, end-date, and delete-like rows produce "
             "one queryable current-state content bundle."
         ),
-        notes="PR #238 replays TARIC daily publication actions into a queryable current-state content bundle.",
-        branch="ticket-SPR-022",
+        notes="Merged in PR #238; TARIC daily publication actions replay into a queryable current-state content bundle.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-023",
@@ -340,7 +340,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-025",
         title="Rules-of-origin deterministic evaluator",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Add a deterministic evaluator for common PSR forms: wholly obtained, "
@@ -348,8 +348,8 @@ SPRINT_TASKS: list[SprintTask] = [
             "specific processing, textile rules, tolerances, cumulation, and "
             "insufficient operations."
         ),
-        notes="PR #237 adds typed deterministic PSR checks for origin qualification and review gating.",
-        branch="ticket-SPR-025",
+        notes="Merged in PR #237; typed deterministic PSR checks now support origin qualification and review gating.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-026",
@@ -522,15 +522,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-039",
         title="Valuation method cascade review surface",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Expose the UCC Article 70-74 cascade in the UI with required data, "
             "fallback reasons, additions, deductions, currency rate, incoterm logic, "
             "related-party checks, assists, royalties, and manual method D/E/F inputs."
         ),
-        notes="PR #239 exposes the UCC Article 70-74 cascade review state across valuation and batch surfaces.",
-        branch="ticket-SPR-039",
+        notes="Merged in PR #239; UCC Article 70-74 cascade review state is exposed across valuation and batch surfaces.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-040",
@@ -735,7 +735,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-054",
         title="Ideal flow step 4: classify lines with reviewer workbench",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Run classification per normalized line, show candidate TARIC codes with "
@@ -744,10 +744,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "advance to declaration approval."
         ),
         notes=(
-            "PR #236 adds the typed declaration classification workbench, reviewer "
+            "Merged in PR #236; typed declaration classification workbench, reviewer "
             "approval gate, and batch detail-panel review surface."
         ),
-        branch="ticket-SPR-054",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-055",
