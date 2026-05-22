@@ -10,6 +10,16 @@ from .declaration_classification import (
     classify_declaration_line,
     classify_declaration_lines,
 )
+from .declaration_completeness import (
+    DeclarationCompletenessField,
+    DeclarationCompletenessLineResult,
+    DeclarationCompletenessResolution,
+    DeclarationCompletenessRoleGroup,
+    DeclarationCompletenessScope,
+    DeclarationCompletenessStatus,
+    DeclarationCompletenessWaiver,
+    build_declaration_completeness_resolution,
+)
 from .declaration_origin import (
     ContentRepositoryDeclarationOriginRuleProvider,
     DeclarationOriginLineContext,
@@ -39,6 +49,13 @@ __all__ = [
     "ConfidenceLevel",
     "ContentRepositoryDeclarationOriginRuleProvider",
     "DeclarationClassificationWorkbench",
+    "DeclarationCompletenessField",
+    "DeclarationCompletenessLineResult",
+    "DeclarationCompletenessResolution",
+    "DeclarationCompletenessRoleGroup",
+    "DeclarationCompletenessScope",
+    "DeclarationCompletenessStatus",
+    "DeclarationCompletenessWaiver",
     "DeclarationOriginLineContext",
     "DeclarationOriginMaterial",
     "DeclarationOriginPreferenceResult",
@@ -56,6 +73,7 @@ __all__ = [
     "ResultAggregator",
     "UploadedInvoice",
     "approve_declaration_classification",
+    "build_declaration_completeness_resolution",
     "build_ocr_fields_from_context",
     "classify_declaration_line",
     "classify_declaration_lines",
