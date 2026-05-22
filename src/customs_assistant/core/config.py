@@ -211,6 +211,15 @@ class CustomsConfig(BaseModel):
     observability_health_stale_seconds: int = Field(
         default=int(os.getenv("CUSTOMS_OBSERVABILITY_HEALTH_STALE_SECONDS", "300"))
     )
+    observability_queue_depth_warning_threshold: int = Field(
+        default=int(os.getenv("CUSTOMS_OBSERVABILITY_QUEUE_DEPTH_WARNING_THRESHOLD", "25"))
+    )
+    observability_error_rate_warning_threshold: float = Field(
+        default=float(os.getenv("CUSTOMS_OBSERVABILITY_ERROR_RATE_WARNING_THRESHOLD", "0.1"))
+    )
+    observability_stuck_step_seconds: int = Field(
+        default=int(os.getenv("CUSTOMS_OBSERVABILITY_STUCK_STEP_SECONDS", "900"))
+    )
 
     # Rate limiting for batch processing
     # Default 30 RPM (Paid Tier)

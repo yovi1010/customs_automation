@@ -75,6 +75,10 @@ from app.pages.chat.fasthtml_routes import (
     render_chat_page,
 )
 from app.pages.landing.routes import render_landing
+from app.pages.operations.routes import (
+    render_operations_dashboard,
+    render_operations_dashboard_content,
+)
 from app.pages.sprint.routes import (
     SPRINT_SESSION_KEY,
     render_sprint_login,
@@ -111,6 +115,7 @@ from customs_assistant.core.declaration_intake import (
     declaration_upload_actor,
 )
 from customs_assistant.core.logging_config import setup_logging
+from customs_assistant.observability import build_operations_snapshot
 
 
 # -- Session ID Initialization Hook --
@@ -759,6 +764,22 @@ async def get_taric_diagnostics(session=None):
     if not sprint_is_authorized(session or {}):
         return PlainTextResponse("TARIC diagnostics require admin access.", status_code=403)
     return layout(render_taric_diagnostics_page(load_taric_diagnostics()), show_back=True)
+
+
+@rt("/admin/operations")
+async def get_operations(session=None):
+    if not sprint_is_authorized(session or {}):
+        return PlainTextResponse("Operations dashboard requires admin access.", status_code=403)
+    snapshot = build_operations_snapshot(batch_processor.snapshot_jobs())
+    return layout(render_operations_dashboard(snapshot), show_back=True)
+
+
+@rt("/admin/operations/summary")
+async def get_operations_summary(session=None):
+    if not sprint_is_authorized(session or {}):
+        return PlainTextResponse("Operations dashboard requires admin access.", status_code=403)
+    snapshot = build_operations_snapshot(batch_processor.snapshot_jobs())
+    return render_operations_dashboard_content(snapshot)
 
 
 @rt("/chat")

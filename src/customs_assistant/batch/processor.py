@@ -266,6 +266,16 @@ class BatchProcessor:
                 job.last_accessed = datetime.now()
             return job
 
+    def snapshot_jobs(self) -> list[BatchJob]:
+        """Return deep-copied jobs for read-only operations dashboards.
+
+        Returns:
+            Batch job snapshots copied while holding the processor lock.
+        """
+
+        with self._lock:
+            return [job.model_copy(deep=True) for job in self.jobs.values()]
+
     def update_item(self, job_id: str, line_number: int, updates: dict) -> bool:
         """Update a specific line item (user edit)."""
         with self._lock:
