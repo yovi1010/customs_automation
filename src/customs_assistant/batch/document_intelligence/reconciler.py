@@ -35,15 +35,299 @@ from customs_assistant.core.models import (
 )
 
 
+def _currency_alias_pattern(alias: str) -> str:
+    """Return a regex-safe currency alias pattern."""
+
+    escaped = re.escape(alias)
+    if alias[0].isalnum() and alias[-1].isalnum():
+        return rf"(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])"
+    return escaped
+
+
 class DocumentReconciler:
     """Reconcile OCR text into a typed document evidence bundle."""
 
+    _AMOUNT_PATTERN = (
+        r"\d{1,3}(?:[,\.\s]\d{3})*(?:[.,]\d{2})?|\d+(?:[.,]\d{2})?"
+    )
+    _ISO_CURRENCY_CODES = (
+        "AED",
+        "AFN",
+        "ALL",
+        "AMD",
+        "ANG",
+        "AOA",
+        "ARS",
+        "AUD",
+        "AWG",
+        "AZN",
+        "BAM",
+        "BBD",
+        "BDT",
+        "BGN",
+        "BHD",
+        "BIF",
+        "BMD",
+        "BND",
+        "BOB",
+        "BOV",
+        "BRL",
+        "BSD",
+        "BTN",
+        "BWP",
+        "BYN",
+        "BZD",
+        "CAD",
+        "CDF",
+        "CHE",
+        "CHF",
+        "CHW",
+        "CLF",
+        "CLP",
+        "CNY",
+        "COP",
+        "COU",
+        "CRC",
+        "CUC",
+        "CUP",
+        "CVE",
+        "CZK",
+        "DJF",
+        "DKK",
+        "DOP",
+        "DZD",
+        "EGP",
+        "ERN",
+        "ETB",
+        "EUR",
+        "FJD",
+        "FKP",
+        "GBP",
+        "GEL",
+        "GHS",
+        "GIP",
+        "GMD",
+        "GNF",
+        "GTQ",
+        "GYD",
+        "HKD",
+        "HNL",
+        "HTG",
+        "HUF",
+        "IDR",
+        "ILS",
+        "INR",
+        "IQD",
+        "IRR",
+        "ISK",
+        "JMD",
+        "JOD",
+        "JPY",
+        "KES",
+        "KGS",
+        "KHR",
+        "KMF",
+        "KPW",
+        "KRW",
+        "KWD",
+        "KYD",
+        "KZT",
+        "LAK",
+        "LBP",
+        "LKR",
+        "LRD",
+        "LSL",
+        "LYD",
+        "MAD",
+        "MDL",
+        "MGA",
+        "MKD",
+        "MMK",
+        "MNT",
+        "MOP",
+        "MRU",
+        "MUR",
+        "MVR",
+        "MWK",
+        "MXN",
+        "MXV",
+        "MYR",
+        "MZN",
+        "NAD",
+        "NGN",
+        "NIO",
+        "NOK",
+        "NPR",
+        "NZD",
+        "OMR",
+        "PAB",
+        "PEN",
+        "PGK",
+        "PHP",
+        "PKR",
+        "PLN",
+        "PYG",
+        "QAR",
+        "RON",
+        "RSD",
+        "RUB",
+        "RWF",
+        "SAR",
+        "SBD",
+        "SCR",
+        "SDG",
+        "SEK",
+        "SGD",
+        "SHP",
+        "SLE",
+        "SLL",
+        "SOS",
+        "SRD",
+        "SSP",
+        "STN",
+        "SVC",
+        "SYP",
+        "SZL",
+        "THB",
+        "TJS",
+        "TMT",
+        "TND",
+        "TOP",
+        "TRY",
+        "TTD",
+        "TWD",
+        "TZS",
+        "UAH",
+        "UGX",
+        "USD",
+        "USN",
+        "UYI",
+        "UYU",
+        "UYW",
+        "UZS",
+        "VED",
+        "VES",
+        "VND",
+        "VUV",
+        "WST",
+        "XAF",
+        "XCD",
+        "XOF",
+        "XPF",
+        "YER",
+        "ZAR",
+        "ZMW",
+        "ZWL",
+        # Common non-current or market aliases still found on older invoices.
+        "BYR",
+        "MRO",
+        "RMB",
+        "RUR",
+        "STD",
+        "VEF",
+    )
+    _CURRENCY_ALIAS_CODES = {
+        "€": "EUR",
+        "£": "GBP",
+        "¥": "JPY",
+        "￥": "JPY",
+        "CN¥": "CNY",
+        "JP¥": "JPY",
+        "₽": "RUB",
+        "руб": "RUB",
+        "ruble": "RUB",
+        "rouble": "RUB",
+        "₹": "INR",
+        "Rs": "INR",
+        "Rs.": "INR",
+        "₴": "UAH",
+        "hryvnia": "UAH",
+        "R$": "BRL",
+        "S/": "PEN",
+        "Bs": "BOB",
+        "Bs.": "BOB",
+        "₦": "NGN",
+        "₵": "GHS",
+        "R": "ZAR",
+        "د.إ": "AED",
+        "﷼": "SAR",
+        "₩": "KRW",
+        "฿": "THB",
+        "₫": "VND",
+        "₺": "TRY",
+        "₾": "GEL",
+        "₪": "ILS",
+        "₱": "PHP",
+        "₲": "PYG",
+        "₡": "CRC",
+        "₭": "LAK",
+        "₮": "MNT",
+        "₸": "KZT",
+        "৳": "BDT",
+        "රු": "LKR",
+        "KSh": "KES",
+        "USh": "UGX",
+        "TSh": "TZS",
+        "FCFA": "XAF",
+        "CFA": "XOF",
+        "EC$": "XCD",
+        "TT$": "TTD",
+        "J$": "JMD",
+        "Bds$": "BBD",
+        "A$": "AUD",
+        "AU$": "AUD",
+        "C$": "CAD",
+        "CA$": "CAD",
+        "NZ$": "NZD",
+        "HK$": "HKD",
+        "S$": "SGD",
+        "US$": "USD",
+        "$": "USD",
+        "yuan": "CNY",
+        "renminbi": "CNY",
+        "yen": "JPY",
+        "indian rupee": "INR",
+    }
+    _AMBIGUOUS_UNPAIRED_CURRENCY_CODES = {
+        "ALL",
+        "BAM",
+        "MAD",
+        "MOP",
+        "SLE",
+        "TOP",
+        "TRY",
+    }
+    _CURRENCY_CODE_PATTERN = (
+        r"(?<![A-Za-z])(?:"
+        + "|".join(map(re.escape, _ISO_CURRENCY_CODES))
+        + r")(?![A-Za-z])"
+    )
+    _CURRENCY_ALIAS_PATTERN = (
+        r"(?:"
+        + "|".join(
+            map(
+                _currency_alias_pattern,
+                sorted(_CURRENCY_ALIAS_CODES, key=len, reverse=True),
+            )
+        )
+        + r")"
+    )
+    _CURRENCY_TOKEN_PATTERN = (
+        rf"(?:{_CURRENCY_CODE_PATTERN}|(?i:{_CURRENCY_ALIAS_PATTERN}))"
+    )
     _CURRENCY_RE = re.compile(
-        r"(?P<amount>\d{1,3}(?:[.\s]\d{3})*(?:,\d{2})?|\d+(?:[.,]\d{2})?)\s*"
-        r"(?P<currency>EUR|USD|GBP|BGN|CHF|TRY)\b",
+        rf"(?P<amount>{_AMOUNT_PATTERN})\s*(?P<currency>{_CURRENCY_TOKEN_PATTERN})"
+    )
+    _CURRENCY_PREFIX_RE = re.compile(
+        rf"(?P<currency>{_CURRENCY_TOKEN_PATTERN})\s*(?P<amount>{_AMOUNT_PATTERN})"
+    )
+    _CURRENCY_CODE_RE = re.compile(
+        rf"(?P<currency>{_CURRENCY_TOKEN_PATTERN})"
+    )
+    _PRODUCT_LABEL_RE = re.compile(
+        r"\b(?:produkt|product|goods\s+description|description|item)\b",
         re.IGNORECASE,
     )
-    _PRODUCT_LABEL_RE = re.compile(r"\b(?:produkt|product)\b", re.IGNORECASE)
     _HS_CODE_RE = re.compile(r"\b(?:HS|CN|TARIC)\s*(?:code)?\s*[:#-]?\s*(\d{4}(?:[.\s]?\d{2}){0,3})\b", re.IGNORECASE)
     _INVOICE_NUMBER_RE = re.compile(
         r"\b(?:invoice|rechnung)\s*(?:no\.?|number|nr\.?|#)?\s*[:#-]\s*"
@@ -59,7 +343,7 @@ class DocumentReconciler:
         re.IGNORECASE,
     )
     _CONTAINER_RE = re.compile(
-        r"\b(?:container|cont\.?)\s*(?:no\.?|number|#)?\s*[:#-]?\s*"
+        r"\b(?:container|cont\.?)\b\s*(?:n|no\.?|number|#)?\s*[:#-]?\s*"
         r"(?P<value>[A-Z]{4}\d{7}|[A-Z0-9][A-Z0-9/-]{3,})\b",
         re.IGNORECASE,
     )
@@ -82,7 +366,33 @@ class DocumentReconciler:
         re.IGNORECASE,
     )
     _PRODUCT_TAIL_RE = re.compile(
-        r"\b(?:produkt|product)\b\s*[:\-]?\s*(?P<description>.+)",
+        r"\b(?:produkt|product|goods\s+description|description|item)\b\s*[:\-]?\s*(?P<description>.+)",
+        re.IGNORECASE,
+    )
+    _INVOICE_HEADING_RE = re.compile(
+        r"\b(?:commercial|original|tax|sales|export|customs)?\s*invoice\b|\brechnung\b",
+        re.IGNORECASE,
+    )
+    _INVOICE_PARTY_RE = re.compile(
+        r"\b(?:bill\s+to|ship\s+to|seller|buyer|vendor|customer|consignee|sold\s+to|invoice\s+to)\b",
+        re.IGNORECASE,
+    )
+    _INVOICE_TOTAL_RE = re.compile(
+        r"\b(?:invoice\s+total|grand\s+total|amount\s+due|subtotal|goods\s+value|invoice\s+value)\b",
+        re.IGNORECASE,
+    )
+    _LINE_ITEM_HEADER_RE = re.compile(
+        r"\b(?:description|goods|product|item|make)\b.*\b(?:amount|value|unit\s+price|vin|quantity|qty)\b",
+        re.IGNORECASE,
+    )
+    _VIN_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{11,17}\b", re.IGNORECASE)
+    _VEHICLE_LINE_RE = re.compile(
+        rf"^\s*\d+\s+"
+        r"(?P<make>[A-Za-z][A-Za-z0-9-]*)\s+"
+        r"(?P<model>[A-Za-z][A-Za-z0-9 ./-]*?)\s+"
+        r"(?P<year>(?:19|20)\d{2})\s+"
+        r"(?P<vin>[A-HJ-NPR-Z0-9]{11,17})\s+"
+        rf"(?P<details>.+?)\s+(?P<amount>{_AMOUNT_PATTERN})\s*$",
         re.IGNORECASE,
     )
     _STOP_TERMS = (
@@ -907,14 +1217,21 @@ class DocumentReconciler:
         lowered = line.lower()
         if any(marker in lowered for marker in ("freight", "fracht", "transport")):
             return
-        amount = self._CURRENCY_RE.search(line)
-        if not amount:
+        amount_text = self._amount_text_from_line(line)
+        if not amount_text:
             return
-        currency = amount.group("currency").upper()
-        amount_text = f"{amount.group('amount')} {currency}"
+        currency = self._currency_from_text(amount_text)
+        if currency is None:
+            return
         is_goods_value = any(
             marker in lowered
-            for marker in ("goods value", "line value", "unit price", "invoice value")
+            for marker in (
+                "goods value",
+                "line value",
+                "unit price",
+                "invoice value",
+                "amount",
+            )
         )
         is_total = any(marker in lowered for marker in ("total", "invoice total", "amount due"))
         if is_goods_value and bundle.invoice.goods_value is None:
@@ -1567,10 +1884,7 @@ class DocumentReconciler:
         excerpt = candidate.provenance[0].excerpt if candidate.provenance else ""
         if any(marker in excerpt.lower() for marker in ("freight", "fracht", "transport")):
             return None
-        match = self._CURRENCY_RE.search(excerpt)
-        if not match:
-            return None
-        return f"{match.group('amount')} {match.group('currency').upper()}"
+        return self._amount_text_from_line(excerpt)
 
     def _hs_code_from_candidate(self, candidate: GoodsLineCandidate) -> str | None:
         """Extract HS/CN/TARIC code from a candidate source excerpt."""
@@ -1582,8 +1896,35 @@ class DocumentReconciler:
     def _currency_from_text(self, value: str) -> str | None:
         """Return the first currency code found in text."""
 
-        match = self._CURRENCY_RE.search(value)
-        return match.group("currency").upper() if match else None
+        suffix_match = self._CURRENCY_RE.search(value)
+        if suffix_match:
+            return self._normalize_currency_token(suffix_match.group("currency"))
+        prefix_match = self._CURRENCY_PREFIX_RE.search(value)
+        if prefix_match:
+            return self._normalize_currency_token(prefix_match.group("currency"))
+        code_match = self._CURRENCY_CODE_RE.search(value)
+        return (
+            self._normalize_unpaired_currency_token(code_match.group("currency"))
+            if code_match
+            else None
+        )
+
+    def _normalize_currency_token(self, token: str) -> str:
+        """Normalize a currency code, symbol, or name to an ISO-like code."""
+
+        cleaned = token.strip()
+        for alias, code in self._CURRENCY_ALIAS_CODES.items():
+            if cleaned.casefold() == alias.casefold():
+                return code
+        return cleaned.upper()
+
+    def _normalize_unpaired_currency_token(self, token: str) -> str | None:
+        """Normalize standalone currency text while avoiding word false positives."""
+
+        normalized = self._normalize_currency_token(token)
+        if normalized in self._AMBIGUOUS_UNPAIRED_CURRENCY_CODES:
+            return None
+        return normalized
 
     def _merge_missing_information(
         self,
@@ -1683,6 +2024,91 @@ class DocumentReconciler:
             )
         return links
 
+    def _commercial_invoice_signal_summary(
+        self,
+        normalized_text: str,
+    ) -> tuple[int, list[str]]:
+        """Score commercial invoice signals without relying on one exact phrase."""
+
+        score = 0
+        evidence: list[str] = []
+
+        def add(weight: int, line: str | None) -> None:
+            nonlocal score
+            score += weight
+            excerpt = (line or "").strip()
+            if excerpt and excerpt not in evidence:
+                evidence.append(excerpt[:240])
+
+        heading = self._first_matching_pattern_line(
+            normalized_text,
+            self._INVOICE_HEADING_RE,
+        )
+        if heading:
+            add(2, heading)
+
+        invoice_reference = self._first_matching_pattern_line(
+            normalized_text,
+            self._INVOICE_NUMBER_RE,
+        )
+        if invoice_reference:
+            add(1, invoice_reference)
+
+        invoice_date = self._first_line_containing(
+            normalized_text,
+            ("invoice date", "date of invoice", "rechnung datum", "rechnungsdatum"),
+        )
+        if invoice_date:
+            add(1, invoice_date)
+
+        party_line_count = sum(
+            1
+            for line in normalized_text.splitlines()
+            if self._INVOICE_PARTY_RE.search(line)
+        )
+        if party_line_count:
+            add(
+                1 if party_line_count < 2 else 2,
+                self._first_matching_pattern_line(normalized_text, self._INVOICE_PARTY_RE),
+            )
+
+        total_line = self._first_matching_pattern_line(
+            normalized_text,
+            self._INVOICE_TOTAL_RE,
+        )
+        if total_line:
+            add(2, total_line)
+
+        item_line = self._first_line_item_signal(normalized_text)
+        if item_line:
+            add(2, item_line)
+
+        currency_line = self._first_currency_line(normalized_text)
+        if currency_line:
+            add(1, currency_line)
+
+        return score, evidence
+
+    def _has_line_item_table_signal(self, normalized_text: str) -> bool:
+        """Return whether OCR text contains goods/item table structure."""
+
+        return self._first_line_item_signal(normalized_text) is not None
+
+    def _first_line_item_signal(self, normalized_text: str) -> str | None:
+        """Return the first line that looks like a goods table or row."""
+
+        for line in normalized_text.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if self._LINE_ITEM_HEADER_RE.search(stripped):
+                return stripped[:240]
+            if self._VEHICLE_LINE_RE.match(stripped):
+                return stripped[:240]
+            if self._VIN_RE.search(stripped) and self._amount_text_from_line(stripped):
+                return stripped[:240]
+        return None
+
     def _classify_document(
         self,
         normalized_text: str,
@@ -1699,10 +2125,14 @@ class DocumentReconciler:
         )
         has_route = any(signal in lower_text for signal in ("von:", "nach:", "from:", "to:"))
         has_vehicle = any(signal in lower_text for signal in ("lkw", "truck", "cmr"))
-        has_product = bool(self._PRODUCT_LABEL_RE.search(normalized_text))
-        has_commercial_signals = any(
-            signal in lower_text
-            for signal in ("commercial invoice", "unit price", "quantity", "goods value")
+        commercial_score, commercial_evidence = (
+            self._commercial_invoice_signal_summary(normalized_text)
+        )
+        has_product = bool(self._PRODUCT_LABEL_RE.search(normalized_text)) or (
+            self._has_line_item_table_signal(normalized_text)
+        )
+        has_commercial_invoice = commercial_score >= 5 or (
+            commercial_score >= 4 and has_product
         )
         has_bill_of_lading = any(
             signal in lower_text
@@ -1802,10 +2232,10 @@ class DocumentReconciler:
             role = DocumentRole.SUPPORTING_TRANSPORT
             confidence = 0.9 if has_product else 0.82
             title = "Freight invoice"
-        elif has_commercial_signals and has_product:
+        elif has_commercial_invoice:
             document_type = DocumentType.COMMERCIAL_INVOICE
             role = DocumentRole.PRIMARY_GOODS_INVOICE
-            confidence = 0.78
+            confidence = min(0.92, 0.68 + (commercial_score * 0.03))
             title = "Commercial invoice"
         elif "packing list" in lower_text:
             document_type = DocumentType.PACKING_LIST
@@ -1833,26 +2263,29 @@ class DocumentReconciler:
             confidence = 0.45
             title = "Unknown document"
 
-        excerpt = self._first_matching_line(
-            normalized_text,
-            (
-                "rechnung",
-                "invoice",
-                "fracht",
-                "freight",
-                "packing",
-                "bill of lading",
-                "port of loading",
-                "cmr",
-                "air waybill",
-                "bom",
-                "component",
-                "supplier declaration",
-                "eur.1",
-                "certificate",
-                "technical",
-            ),
-        )
+        if document_type == DocumentType.COMMERCIAL_INVOICE and commercial_evidence:
+            excerpt = commercial_evidence[0]
+        else:
+            excerpt = self._first_matching_line(
+                normalized_text,
+                (
+                    "rechnung",
+                    "invoice",
+                    "fracht",
+                    "freight",
+                    "packing",
+                    "bill of lading",
+                    "port of loading",
+                    "cmr",
+                    "air waybill",
+                    "bom",
+                    "component",
+                    "supplier declaration",
+                    "eur.1",
+                    "certificate",
+                    "technical",
+                ),
+            )
         provenance = [
             EvidenceProvenance(
                 source_document=filename,
@@ -1905,7 +2338,10 @@ class DocumentReconciler:
             ):
                 continue
             for match in self._CURRENCY_RE.finditer(line):
-                amount = f"{match.group('amount')} {match.group('currency').upper()}"
+                amount = (
+                    f"{match.group('amount')} "
+                    f"{self._normalize_currency_token(match.group('currency'))}"
+                )
                 if amount in seen:
                     continue
                 seen.add(amount)
@@ -1945,23 +2381,22 @@ class DocumentReconciler:
         candidates: list[GoodsLineCandidate] = []
         seen: set[str] = set()
         currency = self._first_currency(normalized_text)
-        for line_number, line in enumerate(normalized_text.splitlines(), 1):
-            if not self._PRODUCT_LABEL_RE.search(line):
-                continue
-            match = self._PRODUCT_TAIL_RE.search(line)
-            if not match:
-                continue
-            description = self._clean_product_description(match.group("description"))
-            if description is None:
-                continue
+
+        def append_candidate(
+            *,
+            description: str,
+            excerpt: str,
+            line_number: int,
+            value: float | None = None,
+            confidence: float | None = None,
+        ) -> None:
             key = description.casefold()
             if key in seen:
-                continue
+                return
             seen.add(key)
 
             missing = []
             requires_confirmation = False
-            value: float | None = None
             if document_type != DocumentType.COMMERCIAL_INVOICE:
                 missing = [
                     "Commercial invoice value missing; product detected from transport/freight document.",
@@ -1975,20 +2410,52 @@ class DocumentReconciler:
                     value=value,
                     currency=currency,
                     source_document_type=document_type,
-                    confidence=0.78 if document_type == DocumentType.FREIGHT_INVOICE else 0.72,
+                    confidence=confidence
+                    if confidence is not None
+                    else 0.82
+                    if document_type == DocumentType.COMMERCIAL_INVOICE
+                    else 0.78
+                    if document_type == DocumentType.FREIGHT_INVOICE
+                    else 0.72,
                     provenance=[
                         EvidenceProvenance(
                             source_document=filename,
                             source_type=source_type,
                             field_path="goods.description",
-                            excerpt=line.strip(),
+                            excerpt=excerpt.strip(),
                             line_number=line_number,
-                            confidence=0.78,
+                            confidence=confidence or 0.78,
                         )
                     ],
                     missing_information=missing,
                     requires_confirmation=requires_confirmation,
                 )
+            )
+
+        for line_number, line in enumerate(normalized_text.splitlines(), 1):
+            match = self._PRODUCT_TAIL_RE.search(line)
+            if match:
+                description = self._clean_product_description(match.group("description"))
+                if description is not None:
+                    append_candidate(
+                        description=description,
+                        excerpt=line,
+                        line_number=line_number,
+                    )
+                    continue
+
+            vehicle = self._vehicle_goods_candidate_from_line(line)
+            if vehicle is None:
+                continue
+            description, value = vehicle
+            append_candidate(
+                description=description,
+                value=value,
+                excerpt=line,
+                line_number=line_number,
+                confidence=0.84
+                if document_type == DocumentType.COMMERCIAL_INVOICE
+                else 0.72,
             )
         return candidates
 
@@ -2180,6 +2647,28 @@ class DocumentReconciler:
                 )
         return evidence
 
+    def _vehicle_goods_candidate_from_line(
+        self,
+        line: str,
+    ) -> tuple[str, float | None] | None:
+        """Extract a vehicle goods candidate from an invoice table row."""
+
+        match = self._VEHICLE_LINE_RE.match(line.strip())
+        if not match:
+            return None
+
+        details = re.sub(r"\s+", " ", match.group("details")).strip(" ,.;:-")
+        description_parts = [
+            match.group("make"),
+            match.group("model"),
+            match.group("year"),
+        ]
+        if details:
+            description_parts.append(details)
+        description = " ".join(description_parts)
+        value = self._parse_decimal_amount(match.group("amount"))
+        return description, value
+
     def _clean_product_description(self, raw_description: str) -> str | None:
         """Remove package/count/freight tails from a product row."""
 
@@ -2226,6 +2715,48 @@ class DocumentReconciler:
         if any(term in description.lower() for term in self._STOP_TERMS):
             return None
         return description
+
+    def _amount_text_from_line(self, line: str) -> str | None:
+        """Return normalized amount text from currency/amount patterns."""
+
+        suffix_match = self._CURRENCY_RE.search(line)
+        if suffix_match:
+            return (
+                f"{suffix_match.group('amount')} "
+                f"{self._normalize_currency_token(suffix_match.group('currency'))}"
+            )
+
+        prefix_match = self._CURRENCY_PREFIX_RE.search(line)
+        if prefix_match:
+            return (
+                f"{prefix_match.group('amount')} "
+                f"{self._normalize_currency_token(prefix_match.group('currency'))}"
+            )
+        return None
+
+    def _parse_decimal_amount(self, value: str) -> float | None:
+        """Parse common OCR decimal and thousands formats into a float."""
+
+        normalized = value.strip().replace(" ", "")
+        if "," in normalized and "." in normalized:
+            if normalized.rfind(",") > normalized.rfind("."):
+                normalized = normalized.replace(".", "").replace(",", ".")
+            else:
+                normalized = normalized.replace(",", "")
+        elif "," in normalized:
+            decimal_part = normalized.rsplit(",", 1)[-1]
+            normalized = (
+                normalized.replace(",", ".")
+                if len(decimal_part) == 2
+                else normalized.replace(",", "")
+            )
+        elif normalized.count(".") > 1:
+            normalized = normalized.replace(".", "")
+
+        try:
+            return float(normalized)
+        except ValueError:
+            return None
 
     def _make_fact(
         self,
@@ -2328,7 +2859,8 @@ class DocumentReconciler:
         value_match = self._CURRENCY_RE.search(full_line)
         if value_match:
             component["value"] = (
-                f"{value_match.group('amount')} {value_match.group('currency').upper()}"
+                f"{value_match.group('amount')} "
+                f"{self._normalize_currency_token(value_match.group('currency'))}"
             )
         else:
             percent_match = re.search(r"\b\d+(?:[.,]\d+)?\s*%", full_line)
@@ -2360,8 +2892,7 @@ class DocumentReconciler:
     def _first_currency(self, normalized_text: str) -> str:
         """Return first detected currency, defaulting to EUR."""
 
-        match = self._CURRENCY_RE.search(normalized_text)
-        return match.group("currency").upper() if match else "EUR"
+        return self._currency_from_text(normalized_text) or "EUR"
 
     def _first_matching_line(self, normalized_text: str, needles: tuple[str, ...]) -> str:
         """Return the first line containing any needle."""
@@ -2370,3 +2901,39 @@ class DocumentReconciler:
             if any(needle in line.lower() for needle in needles):
                 return line.strip()[:240]
         return normalized_text[:240]
+
+    def _first_matching_pattern_line(
+        self,
+        normalized_text: str,
+        pattern: re.Pattern[str],
+    ) -> str | None:
+        """Return the first line matching a compiled pattern."""
+
+        for line in normalized_text.splitlines():
+            if pattern.search(line):
+                return line.strip()[:240]
+        return None
+
+    def _first_currency_line(self, normalized_text: str) -> str | None:
+        """Return the first line with a safe currency signal."""
+
+        for line in normalized_text.splitlines():
+            if self._amount_text_from_line(line):
+                return line.strip()[:240]
+            match = self._CURRENCY_CODE_RE.search(line)
+            if match and self._normalize_unpaired_currency_token(match.group("currency")):
+                return line.strip()[:240]
+        return None
+
+    def _first_line_containing(
+        self,
+        normalized_text: str,
+        needles: tuple[str, ...],
+    ) -> str | None:
+        """Return the first line containing any case-insensitive text needle."""
+
+        for line in normalized_text.splitlines():
+            lowered = line.lower()
+            if any(needle in lowered for needle in needles):
+                return line.strip()[:240]
+        return None

@@ -478,6 +478,10 @@ class MockLLMProvider(BaseLLMProvider):
         self.call_count += 1
         p = prompt.lower()
 
+        # --- Document triage (batch document intelligence) ---
+        if "classify this ocr page or document" in p and "document_type" in p:
+            return self._match_document_triage(prompt)
+
         # --- Classification ---
         if "classify the following item" in p or (
             "taric_code" in p and "invoice" not in p
@@ -560,6 +564,72 @@ class MockLLMProvider(BaseLLMProvider):
             "legal_notes_used": ["Chapter 84 Note 5(A)(a)", "Section XVI Note 1"],
             "needs_clarification": False,
         })
+
+    def _match_document_triage(self, prompt: str) -> str:
+        prompt_lower = prompt.lower()
+        if any(
+            signal in prompt_lower
+            for signal in (
+                "original invoice",
+                "commercial invoice",
+                "invoice number",
+                "invoice total",
+                "rechnung",
+            )
+        ):
+            return json.dumps(
+                {
+                    "document_type": "commercial_invoice",
+                    "role": "primary_goods_invoice",
+                    "confidence": 0.9,
+                    "evidence_snippets": ["invoice heading or invoice metadata"],
+                    "missing_signals": [],
+                    "recommended_extraction_profile": "invoice",
+                    "needs_human_review": False,
+                    "rationale": "Mock triage matched invoice document signals.",
+                }
+            )
+        if any(
+            signal in prompt_lower
+            for signal in ("bill of lading", "port of loading", "port of discharge")
+        ):
+            return json.dumps(
+                {
+                    "document_type": "bill_of_lading",
+                    "role": "supporting_transport",
+                    "confidence": 0.88,
+                    "evidence_snippets": ["transport document signals"],
+                    "missing_signals": [],
+                    "recommended_extraction_profile": "transport",
+                    "needs_human_review": False,
+                    "rationale": "Mock triage matched bill of lading signals.",
+                }
+            )
+        if "packing list" in prompt_lower:
+            return json.dumps(
+                {
+                    "document_type": "packing_list",
+                    "role": "supporting_packing",
+                    "confidence": 0.84,
+                    "evidence_snippets": ["packing list"],
+                    "missing_signals": [],
+                    "recommended_extraction_profile": "packing",
+                    "needs_human_review": False,
+                    "rationale": "Mock triage matched packing list signals.",
+                }
+            )
+        return json.dumps(
+            {
+                "document_type": "unknown",
+                "role": "unknown",
+                "confidence": 0.45,
+                "evidence_snippets": [],
+                "missing_signals": ["document_family_signals"],
+                "recommended_extraction_profile": "generic",
+                "needs_human_review": True,
+                "rationale": "Mock triage did not match known document signals.",
+            }
+        )
 
     def _match_origin(self, prompt: str) -> str:
         prompt_lower = prompt.lower()

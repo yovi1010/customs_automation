@@ -1,3 +1,5 @@
+import pytest
+
 from customs_assistant.batch.document_intelligence import (
     DocumentInput,
     DocumentReconciler,
@@ -30,6 +32,20 @@ THE WORLD OF TRANSPORT
 </table>
 """
 
+VEHICLE_ORIGINAL_INVOICE_TEXT = """
+Bill to Party REBEL IMPEX 1 Belmeken Str, apt. 15 Contact: Daniel Angelov Tel: +359889557908 BULSTAT: 205472494
+Ship to Party REBEL IMPEX 1 Belmeken Str, apt. 15 Contact: Daniel Angelov Tel: +359889557908 BULSTAT: 205472494
+SELLER: 9378-6135 QUEBEC INC 4880 rue Berthlaume Pierrefonds, QC H9J3R9
+Invoice Number : RA-E19061103 Invoice Date : 11.06.2019 Container N : GLDU7337000 Terms of Delivery : CIF Burgas Payment Terms : BL+150
+ORIGINAL INVOICE
+N Make Model Year VIN Details Amount CAD
+1 Ford Fusion 2017 3FA6P0LU4HR371331 Accidented Vehicle for Export 2,100.00
+2 Chevrolet Volt 2016 1G1RA6S53GU124758 Accidented Vehicle for Export 2,600.00
+3 Can-Am Maverick 2017 3JBPVAP22HJ000513 Accidented Vehicle for Export 1,900.00
+4 Jeep Wrangler 2015 1C4AJWAG9FL758474 Accidented Vehicle for Export 2,500.00
+Subtotal 9,100.00 GST# 829358043 QST# 1219713246 Discount 0.00 Invoice Total, CAD 9,100.00
+"""
+
 
 def test_reconciler_classifies_freight_invoice_as_supporting_transport():
     reconciler = DocumentReconciler()
@@ -47,6 +63,85 @@ def test_reconciler_classifies_freight_invoice_as_supporting_transport():
     assert document.confidence >= 0.8
     assert document.warnings
     assert document.provenance[0].source_document == "inv_4.pdf"
+
+
+def test_reconciler_classifies_original_invoice_vehicle_table():
+    reconciler = DocumentReconciler()
+
+    bundle = reconciler.reconcile_text(
+        VEHICLE_ORIGINAL_INVOICE_TEXT,
+        filename="inv_1.pdf",
+        source_type="ocr_verified",
+    )
+
+    document = bundle.documents[0]
+    assert document.document_type == DocumentType.COMMERCIAL_INVOICE
+    assert document.role == DocumentRole.PRIMARY_GOODS_INVOICE
+    assert document.confidence >= 0.8
+    assert len(bundle.goods_candidates) == 4
+    assert bundle.goods_candidates[0].description == (
+        "Ford Fusion 2017 Accidented Vehicle for Export"
+    )
+    assert bundle.goods_candidates[0].value == 2100.0
+    assert bundle.goods_candidates[0].currency == "CAD"
+    assert bundle.declaration_facts.invoice.total_amount is not None
+    assert bundle.declaration_facts.invoice.total_amount.value == "9,100.00 CAD"
+    assert bundle.declaration_facts.transport.container_number is not None
+    assert bundle.declaration_facts.transport.container_number.value == "GLDU7337000"
+
+
+@pytest.mark.parametrize(
+    ("amount_line", "expected_amount", "expected_currency"),
+    [
+        ("Invoice Total CNY 12,345.67", "12,345.67 CNY", "CNY"),
+        ("Invoice Total 120000 JPY", "120000 JPY", "JPY"),
+        ("Invoice Total RUB 90 000,00", "90 000,00 RUB", "RUB"),
+        ("Invoice Total ₹ 10,000.50", "10,000.50 INR", "INR"),
+        ("Invoice Total ₴ 1 234,50", "1 234,50 UAH", "UAH"),
+        ("Invoice Total ZAR 7,000.00", "7,000.00 ZAR", "ZAR"),
+        ("Invoice Total NGN 10,500.00", "10,500.00 NGN", "NGN"),
+        ("Invoice Total KES 12,000", "12,000 KES", "KES"),
+        ("Invoice Total 1.234,56 BRL", "1.234,56 BRL", "BRL"),
+        ("Invoice Total ARS 3,000.00", "3,000.00 ARS", "ARS"),
+        ("Invoice Total CLP 50 000", "50 000 CLP", "CLP"),
+        ("Invoice Total GTQ 800.00", "800.00 GTQ", "GTQ"),
+        ("Invoice Total CRC 90,000.00", "90,000.00 CRC", "CRC"),
+        ("Invoice Total XCD 1,500.00", "1,500.00 XCD", "XCD"),
+    ],
+)
+def test_reconciler_extracts_global_currency_amount_patterns(
+    amount_line: str,
+    expected_amount: str,
+    expected_currency: str,
+):
+    reconciler = DocumentReconciler()
+    invoice_text = f"""
+    Commercial Invoice
+    Invoice Number: INV-GLOBAL-1
+    Seller: Global Exporter
+    Buyer: EU Importer
+    Product Test widgets
+    Quantity 1 pcs
+    {amount_line}
+    """
+
+    bundle = reconciler.reconcile_text(invoice_text, filename="global_invoice.pdf")
+
+    assert bundle.documents[0].document_type == DocumentType.COMMERCIAL_INVOICE
+    assert bundle.declaration_facts.invoice.total_amount is not None
+    assert bundle.declaration_facts.invoice.total_amount.value == expected_amount
+    assert bundle.declaration_facts.currencies.transaction_currency is not None
+    assert (
+        bundle.declaration_facts.currencies.transaction_currency.value
+        == expected_currency
+    )
+
+
+def test_reconciler_avoids_ambiguous_currency_word_false_positive():
+    reconciler = DocumentReconciler()
+
+    assert reconciler._currency_from_text("Total ALL goods") is None
+    assert reconciler._amount_text_from_line("Total ALL goods") is None
 
 
 def test_reconciler_extracts_goods_candidate_without_freight_value():
@@ -234,6 +329,20 @@ def test_document_evidence_panel_renders_review_contract():
     assert "field_goods_candidate_1_decision" in html
     assert "use for classification" in html
     assert "ignore candidate" in html
+
+
+def test_document_evidence_panel_renders_original_invoice_as_invoice():
+    from app.pages.batch.fasthtml_routes import DocumentEvidencePanel
+
+    html = to_xml(
+        DocumentEvidencePanel(VEHICLE_ORIGINAL_INVOICE_TEXT, filename="inv_1.pdf")
+    ).lower()
+
+    assert "commercial invoice" in html
+    assert "primary goods invoice" in html
+    assert "ford fusion 2017 accidented vehicle for export" in html
+    assert "2100.0 cad" in html
+    assert "unknown document" not in html
 
 
 def test_ocr_text_panel_refreshes_document_evidence_after_edits():

@@ -120,6 +120,25 @@ async def test_triage_llm_response_has_regex_fallback() -> None:
 
 
 @pytest.mark.asyncio
+async def test_triage_mock_provider_classifies_invoice_heading(monkeypatch) -> None:
+    """Mock mode should return useful document-triage JSON for invoice prompts."""
+
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    classifier = DocumentTriageClassifier()
+
+    decision = await classifier.classify_document(
+        "ORIGINAL INVOICE\nReference RA-E19061103",
+        filename="inv_1.pdf",
+        page_number=1,
+    )
+
+    assert decision.document_type == DocumentType.COMMERCIAL_INVOICE
+    assert decision.role == DocumentRole.PRIMARY_GOODS_INVOICE
+    assert decision.recommended_extraction_profile == ExtractionProfile.INVOICE
+    assert decision.source == "llm"
+
+
+@pytest.mark.asyncio
 async def test_triage_groups_consecutive_pages_by_document_type() -> None:
     """Page-level triage should group neighboring pages with the same type."""
 
