@@ -9,6 +9,12 @@ from app.pages.shared.citations import (
     coerce_source_citation,
     render_source_citation_card,
 )
+from app.pages.shared.design_system import (
+    render_detail_list,
+    render_evidence_card,
+    render_flush_accordion,
+    render_risk_badge,
+)
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
     DocumentReconciler,
@@ -666,38 +672,13 @@ def _regulatory_measure_risk_cards(risks: list[TaricMeasureRisk]) -> object | No
                 and risk.licence_or_restriction.blocking
             )
         )
-        category_color = "#991B1B" if is_blocking else "#854D0E"
-        category_bg = "#FEE2E2" if is_blocking else "#FEF9C3"
+        tone = "danger" if is_blocking else "warning"
         cards.append(
-            Div(
-                Div(
-                    Span(
-                        _risk_category_label(risk),
-                        style=(
-                            f"font-size:11px; font-weight:700; color:{category_color}; "
-                            f"background:{category_bg}; border-radius:4px; padding:2px 6px;"
-                        ),
-                    ),
-                    Span(
-                        risk.label,
-                        style="font-size:13px; color:#0F172A; font-weight:600;",
-                    ),
-                    style="display:flex; align-items:center; gap:8px; margin-bottom:8px;",
-                ),
-                Ul(
-                    *[
-                        Li(
-                            detail,
-                            style="font-size:12px; color:#64748B; margin-bottom:4px;",
-                        )
-                        for detail in _risk_detail_lines(risk)
-                    ],
-                    style="padding-left:16px; margin-bottom:0;",
-                ),
-                style=(
-                    "padding:8px; border:1px solid #E2E8F0; border-radius:8px; "
-                    "background:#FFFFFF; margin-bottom:8px;"
-                ),
+            render_evidence_card(
+                risk.label,
+                render_detail_list(_risk_detail_lines(risk)),
+                badge=render_risk_badge(_risk_category_label(risk), tone),
+                cls="ca-evidence-card--compact",
             )
         )
     return Div(*cards, style="margin-bottom:8px;")
@@ -944,31 +925,12 @@ def FlushAccordion(title: str, content_id: str, content, initially_open: bool = 
     Ticket 2: White background, flush dividers, 14px Semi-Bold #0F172A titles,
     #64748B chevron, no double borders.
     """
-    chevron = "bi-chevron-up" if initially_open else "bi-chevron-down"
-    body_style = "" if initially_open else "display:none;"
-    toggle_js = (
-        f"var b=document.getElementById('{content_id}');"
-        f"var i=this.querySelector('i');"
-        f"if(b.style.display==='none'){{b.style.display='';i.classList.replace('bi-chevron-down','bi-chevron-up');}}"
-        f"else{{b.style.display='none';i.classList.replace('bi-chevron-up','bi-chevron-down');}}"
-    )
-    return Div(
-        Button(
-            Span(title, style="font-size:14px; font-weight:600; color:#0F172A;"),
-            I(cls=f"bi {chevron}", style="font-size:0.75rem; color:#64748B;"),
-            type="button",
-            onclick=toggle_js,
-            cls="vibe-accordion-header",
-            style=(
-                "width:100%; display:flex; justify-content:space-between; align-items:center;"
-                "padding:0.75rem 0; background:transparent;"
-                "border:none; cursor:pointer;"
-                "outline:none; box-shadow:none;"
-            ),
-        ),
-        Div(content, id=content_id, cls="vibe-accordion-content", style=body_style + " background:#FFFFFF; max-width:100%; overflow-wrap:break-word;"),
-        cls="vibe-accordion-item",
-        style="background:#FFFFFF; border:none; border-radius:0; border-bottom:1px solid #E2E8F0;",
+    return render_flush_accordion(
+        title,
+        content_id,
+        content,
+        initially_open=initially_open,
+        header_padding="flush",
     )
 
 
@@ -1569,30 +1531,7 @@ def ItemDetailPanel(
     )
 
     def make_flush_accordion(title, content, acc_id):
-        toggle_js = (
-            f"var b=document.getElementById('{acc_id}');"
-            f"var i=this.querySelector('i');"
-            f"if(b.style.display==='none'){{b.style.display='';i.classList.replace('bi-chevron-down','bi-chevron-up');}}"
-            f"else{{b.style.display='none';i.classList.replace('bi-chevron-up','bi-chevron-down');}}"
-        )
-        return Div(
-            Button(
-                Span(title, style="font-size:14px; font-weight:600; color:#0F172A;"),
-                I(cls="bi bi-chevron-down", style="font-size:0.75rem; color:#64748B; flex-shrink:0;"),
-                type="button",
-                onclick=toggle_js,
-                cls="vibe-accordion-header",
-                style=(
-                    "width:100%; display:flex; justify-content:space-between; align-items:center;"
-                    "padding:0.75rem 1rem; background:transparent;"
-                    "border:none; cursor:pointer;"
-                    "outline:none; box-shadow:none;"
-                )
-            ),
-            Div(content, id=acc_id, cls="vibe-accordion-content", style="display:none; background:#FFFFFF; max-width:100%; overflow-wrap:break-word;"),
-            cls="vibe-accordion-item",
-            style="background:#FFFFFF; border:none; border-radius:0; border-bottom:1px solid #E2E8F0;"
-        )
+        return render_flush_accordion(title, acc_id, content)
 
     def _hierarchy_item(label, code, description, is_last=False):
         """Render a single hierarchy level with Chat UI styling (vertical tree layout)."""
