@@ -15,6 +15,7 @@ from customs_assistant.core.models import (
     ConfidenceLevel,
     ECJRuling,
     TaricMeasureRisk,
+    ValuationCascadeReview,
 )
 
 
@@ -480,6 +481,7 @@ class ProcessedLineItem(BaseModel):
     valuation_taric_version: str | None = None
     valuation_decided_at: datetime | None = None
     valuation_correlation_id: str | None = None
+    valuation_cascade_review: ValuationCascadeReview | None = None
 
     # Declaration evidence lineage captured during document intake
     declaration_evidence_ids: list[str] = Field(default_factory=list)

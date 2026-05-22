@@ -1234,6 +1234,233 @@ def _normalize_review_fields(values: list[str]) -> list[ReviewFieldKey]:
 # Valuation Models
 # ============================================================================
 
+ValuationCascadeMethodCode: TypeAlias = Literal["A", "B", "C", "D", "E", "F"]
+ValuationReviewStatus: TypeAlias = Literal[
+    "present",
+    "missing",
+    "needs_review",
+    "not_applicable",
+]
+ValuationCascadeMethodStatus: TypeAlias = Literal[
+    "selected",
+    "attempted",
+    "awaiting_data",
+    "not_applicable",
+    "skipped",
+    "blocked",
+]
+ValuationAdjustmentCategory: TypeAlias = Literal["addition", "deduction"]
+
+
+class ValuationReviewRequirement(BaseModel):
+    """A reviewer-facing valuation data requirement.
+
+    Args:
+        key: Stable machine key for the required data point.
+        label: Human-readable label shown in review surfaces.
+        status: Whether the data is present, missing, needs review, or is not applicable.
+        value: Optional scalar or structured value supporting the requirement.
+        article: UCC article or implementation note associated with the requirement.
+        note: Reviewer-facing explanation.
+        manual_input: Whether the data point is expected from a human reviewer.
+
+    Returns:
+        A validated requirement record for valuation review.
+
+    Raises:
+        pydantic.ValidationError: If status or value types are invalid.
+    """
+
+    key: str
+    label: str
+    status: ValuationReviewStatus
+    value: CustomsMetadataValue = None
+    article: str | None = None
+    note: str = ""
+    manual_input: bool = False
+
+
+class ValuationCascadeMethodReview(BaseModel):
+    """Review state for one method in the UCC valuation cascade.
+
+    Args:
+        method_code: Method letter A through F.
+        method_name: Human-readable method name.
+        article: UCC legal basis for the method.
+        status: Current state of the method in the cascade.
+        required_data: Data requirements needed to use or review this method.
+        fallback_reason: Reason this method was skipped or why the next method is needed.
+        notes: Reviewer-facing method notes.
+
+    Returns:
+        A validated cascade method review record.
+
+    Raises:
+        pydantic.ValidationError: If method_code or status is invalid.
+    """
+
+    method_code: ValuationCascadeMethodCode
+    method_name: str
+    article: str
+    status: ValuationCascadeMethodStatus = "skipped"
+    required_data: list[ValuationReviewRequirement] = Field(default_factory=list)
+    fallback_reason: str | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
+class ValuationAdjustmentReview(BaseModel):
+    """Review state for an Article 71 addition or Article 72 deduction.
+
+    Args:
+        key: Stable adjustment key from the valuation input.
+        label: Human-readable adjustment label.
+        category: Whether the adjustment is an addition or deduction.
+        article: UCC article associated with the adjustment.
+        amount: Amount in the valuation input currency.
+        currency: Currency of the original amount.
+        eur_amount: EUR amount when a calculation step supplied one.
+        status: Whether the adjustment is present, missing, needs review, or not applicable.
+        source: Source of the adjustment, such as invoice, incoterm, estimate, or manual input.
+        note: Reviewer-facing explanation.
+
+    Returns:
+        A validated adjustment review record.
+
+    Raises:
+        pydantic.ValidationError: If amount or status values are invalid.
+    """
+
+    key: str
+    label: str
+    category: ValuationAdjustmentCategory
+    article: str
+    amount: Decimal = Decimal("0")
+    currency: str = "EUR"
+    eur_amount: Decimal | None = None
+    status: ValuationReviewStatus = "not_applicable"
+    source: str = "invoice"
+    note: str = ""
+
+
+class ValuationIncotermReview(BaseModel):
+    """Incoterm-specific valuation adjustment review.
+
+    Args:
+        incoterm: Detected or reviewer-provided Incoterm.
+        named_place: Named place associated with the Incoterm.
+        logic: Reviewer-facing summary of the valuation treatment.
+        freight_to_eu_border: Freight amount included as an Article 71 addition.
+        freight_internal_eu: Freight amount treated as an Article 72 deduction.
+        insurance_cost: Insurance amount used by the valuation flow.
+        insurance_estimated: Whether insurance was estimated instead of evidenced.
+        ddp_deduction_pending: Whether DDP was detected without an EU duty/tax deduction.
+        review_required: Whether this Incoterm treatment needs manual review.
+        warnings: Incoterm preprocessing warnings surfaced to the reviewer.
+
+    Returns:
+        A validated Incoterm review record.
+
+    Raises:
+        pydantic.ValidationError: If numeric values or flags are invalid.
+    """
+
+    incoterm: str | None = None
+    named_place: str | None = None
+    logic: str = "No Incoterm-specific adjustment was applied."
+    freight_to_eu_border: Decimal | None = None
+    freight_internal_eu: Decimal | None = None
+    insurance_cost: Decimal | None = None
+    insurance_estimated: bool = False
+    ddp_deduction_pending: bool = False
+    review_required: bool = False
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ValuationRelatedPartyReview(BaseModel):
+    """Related-party review for Article 70 transaction value eligibility.
+
+    Args:
+        buyer_seller_related: Whether a buyer/seller relationship was detected.
+        relationship_justified: Whether arm's-length evidence was confirmed.
+        status: Review status for the Article 70 related-party check.
+        note: Reviewer-facing explanation.
+
+    Returns:
+        A validated related-party review record.
+
+    Raises:
+        pydantic.ValidationError: If status is invalid.
+    """
+
+    buyer_seller_related: bool = False
+    relationship_justified: bool = False
+    status: ValuationReviewStatus = "not_applicable"
+    note: str = "No related-party relationship was identified."
+
+
+class ValuationManualMethodInputReview(BaseModel):
+    """Manual input requirements for Methods D, E, or F.
+
+    Args:
+        method_code: Manual method letter.
+        label: Human-readable method label.
+        provided: Whether enough manual input is already available.
+        required_fields: Fields reviewers must provide for the method.
+        note: Reviewer-facing explanation.
+
+    Returns:
+        A validated manual input review record.
+
+    Raises:
+        pydantic.ValidationError: If method_code or requirements are invalid.
+    """
+
+    method_code: Literal["D", "E", "F"]
+    label: str
+    provided: bool = False
+    required_fields: list[ValuationReviewRequirement] = Field(default_factory=list)
+    note: str = ""
+
+
+class ValuationCascadeReview(BaseModel):
+    """Typed review contract for the UCC Article 70-74 valuation cascade.
+
+    Args:
+        selected_method_code: Method code selected by the valuation cascade.
+        selected_method: Human-readable selected valuation method.
+        methods: Ordered method review records for Methods A through F.
+        fallback_reasons: Reasons the cascade moved beyond earlier methods.
+        blocking_reasons: Reasons the valuation cannot yet be approved.
+        additions: Article 71 addition review rows.
+        deductions: Article 72 deduction review rows.
+        currency_rate: Currency-conversion requirement and exchange-rate evidence.
+        incoterm: Incoterm treatment and review state.
+        related_party: Article 70 related-party eligibility review.
+        manual_inputs: Manual Method D/E/F data requirements.
+        review_required: Whether a customs reviewer should inspect the cascade before filing.
+        notes: Additional reviewer-facing notes.
+
+    Returns:
+        A validated valuation cascade review contract.
+
+    Raises:
+        pydantic.ValidationError: If nested review records are invalid.
+    """
+
+    selected_method_code: ValuationCascadeMethodCode | None = None
+    selected_method: str | None = None
+    methods: list[ValuationCascadeMethodReview] = Field(default_factory=list)
+    fallback_reasons: list[str] = Field(default_factory=list)
+    blocking_reasons: list[str] = Field(default_factory=list)
+    additions: list[ValuationAdjustmentReview] = Field(default_factory=list)
+    deductions: list[ValuationAdjustmentReview] = Field(default_factory=list)
+    currency_rate: ValuationReviewRequirement | None = None
+    incoterm: ValuationIncotermReview = Field(default_factory=ValuationIncotermReview)
+    related_party: ValuationRelatedPartyReview = Field(default_factory=ValuationRelatedPartyReview)
+    manual_inputs: list[ValuationManualMethodInputReview] = Field(default_factory=list)
+    review_required: bool = False
+    notes: list[str] = Field(default_factory=list)
+
 
 class ValuationCondition(BaseModel):
     """A single valuation condition check (Art. 71 UCC).
@@ -1320,6 +1547,12 @@ class ValuationResult(BaseModel):
     valuation_conditions: list["ValuationCondition"] = Field(
         default_factory=list,
         description="Recorded answers to assists/royalties/related-party checks (Art. 71 UCC)",
+    )
+
+    # SPR-039: Reviewer-facing Article 70-74 valuation cascade contract
+    cascade_review: ValuationCascadeReview | None = Field(
+        default=None,
+        description="Transparent UCC Article 70-74 method cascade review state",
     )
 
     # Lineage / audit fields (MVP-107)

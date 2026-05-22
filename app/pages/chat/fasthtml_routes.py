@@ -1698,6 +1698,189 @@ def _render_valuation_regulatory_warnings(data, valuation):
     )
 
 
+def _review_status_badge(status):
+    """Render a compact review status badge."""
+    status_text = _present_text(status) or "not_applicable"
+    color = {
+        "selected": ("#DCFCE7", "#166534"),
+        "present": ("#DCFCE7", "#166534"),
+        "attempted": ("#EFF6FF", "#1D4ED8"),
+        "awaiting_data": ("#FEF9C3", "#854D0E"),
+        "needs_review": ("#FEF9C3", "#854D0E"),
+        "missing": ("#FEE2E2", "#991B1B"),
+        "blocked": ("#FEE2E2", "#991B1B"),
+        "not_applicable": ("#F1F5F9", "#475569"),
+        "skipped": ("#F1F5F9", "#475569"),
+    }.get(status_text, ("#F1F5F9", "#475569"))
+    return Span(
+        status_text.replace("_", " ").title(),
+        style=(
+            f"background:{color[0]}; color:{color[1]}; border-radius:999px; "
+            "padding:2px 8px; font-size:12px; font-weight:600;"
+        ),
+    )
+
+
+def _render_requirement_rows(requirements):
+    """Render valuation review requirements as compact rows."""
+    rows = []
+    for requirement in _as_list(requirements):
+        req = _as_dict(requirement) or {}
+        if not req:
+            continue
+        rows.append(
+            Div(
+                Div(
+                    Span(_present_text(req.get("label")) or req.get("key"), style="font-size:13px; color:#334155;"),
+                    _review_status_badge(req.get("status")),
+                    style="display:flex; justify-content:space-between; align-items:center; gap:8px;",
+                ),
+                Div(
+                    _present_text(req.get("note")) or _present_text(req.get("article")),
+                    style="font-size:12px; color:#64748B; margin-top:4px;",
+                )
+                if _present_text(req.get("note")) or _present_text(req.get("article"))
+                else None,
+                style="padding:8px 0; border-bottom:1px solid #F1F5F9;",
+            )
+        )
+    return rows
+
+
+def _render_valuation_cascade_review(valuation):
+    """Render the UCC Article 70-74 valuation cascade review contract."""
+    v = _as_dict(valuation) or {}
+    review = _as_dict(v.get("cascade_review")) or {}
+    if not review:
+        return None
+
+    methods = [_as_dict(method) or {} for method in _as_list(review.get("methods"))]
+    additions = [_as_dict(item) or {} for item in _as_list(review.get("additions"))]
+    deductions = [_as_dict(item) or {} for item in _as_list(review.get("deductions"))]
+    manual_inputs = [_as_dict(item) or {} for item in _as_list(review.get("manual_inputs"))]
+    currency_rate = _as_dict(review.get("currency_rate")) or {}
+    incoterm = _as_dict(review.get("incoterm")) or {}
+    related_party = _as_dict(review.get("related_party")) or {}
+    visible_adjustments = [
+        item
+        for item in additions + deductions
+        if item.get("status") in {"present", "missing", "needs_review"}
+    ]
+
+    return CollapsibleSection(
+        "Valuation cascade review",
+        "sec-valuation-cascade-review",
+        Div(
+            Div(
+                H6("UCC Article 70-74 cascade", style="font-size:16px; font-weight:600; color:#0F172A; margin:0;"),
+                P(
+                    "Review the selected valuation method, fallbacks, required data, and manual D/E/F inputs before filing.",
+                    style="font-size:13px; color:#64748B; margin:8px 0 0;",
+                ),
+                style="padding:16px; border-bottom:1px solid #E2E8F0;",
+            ),
+            Div(
+                *[
+                    Div(
+                        Div(
+                            Span(
+                                f"Method {method.get('method_code')} - {method.get('method_name')}",
+                                style="font-size:13px; font-weight:600; color:#0F172A;",
+                            ),
+                            _review_status_badge(method.get("status")),
+                            style="display:flex; justify-content:space-between; align-items:center; gap:8px;",
+                        ),
+                        Div(
+                            _present_text(method.get("article")),
+                            style="font-size:12px; color:#64748B; margin-top:4px;",
+                        ),
+                        Div(
+                            _present_text(method.get("fallback_reason")),
+                            style="font-size:12px; color:#854D0E; margin-top:4px;",
+                        )
+                        if _present_text(method.get("fallback_reason"))
+                        else None,
+                        style="padding:12px 0; border-bottom:1px solid #F1F5F9;",
+                    )
+                    for method in methods
+                    if method
+                ],
+                style="padding:0 16px;",
+            ),
+            Div(
+                Div(
+                    Span("Currency rate", style="font-size:12px; color:#64748B; text-transform:uppercase; font-weight:600;"),
+                    _review_status_badge(currency_rate.get("status")),
+                    P(
+                        _present_text(currency_rate.get("note")) or "Currency conversion reviewed.",
+                        style="font-size:13px; color:#334155; margin:8px 0 0;",
+                    ),
+                    style="padding:12px; border:1px solid #E2E8F0; border-radius:8px;",
+                ),
+                Div(
+                    Span("Incoterm logic", style="font-size:12px; color:#64748B; text-transform:uppercase; font-weight:600;"),
+                    P(
+                        _present_text(incoterm.get("logic")),
+                        style="font-size:13px; color:#334155; margin:8px 0 0;",
+                    ),
+                    style="padding:12px; border:1px solid #E2E8F0; border-radius:8px;",
+                ),
+                Div(
+                    Span("Related-party check", style="font-size:12px; color:#64748B; text-transform:uppercase; font-weight:600;"),
+                    _review_status_badge(related_party.get("status")),
+                    P(
+                        _present_text(related_party.get("note")),
+                        style="font-size:13px; color:#334155; margin:8px 0 0;",
+                    ),
+                    style="padding:12px; border:1px solid #E2E8F0; border-radius:8px;",
+                ),
+                style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:8px; padding:16px;",
+            ),
+            Div(
+                H6("Additions and deductions", style="font-size:14px; font-weight:600; color:#0F172A; margin:0 0 8px;"),
+                *[
+                    Div(
+                        Span(
+                            item.get("label"),
+                            style="font-size:13px; color:#334155;",
+                        ),
+                        _review_status_badge(item.get("status")),
+                        Span(
+                            f"{item.get('amount')} {item.get('currency')}",
+                            style="font-size:12px; color:#64748B; font-family:'JetBrains Mono', monospace;",
+                        ),
+                        style="display:grid; grid-template-columns:1fr auto auto; gap:8px; align-items:center; padding:8px 0; border-bottom:1px solid #F1F5F9;",
+                    )
+                    for item in visible_adjustments
+                    if item
+                ],
+                style="padding:0 16px 16px;",
+            )
+            if visible_adjustments
+            else None,
+            Div(
+                H6("Manual Method D/E/F inputs", style="font-size:14px; font-weight:600; color:#0F172A; margin:0 0 8px;"),
+                *[
+                    Div(
+                        Div(
+                            Span(manual_input.get("label"), style="font-size:13px; font-weight:600; color:#0F172A;"),
+                            _review_status_badge("present" if manual_input.get("provided") else "needs_review"),
+                            style="display:flex; justify-content:space-between; align-items:center;",
+                        ),
+                        *_render_requirement_rows(manual_input.get("required_fields")),
+                        style="padding:12px 0; border-bottom:1px solid #F1F5F9;",
+                    )
+                    for manual_input in manual_inputs
+                    if manual_input
+                ],
+                style="padding:0 16px 16px;",
+            ),
+            style="border:1px solid #E2E8F0; border-radius:8px; background:#FFFFFF;",
+        ),
+        initially_open=True,
+    )
+
+
 def _render_non_preferential_result(result):
     """Render the Art. 60 non-preferential origin companion result."""
     if not isinstance(result, dict):
@@ -2207,6 +2390,7 @@ def ValuationState(data):
     steps = breakdown.get("steps", [])
     regulatory_summary, regulatory_section = _render_valuation_regulatory_warnings(data, v)
     source_panel = _render_valuation_sources(data, v)
+    cascade_review = _render_valuation_cascade_review(v)
 
     return Div(
         Div(
@@ -2231,6 +2415,7 @@ def ValuationState(data):
                     cls="vibe-valuation-grid",
                 ),
                 Hr(),
+                cascade_review,
                 H6(
                     t("panel.audit_trail"),
                     cls="font-semibold text-slate-800 mb-3",

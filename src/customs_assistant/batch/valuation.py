@@ -16,7 +16,7 @@ from customs_assistant.batch.models import (
 )
 from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.llm_providers import get_llm_provider
-from customs_assistant.core.models import TaricMeasureRisk
+from customs_assistant.core.models import TaricMeasureRisk, ValuationCascadeReview
 from customs_assistant.core.utils import retry_async
 from customs_assistant.valuation.models import TransportInvoiceExtraction, ValuationInput
 from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E, ValuationOrchestrator
@@ -384,6 +384,26 @@ JSON ONLY. No markdown."""
                     logger.debug("Ignoring invalid TARIC measure risk payload", exc_info=True)
         return risks
 
+    def _extract_cascade_review(self, val_result: Any) -> ValuationCascadeReview | None:
+        """Return a structured valuation cascade review from a valuation result.
+
+        Args:
+            val_result: Valuation result or compatible test double.
+
+        Returns:
+            Validated cascade review contract, or None when unavailable.
+        """
+
+        raw_review = getattr(val_result, "cascade_review", None)
+        if isinstance(raw_review, ValuationCascadeReview):
+            return raw_review
+        if isinstance(raw_review, dict):
+            try:
+                return ValuationCascadeReview.model_validate(raw_review)
+            except Exception:
+                logger.debug("Ignoring invalid valuation cascade review payload", exc_info=True)
+        return None
+
     async def valuate_item(self, item: ProcessedLineItem, job: BatchJob | None = None, language: str | None = None) -> ProcessedLineItem:
         """Process valuation natively for a classified item."""
         lang = language or (job.language if job else "en")
@@ -491,6 +511,7 @@ JSON ONLY. No markdown."""
             item.valuation_taric_version = val_result.taric_version
             item.valuation_decided_at = val_result.decided_at
             item.valuation_correlation_id = val_result.correlation_id
+            item.valuation_cascade_review = self._extract_cascade_review(val_result)
             logger.error(f"Item {item.line_number}: All valuation methods (A-F) exhausted — marking as ERROR to prevent 0-duty declaration")
             return item
 
@@ -504,6 +525,7 @@ JSON ONLY. No markdown."""
         item.valuation_taric_version = val_result.taric_version
         item.valuation_decided_at = val_result.decided_at
         item.valuation_correlation_id = val_result.correlation_id
+        item.valuation_cascade_review = self._extract_cascade_review(val_result)
         item.regulatory_warnings, item.regulatory_citations = self._extract_regulatory_context(val_result, item)
 
         # AUDIT-007: Methods D/E require data not available in batch — flag for human input
