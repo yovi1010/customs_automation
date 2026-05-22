@@ -20,6 +20,15 @@ from customs_assistant.batch.models import (
     RegulatoryReviewField,
     determine_regulatory_review_fields,
 )
+from customs_assistant.batch.review_queue import (
+    BatchReviewQueueRow,
+    ReviewQueueApprovalStatus,
+    ReviewQueueIssue,
+    available_review_queue_owners,
+    build_review_queue_rows,
+    review_queue_issue_label,
+    unassigned_owner_filter_value,
+)
 from customs_assistant.core.config import get_config
 from customs_assistant.core.models import TaricMeasureRisk
 
@@ -738,6 +747,122 @@ def ConfidenceSummary(items, job_id):
             onclick=f"filterTableByConfidence('{job_id}', 'low')",
         ),
         cls="d-flex gap-2 flex-wrap",
+    )
+
+
+def _review_queue_status_label(status: ReviewQueueApprovalStatus) -> str:
+    """Return a compact approval status filter label."""
+
+    return status.value.replace("_", " ").title()
+
+
+def _review_queue_filter_count(
+    rows: list[BatchReviewQueueRow],
+    issue: ReviewQueueIssue,
+) -> int:
+    """Return the number of queue rows matching an issue lane."""
+
+    if issue == ReviewQueueIssue.ALL:
+        return len(rows)
+    return sum(1 for row in rows if issue in row.issue_keys)
+
+
+def ReviewQueueFilterBar(job_id: str, items: list) -> object:
+    """Render queue filters for reviewer triage.
+
+    Args:
+        job_id: Batch job ID used by client-side filter helpers.
+        items: Batch items currently displayed in the review grid.
+
+    Returns:
+        FastHTML filter bar with issue, owner, and approval-status controls.
+
+    Raises:
+        None.
+    """
+
+    rows = build_review_queue_rows(items)
+    owners = available_review_queue_owners(rows)
+    issue_filters = (
+        ReviewQueueIssue.ALL,
+        ReviewQueueIssue.LOW_CONFIDENCE,
+        ReviewQueueIssue.BLOCKED_REGULATORY_RISK,
+        ReviewQueueIssue.MISSING_ORIGIN_PROOF,
+        ReviewQueueIssue.MISSING_VALUATION_DATA,
+        ReviewQueueIssue.DUPLICATE_PRODUCT,
+    )
+    approval_filters = (
+        ReviewQueueApprovalStatus.ALL,
+        ReviewQueueApprovalStatus.PENDING,
+        ReviewQueueApprovalStatus.BLOCKED,
+        ReviewQueueApprovalStatus.REVIEWED,
+        ReviewQueueApprovalStatus.APPROVED,
+    )
+    approval_counts = {
+        status: len(rows)
+        if status == ReviewQueueApprovalStatus.ALL
+        else sum(1 for row in rows if row.approval_status == status)
+        for status in approval_filters
+    }
+
+    return Div(
+        Div(
+            Span(
+                "Queue filters",
+                style="font-size:12px; font-weight:700; color:#64748B; text-transform:uppercase;",
+            ),
+            Button(
+                "Reset",
+                type="button",
+                cls="btn btn-sm",
+                style="font-size:12px; color:#2563EB; padding:4px 8px;",
+                onclick="window.resetBatchReviewQueueFilters && window.resetBatchReviewQueueFilters()",
+            ),
+            style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;",
+        ),
+        Div(
+            *[
+                Button(
+                    f"{review_queue_issue_label(issue)} {_review_queue_filter_count(rows, issue)}",
+                    type="button",
+                    cls=(
+                        "batch-review-filter-chip active"
+                        if issue == ReviewQueueIssue.ALL
+                        else "batch-review-filter-chip"
+                    ),
+                    data_review_issue=issue.value,
+                    onclick=f"window.setBatchReviewIssueFilter && window.setBatchReviewIssueFilter('{issue.value}', this)",
+                )
+                for issue in issue_filters
+            ],
+            Select(
+                Option("All owners", value="all", selected=True),
+                Option("Unassigned", value=unassigned_owner_filter_value()),
+                *[Option(owner, value=owner) for owner in owners],
+                id="batch-review-owner-filter",
+                cls="form-select form-select-sm",
+                style="width:176px; font-size:12px;",
+                onchange="window.setBatchReviewOwnerFilter && window.setBatchReviewOwnerFilter(this.value)",
+            ),
+            Select(
+                *[
+                    Option(
+                        f"{_review_queue_status_label(status)} {approval_counts[status]}",
+                        value=status.value,
+                        selected=status == ReviewQueueApprovalStatus.ALL,
+                    )
+                    for status in approval_filters
+                ],
+                id="batch-review-approval-filter",
+                cls="form-select form-select-sm",
+                style="width:176px; font-size:12px;",
+                onchange="window.setBatchReviewApprovalFilter && window.setBatchReviewApprovalFilter(this.value)",
+            ),
+            cls="d-flex flex-wrap align-items-center gap-2",
+        ),
+        id="batch-review-queue-filters",
+        data_job_id=job_id,
+        style="padding:16px; border-bottom:1px solid #E2E8F0; background:#FFFFFF;",
     )
 
 
@@ -1987,8 +2112,10 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
     event handlers, and filter helpers stay in one place.
     """
     row_data: list[dict[str, object]] = []
+    queue_rows = build_review_queue_rows(items)
     for idx, item in enumerate(items):
         d = _item_to_dict(item)
+        queue_row = queue_rows[idx]
         conf_value = d.get("classification_confidence", "medium")
         if hasattr(conf_value, "name"):
             conf = str(conf_value.name).lower()
@@ -2009,6 +2136,11 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
                 "regulatory_review": _regulatory_review_status(d),
                 "approval_blocked": bool(missing_regulatory_fields),
                 "approval_missing": _field_labels(missing_regulatory_fields),
+                "review_issue_keys": [issue.value for issue in queue_row.issue_keys],
+                "review_issue_labels": ", ".join(queue_row.issue_labels),
+                "assigned_owner": queue_row.assigned_owner or "",
+                "owner_filter": queue_row.assigned_owner or unassigned_owner_filter_value(),
+                "approval_status": queue_row.approval_status.value,
                 "origin_country": d.get("origin_country") or "—",
                 "invoice_value": d.get("invoice_value"),
                 "duty_amount": d.get("duty_amount"),
@@ -2020,6 +2152,17 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
     get_row_id = "getRowId: function(params) { return params.data.idx.toString(); }," if is_progressive else ""
     return f"""
 (function() {{
+    function escapeHtml(value) {{
+        return String(value || '').replace(/[&<>"']/g, function(ch) {{
+            if (ch === '&') return '&amp;';
+            if (ch === '<') return '&lt;';
+            if (ch === '>') return '&gt;';
+            if (ch === '"') return '&quot;';
+            if (ch === "'") return '&#39;';
+            return ch;
+        }});
+    }}
+
     const columnDefs = [
         {{
             headerName: '',
@@ -2094,6 +2237,52 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             }}
         }},
         {{
+            headerName: 'QUEUE',
+            field: 'review_issue_labels',
+            width: 190,
+            resizable: true,
+            sortable: true,
+            filter: false,
+            suppressMenu: true,
+            tooltipField: 'review_issue_labels',
+            cellRenderer: function(params) {{
+                if (!params.value) {{
+                    return '<span style="font-size:12px; color:#166534; font-weight:600;">Ready</span>';
+                }}
+                return String(params.value).split(',').slice(0, 2).map(function(label) {{
+                    return '<span class="batch-review-queue-chip">' + escapeHtml(label.trim()) + '</span>';
+                }}).join(' ');
+            }}
+        }},
+        {{
+            headerName: 'OWNER',
+            field: 'assigned_owner',
+            width: 120,
+            resizable: true,
+            sortable: true,
+            filter: false,
+            suppressMenu: true,
+            cellRenderer: function(params) {{
+                const owner = params.value || 'Unassigned';
+                const color = params.value ? '#334155' : '#64748B';
+                return '<span style="font-size:12px; color:' + color + '; font-weight:600;">' + escapeHtml(owner) + '</span>';
+            }}
+        }},
+        {{
+            headerName: 'APPROVAL',
+            field: 'approval_status',
+            width: 120,
+            resizable: true,
+            sortable: true,
+            filter: false,
+            suppressMenu: true,
+            cellRenderer: function(params) {{
+                const status = String(params.value || 'pending');
+                const label = status.replace(/_/g, ' ').replace(/\\b\\w/g, function(ch) {{ return ch.toUpperCase(); }});
+                return '<span class="batch-review-approval-chip batch-review-approval-' + escapeHtml(status) + '">' + escapeHtml(label) + '</span>';
+            }}
+        }},
+        {{
             headerName: 'CONFIDENCE',
             field: 'classification_confidence',
             width: 120,
@@ -2150,6 +2339,31 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
     ];
 
     const rowData = {row_data_json};
+    window.batchReviewQueueFilters = {{
+        issue: 'all',
+        owner: 'all',
+        approval: 'all',
+        confidence: 'all'
+    }};
+
+    function batchReviewQueueMatches(row) {{
+        if (!row) return true;
+        const filters = window.batchReviewQueueFilters || {{}};
+        if (filters.confidence && filters.confidence !== 'all' && row.classification_confidence !== filters.confidence) {{
+            return false;
+        }}
+        if (filters.issue && filters.issue !== 'all') {{
+            const issues = row.review_issue_keys || [];
+            if (!issues.includes(filters.issue)) return false;
+        }}
+        if (filters.owner && filters.owner !== 'all' && row.owner_filter !== filters.owner) {{
+            return false;
+        }}
+        if (filters.approval && filters.approval !== 'all' && row.approval_status !== filters.approval) {{
+            return false;
+        }}
+        return true;
+    }}
 
     const gridOptions = {{
         columnDefs: columnDefs,
@@ -2166,6 +2380,18 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
         tooltipShowDelay: 0,
         tooltipHideDelay: 2000,
         rowSelection: 'multiple',
+        isExternalFilterPresent: function() {{
+            const filters = window.batchReviewQueueFilters || {{}};
+            return Boolean(
+                (filters.confidence && filters.confidence !== 'all') ||
+                (filters.issue && filters.issue !== 'all') ||
+                (filters.owner && filters.owner !== 'all') ||
+                (filters.approval && filters.approval !== 'all')
+            );
+        }},
+        doesExternalFilterPass: function(node) {{
+            return batchReviewQueueMatches(node.data);
+        }},
         isRowSelectable: function(rowNode) {{
             return !(rowNode.data && rowNode.data.approval_blocked);
         }},
@@ -2215,15 +2441,48 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
         window.reviewGridApi = gridOptions.api;
     }}
 
+    window.applyBatchReviewQueueFilters = function() {{
+        if (window.reviewGridApi) window.reviewGridApi.onFilterChanged();
+        document.querySelectorAll('[data-review-issue]').forEach(function(chip) {{
+            const active = chip.getAttribute('data-review-issue') === (window.batchReviewQueueFilters.issue || 'all');
+            chip.classList.toggle('active', active);
+        }});
+        document.querySelectorAll('.summary-badge').forEach(function(badge) {{
+            badge.classList.remove('summary-badge-active');
+        }});
+    }};
+
+    window.setBatchReviewIssueFilter = function(issue, el) {{
+        window.batchReviewQueueFilters.issue = issue || 'all';
+        window.batchReviewQueueFilters.confidence = 'all';
+        window.applyBatchReviewQueueFilters();
+        if (el) el.classList.add('active');
+    }};
+
+    window.setBatchReviewOwnerFilter = function(owner) {{
+        window.batchReviewQueueFilters.owner = owner || 'all';
+        window.applyBatchReviewQueueFilters();
+    }};
+
+    window.setBatchReviewApprovalFilter = function(status) {{
+        window.batchReviewQueueFilters.approval = status || 'all';
+        window.applyBatchReviewQueueFilters();
+    }};
+
+    window.resetBatchReviewQueueFilters = function() {{
+        window.batchReviewQueueFilters = {{ issue: 'all', owner: 'all', approval: 'all', confidence: 'all' }};
+        const ownerSelect = document.getElementById('batch-review-owner-filter');
+        const approvalSelect = document.getElementById('batch-review-approval-filter');
+        if (ownerSelect) ownerSelect.value = 'all';
+        if (approvalSelect) approvalSelect.value = 'all';
+        window.applyBatchReviewQueueFilters();
+    }};
+
     window.filterTableByConfidence = function(jobId, confidence) {{
         if (!window.reviewGridApi) return;
-        const filterInstance = window.reviewGridApi.getFilterInstance('classification_confidence');
-        if (confidence === 'all') {{
-            filterInstance.setModel(null);
-        }} else {{
-            filterInstance.setModel({{ type: 'equals', filter: confidence }});
-        }}
-        window.reviewGridApi.onFilterChanged();
+        window.batchReviewQueueFilters.confidence = confidence || 'all';
+        window.batchReviewQueueFilters.issue = 'all';
+        window.applyBatchReviewQueueFilters();
     }};
 }})();
 """
@@ -2420,6 +2679,7 @@ def ReviewTable(
                         ),
                         cls="summary-bar",
                     ),
+                    ReviewQueueFilterBar(job_id, items) if is_complete and items else None,
                     # AG Grid Table
                     Div(
                         Div(id="review-ag-grid", cls="ag-theme-alpine", style="height: 100%; width: 100%;"),
@@ -2447,7 +2707,7 @@ def ReviewTable(
         poller,
         Script("""
             // Confidence filter — confidence pill is now col index 4 (after checkbox col)
-            window.filterTableByConfidence = function(jobId, confidence) {
+            window.filterTableByConfidence = window.filterTableByConfidence || function(jobId, confidence) {
                 const tbody = document.getElementById('review-table-body');
                 if (!tbody) return;
                 const rows = tbody.querySelectorAll('tr');
@@ -2471,7 +2731,7 @@ def ReviewTable(
                 document.querySelectorAll('.summary-badge').forEach(function(badge) {
                     badge.classList.remove('summary-badge-active');
                 });
-                event.target.closest('.summary-badge').classList.add('summary-badge-active');
+                if (typeof event !== 'undefined' && event.target) event.target.closest('.summary-badge').classList.add('summary-badge-active');
             };
 
             // Enable/disable "Approve Selected" button based on checked checkboxes
@@ -3845,9 +4105,9 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     const jobId = '{job_id}';
     const isProcessing = {'true' if is_processing else 'false'};
     const totalItems = {total_items};
-    
+
     if (!isProcessing) return; // Don't connect if already complete
-    
+
     let eventSource = null;
     let reconnectAttempts = 0;
     const maxReconnectAttempts = 5;
@@ -3899,20 +4159,66 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             missing: missing.join(', ')
         }};
     }}
-    
+
+    function reviewQueueState(item, regulatoryState) {{
+        const issues = [];
+        const labels = [];
+        function addIssue(key, label) {{
+            if (!issues.includes(key)) {{
+                issues.push(key);
+                labels.push(label);
+            }}
+        }}
+        const confidence = String(item.classification_confidence || '').toLowerCase();
+        if (confidence === 'low') addIssue('low_confidence', 'Low confidence');
+        if (regulatoryState.blocked) addIssue('blocked_regulatory_risk', 'Regulatory blocked');
+        const missingText = (item.missing_information || []).join(' ').toLowerCase();
+        if (
+            item.requires_proof_review ||
+            item.origin_review_required ||
+            missingText.includes('proof') ||
+            missingText.includes('certificate') ||
+            missingText.includes('origin evidence')
+        ) {{
+            addIssue('missing_origin_proof', 'Missing origin proof');
+        }}
+        const valuationMethod = String(item.valuation_method_used || '').toLowerCase();
+        if (
+            item.status === 'requires_input' ||
+            valuationMethod.includes('awaiting') ||
+            valuationMethod.includes('missing') ||
+            missingText.includes('valuation') ||
+            missingText.includes('invoice value') ||
+            missingText.includes('customs value')
+        ) {{
+            addIssue('missing_valuation_data', 'Missing valuation data');
+        }}
+        const assignment = item.assignment || item.approval || {{}};
+        const owner = item.assigned_owner || item.assigned_to || item.review_owner || assignment.owner || assignment.assigned_owner || '';
+        const approvalStatus = item.approval_status || (item.approved ? 'approved' : (issues.length ? 'blocked' : 'pending'));
+        return {{
+            issueKeys: issues,
+            issueLabels: labels.join(', '),
+            assignedOwner: owner,
+            ownerFilter: owner || '__unassigned__',
+            approvalStatus: approvalStatus
+        }};
+    }}
+
     function connectSSE() {{
         eventSource = new EventSource(`/batch/stream/${{jobId}}`);
-        
+
         eventSource.addEventListener('item', function(e) {{
             const data = JSON.parse(e.data);
             const item = data.item;
             const index = data.index;
-            
+
             // Update AG Grid row data using the API
             if (window.reviewGridApi) {{
                 const rowNode = window.reviewGridApi.getRowNode(index.toString());
                 if (rowNode) {{
                     const regulatoryState = regulatoryReviewState(item);
+                    const queueState = reviewQueueState(item, regulatoryState);
                     // Prepare the row data
                     const rowData = {{
                         select: item.approved || false,
@@ -3923,49 +4229,54 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                         regulatory_review: regulatoryState.status,
                         approval_blocked: regulatoryState.blocked,
                         approval_missing: regulatoryState.missing,
+                        review_issue_keys: queueState.issueKeys,
+                        review_issue_labels: queueState.issueLabels,
+                        assigned_owner: queueState.assignedOwner,
+                        owner_filter: queueState.ownerFilter,
+                        approval_status: queueState.approvalStatus,
                         origin_country: item.origin_country || '—',
                         invoice_value: item.invoice_value,
                         duty_amount: item.duty_amount,
                         approved: item.approved || false,
                         idx: index
                     }};
-                    
+
                     // Update the row
                     rowNode.setData(rowData);
-                    
+
                     // Flash the row for visual feedback
                     window.reviewGridApi.flashCells({{ rowNodes: [rowNode] }});
                 }}
             }}
         }});
-        
+
         eventSource.addEventListener('progress', function(e) {{
             const data = JSON.parse(e.data);
             const processed = data.processed;
             const total = data.total;
             const percent = data.percent || Math.round((processed / total) * 100);
             const etaSeconds = data.eta_seconds;
-            
+
             // Update progress bar
             const progressFill = document.querySelector('.progress-bar-fill');
             if (progressFill) {{
                 progressFill.style.width = percent + '%';
                 progressFill.classList.remove('animated');
             }}
-            
+
             // Update processing status text
             const statusSpan = document.querySelector('.vibe-header-processing-text');
             if (statusSpan) {{
                 statusSpan.textContent = `Processing items (${{processed}} of ${{total}})...`;
             }}
-            
+
             // Update header count
             const headerTitle = document.querySelector('#review-heading');
             if (headerTitle) {{
                 headerTitle.textContent = `Processing items`;
             }}
         }});
-        
+
         eventSource.addEventListener('complete', function(e) {{
             eventSource.close();
             // Swap just the review table via htmx to show the complete state with export buttons
@@ -3987,10 +4298,10 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             }}
         }});
     }}
-    
+
     // Start SSE connection
     connectSSE();
-    
+
     // Cleanup on page unload
     window.addEventListener('beforeunload', function() {{
         if (eventSource) {{
@@ -4032,6 +4343,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                     ),
                     cls="summary-bar",
                 ),
+                ReviewQueueFilterBar(job_id, items) if not is_processing and items else None,
                 # AG Grid Table with progressive loading
                 Div(
                     Div(id="review-ag-grid", cls="ag-theme-alpine", style="height: 100%; width: 100%;"),
