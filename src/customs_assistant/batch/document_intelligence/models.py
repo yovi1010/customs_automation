@@ -20,9 +20,15 @@ class DocumentType(StrEnum):
     COMMERCIAL_INVOICE = "commercial_invoice"
     FREIGHT_INVOICE = "freight_invoice"
     TRANSPORT_DOCUMENT = "transport_document"
+    BILL_OF_LADING = "bill_of_lading"
+    CMR = "cmr"
+    AIR_WAYBILL = "air_waybill"
     PACKING_LIST = "packing_list"
+    BILL_OF_MATERIALS = "bill_of_materials"
     PROOF_OF_ORIGIN = "proof_of_origin"
     SUPPLIER_DECLARATION = "supplier_declaration"
+    CERTIFICATE = "certificate"
+    TECHNICAL_SHEET = "technical_sheet"
     OTHER = "other"
     UNKNOWN = "unknown"
 
@@ -35,8 +41,22 @@ class DocumentRole(StrEnum):
     SUPPORTING_ORIGIN = "supporting_origin"
     SUPPORTING_PACKING = "supporting_packing"
     SUPPORTING_VALUATION = "supporting_valuation"
+    SUPPORTING_GOODS_DETAIL = "supporting_goods_detail"
     IGNORE = "ignore"
     UNKNOWN = "unknown"
+
+
+class ExtractionProfile(StrEnum):
+    """Recommended document-specific extraction workflow."""
+
+    INVOICE = "invoice"
+    TRANSPORT = "transport"
+    PACKING = "packing"
+    ORIGIN = "origin"
+    BOM = "bom"
+    TECHNICAL = "technical"
+    GENERIC = "generic"
+    IGNORE = "ignore"
 
 
 class DocumentInput(BaseModel):
@@ -55,6 +75,85 @@ class DocumentInput(BaseModel):
     file_id: int | None = None
     is_primary: bool = False
     source_type: str = "ocr"
+
+
+class DocumentTriageDecision(BaseModel):
+    """Typed page or document classification decision.
+
+    Args:
+        filename: Source file name.
+        document_type: Detected customs document family.
+        role: Recommended downstream document role.
+        confidence: Classification confidence from 0.0 to 1.0.
+        page_range: One-based source page numbers represented by the decision.
+        evidence_snippets: Short OCR excerpts supporting the decision.
+        missing_signals: Expected signals missing or ambiguous in the document.
+        recommended_extraction_profile: Extraction workflow to route the document
+            through after triage.
+        needs_human_review: Whether the reviewer should confirm the type/role.
+        rationale: Short audit-facing explanation without hidden chain-of-thought.
+        source: Classifier source, such as deterministic or llm.
+    """
+
+    filename: str = ""
+    document_type: DocumentType = DocumentType.UNKNOWN
+    role: DocumentRole = DocumentRole.UNKNOWN
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+    page_range: list[int] = Field(default_factory=list)
+    evidence_snippets: list[str] = Field(default_factory=list)
+    missing_signals: list[str] = Field(default_factory=list)
+    recommended_extraction_profile: ExtractionProfile = ExtractionProfile.GENERIC
+    needs_human_review: bool = True
+    rationale: str = ""
+    source: str = "deterministic"
+
+
+class DocumentTriageGroup(BaseModel):
+    """Consecutive page group with the same triage classification.
+
+    Args:
+        filename: Source file name.
+        document_type: Detected customs document family.
+        role: Recommended downstream document role.
+        confidence: Conservative aggregate confidence for the grouped pages.
+        page_range: One-based source page numbers in the group.
+        evidence_snippets: Deduplicated supporting excerpts from grouped pages.
+        missing_signals: Deduplicated missing/ambiguous signals.
+        recommended_extraction_profile: Extraction workflow for the page group.
+        needs_human_review: Whether any grouped page needs confirmation.
+        rationale: Short audit-facing summary.
+        source: Combined source label for the grouped decisions.
+    """
+
+    filename: str = ""
+    document_type: DocumentType = DocumentType.UNKNOWN
+    role: DocumentRole = DocumentRole.UNKNOWN
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+    page_range: list[int] = Field(default_factory=list)
+    evidence_snippets: list[str] = Field(default_factory=list)
+    missing_signals: list[str] = Field(default_factory=list)
+    recommended_extraction_profile: ExtractionProfile = ExtractionProfile.GENERIC
+    needs_human_review: bool = True
+    rationale: str = ""
+    source: str = "deterministic"
+
+
+class DocumentTriageResult(BaseModel):
+    """Page-level and grouped classification result for one uploaded document.
+
+    Args:
+        filename: Source file name.
+        page_decisions: One decision per OCR page.
+        groups: Consecutive page groups with the same document type and role.
+        needs_human_review: Whether any decision/group needs reviewer attention.
+        warnings: Classifier warnings to surface in review context.
+    """
+
+    filename: str = ""
+    page_decisions: list[DocumentTriageDecision] = Field(default_factory=list)
+    groups: list[DocumentTriageGroup] = Field(default_factory=list)
+    needs_human_review: bool = False
+    warnings: list[str] = Field(default_factory=list)
 
 
 class DocumentLink(BaseModel):

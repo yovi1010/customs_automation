@@ -109,12 +109,11 @@ def test_spr_020_pack_requires_repeatable_evidence_capture() -> None:
     assert covered_evidence >= REQUIRED_EVIDENCE
 
 
-def test_spr_020_sprint_board_reflects_local_review_state() -> None:
-    """The sprint board should point reviewers to the structured smoke pack."""
+def test_spr_020_sprint_board_reflects_done_state() -> None:
+    """The sprint board should point users to the completed smoke pack."""
 
     task = next(task for task in SPRINT_TASKS if task.ticket_id == "SPR-020")
 
-    assert task.status is SprintStatus.REVIEW
-    assert task.branch == "ticket-SPR-020"
-    assert "verification" in task.notes
-    assert "smoke-test manifest" in task.notes
+    assert task.status is SprintStatus.DONE
+    assert task.branch == "master"
+    assert "structured compliance smoke manifest" in task.notes

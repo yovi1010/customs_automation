@@ -56,7 +56,7 @@ class TestEuTurkeyQueryRouting(unittest.TestCase):
 
     def test_customs_union_bypass_no_llm(self):
         engine, mock_llm = self._make_engine()
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             engine.query("8471.30", "Origin for machinery from Turkey under EU-Turkey customs union")
         )
         mock_llm.generate.assert_not_called()
@@ -67,7 +67,7 @@ class TestEuTurkeyQueryRouting(unittest.TestCase):
 
     def test_agricultural_routes_to_pem(self):
         engine, mock_llm = self._make_engine()
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             engine.query("0808.10", "Origin for apples from Turkey under EU-Turkey")
         )
         self.assertIn("PEM", result.agreement)
@@ -75,7 +75,7 @@ class TestEuTurkeyQueryRouting(unittest.TestCase):
 
     def test_ecsc_steel_routes_to_pem(self):
         engine, mock_llm = self._make_engine()
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             engine.query("7208.90", "Origin for steel from Turkey under EU-Turkey customs union")
         )
         self.assertIn("PEM", result.agreement)

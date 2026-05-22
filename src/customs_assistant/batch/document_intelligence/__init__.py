@@ -15,7 +15,11 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentOriginEvidence,
     DocumentRecord,
     DocumentRole,
+    DocumentTriageDecision,
+    DocumentTriageGroup,
+    DocumentTriageResult,
     DocumentType,
+    ExtractionProfile,
     GoodsDeclarationFacts,
     GoodsLineCandidate,
     IncotermDeclarationFacts,
@@ -29,6 +33,7 @@ from customs_assistant.batch.document_intelligence.models import (
     ValuationEvidence,
 )
 from customs_assistant.batch.document_intelligence.reconciler import DocumentReconciler
+from customs_assistant.batch.document_intelligence.triage import DocumentTriageClassifier
 
 __all__ = [
     "CountryDeclarationFacts",
@@ -46,7 +51,12 @@ __all__ = [
     "DocumentReconciler",
     "DocumentRecord",
     "DocumentRole",
+    "DocumentTriageClassifier",
+    "DocumentTriageDecision",
+    "DocumentTriageGroup",
+    "DocumentTriageResult",
     "DocumentType",
+    "ExtractionProfile",
     "GoodsDeclarationFacts",
     "GoodsLineCandidate",
     "IncotermDeclarationFacts",

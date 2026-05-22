@@ -2304,6 +2304,7 @@ def _document_role_label(role: DocumentRole) -> str:
         DocumentRole.SUPPORTING_ORIGIN: "Supporting origin evidence",
         DocumentRole.SUPPORTING_PACKING: "Supporting packing evidence",
         DocumentRole.SUPPORTING_VALUATION: "Supporting valuation evidence",
+        DocumentRole.SUPPORTING_GOODS_DETAIL: "Supporting goods detail",
         DocumentRole.IGNORE: "Ignored",
         DocumentRole.UNKNOWN: "Unknown role",
     }
@@ -2317,9 +2318,15 @@ def _document_type_label(document_type: DocumentType) -> str:
         DocumentType.COMMERCIAL_INVOICE: "Commercial invoice",
         DocumentType.FREIGHT_INVOICE: "Freight invoice",
         DocumentType.TRANSPORT_DOCUMENT: "Transport document",
+        DocumentType.BILL_OF_LADING: "Bill of lading",
+        DocumentType.CMR: "CMR",
+        DocumentType.AIR_WAYBILL: "Air waybill",
         DocumentType.PACKING_LIST: "Packing list",
+        DocumentType.BILL_OF_MATERIALS: "Bill of materials",
         DocumentType.PROOF_OF_ORIGIN: "Proof of origin",
         DocumentType.SUPPLIER_DECLARATION: "Supplier declaration",
+        DocumentType.CERTIFICATE: "Certificate",
+        DocumentType.TECHNICAL_SHEET: "Technical sheet",
         DocumentType.OTHER: "Other document",
         DocumentType.UNKNOWN: "Unknown document",
     }
