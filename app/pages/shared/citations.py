@@ -2,8 +2,15 @@
 
 from collections.abc import Mapping
 
-from fasthtml.common import A, Div, I, P, Span
+from fasthtml.common import A
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.pages.shared.design_system import (
+    render_evidence_card,
+    render_evidence_excerpt,
+    render_evidence_meta,
+    render_risk_badge,
+)
 
 
 class SourceCitationCard(BaseModel):
@@ -240,12 +247,11 @@ def render_source_citation_card(
             href=source_path,
             target="_blank",
             rel="noopener",
-            style="color:#0F172A; font-weight:600; text-decoration:none;",
+            cls="ca-evidence-title ca-evidence-title-link",
         )
         if _is_linkable_source(source_path)
-        else Span(title, style="color:#0F172A; font-weight:600;")
+        else title
     )
-
     meta_rows = [
         _meta_row("Source family", source_label),
         _meta_row("Citation anchor", citation.citation_anchor),
@@ -256,72 +262,15 @@ def render_source_citation_card(
     ]
     visible_meta_rows = [row for row in meta_rows if row is not None]
 
-    return Div(
-        Div(
-            Div(
-                I(
-                    cls=f"bi {icon_cls}",
-                    style=(
-                        "color:#64748B; font-size:14px; margin-top:2px; "
-                        "flex-shrink:0;"
-                    ),
-                ),
-                Div(
-                    title_element,
-                    Div(
-                        Span(
-                            source_label,
-                            style=(
-                                "font-size:11px; font-weight:700; color:#1E40AF; "
-                                "background:#EFF6FF; border:1px solid #BFDBFE; "
-                                "border-radius:999px; padding:2px 8px;"
-                            ),
-                        ),
-                        style="margin-top:8px;",
-                    ),
-                    style="min-width:0;",
-                ),
-                style="display:flex; gap:8px; align-items:flex-start;",
-            ),
-            style="display:flex; justify-content:space-between; gap:16px;",
-        ),
-        Div(
-            *visible_meta_rows,
-            style=(
-                "display:grid; grid-template-columns:repeat(auto-fit, "
-                "minmax(144px, 1fr)); gap:8px 16px; margin-top:16px;"
-            ),
-        )
-        if visible_meta_rows
-        else None,
-        Div(
-            Div(
-                "Excerpt",
-                style=(
-                    "font-size:11px; font-weight:700; color:#64748B; "
-                    "text-transform:uppercase; letter-spacing:0.025em; "
-                    "margin-bottom:4px;"
-                ),
-            ),
-            P(
-                citation.excerpt,
-                style="font-size:13px; color:#334155; margin:0; line-height:1.5;",
-            ),
-            style=(
-                "background:#F8FAFC; border:1px solid #E2E8F0; "
-                "border-radius:6px; padding:8px; margin-top:16px;"
-            ),
-        )
-        if _present_text(citation.excerpt)
-        else None,
+    return render_evidence_card(
+        title_element,
+        render_evidence_excerpt("Excerpt", citation.excerpt or ""),
+        badge=render_risk_badge(source_label, "info"),
+        icon_cls=icon_cls,
+        meta_rows=visible_meta_rows,
         cls="source-citation-card",
-        data_source_family=citation.source_family,
+        source_family=citation.source_family,
         data_coverage_status=citation.coverage_status or "",
-        style=(
-            "background:#FFFFFF; border:1px solid #E2E8F0; border-radius:8px; "
-            "padding:16px; box-shadow:0 1px 2px 0 rgba(0,0,0,0.05); "
-            "margin-bottom:8px;"
-        ),
     )
 
 
@@ -400,32 +349,4 @@ def _humanize_label(value: str | None) -> str:
 
 
 def _meta_row(label: str, value: object, *, link: bool = False) -> object | None:
-    text = _present_text(value)
-    if not text:
-        return None
-
-    if link and _is_linkable_source(text):
-        value_element = A(
-            text,
-            href=text,
-            target="_blank",
-            rel="noopener",
-            style="font-size:12px; color:#2563EB; overflow-wrap:anywhere;",
-        )
-    else:
-        value_element = Span(
-            text,
-            style="font-size:12px; color:#334155; overflow-wrap:anywhere;",
-        )
-
-    return Div(
-        Div(
-            label,
-            style=(
-                "font-size:11px; font-weight:700; color:#64748B; "
-                "text-transform:uppercase; letter-spacing:0.025em;"
-            ),
-        ),
-        value_element,
-        style="min-width:0;",
-    )
+    return render_evidence_meta(label, value, link=link)

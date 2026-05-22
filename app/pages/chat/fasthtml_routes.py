@@ -11,6 +11,7 @@ from app.pages.shared.citations import (
     coerce_source_citation,
     render_source_citation_card,
 )
+from app.pages.shared.design_system import render_flush_accordion
 
 
 def get_taric_url(taric_code, lang="en"):
@@ -642,42 +643,7 @@ def Accordion(title, content, id, icon=None):
     # Ticket 10: unified card style matching CollapsibleSection
     # Ticket 12: optional SVG icon replaces native emoji; outline/box-shadow reset removes blue focus border
     # Ticket 2: flush accordion — no outer border, 1px bottom divider between items, white background
-    toggle_js = (
-        f"var b=document.getElementById('{id}');"
-        f"var i=this.querySelector('i');"
-        f"if(b.style.display==='none'){{b.style.display='';i.classList.replace('bi-chevron-down','bi-chevron-up');}}"
-        f"else{{b.style.display='none';i.classList.replace('bi-chevron-up','bi-chevron-down');}}"
-    )
-    title_el = (
-        Div(
-            icon,
-            Span(title, style="font-size:14px; font-weight:600; color:#0F172A;"),
-            style="display:flex; align-items:center; gap:0.5rem;",
-        )
-        if icon
-        else Span(title, style="font-size:14px; font-weight:600; color:#0F172A;")
-    )
-    return Div(
-        Button(
-            title_el,
-            I(
-                cls="bi bi-chevron-down",
-                style="font-size:0.75rem; color:#64748B; flex-shrink:0;",
-            ),
-            type="button",
-            onclick=toggle_js,
-            cls="vibe-accordion-header",
-            style=(
-                "width:100%; display:flex; justify-content:space-between; align-items:center;"
-                "padding:0.75rem 1rem; background:transparent;"
-                "border:none; cursor:pointer;"
-                "outline:none; box-shadow:none;"
-            ),
-        ),
-        Div(content, id=id, cls="vibe-accordion-content", style="display:none; background:#FFFFFF; max-width:100%; overflow-wrap:break-word;"),
-        cls="vibe-accordion-item",
-        style="background:#FFFFFF; border:none; border-radius:0; border-bottom:1px solid #E2E8F0;",
-    )
+    return render_flush_accordion(title, id, content, leading_icon=icon)
 
 
 def HierarchyItem(label, description=None, is_last=False):

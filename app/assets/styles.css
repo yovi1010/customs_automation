@@ -1,11 +1,21 @@
 /* ============================================
+   Legacy Compatibility Styles
+   Canonical DESIGN.md tokens and reusable components live in custom.css.
+   Keep new shared UI surfaces in the .ca-* component layer.
+   ============================================ */
+
+/* ============================================
    Chat Bubble Styles
    ============================================ */
 .chat-avatar {
     width: 36px;
     height: 36px;
     border-radius: 50%;
-    background: linear-gradient(135deg, #2563EB 0%, #1d4ed8 100%);
+    background: linear-gradient(
+        135deg,
+        var(--ca-action, #2563EB) 0%,
+        var(--ca-action-hover, #1D4ED8) 100%
+    );
     display: flex;
     align-items: center;
     justify-content: center;
@@ -24,16 +34,16 @@
 }
 
 .chat-bubble-user {
-    background: #2563EB;
-    color: white;
+    background: var(--ca-action, #2563EB);
+    color: var(--ca-surface, #FFFFFF);
     border-radius: 8px;
     margin-left: auto;
 }
 
 .chat-bubble-assistant {
-    background: #FFFFFF;
-    color: #212529;
-    border: 1px solid #E2E8F0;
+    background: var(--ca-surface, #FFFFFF);
+    color: var(--ca-text, #334155);
+    border: 1px solid var(--ca-border, #E2E8F0);
     border-radius: 8px;
 }
 
@@ -46,7 +56,7 @@
 }
 
 .chat-bubble-user .chat-bubble-content {
-    color: white;
+    color: var(--ca-surface, #FFFFFF);
 }
 
 .chat-timestamp {
@@ -71,7 +81,7 @@
 .typing-dot {
     width: 8px;
     height: 8px;
-    background-color: #2563EB;
+    background-color: var(--ca-action, #2563EB);
     border-radius: 50%;
     display: inline-block;
     animation: typing-bounce 1.4s infinite ease-in-out both;
@@ -108,14 +118,18 @@
    Results Panel Styles  
    ============================================ */
 .result-hero-code {
-    font-family: 'SF Mono', 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono, 'SF Mono', 'Monaco', 'Consolas', monospace);
     font-size: 1.75rem;
     font-weight: 600;
-    color: #2563EB;
-    background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%);
-    border: 2px solid #2563EB;
+    color: var(--ca-action, #2563EB);
+    background: linear-gradient(
+        135deg,
+        var(--ca-action-soft, #EFF6FF) 0%,
+        var(--vibe-blue-100, #DBEAFE) 100%
+    );
+    border: 2px solid var(--ca-action, #2563EB);
     border-radius: 8px;
-    padding: 16px 20px;
+    padding: 16px 24px;
     text-align: center;
     letter-spacing: 1px;
 }
@@ -131,26 +145,26 @@
 }
 
 .confidence-hero.high {
-    background: #DCFCE7;
-    color: #166534;
-    border: 1px solid #bbf7d0;
+    background: var(--ca-success-surface, #DCFCE7);
+    color: var(--ca-success-text, #166534);
+    border: 1px solid var(--ca-success-border, #BBF7D0);
 }
 
 .confidence-hero.medium {
-    background: #FEF9C3;
-    color: #854D0E;
-    border: 1px solid #fde68a;
+    background: var(--ca-warning-surface, #FEF9C3);
+    color: var(--ca-warning-text, #854D0E);
+    border: 1px solid var(--ca-warning-border, #FDE68A);
 }
 
 .confidence-hero.low {
-    background: #FEE2E2;
-    color: #991B1B;
-    border: 1px solid #fecaca;
+    background: var(--ca-error-surface, #FEE2E2);
+    color: var(--ca-error-text, #991B1B);
+    border: 1px solid var(--ca-error-border, #FECACA);
 }
 
 .reasoning-card {
-    background: #fafbfc;
-    border: 1px solid #e1e4e8;
+    background: var(--ca-canvas, #F8FAFC);
+    border: 1px solid var(--ca-border, #E2E8F0);
     border-radius: 8px;
     padding: 16px;
     font-size: 0.95rem;
@@ -158,19 +172,19 @@
 }
 
 .reasoning-card h6 {
-    color: #586069;
+    color: var(--ca-text-muted, #64748B);
     font-size: 0.8rem;
     text-transform: uppercase;
     letter-spacing: 0.5px;
     margin-bottom: 12px;
-    border-bottom: 1px solid #e1e4e8;
+    border-bottom: 1px solid var(--ca-border, #E2E8F0);
     padding-bottom: 8px;
 }
 
 .ecj-ruling-card {
-    background: white;
-    border: 1px solid #e1e4e8;
-    border-left: 4px solid #2563EB;
+    background: var(--ca-surface, #FFFFFF);
+    border: 1px solid var(--ca-border, #E2E8F0);
+    border-left: 4px solid var(--ca-action, #2563EB);
     border-radius: 0 8px 8px 0;
     padding: 14px 16px;
     margin-bottom: 12px;
@@ -182,9 +196,9 @@
 }
 
 .ecj-case-number {
-    font-family: 'SF Mono', 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono, 'SF Mono', 'Monaco', 'Consolas', monospace);
     font-weight: 600;
-    color: #2563EB;
+    color: var(--ca-action, #2563EB);
 }
 
 /* ============================================
@@ -196,8 +210,8 @@
 }
 
 .example-badge:hover {
-    background-color: #2563EB !important;
-    color: white !important;
+    background-color: var(--ca-action, #2563EB);
+    color: var(--ca-surface, #FFFFFF);
     transform: scale(1.05);
 }
 

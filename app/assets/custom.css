@@ -32,6 +32,39 @@ p, h1, h2, h3, h4, h5, h6 {
 }
 
 :root {
+    /* DESIGN.md canonical tokens — SPR-043 consolidation layer */
+    --ca-nav-bg: #1E293B;
+    --ca-canvas: #F8FAFC;
+    --ca-surface: #FFFFFF;
+    --ca-border: #E2E8F0;
+    --ca-text-strong: #0F172A;
+    --ca-text: #334155;
+    --ca-text-muted: #64748B;
+    --ca-action: #2563EB;
+    --ca-action-hover: #1D4ED8;
+    --ca-action-soft: #EFF6FF;
+    --ca-action-border: #BFDBFE;
+    --ca-success-surface: #DCFCE7;
+    --ca-success-text: #166534;
+    --ca-success-border: #BBF7D0;
+    --ca-warning-surface: #FEF9C3;
+    --ca-warning-text: #854D0E;
+    --ca-warning-border: #FDE68A;
+    --ca-error-surface: #FEE2E2;
+    --ca-error-text: #991B1B;
+    --ca-error-border: #FECACA;
+    --ca-neutral-surface: #F1F5F9;
+    --ca-neutral-text: #475569;
+    --ca-space-1: 8px;
+    --ca-space-2: 16px;
+    --ca-space-3: 24px;
+    --ca-space-4: 32px;
+    --ca-space-6: 48px;
+    --ca-radius-card: 8px;
+    --ca-radius-control: 6px;
+    --ca-shadow-card: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+    --ca-shadow-floating: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
+
     --vibe-slate-50: #f8fafc;
     --vibe-slate-100: #f1f5f9;
     --vibe-slate-200: #e2e8f0;
@@ -65,6 +98,14 @@ p, h1, h2, h3, h4, h5, h6 {
     --vibe-rose-100: #ffe4e6;
     --vibe-rose-600: #e11d48;
     --vibe-rose-700: #be123c;
+    /* Backward-compatible aliases for legacy "indigo" references. */
+    --vibe-indigo-50: var(--ca-action-soft);
+    --vibe-indigo-100: var(--vibe-blue-100);
+    --vibe-indigo-200: var(--ca-action-border);
+    --vibe-indigo-300: #93C5FD;
+    --vibe-indigo-500: var(--vibe-blue-500);
+    --vibe-indigo-600: var(--ca-action);
+    --vibe-indigo-700: var(--ca-action-hover);
     
     /* Font Stacks */
     --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
@@ -151,6 +192,303 @@ html, body {
 
 .animate-spin {
     animation: spin 1s linear infinite !important;
+}
+
+/* ============================================
+   DESIGN SYSTEM COMPONENTS — SPR-043
+   Shared FastHTML helpers use these classes instead of inline styling.
+   ============================================ */
+.ca-panel,
+.ca-evidence-card {
+    background: var(--ca-surface);
+    border: 1px solid var(--ca-border);
+    border-radius: var(--ca-radius-card);
+    box-shadow: var(--ca-shadow-card);
+}
+
+.ca-panel {
+    overflow: hidden;
+}
+
+.ca-panel-header {
+    align-items: flex-start;
+    background: var(--ca-canvas);
+    border-bottom: 1px solid var(--ca-border);
+    display: flex;
+    gap: var(--ca-space-2);
+    justify-content: space-between;
+    padding: var(--ca-space-3);
+}
+
+.ca-panel-body {
+    padding: var(--ca-space-2);
+}
+
+.ca-panel-title,
+.ca-evidence-title {
+    color: var(--ca-text-strong);
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.4;
+}
+
+.ca-evidence-title-link {
+    text-decoration: none;
+}
+
+.ca-evidence-title-link:hover {
+    color: var(--ca-action);
+}
+
+.ca-panel-subtitle {
+    color: var(--ca-text-muted);
+    font-size: 14px;
+    line-height: 1.5;
+    margin-top: var(--ca-space-1);
+}
+
+.ca-panel-actions,
+.ca-evidence-header,
+.ca-evidence-heading,
+.ca-accordion-title-wrap {
+    align-items: center;
+    display: flex;
+    gap: var(--ca-space-1);
+}
+
+.ca-evidence-card {
+    margin-bottom: var(--ca-space-1);
+    padding: var(--ca-space-2);
+}
+
+.ca-evidence-card--compact {
+    padding: var(--ca-space-1);
+}
+
+.ca-evidence-header {
+    justify-content: space-between;
+}
+
+.ca-evidence-heading {
+    min-width: 0;
+}
+
+.ca-evidence-icon {
+    color: var(--ca-text-muted);
+    flex-shrink: 0;
+    font-size: 14px;
+}
+
+.ca-evidence-meta-grid {
+    display: grid;
+    gap: var(--ca-space-1) var(--ca-space-2);
+    grid-template-columns: repeat(auto-fit, minmax(144px, 1fr));
+    margin-top: var(--ca-space-2);
+}
+
+.ca-meta-row {
+    min-width: 0;
+}
+
+.ca-meta-label,
+.ca-evidence-excerpt-label {
+    color: var(--ca-text-muted);
+    display: block;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.025em;
+    text-transform: uppercase;
+}
+
+.ca-meta-value {
+    color: var(--ca-text);
+    display: inline-block;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.ca-meta-link {
+    color: var(--ca-action);
+}
+
+.ca-evidence-excerpt {
+    background: var(--ca-canvas);
+    border: 1px solid var(--ca-border);
+    border-radius: var(--ca-radius-control);
+    margin-top: var(--ca-space-2);
+    padding: var(--ca-space-1);
+}
+
+.ca-evidence-excerpt-text {
+    color: var(--ca-text);
+    font-size: 13px;
+    line-height: 1.5;
+    margin: 0;
+}
+
+.ca-risk-badge {
+    border: 1px solid transparent;
+    border-radius: 999px;
+    display: inline-flex;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.2;
+    padding: 4px 8px;
+    white-space: nowrap;
+}
+
+.ca-risk-badge--info {
+    background: var(--ca-action-soft);
+    border-color: var(--ca-action-border);
+    color: #1E40AF;
+}
+
+.ca-risk-badge--success {
+    background: var(--ca-success-surface);
+    border-color: var(--ca-success-border);
+    color: var(--ca-success-text);
+}
+
+.ca-risk-badge--warning {
+    background: var(--ca-warning-surface);
+    border-color: var(--ca-warning-border);
+    color: var(--ca-warning-text);
+}
+
+.ca-risk-badge--danger {
+    background: var(--ca-error-surface);
+    border-color: var(--ca-error-border);
+    color: var(--ca-error-text);
+}
+
+.ca-risk-badge--neutral {
+    background: var(--ca-neutral-surface);
+    border-color: var(--ca-border);
+    color: var(--ca-neutral-text);
+}
+
+.ca-review-control {
+    align-items: center;
+    border: 1px solid transparent;
+    border-radius: var(--ca-radius-control);
+    display: inline-flex;
+    font-size: 13px;
+    font-weight: 600;
+    gap: var(--ca-space-1);
+    min-height: 32px;
+    padding: 6px 12px;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.ca-review-control:focus-visible,
+.ca-accordion-header:focus-visible {
+    outline: 2px solid var(--ca-action);
+    outline-offset: 2px;
+}
+
+.ca-review-control--primary {
+    background: var(--ca-action);
+    color: var(--ca-surface);
+}
+
+.ca-review-control--primary:hover {
+    background: var(--ca-action-hover);
+}
+
+.ca-review-control--secondary {
+    background: var(--ca-surface);
+    border-color: var(--ca-border);
+    color: var(--ca-text);
+}
+
+.ca-review-control--secondary:hover {
+    background: var(--ca-canvas);
+}
+
+.ca-review-control--danger {
+    background: var(--ca-error-surface);
+    border-color: var(--ca-error-border);
+    color: var(--ca-error-text);
+}
+
+.ca-review-control--danger:hover {
+    background: #FECACA;
+}
+
+.ca-accordion,
+.vibe-accordion {
+    background: transparent;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    margin-top: var(--ca-space-2);
+}
+
+.ca-accordion-item {
+    background: var(--ca-surface);
+    border-bottom: 1px solid var(--ca-border);
+    overflow: hidden;
+}
+
+.ca-accordion-item:last-child {
+    border-bottom: none;
+}
+
+.ca-accordion-header {
+    align-items: center;
+    background: transparent;
+    border: none;
+    color: var(--ca-text-strong);
+    cursor: pointer;
+    display: flex;
+    font-size: 14px;
+    font-weight: 600;
+    justify-content: space-between;
+    width: 100%;
+}
+
+.ca-accordion-header--normal {
+    padding: 12px 16px;
+}
+
+.ca-accordion-header--flush {
+    padding: 12px 0;
+}
+
+.ca-accordion-header:hover {
+    background: var(--ca-surface);
+}
+
+.ca-accordion-title {
+    color: inherit;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.ca-accordion-chevron {
+    color: var(--ca-text-muted);
+    flex-shrink: 0;
+    font-size: 12px;
+}
+
+.ca-accordion-content {
+    background: var(--ca-surface);
+    max-width: 100%;
+    overflow-wrap: break-word;
+    padding: 0;
+}
+
+.ca-detail-list {
+    margin: var(--ca-space-1) 0 0;
+    padding-left: var(--ca-space-2);
+}
+
+.ca-detail-list-item {
+    color: var(--ca-text-muted);
+    font-size: 12px;
+    line-height: 1.5;
+    margin-bottom: 4px;
 }
 
 /* ============================================
