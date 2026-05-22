@@ -2629,6 +2629,62 @@ a.navbar-brand-custom {
     opacity: 0.8;
 }
 
+.batch-review-filter-chip {
+    border: 1px solid #E2E8F0;
+    background: #FFFFFF;
+    color: #334155;
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 20px;
+}
+
+.batch-review-filter-chip:hover,
+.batch-review-filter-chip.active {
+    border-color: #2563EB;
+    background: #EFF6FF;
+    color: #1D4ED8;
+}
+
+.batch-review-queue-chip,
+.batch-review-approval-chip {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 16px;
+    white-space: nowrap;
+}
+
+.batch-review-queue-chip {
+    margin-right: 4px;
+    background: #FEF9C3;
+    color: #854D0E;
+}
+
+.batch-review-approval-pending {
+    background: #F1F5F9;
+    color: #475569;
+}
+
+.batch-review-approval-blocked {
+    background: #FEE2E2;
+    color: #991B1B;
+}
+
+.batch-review-approval-reviewed {
+    background: #EFF6FF;
+    color: #1D4ED8;
+}
+
+.batch-review-approval-approved {
+    background: #DCFCE7;
+    color: #166534;
+}
+
 /* ============================================
    BATCH PROCESSING — UNIFIED SPINNER
    ============================================ */
