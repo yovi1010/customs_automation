@@ -548,15 +548,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-041",
         title="ERP and spreadsheet import mapping",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Add import mappings for product catalog spreadsheets and common ERP item "
             "fields: SKU, part number, supplier, description, material, use, origin, "
             "value, currency, weight, and historical classification."
         ),
-        notes="PR #247 opened; typed ERP/catalog row mapping contracts are ready for review.",
-        branch="ticket-SPR-041",
+        notes="Merged in PR #247; typed ERP/catalog row mapping contracts are in master.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-042",
@@ -803,7 +803,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-058",
         title="Ideal flow step 8: declaration completeness resolver",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Map normalized shipment and line facts to a declaration field checklist, "
@@ -812,10 +812,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "fields and evidence gates are satisfied or explicitly waived."
         ),
         notes=(
-            "PR #248 opened; declaration completeness blockers, waivers, role grouping, "
-            "and approval readiness gates are ready for review."
+            "Merged in PR #248; declaration completeness blockers, waivers, role grouping, "
+            "and approval readiness gates are in master."
         ),
-        branch="ticket-SPR-058",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-059",
