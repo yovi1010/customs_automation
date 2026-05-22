@@ -1,0 +1,912 @@
+"""Declaration valuation and duty worksheet contracts."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, date, datetime
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Literal, Protocol, TypeAlias
+
+from pydantic import BaseModel, Field
+
+from customs_assistant.core.duty_expression import DutyExpression, display_duty_expression
+from customs_assistant.core.models import (
+    ValuationAdjustmentReview,  # noqa: TC001  Pydantic needs runtime model type.
+    ValuationCascadeReview,  # noqa: TC001  Pydantic needs runtime model type.
+    ValuationResult,  # noqa: TC001  Pydantic needs runtime model type.
+)
+from customs_assistant.valuation.cascade_review import build_valuation_cascade_review
+from customs_assistant.valuation.models import Additions, Deductions, ValuationInput
+
+OverrideScope: TypeAlias = Literal["shipment", "line"]
+OverrideValue: TypeAlias = str | int | float | bool | None
+ReviewSeverity: TypeAlias = Literal["info", "review_required", "blocking"]
+DutyWorksheetStatus: TypeAlias = Literal["calculated", "manual_required", "missing"]
+
+_MONEY = Decimal("0.01")
+
+_DECIMAL_LINE_FIELDS = {
+    "invoice_value",
+    "freight_to_eu_border",
+    "freight_internal_eu",
+    "insurance_cost",
+    "manual_customs_value",
+    "duty_rate_override",
+    "duty_amount_override",
+}
+_DECIMAL_SHIPMENT_FIELDS = {
+    "freight_to_eu_border",
+    "freight_internal_eu",
+    "insurance_cost",
+}
+_STRING_LINE_FIELDS = {
+    "currency",
+    "incoterm",
+    "incoterm_named_place",
+    "unit",
+    "taric_code",
+    "origin_country",
+    "manual_method_details",
+}
+_STRING_SHIPMENT_FIELDS = {
+    "currency",
+    "incoterm",
+    "incoterm_named_place",
+}
+_BOOL_LINE_FIELDS = {
+    "buyer_seller_related",
+    "relationship_justified",
+    "reverse_d_e",
+    "freight_split_detected",
+}
+_BOOL_SHIPMENT_FIELDS = {
+    "buyer_seller_related",
+    "relationship_justified",
+    "reverse_d_e",
+    "freight_split_detected",
+}
+
+
+class DeclarationValuationShipmentInput(BaseModel):
+    """Shipment-level valuation facts and costs for declaration review.
+
+    Args:
+        shipment_id: Stable shipment or batch identifier.
+        invoice_date: Invoice date used for ECB customs exchange-rate lookup.
+        currency: Default transaction currency for shipment-level amounts.
+        incoterm: Shipment Incoterm code.
+        incoterm_named_place: Named place associated with the Incoterm.
+        freight_to_eu_border: Shipment freight amount to the EU border.
+        freight_internal_eu: Shipment freight amount after EU entry.
+        freight_split_detected: Whether freight was split by route leg.
+        insurance_cost: Shipment insurance premium to apportion.
+        additions: Shipment Article 71 additions to apportion.
+        deductions: Shipment Article 72 deductions to apportion.
+        buyer_seller_related: Whether the parties are related.
+        relationship_justified: Whether arm's-length support is confirmed.
+        reverse_d_e: Whether Method E should be reviewed before Method D.
+        notes: Reviewer-facing shipment notes.
+    """
+
+    shipment_id: str
+    invoice_date: date
+    currency: str = "EUR"
+    incoterm: str | None = None
+    incoterm_named_place: str | None = None
+    freight_to_eu_border: Decimal | None = Field(default=None, ge=0)
+    freight_internal_eu: Decimal | None = Field(default=None, ge=0)
+    freight_split_detected: bool = False
+    insurance_cost: Decimal | None = Field(default=None, ge=0)
+    additions: Additions = Field(default_factory=Additions)
+    deductions: Deductions = Field(default_factory=Deductions)
+    buyer_seller_related: bool = False
+    relationship_justified: bool = False
+    reverse_d_e: bool = False
+    notes: list[str] = Field(default_factory=list)
+
+
+class DeclarationValuationLineInput(BaseModel):
+    """Line-level valuation facts for a declaration worksheet.
+
+    Args:
+        line_id: Stable declaration line identifier.
+        description: Goods description shown to reviewers.
+        invoice_value: Line invoice value before valuation adjustments.
+        currency: Optional line currency, defaulting to the shipment currency.
+        invoice_date: Optional line invoice date, defaulting to shipment date.
+        quantity: Quantity used by specific-duty calculations when available.
+        unit: Quantity unit.
+        taric_code: Approved TARIC code for duty lookup.
+        origin_country: Origin country for duty lookup.
+        incoterm: Optional line Incoterm override.
+        incoterm_named_place: Optional line Incoterm named-place override.
+        freight_to_eu_border: Line-specific freight to EU border.
+        freight_internal_eu: Line-specific intra-EU freight.
+        freight_split_detected: Whether line freight was split.
+        insurance_cost: Line-specific insurance cost.
+        additions: Line-specific Article 71 additions.
+        deductions: Line-specific Article 72 deductions.
+        buyer_seller_related: Optional line related-party override.
+        relationship_justified: Optional line arm's-length evidence override.
+        reverse_d_e: Optional line Method D/E order override.
+        manual_customs_value: Reviewer-entered customs value for Method F.
+        manual_method_details: Reviewer explanation for manual Method F value.
+        duty_rate_override: Reviewer-entered ad valorem duty rate.
+        duty_amount_override: Reviewer-entered duty amount.
+        source_references: Source anchors or evidence labels.
+    """
+
+    line_id: str
+    description: str
+    invoice_value: Decimal = Field(ge=0)
+    currency: str | None = None
+    invoice_date: date | None = None
+    quantity: Decimal | None = Field(default=None, ge=0)
+    unit: str | None = None
+    taric_code: str | None = None
+    origin_country: str | None = None
+    incoterm: str | None = None
+    incoterm_named_place: str | None = None
+    freight_to_eu_border: Decimal | None = Field(default=None, ge=0)
+    freight_internal_eu: Decimal | None = Field(default=None, ge=0)
+    freight_split_detected: bool = False
+    insurance_cost: Decimal | None = Field(default=None, ge=0)
+    additions: Additions = Field(default_factory=Additions)
+    deductions: Deductions = Field(default_factory=Deductions)
+    buyer_seller_related: bool | None = None
+    relationship_justified: bool | None = None
+    reverse_d_e: bool | None = None
+    manual_customs_value: Decimal | None = Field(default=None, ge=0)
+    manual_method_details: str | None = None
+    duty_rate_override: Decimal | None = Field(default=None, ge=0)
+    duty_amount_override: Decimal | None = Field(default=None, ge=0)
+    source_references: list[str] = Field(default_factory=list)
+
+
+class DeclarationValuationReviewerOverride(BaseModel):
+    """Reviewer override applied to shipment or line valuation facts.
+
+    Args:
+        override_id: Stable override identifier.
+        scope: Shipment-level or line-level override scope.
+        field_path: Field path to replace, such as additions.assists.
+        value: Replacement scalar value.
+        line_id: Required when scope is line.
+        reason: Reviewer-facing reason for the override.
+        reviewer: Reviewer identity or role label.
+        decided_at: Override timestamp.
+    """
+
+    override_id: str
+    scope: OverrideScope
+    field_path: str
+    value: OverrideValue
+    line_id: str | None = None
+    reason: str
+    reviewer: str | None = None
+    decided_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class DeclarationValuationWorksheetInput(BaseModel):
+    """Input contract for a shipment declaration valuation worksheet.
+
+    Args:
+        shipment: Shipment-level valuation facts.
+        lines: Declaration lines to value.
+        reviewer_overrides: Reviewer overrides to apply before calculation.
+    """
+
+    shipment: DeclarationValuationShipmentInput
+    lines: list[DeclarationValuationLineInput] = Field(min_length=1)
+    reviewer_overrides: list[DeclarationValuationReviewerOverride] = Field(default_factory=list)
+
+
+class DeclarationValuationItemInfo(BaseModel):
+    """Minimal item context used by the valuation orchestrator.
+
+    Args:
+        taric_code: Approved TARIC code.
+        country_of_origin: Origin country for duty lookup.
+        description: Goods description.
+    """
+
+    taric_code: str | None = None
+    country_of_origin: str | None = None
+    description: str = ""
+
+
+class DeclarationValuationCurrencyConversion(BaseModel):
+    """Currency conversion evidence for a worksheet line.
+
+    Args:
+        source_currency: Original line currency.
+        target_currency: Valuation currency, normally EUR.
+        exchange_rate: ECB exchange rate used by the valuation result.
+        invoice_date: Invoice date used to select the customs rate.
+        source: Exchange-rate source label.
+        review_required: Whether reviewer action is needed.
+    """
+
+    source_currency: str
+    target_currency: str = "EUR"
+    exchange_rate: Decimal | None = None
+    invoice_date: date
+    source: str = "ECB customs exchange rate"
+    review_required: bool = False
+
+
+class DeclarationValuationDutyWorksheet(BaseModel):
+    """Duty calculation state for a declaration valuation line.
+
+    Args:
+        duty_rate: Ad valorem duty rate percentage, when available.
+        duty_amount: Duty amount in EUR, when calculated or overridden.
+        total_landed_cost: Customs value plus duty amount.
+        duty_expression: Structured TARIC duty expression, if available.
+        duty_expression_text: Human-readable duty expression.
+        status: Whether duty is calculated, missing, or requires manual calculation.
+        overridden: Whether reviewer duty override was applied.
+        note: Reviewer-facing duty note.
+    """
+
+    duty_rate: Decimal | None = None
+    duty_amount: Decimal | None = None
+    total_landed_cost: Decimal | None = None
+    duty_expression: DutyExpression | None = None
+    duty_expression_text: str | None = None
+    status: DutyWorksheetStatus = "missing"
+    overridden: bool = False
+    note: str = ""
+
+
+class DeclarationValuationReviewAction(BaseModel):
+    """Worksheet review action for line or shipment approval.
+
+    Args:
+        action_id: Stable action identifier.
+        label: Human-readable action label.
+        severity: Review severity.
+        reason: Reviewer-facing explanation.
+        line_id: Line identifier when action is line-specific.
+        field_path: Field path related to the action.
+        article: UCC article or source basis.
+        blocking: Whether approval should wait for this action.
+    """
+
+    action_id: str
+    label: str
+    severity: ReviewSeverity
+    reason: str
+    line_id: str | None = None
+    field_path: str | None = None
+    article: str | None = None
+    blocking: bool = False
+
+
+class DeclarationValuationLineWorksheet(BaseModel):
+    """Reviewer-facing valuation and duty worksheet for one declaration line.
+
+    Args:
+        line_id: Declaration line identifier.
+        description: Goods description.
+        valuation_input: Valuation input after allocation and overrides.
+        valuation_result: Valuation result from the orchestrator.
+        cascade_review: Reused SPR-039 Article 70-74 cascade review contract.
+        currency_conversion: Currency conversion evidence.
+        additions: Article 71 additions from the cascade review.
+        deductions: Article 72 deductions from the cascade review.
+        duty: Duty calculation state.
+        reviewer_overrides: Overrides applied to this line.
+        review_actions: Required reviewer actions.
+        source_references: Source anchors or evidence labels.
+        can_approve: Whether the line can advance without blocking actions.
+    """
+
+    line_id: str
+    description: str
+    valuation_input: ValuationInput
+    valuation_result: ValuationResult
+    cascade_review: ValuationCascadeReview
+    currency_conversion: DeclarationValuationCurrencyConversion
+    additions: list[ValuationAdjustmentReview] = Field(default_factory=list)
+    deductions: list[ValuationAdjustmentReview] = Field(default_factory=list)
+    duty: DeclarationValuationDutyWorksheet = Field(default_factory=DeclarationValuationDutyWorksheet)
+    reviewer_overrides: list[DeclarationValuationReviewerOverride] = Field(default_factory=list)
+    review_actions: list[DeclarationValuationReviewAction] = Field(default_factory=list)
+    source_references: list[str] = Field(default_factory=list)
+    can_approve: bool = False
+
+
+class DeclarationValuationWorksheet(BaseModel):
+    """Shipment-level declaration valuation worksheet.
+
+    Args:
+        shipment_id: Shipment or batch identifier.
+        created_at: Worksheet creation timestamp.
+        shipment: Shipment valuation input after overrides.
+        lines: Line worksheets.
+        reviewer_overrides: All applied reviewer overrides.
+        review_actions: Shipment and line review actions.
+        total_customs_value_eur: Sum of line customs values in EUR.
+        total_duty_amount_eur: Sum of calculated or overridden duty amounts.
+        total_landed_cost_eur: Customs value plus duty where available.
+        can_approve: Whether the shipment can advance without blocking actions.
+        summary: Compact reviewer-facing summary.
+    """
+
+    shipment_id: str
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    shipment: DeclarationValuationShipmentInput
+    lines: list[DeclarationValuationLineWorksheet] = Field(default_factory=list)
+    reviewer_overrides: list[DeclarationValuationReviewerOverride] = Field(default_factory=list)
+    review_actions: list[DeclarationValuationReviewAction] = Field(default_factory=list)
+    total_customs_value_eur: Decimal = Decimal("0")
+    total_duty_amount_eur: Decimal = Decimal("0")
+    total_landed_cost_eur: Decimal | None = None
+    can_approve: bool = False
+    summary: str = ""
+
+
+class DeclarationValuationProvider(Protocol):
+    """Async valuation provider used by declaration worksheets."""
+
+    async def calculate(
+        self,
+        input_data: ValuationInput,
+        item_info: DeclarationValuationItemInfo,
+    ) -> ValuationResult:
+        """Calculate a valuation result for one declaration line.
+
+        Args:
+            input_data: Prepared valuation input.
+            item_info: TARIC and origin context.
+
+        Returns:
+            Valuation result with cascade and duty details where available.
+        """
+
+
+async def build_declaration_valuation_worksheet(
+    worksheet_input: DeclarationValuationWorksheetInput,
+    *,
+    orchestrator: DeclarationValuationProvider | None = None,
+) -> DeclarationValuationWorksheet:
+    """Build a shipment valuation worksheet for declaration review.
+
+    Args:
+        worksheet_input: Shipment, line, and override facts.
+        orchestrator: Optional valuation provider. Defaults to ValuationOrchestrator.
+
+    Returns:
+        Shipment-level valuation worksheet with line totals and review actions.
+
+    Raises:
+        ValueError: If an override references an invalid field or line.
+    """
+
+    provider = orchestrator
+    if provider is None:
+        from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+
+        provider = ValuationOrchestrator()
+
+    shipment, lines = _apply_overrides(worksheet_input)
+    shares = _line_value_shares(lines)
+    line_worksheets = await asyncio.gather(
+        *(
+            _calculate_line_worksheet(
+                line,
+                shipment,
+                share=shares[index],
+                provider=provider,
+                overrides=[
+                    override
+                    for override in worksheet_input.reviewer_overrides
+                    if override.scope == "line" and override.line_id == line.line_id
+                ],
+            )
+            for index, line in enumerate(lines)
+        )
+    )
+    shipment_actions = _shipment_review_actions(shipment, line_worksheets)
+    all_actions = shipment_actions + [
+        action
+        for line_worksheet in line_worksheets
+        for action in line_worksheet.review_actions
+    ]
+    total_customs = sum((line.valuation_result.customs_value for line in line_worksheets), Decimal("0"))
+    total_duty = sum((line.duty.duty_amount or Decimal("0") for line in line_worksheets), Decimal("0"))
+    total_landed = total_customs + total_duty if all(line.duty.status == "calculated" for line in line_worksheets) else None
+    can_approve = not any(action.blocking for action in all_actions)
+    return DeclarationValuationWorksheet(
+        shipment_id=shipment.shipment_id,
+        shipment=shipment,
+        lines=line_worksheets,
+        reviewer_overrides=list(worksheet_input.reviewer_overrides),
+        review_actions=all_actions,
+        total_customs_value_eur=_money(total_customs),
+        total_duty_amount_eur=_money(total_duty),
+        total_landed_cost_eur=_money(total_landed) if total_landed is not None else None,
+        can_approve=can_approve,
+        summary=_worksheet_summary(line_worksheets, all_actions, total_customs, total_duty),
+    )
+
+
+def build_declaration_valuation_line_worksheet(
+    line: DeclarationValuationLineInput,
+    shipment: DeclarationValuationShipmentInput,
+    *,
+    valuation_input: ValuationInput,
+    result: ValuationResult,
+    reviewer_overrides: list[DeclarationValuationReviewerOverride] | None = None,
+) -> DeclarationValuationLineWorksheet:
+    """Build one line worksheet from an existing valuation result.
+
+    Args:
+        line: Line-level declaration valuation input.
+        shipment: Shipment-level valuation input.
+        valuation_input: Prepared valuation input used for calculation.
+        result: Valuation result produced by the valuation orchestrator.
+        reviewer_overrides: Overrides applied to this line.
+
+    Returns:
+        Reviewer-facing line valuation worksheet.
+    """
+
+    item_info = DeclarationValuationItemInfo(
+        taric_code=line.taric_code,
+        country_of_origin=line.origin_country,
+        description=line.description,
+    )
+    cascade_review = result.cascade_review or build_valuation_cascade_review(
+        valuation_input,
+        result,
+        item_info=item_info,
+    )
+    result_copy = result.model_copy(update={"cascade_review": cascade_review}, deep=True)
+    duty = _duty_worksheet(result_copy, line)
+    review_actions = _line_review_actions(
+        line=line,
+        result=result_copy,
+        cascade_review=cascade_review,
+        duty=duty,
+    )
+    return DeclarationValuationLineWorksheet(
+        line_id=line.line_id,
+        description=line.description,
+        valuation_input=valuation_input,
+        valuation_result=result_copy,
+        cascade_review=cascade_review,
+        currency_conversion=_currency_conversion(valuation_input, result_copy),
+        additions=list(cascade_review.additions),
+        deductions=list(cascade_review.deductions),
+        duty=duty,
+        reviewer_overrides=reviewer_overrides or [],
+        review_actions=review_actions,
+        source_references=list(line.source_references),
+        can_approve=not any(action.blocking for action in review_actions),
+    )
+
+
+async def _calculate_line_worksheet(
+    line: DeclarationValuationLineInput,
+    shipment: DeclarationValuationShipmentInput,
+    *,
+    share: Decimal,
+    provider: DeclarationValuationProvider,
+    overrides: list[DeclarationValuationReviewerOverride],
+) -> DeclarationValuationLineWorksheet:
+    valuation_input = _valuation_input_for_line(line, shipment, share)
+    result = await provider.calculate(
+        valuation_input,
+        DeclarationValuationItemInfo(
+            taric_code=line.taric_code,
+            country_of_origin=line.origin_country,
+            description=line.description,
+        ),
+    )
+    return build_declaration_valuation_line_worksheet(
+        line,
+        shipment,
+        valuation_input=valuation_input,
+        result=result,
+        reviewer_overrides=overrides,
+    )
+
+
+def _valuation_input_for_line(
+    line: DeclarationValuationLineInput,
+    shipment: DeclarationValuationShipmentInput,
+    share: Decimal,
+) -> ValuationInput:
+    additions = _combine_additions(line.additions, _scale_additions(shipment.additions, share))
+    deductions = _combine_deductions(line.deductions, _scale_deductions(shipment.deductions, share))
+    return ValuationInput(
+        base_price=line.invoice_value,
+        currency=line.currency or shipment.currency,
+        invoice_date=line.invoice_date or shipment.invoice_date,
+        incoterm=line.incoterm or shipment.incoterm,
+        incoterm_named_place=line.incoterm_named_place or shipment.incoterm_named_place,
+        quantity=line.quantity,
+        unit=line.unit,
+        freight_to_eu_border=_line_or_allocated(line.freight_to_eu_border, shipment.freight_to_eu_border, share),
+        freight_internal_eu=_line_or_allocated(line.freight_internal_eu, shipment.freight_internal_eu, share),
+        freight_split_detected=line.freight_split_detected or shipment.freight_split_detected,
+        insurance_cost=_line_or_allocated(line.insurance_cost, shipment.insurance_cost, share),
+        additions=additions,
+        deductions=deductions,
+        buyer_seller_related=(
+            shipment.buyer_seller_related
+            if line.buyer_seller_related is None
+            else line.buyer_seller_related
+        ),
+        relationship_justified=(
+            shipment.relationship_justified
+            if line.relationship_justified is None
+            else line.relationship_justified
+        ),
+        manual_customs_value=line.manual_customs_value,
+        manual_method_details=line.manual_method_details,
+        reverse_d_e=shipment.reverse_d_e if line.reverse_d_e is None else line.reverse_d_e,
+    )
+
+
+def _apply_overrides(
+    worksheet_input: DeclarationValuationWorksheetInput,
+) -> tuple[DeclarationValuationShipmentInput, list[DeclarationValuationLineInput]]:
+    shipment = worksheet_input.shipment.model_copy(deep=True)
+    lines = [line.model_copy(deep=True) for line in worksheet_input.lines]
+    line_by_id = {line.line_id: line for line in lines}
+    for override in worksheet_input.reviewer_overrides:
+        if override.scope == "shipment":
+            _apply_override_to_model(shipment, override, shipment_scope=True)
+            continue
+        if override.line_id is None or override.line_id not in line_by_id:
+            raise ValueError(f"line override {override.override_id} references an unknown line")
+        _apply_override_to_model(line_by_id[override.line_id], override, shipment_scope=False)
+    return shipment, lines
+
+
+def _apply_override_to_model(
+    target: DeclarationValuationShipmentInput | DeclarationValuationLineInput,
+    override: DeclarationValuationReviewerOverride,
+    *,
+    shipment_scope: bool,
+) -> None:
+    field_path = override.field_path.strip()
+    if field_path.startswith("additions."):
+        _set_nested_decimal(target.additions, field_path.split(".", 1)[1], override)
+        return
+    if field_path.startswith("deductions."):
+        _set_nested_decimal(target.deductions, field_path.split(".", 1)[1], override)
+        return
+
+    decimal_fields = _DECIMAL_SHIPMENT_FIELDS if shipment_scope else _DECIMAL_LINE_FIELDS
+    string_fields = _STRING_SHIPMENT_FIELDS if shipment_scope else _STRING_LINE_FIELDS
+    bool_fields = _BOOL_SHIPMENT_FIELDS if shipment_scope else _BOOL_LINE_FIELDS
+
+    if field_path in decimal_fields:
+        setattr(target, field_path, _decimal_from_override(override))
+        return
+    if field_path in string_fields:
+        setattr(target, field_path, None if override.value is None else str(override.value))
+        return
+    if field_path in bool_fields:
+        setattr(target, field_path, _bool_from_override(override))
+        return
+    if not shipment_scope and field_path == "invoice_date":
+        setattr(target, field_path, _date_from_override(override))
+        return
+    raise ValueError(f"unsupported valuation override field: {override.field_path}")
+
+
+def _set_nested_decimal(
+    target: Additions | Deductions,
+    field_name: str,
+    override: DeclarationValuationReviewerOverride,
+) -> None:
+    if field_name not in type(target).model_fields:
+        raise ValueError(f"unsupported valuation override field: {override.field_path}")
+    setattr(target, field_name, _decimal_from_override(override))
+
+
+def _decimal_from_override(override: DeclarationValuationReviewerOverride) -> Decimal:
+    if override.value is None or isinstance(override.value, bool):
+        raise ValueError(f"override {override.override_id} requires a numeric value")
+    return Decimal(str(override.value))
+
+
+def _bool_from_override(override: DeclarationValuationReviewerOverride) -> bool:
+    if isinstance(override.value, bool):
+        return override.value
+    if isinstance(override.value, str):
+        normalized = override.value.strip().lower()
+        if normalized in {"true", "yes", "1"}:
+            return True
+        if normalized in {"false", "no", "0"}:
+            return False
+    raise ValueError(f"override {override.override_id} requires a boolean value")
+
+
+def _date_from_override(override: DeclarationValuationReviewerOverride) -> date:
+    if not isinstance(override.value, str):
+        raise ValueError(f"override {override.override_id} requires an ISO date value")
+    return date.fromisoformat(override.value)
+
+
+def _line_value_shares(lines: list[DeclarationValuationLineInput]) -> list[Decimal]:
+    total = sum((line.invoice_value for line in lines), Decimal("0"))
+    if total <= 0:
+        equal_share = Decimal("1") / Decimal(len(lines))
+        return [equal_share for _line in lines]
+    return [line.invoice_value / total for line in lines]
+
+
+def _line_or_allocated(
+    line_amount: Decimal | None,
+    shipment_amount: Decimal | None,
+    share: Decimal,
+) -> Decimal | None:
+    if line_amount is not None:
+        return line_amount
+    if shipment_amount is None:
+        return None
+    return _money(shipment_amount * share)
+
+
+def _scale_additions(additions: Additions, share: Decimal) -> Additions:
+    return Additions(
+        **{
+            field_name: _money(Decimal(str(value)) * share)
+            for field_name, value in additions.model_dump().items()
+        }
+    )
+
+
+def _scale_deductions(deductions: Deductions, share: Decimal) -> Deductions:
+    return Deductions(
+        **{
+            field_name: _money(Decimal(str(value)) * share)
+            for field_name, value in deductions.model_dump().items()
+        }
+    )
+
+
+def _combine_additions(line_additions: Additions, shipment_additions: Additions) -> Additions:
+    return Additions(
+        **{
+            field_name: Decimal(str(getattr(line_additions, field_name)))
+            + Decimal(str(getattr(shipment_additions, field_name)))
+            for field_name in Additions.model_fields
+        }
+    )
+
+
+def _combine_deductions(line_deductions: Deductions, shipment_deductions: Deductions) -> Deductions:
+    return Deductions(
+        **{
+            field_name: Decimal(str(getattr(line_deductions, field_name)))
+            + Decimal(str(getattr(shipment_deductions, field_name)))
+            for field_name in Deductions.model_fields
+        }
+    )
+
+
+def _currency_conversion(
+    valuation_input: ValuationInput,
+    result: ValuationResult,
+) -> DeclarationValuationCurrencyConversion:
+    exchange_rate = Decimal("1") if valuation_input.currency == "EUR" else result.exchange_rate_used
+    return DeclarationValuationCurrencyConversion(
+        source_currency=valuation_input.currency,
+        exchange_rate=exchange_rate,
+        invoice_date=valuation_input.invoice_date,
+        review_required=valuation_input.currency != "EUR" and exchange_rate is None,
+    )
+
+
+def _duty_worksheet(
+    result: ValuationResult,
+    line: DeclarationValuationLineInput,
+) -> DeclarationValuationDutyWorksheet:
+    duty_expression_text = (
+        display_duty_expression(result.duty_expression)
+        if result.duty_expression is not None
+        else None
+    )
+    if line.duty_amount_override is not None:
+        duty_amount = line.duty_amount_override
+        duty_rate = line.duty_rate_override if line.duty_rate_override is not None else result.duty_rate
+        return DeclarationValuationDutyWorksheet(
+            duty_rate=duty_rate,
+            duty_amount=_money(duty_amount),
+            total_landed_cost=_money(result.customs_value + duty_amount),
+            duty_expression=result.duty_expression,
+            duty_expression_text=duty_expression_text,
+            status="calculated",
+            overridden=True,
+            note="Reviewer duty amount override applied.",
+        )
+    if line.duty_rate_override is not None:
+        duty_amount = result.customs_value * (line.duty_rate_override / Decimal("100"))
+        return DeclarationValuationDutyWorksheet(
+            duty_rate=line.duty_rate_override,
+            duty_amount=_money(duty_amount),
+            total_landed_cost=_money(result.customs_value + duty_amount),
+            duty_expression=result.duty_expression,
+            duty_expression_text=duty_expression_text,
+            status="calculated",
+            overridden=True,
+            note="Reviewer duty rate override applied.",
+        )
+    if result.duty_expression is not None or result.duty_rate == Decimal("-1"):
+        return DeclarationValuationDutyWorksheet(
+            duty_rate=result.duty_rate,
+            duty_amount=None,
+            total_landed_cost=None,
+            duty_expression=result.duty_expression,
+            duty_expression_text=duty_expression_text,
+            status="manual_required",
+            note="Specific or compound duty expression requires reviewer calculation.",
+        )
+    if result.duty_rate is None or result.duty_amount is None:
+        return DeclarationValuationDutyWorksheet(
+            duty_rate=result.duty_rate,
+            duty_amount=None,
+            total_landed_cost=None,
+            duty_expression=None,
+            duty_expression_text=None,
+            status="missing",
+            note="Duty rate is missing and must be confirmed before declaration.",
+        )
+    return DeclarationValuationDutyWorksheet(
+        duty_rate=result.duty_rate,
+        duty_amount=_money(result.duty_amount),
+        total_landed_cost=_money(result.total_landed_cost or result.customs_value + result.duty_amount),
+        duty_expression=None,
+        duty_expression_text=None,
+        status="calculated",
+        note="Duty amount calculated from customs value and ad valorem rate.",
+    )
+
+
+def _line_review_actions(
+    *,
+    line: DeclarationValuationLineInput,
+    result: ValuationResult,
+    cascade_review: ValuationCascadeReview,
+    duty: DeclarationValuationDutyWorksheet,
+) -> list[DeclarationValuationReviewAction]:
+    actions: list[DeclarationValuationReviewAction] = []
+    if result.valuation_method == "Failed":
+        actions.append(
+            DeclarationValuationReviewAction(
+                action_id=f"{line.line_id}:valuation_failed",
+                line_id=line.line_id,
+                label="Resolve valuation failure",
+                severity="blocking",
+                reason=result.fallback_reason or "Valuation cascade did not produce a usable customs value.",
+                blocking=True,
+            )
+        )
+    for index, reason in enumerate(cascade_review.blocking_reasons, 1):
+        actions.append(
+            DeclarationValuationReviewAction(
+                action_id=f"{line.line_id}:cascade_blocker:{index}",
+                line_id=line.line_id,
+                label="Resolve valuation cascade blocker",
+                severity="blocking",
+                reason=reason,
+                blocking=True,
+            )
+        )
+    if cascade_review.review_required:
+        actions.append(
+            DeclarationValuationReviewAction(
+                action_id=f"{line.line_id}:cascade_review_required",
+                line_id=line.line_id,
+                label="Review UCC Article 70-74 cascade",
+                severity="review_required",
+                reason="Valuation cascade contains missing, estimated, or reviewer-controlled data.",
+                blocking=False,
+            )
+        )
+    if cascade_review.incoterm.review_required:
+        actions.append(
+            DeclarationValuationReviewAction(
+                action_id=f"{line.line_id}:incoterm_review",
+                line_id=line.line_id,
+                label="Review Incoterm valuation treatment",
+                severity="review_required",
+                reason=cascade_review.incoterm.logic,
+                field_path="incoterm",
+                article="UCC Articles 71-72",
+                blocking=False,
+            )
+        )
+    if duty.status == "manual_required":
+        actions.append(
+            DeclarationValuationReviewAction(
+                action_id=f"{line.line_id}:manual_duty_required",
+                line_id=line.line_id,
+                label="Calculate specific or compound duty",
+                severity="blocking",
+                reason=duty.note,
+                field_path="duty_amount_override",
+                blocking=True,
+            )
+        )
+    elif duty.status == "missing":
+        actions.append(
+            DeclarationValuationReviewAction(
+                action_id=f"{line.line_id}:duty_missing",
+                line_id=line.line_id,
+                label="Confirm duty rate",
+                severity="blocking",
+                reason=duty.note,
+                field_path="duty_rate_override",
+                blocking=True,
+            )
+        )
+    if duty.overridden:
+        actions.append(
+            DeclarationValuationReviewAction(
+                action_id=f"{line.line_id}:duty_override_applied",
+                line_id=line.line_id,
+                label="Duty override applied",
+                severity="info",
+                reason=duty.note,
+                field_path="duty_amount_override",
+            )
+        )
+    return actions
+
+
+def _shipment_review_actions(
+    shipment: DeclarationValuationShipmentInput,
+    lines: list[DeclarationValuationLineWorksheet],
+) -> list[DeclarationValuationReviewAction]:
+    actions: list[DeclarationValuationReviewAction] = []
+    if shipment.buyer_seller_related and not shipment.relationship_justified:
+        actions.append(
+            DeclarationValuationReviewAction(
+                action_id=f"{shipment.shipment_id}:related_party_support",
+                label="Confirm related-party arm's-length support",
+                severity="blocking",
+                reason="Related-party transactions need transfer-pricing or arm's-length support for Article 70.",
+                field_path="relationship_justified",
+                article="UCC Article 70(3)(d)",
+                blocking=True,
+            )
+        )
+    currencies = {line.valuation_input.currency for line in lines}
+    if len(currencies) > 1:
+        actions.append(
+            DeclarationValuationReviewAction(
+                action_id=f"{shipment.shipment_id}:mixed_currency_apportionment",
+                label="Review mixed-currency apportionment",
+                severity="review_required",
+                reason="Shipment-level costs were apportioned across lines with different source currencies.",
+                blocking=False,
+            )
+        )
+    return actions
+
+
+def _worksheet_summary(
+    lines: list[DeclarationValuationLineWorksheet],
+    actions: list[DeclarationValuationReviewAction],
+    total_customs: Decimal,
+    total_duty: Decimal,
+) -> str:
+    blocking_count = sum(1 for action in actions if action.blocking)
+    manual_duty_count = sum(1 for line in lines if line.duty.status == "manual_required")
+    return (
+        f"{len(lines)} line(s); customs value EUR {_money(total_customs)}; "
+        f"duty EUR {_money(total_duty)}; {blocking_count} blocking action(s); "
+        f"{manual_duty_count} manual duty calculation(s)."
+    )
+
+
+def _money(value: Decimal) -> Decimal:
+    return value.quantize(_MONEY, rounding=ROUND_HALF_UP)

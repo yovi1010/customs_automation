@@ -17,6 +17,7 @@ from customs_assistant.core.models import (
     TaricMeasureRisk,
     ValuationCascadeReview,
 )
+from customs_assistant.valuation.declaration_worksheet import DeclarationValuationLineWorksheet
 
 
 class JobStatus(StrEnum):
@@ -482,6 +483,7 @@ class ProcessedLineItem(BaseModel):
     valuation_decided_at: datetime | None = None
     valuation_correlation_id: str | None = None
     valuation_cascade_review: ValuationCascadeReview | None = None
+    declaration_valuation_worksheet: DeclarationValuationLineWorksheet | None = None
 
     # Declaration evidence lineage captured during document intake
     declaration_evidence_ids: list[str] = Field(default_factory=list)

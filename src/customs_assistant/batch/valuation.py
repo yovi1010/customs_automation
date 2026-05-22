@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+from contextlib import suppress
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -16,8 +17,13 @@ from customs_assistant.batch.models import (
 )
 from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.llm_providers import get_llm_provider
-from customs_assistant.core.models import TaricMeasureRisk, ValuationCascadeReview
+from customs_assistant.core.models import TaricMeasureRisk, ValuationCascadeReview, ValuationResult
 from customs_assistant.core.utils import retry_async
+from customs_assistant.valuation.declaration_worksheet import (
+    DeclarationValuationLineInput,
+    DeclarationValuationShipmentInput,
+    build_declaration_valuation_line_worksheet,
+)
 from customs_assistant.valuation.models import TransportInvoiceExtraction, ValuationInput
 from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E, ValuationOrchestrator
 
@@ -187,7 +193,7 @@ JSON ONLY. No markdown."""
                         )
 
                 elif cat == "deduction":
-                    sign = "−"
+                    sign = "-"
                     if step.original_currency and step.original_currency != ccy:
                         lines.append(
                             f"  {sign} {step.label}: "
@@ -235,7 +241,7 @@ JSON ONLY. No markdown."""
             lines.append(f"**{t('breakdown.duty_rate', language)}**: {rate:.2f}%")
             lines.append(
                 f"**{t('breakdown.duty_amount', language)}**: "
-                f"{val_result.customs_value:,.2f} × {rate/100:.4f} = **{amount:,.2f} {ccy}**"
+                f"{val_result.customs_value:,.2f} x {rate/100:.4f} = **{amount:,.2f} {ccy}**"
             )
 
         # AUDIT-005: Warning when OCR may have missed a proof document for a preference-eligible country
@@ -330,10 +336,8 @@ JSON ONLY. No markdown."""
             detail_parts = [label]
             if measure_type_id is not None:
                 detail_parts.append(f"(measure type {measure_type_id})")
-                try:
+                with suppress(TypeError, ValueError):
                     measure_type_ids.append(int(measure_type_id))
-                except (TypeError, ValueError):
-                    pass
             if manufacturer_required:
                 detail_parts.append("manufacturer-specific review required")
             if additional_code_required:
@@ -403,6 +407,66 @@ JSON ONLY. No markdown."""
             except Exception:
                 logger.debug("Ignoring invalid valuation cascade review payload", exc_info=True)
         return None
+
+    def _attach_declaration_valuation_worksheet(
+        self,
+        item: ProcessedLineItem,
+        job: BatchJob | None,
+        val_input: ValuationInput,
+        val_result: Any,
+    ) -> None:
+        """Attach a declaration valuation worksheet to a processed line.
+
+        Args:
+            item: Batch line item to mutate.
+            job: Optional batch job for shipment context.
+            val_input: Valuation input used by the orchestrator.
+            val_result: Valuation result returned by the orchestrator.
+
+        Returns:
+            None.
+        """
+
+        if not isinstance(val_result, ValuationResult):
+            return
+
+        try:
+            shipment = DeclarationValuationShipmentInput(
+                shipment_id=job.job_id if job else f"batch-line-{item.line_number}",
+                invoice_date=val_input.invoice_date,
+                currency=val_input.currency,
+                incoterm=val_input.incoterm,
+                incoterm_named_place=val_input.incoterm_named_place,
+                freight_to_eu_border=val_input.freight_to_eu_border,
+                freight_internal_eu=val_input.freight_internal_eu,
+                freight_split_detected=val_input.freight_split_detected,
+                insurance_cost=val_input.insurance_cost,
+                buyer_seller_related=val_input.buyer_seller_related,
+                relationship_justified=val_input.relationship_justified,
+                reverse_d_e=val_input.reverse_d_e,
+            )
+            line = DeclarationValuationLineInput(
+                line_id=f"batch-line-{item.line_number:03d}",
+                description=item.description,
+                invoice_value=Decimal(str(item.invoice_value or 0)),
+                currency=item.currency or val_input.currency,
+                invoice_date=val_input.invoice_date,
+                quantity=Decimal(str(item.quantity)) if item.quantity is not None else None,
+                unit=item.unit,
+                taric_code=item.taric_code,
+                origin_country=item.origin_country,
+                incoterm=val_input.incoterm,
+                incoterm_named_place=val_input.incoterm_named_place,
+                source_references=list(item.declaration_evidence_ids),
+            )
+            item.declaration_valuation_worksheet = build_declaration_valuation_line_worksheet(
+                line,
+                shipment,
+                valuation_input=val_input,
+                result=val_result,
+            )
+        except Exception:
+            logger.debug("Could not attach declaration valuation worksheet", exc_info=True)
 
     async def valuate_item(self, item: ProcessedLineItem, job: BatchJob | None = None, language: str | None = None) -> ProcessedLineItem:
         """Process valuation natively for a classified item."""
@@ -497,6 +561,7 @@ JSON ONLY. No markdown."""
             val_input,
             BatchItemWrapper(item)
         )
+        self._attach_declaration_valuation_worksheet(item, job, val_input, val_result)
 
         if val_result.valuation_method == "Failed":
             item.status = ItemStatus.ERROR
