@@ -2,40 +2,17 @@
 
 import hmac
 import os
-from enum import StrEnum
 
 from fasthtml.common import *
-from pydantic import BaseModel, Field
 
-
-class SprintStatus(StrEnum):
-    """Sprint workflow states shown on the board."""
-
-    BLOCKED = "Blocked"
-    BACKLOG = "Backlog"
-    READY = "Ready"
-    IN_PROGRESS = "In Progress"
-    REVIEW = "Review"
-    DONE = "Done"
-
-
-class SprintTask(BaseModel):
-    """A single sprint ticket displayed on the tracker board."""
-
-    ticket_id: str = Field(description="Stable sprint ticket identifier.")
-    title: str = Field(description="Short ticket title.")
-    status: SprintStatus = Field(description="Current sprint status.")
-    owner: str = Field(default="Codex", description="Ticket owner or assignee.")
-    description: str = Field(default="", description="Implementation scope or acceptance criteria.")
-    notes: str = Field(default="", description="Short implementation note.")
-    branch: str = Field(default="", description="Associated branch or PR hint.")
-
+from app.pages.sprint.models import SprintStatus, SprintTask
+from app.pages.sprint.store import load_sprint_tasks
 
 SPRINT_TITLE = "Sprint Tracker"
 SPRINT_GOAL = "Keep one clear view of what we are building, what is blocked, and what is done."
 SPRINT_SESSION_KEY = "sprint_owner_auth"
 
-SPRINT_TASKS: list[SprintTask] = [
+DEFAULT_SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-001",
         title="Create the HTML sprint tracker page",
@@ -937,6 +914,8 @@ SPRINT_TASKS: list[SprintTask] = [
         branch="ticket-SPR-065",
     ),
 ]
+
+SPRINT_TASKS: list[SprintTask] = load_sprint_tasks(fallback_tasks=DEFAULT_SPRINT_TASKS)
 
 
 def sprint_owner_password() -> str:

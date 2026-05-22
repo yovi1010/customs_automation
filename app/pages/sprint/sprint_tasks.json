@@ -1,0 +1,592 @@
+{
+  "schema_version": "SPR-005.sprint_store.v1",
+  "title": "Sprint Tracker",
+  "goal": "Keep one clear view of what we are building, what is blocked, and what is done.",
+  "tasks": [
+    {
+      "ticket_id": "SPR-001",
+      "title": "Create the HTML sprint tracker page",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Add a repo-owned FastHTML board that can act as the current sprint memory.",
+      "notes": "Rendered as a FastHTML page instead of a markdown note.",
+      "branch": "codex/sprint-html-tracker"
+    },
+    {
+      "ticket_id": "SPR-002",
+      "title": "Expose the tracker at /sprint",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Register a first-class route so the tracker is reachable from the running app.",
+      "notes": "Adds a route so the board is easy to open from the app.",
+      "branch": "codex/sprint-html-tracker"
+    },
+    {
+      "ticket_id": "SPR-003",
+      "title": "Add status updates for each ticket",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Show tickets by workflow lane and keep progress counters visible.",
+      "notes": "Track Blocked, Backlog, Ready, In Progress, Review, and Done.",
+      "branch": "codex/sprint-html-tracker"
+    },
+    {
+      "ticket_id": "SPR-004",
+      "title": "Link the tracker from the landing page",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Make the board discoverable from the home screen.",
+      "notes": "Make the board discoverable from the home screen.",
+      "branch": "codex/sprint-html-tracker"
+    },
+    {
+      "ticket_id": "SPR-005",
+      "title": "Persist sprint tickets outside source code",
+      "status": "In Progress",
+      "owner": "Codex",
+      "description": "Move ticket data into a JSON/SQLite store if we need app-editable shared memory.",
+      "notes": "Final backlog sweep started; persist sprint task data outside static source definitions.",
+      "branch": "ticket-SPR-005"
+    },
+    {
+      "ticket_id": "SPR-006",
+      "title": "Load full TARIC baseline database export",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Accept the complete TARIC Excel database package and parse all baseline tables into a normalized local staging state.",
+      "notes": "Merged in PR #213; baseline XLSX folders now stage into normalized table-level JSON.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-007",
+      "title": "Join TARIC baseline relationship tables",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Connect duties, measure conditions, measure footnotes, legal basis, geographical areas, additional-code descriptions, certificates, declarable codes, and nomenclature.",
+      "notes": "Merged in PR #215; baseline measures now join relationship tables with diagnostics.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-008",
+      "title": "Create TARIC daily delta downloader",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Scrape or query the official raw-data folder, detect new daily ZIPs, download them, and store immutable bronze artifacts with timestamps and checksums.",
+      "notes": "Merged in PR #214; DDS2 daily-publications ZIPs now capture into bronze with manifest-based skip detection.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-009",
+      "title": "Replay TARIC baseline plus deltas",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Apply TARIC publication actions in order so INSERT, UPDATE, and delete-like rows produce one current normalized TARIC state.",
+      "notes": "Superseded by SPR-022, which carries the current-state replay scope.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-010",
+      "title": "Rebuild production content from TARIC state",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Emit official_measures.json, rebuild content.db, refresh manifest counts, and generate diagnostics from the normalized TARIC baseline plus replayed deltas.",
+      "notes": "Merged in PR #244; production content rebuild tooling and validation are in master.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-011",
+      "title": "Build optional Origin vector index",
+      "status": "In Progress",
+      "owner": "Codex",
+      "description": "Choose OpenAI or Ollama embeddings, generate the Chroma sidecar index, update manifest vector metadata, and verify runtime fallback when vectors are absent.",
+      "notes": "Final backlog sweep started; build optional vector sidecar tooling and fallback verification.",
+      "branch": "ticket-SPR-011"
+    },
+    {
+      "ticket_id": "SPR-012",
+      "title": "Expand official origin treaty coverage",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Add official-source ingestion for remaining agreements such as EU-Korea, Switzerland/EFTA, Turkey, Singapore, Vietnam, and GSP variants.",
+      "notes": "Superseded by SPR-027, which carries the active treaty-coverage expansion scope.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-013",
+      "title": "Triage UK-EU duplicate PSR warnings",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Decide how original TCA rules and Annex 3 update rows should coexist, then suppress or resolve expected duplicate range diagnostics without losing citations.",
+      "notes": "Superseded by SPR-028, merged in PR #217 with validity-aware PSR diagnostics.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-014",
+      "title": "Manual Chat and Batch regulatory smoke test",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Run representative product and document flows to verify origin citations, TARIC warnings, coverage banners, exports, and audit lineage in the UI.",
+      "notes": "Merged in PR #215; structured manual smoke-test pack is tracked under verification.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-015",
+      "title": "Clean test-suite noise",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Remove classifier destructor logging errors after pytest closes streams and address Pydantic deprecation warnings around model_fields access.",
+      "notes": "Merged in PR #219; destructor cleanup and Pydantic warning noise have focused regressions.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-016",
+      "title": "Protect TARIC official measures worktree",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Preserve the uncommitted work in C:/Users/vikto/Desktop/Taric/taric-official-measures-v2 before cleanup or branch deletion.",
+      "notes": "Merged in PR #215; protected as stash 5f29133f53ea36c5befb719a098245100da06867 and recorded under verification.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-017",
+      "title": "Merge protected TARIC review-field metadata",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Port the taric-official-measures-v2 review-field metadata changes onto current master, run focused TARIC measure tests, and commit once green.",
+      "notes": "Merged in PR #221; review-field metadata tags manufacturer, additional-code, quota, licence/proof, manual signoff, and blocked-measure requirements.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-018",
+      "title": "Retire merged local worktrees safely",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Confirm merged worktrees are contained in master, record their status, and remove only after preserving branches and any local edits.",
+      "notes": "Completed during worktree cleanup; stale local and remote ticket branches were removed after preserving active TARIC review-field work.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-019",
+      "title": "Create a worktree protection checklist",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Add a repeatable checklist or script that reports worktree path, branch, dirty status, upstream, commits ahead/behind master, untracked files, and whether the branch is already contained in master.",
+      "notes": "Merged in PR #218; read-only worktree protection CLI reports cleanup risk in Markdown or JSON.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-020",
+      "title": "Run manual end-to-end compliance smoke tests",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Exercise chat and batch flows with representative electronics, textiles, steel, wine, beef, and battery scenarios; record wording, citations, origin warnings, regulatory risks, review gates, exports, and lineage.",
+      "notes": "Merged in PR #230; added structured compliance smoke manifest and runbook covering chat and batch scenarios.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-021",
+      "title": "Authoritative TARIC relationship joins",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Complete relationship joins across goods nomenclature, measures, measure conditions, footnotes, certificates, regulations, geographical areas, additional codes, quota order numbers, and declarability.",
+      "notes": "Merged in PR #226; implemented canonical TARIC XLSX joins for goods nomenclature, declarability, geographical areas, conditions, footnotes, certificates, regulations, additional codes, and quotas.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-022",
+      "title": "Replay TARIC daily deltas into current state",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Apply daily TARIC publication actions in chronological order on top of the baseline so INSERT, UPDATE, end-date, and delete-like rows produce one queryable current-state content bundle.",
+      "notes": "Merged in PR #238; TARIC daily publication actions replay into a queryable current-state content bundle.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-023",
+      "title": "Production TARIC diagnostics dashboard",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Expose production diagnostics for TARIC measure counts, origin-country coverage, ADD/CVD coverage, quota coverage, licence/proof coverage, additional-code coverage, validity dates, OJ references, and blocking gaps.",
+      "notes": "Merged in PR #234; admin dashboard renders content-bundle TARIC coverage metrics and blocking data gaps.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-024",
+      "title": "Declaration measure risk matrix",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Map official TARIC measure types into stable risk categories and review controls: ADD/CVD, quotas, suspensions, prohibitions, restrictions, licences, certificates, surveillance, additional codes, and manual signoff.",
+      "notes": "Merged in PR #227; implemented shared TARIC risk matrix with stable categories, review controls, blocker severity, and duty-service/normalizer wiring.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-025",
+      "title": "Rules-of-origin deterministic evaluator",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Add a deterministic evaluator for common PSR forms: wholly obtained, CTH, CTSH, CC, value-added thresholds, max non-originating material, specific processing, textile rules, tolerances, cumulation, and insufficient operations.",
+      "notes": "Merged in PR #237; typed deterministic PSR checks now support origin qualification and review gating.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-026",
+      "title": "Origin evidence-to-rule matching",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Connect BOM components, input HS codes, supplier declarations, manufacturing notes, EXW value, proof of origin, and direct transport evidence to specific PSR requirements and missing-field prompts.",
+      "notes": "Merged in PR #251; origin evidence-to-rule checklist contracts are in master.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-027",
+      "title": "Expand official origin treaty coverage",
+      "status": "In Progress",
+      "owner": "Codex",
+      "description": "Ingest official treaty articles and PSR annexes for EU-Korea, EU-Switzerland/EFTA, EU-Turkey related origin regimes, EU-Singapore, EU-Vietnam, GSP Standard, GSP+, and EBA.",
+      "notes": "Final backlog sweep started; expand official origin treaty source coverage metadata and ingestion fixtures.",
+      "branch": "ticket-SPR-027"
+    },
+    {
+      "ticket_id": "SPR-028",
+      "title": "Resolve UK-EU duplicate PSR diagnostics",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Decide how original TCA PSR rows and Annex 3 updates coexist, then deduplicate expected warnings while preserving effective dates and citations.",
+      "notes": "Merged in PR #217; validity-aware PSR revisions coexist without noisy duplicate range warnings.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-029",
+      "title": "Origin vector index production decision",
+      "status": "In Progress",
+      "owner": "Codex",
+      "description": "Decide whether production should ship FTS-only, OpenAI vectors, Ollama vectors, or optional sidecar vectors; document the cost, rebuild, and fallback behavior.",
+      "notes": "Final backlog sweep started; document and encode the production vector-index decision path.",
+      "branch": "ticket-SPR-029"
+    },
+    {
+      "ticket_id": "SPR-030",
+      "title": "Classification candidate comparison workbench",
+      "status": "In Progress",
+      "owner": "Codex",
+      "description": "Show top candidate TARIC codes side by side with hierarchy, GIR reasoning, legal notes, CN notes, BTI references, ECJ references, duty rate, and regulatory exposure before final confirmation.",
+      "notes": "Final backlog sweep started; add a side-by-side classification candidate workbench contract.",
+      "branch": "ticket-SPR-030"
+    },
+    {
+      "ticket_id": "SPR-031",
+      "title": "Classification attribute schema by chapter",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Define chapter/section-specific product attributes that must be collected for reliable classification, such as material, function, composition, gender/size, power rating, alcohol strength, packaging, and intended use.",
+      "notes": "Merged in #225: typed classification attribute schema registry with curated chapter groups and classifier context checklist wiring.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-032",
+      "title": "BTI and ECJ refresh pipeline",
+      "status": "In Progress",
+      "owner": "Codex",
+      "description": "Schedule or document refresh of BTI daily publications and ECJ local index data, including freshness indicators in runtime and audit exports.",
+      "notes": "Final backlog sweep started; add precedent refresh planning, freshness, and audit indicators.",
+      "branch": "ticket-SPR-032"
+    },
+    {
+      "ticket_id": "SPR-033",
+      "title": "Product master and decision history",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Add persistent product records with prior classifications, origin determinations, valuation notes, evidence attachments, reviewer signoff, validity dates, and change history.",
+      "notes": "Merged in PR #242; product master persistence and decision history contracts are in master.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-034",
+      "title": "Regulatory change impact monitor",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Compare new TARIC, BTI, ECJ, CN note, and origin treaty content against stored product decisions and flag items that need re-review.",
+      "notes": "Merged in PR #254; regulatory content change impacts can now flag stored product decisions for re-review.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-035",
+      "title": "Reusable audit evidence pack",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Generate an audit packet containing product facts, source excerpts, classification reasoning, origin qualification checks, valuation method, TARIC measures, evidence provenance, reviewer decisions, and lineage IDs.",
+      "notes": "Merged in PR #249; reusable audit evidence pack contracts are in master.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-036",
+      "title": "Human approval and role controls",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Introduce explicit reviewer roles and approval states for prepared, reviewed, approved, blocked, superseded, and filed decisions.",
+      "notes": "Merged in PR #241; shared human reviewer roles, approval states, and transition controls are in master.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-037",
+      "title": "Batch review queue filters and assignments",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Add queue filters for low confidence, blocked regulatory risk, missing origin proof, missing valuation data, duplicate products, assigned owner, and approval status.",
+      "notes": "Merged in PR #246; batch queue issue, owner, and approval filters are in master.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-038",
+      "title": "Document evidence reconciliation hardening",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Improve multi-document reconciliation for invoice, packing list, certificate, supplier declaration, transport document, and BOM evidence; surface contradictions and confidence per extracted fact.",
+      "notes": "Implemented hybrid deterministic-plus-LLM document triage with page grouping, extraction profiles, review flags, and OCR verification context.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-039",
+      "title": "Valuation method cascade review surface",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Expose the UCC Article 70-74 cascade in the UI with required data, fallback reasons, additions, deductions, currency rate, incoterm logic, related-party checks, assists, royalties, and manual method D/E/F inputs.",
+      "notes": "Merged in PR #239; UCC Article 70-74 cascade review state is exposed across valuation and batch surfaces.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-040",
+      "title": "Landed cost and duty calculation confidence",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Report duty-rate source, duty expression parsing, exchange-rate source, quota assumptions, preferential vs MFN rate choice, VAT/excise exclusions, and calculation confidence.",
+      "notes": "Merged in PR #252; landed-cost and duty calculation confidence contracts are in master.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-041",
+      "title": "ERP and spreadsheet import mapping",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Add import mappings for product catalog spreadsheets and common ERP item fields: SKU, part number, supplier, description, material, use, origin, value, currency, weight, and historical classification.",
+      "notes": "Merged in PR #247; typed ERP/catalog row mapping contracts are in master.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-042",
+      "title": "Declaration export roadmap",
+      "status": "In Progress",
+      "owner": "Codex",
+      "description": "Define export targets for CSV, Excel, audit JSON, broker handoff, XML, and future national customs declaration formats, with field completeness checks.",
+      "notes": "Final backlog sweep started; formalize declaration export target roadmap and completeness gates.",
+      "branch": "ticket-SPR-042"
+    },
+    {
+      "ticket_id": "SPR-043",
+      "title": "UI design system consolidation",
+      "status": "In Progress",
+      "owner": "Codex",
+      "description": "Consolidate styles.css and custom.css around DESIGN.md tokens, remove legacy overlap, reduce !important usage, and create reusable components for panels, evidence cards, risk badges, accordions, and review controls.",
+      "notes": "Final backlog sweep started; consolidate UI tokens and reusable review components.",
+      "branch": "ticket-SPR-043"
+    },
+    {
+      "ticket_id": "SPR-044",
+      "title": "Operational landing dashboard",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Replace the simple mode picker with an operations dashboard showing open review items, blocked risks, recent decisions, content version, coverage warnings, and entry points into investigation and batch queues.",
+      "notes": "Merged in PR #255; landing now shows the operational dashboard with review, risk, decision, content, and coverage signals.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-045",
+      "title": "Source citation UX upgrade",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Standardize source cards across classification, origin, valuation, and batch with source family, citation anchor, effective date, excerpt, confidence, official URL/path, and coverage status.",
+      "notes": "Merged in PR #250; standardized source citation cards are in master.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-046",
+      "title": "Golden benchmark suite for customs scenarios",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Create a versioned benchmark set of representative products and documents with expected classification candidates, origin outcomes, valuation paths, risk flags, and audit outputs.",
+      "notes": "Merged in PR #216; deterministic benchmark contracts, fixture, loader, and schema tests are in master.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-047",
+      "title": "Model-cost and latency guardrails",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Add per-workflow latency and cost estimates, cache reuse, local retrieval fallbacks, batch rate limiting visibility, and clear warnings when live web/LLM lookups are disabled.",
+      "notes": "Merged in PR #240; typed cost, latency, cache, fallback, and batch rate-limit guardrails are in master.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-048",
+      "title": "Security and sensitive-data logging audit",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Review logs, exports, uploads, and audit trails for API keys, company names, invoice values, supplier data, and commercially sensitive snippets; enforce INFO-level redaction.",
+      "notes": "Merged in #223: legacy logging redaction, sanitized UI traceback logging, and regression coverage for sensitive INFO/ERROR output.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-049",
+      "title": "Compliance disclaimer and responsibility model",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Define product wording and UI states that make clear the assistant drafts classifications and calculations for human review, with final responsibility held by the declarant/broker.",
+      "notes": "Merged in #224: reusable advisory-draft responsibility notice across landing, chat, and batch workflows.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-050",
+      "title": "Customer discovery validation plan",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Interview customs brokers, import compliance managers, e-commerce operators, freight forwarders, and consultants to validate the two workflows, top pain points, trust requirements, pricing signals, and must-have integrations.",
+      "notes": "Merged in PR #220; discovery plan defines personas, questions, scoring, thresholds, and synthesis outputs.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-051",
+      "title": "Ideal flow step 1: declaration document intake",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Build a batch declaration intake workspace that accepts invoices, packing lists, transport documents, certificates, supplier declarations, BOMs, catalog spreadsheets, and product-master exports; store each file with checksum, source type, upload actor, job ID, and immutable evidence lineage.",
+      "notes": "Merged in PR #229; implemented declaration intake lineage for batch uploads: checksum, source type, upload actor, intake job, evidence ID, and immutable lineage JSON.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-052",
+      "title": "Ideal flow step 2: shipment fact extraction",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Extract structured shipment, party, package, transport, invoice, currency, incoterm, country, reference-number, and goods facts into typed Pydantic models; attach confidence, page/row anchors, contradictions, and missing source warnings for every extracted declaration fact.",
+      "notes": "Merged in PR #231; typed declaration fact bundles are wired into document reconciliation with anchors, warnings, and conflicts.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-053",
+      "title": "Ideal flow step 3: normalize declaration line items",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Reconcile extracted goods rows into declaration line items with SKU, description, quantity, net/gross mass, packages, value, currency, origin, supplier, document references, duplicate detection, split/merge controls, and product-master matching.",
+      "notes": "Merged in PR #233; declaration fact bundles normalize into lines with duplicate review, split/merge controls, and product-master matching.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-054",
+      "title": "Ideal flow step 4: classify lines with reviewer workbench",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Run classification per normalized line, show candidate TARIC codes with GIR reasoning, chapter attributes, legal notes, BTI/ECJ context, confidence, required clarifications, and a reviewer decision record before any line can advance to declaration approval.",
+      "notes": "Merged in PR #236; typed declaration classification workbench, reviewer approval gate, and batch detail-panel review surface.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-055",
+      "title": "Ideal flow step 5: enrich lines with TARIC measures",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Fetch current TARIC measures for each approved code and country context, then surface MFN duty, preferential opportunities, ADD/CVD exposure, quotas, licences, certificates, prohibitions, restrictions, suspensions, additional codes, validity dates, and blocking review actions.",
+      "notes": "Merged in PR #232; async declaration TARIC enrichment converts duty-service risks into MFN duty, opportunities, and review actions.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-056",
+      "title": "Ideal flow step 6: origin preference determination",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Evaluate preferential origin per line using agreement selection, source country, destination market, PSR matching, BOM inputs, supplier declarations, cumulation, direct transport, proof type, and deterministic pass/fail/missing evidence states with treaty citations.",
+      "notes": "Merged in PR #243; deterministic declaration origin preference evaluation is in master.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-057",
+      "title": "Ideal flow step 7: valuation and duty worksheet",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Create a declaration valuation worksheet that applies the UCC Article 70-74 cascade, incoterm adjustments, assists, royalties, commissions, freight, insurance, deductions, related-party flags, ECB currency conversion, duty expressions, and reviewer overrides per line and shipment.",
+      "notes": "Merged in PR #245; declaration valuation worksheet and batch adapter are in master.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-058",
+      "title": "Ideal flow step 8: declaration completeness resolver",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Map normalized shipment and line facts to a declaration field checklist, show missing or contradictory data, group blockers by responsible role, generate targeted follow-up questions, and prevent approval until required fields and evidence gates are satisfied or explicitly waived.",
+      "notes": "Merged in PR #248; declaration completeness blockers, waivers, role grouping, and approval readiness gates are in master.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-059",
+      "title": "Ideal flow step 9: human approval and exception queue",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Implement reviewer queues for prepared, needs-info, blocked, approved, rejected, superseded, and ready-for-export declarations; require reviewer signoff for classification, origin, valuation, TARIC measures, waivers, and final declaration readiness.",
+      "notes": "Merged in PR #253; declaration approval queues now derive lanes and required signoffs from completeness and approval records.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-060",
+      "title": "Ideal flow step 10: declaration-ready export",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Generate declaration-ready exports including Excel, CSV, audit JSON, broker handoff packages, EUCDM-aligned field maps, SAD/CDS-ready data shapes where applicable, and an evidence dossier with content versions, citations, reviewer decisions, and unresolved assumptions.",
+      "notes": "Merged in PR #256; declaration-ready CSV, XLSX, audit JSON, EUCDM maps, SAD/CDS shapes, evidence dossiers, and broker handoff packages are in master.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-061",
+      "title": "Ideal flow step 11: filing handoff adapters",
+      "status": "In Progress",
+      "owner": "Codex",
+      "description": "Design connector boundaries for broker software, customs declaration systems, ERP exports, and future national filing APIs; support outbound payloads, submission status import, broker comments, correction loops, and filed-reference capture without making direct filing a launch dependency.",
+      "notes": "Final backlog sweep started; design filing handoff adapter boundaries without making direct filing a launch dependency.",
+      "branch": "ticket-SPR-061"
+    },
+    {
+      "ticket_id": "SPR-062",
+      "title": "Competitive positioning pilot package",
+      "status": "In Progress",
+      "owner": "Codex",
+      "description": "Package the declaration workflow for pilot customers with ideal ICPs, sample document sets, benchmark scenarios, success metrics, pricing hypotheses, liability language, broker/importer handoff expectations, and a demo path that proves time saved, error reduction, and audit readiness.",
+      "notes": "Final backlog sweep started; package pilot ICPs, sample evidence sets, success metrics, pricing signals, and demo path.",
+      "branch": "ticket-SPR-062"
+    },
+    {
+      "ticket_id": "SPR-063",
+      "title": "Observability module foundation",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Create src/customs_assistant/observability/ with typed event models, trace IDs, job IDs, document IDs, line IDs, correlation IDs, structured logging, redaction helpers, metrics counters, duration timers, health probes, and configuration via get_config() for local and remote deployments.",
+      "notes": "Merged in PR #215; foundation module now covers redaction, structured events, metrics, timers, health probes, and config-backed settings.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-064",
+      "title": "Step-level telemetry for declaration workflow",
+      "status": "Done",
+      "owner": "Codex",
+      "description": "Instrument ideal-flow steps 1-11 with start, success, retry, fallback, blocked, human-review, export, and failure events; record LLM provider, model family, retrieval source counts, TARIC content version, confidence bands, latency, token/cost estimates, and exception class per step.",
+      "notes": "Merged in PR #228; implemented typed declaration step telemetry helpers with safe metadata redaction, token/cost preservation, counters, duration observations, and focused tests.",
+      "branch": "master"
+    },
+    {
+      "ticket_id": "SPR-065",
+      "title": "Remote operations dashboard and alerts",
+      "status": "In Progress",
+      "owner": "Codex",
+      "description": "Add an authenticated operations view for remote deployments showing live batch jobs, step progress, queue depth, error rates, blocked declarations, content bundle version, stale-data warnings, worker health, last heartbeat, and alert hooks for failed or stuck declaration steps.",
+      "notes": "Final backlog sweep started; add authenticated remote ops dashboard and alert contracts over telemetry, queue depth, stale data, and worker health.",
+      "branch": "ticket-SPR-065"
+    }
+  ]
+}
