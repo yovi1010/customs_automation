@@ -132,14 +132,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-010",
         title="Rebuild production content from TARIC state",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Emit official_measures.json, rebuild content.db, refresh manifest counts, and "
             "generate diagnostics from the normalized TARIC baseline plus replayed deltas."
         ),
-        notes="This is the point where TARIC coverage becomes authoritative in runtime.",
-        branch="codex/taric-production-content",
+        notes="Next sprint active lane; rebuild production content from replayed TARIC state.",
+        branch="ticket-SPR-010",
     ),
     SprintTask(
         ticket_id="SPR-011",
@@ -446,15 +446,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-033",
         title="Product master and decision history",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Add persistent product records with prior classifications, origin "
             "determinations, valuation notes, evidence attachments, reviewer signoff, "
             "validity dates, and change history."
         ),
-        notes="This is the natural third workflow after chat investigation and batch processing.",
-        branch="codex/product-master-decision-history",
+        notes="Next sprint active lane; establish reusable product decisions and history contracts.",
+        branch="ticket-SPR-033",
     ),
     SprintTask(
         ticket_id="SPR-034",
@@ -471,40 +471,40 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-035",
         title="Reusable audit evidence pack",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.READY,
         owner="Codex",
         description=(
             "Generate an audit packet containing product facts, source excerpts, "
             "classification reasoning, origin qualification checks, valuation method, "
             "TARIC measures, evidence provenance, reviewer decisions, and lineage IDs."
         ),
-        notes="Competitors emphasize audit trails; this app should make them inspection-ready.",
-        branch="codex/audit-evidence-pack",
+        notes="Next sprint staged lane; start after declaration contract updates stabilize.",
+        branch="ticket-SPR-035",
     ),
     SprintTask(
         ticket_id="SPR-036",
         title="Human approval and role controls",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Introduce explicit reviewer roles and approval states for prepared, "
             "reviewed, approved, blocked, superseded, and filed decisions."
         ),
-        notes="AI can draft; customs responsibility remains with a human reviewer.",
-        branch="codex/human-approval-controls",
+        notes="Next sprint active lane; define human reviewer roles and approval states.",
+        branch="ticket-SPR-036",
     ),
     SprintTask(
         ticket_id="SPR-037",
         title="Batch review queue filters and assignments",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Add queue filters for low confidence, blocked regulatory risk, missing "
             "origin proof, missing valuation data, duplicate products, assigned owner, "
             "and approval status."
         ),
-        notes="High-volume users need work management, not just a table of results.",
-        branch="codex/batch-review-queue",
+        notes="Next sprint active lane; improve queue filters and assignment workflow.",
+        branch="ticket-SPR-037",
     ),
     SprintTask(
         ticket_id="SPR-038",
@@ -599,15 +599,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-045",
         title="Source citation UX upgrade",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.READY,
         owner="Codex",
         description=(
             "Standardize source cards across classification, origin, valuation, and "
             "batch with source family, citation anchor, effective date, excerpt, "
             "confidence, official URL/path, and coverage status."
         ),
-        notes="Trust in customs software comes from source transparency.",
-        branch="codex/source-citation-ux",
+        notes="Next sprint staged lane; componentize after active workflow surfaces settle.",
+        branch="ticket-SPR-045",
     ),
     SprintTask(
         ticket_id="SPR-046",
@@ -625,15 +625,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-047",
         title="Model-cost and latency guardrails",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Add per-workflow latency and cost estimates, cache reuse, local retrieval "
             "fallbacks, batch rate limiting visibility, and clear warnings when live "
             "web/LLM lookups are disabled."
         ),
-        notes="Compliance users can tolerate review time, but they need predictable batch throughput.",
-        branch="codex/model-cost-latency-guardrails",
+        notes="Next sprint active lane; add predictable cost, latency, and fallback guardrails.",
+        branch="ticket-SPR-047",
     ),
     SprintTask(
         ticket_id="SPR-048",
@@ -769,7 +769,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-056",
         title="Ideal flow step 6: origin preference determination",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Evaluate preferential origin per line using agreement selection, source "
@@ -778,15 +778,15 @@ SPRINT_TASKS: list[SprintTask] = [
             "evidence states with treaty citations."
         ),
         notes=(
-            "Competitive positioning: origin should be a measurable qualification checklist, "
-            "not only a generated explanation."
+            "Next sprint active lane; use deterministic origin checks to produce measurable "
+            "qualification states per declaration line."
         ),
-        branch="codex/declaration-origin-preference",
+        branch="ticket-SPR-056",
     ),
     SprintTask(
         ticket_id="SPR-057",
         title="Ideal flow step 7: valuation and duty worksheet",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Create a declaration valuation worksheet that applies the UCC Article 70-74 "
@@ -795,15 +795,15 @@ SPRINT_TASKS: list[SprintTask] = [
             "expressions, and reviewer overrides per line and shipment."
         ),
         notes=(
-            "Competitive positioning: declaration preparation becomes valuable when duty "
-            "exposure and valuation assumptions are transparent before filing."
+            "Next sprint active lane; extend cascade review into a declaration valuation "
+            "and duty worksheet."
         ),
-        branch="codex/declaration-valuation-worksheet",
+        branch="ticket-SPR-057",
     ),
     SprintTask(
         ticket_id="SPR-058",
         title="Ideal flow step 8: declaration completeness resolver",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.READY,
         owner="Codex",
         description=(
             "Map normalized shipment and line facts to a declaration field checklist, "
@@ -812,10 +812,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "fields and evidence gates are satisfied or explicitly waived."
         ),
         notes=(
-            "Competitive positioning: customs teams need exception management and field "
-            "readiness, especially before handing work to a broker or filing system."
+            "Next sprint staged lane; start after origin, valuation, and approval contracts "
+            "are stable enough to compose."
         ),
-        branch="codex/declaration-completeness-resolver",
+        branch="ticket-SPR-058",
     ),
     SprintTask(
         ticket_id="SPR-059",
