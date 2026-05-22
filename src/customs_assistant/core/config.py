@@ -166,6 +166,19 @@ class CustomsConfig(BaseModel):
             os.path.join(self.regulatory_content_dir, "manifest.json"),
         )
 
+    @property
+    def product_master_db_path(self) -> str:
+        """Path to the product master and decision history database.
+
+        Returns:
+            Configured or default SQLite database path.
+        """
+
+        return os.getenv(
+            "CUSTOMS_PRODUCT_MASTER_DB",
+            os.path.join(self.data_path, "product_master.db"),
+        )
+
     # Optional embeddings for local vector indexes. Exact SQLite and FTS
     # retrieval remain mandatory and must work when this is disabled.
     embedding_provider: EmbeddingProvider = Field(
