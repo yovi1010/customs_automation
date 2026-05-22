@@ -42,9 +42,22 @@ from customs_assistant.origin.rules_data import (
     get_proof_summary,
     get_tolerance_summary,
 )
+from customs_assistant.origin.vector_policy import (
+    DEFAULT_ORIGIN_VECTOR_POLICY,
+    OriginVectorFallbackBehavior,
+    OriginVectorPolicy,
+    OriginVectorRebuildTrigger,
+    OriginVectorRuntimeMode,
+    get_origin_vector_policy,
+    origin_vector_fallback_message,
+    origin_vector_rebuild_required,
+    origin_vectors_are_required,
+    should_attempt_origin_vectors,
+)
 
 __all__ = [
     "AGREEMENT_RULES",
+    "DEFAULT_ORIGIN_VECTOR_POLICY",
     "PEM_PARALLEL_SLUGS",
     "PEM_PARALLEL_WARNING",
     "AgreementRules",
@@ -69,6 +82,10 @@ __all__ = [
     "OriginMaterial",
     "OriginMissingFieldPrompt",
     "OriginRequest",
+    "OriginVectorFallbackBehavior",
+    "OriginVectorPolicy",
+    "OriginVectorRebuildTrigger",
+    "OriginVectorRuntimeMode",
     "ParsedPsrAlternative",
     "ParsedPsrCondition",
     "ProofOfOriginType",
@@ -79,8 +96,13 @@ __all__ = [
     "get_agreement_rules",
     "get_all_agreement_slugs",
     "get_cumulation_summary",
+    "get_origin_vector_policy",
     "get_proof_summary",
     "get_tolerance_summary",
     "is_eu_turkey_customs_union",
+    "origin_vector_fallback_message",
+    "origin_vector_rebuild_required",
+    "origin_vectors_are_required",
     "parse_psr_rule",
+    "should_attempt_origin_vectors",
 ]
