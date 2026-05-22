@@ -354,15 +354,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-026",
         title="Origin evidence-to-rule matching",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Connect BOM components, input HS codes, supplier declarations, "
             "manufacturing notes, EXW value, proof of origin, and direct transport "
             "evidence to specific PSR requirements and missing-field prompts."
         ),
-        notes="Turns origin from a narrative answer into a reviewable compliance checklist.",
-        branch="codex/origin-evidence-matching",
+        notes="Next cycle active lane; connect origin evidence to deterministic PSR checklist outcomes.",
+        branch="ticket-SPR-026",
     ),
     SprintTask(
         ticket_id="SPR-027",
@@ -459,26 +459,26 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-034",
         title="Regulatory change impact monitor",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.READY,
         owner="Codex",
         description=(
             "Compare new TARIC, BTI, ECJ, CN note, and origin treaty content against "
             "stored product decisions and flag items that need re-review."
         ),
-        notes="This is where a compliance product becomes sticky after initial classification.",
-        branch="codex/regulatory-change-impact-monitor",
+        notes="Next cycle staged lane; start after product history and evidence-pack contracts settle.",
+        branch="ticket-SPR-034",
     ),
     SprintTask(
         ticket_id="SPR-035",
         title="Reusable audit evidence pack",
-        status=SprintStatus.READY,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Generate an audit packet containing product facts, source excerpts, "
             "classification reasoning, origin qualification checks, valuation method, "
             "TARIC measures, evidence provenance, reviewer decisions, and lineage IDs."
         ),
-        notes="Next sprint staged lane; start after declaration contract updates stabilize.",
+        notes="Next cycle active lane; compose classification, origin, valuation, evidence, and approval lineage into an audit packet.",
         branch="ticket-SPR-035",
     ),
     SprintTask(
@@ -535,28 +535,28 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-040",
         title="Landed cost and duty calculation confidence",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Report duty-rate source, duty expression parsing, exchange-rate source, "
             "quota assumptions, preferential vs MFN rate choice, VAT/excise exclusions, "
             "and calculation confidence."
         ),
-        notes="Avoid presenting landed cost as final when regulatory or origin assumptions are unresolved.",
-        branch="codex/landed-cost-confidence",
+        notes="Next cycle active lane; surface source confidence and unresolved assumptions for duty and landed-cost outputs.",
+        branch="ticket-SPR-040",
     ),
     SprintTask(
         ticket_id="SPR-041",
         title="ERP and spreadsheet import mapping",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Add import mappings for product catalog spreadsheets and common ERP item "
             "fields: SKU, part number, supplier, description, material, use, origin, "
             "value, currency, weight, and historical classification."
         ),
-        notes="Adjacent GTM tools win by integrating with product masters and SAP-style workflows.",
-        branch="codex/product-catalog-import-mapping",
+        notes="Next cycle active lane; map ERP/catalog spreadsheets into reusable product-master inputs.",
+        branch="ticket-SPR-041",
     ),
     SprintTask(
         ticket_id="SPR-042",
@@ -586,27 +586,27 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-044",
         title="Operational landing dashboard",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.READY,
         owner="Codex",
         description=(
             "Replace the simple mode picker with an operations dashboard showing "
             "open review items, blocked risks, recent decisions, content version, "
             "coverage warnings, and entry points into investigation and batch queues."
         ),
-        notes="Keep the two workflows, but make the first screen useful to recurring users.",
-        branch="codex/operations-dashboard",
+        notes="Next cycle staged lane; start after queue, completeness, and observability views stabilize.",
+        branch="ticket-SPR-044",
     ),
     SprintTask(
         ticket_id="SPR-045",
         title="Source citation UX upgrade",
-        status=SprintStatus.READY,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Standardize source cards across classification, origin, valuation, and "
             "batch with source family, citation anchor, effective date, excerpt, "
             "confidence, official URL/path, and coverage status."
         ),
-        notes="Next sprint staged lane; componentize after active workflow surfaces settle.",
+        notes="Next cycle active lane; standardize citation/source cards across workflow surfaces.",
         branch="ticket-SPR-045",
     ),
     SprintTask(
@@ -803,7 +803,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-058",
         title="Ideal flow step 8: declaration completeness resolver",
-        status=SprintStatus.READY,
+        status=SprintStatus.IN_PROGRESS,
         owner="Codex",
         description=(
             "Map normalized shipment and line facts to a declaration field checklist, "
@@ -812,15 +812,15 @@ SPRINT_TASKS: list[SprintTask] = [
             "fields and evidence gates are satisfied or explicitly waived."
         ),
         notes=(
-            "Next sprint staged lane; start after origin, valuation, and approval contracts "
-            "are stable enough to compose."
+            "Next cycle active lane; compose declaration facts, origin, valuation, TARIC, "
+            "and approval gates into readiness blockers."
         ),
         branch="ticket-SPR-058",
     ),
     SprintTask(
         ticket_id="SPR-059",
         title="Ideal flow step 9: human approval and exception queue",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.READY,
         owner="Codex",
         description=(
             "Implement reviewer queues for prepared, needs-info, blocked, approved, "
@@ -829,15 +829,15 @@ SPRINT_TASKS: list[SprintTask] = [
             "and final declaration readiness."
         ),
         notes=(
-            "Competitive positioning: market the workflow as controlled AI-assisted "
-            "preparation with customs experts in the loop, not autonomous filing."
+            "Next cycle staged lane; implement after completeness and audit-pack contracts "
+            "define the queue blockers and signoff evidence."
         ),
-        branch="codex/declaration-human-approval-queue",
+        branch="ticket-SPR-059",
     ),
     SprintTask(
         ticket_id="SPR-060",
         title="Ideal flow step 10: declaration-ready export",
-        status=SprintStatus.BACKLOG,
+        status=SprintStatus.READY,
         owner="Codex",
         description=(
             "Generate declaration-ready exports including Excel, CSV, audit JSON, broker "
@@ -846,10 +846,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "decisions, and unresolved assumptions."
         ),
         notes=(
-            "Competitive positioning: start with high-quality handoff packages before "
-            "competing directly with certified filing systems."
+            "Next cycle staged lane; start after completeness, approval, and evidence-pack "
+            "contracts provide stable export inputs."
         ),
-        branch="codex/declaration-ready-export",
+        branch="ticket-SPR-060",
     ),
     SprintTask(
         ticket_id="SPR-061",
