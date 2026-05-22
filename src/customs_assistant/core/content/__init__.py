@@ -39,6 +39,13 @@ from customs_assistant.core.content.repository import (
     ContentBundleNotFoundError,
     ContentRepository,
 )
+from customs_assistant.core.content.taric_delta_replay import (
+    TaricDailyDeltaReplayResult,
+    TaricDeltaReplayIssue,
+    TaricDeltaReplaySourceSummary,
+    normalize_taric_current_state,
+    replay_taric_daily_deltas,
+)
 from customs_assistant.core.content.taric_measures import (
     StructuredTaricMeasureRecord,
     TaricMeasureConditionFixture,
@@ -75,6 +82,9 @@ __all__ = [
     "OriginTreatyFixture",
     "OriginTreatyParserProfile",
     "StructuredTaricMeasureRecord",
+    "TaricDailyDeltaReplayResult",
+    "TaricDeltaReplayIssue",
+    "TaricDeltaReplaySourceSummary",
     "TaricMeasureConditionFixture",
     "TaricMeasureFootnoteFixture",
     "TaricMeasureRecord",
@@ -97,7 +107,9 @@ __all__ = [
     "normalize_hs_range",
     "normalize_origin_treaty_fixture",
     "normalize_structured_taric_measure_file",
+    "normalize_taric_current_state",
     "normalize_taric_xlsx_package",
     "parse_origin_treaty_profile_records",
     "parser_profile_choices",
+    "replay_taric_daily_deltas",
 ]

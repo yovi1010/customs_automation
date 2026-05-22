@@ -57,7 +57,12 @@ BASELINE_COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
         "origin",
         "destination",
     ),
-    "goods_code": ("goods_code",),
+    "goods_code": (
+        "goods_code",
+        "goods_nomenclature_code",
+        "goods_nomenclature_item_id",
+        "item_id",
+    ),
     "language": ("language", "lang_cod"),
     "legal_base": ("legal_base", "regulation"),
     "member_country": ("member_country",),
@@ -68,7 +73,9 @@ BASELINE_COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "official_journal": ("off_journal", "official_journal"),
     "order_number": ("order_no", "order_num", "ord_numb"),
     "page": ("page",),
+    "publication_action": ("publish", "publication_action", "publicationaction"),
     "published_date": ("publ_date", "publication_date"),
+    "record_sequence_number": ("rec_seq_num", "record_sequence_number", "recordsequencenumber"),
     "sequence": ("sequence", "meas_cond_seq"),
     "start_date": ("start_date",),
     "is_declarable": ("is_leaf", "declarable", "is_declarable"),
@@ -763,6 +770,20 @@ def _empty_table(table_id: str) -> TaricBaselineTable:
 def _classify_table(headers: list[str], workbook_name: str, sheet_name: str) -> str | None:
     header_set = set(headers)
     source_name = _canonical_header(f"{workbook_name} {sheet_name}")
+    has_goods_code = _has_any(
+        header_set,
+        "goods_code",
+        "goods_nomenclature_code",
+        "goods_nomenclature_item_id",
+        "item_id",
+    )
+    has_measure_type_code = _has_any(
+        header_set,
+        "meas_type_code",
+        "meas_typ_id",
+        "meas_type",
+        "measure_type_code",
+    )
     if "additional_codes_descriptions" in source_name:
         return "additional_code_descriptions"
     if "box_44_codes_of_the_sad" in source_name:
@@ -793,17 +814,17 @@ def _classify_table(headers: list[str], workbook_name: str, sheet_name: str) -> 
         return "nomenclature_footnotes"
     if "nomenclature_en" in source_name:
         return "nomenclature"
-    if {"goods_code", "duty"} <= header_set and _has_any(header_set, "meas_type_code", "meas_typ_id"):
+    if has_goods_code and "duty" in header_set and has_measure_type_code:
         if "dest_code" in header_set or "destination" in header_set or "duties_export" in source_name:
             return "export_measures"
         return "import_measures"
-    if {"goods_code", "meas_cond", "sequence", "meas_action"} <= header_set:
+    if has_goods_code and {"meas_cond", "sequence", "meas_action"} <= header_set:
         return "measure_conditions"
-    if {"goods_code", "meas_cond_code", "meas_act_code"} <= header_set:
+    if has_goods_code and {"meas_cond_code", "meas_act_code"} <= header_set:
         return "measure_conditions"
-    if {"goods_code", "footnote"} <= header_set and _has_any(header_set, "meas_type_code", "meas_type"):
+    if has_goods_code and "footnote" in header_set and has_measure_type_code:
         return "measure_footnotes"
-    if {"goods_code", "excluded_country", "excluded_country_code"} <= header_set:
+    if has_goods_code and {"excluded_country", "excluded_country_code"} <= header_set:
         return "measure_exclusions"
     if {"add_code", "description", "language"} <= header_set:
         return "additional_code_descriptions"
@@ -817,17 +838,21 @@ def _classify_table(headers: list[str], workbook_name: str, sheet_name: str) -> 
         return "footnote_descriptions"
     if {"footnote", "descr"} <= header_set and "goods_code" not in header_set:
         return "footnote_descriptions"
-    if {"goods_code", "is_leaf", "decl_start_date"} <= header_set:
+    if has_goods_code and {"is_leaf", "decl_start_date"} <= header_set:
         return "declarable_codes"
-    if {"goods_code", "hier_pos", "description"} <= header_set:
+    if has_goods_code and {"hier_pos", "description"} <= header_set:
         return "nomenclature"
-    if {"goods_code", "hier_pos", "descr_text"} <= header_set:
+    if has_goods_code and {"hier_pos", "descr_text"} <= header_set:
         return "nomenclature"
-    if {"goods_code", "footnote_code"} <= header_set:
+    if has_goods_code and "footnote_code" in header_set:
         return "nomenclature_footnotes"
     if {"country_group", "member_country", "mbship_start_date"} <= header_set:
         return "geographical_area_memberships"
     if {"or_dest", "description", "language"} <= header_set:
+        return "geographical_area_descriptions"
+    if {"geogr_area", "descr"} <= header_set and "goods_code" not in header_set:
+        return "geographical_area_descriptions"
+    if {"geographical_area_id", "description"} <= header_set and "goods_code" not in header_set:
         return "geographical_area_descriptions"
     if {"legal_base", "off_journal", "page", "publ_date"} <= header_set:
         return "legal_basis"
