@@ -144,8 +144,10 @@ The normalizer accepts:
 - the existing `agreements.json` shape,
 - JSON/JSONL extraction records with `record_type`/`kind` values of
   `agreement`, `article`, `psr`, or `core_rule`,
-- profile-parsed PEM, CETA, UK-EU, and EU-Japan HTML/text captures via
-  `--parser-profile pem|ceta|uk-eu|eu-japan`,
+- profile-parsed official HTML/text captures via `--parser-profile`, including
+  `pem`, `ceta`, `uk-eu`, `eu-japan`, `eu-korea`, `eu-switzerland`,
+  `eu-turkey`, `eu-singapore`, `eu-vietnam`, `gsp-standard`, `gsp-plus`, and
+  `gsp-eba`,
 - simple extracted text files with `agreement_slug:`, `display_name:`,
   `parties:`, and `## Article`, `## PSR`, or `## Core` section headings,
 - plain `Article ... - Title`, `PSR ... - Description`, and
