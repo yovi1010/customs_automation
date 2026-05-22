@@ -509,15 +509,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-038",
         title="Document evidence reconciliation hardening",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Improve multi-document reconciliation for invoice, packing list, "
             "certificate, supplier declaration, transport document, and BOM evidence; "
             "surface contradictions and confidence per extracted fact."
         ),
-        notes="Worktree created for the next parallel implementation wave; scope builds on document intelligence evidence bundles.",
-        branch="ticket-SPR-038",
+        notes="Implemented hybrid deterministic-plus-LLM document triage with page grouping, extraction profiles, review flags, and OCR verification context.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-039",

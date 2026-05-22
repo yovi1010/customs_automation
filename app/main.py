@@ -93,6 +93,8 @@ from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
     DocumentInput,
     DocumentReconciler,
+    DocumentTriageClassifier,
+    DocumentTriageResult,
 )
 from customs_assistant.batch.models import (
     REGULATORY_FIELD_LABELS,
@@ -202,6 +204,7 @@ window.switchVerifyTab = function(fileId, idx, total) {
 
 # OCR text cache: file_id → extracted text, cleared on file delete or session reset
 _ocr_cache: dict[int, str] = {}
+_triage_cache: dict[int, DocumentTriageResult] = {}
 _session_file_map: dict[int, str] = {}
 
 
@@ -212,6 +215,7 @@ def _clear_session_ocr_cache(session_id: str):
     ]
     for fid in file_ids_to_clear:
         _ocr_cache.pop(fid, None)
+        _triage_cache.pop(fid, None)
         _session_file_map.pop(fid, None)
 
 
@@ -311,6 +315,44 @@ def _document_summary_from_reconciler(filename: str, text: str) -> list[str]:
     return lines
 
 
+def _document_triage_summary_lines(
+    triage_result: DocumentTriageResult | None,
+) -> list[str]:
+    """Build stable summary lines from OCR document triage results.
+
+    Args:
+        triage_result: Cached page-level triage result for one uploaded file.
+
+    Returns:
+        Reviewer-visible document triage summary lines.
+    """
+
+    if triage_result is None or not triage_result.groups:
+        return []
+
+    lines: list[str] = []
+    first_group = triage_result.groups[0]
+    lines.append(f"TRIAGE DOCUMENT TYPE: {first_group.document_type.value}")
+    lines.append(f"TRIAGE DOCUMENT ROLE: {first_group.role.value}")
+    lines.append(
+        "TRIAGE EXTRACTION PROFILE: "
+        f"{first_group.recommended_extraction_profile.value}"
+    )
+    group_summaries = []
+    for group in triage_result.groups:
+        pages = ", ".join(str(page) for page in group.page_range) or "unknown"
+        group_summaries.append(
+            f"pages {pages}: {group.document_type.value} "
+            f"({group.confidence:.2f})"
+        )
+    lines.append("TRIAGE PAGE GROUPS: " + "; ".join(group_summaries))
+    if triage_result.needs_human_review:
+        lines.append("TRIAGE REVIEW: required")
+    for warning in triage_result.warnings:
+        lines.append(f"TRIAGE WARNING: {warning}")
+    return lines
+
+
 def _origin_context_summary_lines(context: dict[str, object]) -> list[str]:
     """Build stable text summary lines from deterministic origin context."""
 
@@ -386,6 +428,7 @@ def _build_verified_documents_context(
     form,
     active_ocr_text: str,
     ocr_cache: dict[int, str],
+    triage_cache: dict[int, DocumentTriageResult] | None = None,
 ) -> tuple[str, int | None, DocumentBundle]:
     """Build shipment-level verified context from all available OCR documents.
 
@@ -394,6 +437,7 @@ def _build_verified_documents_context(
         form: Submitted verification form data.
         active_ocr_text: OCR text from the active editable panel.
         ocr_cache: Server-side OCR cache keyed by file id.
+        triage_cache: Server-side document triage cache keyed by file id.
 
     Returns:
         Tuple of full verified context text, active file id, and shipment bundle.
@@ -454,6 +498,11 @@ def _build_verified_documents_context(
             if file_id == active_file_id and submitted_summary
             else _document_summary_from_reconciler(filename, text)
         )
+        triage_lines = _document_triage_summary_lines(
+            (triage_cache or {}).get(file_id)
+        )
+        if triage_lines:
+            summary_lines = [*triage_lines, *summary_lines]
         sections.append(
             f"--- {filename} ---\n"
             f"VERIFIED SUMMARY:\n{chr(10).join(summary_lines)}\n\n"
@@ -1509,6 +1558,98 @@ def _batch_file_mime_type(row: object) -> str:
     return "application/octet-stream"
 
 
+def _batch_file_extension(row: object) -> str:
+    """Return the lower-case uploaded file extension without the dot."""
+
+    filename = str(_batch_row_value(row, "filename", "") or "")
+    return filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+
+
+def _batch_file_is_ocr_supported(row: object) -> bool:
+    """Return whether the upload can be sent through the OCR path."""
+
+    return _batch_file_extension(row) in {"pdf", "png", "jpg", "jpeg"}
+
+
+async def _triage_ocr_text_for_file(
+    row: object,
+    text_data: str,
+    per_page_texts: list[str] | None,
+    session_id: str,
+) -> None:
+    """Populate document triage cache for OCR text.
+
+    Args:
+        row: Batch file row.
+        text_data: Full OCR text.
+        per_page_texts: OCR text split per page when available.
+        session_id: Current session identifier.
+    """
+
+    file_id = _batch_row_id(row)
+    if file_id is None or not text_data.strip():
+        return
+    filename = str(_batch_row_value(row, "filename", "") or "")
+    page_texts = per_page_texts or [text_data]
+    try:
+        _triage_cache[file_id] = await DocumentTriageClassifier().classify_pages(
+            page_texts,
+            filename=filename,
+            source_type="mistral_ocr",
+        )
+        _session_file_map[file_id] = session_id
+    except Exception as exc:
+        logger.warning("Document triage failed for uploaded file: %s", exc)
+
+
+async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
+    """Run OCR and document triage for one uploaded batch file.
+
+    Args:
+        row: Batch file row.
+        session_id: Current session identifier.
+
+    Returns:
+        Extracted OCR text, or a no-preview message for unsupported files.
+    """
+
+    file_id = _batch_row_id(row)
+    filename = str(_batch_row_value(row, "filename", "") or "")
+    if file_id is None:
+        raise ValueError("Batch file row has no valid id.")
+    if not _batch_file_is_ocr_supported(row):
+        return "No preview available for this file type."
+    if file_id in _ocr_cache:
+        text_data = _ocr_cache[file_id]
+        if file_id not in _triage_cache:
+            await _triage_ocr_text_for_file(row, text_data, None, session_id)
+        return text_data
+
+    import tempfile
+
+    from customs_assistant.valuation.ingestion import DocumentIngestion
+
+    ext = _batch_file_extension(row)
+    tmp_name = ""
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}") as tmp:
+            tmp.write(_batch_file_content(row))
+            tmp_name = tmp.name
+
+        ingestion = DocumentIngestion()
+        text_data, _, per_page_texts = await ingestion.ocr_document(tmp_name)
+        _ocr_cache[file_id] = text_data
+        _session_file_map[file_id] = session_id
+        await _triage_ocr_text_for_file(row, text_data, per_page_texts, session_id)
+        return text_data
+    finally:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                logger.debug("Temporary OCR file was already removed.")
+
+
 def _declaration_lineage_for_files(files: list[object]) -> list[DeclarationEvidenceLineage]:
     """Parse immutable declaration lineage stored with batch files.
 
@@ -1590,6 +1731,7 @@ async def post(files: list[UploadFile], session):
 def delete(id: int, session):
     session_id = session.get("session_id") or ""
     _ocr_cache.pop(id, None)
+    _triage_cache.pop(id, None)
     _session_file_map.pop(id, None)
     safe_delete(batch_files, session_id, ("id = ?", [id]))
     remaining = list(get_session_batch_files(session_id))
@@ -1617,7 +1759,7 @@ async def post(request, session):
         primary_file = next((f for f in files if f["is_primary"]), files[0])
 
         ext = primary_file["filename"].split(".")[-1].lower()
-        needs_ocr = ext in ("pdf", "png", "jpg", "jpeg", "gif", "webp")
+        needs_ocr = _batch_file_is_ocr_supported(primary_file)
         if needs_ocr:
             # Show elegant pulsing loading container which auto triggers /batch/ocr/run
             return OcrLoadingContainer()
@@ -1651,23 +1793,23 @@ async def get(session):
         return "No files in queue"
     primary_file = next((f for f in files if f["is_primary"]), files[0])
 
-    # Extract text using actual Mistral Vision/OCR API
+    # Extract text using actual Mistral Vision/OCR API and classify page groups.
     try:
-        import os
-        import tempfile
-
-        from customs_assistant.valuation.ingestion import DocumentIngestion
-
-        ext = primary_file["filename"].split(".")[-1].lower()
-        with tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}") as tmp:
-            tmp.write(primary_file["content"])
-            tmp_name = tmp.name
-
-        ingestion = DocumentIngestion()
-        text_data, _, _ = await ingestion.ocr_document(tmp_name)
-        os.unlink(tmp_name)
-        _ocr_cache[primary_file["id"]] = text_data
-        _session_file_map[primary_file["id"]] = session_id
+        text_data = await _ocr_and_triage_batch_file(primary_file, session_id)
+        primary_id = _batch_row_id(primary_file)
+        for file_record in files:
+            file_id = _batch_row_id(file_record)
+            if file_id is None or file_id == primary_id:
+                continue
+            if not _batch_file_is_ocr_supported(file_record):
+                continue
+            try:
+                await _ocr_and_triage_batch_file(file_record, session_id)
+            except Exception as preload_exc:
+                logger.warning(
+                    "Supporting document OCR preloading failed: %s",
+                    preload_exc,
+                )
     except Exception as e:
         user_msg, _ = friendly_error(e, extra_context="/batch/ocr/run")
         text_data = f"{user_msg}\n\n[You may still edit this manually based on the PDF view to the left.]"
@@ -1686,11 +1828,27 @@ async def post(request, session):
     files = list(get_session_batch_files(session_id))
     primary_file = next((f for f in files if f["is_primary"]), files[0])
     ext = primary_file["filename"].split(".")[-1].lower()
+    active_file_id_hint = _active_document_id_from_form(form)
+    active_file_for_triage = next(
+        (
+            file_record
+            for file_record in files
+            if _batch_row_id(file_record) == active_file_id_hint
+        ),
+        primary_file,
+    )
+    await _triage_ocr_text_for_file(
+        active_file_for_triage,
+        ocr_text,
+        None,
+        session_id,
+    )
     context_text, active_file_id, shipment_bundle = _build_verified_documents_context(
         files,
         form,
         ocr_text,
         _ocr_cache,
+        _triage_cache,
     )
     if active_file_id is not None:
         _ocr_cache[active_file_id] = ocr_text
@@ -1738,32 +1896,12 @@ async def get(file_id: int, session):
     if not active_file:
         return "File not found"
 
-    # Use cached OCR text when available to avoid re-running OCR on every tab switch
-    if file_id in _ocr_cache:
-        text_data = _ocr_cache[file_id]
-    else:
-        ext = active_file["filename"].split(".")[-1].lower()
-        if ext in ("pdf", "png", "jpg", "jpeg", "gif", "webp"):
-            try:
-                import os
-                import tempfile
-
-                from customs_assistant.valuation.ingestion import DocumentIngestion
-
-                with tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}") as tmp:
-                    tmp.write(active_file["content"])
-                    tmp_name = tmp.name
-
-                ingestion = DocumentIngestion()
-                text_data, _, _ = await ingestion.ocr_document(tmp_name)
-                os.unlink(tmp_name)
-                _ocr_cache[file_id] = text_data
-                _session_file_map[file_id] = session_id
-            except Exception as e:
-                user_msg, _ = friendly_error(e, extra_context="/batch/verify/{file_id}")
-                text_data = user_msg
-        else:
-            text_data = "No preview available for this file type."
+    # Use cached OCR text when available to avoid re-running OCR on every tab switch.
+    try:
+        text_data = await _ocr_and_triage_batch_file(active_file, session_id)
+    except Exception as e:
+        user_msg, _ = friendly_error(e, extra_context="/batch/verify/{file_id}")
+        text_data = user_msg
 
     return OcrTextPanel(
         text_data,

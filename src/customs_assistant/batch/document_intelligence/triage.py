@@ -1,0 +1,699 @@
+"""Hybrid document triage classifier for batch OCR documents."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+
+from pydantic import ValidationError
+
+from customs_assistant.batch.document_intelligence.models import (
+    DocumentRole,
+    DocumentTriageDecision,
+    DocumentTriageGroup,
+    DocumentTriageResult,
+    DocumentType,
+    ExtractionProfile,
+)
+from customs_assistant.batch.document_intelligence.reconciler import DocumentReconciler
+from customs_assistant.core.config import get_valuation_config
+from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
+
+logger = logging.getLogger(__name__)
+
+
+DOCUMENT_TRIAGE_SYSTEM_PROMPT = """You classify OCR text from customs and logistics documents.
+
+Return strict JSON only. Do not include chain-of-thought. Include only a short
+audit-facing rationale and short evidence snippets copied from the OCR text.
+
+Classify by document structure and purpose, not by filename alone. Distinguish:
+- commercial_invoice: goods sale invoice with product lines, quantity, unit price, total goods value.
+- freight_invoice: invoice for transport/freight charges, not the commercial goods value.
+- bill_of_lading: sea/ocean transport document with vessel, port of loading/discharge, B/L number.
+- cmr: road consignment note, international freight note, CMR box layout.
+- air_waybill: air transport document with AWB/IATA/airport signals.
+- packing_list: package, carton, gross/net weight, dimensions, package count.
+- bill_of_materials: components/input materials/BOM lines, component origin/value/HS references.
+- proof_of_origin: EUR.1, EUR-MED, REX, statement on origin, certificate of origin.
+- supplier_declaration: supplier or long-term supplier declaration.
+- certificate: non-origin certificate or official supporting certificate.
+- technical_sheet: material/specification/technical datasheet.
+- other: recognizable but unsupported.
+- unknown: insufficient evidence.
+
+Use roles:
+primary_goods_invoice, supporting_transport, supporting_origin,
+supporting_packing, supporting_valuation, supporting_goods_detail, ignore,
+unknown.
+
+Use extraction profiles:
+invoice, transport, packing, origin, bom, technical, generic, ignore.
+"""
+
+
+DOCUMENT_TRIAGE_USER_PROMPT = """Classify this OCR page or document.
+
+Filename: {filename}
+Page: {page_label}
+
+OCR text:
+{text}
+
+Return JSON with:
+{{
+  "document_type": "one supported document type",
+  "role": "one supported role",
+  "confidence": 0.0,
+  "evidence_snippets": ["short copied evidence"],
+  "missing_signals": ["short missing/ambiguous signal names"],
+  "recommended_extraction_profile": "one extraction profile",
+  "needs_human_review": true,
+  "rationale": "one short audit-facing reason"
+}}
+"""
+
+
+_DOCUMENT_TYPE_ALIASES: dict[str, DocumentType] = {
+    "invoice": DocumentType.COMMERCIAL_INVOICE,
+    "commercial invoice": DocumentType.COMMERCIAL_INVOICE,
+    "commercial_invoice": DocumentType.COMMERCIAL_INVOICE,
+    "transport_invoice": DocumentType.FREIGHT_INVOICE,
+    "transport invoice": DocumentType.FREIGHT_INVOICE,
+    "freight invoice": DocumentType.FREIGHT_INVOICE,
+    "freight_invoice": DocumentType.FREIGHT_INVOICE,
+    "transport document": DocumentType.TRANSPORT_DOCUMENT,
+    "transport_document": DocumentType.TRANSPORT_DOCUMENT,
+    "bill of lading": DocumentType.BILL_OF_LADING,
+    "bill_of_lading": DocumentType.BILL_OF_LADING,
+    "b/l": DocumentType.BILL_OF_LADING,
+    "cmr": DocumentType.CMR,
+    "air waybill": DocumentType.AIR_WAYBILL,
+    "air_waybill": DocumentType.AIR_WAYBILL,
+    "awb": DocumentType.AIR_WAYBILL,
+    "packing": DocumentType.PACKING_LIST,
+    "packing list": DocumentType.PACKING_LIST,
+    "packing_list": DocumentType.PACKING_LIST,
+    "bom": DocumentType.BILL_OF_MATERIALS,
+    "bill of materials": DocumentType.BILL_OF_MATERIALS,
+    "bill_of_materials": DocumentType.BILL_OF_MATERIALS,
+    "origin certificate": DocumentType.PROOF_OF_ORIGIN,
+    "origin_certificate": DocumentType.PROOF_OF_ORIGIN,
+    "certificate of origin": DocumentType.PROOF_OF_ORIGIN,
+    "proof of origin": DocumentType.PROOF_OF_ORIGIN,
+    "proof_of_origin": DocumentType.PROOF_OF_ORIGIN,
+    "supplier declaration": DocumentType.SUPPLIER_DECLARATION,
+    "supplier_declaration": DocumentType.SUPPLIER_DECLARATION,
+    "certificate": DocumentType.CERTIFICATE,
+    "technical sheet": DocumentType.TECHNICAL_SHEET,
+    "technical_sheet": DocumentType.TECHNICAL_SHEET,
+    "technical data sheet": DocumentType.TECHNICAL_SHEET,
+    "other": DocumentType.OTHER,
+    "unknown": DocumentType.UNKNOWN,
+}
+
+_ROLE_ALIASES: dict[str, DocumentRole] = {
+    role.value: role for role in DocumentRole
+}
+_ROLE_ALIASES.update(
+    {
+        "primary": DocumentRole.PRIMARY_GOODS_INVOICE,
+        "invoice": DocumentRole.PRIMARY_GOODS_INVOICE,
+        "commercial_invoice": DocumentRole.PRIMARY_GOODS_INVOICE,
+        "transport": DocumentRole.SUPPORTING_TRANSPORT,
+        "origin": DocumentRole.SUPPORTING_ORIGIN,
+        "packing": DocumentRole.SUPPORTING_PACKING,
+        "valuation": DocumentRole.SUPPORTING_VALUATION,
+        "goods_detail": DocumentRole.SUPPORTING_GOODS_DETAIL,
+        "goods details": DocumentRole.SUPPORTING_GOODS_DETAIL,
+    }
+)
+
+_PROFILE_ALIASES: dict[str, ExtractionProfile] = {
+    profile.value: profile for profile in ExtractionProfile
+}
+
+_PROFILE_BY_TYPE: dict[DocumentType, ExtractionProfile] = {
+    DocumentType.COMMERCIAL_INVOICE: ExtractionProfile.INVOICE,
+    DocumentType.FREIGHT_INVOICE: ExtractionProfile.TRANSPORT,
+    DocumentType.TRANSPORT_DOCUMENT: ExtractionProfile.TRANSPORT,
+    DocumentType.BILL_OF_LADING: ExtractionProfile.TRANSPORT,
+    DocumentType.CMR: ExtractionProfile.TRANSPORT,
+    DocumentType.AIR_WAYBILL: ExtractionProfile.TRANSPORT,
+    DocumentType.PACKING_LIST: ExtractionProfile.PACKING,
+    DocumentType.BILL_OF_MATERIALS: ExtractionProfile.BOM,
+    DocumentType.PROOF_OF_ORIGIN: ExtractionProfile.ORIGIN,
+    DocumentType.SUPPLIER_DECLARATION: ExtractionProfile.ORIGIN,
+    DocumentType.CERTIFICATE: ExtractionProfile.GENERIC,
+    DocumentType.TECHNICAL_SHEET: ExtractionProfile.TECHNICAL,
+    DocumentType.OTHER: ExtractionProfile.GENERIC,
+    DocumentType.UNKNOWN: ExtractionProfile.GENERIC,
+}
+
+_ROLE_BY_TYPE: dict[DocumentType, DocumentRole] = {
+    DocumentType.COMMERCIAL_INVOICE: DocumentRole.PRIMARY_GOODS_INVOICE,
+    DocumentType.FREIGHT_INVOICE: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.TRANSPORT_DOCUMENT: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.BILL_OF_LADING: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.CMR: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.AIR_WAYBILL: DocumentRole.SUPPORTING_TRANSPORT,
+    DocumentType.PACKING_LIST: DocumentRole.SUPPORTING_PACKING,
+    DocumentType.BILL_OF_MATERIALS: DocumentRole.SUPPORTING_GOODS_DETAIL,
+    DocumentType.PROOF_OF_ORIGIN: DocumentRole.SUPPORTING_ORIGIN,
+    DocumentType.SUPPLIER_DECLARATION: DocumentRole.SUPPORTING_ORIGIN,
+    DocumentType.CERTIFICATE: DocumentRole.UNKNOWN,
+    DocumentType.TECHNICAL_SHEET: DocumentRole.SUPPORTING_GOODS_DETAIL,
+    DocumentType.OTHER: DocumentRole.UNKNOWN,
+    DocumentType.UNKNOWN: DocumentRole.UNKNOWN,
+}
+
+
+class DocumentTriageClassifier:
+    """Hybrid deterministic + LLM document triage classifier."""
+
+    def __init__(
+        self,
+        provider: BaseLLMProvider | None = None,
+        *,
+        confidence_threshold: float = 0.68,
+        llm_fallback_enabled: bool = True,
+    ) -> None:
+        """Initialize the document triage classifier.
+
+        Args:
+            provider: Optional injected provider, mainly for tests.
+            confidence_threshold: Confidence below which review is required.
+            llm_fallback_enabled: Whether ambiguous deterministic results may use
+                the configured LLM provider.
+        """
+
+        self.provider = provider
+        self.confidence_threshold = confidence_threshold
+        self.llm_fallback_enabled = llm_fallback_enabled
+        self.reconciler = DocumentReconciler()
+
+    async def classify_document(
+        self,
+        text: str,
+        *,
+        filename: str = "",
+        source_type: str = "ocr",
+        page_number: int | None = None,
+    ) -> DocumentTriageDecision:
+        """Classify one OCR page or document into a typed triage decision.
+
+        Args:
+            text: OCR text for a page or document.
+            filename: Source file name.
+            source_type: Source label such as mistral_ocr or ocr_verified.
+            page_number: One-based page number when classifying a page.
+
+        Returns:
+            Typed triage decision with confidence, evidence, and routing profile.
+        """
+
+        deterministic = self._deterministic_decision(
+            text,
+            filename=filename,
+            source_type=source_type,
+            page_number=page_number,
+        )
+        if not self.llm_fallback_enabled or not self._should_use_llm(
+            text,
+            deterministic,
+        ):
+            return deterministic
+
+        try:
+            llm_decision = await self._classify_with_llm(
+                text,
+                filename=filename,
+                page_number=page_number,
+            )
+        except Exception as exc:
+            logger.warning("Document triage LLM fallback failed: %s", exc)
+            missing = list(deterministic.missing_signals)
+            if "llm_fallback_failed" not in missing:
+                missing.append("llm_fallback_failed")
+            return deterministic.model_copy(
+                update={
+                    "missing_signals": missing,
+                    "needs_human_review": True,
+                    "rationale": deterministic.rationale
+                    or "Deterministic classification used after LLM fallback failed.",
+                }
+            )
+
+        if llm_decision.confidence >= deterministic.confidence:
+            return llm_decision
+        if deterministic.document_type != DocumentType.UNKNOWN:
+            return deterministic
+        return llm_decision
+
+    async def classify_pages(
+        self,
+        per_page_texts: list[str],
+        *,
+        filename: str = "",
+        source_type: str = "ocr",
+    ) -> DocumentTriageResult:
+        """Classify OCR pages and group consecutive pages by document family.
+
+        Args:
+            per_page_texts: OCR text or markdown for each page.
+            filename: Source file name.
+            source_type: Source label such as mistral_ocr.
+
+        Returns:
+            Page-level decisions and consecutive page groups.
+        """
+
+        decisions: list[DocumentTriageDecision] = []
+        for index, page_text in enumerate(per_page_texts, 1):
+            decision = await self.classify_document(
+                page_text,
+                filename=filename,
+                source_type=source_type,
+                page_number=index,
+            )
+            decisions.append(decision)
+
+        groups = self._group_decisions(decisions)
+        warnings = []
+        if any(decision.document_type == DocumentType.UNKNOWN for decision in decisions):
+            warnings.append("One or more pages could not be classified.")
+        if any(decision.needs_human_review for decision in decisions):
+            warnings.append("One or more document triage decisions need reviewer confirmation.")
+
+        return DocumentTriageResult(
+            filename=filename,
+            page_decisions=decisions,
+            groups=groups,
+            needs_human_review=any(group.needs_human_review for group in groups),
+            warnings=warnings,
+        )
+
+    def _deterministic_decision(
+        self,
+        text: str,
+        *,
+        filename: str,
+        source_type: str,
+        page_number: int | None,
+    ) -> DocumentTriageDecision:
+        """Return a deterministic triage decision from local signals."""
+
+        normalized = self.reconciler.normalize_text(text)
+        bundle = self.reconciler.reconcile_text(
+            normalized,
+            filename=filename,
+            source_type=source_type,
+        )
+        record = bundle.documents[0] if bundle.documents else None
+        document_type = record.document_type if record else DocumentType.UNKNOWN
+        role = record.role if record else DocumentRole.UNKNOWN
+        confidence = record.confidence if record else 0.4
+        evidence = [
+            provenance.excerpt
+            for provenance in (record.provenance if record else [])
+            if provenance.excerpt
+        ]
+        if not evidence:
+            first_line = self._first_content_line(normalized)
+            if first_line:
+                evidence = [first_line]
+
+        profile = _PROFILE_BY_TYPE.get(document_type, ExtractionProfile.GENERIC)
+        role = role if role != DocumentRole.UNKNOWN else _ROLE_BY_TYPE.get(
+            document_type,
+            DocumentRole.UNKNOWN,
+        )
+        missing_signals = self._deterministic_missing_signals(
+            document_type,
+            normalized,
+        )
+        needs_human_review = (
+            confidence < self.confidence_threshold
+            or document_type == DocumentType.UNKNOWN
+            or bool(missing_signals)
+        )
+        page_range = [page_number] if page_number is not None else []
+        rationale = self._deterministic_rationale(document_type, role, evidence)
+
+        return DocumentTriageDecision(
+            filename=filename,
+            document_type=document_type,
+            role=role,
+            confidence=confidence,
+            page_range=page_range,
+            evidence_snippets=self._limit_strings(evidence, limit=5, max_len=240),
+            missing_signals=missing_signals,
+            recommended_extraction_profile=profile,
+            needs_human_review=needs_human_review,
+            rationale=rationale,
+            source="deterministic",
+        )
+
+    async def _classify_with_llm(
+        self,
+        text: str,
+        *,
+        filename: str,
+        page_number: int | None,
+    ) -> DocumentTriageDecision:
+        """Classify ambiguous OCR text with the configured LLM provider."""
+
+        provider = self.provider or get_llm_provider(get_valuation_config())
+        page_label = str(page_number) if page_number is not None else "full document"
+        prompt = DOCUMENT_TRIAGE_USER_PROMPT.format(
+            filename=filename or "uploaded_document",
+            page_label=page_label,
+            text=text[:6000],
+        )
+        logger.debug("Document triage LLM prompt: %s", prompt)
+        response = await provider.generate(
+            prompt,
+            system=DOCUMENT_TRIAGE_SYSTEM_PROMPT,
+            temperature=0.0,
+            max_tokens=1200,
+            json_mode=True,
+        )
+        logger.debug("Document triage LLM response: %s", response)
+        return self._parse_llm_response(
+            response,
+            filename=filename,
+            page_number=page_number,
+        )
+
+    def _parse_llm_response(
+        self,
+        response: str,
+        *,
+        filename: str,
+        page_number: int | None,
+    ) -> DocumentTriageDecision:
+        """Parse LLM JSON with regex fallback for malformed responses."""
+
+        try:
+            raw = json.loads(self._strip_code_fences(response))
+        except json.JSONDecodeError:
+            logger.warning("Document triage JSON parse failed; using regex fallback.")
+            raw = self._fallback_parse_response(response)
+
+        document_type = self._coerce_document_type(raw.get("document_type"))
+        role = self._coerce_role(raw.get("role")) or _ROLE_BY_TYPE.get(
+            document_type,
+            DocumentRole.UNKNOWN,
+        )
+        profile = self._coerce_profile(
+            raw.get("recommended_extraction_profile")
+        ) or _PROFILE_BY_TYPE.get(document_type, ExtractionProfile.GENERIC)
+        confidence = self._coerce_confidence(raw.get("confidence"))
+        missing_signals = self._string_list(raw.get("missing_signals"))
+        evidence = self._string_list(raw.get("evidence_snippets"))
+        needs_review_raw = raw.get("needs_human_review")
+        needs_human_review = (
+            bool(needs_review_raw)
+            if isinstance(needs_review_raw, bool)
+            else confidence < self.confidence_threshold
+            or document_type == DocumentType.UNKNOWN
+        )
+        page_range = [page_number] if page_number is not None else []
+
+        try:
+            return DocumentTriageDecision(
+                filename=filename,
+                document_type=document_type,
+                role=role,
+                confidence=confidence,
+                page_range=page_range,
+                evidence_snippets=self._limit_strings(evidence, limit=5, max_len=240),
+                missing_signals=self._limit_strings(
+                    missing_signals,
+                    limit=5,
+                    max_len=120,
+                ),
+                recommended_extraction_profile=profile,
+                needs_human_review=needs_human_review,
+                rationale=str(raw.get("rationale") or "")[:500],
+                source="llm",
+            )
+        except ValidationError as exc:
+            logger.warning("Document triage response validation failed: %s", exc)
+            return DocumentTriageDecision(
+                filename=filename,
+                document_type=DocumentType.UNKNOWN,
+                role=DocumentRole.UNKNOWN,
+                confidence=0.3,
+                page_range=page_range,
+                missing_signals=["invalid_triage_response"],
+                recommended_extraction_profile=ExtractionProfile.GENERIC,
+                needs_human_review=True,
+                rationale="LLM response could not be validated.",
+                source="llm",
+            )
+
+    def _fallback_parse_response(self, response: str) -> dict[str, object]:
+        """Extract key classification fields from malformed LLM text."""
+
+        parsed: dict[str, object] = {}
+        lowered = response.lower()
+        for alias, document_type in _DOCUMENT_TYPE_ALIASES.items():
+            if alias in lowered:
+                parsed["document_type"] = document_type.value
+                break
+        confidence_match = re.search(
+            r"confidence[^0-9]*(?P<value>0(?:\.\d+)?|1(?:\.0+)?)",
+            lowered,
+        )
+        if confidence_match:
+            parsed["confidence"] = confidence_match.group("value")
+        return parsed
+
+    def _should_use_llm(
+        self,
+        text: str,
+        decision: DocumentTriageDecision,
+    ) -> bool:
+        """Return whether deterministic triage should be checked by the LLM."""
+
+        if decision.document_type in {DocumentType.UNKNOWN, DocumentType.OTHER}:
+            return True
+        if decision.confidence < self.confidence_threshold:
+            return True
+        return self._has_conflicting_family_signals(text)
+
+    def _has_conflicting_family_signals(self, text: str) -> bool:
+        """Return whether OCR text contains multiple strong document families."""
+
+        lower = text.lower()
+        families = 0
+        family_patterns = (
+            ("commercial invoice", "unit price", "goods value"),
+            ("freight invoice", "transport invoice", "fracht"),
+            ("bill of lading", "port of loading", "port of discharge"),
+            ("cmr", "internationaler frachtbrief", "lettre de voiture"),
+            ("air waybill", "awb ", "iata"),
+            ("packing list", "gross weight", "net weight"),
+            ("bill of materials", "bom", "input material"),
+            ("eur.1", "statement on origin", "supplier declaration"),
+        )
+        for patterns in family_patterns:
+            if any(pattern in lower for pattern in patterns):
+                families += 1
+        return families > 1
+
+    def _group_decisions(
+        self,
+        decisions: list[DocumentTriageDecision],
+    ) -> list[DocumentTriageGroup]:
+        """Group consecutive page decisions with the same routing family."""
+
+        groups: list[DocumentTriageGroup] = []
+        for decision in decisions:
+            current = groups[-1] if groups else None
+            if current is None or not self._same_group(current, decision):
+                groups.append(
+                    DocumentTriageGroup(
+                        filename=decision.filename,
+                        document_type=decision.document_type,
+                        role=decision.role,
+                        confidence=decision.confidence,
+                        page_range=list(decision.page_range),
+                        evidence_snippets=list(decision.evidence_snippets),
+                        missing_signals=list(decision.missing_signals),
+                        recommended_extraction_profile=decision.recommended_extraction_profile,
+                        needs_human_review=decision.needs_human_review,
+                        rationale=decision.rationale,
+                        source=decision.source,
+                    )
+                )
+                continue
+
+            current.page_range.extend(decision.page_range)
+            current.confidence = min(current.confidence, decision.confidence)
+            current.evidence_snippets = self._dedupe_strings(
+                [*current.evidence_snippets, *decision.evidence_snippets],
+                limit=8,
+            )
+            current.missing_signals = self._dedupe_strings(
+                [*current.missing_signals, *decision.missing_signals],
+                limit=8,
+            )
+            current.needs_human_review = (
+                current.needs_human_review or decision.needs_human_review
+            )
+            if decision.rationale and decision.rationale not in current.rationale:
+                current.rationale = " ".join(
+                    part for part in (current.rationale, decision.rationale) if part
+                )[:500]
+            if decision.source not in current.source.split("+"):
+                current.source = "+".join([current.source, decision.source])
+        return groups
+
+    def _same_group(
+        self,
+        group: DocumentTriageGroup,
+        decision: DocumentTriageDecision,
+    ) -> bool:
+        """Return whether a page decision belongs in the current group."""
+
+        return (
+            group.document_type == decision.document_type
+            and group.role == decision.role
+            and group.recommended_extraction_profile
+            == decision.recommended_extraction_profile
+        )
+
+    def _deterministic_missing_signals(
+        self,
+        document_type: DocumentType,
+        normalized_text: str,
+    ) -> list[str]:
+        """Return missing or ambiguous signals from deterministic triage."""
+
+        lower = normalized_text.lower()
+        if document_type == DocumentType.UNKNOWN:
+            return ["document_family_signals"]
+        if document_type == DocumentType.COMMERCIAL_INVOICE and not any(
+            marker in lower for marker in ("unit price", "goods value", "total")
+        ):
+            return ["commercial_value_signal"]
+        if document_type in {
+            DocumentType.FREIGHT_INVOICE,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.CMR,
+            DocumentType.AIR_WAYBILL,
+        } and not any(marker in lower for marker in ("from", "to", "von", "nach", "port")):
+            return ["route_signal"]
+        return []
+
+    def _deterministic_rationale(
+        self,
+        document_type: DocumentType,
+        role: DocumentRole,
+        evidence: list[str],
+    ) -> str:
+        """Build a short audit-facing deterministic rationale."""
+
+        if document_type == DocumentType.UNKNOWN:
+            return "No strong document-family signals were detected."
+        evidence_text = evidence[0] if evidence else document_type.value
+        return (
+            f"Detected {document_type.value} with role {role.value} from "
+            f"document signals such as: {evidence_text[:160]}"
+        )
+
+    @staticmethod
+    def _coerce_document_type(value: object) -> DocumentType:
+        """Coerce LLM document type text into a known enum."""
+
+        if isinstance(value, DocumentType):
+            return value
+        key = str(value or "").strip().lower().replace("-", "_")
+        key = re.sub(r"\s+", " ", key)
+        return _DOCUMENT_TYPE_ALIASES.get(key, DocumentType.UNKNOWN)
+
+    @staticmethod
+    def _coerce_role(value: object) -> DocumentRole | None:
+        """Coerce LLM role text into a known enum."""
+
+        key = str(value or "").strip().lower().replace("-", "_")
+        key = re.sub(r"\s+", " ", key)
+        return _ROLE_ALIASES.get(key)
+
+    @staticmethod
+    def _coerce_profile(value: object) -> ExtractionProfile | None:
+        """Coerce LLM extraction profile text into a known enum."""
+
+        key = str(value or "").strip().lower().replace("-", "_")
+        key = re.sub(r"\s+", " ", key)
+        return _PROFILE_ALIASES.get(key)
+
+    @staticmethod
+    def _coerce_confidence(value: object) -> float:
+        """Coerce confidence into the 0.0 to 1.0 range."""
+
+        try:
+            confidence = float(value)
+        except (TypeError, ValueError):
+            return 0.5
+        return max(0.0, min(confidence, 1.0))
+
+    @staticmethod
+    def _string_list(value: object) -> list[str]:
+        """Return a clean string list from LLM output."""
+
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        if isinstance(value, str) and value.strip():
+            return [value.strip()]
+        return []
+
+    @staticmethod
+    def _strip_code_fences(response: str) -> str:
+        """Remove common Markdown code fences around JSON."""
+
+        return response.replace("```json", "").replace("```", "").strip()
+
+    @staticmethod
+    def _first_content_line(text: str) -> str:
+        """Return the first non-empty OCR line."""
+
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped:
+                return stripped[:240]
+        return ""
+
+    @staticmethod
+    def _limit_strings(
+        values: list[str],
+        *,
+        limit: int,
+        max_len: int,
+    ) -> list[str]:
+        """Deduplicate, trim, and limit reviewer-facing string values."""
+
+        limited: list[str] = []
+        seen: set[str] = set()
+        for value in values:
+            cleaned = " ".join(value.split())[:max_len]
+            key = cleaned.casefold()
+            if cleaned and key not in seen:
+                limited.append(cleaned)
+                seen.add(key)
+            if len(limited) >= limit:
+                break
+        return limited
+
+    def _dedupe_strings(
+        self,
+        values: list[str],
+        *,
+        limit: int,
+    ) -> list[str]:
+        """Deduplicate grouped string values preserving order."""
+
+        return self._limit_strings(values, limit=limit, max_len=240)

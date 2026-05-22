@@ -191,7 +191,7 @@ class TestGenerateAnswerPrompt:
             )
 
         engine.llm.generate = mock_generate
-        asyncio.get_event_loop().run_until_complete(
+        asyncio.run(
             engine._generate_answer(
                 hs_code="8471",
                 question="Does it qualify under PEM?",
@@ -239,7 +239,7 @@ class TestGenerateAnswerPrompt:
             return '{"status": "requires_more_info", "missing_information": [], "analysis_steps": {}, "confidence": "low", "explanation": "", "conditions": []}'
 
         engine.llm.generate = mock_generate
-        asyncio.get_event_loop().run_until_complete(
+        asyncio.run(
             engine._generate_answer(
                 hs_code="8471", question="q", agreement="pem_2023",
                 context="", language="bg",
@@ -270,7 +270,7 @@ class TestQueryStatusMapping:
         return eng
 
     def _run(self, coro):
-        return asyncio.get_event_loop().run_until_complete(coro)
+        return asyncio.run(coro)
 
     def test_new_status_field_likely_qualifies(self, monkeypatch):
         eng = self._make_engine(monkeypatch)
@@ -390,7 +390,7 @@ class TestCustomsUnionStatus:
 
     def test_customs_union_result_status_is_likely_qualifies(self, monkeypatch):
         eng = self._make_engine(monkeypatch)
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             eng.query("8471.30", "Origin for machinery from Turkey under EU-Turkey customs union")
         )
         assert result.status == "likely_qualifies"
@@ -398,7 +398,7 @@ class TestCustomsUnionStatus:
 
     def test_customs_union_result_has_analysis_steps(self, monkeypatch):
         eng = self._make_engine(monkeypatch)
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             eng.query("8471.30", "Origin for machinery from Turkey under EU-Turkey customs union")
         )
         assert set(result.analysis_steps.keys()) == {

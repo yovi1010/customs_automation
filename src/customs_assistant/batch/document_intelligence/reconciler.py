@@ -1704,8 +1704,95 @@ class DocumentReconciler:
             signal in lower_text
             for signal in ("commercial invoice", "unit price", "quantity", "goods value")
         )
+        has_bill_of_lading = any(
+            signal in lower_text
+            for signal in (
+                "bill of lading",
+                "ocean bill of lading",
+                " b/l ",
+                "port of loading",
+                "port of discharge",
+            )
+        )
+        has_cmr = any(
+            signal in lower_text
+            for signal in (
+                "cmr",
+                "internationaler frachtbrief",
+                "lettre de voiture",
+                "road consignment note",
+            )
+        )
+        has_air_waybill = any(
+            signal in lower_text
+            for signal in ("air waybill", "airwaybill", " awb", "iata", "airport of departure")
+        )
+        has_bom = any(
+            signal in lower_text
+            for signal in (
+                "bill of materials",
+                "bom",
+                "component:",
+                "input material",
+            )
+        )
+        has_supplier_declaration = any(
+            signal in lower_text
+            for signal in (
+                "supplier declaration",
+                "supplier's declaration",
+                "long-term supplier",
+                "ltsd",
+            )
+        )
+        has_origin_proof = any(
+            signal in lower_text
+            for signal in (
+                "eur.1",
+                "eur 1",
+                "eur-med",
+                "rex",
+                "statement on origin",
+                "certificate of origin",
+                "movement certificate",
+            )
+        )
+        has_technical_sheet = any(
+            signal in lower_text
+            for signal in (
+                "technical data sheet",
+                "technical sheet",
+                "material specification",
+                "product specification",
+            )
+        )
 
-        if has_freight and (
+        if has_supplier_declaration:
+            document_type = DocumentType.SUPPLIER_DECLARATION
+            role = DocumentRole.SUPPORTING_ORIGIN
+            confidence = 0.82
+            title = "Supplier declaration"
+        elif has_origin_proof:
+            document_type = DocumentType.PROOF_OF_ORIGIN
+            role = DocumentRole.SUPPORTING_ORIGIN
+            confidence = 0.82
+            title = "Proof of origin"
+        elif has_bill_of_lading:
+            document_type = DocumentType.BILL_OF_LADING
+            role = DocumentRole.SUPPORTING_TRANSPORT
+            confidence = 0.86
+            title = "Bill of lading"
+        elif has_cmr:
+            document_type = DocumentType.CMR
+            role = DocumentRole.SUPPORTING_TRANSPORT
+            confidence = 0.86
+            title = "CMR"
+        elif has_air_waybill:
+            document_type = DocumentType.AIR_WAYBILL
+            role = DocumentRole.SUPPORTING_TRANSPORT
+            confidence = 0.84
+            title = "Air waybill"
+        elif has_freight and (
             has_route
             or has_vehicle
             or "transport invoice" in lower_text
@@ -1725,24 +1812,21 @@ class DocumentReconciler:
             role = DocumentRole.SUPPORTING_PACKING
             confidence = 0.8
             title = "Packing list"
-        elif any(
-            signal in lower_text
-            for signal in (
-                "eur.1",
-                "eur 1",
-                "eur-med",
-                "rex",
-                "statement on origin",
-                "supplier declaration",
-                "supplier's declaration",
-                "long-term supplier",
-                "ltsd",
-            )
-        ):
-            document_type = DocumentType.PROOF_OF_ORIGIN
-            role = DocumentRole.SUPPORTING_ORIGIN
-            confidence = 0.82
-            title = "Proof of origin"
+        elif has_bom:
+            document_type = DocumentType.BILL_OF_MATERIALS
+            role = DocumentRole.SUPPORTING_GOODS_DETAIL
+            confidence = 0.8
+            title = "Bill of materials"
+        elif has_technical_sheet:
+            document_type = DocumentType.TECHNICAL_SHEET
+            role = DocumentRole.SUPPORTING_GOODS_DETAIL
+            confidence = 0.74
+            title = "Technical sheet"
+        elif "certificate" in lower_text:
+            document_type = DocumentType.CERTIFICATE
+            role = DocumentRole.UNKNOWN
+            confidence = 0.64
+            title = "Certificate"
         else:
             document_type = DocumentType.UNKNOWN
             role = DocumentRole.UNKNOWN
@@ -1751,7 +1835,23 @@ class DocumentReconciler:
 
         excerpt = self._first_matching_line(
             normalized_text,
-            ("rechnung", "invoice", "fracht", "freight", "packing", "eur.1"),
+            (
+                "rechnung",
+                "invoice",
+                "fracht",
+                "freight",
+                "packing",
+                "bill of lading",
+                "port of loading",
+                "cmr",
+                "air waybill",
+                "bom",
+                "component",
+                "supplier declaration",
+                "eur.1",
+                "certificate",
+                "technical",
+            ),
         )
         provenance = [
             EvidenceProvenance(
@@ -1766,6 +1866,14 @@ class DocumentReconciler:
         if document_type == DocumentType.FREIGHT_INVOICE:
             warnings.append(
                 "Document appears to be a freight invoice; freight charges must not be used as commercial goods value."
+            )
+        if document_type in {
+            DocumentType.BILL_OF_LADING,
+            DocumentType.CMR,
+            DocumentType.AIR_WAYBILL,
+        }:
+            warnings.append(
+                "Document appears to evidence transport route; it should not be used as commercial goods value."
             )
 
         return DocumentRecord(
