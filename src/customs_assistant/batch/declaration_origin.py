@@ -1,0 +1,1139 @@
+"""Declaration line preferential-origin determination contracts."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from decimal import Decimal
+from enum import StrEnum
+from typing import TYPE_CHECKING, Literal, Protocol
+
+from pydantic import BaseModel, Field, field_validator
+
+from customs_assistant.core.models import Citation, ReviewFieldKey
+from customs_assistant.origin.deterministic_evaluator import (
+    CumulationClaim,
+    DeterministicOriginEvaluationRequest,
+    DeterministicOriginEvaluationResult,
+    DeterministicOriginStatus,
+    MaterialOriginStatus,
+    OriginMaterial,
+    evaluate_origin_deterministically,
+)
+from customs_assistant.origin.rules_data import AGREEMENT_RULES, get_agreement_rules
+
+if TYPE_CHECKING:
+    from customs_assistant.core.content.repository import ContentRepository
+
+
+class DeclarationOriginPreferenceStatus(StrEnum):
+    """Deterministic declaration preference state."""
+
+    QUALIFIES = "qualifies"
+    DOES_NOT_QUALIFY = "does_not_qualify"
+    MISSING_EVIDENCE = "missing_evidence"
+    UNSUPPORTED_RULE = "unsupported_rule"
+
+
+class DeclarationOriginPsrRule(BaseModel):
+    """Product-specific origin rule available for a declaration line.
+
+    Args:
+        agreement_slug: Canonical agreement slug.
+        agreement_name: Human-readable agreement name.
+        hs_range: HS/CN/TARIC range covered by the rule.
+        rule_text: Product-specific rule text.
+        article_ref: Agreement article or annex reference.
+        source_citation: Treaty citation for the rule row.
+        source_url: Source URL or file path.
+        is_ex_rule: Whether the rule is an ``ex`` rule requiring product match.
+    """
+
+    agreement_slug: str
+    agreement_name: str = ""
+    hs_range: str
+    rule_text: str
+    article_ref: str | None = None
+    source_citation: str | None = None
+    source_url: str | None = None
+    is_ex_rule: bool = False
+
+    @field_validator("rule_text")
+    @classmethod
+    def _validate_rule_text(cls, value: str) -> str:
+        cleaned = _collapse_spaces(value)
+        if not cleaned:
+            msg = "rule_text must not be empty"
+            raise ValueError(msg)
+        return cleaned
+
+
+class DeclarationOriginMaterial(BaseModel):
+    """BOM or input-material fact for declaration origin evaluation.
+
+    Args:
+        hs_code: HS/CN/TARIC code for the input material.
+        description: Component or material description.
+        value: Material value on the same basis as the finished product value.
+        weight_kg: Material weight in kilograms for textile tolerance checks.
+        origin_country: Country claimed for the input material.
+        origin_status: Originating, non-originating, or cumulated status.
+        supplier_declaration_available: Whether supplier evidence supports the claim.
+        citation: Source document citation for the material fact.
+    """
+
+    hs_code: str | None = None
+    description: str = ""
+    value: Decimal | None = Field(default=None, ge=Decimal("0"))
+    weight_kg: Decimal | None = Field(default=None, ge=Decimal("0"))
+    origin_country: str | None = None
+    origin_status: MaterialOriginStatus = MaterialOriginStatus.NON_ORIGINATING
+    supplier_declaration_available: bool | None = None
+    citation: str | None = None
+
+    @field_validator("hs_code")
+    @classmethod
+    def _normalize_hs_code(cls, value: str | None) -> str | None:
+        return _normalize_code(value)
+
+
+class DeclarationOriginReviewAction(BaseModel):
+    """Reviewer action required by an origin preference result.
+
+    Args:
+        action_id: Stable action identifier.
+        label: Human-readable action label.
+        category: Origin review category.
+        field_key: Shared reviewer field to collect, when applicable.
+        blocking: Whether declaration advancement should wait for this action.
+        reason: Reviewer-facing explanation.
+        citation: Treaty, PSR, or document citation behind the action.
+    """
+
+    action_id: str
+    label: str
+    category: str
+    field_key: ReviewFieldKey | None = None
+    blocking: bool = True
+    reason: str = ""
+    citation: str | None = None
+
+
+class DeclarationOriginLineContext(BaseModel):
+    """Approved declaration line context for origin preference determination.
+
+    Args:
+        line_id: Stable declaration line identifier.
+        taric_code: Approved TARIC/CN/HS code.
+        description: Declaration goods description.
+        source_country: Claimed origin, source, or exporting country.
+        destination_market: Destination market for the preference claim.
+        agreement_slug: Selected preferential agreement slug.
+        agreement_name: Human-readable agreement name, when supplied by review.
+        psr_rules: Candidate product-specific rules already retrieved.
+        product_value: Finished product value, usually EXW for origin checks.
+        value_basis: Basis used for product_value and material values.
+        total_weight_kg: Finished-product net weight for weight tolerance.
+        bom_components: Structured BOM or input-material facts.
+        bom_complete: Whether the BOM is complete enough to evaluate the PSR.
+        manufacturing_operations: Manufacturing operations performed.
+        is_wholly_obtained: Whether the product is claimed wholly obtained.
+        supplier_declarations_available: Shipment-level supplier declaration flag.
+        cumulation_applied: Whether cumulation is claimed.
+        cumulation_countries: Explicit allowed cumulation partner countries.
+        direct_transport: Whether direct transport/non-alteration is evidenced.
+        direct_transport_evidence: Transport snippets supporting the condition.
+        proof_available: Whether proof of origin is available.
+        proof_type: Detected or reviewer-selected proof type.
+        proof_citation: Source citation for the proof.
+        tolerance_percent: Explicit tolerance override, when known.
+        tolerance_basis: Explicit tolerance basis override.
+    """
+
+    line_id: str
+    taric_code: str
+    description: str = ""
+    source_country: str | None = None
+    destination_market: str | None = "EU"
+    agreement_slug: str | None = None
+    agreement_name: str = ""
+    psr_rules: list[DeclarationOriginPsrRule] = Field(default_factory=list)
+    product_value: Decimal | None = Field(default=None, ge=Decimal("0"))
+    value_basis: Literal["exw", "fob", "unknown"] = "exw"
+    total_weight_kg: Decimal | None = Field(default=None, ge=Decimal("0"))
+    bom_components: list[DeclarationOriginMaterial] = Field(default_factory=list)
+    bom_complete: bool = False
+    manufacturing_operations: list[str] = Field(default_factory=list)
+    is_wholly_obtained: bool | None = None
+    supplier_declarations_available: bool | None = None
+    cumulation_applied: bool = False
+    cumulation_countries: list[str] = Field(default_factory=list)
+    direct_transport: bool | None = None
+    direct_transport_evidence: list[str] = Field(default_factory=list)
+    proof_available: bool | None = None
+    proof_type: str | None = None
+    proof_citation: str | None = None
+    tolerance_percent: Decimal | None = Field(default=None, ge=Decimal("0"))
+    tolerance_basis: Literal["value_exw", "weight"] | None = None
+
+    @field_validator("taric_code")
+    @classmethod
+    def _validate_taric_code(cls, value: str) -> str:
+        digits = _normalize_code(value)
+        if digits is None or len(digits) < 2:
+            msg = "taric_code must contain at least a two-digit HS chapter"
+            raise ValueError(msg)
+        return digits
+
+
+class DeclarationOriginPreferenceResult(BaseModel):
+    """Deterministic origin preference result for one declaration line.
+
+    Args:
+        line_id: Declaration line identifier.
+        taric_code: Approved TARIC/CN/HS code.
+        source_country: Claimed source or origin country.
+        destination_market: Destination market for the claim.
+        agreement_slug: Selected agreement slug.
+        agreement_name: Human-readable agreement name.
+        status: Deterministic declaration preference state.
+        preference_eligible: Backward-compatible tri-state eligibility flag.
+        selected_rule: PSR row selected for deterministic evaluation.
+        deterministic_status: Underlying SPR-025 evaluator status.
+        psr_evaluation: Full deterministic PSR audit trail.
+        proof_type: Proof type supplied or detected.
+        accepted_proofs: Agreement proof types accepted for claims.
+        direct_transport: Direct transport/non-alteration evidence state.
+        missing_evidence: Evidence or facts needed before claiming preference.
+        review_actions: Reviewer actions required before advancing the line.
+        treaty_citations: Treaty, PSR, proof, cumulation, and transport citations.
+        warnings: Non-blocking caveats.
+        explanation: Detailed reviewer-facing explanation.
+        summary: Compact line summary.
+    """
+
+    line_id: str
+    taric_code: str
+    source_country: str | None = None
+    destination_market: str | None = None
+    agreement_slug: str | None = None
+    agreement_name: str = ""
+    status: DeclarationOriginPreferenceStatus
+    preference_eligible: bool | None = None
+    selected_rule: DeclarationOriginPsrRule | None = None
+    deterministic_status: DeterministicOriginStatus | None = None
+    psr_evaluation: DeterministicOriginEvaluationResult | None = None
+    proof_type: str | None = None
+    accepted_proofs: list[str] = Field(default_factory=list)
+    direct_transport: bool | None = None
+    missing_evidence: list[str] = Field(default_factory=list)
+    review_actions: list[DeclarationOriginReviewAction] = Field(default_factory=list)
+    treaty_citations: list[Citation] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    explanation: str = ""
+    summary: str = ""
+
+
+class DeclarationOriginRuleProvider(Protocol):
+    """Async provider contract for declaration origin PSR lookup."""
+
+    async def get_origin_rules(
+        self,
+        agreement_slug: str,
+        hs_code: str,
+    ) -> list[DeclarationOriginPsrRule]:
+        """Fetch product-specific rules for a declaration line.
+
+        Args:
+            agreement_slug: Canonical agreement slug.
+            hs_code: TARIC/CN/HS code for the finished product.
+
+        Returns:
+            Candidate product-specific rules.
+        """
+
+
+class ContentRepositoryDeclarationOriginRuleProvider:
+    """ContentRepository-backed async PSR provider.
+
+    Args:
+        repository: Regulatory content repository that stores origin PSR rows.
+    """
+
+    def __init__(self, repository: ContentRepository) -> None:
+        self.repository = repository
+
+    async def get_origin_rules(
+        self,
+        agreement_slug: str,
+        hs_code: str,
+    ) -> list[DeclarationOriginPsrRule]:
+        """Fetch PSR rows without blocking the event loop.
+
+        Args:
+            agreement_slug: Canonical agreement slug.
+            hs_code: TARIC/CN/HS code for the finished product.
+
+        Returns:
+            Candidate product-specific rules mapped to declaration contracts.
+        """
+
+        content_rules = await asyncio.to_thread(
+            self.repository.get_origin_rules,
+            agreement_slug,
+            hs_code,
+        )
+        agreement_name = _agreement_name(agreement_slug, "")
+        return [
+            DeclarationOriginPsrRule(
+                agreement_slug=rule.agreement_slug,
+                agreement_name=agreement_name,
+                hs_range=rule.hs_range,
+                rule_text=rule.rule_text,
+                source_citation=rule.source_citation,
+                is_ex_rule=rule.is_ex_rule,
+            )
+            for rule in content_rules
+        ]
+
+
+async def determine_declaration_origin_preference(
+    context: DeclarationOriginLineContext,
+    *,
+    rule_provider: DeclarationOriginRuleProvider | None = None,
+) -> DeclarationOriginPreferenceResult:
+    """Determine preferential origin for one declaration line.
+
+    Args:
+        context: Approved declaration line and supporting origin evidence.
+        rule_provider: Optional async provider used when context lacks PSR rows.
+
+    Returns:
+        Deterministic declaration origin preference result.
+    """
+
+    agreement_slug = _resolve_agreement_slug(context)
+    agreement_name = _agreement_name(agreement_slug, context.agreement_name)
+    accepted_proofs = _accepted_proofs(agreement_slug)
+    missing = _baseline_missing(context, agreement_slug)
+    warnings: list[str] = []
+
+    if missing:
+        return _build_result(
+            context=context,
+            agreement_slug=agreement_slug,
+            agreement_name=agreement_name,
+            accepted_proofs=accepted_proofs,
+            status=DeclarationOriginPreferenceStatus.MISSING_EVIDENCE,
+            missing_evidence=missing,
+            warnings=warnings,
+            explanation="Origin preference cannot be determined until mandatory line context is complete.",
+        )
+
+    coverage_warning = _agreement_country_warning(context, agreement_slug)
+    if coverage_warning is not None:
+        return _build_result(
+            context=context,
+            agreement_slug=agreement_slug,
+            agreement_name=agreement_name,
+            accepted_proofs=accepted_proofs,
+            status=DeclarationOriginPreferenceStatus.DOES_NOT_QUALIFY,
+            missing_evidence=[],
+            warnings=[coverage_warning],
+            explanation=coverage_warning,
+        )
+
+    rules = await _candidate_rules(context, agreement_slug, rule_provider)
+    selected_rule, rule_warnings = _select_psr_rule(context, rules)
+    warnings.extend(rule_warnings)
+    if selected_rule is None:
+        return _build_result(
+            context=context,
+            agreement_slug=agreement_slug,
+            agreement_name=agreement_name,
+            accepted_proofs=accepted_proofs,
+            status=DeclarationOriginPreferenceStatus.MISSING_EVIDENCE,
+            missing_evidence=["product_specific_rule"],
+            warnings=warnings,
+            explanation="No product-specific rule matched the declaration TARIC code and selected agreement.",
+        )
+
+    pre_evaluation_missing = _pre_evaluation_missing(context, selected_rule)
+    evaluation = evaluate_origin_deterministically(
+        _deterministic_request(context, selected_rule, agreement_slug, agreement_name)
+    )
+    missing.extend(pre_evaluation_missing)
+    missing.extend(_map_deterministic_missing(evaluation.missing_information))
+    missing.extend(_supplier_declaration_missing(context))
+    citations = _treaty_citations(context, selected_rule, agreement_slug, agreement_name)
+
+    if evaluation.status == DeterministicOriginStatus.UNSUPPORTED_RULE:
+        return _build_result(
+            context=context,
+            agreement_slug=agreement_slug,
+            agreement_name=agreement_name,
+            accepted_proofs=accepted_proofs,
+            status=DeclarationOriginPreferenceStatus.UNSUPPORTED_RULE,
+            selected_rule=selected_rule,
+            evaluation=evaluation,
+            missing_evidence=["manual legal review of unsupported PSR text"],
+            warnings=warnings,
+            treaty_citations=citations,
+            explanation=evaluation.explanation,
+        )
+
+    if evaluation.status == DeterministicOriginStatus.LIKELY_DOES_NOT_QUALIFY:
+        return _build_result(
+            context=context,
+            agreement_slug=agreement_slug,
+            agreement_name=agreement_name,
+            accepted_proofs=accepted_proofs,
+            status=DeclarationOriginPreferenceStatus.DOES_NOT_QUALIFY,
+            selected_rule=selected_rule,
+            evaluation=evaluation,
+            missing_evidence=[],
+            warnings=warnings,
+            treaty_citations=citations,
+            explanation=evaluation.explanation,
+        )
+
+    if evaluation.status == DeterministicOriginStatus.LIKELY_QUALIFIES:
+        proof_failure, proof_missing = _proof_evidence_state(context, accepted_proofs)
+        transport_failure, transport_missing = _transport_evidence_state(context)
+        missing.extend(proof_missing)
+        missing.extend(transport_missing)
+        if proof_failure or transport_failure:
+            return _build_result(
+                context=context,
+                agreement_slug=agreement_slug,
+                agreement_name=agreement_name,
+                accepted_proofs=accepted_proofs,
+                status=DeclarationOriginPreferenceStatus.DOES_NOT_QUALIFY,
+                selected_rule=selected_rule,
+                evaluation=evaluation,
+                missing_evidence=[],
+                warnings=warnings + _dedupe([proof_failure, transport_failure]),
+                treaty_citations=citations,
+                explanation="Origin rule conditions are met, but claim formalities fail on supplied evidence.",
+            )
+        if missing:
+            return _build_result(
+                context=context,
+                agreement_slug=agreement_slug,
+                agreement_name=agreement_name,
+                accepted_proofs=accepted_proofs,
+                status=DeclarationOriginPreferenceStatus.MISSING_EVIDENCE,
+                selected_rule=selected_rule,
+                evaluation=evaluation,
+                missing_evidence=missing,
+                warnings=warnings,
+                treaty_citations=citations,
+                explanation="Origin rule conditions appear met, but mandatory claim evidence is incomplete.",
+            )
+        return _build_result(
+            context=context,
+            agreement_slug=agreement_slug,
+            agreement_name=agreement_name,
+            accepted_proofs=accepted_proofs,
+            status=DeclarationOriginPreferenceStatus.QUALIFIES,
+            selected_rule=selected_rule,
+            evaluation=evaluation,
+            missing_evidence=[],
+            warnings=warnings,
+            treaty_citations=citations,
+            explanation="Preferential origin can be claimed on the supplied deterministic evidence.",
+        )
+
+    return _build_result(
+        context=context,
+        agreement_slug=agreement_slug,
+        agreement_name=agreement_name,
+        accepted_proofs=accepted_proofs,
+        status=DeclarationOriginPreferenceStatus.MISSING_EVIDENCE,
+        selected_rule=selected_rule,
+        evaluation=evaluation,
+        missing_evidence=missing or ["origin_evidence"],
+        warnings=warnings,
+        treaty_citations=citations,
+        explanation=evaluation.explanation,
+    )
+
+
+def _resolve_agreement_slug(context: DeclarationOriginLineContext) -> str | None:
+    if context.agreement_slug:
+        return context.agreement_slug
+    name_key = _country_key(context.agreement_name)
+    if not name_key:
+        return None
+    for slug, rules in AGREEMENT_RULES.items():
+        if name_key in {_country_key(slug), _country_key(rules.agreement_name)}:
+            return slug
+    return None
+
+
+def _agreement_name(agreement_slug: str | None, fallback: str) -> str:
+    if agreement_slug:
+        rules = get_agreement_rules(agreement_slug)
+        if rules is not None:
+            return rules.agreement_name
+    return fallback or agreement_slug or ""
+
+
+def _accepted_proofs(agreement_slug: str | None) -> list[str]:
+    if agreement_slug is None:
+        return []
+    rules = get_agreement_rules(agreement_slug)
+    if rules is None:
+        return []
+    return [proof.value for proof in rules.proof_requirements.accepted_proofs]
+
+
+def _baseline_missing(
+    context: DeclarationOriginLineContext,
+    agreement_slug: str | None,
+) -> list[str]:
+    missing: list[str] = []
+    if agreement_slug is None:
+        missing.append("agreement_selection")
+    if not context.source_country:
+        missing.append("source_country")
+    if not context.destination_market:
+        missing.append("destination_market")
+    return missing
+
+
+async def _candidate_rules(
+    context: DeclarationOriginLineContext,
+    agreement_slug: str | None,
+    rule_provider: DeclarationOriginRuleProvider | None,
+) -> list[DeclarationOriginPsrRule]:
+    if context.psr_rules:
+        return list(context.psr_rules)
+    if rule_provider is None or agreement_slug is None:
+        return []
+    return await rule_provider.get_origin_rules(agreement_slug, context.taric_code)
+
+
+def _agreement_country_warning(
+    context: DeclarationOriginLineContext,
+    agreement_slug: str | None,
+) -> str | None:
+    if agreement_slug is None:
+        return None
+    rules = get_agreement_rules(agreement_slug)
+    if rules is None:
+        return None
+    partners = rules.cumulation.partner_countries
+    if _country_covered(context.source_country, partners) and _country_covered(
+        context.destination_market,
+        partners,
+    ):
+        return None
+    return (
+        f"Selected agreement {rules.agreement_name} does not cover "
+        f"{context.source_country} to {context.destination_market} on supplied facts."
+    )
+
+
+def _country_covered(country: str | None, partners: list[str]) -> bool:
+    if not country:
+        return False
+    country_key = _country_key(country)
+    if _is_generic_partner_set(partners):
+        return True
+    for partner in partners:
+        partner_key = _country_key(partner)
+        if country_key == partner_key or country_key in partner_key or partner_key in country_key:
+            return True
+        if partner_key == "eu" and _is_eu_market(country_key):
+            return True
+    return False
+
+
+def _is_generic_partner_set(partners: list[str]) -> bool:
+    text = " ".join(partners).lower()
+    return "beneficiary" in text
+
+
+def _is_eu_market(country_key: str) -> bool:
+    return country_key in {
+        "eu",
+        "europeanunion",
+        "austria",
+        "belgium",
+        "bulgaria",
+        "croatia",
+        "cyprus",
+        "czechia",
+        "czechrepublic",
+        "denmark",
+        "estonia",
+        "finland",
+        "france",
+        "germany",
+        "greece",
+        "hungary",
+        "ireland",
+        "italy",
+        "latvia",
+        "lithuania",
+        "luxembourg",
+        "malta",
+        "netherlands",
+        "poland",
+        "portugal",
+        "romania",
+        "slovakia",
+        "slovenia",
+        "spain",
+        "sweden",
+    }
+
+
+def _select_psr_rule(
+    context: DeclarationOriginLineContext,
+    rules: list[DeclarationOriginPsrRule],
+) -> tuple[DeclarationOriginPsrRule | None, list[str]]:
+    matching = [rule for rule in rules if _hs_range_matches(context.taric_code, rule.hs_range)]
+    if not matching:
+        return None, []
+
+    ex_matches = [
+        rule
+        for rule in matching
+        if rule.is_ex_rule and _ex_rule_matches_product(rule, context.description)
+    ]
+    if ex_matches:
+        return _most_specific_rule(ex_matches), []
+
+    general_matches = [rule for rule in matching if not rule.is_ex_rule]
+    if general_matches:
+        return _most_specific_rule(general_matches), []
+
+    warning = (
+        "Only an ex-specific PSR matched this TARIC code; reviewer must confirm "
+        "the product description falls within the ex rule before claiming preference."
+    )
+    return _most_specific_rule(matching), [warning]
+
+
+def _most_specific_rule(rules: list[DeclarationOriginPsrRule]) -> DeclarationOriginPsrRule:
+    return max(rules, key=lambda rule: (_hs_range_specificity(rule.hs_range), int(rule.is_ex_rule)))
+
+
+def _deterministic_request(
+    context: DeclarationOriginLineContext,
+    selected_rule: DeclarationOriginPsrRule,
+    agreement_slug: str | None,
+    agreement_name: str,
+) -> DeterministicOriginEvaluationRequest:
+    return DeterministicOriginEvaluationRequest(
+        hs_code=context.taric_code,
+        rule_text=selected_rule.rule_text,
+        agreement_slug=agreement_slug,
+        agreement_name=agreement_name,
+        product_value=context.product_value,
+        value_basis=context.value_basis,
+        total_weight_kg=context.total_weight_kg,
+        materials=[_origin_material(material) for material in context.bom_components],
+        manufacturing_operations=context.manufacturing_operations,
+        bom_complete=context.bom_complete,
+        is_wholly_obtained=context.is_wholly_obtained,
+        tolerance_percent=context.tolerance_percent,
+        tolerance_basis=context.tolerance_basis,
+        cumulation=CumulationClaim(
+            applied=context.cumulation_applied,
+            supplier_declarations_available=_supplier_declarations_available(context),
+            allowed_countries=context.cumulation_countries,
+        ),
+    )
+
+
+def _origin_material(material: DeclarationOriginMaterial) -> OriginMaterial:
+    return OriginMaterial(
+        hs_code=material.hs_code,
+        description=material.description,
+        value=material.value,
+        weight_kg=material.weight_kg,
+        origin_country=material.origin_country,
+        origin_status=material.origin_status,
+    )
+
+
+def _supplier_declarations_available(context: DeclarationOriginLineContext) -> bool:
+    if context.supplier_declarations_available is True:
+        return True
+    relevant = [
+        material
+        for material in context.bom_components
+        if material.origin_status
+        in {MaterialOriginStatus.ORIGINATING, MaterialOriginStatus.CUMULATED}
+    ]
+    return bool(relevant) and all(
+        material.supplier_declaration_available is True for material in relevant
+    )
+
+
+def _pre_evaluation_missing(
+    context: DeclarationOriginLineContext,
+    selected_rule: DeclarationOriginPsrRule,
+) -> list[str]:
+    missing: list[str] = []
+    if (
+        context.is_wholly_obtained is not True
+        and _rule_needs_materials(selected_rule.rule_text)
+        and not context.bom_complete
+    ):
+        missing.append("bom_components")
+    if context.is_wholly_obtained is not True and not context.manufacturing_operations:
+        missing.append("manufacturing_notes")
+    return missing
+
+
+def _supplier_declaration_missing(context: DeclarationOriginLineContext) -> list[str]:
+    relevant = [
+        material
+        for material in context.bom_components
+        if material.origin_status
+        in {MaterialOriginStatus.ORIGINATING, MaterialOriginStatus.CUMULATED}
+    ]
+    if not relevant:
+        return []
+    if _supplier_declarations_available(context):
+        return []
+    return ["supplier_declaration"]
+
+
+def _map_deterministic_missing(values: list[str]) -> list[str]:
+    mapped: list[str] = []
+    for value in values:
+        lowered = value.lower()
+        if "supplier declaration" in lowered:
+            mapped.append("supplier_declaration")
+        elif "bom" in lowered or "material" in lowered or "hs code" in lowered:
+            mapped.append("bom_components")
+        elif "manufacturing" in lowered or "operation" in lowered or "process" in lowered:
+            mapped.append("manufacturing_notes")
+        else:
+            mapped.append(value)
+    return _dedupe(mapped)
+
+
+def _proof_evidence_state(
+    context: DeclarationOriginLineContext,
+    accepted_proofs: list[str],
+) -> tuple[str | None, list[str]]:
+    if context.proof_available is False:
+        return "Proof of origin is absent; preference cannot be claimed.", []
+    if context.proof_available is None:
+        return None, ["proof_or_licence_present"]
+    if not context.proof_type:
+        return None, ["proof_or_licence_present"]
+    if accepted_proofs and not _proof_type_matches(context.proof_type, accepted_proofs):
+        accepted = ", ".join(accepted_proofs)
+        return f"Proof type {context.proof_type} is not accepted; accepted proofs: {accepted}.", []
+    return None, []
+
+
+def _transport_evidence_state(
+    context: DeclarationOriginLineContext,
+) -> tuple[str | None, list[str]]:
+    if context.direct_transport is True:
+        return None, []
+    if context.direct_transport is False:
+        return "Direct transport or non-alteration evidence is not satisfied.", []
+    return None, ["direct_transport"]
+
+
+def _treaty_citations(
+    context: DeclarationOriginLineContext,
+    selected_rule: DeclarationOriginPsrRule,
+    agreement_slug: str | None,
+    agreement_name: str,
+) -> list[Citation]:
+    citations = [_rule_citation(selected_rule, agreement_name)]
+    rules = get_agreement_rules(agreement_slug) if agreement_slug else None
+    if rules is not None:
+        citations.append(
+            Citation(
+                source_type="origin_proof",
+                title=f"{agreement_name} proof requirements",
+                citation="Proof of origin requirements",
+                excerpt=rules.proof_requirements.notes,
+                confidence=0.85,
+            )
+        )
+        citations.append(
+            Citation(
+                source_type="origin_transport",
+                title=f"{agreement_name} direct transport condition",
+                citation="Direct transport / non-alteration",
+                excerpt=(
+                    "Preferential treatment requires direct transport or "
+                    "non-alteration evidence for indirect routes."
+                ),
+                confidence=0.75,
+            )
+        )
+        if context.cumulation_applied:
+            citations.append(
+                Citation(
+                    source_type="origin_cumulation",
+                    title=f"{agreement_name} cumulation",
+                    citation="Cumulation provisions",
+                    excerpt=rules.cumulation.notes,
+                    confidence=0.85,
+                )
+            )
+    return _dedupe_citations(citations)
+
+
+def _rule_citation(
+    selected_rule: DeclarationOriginPsrRule,
+    agreement_name: str,
+) -> Citation:
+    citation = selected_rule.source_citation or selected_rule.article_ref or selected_rule.hs_range
+    return Citation(
+        source_type="origin_psr",
+        title=f"{agreement_name or selected_rule.agreement_slug} PSR {selected_rule.hs_range}",
+        citation=citation,
+        url_or_path=selected_rule.source_url,
+        excerpt=selected_rule.rule_text[:500],
+        confidence=1.0,
+    )
+
+
+def _build_result(
+    *,
+    context: DeclarationOriginLineContext,
+    agreement_slug: str | None,
+    agreement_name: str,
+    accepted_proofs: list[str],
+    status: DeclarationOriginPreferenceStatus,
+    missing_evidence: list[str],
+    warnings: list[str],
+    explanation: str,
+    selected_rule: DeclarationOriginPsrRule | None = None,
+    evaluation: DeterministicOriginEvaluationResult | None = None,
+    treaty_citations: list[Citation] | None = None,
+) -> DeclarationOriginPreferenceResult:
+    missing = _dedupe(missing_evidence)
+    final_warnings = _dedupe(warnings)
+    preference_eligible = _preference_flag(status)
+    summary = _summary(status, agreement_name, missing, selected_rule)
+    return DeclarationOriginPreferenceResult(
+        line_id=context.line_id,
+        taric_code=context.taric_code,
+        source_country=context.source_country,
+        destination_market=context.destination_market,
+        agreement_slug=agreement_slug,
+        agreement_name=agreement_name,
+        status=status,
+        preference_eligible=preference_eligible,
+        selected_rule=selected_rule,
+        deterministic_status=evaluation.status if evaluation is not None else None,
+        psr_evaluation=evaluation,
+        proof_type=context.proof_type,
+        accepted_proofs=accepted_proofs,
+        direct_transport=context.direct_transport,
+        missing_evidence=missing,
+        review_actions=_review_actions_for_status(status, missing, selected_rule, final_warnings),
+        treaty_citations=treaty_citations or [],
+        warnings=final_warnings,
+        explanation=explanation,
+        summary=summary,
+    )
+
+
+def _preference_flag(status: DeclarationOriginPreferenceStatus) -> bool | None:
+    if status == DeclarationOriginPreferenceStatus.QUALIFIES:
+        return True
+    if status == DeclarationOriginPreferenceStatus.DOES_NOT_QUALIFY:
+        return False
+    return None
+
+
+def _summary(
+    status: DeclarationOriginPreferenceStatus,
+    agreement_name: str,
+    missing: list[str],
+    selected_rule: DeclarationOriginPsrRule | None,
+) -> str:
+    agreement = agreement_name or "selected agreement"
+    if status == DeclarationOriginPreferenceStatus.QUALIFIES:
+        return f"Preference qualifies under {agreement}."
+    if status == DeclarationOriginPreferenceStatus.DOES_NOT_QUALIFY:
+        return f"Preference cannot be claimed under {agreement} on supplied facts."
+    if status == DeclarationOriginPreferenceStatus.UNSUPPORTED_RULE:
+        return f"Manual legal review required for unsupported PSR under {agreement}."
+    rule_text = f" PSR {selected_rule.hs_range}" if selected_rule is not None else ""
+    missing_text = ", ".join(missing) if missing else "origin evidence"
+    return f"Missing evidence for{rule_text}: {missing_text}."
+
+
+def _review_actions_for_status(
+    status: DeclarationOriginPreferenceStatus,
+    missing: list[str],
+    selected_rule: DeclarationOriginPsrRule | None,
+    warnings: list[str],
+) -> list[DeclarationOriginReviewAction]:
+    actions: list[DeclarationOriginReviewAction] = []
+    seen: set[str] = set()
+    for missing_key in missing:
+        _append_missing_action(actions, seen, missing_key, selected_rule)
+    if status == DeclarationOriginPreferenceStatus.UNSUPPORTED_RULE:
+        _append_action(
+            actions,
+            seen,
+            action_id="origin:manual_legal_review",
+            label="Review unsupported origin rule",
+            category="manual_origin_review",
+            field_key="manual_signoff",
+            reason="The PSR text is outside deterministic evaluator coverage.",
+            citation=selected_rule.source_citation if selected_rule else None,
+        )
+    for warning in warnings:
+        if "ex-specific" in warning.lower():
+            _append_action(
+                actions,
+                seen,
+                action_id="origin:confirm_ex_rule",
+                label="Confirm ex-rule product scope",
+                category="psr_selection",
+                field_key="manual_signoff",
+                reason=warning,
+                citation=selected_rule.source_citation if selected_rule else None,
+            )
+    return actions
+
+
+def _append_missing_action(
+    actions: list[DeclarationOriginReviewAction],
+    seen: set[str],
+    missing_key: str,
+    selected_rule: DeclarationOriginPsrRule | None,
+) -> None:
+    labels: dict[str, tuple[str, str, ReviewFieldKey | None]] = {
+        "agreement_selection": ("Select preference agreement", "agreement_selection", None),
+        "source_country": ("Confirm source country", "country_context", None),
+        "destination_market": ("Confirm destination market", "country_context", None),
+        "product_specific_rule": ("Load product-specific rule", "psr_selection", None),
+        "bom_components": ("Provide complete BOM", "origin_evidence", "bom_components"),
+        "supplier_declaration": (
+            "Provide supplier declaration",
+            "origin_evidence",
+            "supplier_declaration",
+        ),
+        "manufacturing_notes": (
+            "Provide manufacturing operations",
+            "origin_evidence",
+            "manufacturing_notes",
+        ),
+        "proof_or_licence_present": (
+            "Provide proof of origin",
+            "proof_of_origin",
+            "proof_or_licence_present",
+        ),
+        "direct_transport": (
+            "Provide direct transport evidence",
+            "transport",
+            "direct_transport",
+        ),
+        "manual legal review of unsupported PSR text": (
+            "Review unsupported origin rule",
+            "manual_origin_review",
+            "manual_signoff",
+        ),
+    }
+    label, category, field_key = labels.get(
+        missing_key,
+        (f"Review origin evidence: {missing_key}", "origin_evidence", None),
+    )
+    _append_action(
+        actions,
+        seen,
+        action_id=f"origin:{missing_key}",
+        label=label,
+        category=category,
+        field_key=field_key,
+        reason=f"Origin preference determination requires {missing_key}.",
+        citation=selected_rule.source_citation if selected_rule else None,
+    )
+
+
+def _append_action(
+    actions: list[DeclarationOriginReviewAction],
+    seen: set[str],
+    *,
+    action_id: str,
+    label: str,
+    category: str,
+    field_key: ReviewFieldKey | None,
+    reason: str,
+    citation: str | None,
+) -> None:
+    if action_id in seen:
+        return
+    seen.add(action_id)
+    actions.append(
+        DeclarationOriginReviewAction(
+            action_id=action_id,
+            label=label,
+            category=category,
+            field_key=field_key,
+            blocking=True,
+            reason=reason,
+            citation=citation,
+        )
+    )
+
+
+def _proof_type_matches(proof_type: str, accepted_proofs: list[str]) -> bool:
+    proof_key = _proof_key(proof_type)
+    accepted_keys = {_proof_key(value) for value in accepted_proofs}
+    if proof_key in accepted_keys:
+        return True
+    statement_keys = {
+        "statementonorigin",
+        "originstatement",
+        "statementoninvoice",
+        "origindeclaration",
+    }
+    if proof_key in statement_keys and accepted_keys & statement_keys:
+        return True
+    if proof_key == "eur1" and "eur1" in accepted_keys:
+        return True
+    return proof_key == "eurmed" and "eurmed" in accepted_keys
+
+
+def _proof_key(value: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", value.lower())
+
+
+def _rule_needs_materials(rule_text: str) -> bool:
+    lowered = rule_text.lower()
+    return any(
+        marker in lowered
+        for marker in (
+            "cth",
+            "ctsh",
+            "change of",
+            "maxnom",
+            "non-originating material",
+            "non originating material",
+            "rvc",
+            "regional value",
+            "value added",
+            "manufacture from",
+        )
+    )
+
+
+def _hs_range_matches(hs_code: str, hs_range: str) -> bool:
+    normalized = _normalize_code(hs_code)
+    if normalized is None:
+        return False
+    range_match = re.search(r"(\d{1,10})\D*-\D*(\d{1,10})", hs_range)
+    if range_match:
+        start, end = range_match.groups()
+        length = max(len(start), len(end), min(len(normalized), max(len(start), len(end))))
+        candidate = normalized[:length].ljust(length, "0")
+        return start.ljust(length, "0") <= candidate <= end.ljust(length, "9")
+    for token in re.findall(r"\d{1,10}", hs_range):
+        if normalized.startswith(token) or token.startswith(normalized):
+            return True
+    return False
+
+
+def _hs_range_specificity(hs_range: str) -> int:
+    tokens = re.findall(r"\d{1,10}", hs_range)
+    return max((len(token) for token in tokens), default=0)
+
+
+def _ex_rule_matches_product(
+    rule: DeclarationOriginPsrRule,
+    description: str,
+) -> bool:
+    description_tokens = set(_tokens(description))
+    if not description_tokens:
+        return False
+    rule_tokens = set(_tokens(rule.hs_range)) - {
+        "chapter",
+        "heading",
+        "subheading",
+        "rule",
+        "origin",
+    }
+    return bool(description_tokens & rule_tokens)
+
+
+def _normalize_code(value: str | None) -> str | None:
+    if value is None:
+        return None
+    digits = re.sub(r"\D", "", value)
+    return digits or None
+
+
+def _country_key(value: str | None) -> str:
+    if value is None:
+        return ""
+    normalized = re.sub(r"[^a-z0-9]", "", value.lower())
+    aliases = {
+        "gb": "unitedkingdom",
+        "uk": "unitedkingdom",
+        "greatbritain": "unitedkingdom",
+        "southkorea": "southkorea",
+        "korea": "southkorea",
+        "kr": "southkorea",
+        "japan": "japan",
+        "jp": "japan",
+        "canada": "canada",
+        "ca": "canada",
+        "europeanunion": "eu",
+    }
+    return aliases.get(normalized, normalized)
+
+
+def _tokens(value: str) -> list[str]:
+    return [token for token in re.split(r"\W+", value.lower()) if len(token) > 3]
+
+
+def _collapse_spaces(value: str) -> str:
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def _dedupe(values: list[str | None]) -> list[str]:
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        text = _collapse_spaces(str(value)) if value else ""
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        deduped.append(text)
+    return deduped
+
+
+def _dedupe_citations(citations: list[Citation]) -> list[Citation]:
+    deduped: list[Citation] = []
+    seen: set[tuple[str, str, str]] = set()
+    for citation in citations:
+        key = (citation.source_type, citation.title, citation.citation)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(citation)
+    return deduped
+
+
+__all__ = [
+    "ContentRepositoryDeclarationOriginRuleProvider",
+    "DeclarationOriginLineContext",
+    "DeclarationOriginMaterial",
+    "DeclarationOriginPreferenceResult",
+    "DeclarationOriginPreferenceStatus",
+    "DeclarationOriginPsrRule",
+    "DeclarationOriginReviewAction",
+    "DeclarationOriginRuleProvider",
+    "determine_declaration_origin_preference",
+]

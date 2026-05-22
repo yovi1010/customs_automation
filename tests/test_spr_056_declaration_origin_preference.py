@@ -1,0 +1,245 @@
+"""Tests for SPR-056 declaration origin preference determination."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+import pytest
+
+from customs_assistant.batch.declaration_origin import (
+    DeclarationOriginLineContext,
+    DeclarationOriginMaterial,
+    DeclarationOriginPreferenceStatus,
+    DeclarationOriginPsrRule,
+    determine_declaration_origin_preference,
+)
+from customs_assistant.origin.deterministic_evaluator import (
+    DeterministicOriginStatus,
+    MaterialOriginStatus,
+)
+
+pytestmark = pytest.mark.asyncio
+
+
+class FakeOriginRuleProvider:
+    """Async fake for declaration PSR lookup."""
+
+    def __init__(self, rules: list[DeclarationOriginPsrRule]) -> None:
+        self.rules = rules
+        self.calls: list[tuple[str, str]] = []
+
+    async def get_origin_rules(
+        self,
+        agreement_slug: str,
+        hs_code: str,
+    ) -> list[DeclarationOriginPsrRule]:
+        """Return configured rules and record the lookup."""
+
+        self.calls.append((agreement_slug, hs_code))
+        return self.rules
+
+
+def _uk_cth_rule() -> DeclarationOriginPsrRule:
+    return DeclarationOriginPsrRule(
+        agreement_slug="uk_eu",
+        agreement_name="EU-UK Trade and Cooperation Agreement",
+        hs_range="8501",
+        rule_text="CTH.",
+        source_citation="EU-UK TCA Annex ORIG-2, row 8501",
+        article_ref="Annex ORIG-2",
+    )
+
+
+def _base_context(
+    *,
+    rule: DeclarationOriginPsrRule | None = None,
+    materials: list[DeclarationOriginMaterial] | None = None,
+    proof_available: bool | None = True,
+    proof_type: str | None = "Statement on Origin",
+    direct_transport: bool | None = True,
+    source_country: str = "United Kingdom",
+) -> DeclarationOriginLineContext:
+    return DeclarationOriginLineContext(
+        line_id="decl-line-001",
+        taric_code="8501100000",
+        description="Electric motor",
+        source_country=source_country,
+        destination_market="EU",
+        agreement_slug="uk_eu",
+        psr_rules=[rule or _uk_cth_rule()],
+        product_value=Decimal("100"),
+        bom_components=materials
+        if materials is not None
+        else [
+            DeclarationOriginMaterial(
+                hs_code="731815",
+                description="Steel screws",
+                origin_country="China",
+                value=Decimal("10"),
+            )
+        ],
+        bom_complete=True,
+        manufacturing_operations=["Substantial machining and final assembly"],
+        proof_available=proof_available,
+        proof_type=proof_type,
+        direct_transport=direct_transport,
+    )
+
+
+async def test_preference_qualifies_with_psr_proof_transport_and_cumulation() -> None:
+    """A line qualifies only when PSR, proof, transport, and cumulation evidence pass."""
+
+    context = _base_context(
+        materials=[
+            DeclarationOriginMaterial(
+                hs_code="731815",
+                description="Steel screws",
+                origin_country="China",
+                value=Decimal("10"),
+            ),
+            DeclarationOriginMaterial(
+                hs_code="850120",
+                description="UK stator",
+                origin_country="United Kingdom",
+                origin_status=MaterialOriginStatus.CUMULATED,
+                supplier_declaration_available=True,
+                value=Decimal("25"),
+            ),
+        ],
+    )
+    context.cumulation_applied = True
+    context.supplier_declarations_available = True
+
+    result = await determine_declaration_origin_preference(context)
+
+    assert result.status == DeclarationOriginPreferenceStatus.QUALIFIES
+    assert result.preference_eligible is True
+    assert result.deterministic_status == DeterministicOriginStatus.LIKELY_QUALIFIES
+    assert result.psr_evaluation is not None
+    assert result.psr_evaluation.cumulation_applied is True
+    assert result.selected_rule is not None
+    assert result.selected_rule.source_citation == "EU-UK TCA Annex ORIG-2, row 8501"
+    assert {citation.source_type for citation in result.treaty_citations} >= {
+        "origin_psr",
+        "origin_proof",
+        "origin_transport",
+        "origin_cumulation",
+    }
+    assert result.review_actions == []
+
+
+async def test_preference_fails_when_deterministic_psr_fails() -> None:
+    """A failed deterministic PSR becomes a non-qualifying declaration state."""
+
+    result = await determine_declaration_origin_preference(
+        _base_context(
+            materials=[
+                DeclarationOriginMaterial(
+                    hs_code="850120",
+                    description="Non-originating motor part",
+                    origin_country="China",
+                    value=Decimal("35"),
+                )
+            ]
+        )
+    )
+
+    assert result.status == DeclarationOriginPreferenceStatus.DOES_NOT_QUALIFY
+    assert result.preference_eligible is False
+    assert result.deterministic_status == DeterministicOriginStatus.LIKELY_DOES_NOT_QUALIFY
+    assert result.missing_evidence == []
+
+
+async def test_missing_proof_and_transport_keep_line_in_review_state() -> None:
+    """PSR success is not enough when formal claim evidence is missing."""
+
+    result = await determine_declaration_origin_preference(
+        _base_context(
+            proof_available=None,
+            proof_type=None,
+            direct_transport=None,
+        )
+    )
+
+    assert result.status == DeclarationOriginPreferenceStatus.MISSING_EVIDENCE
+    assert result.preference_eligible is None
+    assert result.deterministic_status == DeterministicOriginStatus.LIKELY_QUALIFIES
+    assert result.missing_evidence == [
+        "proof_or_licence_present",
+        "direct_transport",
+    ]
+    assert {action.field_key for action in result.review_actions} == {
+        "proof_or_licence_present",
+        "direct_transport",
+    }
+
+
+async def test_async_rule_provider_supplies_psr_when_context_has_no_rules() -> None:
+    """Declaration origin can fetch PSRs through the async provider contract."""
+
+    provider = FakeOriginRuleProvider([_uk_cth_rule()])
+    context = _base_context()
+    context.psr_rules = []
+
+    result = await determine_declaration_origin_preference(
+        context,
+        rule_provider=provider,
+    )
+
+    assert provider.calls == [("uk_eu", "8501100000")]
+    assert result.status == DeclarationOriginPreferenceStatus.QUALIFIES
+    assert result.selected_rule is not None
+    assert result.selected_rule.hs_range == "8501"
+
+
+async def test_missing_psr_rule_creates_blocking_review_action() -> None:
+    """Missing PSR content produces a deterministic missing-evidence state."""
+
+    provider = FakeOriginRuleProvider([])
+    context = _base_context()
+    context.psr_rules = []
+
+    result = await determine_declaration_origin_preference(
+        context,
+        rule_provider=provider,
+    )
+
+    assert result.status == DeclarationOriginPreferenceStatus.MISSING_EVIDENCE
+    assert result.missing_evidence == ["product_specific_rule"]
+    assert result.review_actions[0].action_id == "origin:product_specific_rule"
+
+
+async def test_unsupported_psr_rule_requires_manual_legal_review() -> None:
+    """Unsupported deterministic PSR text does not become a silent pass or fail."""
+
+    unsupported_rule = DeclarationOriginPsrRule(
+        agreement_slug="uk_eu",
+        hs_range="8501",
+        rule_text="Compliance with appendix condition 7.",
+        source_citation="EU-UK TCA Annex ORIG-2, row 8501",
+    )
+
+    result = await determine_declaration_origin_preference(
+        _base_context(rule=unsupported_rule)
+    )
+
+    assert result.status == DeclarationOriginPreferenceStatus.UNSUPPORTED_RULE
+    assert result.preference_eligible is None
+    assert result.deterministic_status == DeterministicOriginStatus.UNSUPPORTED_RULE
+    assert "manual legal review of unsupported PSR text" in result.missing_evidence
+    assert {action.field_key for action in result.review_actions} == {
+        "manual_signoff",
+    }
+
+
+async def test_source_country_must_be_covered_by_selected_agreement() -> None:
+    """Agreement/source/destination mismatch blocks a preference claim."""
+
+    result = await determine_declaration_origin_preference(
+        _base_context(source_country="China")
+    )
+
+    assert result.status == DeclarationOriginPreferenceStatus.DOES_NOT_QUALIFY
+    assert result.preference_eligible is False
+    assert result.psr_evaluation is None
+    assert "does not cover China to EU" in result.explanation

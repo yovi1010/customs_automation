@@ -10,6 +10,17 @@ from .declaration_classification import (
     classify_declaration_line,
     classify_declaration_lines,
 )
+from .declaration_origin import (
+    ContentRepositoryDeclarationOriginRuleProvider,
+    DeclarationOriginLineContext,
+    DeclarationOriginMaterial,
+    DeclarationOriginPreferenceResult,
+    DeclarationOriginPreferenceStatus,
+    DeclarationOriginPsrRule,
+    DeclarationOriginReviewAction,
+    DeclarationOriginRuleProvider,
+    determine_declaration_origin_preference,
+)
 from .models import BatchJob, ConfidenceLevel, ItemStatus, JobStatus, ProcessedLineItem, UploadedInvoice
 from .ocr import DocumentExtractor
 from .origin import OcrDocumentFields, OriginBatchItemResult, OriginBatchProcessor, build_ocr_fields_from_context
@@ -22,7 +33,15 @@ __all__ = [
     "BatchProcessor",
     "BatchValuator",
     "ConfidenceLevel",
+    "ContentRepositoryDeclarationOriginRuleProvider",
     "DeclarationClassificationWorkbench",
+    "DeclarationOriginLineContext",
+    "DeclarationOriginMaterial",
+    "DeclarationOriginPreferenceResult",
+    "DeclarationOriginPreferenceStatus",
+    "DeclarationOriginPsrRule",
+    "DeclarationOriginReviewAction",
+    "DeclarationOriginRuleProvider",
     "DocumentExtractor",
     "ItemStatus",
     "JobStatus",
@@ -36,4 +55,5 @@ __all__ = [
     "build_ocr_fields_from_context",
     "classify_declaration_line",
     "classify_declaration_lines",
+    "determine_declaration_origin_preference",
 ]
