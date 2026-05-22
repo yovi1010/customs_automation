@@ -1,0 +1,1097 @@
+"""Evidence-to-rule matching for preferential-origin compliance review.
+
+This module stays deterministic: it connects structured BOM, supplier,
+manufacturing, value, proof, and transport facts to parsed PSR requirements
+without invoking an LLM or importing UI/batch domain logic.
+"""
+
+from __future__ import annotations
+
+import re
+from decimal import Decimal
+from enum import StrEnum
+
+from pydantic import BaseModel, Field, field_validator
+
+from customs_assistant.origin.deterministic_evaluator import (
+    CriterionEvaluation,
+    CriterionEvaluationStatus,
+    DeterministicOriginEvaluationRequest,
+    DeterministicOriginEvaluationResult,
+    DeterministicOriginStatus,
+    MaterialOriginStatus,
+    OriginMaterial,
+    ParsedPsrCondition,
+    PsrCriterionType,
+    evaluate_origin_deterministically,
+)
+from customs_assistant.origin.rules_data import get_agreement_rules
+
+
+class OriginEvidenceField(StrEnum):
+    """Structured evidence fields required for origin compliance review.
+
+    Args:
+        PRODUCT_HS_CODE: Finished-product HS/CN/TARIC code.
+        WHOLLY_OBTAINED_STATUS: Whether the product is wholly obtained.
+        BOM_COMPONENTS: Complete bill of materials or input list.
+        INPUT_HS_CODES: HS codes for input materials/components.
+        MATERIAL_VALUES: Input-material values used in value tests.
+        EXW_VALUE: Finished-product ex-works value.
+        TOTAL_WEIGHT: Finished-product or material weight facts.
+        MANUFACTURING_NOTES: Manufacturing and processing notes.
+        SUPPLIER_DECLARATION: Supplier declarations supporting originating or cumulated inputs.
+        PROOF_OF_ORIGIN: Formal proof used to claim preference.
+        DIRECT_TRANSPORT: Direct transport or non-alteration evidence.
+        MANUAL_LEGAL_REVIEW: Manual review for unsupported rule text.
+    """
+
+    PRODUCT_HS_CODE = "product_hs_code"
+    WHOLLY_OBTAINED_STATUS = "wholly_obtained_status"
+    BOM_COMPONENTS = "bom_components"
+    INPUT_HS_CODES = "input_hs_codes"
+    MATERIAL_VALUES = "material_values"
+    EXW_VALUE = "exw_value"
+    TOTAL_WEIGHT = "total_weight_kg"
+    MANUFACTURING_NOTES = "manufacturing_notes"
+    SUPPLIER_DECLARATION = "supplier_declaration"
+    PROOF_OF_ORIGIN = "proof_of_origin"
+    DIRECT_TRANSPORT = "direct_transport"
+    MANUAL_LEGAL_REVIEW = "manual_legal_review"
+
+
+class OriginEvidenceRequirementKind(StrEnum):
+    """Kind of checklist requirement.
+
+    Args:
+        PSR: Product-specific rule requirement.
+        SUPPORTING_EVIDENCE: Core origin support evidence such as supplier declarations.
+        CLAIM_FORMALITY: Formal preference-claim evidence.
+    """
+
+    PSR = "psr"
+    SUPPORTING_EVIDENCE = "supporting_evidence"
+    CLAIM_FORMALITY = "claim_formality"
+
+
+class OriginEvidenceRequirementStatus(StrEnum):
+    """Checklist status for a single evidence requirement.
+
+    Args:
+        SATISFIED: Evidence supports the requirement.
+        MISSING: Required evidence is absent or incomplete.
+        FAILED: Supplied evidence fails the requirement.
+        REVIEW_REQUIRED: Evidence exists but needs manual legal or reviewer confirmation.
+        NOT_APPLICABLE: Requirement does not apply to the current facts.
+    """
+
+    SATISFIED = "satisfied"
+    MISSING = "missing"
+    FAILED = "failed"
+    REVIEW_REQUIRED = "review_required"
+    NOT_APPLICABLE = "not_applicable"
+
+
+class OriginMissingFieldPrompt(BaseModel):
+    """Prompt for one missing origin evidence field.
+
+    Args:
+        field: Stable evidence field that should be collected.
+        prompt: Reviewer-facing prompt for the missing fact.
+        requirement_ids: Checklist requirements blocked by this missing fact.
+    """
+
+    field: OriginEvidenceField
+    prompt: str
+    requirement_ids: list[str] = Field(default_factory=list)
+
+
+class OriginEvidenceChecklistItem(BaseModel):
+    """Reviewable checklist item connecting evidence to a rule requirement.
+
+    Args:
+        requirement_id: Stable checklist requirement identifier.
+        requirement_kind: PSR, supporting evidence, or claim-formality requirement.
+        label: Human-readable requirement label.
+        status: Deterministic evidence status.
+        evidence_fields: Evidence fields that support the requirement.
+        prompt: Reviewer-facing prompt when evidence is missing or needs review.
+        alternative_index: One-based PSR alternative index, when applicable.
+        criterion_type: Parsed criterion type for PSR requirements.
+        rule_text: Rule text associated with the requirement.
+        evidence_summary: Short summary of supplied evidence.
+        missing_fields: Evidence fields still needed.
+        failed_evidence: Evidence values or materials causing failure.
+        blocking: Whether preference should not be claimed until resolved.
+        evaluation_status: Underlying deterministic evaluator status, when available.
+    """
+
+    requirement_id: str
+    requirement_kind: OriginEvidenceRequirementKind
+    label: str
+    status: OriginEvidenceRequirementStatus
+    evidence_fields: list[OriginEvidenceField] = Field(default_factory=list)
+    prompt: str = ""
+    alternative_index: int | None = None
+    criterion_type: PsrCriterionType | None = None
+    rule_text: str = ""
+    evidence_summary: str = ""
+    missing_fields: list[OriginEvidenceField] = Field(default_factory=list)
+    failed_evidence: list[str] = Field(default_factory=list)
+    blocking: bool = True
+    evaluation_status: CriterionEvaluationStatus | None = None
+
+
+class OriginEvidenceChecklistRequest(BaseModel):
+    """Input for deterministic origin evidence-to-rule matching.
+
+    Args:
+        evaluation_request: Structured request consumed by the deterministic PSR evaluator.
+        input_hs_codes: Input HS codes supplied separately from BOM material rows.
+        supplier_declarations_available: Shipment-level supplier declaration flag.
+        proof_of_origin_available: Whether formal proof of origin is available.
+        proof_of_origin_type: Proof type, such as EUR.1 or statement on origin.
+        accepted_proofs: Explicit accepted proof types; agreement defaults are used when empty.
+        direct_transport: Whether direct transport or non-alteration is evidenced.
+        direct_transport_evidence: Transport evidence snippets or document references.
+    """
+
+    evaluation_request: DeterministicOriginEvaluationRequest
+    input_hs_codes: list[str] = Field(default_factory=list)
+    supplier_declarations_available: bool | None = None
+    proof_of_origin_available: bool | None = None
+    proof_of_origin_type: str | None = None
+    accepted_proofs: list[str] = Field(default_factory=list)
+    direct_transport: bool | None = None
+    direct_transport_evidence: list[str] = Field(default_factory=list)
+
+    @field_validator("input_hs_codes")
+    @classmethod
+    def _normalize_input_hs_codes(cls, value: list[str]) -> list[str]:
+        return _dedupe([_digits_only(code) for code in value if _digits_only(code)])
+
+
+class OriginEvidenceChecklistResult(BaseModel):
+    """Reviewable origin compliance checklist.
+
+    Args:
+        status: Underlying deterministic PSR status.
+        evaluation: Full deterministic PSR audit trail.
+        checklist_items: Evidence requirements tied to PSR and claim formalities.
+        missing_field_prompts: Deduplicated prompts for missing evidence fields.
+        missing_fields: Deduplicated missing evidence fields.
+        review_required: Whether any blocking item requires reviewer action.
+        can_claim_preference: Tri-state claim readiness after PSR, proof, and transport checks.
+    """
+
+    status: DeterministicOriginStatus
+    evaluation: DeterministicOriginEvaluationResult
+    checklist_items: list[OriginEvidenceChecklistItem] = Field(default_factory=list)
+    missing_field_prompts: list[OriginMissingFieldPrompt] = Field(default_factory=list)
+    missing_fields: list[OriginEvidenceField] = Field(default_factory=list)
+    review_required: bool = False
+    can_claim_preference: bool | None = None
+
+
+_TARIFF_SHIFT_TYPES = {
+    PsrCriterionType.CC,
+    PsrCriterionType.CTH,
+    PsrCriterionType.CTSH,
+}
+_VALUE_TYPES = {
+    PsrCriterionType.MAX_NOM,
+    PsrCriterionType.VALUE_ADDED,
+}
+_PROCESS_TYPES = {
+    PsrCriterionType.SPECIFIC_PROCESS,
+    PsrCriterionType.TEXTILE_PROCESS,
+}
+_READY_STATUSES = {
+    OriginEvidenceRequirementStatus.SATISFIED,
+    OriginEvidenceRequirementStatus.NOT_APPLICABLE,
+}
+
+
+def build_origin_evidence_checklist(
+    request: OriginEvidenceChecklistRequest,
+) -> OriginEvidenceChecklistResult:
+    """Build a reviewable evidence checklist for a preferential-origin claim.
+
+    Args:
+        request: Structured PSR facts plus proof and transport evidence.
+
+    Returns:
+        Checklist result connecting supplied and missing evidence to rule requirements.
+    """
+
+    evaluation = evaluate_origin_deterministically(request.evaluation_request)
+    checklist_items = _build_psr_items(request, evaluation)
+    checklist_items.append(_build_insufficient_operations_item(request, evaluation))
+    checklist_items.append(_build_supplier_declaration_item(request, evaluation))
+    checklist_items.append(_build_proof_item(request))
+    checklist_items.append(_build_transport_item(request))
+
+    missing_field_prompts = _build_missing_prompts(request, checklist_items)
+    missing_fields = _dedupe_fields(
+        [
+            field
+            for item in checklist_items
+            if item.status == OriginEvidenceRequirementStatus.MISSING
+            for field in item.missing_fields
+        ]
+    )
+    review_required = any(
+        item.blocking and item.status not in _READY_STATUSES for item in checklist_items
+    )
+
+    return OriginEvidenceChecklistResult(
+        status=evaluation.status,
+        evaluation=evaluation,
+        checklist_items=checklist_items,
+        missing_field_prompts=missing_field_prompts,
+        missing_fields=missing_fields,
+        review_required=review_required,
+        can_claim_preference=_claim_preference_state(evaluation, checklist_items),
+    )
+
+
+def _build_psr_items(
+    request: OriginEvidenceChecklistRequest,
+    evaluation: DeterministicOriginEvaluationResult,
+) -> list[OriginEvidenceChecklistItem]:
+    items: list[OriginEvidenceChecklistItem] = []
+    passing_alternative_indexes = _passing_alternative_indexes(evaluation)
+    for alternative in evaluation.parsed_alternatives:
+        for condition in alternative.conditions:
+            criterion_result = _find_criterion_result(
+                evaluation,
+                condition.criterion_type,
+                alternative.alternative_index,
+            )
+            blocking = _psr_condition_blocks_claim(
+                evaluation,
+                condition,
+                alternative.alternative_index,
+                criterion_result,
+                passing_alternative_indexes,
+            )
+            items.append(
+                _build_condition_item(
+                    request,
+                    condition,
+                    alternative.alternative_index,
+                    criterion_result,
+                    blocking,
+                )
+            )
+
+    for result in evaluation.criterion_results:
+        if result.criterion_type != PsrCriterionType.TOLERANCE:
+            continue
+        blocking = _tolerance_blocks_claim(
+            evaluation,
+            result.alternative_index,
+            passing_alternative_indexes,
+        )
+        items.append(_build_tolerance_item(request, result, blocking))
+    return items
+
+
+def _build_condition_item(
+    request: OriginEvidenceChecklistRequest,
+    condition: ParsedPsrCondition,
+    alternative_index: int,
+    criterion_result: CriterionEvaluation | None,
+    blocking: bool,
+) -> OriginEvidenceChecklistItem:
+    fields = _fields_for_condition(condition.criterion_type)
+    missing_fields = _missing_fields_for_condition(request, condition, criterion_result)
+    status = _status_for_condition(criterion_result, missing_fields)
+    return OriginEvidenceChecklistItem(
+        requirement_id=f"psr:alt-{alternative_index}:{condition.criterion_type.value}",
+        requirement_kind=OriginEvidenceRequirementKind.PSR,
+        label=_condition_label(condition.criterion_type),
+        status=status,
+        evidence_fields=fields,
+        prompt=_prompt_for_condition(condition.criterion_type),
+        alternative_index=alternative_index,
+        criterion_type=condition.criterion_type,
+        rule_text=condition.raw_text,
+        evidence_summary=_condition_evidence_summary(request, condition.criterion_type),
+        missing_fields=missing_fields,
+        failed_evidence=list(criterion_result.failed_materials) if criterion_result else [],
+        blocking=blocking,
+        evaluation_status=criterion_result.status if criterion_result else None,
+    )
+
+
+def _build_tolerance_item(
+    request: OriginEvidenceChecklistRequest,
+    criterion_result: CriterionEvaluation,
+    blocking: bool,
+) -> OriginEvidenceChecklistItem:
+    missing_fields = _missing_fields_from_information(criterion_result.missing_information)
+    if missing_fields:
+        status = OriginEvidenceRequirementStatus.MISSING
+    else:
+        status = _status_from_evaluation_status(criterion_result.status)
+
+    evidence_fields = [
+        OriginEvidenceField.EXW_VALUE,
+        OriginEvidenceField.MATERIAL_VALUES,
+    ]
+    if any(field == OriginEvidenceField.TOTAL_WEIGHT for field in missing_fields):
+        evidence_fields = [OriginEvidenceField.TOTAL_WEIGHT]
+
+    return OriginEvidenceChecklistItem(
+        requirement_id=f"psr:alt-{criterion_result.alternative_index}:tolerance",
+        requirement_kind=OriginEvidenceRequirementKind.PSR,
+        label="Tolerance rescue check",
+        status=status,
+        evidence_fields=evidence_fields,
+        prompt="Provide the values or weights needed to test the applicable origin tolerance.",
+        alternative_index=criterion_result.alternative_index,
+        criterion_type=PsrCriterionType.TOLERANCE,
+        rule_text="Tolerance / de minimis check",
+        evidence_summary=_value_evidence_summary(request),
+        missing_fields=missing_fields,
+        failed_evidence=list(criterion_result.failed_materials),
+        blocking=blocking,
+        evaluation_status=criterion_result.status,
+    )
+
+
+def _build_insufficient_operations_item(
+    request: OriginEvidenceChecklistRequest,
+    evaluation: DeterministicOriginEvaluationResult,
+) -> OriginEvidenceChecklistItem:
+    criterion_result = _find_criterion_result(
+        evaluation,
+        PsrCriterionType.INSUFFICIENT_OPERATIONS,
+        None,
+    )
+    evaluation_request = request.evaluation_request
+    if evaluation_request.is_wholly_obtained is True:
+        status = OriginEvidenceRequirementStatus.NOT_APPLICABLE
+        missing_fields: list[OriginEvidenceField] = []
+    elif _has_manufacturing_notes(request):
+        status = (
+            _status_from_evaluation_status(criterion_result.status)
+            if criterion_result is not None
+            else OriginEvidenceRequirementStatus.SATISFIED
+        )
+        missing_fields = []
+    else:
+        status = OriginEvidenceRequirementStatus.MISSING
+        missing_fields = [OriginEvidenceField.MANUFACTURING_NOTES]
+
+    return OriginEvidenceChecklistItem(
+        requirement_id="core:insufficient_operations",
+        requirement_kind=OriginEvidenceRequirementKind.SUPPORTING_EVIDENCE,
+        label="Insufficient operations screen",
+        status=status,
+        evidence_fields=[OriginEvidenceField.MANUFACTURING_NOTES],
+        prompt="Provide manufacturing notes showing the processing steps and production location.",
+        criterion_type=PsrCriterionType.INSUFFICIENT_OPERATIONS,
+        rule_text="Core origin requirement: processing must not be limited to insufficient operations.",
+        evidence_summary=_manufacturing_evidence_summary(request),
+        missing_fields=missing_fields,
+        failed_evidence=list(criterion_result.failed_materials) if criterion_result else [],
+        evaluation_status=criterion_result.status if criterion_result else None,
+    )
+
+
+def _build_supplier_declaration_item(
+    request: OriginEvidenceChecklistRequest,
+    evaluation: DeterministicOriginEvaluationResult,
+) -> OriginEvidenceChecklistItem:
+    relevant_materials = [
+        material
+        for material in request.evaluation_request.materials
+        if material.origin_status
+        in {MaterialOriginStatus.ORIGINATING, MaterialOriginStatus.CUMULATED}
+    ]
+    criterion_result = _find_criterion_result(
+        evaluation,
+        PsrCriterionType.CUMULATION,
+        None,
+    )
+    supplier_declarations_available = _supplier_declarations_available(request)
+
+    if not relevant_materials and not _cumulation_claimed(request):
+        status = OriginEvidenceRequirementStatus.NOT_APPLICABLE
+        missing_fields: list[OriginEvidenceField] = []
+        blocking = False
+    elif supplier_declarations_available:
+        status = (
+            _status_from_evaluation_status(criterion_result.status)
+            if criterion_result is not None
+            else OriginEvidenceRequirementStatus.SATISFIED
+        )
+        missing_fields = []
+        blocking = True
+    else:
+        status = OriginEvidenceRequirementStatus.MISSING
+        missing_fields = [OriginEvidenceField.SUPPLIER_DECLARATION]
+        blocking = True
+
+    return OriginEvidenceChecklistItem(
+        requirement_id="support:supplier_declarations",
+        requirement_kind=OriginEvidenceRequirementKind.SUPPORTING_EVIDENCE,
+        label="Supplier declarations for originating inputs",
+        status=status,
+        evidence_fields=[OriginEvidenceField.SUPPLIER_DECLARATION],
+        prompt="Provide supplier declarations for originating or cumulated input materials.",
+        criterion_type=PsrCriterionType.CUMULATION if _cumulation_claimed(request) else None,
+        rule_text="Supplier declarations support originating status and cumulation claims.",
+        evidence_summary=_supplier_evidence_summary(relevant_materials),
+        missing_fields=missing_fields,
+        failed_evidence=list(criterion_result.failed_materials) if criterion_result else [],
+        blocking=blocking,
+        evaluation_status=criterion_result.status if criterion_result else None,
+    )
+
+
+def _build_proof_item(
+    request: OriginEvidenceChecklistRequest,
+) -> OriginEvidenceChecklistItem:
+    accepted_proofs = _accepted_proofs(request)
+    if request.proof_of_origin_available is False:
+        status = OriginEvidenceRequirementStatus.FAILED
+        missing_fields: list[OriginEvidenceField] = []
+        failed_evidence = ["Proof of origin is absent."]
+    elif request.proof_of_origin_available is None or not request.proof_of_origin_type:
+        status = OriginEvidenceRequirementStatus.MISSING
+        missing_fields = [OriginEvidenceField.PROOF_OF_ORIGIN]
+        failed_evidence = []
+    elif accepted_proofs and not _proof_type_matches(
+        request.proof_of_origin_type,
+        accepted_proofs,
+    ):
+        status = OriginEvidenceRequirementStatus.FAILED
+        missing_fields = []
+        failed_evidence = [
+            f"Proof type {request.proof_of_origin_type} is not accepted."
+        ]
+    else:
+        status = OriginEvidenceRequirementStatus.SATISFIED
+        missing_fields = []
+        failed_evidence = []
+
+    proof_hint = _accepted_proofs_hint(accepted_proofs)
+    return OriginEvidenceChecklistItem(
+        requirement_id="claim:proof_of_origin",
+        requirement_kind=OriginEvidenceRequirementKind.CLAIM_FORMALITY,
+        label="Proof of origin",
+        status=status,
+        evidence_fields=[OriginEvidenceField.PROOF_OF_ORIGIN],
+        prompt=f"Provide accepted proof of origin{proof_hint}.",
+        rule_text="Preference claims require valid proof of origin.",
+        evidence_summary=_proof_evidence_summary(request),
+        missing_fields=missing_fields,
+        failed_evidence=failed_evidence,
+    )
+
+
+def _build_transport_item(
+    request: OriginEvidenceChecklistRequest,
+) -> OriginEvidenceChecklistItem:
+    if request.direct_transport is True:
+        status = OriginEvidenceRequirementStatus.SATISFIED
+        missing_fields: list[OriginEvidenceField] = []
+        failed_evidence: list[str] = []
+    elif request.direct_transport is False:
+        status = OriginEvidenceRequirementStatus.FAILED
+        missing_fields = []
+        failed_evidence = ["Direct transport or non-alteration is not evidenced."]
+    elif request.direct_transport_evidence:
+        status = OriginEvidenceRequirementStatus.REVIEW_REQUIRED
+        missing_fields = []
+        failed_evidence = []
+    else:
+        status = OriginEvidenceRequirementStatus.MISSING
+        missing_fields = [OriginEvidenceField.DIRECT_TRANSPORT]
+        failed_evidence = []
+
+    return OriginEvidenceChecklistItem(
+        requirement_id="claim:direct_transport",
+        requirement_kind=OriginEvidenceRequirementKind.CLAIM_FORMALITY,
+        label="Direct transport / non-alteration",
+        status=status,
+        evidence_fields=[OriginEvidenceField.DIRECT_TRANSPORT],
+        prompt=(
+            "Provide direct transport or non-alteration evidence, such as a "
+            "through transport document or customs control certificate."
+        ),
+        rule_text="Preference claims require direct transport or non-alteration evidence.",
+        evidence_summary=_transport_evidence_summary(request),
+        missing_fields=missing_fields,
+        failed_evidence=failed_evidence,
+    )
+
+
+def _fields_for_condition(
+    criterion_type: PsrCriterionType,
+) -> list[OriginEvidenceField]:
+    if criterion_type == PsrCriterionType.WHOLLY_OBTAINED:
+        return [OriginEvidenceField.WHOLLY_OBTAINED_STATUS]
+    if criterion_type in _TARIFF_SHIFT_TYPES:
+        return [
+            OriginEvidenceField.BOM_COMPONENTS,
+            OriginEvidenceField.INPUT_HS_CODES,
+        ]
+    if criterion_type in _VALUE_TYPES:
+        return [
+            OriginEvidenceField.BOM_COMPONENTS,
+            OriginEvidenceField.MATERIAL_VALUES,
+            OriginEvidenceField.EXW_VALUE,
+        ]
+    if criterion_type in _PROCESS_TYPES:
+        return [
+            OriginEvidenceField.BOM_COMPONENTS,
+            OriginEvidenceField.MANUFACTURING_NOTES,
+        ]
+    if criterion_type == PsrCriterionType.UNSUPPORTED:
+        return [OriginEvidenceField.MANUAL_LEGAL_REVIEW]
+    return []
+
+
+def _missing_fields_for_condition(
+    request: OriginEvidenceChecklistRequest,
+    condition: ParsedPsrCondition,
+    criterion_result: CriterionEvaluation | None,
+) -> list[OriginEvidenceField]:
+    missing_fields: list[OriginEvidenceField] = []
+    criterion_type = condition.criterion_type
+    evaluation_request = request.evaluation_request
+
+    if criterion_type == PsrCriterionType.WHOLLY_OBTAINED:
+        if evaluation_request.is_wholly_obtained is None:
+            missing_fields.append(OriginEvidenceField.WHOLLY_OBTAINED_STATUS)
+    elif criterion_type in _TARIFF_SHIFT_TYPES:
+        if not _has_complete_bom(request):
+            missing_fields.append(OriginEvidenceField.BOM_COMPONENTS)
+        if not _has_input_hs_codes_for_materials(request, criterion_type):
+            missing_fields.append(OriginEvidenceField.INPUT_HS_CODES)
+    elif criterion_type in _VALUE_TYPES:
+        if not _has_complete_bom(request):
+            missing_fields.append(OriginEvidenceField.BOM_COMPONENTS)
+        if not _has_exw_value(request):
+            missing_fields.append(OriginEvidenceField.EXW_VALUE)
+        if not _has_material_values(request):
+            missing_fields.append(OriginEvidenceField.MATERIAL_VALUES)
+    elif criterion_type in _PROCESS_TYPES:
+        if not _has_complete_bom(request):
+            missing_fields.append(OriginEvidenceField.BOM_COMPONENTS)
+        if not _has_manufacturing_notes(request):
+            missing_fields.append(OriginEvidenceField.MANUFACTURING_NOTES)
+    elif criterion_type == PsrCriterionType.UNSUPPORTED:
+        missing_fields.append(OriginEvidenceField.MANUAL_LEGAL_REVIEW)
+
+    if criterion_result is not None:
+        missing_fields.extend(
+            _missing_fields_from_information(criterion_result.missing_information)
+        )
+    return _dedupe_fields(missing_fields)
+
+
+def _missing_fields_from_information(values: list[str]) -> list[OriginEvidenceField]:
+    fields: list[OriginEvidenceField] = []
+    for value in values:
+        lowered = value.lower()
+        if "supplier declaration" in lowered:
+            fields.append(OriginEvidenceField.SUPPLIER_DECLARATION)
+        elif "finished product hs" in lowered:
+            fields.append(OriginEvidenceField.PRODUCT_HS_CODE)
+        elif "hs code" in lowered:
+            fields.append(OriginEvidenceField.INPUT_HS_CODES)
+        elif "bom" in lowered or "bill of materials" in lowered:
+            fields.append(OriginEvidenceField.BOM_COMPONENTS)
+        elif "product_value" in lowered or "product value" in lowered:
+            fields.append(OriginEvidenceField.EXW_VALUE)
+        elif "values for" in lowered or "material values" in lowered:
+            fields.append(OriginEvidenceField.MATERIAL_VALUES)
+        elif "total_weight" in lowered or "weight" in lowered:
+            fields.append(OriginEvidenceField.TOTAL_WEIGHT)
+        elif "manufacturing" in lowered or "operation" in lowered or "process" in lowered:
+            fields.append(OriginEvidenceField.MANUFACTURING_NOTES)
+        elif "unsupported" in lowered or "manual legal review" in lowered:
+            fields.append(OriginEvidenceField.MANUAL_LEGAL_REVIEW)
+    return _dedupe_fields(fields)
+
+
+def _status_for_condition(
+    criterion_result: CriterionEvaluation | None,
+    missing_fields: list[OriginEvidenceField],
+) -> OriginEvidenceRequirementStatus:
+    if missing_fields:
+        return OriginEvidenceRequirementStatus.MISSING
+    if criterion_result is None:
+        return OriginEvidenceRequirementStatus.REVIEW_REQUIRED
+    return _status_from_evaluation_status(criterion_result.status)
+
+
+def _status_from_evaluation_status(
+    status: CriterionEvaluationStatus,
+) -> OriginEvidenceRequirementStatus:
+    if status == CriterionEvaluationStatus.PASSED:
+        return OriginEvidenceRequirementStatus.SATISFIED
+    if status == CriterionEvaluationStatus.FAILED:
+        return OriginEvidenceRequirementStatus.FAILED
+    if status == CriterionEvaluationStatus.REQUIRES_MORE_INFO:
+        return OriginEvidenceRequirementStatus.MISSING
+    return OriginEvidenceRequirementStatus.NOT_APPLICABLE
+
+
+def _find_criterion_result(
+    evaluation: DeterministicOriginEvaluationResult,
+    criterion_type: PsrCriterionType,
+    alternative_index: int | None,
+) -> CriterionEvaluation | None:
+    for result in evaluation.criterion_results:
+        if result.criterion_type != criterion_type:
+            continue
+        if result.alternative_index == alternative_index:
+            return result
+    if alternative_index is not None:
+        for result in evaluation.criterion_results:
+            if result.criterion_type == criterion_type and result.alternative_index is None:
+                return result
+    return None
+
+
+def _passing_alternative_indexes(
+    evaluation: DeterministicOriginEvaluationResult,
+) -> list[int]:
+    passing_indexes: list[int] = []
+    if evaluation.status != DeterministicOriginStatus.LIKELY_QUALIFIES:
+        return passing_indexes
+
+    for alternative in evaluation.parsed_alternatives:
+        tolerance_passed = _tolerance_passed_for_alternative(
+            evaluation,
+            alternative.alternative_index,
+        )
+        alternative_passed = True
+        for condition in alternative.conditions:
+            result = _find_criterion_result(
+                evaluation,
+                condition.criterion_type,
+                alternative.alternative_index,
+            )
+            if result is not None and result.status == CriterionEvaluationStatus.PASSED:
+                continue
+            if (
+                result is not None
+                and result.status == CriterionEvaluationStatus.FAILED
+                and tolerance_passed
+            ):
+                continue
+            alternative_passed = False
+            break
+        if alternative_passed:
+            passing_indexes.append(alternative.alternative_index)
+    return passing_indexes
+
+
+def _psr_condition_blocks_claim(
+    evaluation: DeterministicOriginEvaluationResult,
+    condition: ParsedPsrCondition,
+    alternative_index: int,
+    criterion_result: CriterionEvaluation | None,
+    passing_alternative_indexes: list[int],
+) -> bool:
+    if evaluation.status != DeterministicOriginStatus.LIKELY_QUALIFIES:
+        return True
+    if passing_alternative_indexes and alternative_index not in passing_alternative_indexes:
+        return False
+    return not (
+        criterion_result is not None
+        and criterion_result.status == CriterionEvaluationStatus.FAILED
+        and condition.criterion_type in _TARIFF_SHIFT_TYPES | _PROCESS_TYPES
+        and _tolerance_passed_for_alternative(evaluation, alternative_index)
+    )
+
+
+def _tolerance_blocks_claim(
+    evaluation: DeterministicOriginEvaluationResult,
+    alternative_index: int | None,
+    passing_alternative_indexes: list[int],
+) -> bool:
+    if evaluation.status != DeterministicOriginStatus.LIKELY_QUALIFIES:
+        return True
+    if alternative_index is None or not passing_alternative_indexes:
+        return True
+    return alternative_index in passing_alternative_indexes
+
+
+def _tolerance_passed_for_alternative(
+    evaluation: DeterministicOriginEvaluationResult,
+    alternative_index: int,
+) -> bool:
+    return any(
+        result.criterion_type == PsrCriterionType.TOLERANCE
+        and result.alternative_index == alternative_index
+        and result.status == CriterionEvaluationStatus.PASSED
+        for result in evaluation.criterion_results
+    )
+
+
+def _condition_label(criterion_type: PsrCriterionType) -> str:
+    labels = {
+        PsrCriterionType.WHOLLY_OBTAINED: "Wholly obtained criterion",
+        PsrCriterionType.CC: "Change of chapter PSR",
+        PsrCriterionType.CTH: "Change of tariff heading PSR",
+        PsrCriterionType.CTSH: "Change of tariff subheading PSR",
+        PsrCriterionType.MAX_NOM: "Maximum non-originating materials PSR",
+        PsrCriterionType.VALUE_ADDED: "Value-added content PSR",
+        PsrCriterionType.SPECIFIC_PROCESS: "Specific manufacturing process PSR",
+        PsrCriterionType.TEXTILE_PROCESS: "Textile processing PSR",
+        PsrCriterionType.UNSUPPORTED: "Unsupported PSR text",
+    }
+    return labels.get(criterion_type, f"{criterion_type.value} requirement")
+
+
+def _prompt_for_condition(criterion_type: PsrCriterionType) -> str:
+    if criterion_type in _TARIFF_SHIFT_TYPES:
+        return "Provide a complete BOM with HS codes for all non-originating input materials."
+    if criterion_type in _VALUE_TYPES:
+        return "Provide EXW value plus values for all non-originating input materials."
+    if criterion_type in _PROCESS_TYPES:
+        return "Provide manufacturing notes showing the process required by the PSR."
+    if criterion_type == PsrCriterionType.WHOLLY_OBTAINED:
+        return "Confirm whether the finished product is wholly obtained."
+    if criterion_type == PsrCriterionType.UNSUPPORTED:
+        return "Route this PSR text to manual legal review."
+    return "Provide the evidence needed for this origin rule requirement."
+
+
+def _condition_evidence_summary(
+    request: OriginEvidenceChecklistRequest,
+    criterion_type: PsrCriterionType,
+) -> str:
+    if criterion_type in _TARIFF_SHIFT_TYPES:
+        return _tariff_shift_evidence_summary(request)
+    if criterion_type in _VALUE_TYPES:
+        return _value_evidence_summary(request)
+    if criterion_type in _PROCESS_TYPES:
+        return _manufacturing_evidence_summary(request)
+    if criterion_type == PsrCriterionType.WHOLLY_OBTAINED:
+        value = request.evaluation_request.is_wholly_obtained
+        return "Wholly obtained status: missing." if value is None else f"Wholly obtained status: {value}."
+    if criterion_type == PsrCriterionType.UNSUPPORTED:
+        return "Rule text is outside deterministic coverage."
+    return ""
+
+
+def _tariff_shift_evidence_summary(request: OriginEvidenceChecklistRequest) -> str:
+    non_originating_materials = _non_originating_materials(request.evaluation_request.materials)
+    hs_codes = _material_and_input_hs_codes(request)
+    hs_summary = ", ".join(hs_codes) if hs_codes else "none supplied"
+    completeness = "complete" if request.evaluation_request.bom_complete else "incomplete"
+    return (
+        f"BOM is {completeness}; {len(non_originating_materials)} non-originating "
+        f"materials; input HS codes: {hs_summary}."
+    )
+
+
+def _value_evidence_summary(request: OriginEvidenceChecklistRequest) -> str:
+    product_value = request.evaluation_request.product_value
+    non_originating_value = _sum_known_values(
+        _non_originating_materials(request.evaluation_request.materials)
+    )
+    product_text = "missing" if product_value is None else str(product_value)
+    material_text = "missing" if non_originating_value is None else str(non_originating_value)
+    return (
+        f"Finished-product value: {product_text}; "
+        f"non-originating material value: {material_text}."
+    )
+
+
+def _manufacturing_evidence_summary(request: OriginEvidenceChecklistRequest) -> str:
+    operations = [
+        operation.strip()
+        for operation in request.evaluation_request.manufacturing_operations
+        if operation.strip()
+    ]
+    if not operations:
+        return "No manufacturing notes supplied."
+    return f"{len(operations)} manufacturing operation(s) supplied."
+
+
+def _supplier_evidence_summary(materials: list[OriginMaterial]) -> str:
+    if not materials:
+        return "No originating or cumulated input materials supplied."
+    labels = ", ".join(_material_label(material) for material in materials)
+    return f"Supplier declarations required for: {labels}."
+
+
+def _proof_evidence_summary(request: OriginEvidenceChecklistRequest) -> str:
+    if request.proof_of_origin_available is False:
+        return "Proof of origin marked absent."
+    if request.proof_of_origin_available is None:
+        return "Proof of origin availability not supplied."
+    proof_type = request.proof_of_origin_type or "type missing"
+    return f"Proof of origin supplied: {proof_type}."
+
+
+def _transport_evidence_summary(request: OriginEvidenceChecklistRequest) -> str:
+    if request.direct_transport is True:
+        return "Direct transport/non-alteration confirmed."
+    if request.direct_transport is False:
+        return "Direct transport/non-alteration not satisfied."
+    if request.direct_transport_evidence:
+        return f"{len(request.direct_transport_evidence)} transport evidence item(s) need confirmation."
+    return "No direct transport evidence supplied."
+
+
+def _has_complete_bom(request: OriginEvidenceChecklistRequest) -> bool:
+    return request.evaluation_request.bom_complete and bool(
+        request.evaluation_request.materials or request.input_hs_codes
+    )
+
+
+def _has_input_hs_codes_for_materials(
+    request: OriginEvidenceChecklistRequest,
+    criterion_type: PsrCriterionType,
+) -> bool:
+    prefix_length = _tariff_shift_prefix_length(criterion_type)
+    non_originating_materials = _non_originating_materials(request.evaluation_request.materials)
+    if not non_originating_materials:
+        return bool(request.input_hs_codes or request.evaluation_request.materials)
+    return all(
+        material.hs_code is not None and len(material.hs_code) >= prefix_length
+        for material in non_originating_materials
+    )
+
+
+def _has_exw_value(request: OriginEvidenceChecklistRequest) -> bool:
+    value = request.evaluation_request.product_value
+    return value is not None and value > 0 and request.evaluation_request.value_basis == "exw"
+
+
+def _has_material_values(request: OriginEvidenceChecklistRequest) -> bool:
+    non_originating_materials = _non_originating_materials(request.evaluation_request.materials)
+    return all(material.value is not None for material in non_originating_materials)
+
+
+def _has_manufacturing_notes(request: OriginEvidenceChecklistRequest) -> bool:
+    return any(
+        operation.strip()
+        for operation in request.evaluation_request.manufacturing_operations
+    )
+
+
+def _supplier_declarations_available(request: OriginEvidenceChecklistRequest) -> bool:
+    if request.supplier_declarations_available is not None:
+        return request.supplier_declarations_available
+    claim = request.evaluation_request.cumulation
+    return bool(claim is not None and claim.applied and claim.supplier_declarations_available)
+
+
+def _cumulation_claimed(request: OriginEvidenceChecklistRequest) -> bool:
+    claim = request.evaluation_request.cumulation
+    return bool(claim is not None and claim.applied)
+
+
+def _accepted_proofs(request: OriginEvidenceChecklistRequest) -> list[str]:
+    if request.accepted_proofs:
+        return list(request.accepted_proofs)
+    agreement_slug = request.evaluation_request.agreement_slug
+    if not agreement_slug:
+        return []
+    rules = get_agreement_rules(agreement_slug)
+    if rules is None:
+        return []
+    return [proof.value for proof in rules.proof_requirements.accepted_proofs]
+
+
+def _accepted_proofs_hint(accepted_proofs: list[str]) -> str:
+    if not accepted_proofs:
+        return ""
+    return f" ({', '.join(accepted_proofs)})"
+
+
+def _proof_type_matches(proof_type: str, accepted_proofs: list[str]) -> bool:
+    proof_key = _proof_key(proof_type)
+    accepted_keys = {_proof_key(value) for value in accepted_proofs}
+    if proof_key in accepted_keys:
+        return True
+    statement_keys = {
+        "statementonorigin",
+        "originstatement",
+        "statementoninvoice",
+        "origindeclaration",
+    }
+    if proof_key in statement_keys and accepted_keys & statement_keys:
+        return True
+    if proof_key == "eur1" and "eur1" in accepted_keys:
+        return True
+    return proof_key == "eurmed" and "eurmed" in accepted_keys
+
+
+def _proof_key(value: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", value.lower())
+
+
+def _build_missing_prompts(
+    request: OriginEvidenceChecklistRequest,
+    checklist_items: list[OriginEvidenceChecklistItem],
+) -> list[OriginMissingFieldPrompt]:
+    requirement_ids_by_field: dict[OriginEvidenceField, list[str]] = {}
+    for item in checklist_items:
+        if item.status != OriginEvidenceRequirementStatus.MISSING:
+            continue
+        for field in item.missing_fields:
+            requirement_ids_by_field.setdefault(field, [])
+            requirement_ids_by_field[field].append(item.requirement_id)
+
+    return [
+        OriginMissingFieldPrompt(
+            field=field,
+            prompt=_prompt_for_field(field, request),
+            requirement_ids=_dedupe(requirement_ids),
+        )
+        for field, requirement_ids in requirement_ids_by_field.items()
+    ]
+
+
+def _prompt_for_field(
+    field: OriginEvidenceField,
+    request: OriginEvidenceChecklistRequest,
+) -> str:
+    prompts = {
+        OriginEvidenceField.PRODUCT_HS_CODE: "Provide the finished-product HS/CN/TARIC code.",
+        OriginEvidenceField.WHOLLY_OBTAINED_STATUS: "Confirm whether the goods are wholly obtained.",
+        OriginEvidenceField.BOM_COMPONENTS: (
+            "Provide a complete BOM with component descriptions, origin status, "
+            "HS codes, and values."
+        ),
+        OriginEvidenceField.INPUT_HS_CODES: (
+            "Provide HS codes for every non-originating input material used in production."
+        ),
+        OriginEvidenceField.MATERIAL_VALUES: (
+            "Provide values for all non-originating input materials on the same basis as EXW."
+        ),
+        OriginEvidenceField.EXW_VALUE: "Provide the finished product EXW value.",
+        OriginEvidenceField.TOTAL_WEIGHT: (
+            "Provide finished-product and input-material weights for the textile tolerance check."
+        ),
+        OriginEvidenceField.MANUFACTURING_NOTES: (
+            "Provide manufacturing notes showing processing steps, production location, "
+            "and whether operations go beyond minimal processing."
+        ),
+        OriginEvidenceField.SUPPLIER_DECLARATION: (
+            "Provide supplier declarations for originating or cumulated input materials."
+        ),
+        OriginEvidenceField.PROOF_OF_ORIGIN: (
+            f"Provide accepted proof of origin{_accepted_proofs_hint(_accepted_proofs(request))}."
+        ),
+        OriginEvidenceField.DIRECT_TRANSPORT: (
+            "Provide direct transport or non-alteration evidence such as a through "
+            "bill of lading or customs control certificate."
+        ),
+        OriginEvidenceField.MANUAL_LEGAL_REVIEW: (
+            "Route the unsupported product-specific rule to manual legal review."
+        ),
+    }
+    return prompts[field]
+
+
+def _claim_preference_state(
+    evaluation: DeterministicOriginEvaluationResult,
+    checklist_items: list[OriginEvidenceChecklistItem],
+) -> bool | None:
+    if evaluation.status == DeterministicOriginStatus.LIKELY_DOES_NOT_QUALIFY:
+        return False
+    if any(
+        item.blocking and item.status == OriginEvidenceRequirementStatus.FAILED
+        for item in checklist_items
+    ):
+        return False
+    if evaluation.status == DeterministicOriginStatus.LIKELY_QUALIFIES and all(
+        item.status in _READY_STATUSES for item in checklist_items if item.blocking
+    ):
+        return True
+    return None
+
+
+def _non_originating_materials(materials: list[OriginMaterial]) -> list[OriginMaterial]:
+    return [
+        material
+        for material in materials
+        if material.origin_status == MaterialOriginStatus.NON_ORIGINATING
+    ]
+
+
+def _material_and_input_hs_codes(request: OriginEvidenceChecklistRequest) -> list[str]:
+    material_codes = [
+        material.hs_code
+        for material in request.evaluation_request.materials
+        if material.hs_code is not None
+    ]
+    return _dedupe(material_codes + request.input_hs_codes)
+
+
+def _sum_known_values(materials: list[OriginMaterial]) -> Decimal | None:
+    values = [material.value for material in materials]
+    if any(value is None for value in values):
+        return None
+    return sum((value for value in values if value is not None), Decimal("0"))
+
+
+def _tariff_shift_prefix_length(criterion_type: PsrCriterionType) -> int:
+    if criterion_type == PsrCriterionType.CC:
+        return 2
+    if criterion_type == PsrCriterionType.CTH:
+        return 4
+    return 6
+
+
+def _material_label(material: OriginMaterial) -> str:
+    parts = [
+        material.description.strip(),
+        f"HS {material.hs_code}" if material.hs_code else "",
+        material.origin_country or "",
+    ]
+    label = " / ".join(part for part in parts if part)
+    return label or "unnamed material"
+
+
+def _digits_only(value: str) -> str:
+    return re.sub(r"\D", "", value)
+
+
+def _dedupe(values: list[str]) -> list[str]:
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        text = value.strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        deduped.append(text)
+    return deduped
+
+
+def _dedupe_fields(values: list[OriginEvidenceField]) -> list[OriginEvidenceField]:
+    deduped: list[OriginEvidenceField] = []
+    seen: set[OriginEvidenceField] = set()
+    for value in values:
+        if value in seen:
+            continue
+        seen.add(value)
+        deduped.append(value)
+    return deduped
+
+
+__all__ = [
+    "OriginEvidenceChecklistItem",
+    "OriginEvidenceChecklistRequest",
+    "OriginEvidenceChecklistResult",
+    "OriginEvidenceField",
+    "OriginEvidenceRequirementKind",
+    "OriginEvidenceRequirementStatus",
+    "OriginMissingFieldPrompt",
+    "build_origin_evidence_checklist",
+]
