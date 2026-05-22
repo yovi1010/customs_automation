@@ -522,14 +522,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-039",
         title="Valuation method cascade review surface",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Expose the UCC Article 70-74 cascade in the UI with required data, "
             "fallback reasons, additions, deductions, currency rate, incoterm logic, "
             "related-party checks, assists, royalties, and manual method D/E/F inputs."
         ),
-        notes="Worktree created for the next parallel implementation wave; focus is a transparent cascade review surface.",
+        notes="PR #239 exposes the UCC Article 70-74 cascade review state across valuation and batch surfaces.",
         branch="ticket-SPR-039",
     ),
     SprintTask(
