@@ -484,13 +484,13 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-036",
         title="Human approval and role controls",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Introduce explicit reviewer roles and approval states for prepared, "
             "reviewed, approved, blocked, superseded, and filed decisions."
         ),
-        notes="Next sprint active lane; define human reviewer roles and approval states.",
+        notes="PR #241 opened; shared human reviewer roles, approval states, and transition controls are ready for review.",
         branch="ticket-SPR-036",
     ),
     SprintTask(
@@ -625,14 +625,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-047",
         title="Model-cost and latency guardrails",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Add per-workflow latency and cost estimates, cache reuse, local retrieval "
             "fallbacks, batch rate limiting visibility, and clear warnings when live "
             "web/LLM lookups are disabled."
         ),
-        notes="Next sprint active lane; add predictable cost, latency, and fallback guardrails.",
+        notes="PR #240 opened; typed cost, latency, cache, fallback, and batch rate-limit guardrails are ready for review.",
         branch="ticket-SPR-047",
     ),
     SprintTask(
