@@ -132,14 +132,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-010",
         title="Rebuild production content from TARIC state",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Emit official_measures.json, rebuild content.db, refresh manifest counts, and "
             "generate diagnostics from the normalized TARIC baseline plus replayed deltas."
         ),
-        notes="PR #244 opened; production content rebuild tooling and validation are ready for review.",
-        branch="ticket-SPR-010",
+        notes="Merged in PR #244; production content rebuild tooling and validation are in master.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-011",
@@ -446,15 +446,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-033",
         title="Product master and decision history",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Add persistent product records with prior classifications, origin "
             "determinations, valuation notes, evidence attachments, reviewer signoff, "
             "validity dates, and change history."
         ),
-        notes="PR #242 opened; product master persistence and decision history contracts are ready for review.",
-        branch="ticket-SPR-033",
+        notes="Merged in PR #242; product master persistence and decision history contracts are in master.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-034",
@@ -496,15 +496,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-037",
         title="Batch review queue filters and assignments",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Add queue filters for low confidence, blocked regulatory risk, missing "
             "origin proof, missing valuation data, duplicate products, assigned owner, "
             "and approval status."
         ),
-        notes="Next sprint active lane; improve queue filters and assignment workflow.",
-        branch="ticket-SPR-037",
+        notes="Merged in PR #246; batch queue issue, owner, and approval filters are in master.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-038",
@@ -769,7 +769,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-056",
         title="Ideal flow step 6: origin preference determination",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Evaluate preferential origin per line using agreement selection, source "
@@ -778,15 +778,15 @@ SPRINT_TASKS: list[SprintTask] = [
             "evidence states with treaty citations."
         ),
         notes=(
-            "PR #243 opened; deterministic declaration origin preference evaluation is "
-            "ready for review."
+            "Merged in PR #243; deterministic declaration origin preference evaluation is "
+            "in master."
         ),
-        branch="ticket-SPR-056",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-057",
         title="Ideal flow step 7: valuation and duty worksheet",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Create a declaration valuation worksheet that applies the UCC Article 70-74 "
@@ -795,10 +795,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "expressions, and reviewer overrides per line and shipment."
         ),
         notes=(
-            "PR #245 opened; declaration valuation worksheet and batch adapter are "
-            "ready for review."
+            "Merged in PR #245; declaration valuation worksheet and batch adapter are "
+            "in master."
         ),
-        branch="ticket-SPR-057",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-058",
