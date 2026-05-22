@@ -295,14 +295,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-022",
         title="Replay TARIC daily deltas into current state",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Apply daily TARIC publication actions in chronological order on top of "
             "the baseline so INSERT, UPDATE, end-date, and delete-like rows produce "
             "one queryable current-state content bundle."
         ),
-        notes="Worktree created for the next parallel implementation wave; daily ZIP replay will build current TARIC state.",
+        notes="PR #238 replays TARIC daily publication actions into a queryable current-state content bundle.",
         branch="ticket-SPR-022",
     ),
     SprintTask(
