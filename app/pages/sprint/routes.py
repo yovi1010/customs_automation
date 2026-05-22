@@ -735,7 +735,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-054",
         title="Ideal flow step 4: classify lines with reviewer workbench",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Run classification per normalized line, show candidate TARIC codes with "
@@ -744,8 +744,8 @@ SPRINT_TASKS: list[SprintTask] = [
             "advance to declaration approval."
         ),
         notes=(
-            "Worktree created for the next parallel implementation wave; reviewer workbench "
-            "should make classification reasoning faster to verify than manual review."
+            "PR #236 adds the typed declaration classification workbench, reviewer "
+            "approval gate, and batch detail-panel review surface."
         ),
         branch="ticket-SPR-054",
     ),
