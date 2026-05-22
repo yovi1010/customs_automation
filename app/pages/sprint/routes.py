@@ -340,7 +340,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-025",
         title="Rules-of-origin deterministic evaluator",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Add a deterministic evaluator for common PSR forms: wholly obtained, "
@@ -348,7 +348,7 @@ SPRINT_TASKS: list[SprintTask] = [
             "specific processing, textile rules, tolerances, cumulation, and "
             "insufficient operations."
         ),
-        notes="Worktree created for the next parallel implementation wave; deterministic checks will complement RAG citations.",
+        notes="PR #237 adds typed deterministic PSR checks for origin qualification and review gating.",
         branch="ticket-SPR-025",
     ),
     SprintTask(
