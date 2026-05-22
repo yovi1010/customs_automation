@@ -459,14 +459,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-034",
         title="Regulatory change impact monitor",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Compare new TARIC, BTI, ECJ, CN note, and origin treaty content against "
             "stored product decisions and flag items that need re-review."
         ),
-        notes="Implementation started; compare content-version changes against stored product decisions and re-review triggers.",
-        branch="ticket-SPR-034",
+        notes="Merged in PR #254; regulatory content change impacts can now flag stored product decisions for re-review.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-035",
@@ -586,15 +586,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-044",
         title="Operational landing dashboard",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Replace the simple mode picker with an operations dashboard showing "
             "open review items, blocked risks, recent decisions, content version, "
             "coverage warnings, and entry points into investigation and batch queues."
         ),
-        notes="Implementation started; replace the landing picker with an operational dashboard entry surface.",
-        branch="ticket-SPR-044",
+        notes="Merged in PR #255; landing now shows the operational dashboard with review, risk, decision, content, and coverage signals.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-045",
@@ -820,7 +820,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-059",
         title="Ideal flow step 9: human approval and exception queue",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Implement reviewer queues for prepared, needs-info, blocked, approved, "
@@ -829,15 +829,15 @@ SPRINT_TASKS: list[SprintTask] = [
             "and final declaration readiness."
         ),
         notes=(
-            "Implementation started; build reviewer queue contracts over completeness, "
-            "audit-pack, waiver, and signoff evidence."
+            "Merged in PR #253; declaration approval queues now derive lanes and "
+            "required signoffs from completeness and approval records."
         ),
-        branch="ticket-SPR-059",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-060",
         title="Ideal flow step 10: declaration-ready export",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Generate declaration-ready exports including Excel, CSV, audit JSON, broker "
@@ -846,10 +846,10 @@ SPRINT_TASKS: list[SprintTask] = [
             "decisions, and unresolved assumptions."
         ),
         notes=(
-            "Implementation started; generate declaration-ready exports from completeness, "
-            "approval, and evidence-pack inputs."
+            "Merged in PR #256; declaration-ready CSV, XLSX, audit JSON, EUCDM maps, "
+            "SAD/CDS shapes, evidence dossiers, and broker handoff packages are in master."
         ),
-        branch="ticket-SPR-060",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-061",
