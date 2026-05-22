@@ -5,6 +5,10 @@ from fasthtml.common import *
 
 from app.components.banner import responsibility_notice
 from app.i18n import t
+from app.pages.shared.citations import (
+    coerce_source_citation,
+    render_source_citation_card,
+)
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
     DocumentReconciler,
@@ -32,22 +36,33 @@ from customs_assistant.batch.review_queue import (
 from customs_assistant.core.config import get_config
 from customs_assistant.core.models import TaricMeasureRisk
 
+
 # Bootstrap Helper Components
-Card = lambda *c, **kwargs: Div(
-    *c,
-    cls=f"card {kwargs.get('cls', '')}",
-    **{k: v for k, v in kwargs.items() if k != "cls"},
-)
-CardHeader = lambda *c, **kwargs: Div(
-    *c,
-    cls=f"card-header {kwargs.get('cls', '')}",
-    **{k: v for k, v in kwargs.items() if k != "cls"},
-)
-CardBody = lambda *c, **kwargs: Div(
-    *c,
-    cls=f"card-body {kwargs.get('cls', '')}",
-    **{k: v for k, v in kwargs.items() if k != "cls"},
-)
+def Card(*c, **kwargs):
+    """Render a Bootstrap card wrapper."""
+    return Div(
+        *c,
+        cls=f"card {kwargs.get('cls', '')}",
+        **{k: v for k, v in kwargs.items() if k != "cls"},
+    )
+
+
+def CardHeader(*c, **kwargs):
+    """Render a Bootstrap card header wrapper."""
+    return Div(
+        *c,
+        cls=f"card-header {kwargs.get('cls', '')}",
+        **{k: v for k, v in kwargs.items() if k != "cls"},
+    )
+
+
+def CardBody(*c, **kwargs):
+    """Render a Bootstrap card body wrapper."""
+    return Div(
+        *c,
+        cls=f"card-body {kwargs.get('cls', '')}",
+        **{k: v for k, v in kwargs.items() if k != "cls"},
+    )
 
 
 def _is_duplicate_column_error(exc: Exception) -> bool:
@@ -142,13 +157,13 @@ def get_taric_url(taric_code: str | None, lang: str = "en") -> str | None:
 def _item_to_dict(item: object) -> dict[str, object]:
     """Return a typed dictionary for item-like objects used by FastHTML views."""
     if isinstance(item, dict):
-        return cast(dict[str, object], item)
+        return cast("dict[str, object]", item)
     model_dump = getattr(item, "model_dump", None)
     if callable(model_dump):
-        return cast(dict[str, object], model_dump())
+        return cast("dict[str, object]", model_dump())
     legacy_dict = getattr(item, "dict", None)
     if callable(legacy_dict):
-        return cast(dict[str, object], legacy_dict())
+        return cast("dict[str, object]", legacy_dict())
     return {}
 
 
@@ -163,6 +178,15 @@ def _string_list(value: object) -> list[str]:
     return [str(value)]
 
 
+def _object_list(value: object) -> list[object]:
+    """Normalize a scalar or iterable value into a list of objects."""
+    if value is None:
+        return []
+    if isinstance(value, list | tuple | set):
+        return list(value)
+    return [value]
+
+
 def _review_value_text(value: object) -> str:
     """Return a compact reviewer-facing text value."""
     if value is None:
@@ -171,6 +195,54 @@ def _review_value_text(value: object) -> str:
     if text.lower() in {"none", "null", "n/a"}:
         return ""
     return text
+
+
+def _render_batch_source_cards(
+    value: object,
+    *,
+    default_source_family: str,
+    default_title: str,
+    icon_cls: str = "bi-link-45deg",
+    official_url_or_path: str | None = None,
+    coverage_status: str | None = None,
+    confidence: float | str | None = None,
+) -> object | None:
+    """Render standardized source citation cards for batch detail surfaces.
+
+    Args:
+        value: Legacy string, mapping, model, or collection of citations.
+        default_source_family: Source family used when the citation omits one.
+        default_title: Title used when the citation omits one.
+        icon_cls: Bootstrap icon class used in each card header.
+        official_url_or_path: Optional source URL/path fallback.
+        coverage_status: Optional coverage status fallback.
+        confidence: Optional confidence fallback.
+
+    Returns:
+        FastHTML container with citation cards, or None when empty.
+    """
+
+    cards: list[object] = []
+    for item in _object_list(value):
+        card = coerce_source_citation(
+            item,
+            default_source_family=default_source_family,
+            default_title=default_title,
+            official_url_or_path=official_url_or_path,
+            coverage_status=coverage_status,
+            confidence=confidence,
+        )
+        if card is not None:
+            cards.append(render_source_citation_card(card, icon_cls=icon_cls))
+
+    if not cards:
+        return None
+
+    return Div(
+        *cards,
+        style="display:flex; flex-direction:column; gap:8px;",
+    )
+
 
 
 def _review_status_badge(status: object) -> object:
@@ -654,7 +726,7 @@ def WorkflowHeader(active_step="upload"):
     ]
     active_idx = next(i for i, (k, _) in enumerate(steps) if k == active_step)
     step_elements = []
-    for i, (key, label) in enumerate(steps):
+    for i, (_key, label) in enumerate(steps):
         if i == active_idx:
             dot_cls = "vibe-step-dot-active"
             text_cls = "vibe-step-text-active"
@@ -915,7 +987,11 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
     origin_flow_status = item_data.get("origin_flow_status")
     origin_reasoning = item_data.get("origin_reasoning")
     origin_evidence = _string_list(item_data.get("origin_evidence"))
-    origin_citations = _string_list(item_data.get("origin_citations"))
+    origin_citation_cards = _render_batch_source_cards(
+        item_data.get("origin_citations"),
+        default_source_family="origin_treaty",
+        default_title="Origin citation",
+    )
     missing_information = _string_list(item_data.get("missing_information"))
 
     if agreement_conditions_met is True or preference_eligible is True:
@@ -984,12 +1060,9 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
         ) if origin_evidence else None,
         Div(
             Div("Origin Citations", style=label_style),
-            Ul(
-                *[Li(item, style=value_style) for item in origin_citations],
-                style="padding-left:1rem; margin-bottom:0;",
-            ),
+            origin_citation_cards,
             style="margin-bottom:0;",
-        ) if origin_citations else None,
+        ) if origin_citation_cards else None,
         style="padding:1rem 0;",
     )
 
@@ -1467,9 +1540,15 @@ def ItemDetailPanel(
     origin_country = d.get("origin_country", "N/A")
     measure_risks = _measure_risks_from_data(d.get("measure_risks"))
     regulatory_warnings = [str(value) for value in d.get("regulatory_warnings", []) if value]
-    regulatory_citations = [str(value) for value in d.get("regulatory_citations", []) if value]
     taric_measures_url = get_taric_url(taric_code)
-    missing_information = [str(value) for value in d.get("missing_information", []) if value]
+    regulatory_citation_cards = _render_batch_source_cards(
+        d.get("regulatory_citations"),
+        default_source_family="taric_official_measures",
+        default_title="Regulatory citation",
+        icon_cls="bi-box-arrow-up-right",
+        official_url_or_path=taric_measures_url,
+        coverage_status="official" if taric_measures_url else None,
+    )
     valuation_cascade_review = _render_batch_valuation_cascade_review(
         d.get("valuation_cascade_review")
     )
@@ -1599,12 +1678,9 @@ def ItemDetailPanel(
                 style="padding-left:1rem; margin-bottom:0.5rem;",
             ) if regulatory_warnings and not measure_risks else P("No surfaced regulatory measures.", style="font-size:13px; color:#64748B; margin-bottom:0.5rem;") if not measure_risks else None,
             Div(
-                *[
-                    Div(citation, style="font-size:12px; color:#64748B; margin-bottom:0.25rem;")
-                    for citation in regulatory_citations
-                ],
+                regulatory_citation_cards,
                 style="margin-bottom:0.5rem;",
-            ) if regulatory_citations else None,
+            ) if regulatory_citation_cards else None,
             A(
                 "Open TARIC measures",
                 href=taric_measures_url,
@@ -2585,8 +2661,6 @@ def ReviewTable(
     is_complete = processed >= total and not is_progressive
     progress_pct = int((processed / max(total, 1)) * 100)
 
-    rows = _build_review_rows(job_id, items, active_idx=active_idx)
-
     poller = (
         Div(
             id="progress-poller",
@@ -3418,7 +3492,7 @@ window.__pdfViewers = window.__pdfViewers || {{}};
             var canvas = document.getElementById('pdf-canvas-' + fid);
             if (!canvas) {{ rendering = false; return; }}
             var ctx = canvas.getContext('2d');
-            // Render at display scale × dpr for crisp HiDPI output
+            // Render at display scale x dpr for crisp HiDPI output
             var scale = getScale() * dpr;
             var viewport = page.getViewport({{ scale: scale }});
             canvas.width = viewport.width;

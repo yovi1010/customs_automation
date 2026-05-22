@@ -6,6 +6,11 @@ from fasthtml.common import *
 
 from app.components.banner import responsibility_notice
 from app.i18n import t
+from app.pages.shared.citations import (
+    SourceCitationCard,
+    coerce_source_citation,
+    render_source_citation_card,
+)
 
 
 def get_taric_url(taric_code, lang="en"):
@@ -364,7 +369,7 @@ _TAB_WELCOME_COPY = {
 
 def WelcomeCard(tab: str = "classification", oob: bool = False):
     """Tab-aware welcome message rendered in the left chat panel."""
-    title, body, prompt = _TAB_WELCOME_COPY.get(
+    title, _body, prompt = _TAB_WELCOME_COPY.get(
         tab, _TAB_WELCOME_COPY["classification"]
     )
 
@@ -421,10 +426,8 @@ def ChatMessage(msg):
     if msg.get("data"):
         try:
             data = json.loads(msg["data"])
-        except:
-            pass
-
-    avatar_icon = "bi-person" if is_user else "bi-box-seam"
+        except (json.JSONDecodeError, TypeError):
+            data = None
 
     if is_welcome:
         return WelcomeCard()
@@ -545,7 +548,6 @@ def TabButton(label, icon_cls, active=False, url=None, target=None, swap=None):
         cls += " active"
     # Derive tab key from url (e.g. "/chat/tabs/classification" → "classification")
     tab_key = url.split("/")[-1] if url else "classification"
-    placeholder = _TAB_PLACEHOLDERS.get(tab_key, _TAB_PLACEHOLDERS["classification"])
     return Button(
         I(cls=f"bi {icon_cls}"),
         label,
@@ -884,55 +886,56 @@ def _compact_source_row(
     url=None,
     badge=None,
     icon_cls="bi-link-45deg",
+    source_family="source",
+    citation_anchor=None,
+    effective_date=None,
+    confidence=None,
+    coverage_status=None,
 ):
     """Render a compact citation/source row for result panels."""
     title_text = _present_text(title)
     detail_text = _present_text(detail)
     meta_text = _present_text(meta)
     url_text = _present_text(url)
-    badge_text = _present_text(badge)
 
     if not title_text and not detail_text:
         return None
 
-    title_el = (
-        A(
-            title_text,
-            href=url_text,
-            target="_blank",
-            rel="noopener",
-            cls="text-blue-700",
-        )
-        if url_text and title_text
-        else Span(title_text or "Source")
+    card = SourceCitationCard(
+        source_family=_present_text(source_family) or "source",
+        title=title_text or "Source",
+        citation_anchor=_present_text(citation_anchor) or meta_text or None,
+        effective_date=_present_text(effective_date) or None,
+        excerpt=detail_text or None,
+        confidence=confidence,
+        official_url_or_path=url_text or None,
+        coverage_status=_present_text(coverage_status) or _present_text(badge) or None,
     )
+    return render_source_citation_card(card, icon_cls=icon_cls)
 
-    return Div(
-        I(
-            cls=f"bi {icon_cls}",
-            style="color:#64748B; font-size:0.875rem; margin-top:0.125rem; flex-shrink:0;",
-        ),
-        Div(
-            Div(
-                title_el,
-                Span(
-                    badge_text,
-                    style=(
-                        "font-size:0.6875rem; font-weight:700; color:#1E40AF; "
-                        "background:#EFF6FF; border:1px solid #BFDBFE; "
-                        "border-radius:999px; padding:0.125rem 0.5rem; margin-left:0.5rem;"
-                    ),
-                )
-                if badge_text
-                else None,
-                style="font-weight:600; color:#0F172A; font-size:0.875rem; display:flex; align-items:center; flex-wrap:wrap; gap:0.25rem;",
-            ),
-            P(detail_text, cls="small text-muted mb-0") if detail_text else None,
-            P(meta_text, cls="small mb-0", style="color:#64748B;") if meta_text else None,
-            style="min-width:0;",
-        ),
-        style="display:flex; gap:0.75rem; padding:0.75rem 0; border-bottom:1px solid #E2E8F0;",
+
+def _source_card_from_value(
+    value,
+    *,
+    default_source_family,
+    default_title,
+    icon_cls="bi-link-45deg",
+    official_url_or_path=None,
+    coverage_status=None,
+    confidence=None,
+):
+    """Render a source card from a serialized citation value."""
+    card = coerce_source_citation(
+        value,
+        default_source_family=default_source_family,
+        default_title=default_title,
+        official_url_or_path=official_url_or_path,
+        coverage_status=coverage_status,
+        confidence=confidence,
     )
+    if card is None:
+        return None
+    return render_source_citation_card(card, icon_cls=icon_cls)
 
 
 def _source_section(title, content_id, rows, initially_open=False):
@@ -944,7 +947,7 @@ def _source_section(title, content_id, rows, initially_open=False):
     return CollapsibleSection(
         title,
         content_id,
-        Div(*filtered_rows, style="padding:0 1rem;"),
+        Div(*filtered_rows, style="padding:1rem;"),
         initially_open=initially_open,
     )
 
@@ -1192,8 +1195,11 @@ def _render_origin_citations(data, origin):
             _compact_source_row(
                 f"Origin corpus coverage: {agreement or 'Agreement'}",
                 detail="; ".join(detail_parts),
-                meta=status,
-                badge=status.upper() if status else None,
+                meta=agreement,
+                source_family="origin_corpus",
+                citation_anchor=coverage_report.get("agreement_slug") or agreement,
+                effective_date=coverage_report.get("effective_date"),
+                coverage_status=status,
                 icon_cls="bi-database-check",
             )
         )
@@ -1217,6 +1223,11 @@ def _render_origin_citations(data, origin):
                     )
                     if item
                 ),
+                source_family=article.get("source_family") or "origin_treaty",
+                citation_anchor=article.get("citation_anchor") or article_number,
+                effective_date=article.get("effective_date") or article.get("effective_from"),
+                coverage_status=article.get("coverage_status"),
+                confidence=article.get("confidence"),
                 icon_cls="bi-journal-text",
             )
         )
@@ -1232,7 +1243,11 @@ def _render_origin_citations(data, origin):
                 f"Product-specific rule (PSR): {label}",
                 detail=rule_text,
                 meta=agreement,
-                badge="PSR",
+                source_family=rule.get("source_family") or "origin_treaty",
+                citation_anchor=rule.get("citation_anchor") or label,
+                effective_date=rule.get("effective_date") or rule.get("effective_from"),
+                confidence=rule.get("confidence"),
+                coverage_status=rule.get("coverage_status"),
                 icon_cls="bi-diagram-3",
             )
         )
@@ -1261,6 +1276,15 @@ def _render_origin_citations(data, origin):
                     detail=" ".join(proof_parts),
                     meta=proof.get("article_ref") or proof.get("legal_basis") or proof.get("source"),
                     url=proof.get("url") or proof.get("source_url"),
+                    source_family=proof.get("source_family") or "origin_treaty",
+                    citation_anchor=(
+                        proof.get("citation_anchor")
+                        or proof.get("article_ref")
+                        or proof.get("legal_basis")
+                    ),
+                    effective_date=proof.get("effective_date") or proof.get("effective_from"),
+                    confidence=proof.get("confidence"),
+                    coverage_status=proof.get("coverage_status"),
                     icon_cls="bi-file-earmark-check",
                 )
             )
@@ -1269,6 +1293,7 @@ def _render_origin_citations(data, origin):
             _compact_source_row(
                 "Proof of origin requirements",
                 detail=f"Accepted: {', '.join(map(str, accepted_proofs))}.",
+                source_family="origin_treaty",
                 icon_cls="bi-file-earmark-check",
             )
         )
@@ -1309,34 +1334,44 @@ def _render_origin_citations(data, origin):
                 detail=transport_detail,
                 meta=transport_meta,
                 url=transport_url,
+                source_family=(
+                    direct_transport.get("source_family")
+                    if isinstance(direct_transport, dict)
+                    else "origin_treaty"
+                )
+                or "origin_treaty",
+                citation_anchor=(
+                    direct_transport.get("citation_anchor")
+                    if isinstance(direct_transport, dict)
+                    else transport_meta
+                )
+                or transport_meta,
+                effective_date=(
+                    direct_transport.get("effective_date")
+                    if isinstance(direct_transport, dict)
+                    else None
+                ),
+                confidence=(
+                    direct_transport.get("confidence")
+                    if isinstance(direct_transport, dict)
+                    else None
+                ),
+                coverage_status=(
+                    direct_transport.get("coverage_status")
+                    if isinstance(direct_transport, dict)
+                    else None
+                ),
                 icon_cls="bi-truck",
             )
         )
 
     for source_key in ("citations", "sources", "source_documents"):
         for citation in _as_list(origin_data.get(source_key)):
-            if isinstance(citation, str):
-                citation_rows.append(
-                    _compact_source_row("Citation", detail=citation, icon_cls="bi-link-45deg")
-                )
-                continue
-            if not isinstance(citation, dict):
-                continue
-            label = _present_text(
-                citation.get("title")
-                or citation.get("label")
-                or citation.get("source")
-            )
-            url = citation.get("url")
-            excerpt = citation.get("excerpt") or citation.get("text")
-            if not (label or _present_text(url) or _present_text(excerpt)):
-                continue
             citation_rows.append(
-                _compact_source_row(
-                    label or "Citation",
-                    detail=excerpt,
-                    meta=citation.get("article_ref") or citation.get("document") or citation.get("source_type"),
-                    url=url,
+                _source_card_from_value(
+                    citation,
+                    default_source_family="origin_treaty",
+                    default_title="Citation",
                     icon_cls="bi-link-45deg",
                 )
             )
@@ -1521,7 +1556,19 @@ def _render_regulatory_warnings_surface(
                 f"{category}: {label}",
                 detail=" ".join(detail_parts),
                 url=row_url,
-                badge=category,
+                source_family=_warning_field(warning, "source_family")
+                or "taric_official_measures",
+                citation_anchor=(
+                    _warning_field(warning, "citation_anchor")
+                    or _warning_field(warning, "regulation_oj_ref")
+                    or (f"measure type {measure_id}" if measure_id is not None else taric_code)
+                ),
+                effective_date=(
+                    _warning_field(warning, "effective_date")
+                    or _warning_field(warning, "valid_from")
+                ),
+                confidence=_warning_field(warning, "confidence"),
+                coverage_status=_warning_field(warning, "coverage_status") or severity,
                 icon_cls="bi-exclamation-triangle",
             )
         )
@@ -1566,6 +1613,10 @@ def _render_classification_sources(data, classification, taric_url):
                 "TARIC measures and nomenclature",
                 detail=f"EU TARIC source for {taric}.",
                 url=taric_url,
+                source_family="taric_official_measures",
+                citation_anchor=taric,
+                effective_date=c.get("effective_date") or c.get("taric_effective_date"),
+                coverage_status=c.get("coverage_status") or "official",
                 icon_cls="bi-box-arrow-up-right",
             )
         )
@@ -1576,6 +1627,9 @@ def _render_classification_sources(data, classification, taric_url):
             _compact_source_row(
                 "Legal notes used",
                 detail="; ".join(legal_notes[:5]),
+                source_family="classification_legal_note",
+                citation_anchor=legal_notes[0],
+                coverage_status="reviewed",
                 icon_cls="bi-journal-text",
             )
         )
@@ -1594,7 +1648,9 @@ def _render_classification_sources(data, classification, taric_url):
             _compact_source_row(
                 "BTI decisions",
                 detail=f"{len(bti_refs)} reference(s): {', '.join(ref_labels)}",
-                badge=str(len(bti_refs)),
+                source_family="bti_decision",
+                citation_anchor=", ".join(ref_labels),
+                coverage_status=f"{len(bti_refs)} references",
                 icon_cls="bi-file-earmark-text",
             )
         )
@@ -1613,27 +1669,20 @@ def _render_classification_sources(data, classification, taric_url):
             _compact_source_row(
                 "ECJ rulings",
                 detail=f"{len(ecj_rulings)} reference(s): {', '.join(case_labels)}",
-                badge=str(len(ecj_rulings)),
+                source_family="ecj_case_law",
+                citation_anchor=", ".join(case_labels),
+                coverage_status=f"{len(ecj_rulings)} references",
                 icon_cls="bi-bank",
             )
         )
 
     for source_key in ("citations", "sources"):
         for source in _as_list(c.get(source_key)):
-            if isinstance(source, str):
-                rows.append(_compact_source_row("Citation", detail=source))
-                continue
-            source_data = _as_dict(source)
-            if not source_data:
-                continue
             rows.append(
-                _compact_source_row(
-                    source_data.get("title")
-                    or source_data.get("label")
-                    or source_data.get("source")
-                    or "Citation",
-                    detail=source_data.get("excerpt") or source_data.get("text"),
-                    url=source_data.get("url"),
+                _source_card_from_value(
+                    source,
+                    default_source_family="classification_source",
+                    default_title="Citation",
                     icon_cls="bi-link-45deg",
                 )
             )
@@ -1651,6 +1700,10 @@ def _render_valuation_sources(data, valuation):
             _compact_source_row(
                 "UCC valuation method",
                 detail=method,
+                source_family="ucc_valuation",
+                citation_anchor=v.get("valuation_article") or method,
+                effective_date=v.get("effective_date") or v.get("ucc_effective_date"),
+                coverage_status=v.get("coverage_status") or "official",
                 icon_cls="bi-journal-check",
             )
         )
@@ -1664,6 +1717,11 @@ def _render_valuation_sources(data, valuation):
                 detail=f"Exchange rate used: {exchange_rate}."
                 + (f" Currency: {currency}." if currency else ""),
                 meta="ECB reference rate where available",
+                source_family="ecb_reference_rate",
+                citation_anchor=v.get("exchange_rate_source") or "ECB reference rate",
+                effective_date=v.get("exchange_rate_date"),
+                confidence=v.get("exchange_rate_confidence"),
+                coverage_status=v.get("exchange_rate_coverage_status"),
                 icon_cls="bi-currency-exchange",
             )
         )
@@ -1681,9 +1739,25 @@ def _render_valuation_sources(data, valuation):
                 "TARIC duty and measures",
                 detail=" ".join(duty_parts) or f"EU TARIC source for {taric_code}.",
                 url=get_taric_url(taric_code),
+                source_family="taric_official_measures",
+                citation_anchor=taric_code,
+                effective_date=v.get("taric_effective_date") or v.get("effective_date"),
+                confidence=v.get("duty_rate_confidence"),
+                coverage_status=v.get("taric_coverage_status") or "official",
                 icon_cls="bi-box-arrow-up-right",
             )
         )
+
+    for source_key in ("citations", "sources", "valuation_sources"):
+        for source in _as_list(v.get(source_key)):
+            rows.append(
+                _source_card_from_value(
+                    source,
+                    default_source_family="valuation_source",
+                    default_title="Valuation citation",
+                    icon_cls="bi-link-45deg",
+                )
+            )
 
     return _source_section("Valuation sources", "sec-valuation-sources", rows)
 
