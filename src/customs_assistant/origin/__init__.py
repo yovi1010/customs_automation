@@ -1,6 +1,22 @@
 """Origin determination components."""
 
 from customs_assistant.core.models import NonPreferentialResult, OriginFlowResult, OriginRequest
+from customs_assistant.origin.deterministic_evaluator import (
+    ApplicableTolerance,
+    CriterionEvaluation,
+    CriterionEvaluationStatus,
+    CumulationClaim,
+    DeterministicOriginEvaluationRequest,
+    DeterministicOriginEvaluationResult,
+    DeterministicOriginStatus,
+    MaterialOriginStatus,
+    OriginMaterial,
+    ParsedPsrAlternative,
+    ParsedPsrCondition,
+    PsrCriterionType,
+    evaluate_origin_deterministically,
+    parse_psr_rule,
+)
 from customs_assistant.origin.engine import OriginEngine, is_eu_turkey_customs_union
 from customs_assistant.origin.non_preferential_lite import determine_non_preferential_origin
 from customs_assistant.origin.rules_data import (
@@ -22,17 +38,31 @@ __all__ = [
     "PEM_PARALLEL_SLUGS",
     "PEM_PARALLEL_WARNING",
     "AgreementRules",
+    "ApplicableTolerance",
+    "CriterionEvaluation",
+    "CriterionEvaluationStatus",
+    "CumulationClaim",
     "CumulationType",
+    "DeterministicOriginEvaluationRequest",
+    "DeterministicOriginEvaluationResult",
+    "DeterministicOriginStatus",
+    "MaterialOriginStatus",
     "NonPreferentialResult",
     "OriginEngine",
     "OriginFlowResult",
+    "OriginMaterial",
     "OriginRequest",
+    "ParsedPsrAlternative",
+    "ParsedPsrCondition",
     "ProofOfOriginType",
+    "PsrCriterionType",
     "determine_non_preferential_origin",
+    "evaluate_origin_deterministically",
     "get_agreement_rules",
     "get_all_agreement_slugs",
     "get_cumulation_summary",
     "get_proof_summary",
     "get_tolerance_summary",
     "is_eu_turkey_customs_union",
+    "parse_psr_rule",
 ]
