@@ -21,6 +21,10 @@ from .declaration_origin import (
     DeclarationOriginRuleProvider,
     determine_declaration_origin_preference,
 )
+from .declaration_valuation import (
+    declaration_valuation_input_from_lines,
+    value_declaration_lines,
+)
 from .models import BatchJob, ConfidenceLevel, ItemStatus, JobStatus, ProcessedLineItem, UploadedInvoice
 from .ocr import DocumentExtractor
 from .origin import OcrDocumentFields, OriginBatchItemResult, OriginBatchProcessor, build_ocr_fields_from_context
@@ -55,5 +59,7 @@ __all__ = [
     "build_ocr_fields_from_context",
     "classify_declaration_line",
     "classify_declaration_lines",
+    "declaration_valuation_input_from_lines",
     "determine_declaration_origin_preference",
+    "value_declaration_lines",
 ]

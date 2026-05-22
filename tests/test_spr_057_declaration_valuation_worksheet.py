@@ -1,0 +1,334 @@
+"""Tests for SPR-057 declaration valuation and duty worksheets."""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from customs_assistant.batch.declaration_lines import NormalizedDeclarationLine
+from customs_assistant.batch.declaration_valuation import declaration_valuation_input_from_lines
+from customs_assistant.batch.models import BatchJob, ProcessedLineItem
+from customs_assistant.batch.valuation import BatchValuator
+from customs_assistant.core.duty_expression import DutyExpression, DutyType
+from customs_assistant.core.duty_service import DutyResult
+from customs_assistant.core.models import ValuationResult
+from customs_assistant.valuation.calculator import ValuationCalculator
+from customs_assistant.valuation.declaration_worksheet import (
+    DeclarationValuationLineInput,
+    DeclarationValuationReviewerOverride,
+    DeclarationValuationShipmentInput,
+    DeclarationValuationWorksheetInput,
+    build_declaration_valuation_worksheet,
+)
+from customs_assistant.valuation.models import Additions, Deductions
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+
+
+class FixedCurrencyService:
+    """Deterministic async currency service for worksheet tests."""
+
+    async def get_rate(self, currency: str, invoice_date: date) -> Decimal:
+        """Return a fixed ECB-style currency rate.
+
+        Args:
+            currency: Source currency.
+            invoice_date: Invoice date.
+
+        Returns:
+            Fixed exchange rate.
+        """
+
+        if currency == "USD":
+            return Decimal("1.1")
+        return Decimal("1")
+
+    async def to_eur(self, amount: Decimal, currency: str, invoice_date: date) -> Decimal:
+        """Convert an amount to EUR.
+
+        Args:
+            amount: Source amount.
+            currency: Source currency.
+            invoice_date: Invoice date.
+
+        Returns:
+            Converted EUR amount.
+        """
+
+        rate = await self.get_rate(currency, invoice_date)
+        return amount / rate
+
+
+class EmptyHistoricalRepository:
+    """Historical-goods repository fake that never returns fallback records."""
+
+    async def find_identical(self, criteria: object) -> object | None:
+        """Return no identical goods match.
+
+        Args:
+            criteria: Historical search criteria.
+
+        Returns:
+            None.
+        """
+
+        return None
+
+    async def find_similar(self, criteria: object) -> object | None:
+        """Return no similar goods match.
+
+        Args:
+            criteria: Historical search criteria.
+
+        Returns:
+            None.
+        """
+
+        return None
+
+
+class FixedDutyService:
+    """Duty service fake returning a configured duty result."""
+
+    def __init__(self, result: DutyResult) -> None:
+        """Initialize the fake duty service.
+
+        Args:
+            result: Duty result returned for every lookup.
+        """
+
+        self.result = result
+
+    async def get_duty_rate_with_warnings(
+        self,
+        taric_code: str,
+        origin_country: str,
+    ) -> DutyResult:
+        """Return the configured duty result.
+
+        Args:
+            taric_code: TARIC code.
+            origin_country: Origin country.
+
+        Returns:
+            Configured duty result.
+        """
+
+        return self.result
+
+
+def _orchestrator(duty_result: DutyResult) -> ValuationOrchestrator:
+    return ValuationOrchestrator(
+        calculator=ValuationCalculator(currency_service=FixedCurrencyService()),
+        historical_repo=EmptyHistoricalRepository(),
+        duty_service=FixedDutyService(duty_result),
+        llm_provider=object(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_worksheet_allocates_shipment_adjustments_and_reuses_cascade_review() -> None:
+    """Shipment valuation costs are allocated per line and surfaced with cascade review."""
+
+    worksheet = await build_declaration_valuation_worksheet(
+        DeclarationValuationWorksheetInput(
+            shipment=DeclarationValuationShipmentInput(
+                shipment_id="decl-057",
+                invoice_date=date(2026, 5, 20),
+                currency="USD",
+                incoterm="FOB",
+                freight_to_eu_border=Decimal("220.00"),
+                freight_internal_eu=Decimal("55.00"),
+                freight_split_detected=True,
+                insurance_cost=Decimal("22.00"),
+                additions=Additions(
+                    commissions=Decimal("33.00"),
+                    assists=Decimal("110.00"),
+                    royalties=Decimal("44.00"),
+                ),
+                deductions=Deductions(buying_commissions=Decimal("11.00")),
+                buyer_seller_related=True,
+                relationship_justified=True,
+            ),
+            lines=[
+                DeclarationValuationLineInput(
+                    line_id="decl-line-001",
+                    description="Laptop computer",
+                    invoice_value=Decimal("1100.00"),
+                    quantity=Decimal("10"),
+                    unit="pcs",
+                    taric_code="8471300000",
+                    origin_country="US",
+                ),
+                DeclarationValuationLineInput(
+                    line_id="decl-line-002",
+                    description="Docking station",
+                    invoice_value=Decimal("1100.00"),
+                    quantity=Decimal("10"),
+                    unit="pcs",
+                    taric_code="8473300000",
+                    origin_country="US",
+                ),
+            ],
+        ),
+        orchestrator=_orchestrator(DutyResult(rate=4.0)),
+    )
+
+    first_line = worksheet.lines[0]
+
+    assert worksheet.total_customs_value_eur == Decimal("2330.00")
+    assert first_line.valuation_result.customs_value == Decimal("1165.000")
+    assert first_line.currency_conversion.exchange_rate == Decimal("1.1")
+    assert first_line.cascade_review.selected_method_code == "A"
+    assert first_line.cascade_review.related_party.status == "present"
+    assert first_line.duty.duty_amount == Decimal("46.60")
+    assert first_line.duty.status == "calculated"
+    assert any(adjustment.key == "transport_to_border" and adjustment.amount == Decimal("110.00") for adjustment in first_line.additions)
+    assert any(adjustment.key == "insurance" and adjustment.amount == Decimal("11.00") for adjustment in first_line.additions)
+    assert any(adjustment.key == "assists" and adjustment.amount == Decimal("55.00") for adjustment in first_line.additions)
+    assert any(adjustment.key == "royalties" and adjustment.amount == Decimal("22.00") for adjustment in first_line.additions)
+    assert any(adjustment.key == "transport_internal_eu" and adjustment.amount == Decimal("27.50") for adjustment in first_line.deductions)
+    assert "customs value EUR 2330.00" in worksheet.summary
+
+
+@pytest.mark.asyncio
+async def test_worksheet_applies_reviewer_overrides_and_specific_duty_override() -> None:
+    """Reviewer overrides update valuation inputs and unblock manual specific-duty amount."""
+
+    specific_duty = DutyExpression(
+        duty_type=DutyType.SPECIFIC,
+        specific_amount=Decimal("203.3"),
+        specific_currency="EUR",
+        specific_unit="100 kg",
+        raw_text="203.3 EUR/100 kg",
+    )
+    worksheet = await build_declaration_valuation_worksheet(
+        DeclarationValuationWorksheetInput(
+            shipment=DeclarationValuationShipmentInput(
+                shipment_id="decl-057-specific",
+                invoice_date=date(2026, 5, 20),
+                buyer_seller_related=True,
+            ),
+            lines=[
+                DeclarationValuationLineInput(
+                    line_id="decl-line-001",
+                    description="Steel fasteners",
+                    invoice_value=Decimal("1000.00"),
+                    quantity=Decimal("200"),
+                    unit="kg",
+                    taric_code="7318150000",
+                    origin_country="CN",
+                )
+            ],
+            reviewer_overrides=[
+                DeclarationValuationReviewerOverride(
+                    override_id="ovr-related",
+                    scope="shipment",
+                    field_path="relationship_justified",
+                    value=True,
+                    reason="Transfer pricing study confirmed by reviewer.",
+                    reviewer="customs-reviewer",
+                ),
+                DeclarationValuationReviewerOverride(
+                    override_id="ovr-assist",
+                    scope="line",
+                    line_id="decl-line-001",
+                    field_path="additions.assists",
+                    value="55.00",
+                    reason="Buyer-supplied tooling allocated to this line.",
+                    reviewer="customs-reviewer",
+                ),
+                DeclarationValuationReviewerOverride(
+                    override_id="ovr-duty",
+                    scope="line",
+                    line_id="decl-line-001",
+                    field_path="duty_amount_override",
+                    value="25.00",
+                    reason="Reviewer calculated specific duty from net mass.",
+                    reviewer="customs-reviewer",
+                ),
+            ],
+        ),
+        orchestrator=_orchestrator(DutyResult(rate=-1.0, duty_expression=specific_duty)),
+    )
+
+    line = worksheet.lines[0]
+
+    assert worksheet.shipment.relationship_justified is True
+    assert line.valuation_input.additions.assists == Decimal("55.00")
+    assert line.cascade_review.related_party.status == "present"
+    assert line.duty.status == "calculated"
+    assert line.duty.overridden is True
+    assert line.duty.duty_amount == Decimal("25.00")
+    assert line.duty.duty_expression_text == "203.3 EUR/100 kg"
+    assert not any(action.action_id.endswith("manual_duty_required") for action in line.review_actions)
+    assert {override.override_id for override in line.reviewer_overrides} == {"ovr-assist", "ovr-duty"}
+
+
+def test_declaration_valuation_adapter_maps_normalized_lines() -> None:
+    """Normalized declaration lines convert into worksheet valuation inputs."""
+
+    worksheet_input = declaration_valuation_input_from_lines(
+        [
+            NormalizedDeclarationLine(
+                line_id="decl-line-001",
+                source_line_id="goods-001",
+                description="Citrus fruit",
+                quantity=100,
+                unit="kg",
+                value="1.850,00 EUR",
+                currency="EUR",
+                origin_country="MA",
+                hs_code="0805100000",
+            )
+        ],
+        DeclarationValuationShipmentInput(
+            shipment_id="decl-057-adapter",
+            invoice_date=date(2026, 5, 20),
+        ),
+    )
+
+    assert worksheet_input.lines[0].invoice_value == Decimal("1850.00")
+    assert worksheet_input.lines[0].taric_code == "0805100000"
+    assert worksheet_input.lines[0].origin_country == "MA"
+
+
+@pytest.mark.asyncio
+async def test_batch_valuator_attaches_declaration_valuation_line_worksheet() -> None:
+    """Batch valuation preserves a declaration valuation worksheet for real results."""
+
+    val_result = ValuationResult(
+        transaction_value=Decimal("1000"),
+        currency="EUR",
+        customs_value=Decimal("1000"),
+        valuation_method="Method A - Transaction Value",
+        duty_rate=Decimal("5"),
+        duty_amount=Decimal("50"),
+        total_landed_cost=Decimal("1050"),
+    )
+    orchestrator = MagicMock()
+    orchestrator.calculate = AsyncMock(return_value=val_result)
+    valuator = BatchValuator(orchestrator)
+
+    result = await valuator.valuate_item(
+        ProcessedLineItem(
+            line_number=1,
+            description="Laptop computer",
+            invoice_value=1000.0,
+            currency="EUR",
+            taric_code="8471300000",
+            origin_country="VN",
+            quantity=10,
+            unit="pcs",
+            declaration_evidence_ids=["ev-123"],
+        ),
+        job=BatchJob(job_id="decl-057-batch", trade_direction="import"),
+    )
+
+    assert result.declaration_valuation_worksheet is not None
+    assert result.declaration_valuation_worksheet.line_id == "batch-line-001"
+    assert result.declaration_valuation_worksheet.cascade_review.selected_method_code == "A"
+    assert result.declaration_valuation_worksheet.duty.duty_amount == Decimal("50.00")
+    assert result.declaration_valuation_worksheet.source_references == ["ev-123"]
