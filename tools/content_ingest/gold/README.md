@@ -45,16 +45,21 @@ python tools/content_ingest/gold/build_origin_vector_index.py `
   --content-db src/customs_assistant/data/regulatory_content/content.db `
   --manifest src/customs_assistant/data/regulatory_content/manifest.json `
   --output-dir src/customs_assistant/data/regulatory_content/origin-chroma `
+  --embedding-provider openai `
+  --embedding-model text-embedding-3-small `
   --replace
 ```
 
 The vector builder reads stable `origin_content_chunks.chunk_id` values and
 stores the full chunk text checksum as Chroma metadata. It updates
 `manifest.json` and the SQLite `content_manifest` row with the index path,
-directory checksum, and vector index version. Set
-`CUSTOMS_EMBEDDING_PROVIDER=openai` or `CUSTOMS_EMBEDDING_PROVIDER=ollama`
-before running it; when embeddings are disabled, runtime retrieval still uses
-exact rules and SQLite FTS.
+directory checksum, and vector index version. Choose
+`--embedding-provider openai` or `--embedding-provider ollama` for a one-off
+build, or set `CUSTOMS_EMBEDDING_PROVIDER=openai` /
+`CUSTOMS_EMBEDDING_PROVIDER=ollama` in the environment. For Ollama, pass
+`--embedding-model nomic-embed-text` and optionally `--ollama-base-url
+http://localhost:11434`. When embeddings are disabled, runtime retrieval still
+uses exact rules and SQLite FTS.
 
 If the vector index was built by another process, record its path and checksum
 while building the content bundle:

@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import os
 from abc import ABC, abstractmethod
-from typing import Sequence
+from typing import TYPE_CHECKING
 
 import httpx
 from openai import AsyncOpenAI
 
 from customs_assistant.core.config import EmbeddingProvider, get_config
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 
 class EmbeddingProviderError(RuntimeError):
@@ -21,10 +24,12 @@ class BaseEmbeddingProvider(ABC):
 
     Args:
         model: Embedding model identifier.
+        provider: Embedding provider family.
     """
 
-    def __init__(self, model: str) -> None:
+    def __init__(self, model: str, provider: EmbeddingProvider) -> None:
         self.model = model
+        self.provider = provider
 
     @abstractmethod
     async def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
@@ -38,30 +43,11 @@ class BaseEmbeddingProvider(ABC):
         """
 
 
-class DisabledEmbeddingProvider(BaseEmbeddingProvider):
-    """Embedding provider used when vector indexing is intentionally disabled."""
-
-    async def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
-        """Reject embedding requests with a clear configuration error.
-
-        Args:
-            texts: Text values to embed.
-
-        Raises:
-            EmbeddingProviderError: Always raised because embeddings are disabled.
-        """
-
-        raise EmbeddingProviderError(
-            "Embeddings are disabled. Set CUSTOMS_EMBEDDING_PROVIDER to openai "
-            "or ollama to build optional vector indexes."
-        )
-
-
 class OpenAIEmbeddingProvider(BaseEmbeddingProvider):
     """OpenAI embeddings implementation."""
 
     def __init__(self, model: str) -> None:
-        super().__init__(model)
+        super().__init__(model, EmbeddingProvider.OPENAI)
         self._client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
     async def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
@@ -87,7 +73,7 @@ class OllamaEmbeddingProvider(BaseEmbeddingProvider):
     """Ollama embedding implementation for local or Ollama-cloud-compatible hosts."""
 
     def __init__(self, model: str, base_url: str) -> None:
-        super().__init__(model)
+        super().__init__(model, EmbeddingProvider.OLLAMA)
         self.base_url = base_url.rstrip("/")
 
     async def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
@@ -116,16 +102,54 @@ class OllamaEmbeddingProvider(BaseEmbeddingProvider):
         return vectors
 
 
-def get_embedding_provider() -> BaseEmbeddingProvider:
+class DisabledEmbeddingProvider(BaseEmbeddingProvider):
+    """Embedding provider used when vector indexing is intentionally disabled."""
+
+    def __init__(self, model: str) -> None:
+        super().__init__(model, EmbeddingProvider.DISABLED)
+
+    async def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
+        """Reject embedding requests with a clear configuration error.
+
+        Args:
+            texts: Text values to embed.
+
+        Raises:
+            EmbeddingProviderError: Always raised because embeddings are disabled.
+        """
+
+        raise EmbeddingProviderError(
+            "Embeddings are disabled. Set CUSTOMS_EMBEDDING_PROVIDER to openai "
+            "or ollama to build optional vector indexes."
+        )
+
+
+def get_embedding_provider(
+    provider: EmbeddingProvider | str | None = None,
+    model: str | None = None,
+    ollama_base_url: str | None = None,
+) -> BaseEmbeddingProvider:
     """Return the configured async embedding provider.
+
+    Args:
+        provider: Optional provider override. Defaults to global config.
+        model: Optional model override. Defaults to global config.
+        ollama_base_url: Optional Ollama host override. Defaults to global config.
 
     Returns:
         Configured embedding provider. The default is a disabled provider.
     """
 
     config = get_config()
-    if config.embedding_provider == EmbeddingProvider.OPENAI:
-        return OpenAIEmbeddingProvider(config.embedding_model)
-    if config.embedding_provider == EmbeddingProvider.OLLAMA:
-        return OllamaEmbeddingProvider(config.embedding_model, config.ollama_base_url)
-    return DisabledEmbeddingProvider(config.embedding_model)
+    selected_provider = (
+        EmbeddingProvider(provider)
+        if provider is not None
+        else config.embedding_provider
+    )
+    selected_model = model or config.embedding_model
+    selected_ollama_base_url = ollama_base_url or config.ollama_base_url
+    if selected_provider == EmbeddingProvider.OPENAI:
+        return OpenAIEmbeddingProvider(selected_model)
+    if selected_provider == EmbeddingProvider.OLLAMA:
+        return OllamaEmbeddingProvider(selected_model, selected_ollama_base_url)
+    return DisabledEmbeddingProvider(selected_model)

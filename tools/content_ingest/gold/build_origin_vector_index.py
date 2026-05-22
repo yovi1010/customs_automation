@@ -19,7 +19,7 @@ from pydantic import BaseModel
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "src"))
 
-from customs_assistant.core.config import get_config  # noqa: E402
+from customs_assistant.core.config import EmbeddingProvider, get_config  # noqa: E402
 from customs_assistant.core.embedding_providers import (  # noqa: E402
     EmbeddingProviderError,
     get_embedding_provider,
@@ -110,6 +110,7 @@ class OriginVectorIndexBuildResult(BaseModel):
         index_checksum: Deterministic digest over files in the index directory.
         vector_index_version: Version label written to manifests.
         manifest_vector_index_path: Path value written to the content manifest.
+        embedding_provider: Embedding provider used to generate the index.
         embedding_model: Embedding model used by the configured provider.
     """
 
@@ -122,6 +123,7 @@ class OriginVectorIndexBuildResult(BaseModel):
     index_checksum: str
     vector_index_version: str
     manifest_vector_index_path: str | None
+    embedding_provider: str
     embedding_model: str
 
 
@@ -135,6 +137,9 @@ async def build_origin_vector_index(
     manifest_vector_index_path: str | Path | None = None,
     update_manifest: bool = True,
     replace: bool = False,
+    embedding_provider: EmbeddingProvider | str | None = None,
+    embedding_model: str | None = None,
+    ollama_base_url: str | None = None,
 ) -> OriginVectorIndexBuildResult:
     """Build a Chroma origin index from ``content.db`` chunks.
 
@@ -152,6 +157,9 @@ async def build_origin_vector_index(
         update_manifest: Whether to update ``manifest.json`` and the SQLite
             ``content_manifest`` row.
         replace: Whether to replace an existing non-empty output directory.
+        embedding_provider: Optional provider override: ``openai`` or ``ollama``.
+        embedding_model: Optional embedding model override.
+        ollama_base_url: Optional Ollama host override.
 
     Returns:
         Build result including index checksum and manifest path.
@@ -178,7 +186,11 @@ async def build_origin_vector_index(
     if not chunks:
         raise ValueError("No origin_content_chunks rows are available to index")
 
-    provider = get_embedding_provider()
+    provider = get_embedding_provider(
+        provider=embedding_provider,
+        model=embedding_model,
+        ollama_base_url=ollama_base_url,
+    )
     _prepare_index_dir(resolved_index_path, replace=replace)
 
     try:
@@ -214,6 +226,7 @@ async def build_origin_vector_index(
         chunks=chunks,
         chunk_manifest_checksum=chunk_manifest_checksum,
         vector_index_version=version,
+        embedding_provider=provider.provider.value,
         embedding_model=provider.model,
     )
     del collection
@@ -252,6 +265,7 @@ async def build_origin_vector_index(
         index_checksum=index_checksum,
         vector_index_version=version,
         manifest_vector_index_path=manifest_index_path if update_manifest else None,
+        embedding_provider=provider.provider.value,
         embedding_model=provider.model,
     )
 
@@ -311,6 +325,22 @@ def main() -> int:
         action="store_true",
         help="Replace an existing non-empty output directory",
     )
+    parser.add_argument(
+        "--embedding-provider",
+        choices=[EmbeddingProvider.OPENAI.value, EmbeddingProvider.OLLAMA.value],
+        help=(
+            "Embedding provider for this build. Defaults to "
+            "CUSTOMS_EMBEDDING_PROVIDER."
+        ),
+    )
+    parser.add_argument(
+        "--embedding-model",
+        help="Embedding model for this build. Defaults to CUSTOMS_EMBEDDING_MODEL.",
+    )
+    parser.add_argument(
+        "--ollama-base-url",
+        help="Ollama base URL for this build. Defaults to CUSTOMS_OLLAMA_BASE_URL.",
+    )
     args = parser.parse_args()
 
     result = asyncio.run(
@@ -324,6 +354,9 @@ def main() -> int:
             manifest_vector_index_path=args.manifest_vector_index_path,
             update_manifest=not args.no_manifest_update,
             replace=args.replace,
+            embedding_provider=args.embedding_provider,
+            embedding_model=args.embedding_model,
+            ollama_base_url=args.ollama_base_url,
         )
     )
     print(json.dumps(result.model_dump(mode="json"), indent=2, sort_keys=True))
@@ -399,6 +432,7 @@ def _write_index_manifest(
     chunks: Sequence[OriginVectorChunk],
     chunk_manifest_checksum: str,
     vector_index_version: str,
+    embedding_provider: str,
     embedding_model: str,
 ) -> None:
     payload = {
@@ -407,6 +441,7 @@ def _write_index_manifest(
         "chunk_manifest_checksum": chunk_manifest_checksum,
         "collection_name": collection_name,
         "content_db_path": str(content_db_path),
+        "embedding_provider": embedding_provider,
         "embedding_model": embedding_model,
         "id_strategy": "content.db chunk_id with full text checksum metadata",
         "vector_index_version": vector_index_version,

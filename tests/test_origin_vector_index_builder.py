@@ -24,7 +24,13 @@ if TYPE_CHECKING:
 class FakeEmbeddingProvider:
     """Deterministic embedding provider for unit tests."""
 
-    model = "fake-embedding-model"
+    def __init__(
+        self,
+        provider: builder.EmbeddingProvider = builder.EmbeddingProvider.OPENAI,
+        model: str = "fake-embedding-model",
+    ) -> None:
+        self.provider = provider
+        self.model = model
 
     async def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
         """Embed texts without external API calls.
@@ -232,10 +238,19 @@ async def test_build_origin_vector_index_updates_manifest_and_checksum(
     db_path, manifest_path = _create_origin_content_db(tmp_path)
     index_path = tmp_path / "origin-chroma"
     _install_fake_chroma(monkeypatch)
+    captured_provider_kwargs: dict[str, object] = {}
+
+    def fake_get_embedding_provider(**kwargs: object) -> FakeEmbeddingProvider:
+        captured_provider_kwargs.update(kwargs)
+        return FakeEmbeddingProvider(
+            provider=builder.EmbeddingProvider.OLLAMA,
+            model="nomic-embed-text",
+        )
+
     monkeypatch.setattr(
         builder,
         "get_embedding_provider",
-        lambda: FakeEmbeddingProvider(),
+        fake_get_embedding_provider,
     )
 
     result = await builder.build_origin_vector_index(
@@ -244,11 +259,21 @@ async def test_build_origin_vector_index_updates_manifest_and_checksum(
         manifest_path=manifest_path,
         batch_size=1,
         vector_index_version="test-vector-v1",
+        embedding_provider=builder.EmbeddingProvider.OLLAMA,
+        embedding_model="nomic-embed-text",
+        ollama_base_url="http://ollama.test:11434",
     )
 
     assert result.chunk_count == 2
     assert result.manifest_vector_index_path == "origin-chroma"
+    assert result.embedding_provider == builder.EmbeddingProvider.OLLAMA.value
+    assert result.embedding_model == "nomic-embed-text"
     assert result.index_checksum
+    assert captured_provider_kwargs == {
+        "provider": builder.EmbeddingProvider.OLLAMA,
+        "model": "nomic-embed-text",
+        "ollama_base_url": "http://ollama.test:11434",
+    }
     assert FakeClient.instances[0].collection_name == builder.ORIGIN_VECTOR_COLLECTION
     assert FakeClient.instances[0].collection.ids == [
         row.chunk_id for row in builder._load_origin_chunks(db_path)
@@ -262,6 +287,11 @@ async def test_build_origin_vector_index_updates_manifest_and_checksum(
     assert manifest["origin_vector_index_path"] == "origin-chroma"
     assert manifest["origin_vector_index_checksum"] == result.index_checksum
     assert manifest["origin_vector_index_version"] == "test-vector-v1"
+    sidecar_manifest = json.loads(
+        (index_path / builder.ORIGIN_VECTOR_INDEX_MANIFEST).read_text(encoding="utf-8")
+    )
+    assert sidecar_manifest["embedding_provider"] == builder.EmbeddingProvider.OLLAMA.value
+    assert sidecar_manifest["embedding_model"] == "nomic-embed-text"
 
     conn = sqlite3.connect(db_path)
     try:
