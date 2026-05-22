@@ -17,23 +17,26 @@ and generating a final `ValuationResult`.
 
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from enum import Enum
-from typing import Any, Literal, Optional, TypeAlias
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any, Literal, Optional, TypeAlias
 
 from pydantic import BaseModel, Field, computed_field
+
+if TYPE_CHECKING:
+    from customs_assistant.core.duty_expression import DutyExpression
 
 # ============================================================================
 # Enums
 # ============================================================================
 
 
-class ConfidenceLevel(str, Enum):
+class ConfidenceLevel(StrEnum):
     HIGH = "high"
     MEDIUM = "medium"
     LOW = "low"
 
 
-class SessionStage(str, Enum):
+class SessionStage(StrEnum):
     GREETING = "greeting"
     CLASSIFICATION = "classification"
     ECJ_SEARCH = "ecj_search"
@@ -42,7 +45,7 @@ class SessionStage(str, Enum):
     COMPLETE = "complete"
 
 
-class OriginSubStage(str, Enum):
+class OriginSubStage(StrEnum):
     """Sub-stages for conversational origin determination."""
 
     ASK_TARGET_MARKET = "ask_target_market"
@@ -57,7 +60,7 @@ class OriginSubStage(str, Enum):
     DETERMINE = "determine"
 
 
-class ValuationSubStage(str, Enum):
+class ValuationSubStage(StrEnum):
     """Sub-stages for conversational valuation."""
 
     ASK_VALUE = "ask_value"
@@ -496,7 +499,7 @@ class ContentQualityReport(BaseModel):
         return self.invalid_records + sum(1 for issue in self.issues if issue.severity == "blocked")
 
 
-class LLMProvider(str, Enum):
+class LLMProvider(StrEnum):
     OPENAI = "openai"
     DEEPSEEK = "deepseek"
     ANTHROPIC = "anthropic"
@@ -726,9 +729,9 @@ class OriginResult(BaseModel):
     agreement: str
 
     # ORIG-002: Tri-state status replacing the binary qualifies_preferential bool.
-    # "requires_more_info"        – critical data missing (BOM, input HS codes, EXW price)
-    # "likely_qualifies"          – evidence supports preferential origin
-    # "likely_does_not_qualify"   – manufacturing insufficient or PSR not met
+    # "requires_more_info"        - critical data missing (BOM, input HS codes, EXW price)
+    # "likely_qualifies"          - evidence supports preferential origin
+    # "likely_does_not_qualify"   - manufacturing insufficient or PSR not met
     status: Literal[
         "requires_more_info",
         "likely_qualifies",
@@ -1509,6 +1512,179 @@ class ValuationBreakdown(BaseModel):
     steps: list[ValuationStep] = Field(default_factory=list)
 
 
+LandedCostStatus: TypeAlias = Literal["final", "provisional", "blocked"]
+DutyRateSourceType: TypeAlias = Literal["taric_service", "not_attempted", "unavailable"]
+DutyRateUnit: TypeAlias = Literal["percent", "specific_or_compound", "unknown"]
+DutyExpressionParseStatus: TypeAlias = Literal[
+    "ad_valorem_rate",
+    "parsed_ad_valorem",
+    "parsed_specific",
+    "parsed_compound",
+    "unparsed",
+    "not_available",
+    "not_required",
+]
+ExchangeRateSourceType: TypeAlias = Literal["ecb", "not_applicable", "unavailable"]
+RateChoiceBasis: TypeAlias = Literal["mfn", "preferential", "quota", "unknown"]
+
+
+class DutyRateSourceReport(BaseModel):
+    """Source details for the duty rate used in landed-cost calculation.
+
+    Args:
+        source_type: Source family used to obtain the rate.
+        source_name: Human-readable source name.
+        taric_code: TARIC code submitted for duty lookup.
+        origin_country: Country of origin submitted for duty lookup.
+        duty_rate: Percentage rate when an ad-valorem rate is available.
+        duty_rate_unit: Whether the returned duty is percentage-based or specific/compound.
+        source_reference: Source URL or stable reference for reviewer follow-up.
+        evidence_status: Whether the source evidence is present or still missing.
+        notes: Reviewer-facing notes about the lookup source.
+    """
+
+    source_type: DutyRateSourceType = "unavailable"
+    source_name: str = "Duty rate unavailable"
+    taric_code: str | None = None
+    origin_country: str | None = None
+    duty_rate: Decimal | None = None
+    duty_rate_unit: DutyRateUnit = "unknown"
+    source_reference: str | None = None
+    evidence_status: EvidenceStatus = "missing"
+    notes: list[str] = Field(default_factory=list)
+
+
+class DutyExpressionParsingReport(BaseModel):
+    """Parsing status for the TARIC duty expression behind the duty calculation.
+
+    Args:
+        status: Stable parsing outcome for the expression.
+        raw_expression: Original expression text when available.
+        parsed_type: Parsed duty type, such as ad_valorem, specific, or compound.
+        display_text: Reviewer-facing formatted expression.
+        manual_calculation_required: Whether a reviewer must calculate duty manually.
+        notes: Reviewer-facing parsing notes.
+    """
+
+    status: DutyExpressionParseStatus = "not_available"
+    raw_expression: str | None = None
+    parsed_type: str | None = None
+    display_text: str | None = None
+    manual_calculation_required: bool = False
+    notes: list[str] = Field(default_factory=list)
+
+
+class ExchangeRateSourceReport(BaseModel):
+    """Source details for the exchange rate used in valuation.
+
+    Args:
+        source_type: Source family used for exchange rates.
+        source_name: Human-readable source name.
+        currency: Original invoice currency.
+        invoice_date: Invoice date used to derive the customs reference date.
+        reference_date: ECB customs reference date when applicable.
+        exchange_rate: Exchange rate applied to convert the invoice currency to EUR.
+        evidence_status: Whether the exchange-rate evidence is present or missing.
+        notes: Reviewer-facing notes about the exchange-rate rule.
+    """
+
+    source_type: ExchangeRateSourceType = "unavailable"
+    source_name: str = "Exchange rate unavailable"
+    currency: str | None = None
+    invoice_date: date | None = None
+    reference_date: date | None = None
+    exchange_rate: Decimal | None = None
+    evidence_status: EvidenceStatus = "missing"
+    notes: list[str] = Field(default_factory=list)
+
+
+class QuotaAssumptionReport(BaseModel):
+    """Quota assumptions affecting the landed-cost calculation.
+
+    Args:
+        quota_applicable: Whether a quota measure was surfaced for the line.
+        quota_order_numbers: Quota order numbers found in TARIC risk metadata.
+        assumption: Human-readable statement of how quota was treated.
+        evidence_status: Whether quota evidence is present, missing, or not applicable.
+        review_required: Whether a reviewer must confirm quota eligibility before final use.
+        notes: Reviewer-facing notes about quota treatment.
+    """
+
+    quota_applicable: bool = False
+    quota_order_numbers: list[str] = Field(default_factory=list)
+    assumption: str = "No tariff-rate quota was surfaced by the duty lookup."
+    evidence_status: EvidenceStatus = "not_applicable"
+    review_required: bool = False
+    notes: list[str] = Field(default_factory=list)
+
+
+class RateChoiceReport(BaseModel):
+    """Preferential, quota, or MFN rate-choice decision for landed cost.
+
+    Args:
+        selected_basis: Rate basis used by the calculation.
+        preferential_claimed: Whether preferential treatment was claimed by upstream data.
+        preferential_agreement: Agreement label when supplied by upstream data.
+        explanation: Human-readable reason for the selected basis.
+        review_required: Whether preference or quota evidence must be reviewed.
+    """
+
+    selected_basis: RateChoiceBasis = "unknown"
+    preferential_claimed: bool = False
+    preferential_agreement: str | None = None
+    explanation: str = ""
+    review_required: bool = False
+
+
+class TaxExclusionReport(BaseModel):
+    """Taxes intentionally excluded from the landed-cost calculation.
+
+    Args:
+        vat_excluded: Whether import VAT is excluded from the landed-cost total.
+        excise_excluded: Whether excise duties are excluded from the landed-cost total.
+        excluded_taxes: Human-readable list of excluded tax categories.
+        explanation: Reviewer-facing explanation of the exclusion.
+    """
+
+    vat_excluded: bool = True
+    excise_excluded: bool = True
+    excluded_taxes: list[str] = Field(default_factory=lambda: ["import VAT", "excise duties"])
+    explanation: str = (
+        "Total landed cost includes customs value plus import duty only. "
+        "Import VAT, excise, and other national charges are excluded and must be calculated separately."
+    )
+
+
+class LandedCostConfidence(BaseModel):
+    """Confidence and assumption contract for landed-cost outputs.
+
+    Args:
+        status: Whether the landed-cost output is final, provisional, or blocked.
+        calculation_confidence: Overall confidence for the duty and landed-cost calculation.
+        summary: Short reviewer-facing confidence summary.
+        duty_rate_source: Source report for the duty rate.
+        duty_expression_parsing: Parsing report for specific, compound, or ad-valorem duties.
+        exchange_rate_source: Source report for exchange-rate conversion.
+        quota_assumptions: Quota assumptions used by the calculation.
+        rate_choice: Preferential, quota, or MFN rate-choice report.
+        tax_exclusions: VAT and excise exclusions from the landed-cost total.
+        unresolved_assumptions: Assumptions that must be resolved before final use.
+        review_required: Whether a reviewer must resolve assumptions before declaration use.
+    """
+
+    status: LandedCostStatus = "blocked"
+    calculation_confidence: ConfidenceLevel = ConfidenceLevel.LOW
+    summary: str = ""
+    duty_rate_source: DutyRateSourceReport = Field(default_factory=DutyRateSourceReport)
+    duty_expression_parsing: DutyExpressionParsingReport = Field(default_factory=DutyExpressionParsingReport)
+    exchange_rate_source: ExchangeRateSourceReport = Field(default_factory=ExchangeRateSourceReport)
+    quota_assumptions: QuotaAssumptionReport = Field(default_factory=QuotaAssumptionReport)
+    rate_choice: RateChoiceReport = Field(default_factory=RateChoiceReport)
+    tax_exclusions: TaxExclusionReport = Field(default_factory=TaxExclusionReport)
+    unresolved_assumptions: list[str] = Field(default_factory=list)
+    review_required: bool = True
+
+
 class ValuationResult(BaseModel):
     """Result of customs valuation."""
 
@@ -1529,6 +1705,13 @@ class ValuationResult(BaseModel):
     # Detailed calculation info
     exchange_rate_used: Decimal | None = None
     breakdown: ValuationBreakdown | None = None
+    landed_cost_confidence: LandedCostConfidence | None = Field(
+        default=None,
+        description=(
+            "Transparent duty, FX, quota, preference, and tax-exclusion "
+            "confidence contract for landed-cost outputs"
+        ),
+    )
 
     # Regulatory warnings (ADD/CVD, quotas, prohibitions)
     regulatory_warnings: list[RegulatoryWarning] = Field(default_factory=list)
@@ -1677,11 +1860,11 @@ class AssistantResponse(BaseModel):
 # Resolve forward references — DutyExpression is defined in core.duty_expression
 # to avoid circular imports, but ValuationResult references it via a forward string.
 def _rebuild_models() -> None:
-    from customs_assistant.core.duty_expression import DutyExpression  # noqa: F811
+    from customs_assistant.core.duty_expression import DutyExpression
 
     OriginResult.model_rebuild()
     OriginFlowResult.model_rebuild()
-    ValuationResult.model_rebuild()
+    ValuationResult.model_rebuild(_types_namespace={"DutyExpression": DutyExpression})
 
 
 _rebuild_models()
