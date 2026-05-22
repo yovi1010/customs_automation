@@ -18,6 +18,16 @@ from customs_assistant.origin.deterministic_evaluator import (
     parse_psr_rule,
 )
 from customs_assistant.origin.engine import OriginEngine, is_eu_turkey_customs_union
+from customs_assistant.origin.evidence_matcher import (
+    OriginEvidenceChecklistItem,
+    OriginEvidenceChecklistRequest,
+    OriginEvidenceChecklistResult,
+    OriginEvidenceField,
+    OriginEvidenceRequirementKind,
+    OriginEvidenceRequirementStatus,
+    OriginMissingFieldPrompt,
+    build_origin_evidence_checklist,
+)
 from customs_assistant.origin.non_preferential_lite import determine_non_preferential_origin
 from customs_assistant.origin.rules_data import (
     AGREEMENT_RULES,
@@ -49,13 +59,21 @@ __all__ = [
     "MaterialOriginStatus",
     "NonPreferentialResult",
     "OriginEngine",
+    "OriginEvidenceChecklistItem",
+    "OriginEvidenceChecklistRequest",
+    "OriginEvidenceChecklistResult",
+    "OriginEvidenceField",
+    "OriginEvidenceRequirementKind",
+    "OriginEvidenceRequirementStatus",
     "OriginFlowResult",
     "OriginMaterial",
+    "OriginMissingFieldPrompt",
     "OriginRequest",
     "ParsedPsrAlternative",
     "ParsedPsrCondition",
     "ProofOfOriginType",
     "PsrCriterionType",
+    "build_origin_evidence_checklist",
     "determine_non_preferential_origin",
     "evaluate_origin_deterministically",
     "get_agreement_rules",
