@@ -147,6 +147,7 @@ def test_operations_route_requires_auth_and_accepts_owner_session(monkeypatch) -
     """The remote operations route should be gated by owner/admin authentication."""
 
     monkeypatch.setenv("CUSTOMS_ADMIN_PASSWORD", "ops-secret")
+    monkeypatch.setenv("CUSTOMS_SPRINT_PASSWORD", "ops-secret")
     monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
 
     from app.main import app

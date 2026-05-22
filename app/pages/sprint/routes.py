@@ -52,11 +52,14 @@ DEFAULT_SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-005",
         title="Persist sprint tickets outside source code",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description="Move ticket data into a JSON/SQLite store if we need app-editable shared memory.",
-        notes="Final backlog sweep started; persist sprint task data outside static source definitions.",
-        branch="ticket-SPR-005",
+        notes=(
+            "Merged in PR #257; sprint tickets now load from checked-in JSON store with validated "
+            "fallback."
+        ),
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-006",
@@ -121,14 +124,17 @@ DEFAULT_SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-011",
         title="Build optional Origin vector index",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Choose OpenAI or Ollama embeddings, generate the Chroma sidecar index, update "
             "manifest vector metadata, and verify runtime fallback when vectors are absent."
         ),
-        notes="Final backlog sweep started; build optional vector sidecar tooling and fallback verification.",
-        branch="ticket-SPR-011",
+        notes=(
+            "Merged in PR #258; optional Origin vector index workflow and provider-backed builder "
+            "are in master."
+        ),
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-012",
@@ -344,15 +350,18 @@ DEFAULT_SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-027",
         title="Expand official origin treaty coverage",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Ingest official treaty articles and PSR annexes for EU-Korea, "
             "EU-Switzerland/EFTA, EU-Turkey related origin regimes, EU-Singapore, "
             "EU-Vietnam, GSP Standard, GSP+, and EBA."
         ),
-        notes="Final backlog sweep started; expand official origin treaty source coverage metadata and ingestion fixtures.",
-        branch="ticket-SPR-027",
+        notes=(
+            "Merged in PR #259; official origin treaty source coverage was expanded with "
+            "ingestion fixtures."
+        ),
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-028",
@@ -369,28 +378,31 @@ DEFAULT_SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-029",
         title="Origin vector index production decision",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Decide whether production should ship FTS-only, OpenAI vectors, Ollama "
             "vectors, or optional sidecar vectors; document the cost, rebuild, and "
             "fallback behavior."
         ),
-        notes="Final backlog sweep started; document and encode the production vector-index decision path.",
-        branch="ticket-SPR-029",
+        notes=(
+            "Merged in PR #260; production defaults to FTS with optional vector sidecar policy "
+            "documented and encoded."
+        ),
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-030",
         title="Classification candidate comparison workbench",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Show top candidate TARIC codes side by side with hierarchy, GIR reasoning, "
             "legal notes, CN notes, BTI references, ECJ references, duty rate, and "
             "regulatory exposure before final confirmation."
         ),
-        notes="Final backlog sweep started; add a side-by-side classification candidate workbench contract.",
-        branch="ticket-SPR-030",
+        notes="Merged in PR #261; classification candidate comparison workbench is in master.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-031",
@@ -411,14 +423,17 @@ DEFAULT_SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-032",
         title="BTI and ECJ refresh pipeline",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Schedule or document refresh of BTI daily publications and ECJ local "
             "index data, including freshness indicators in runtime and audit exports."
         ),
-        notes="Final backlog sweep started; add precedent refresh planning, freshness, and audit indicators.",
-        branch="ticket-SPR-032",
+        notes=(
+            "Merged in PR #262; BTI/ECJ precedent refresh contracts and audit freshness "
+            "indicators are in master."
+        ),
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-033",
@@ -538,27 +553,30 @@ DEFAULT_SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-042",
         title="Declaration export roadmap",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Define export targets for CSV, Excel, audit JSON, broker handoff, XML, "
             "and future national customs declaration formats, with field completeness checks."
         ),
-        notes="Final backlog sweep started; formalize declaration export target roadmap and completeness gates.",
-        branch="ticket-SPR-042",
+        notes="Merged in PR #263; declaration export roadmap contracts and completeness gates are in master.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-043",
         title="UI design system consolidation",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Consolidate styles.css and custom.css around DESIGN.md tokens, remove "
             "legacy overlap, reduce !important usage, and create reusable components "
             "for panels, evidence cards, risk badges, accordions, and review controls."
         ),
-        notes="Final backlog sweep started; consolidate UI tokens and reusable review components.",
-        branch="ticket-SPR-043",
+        notes=(
+            "Merged in PR #266; UI tokens, shared design-system helpers, and review components "
+            "are consolidated."
+        ),
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-044",
@@ -831,7 +849,7 @@ DEFAULT_SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-061",
         title="Ideal flow step 11: filing handoff adapters",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Design connector boundaries for broker software, customs declaration systems, "
@@ -840,15 +858,15 @@ DEFAULT_SPRINT_TASKS: list[SprintTask] = [
             "capture without making direct filing a launch dependency."
         ),
         notes=(
-            "Final backlog sweep started; design filing handoff adapter boundaries "
-            "without making direct filing a launch dependency."
+            "Merged in PR #264; filing handoff adapter contracts cover status import, comments, "
+            "corrections, and filed references."
         ),
-        branch="ticket-SPR-061",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-062",
         title="Competitive positioning pilot package",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Package the declaration workflow for pilot customers with ideal ICPs, sample "
@@ -856,11 +874,8 @@ DEFAULT_SPRINT_TASKS: list[SprintTask] = [
             "liability language, broker/importer handoff expectations, and a demo path "
             "that proves time saved, error reduction, and audit readiness."
         ),
-        notes=(
-            "Final backlog sweep started; package pilot ICPs, sample evidence sets, "
-            "success metrics, pricing signals, and demo path."
-        ),
-        branch="ticket-SPR-062",
+        notes="Merged in PR #265; competitive positioning pilot package and validation checks are in master.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-063",
@@ -899,7 +914,7 @@ DEFAULT_SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-065",
         title="Remote operations dashboard and alerts",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Add an authenticated operations view for remote deployments showing live "
@@ -908,10 +923,10 @@ DEFAULT_SPRINT_TASKS: list[SprintTask] = [
             "and alert hooks for failed or stuck declaration steps."
         ),
         notes=(
-            "Final backlog sweep started; add authenticated remote ops dashboard and "
-            "alert contracts over telemetry, queue depth, stale data, and worker health."
+            "Merged in PR #267; authenticated remote operations dashboard and alert contracts are "
+            "in master."
         ),
-        branch="ticket-SPR-065",
+        branch="master",
     ),
 ]
 

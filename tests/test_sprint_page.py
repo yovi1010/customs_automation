@@ -37,11 +37,11 @@ def test_render_sprint_page_contains_seed_tasks():
 
 
 def test_sprint_task_status_distribution_is_stable():
-    """The seed sprint should track unfinished work outside the done lane."""
+    """The completed sprint should not leave tickets outside the done lane."""
 
     unfinished = [task for task in SPRINT_TASKS if task.status is not SprintStatus.DONE]
 
-    assert unfinished
+    assert unfinished == []
 
 
 def test_sprint_page_contains_outstanding_content_tickets():
