@@ -685,6 +685,22 @@ class ProductMasterRepository:
         await self.initialize()
         return await asyncio.to_thread(self._find_by_sku_sync, sku)
 
+    async def list_products(self, *, status: ProductRecordStatus | None = None) -> list[ProductMasterRecord]:
+        """Return product master records for monitoring and review workflows.
+
+        Args:
+            status: Optional product lifecycle status filter.
+
+        Returns:
+            Product records ordered by SKU and product ID.
+
+        Raises:
+            sqlite3.Error: If SQLite cannot query the product records.
+        """
+
+        await self.initialize()
+        return await asyncio.to_thread(self._list_products_sync, status)
+
     async def list_products_by_taric(
         self,
         taric_code: str,
@@ -1212,6 +1228,27 @@ class ProductMasterRepository:
                 (sku,),
             ).fetchone()
         return ProductMasterRecord.model_validate_json(row["payload_json"]) if row is not None else None
+
+    def _list_products_sync(
+        self,
+        status: ProductRecordStatus | None,
+    ) -> list[ProductMasterRecord]:
+        params: list[str] = []
+        where_clause = ""
+        if status is not None:
+            where_clause = "WHERE status = ?"
+            params.append(status)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT payload_json
+                FROM product_master_records
+                {where_clause}
+                ORDER BY COALESCE(sku, ''), product_id
+                """,
+                tuple(params),
+            ).fetchall()
+        return [ProductMasterRecord.model_validate_json(row["payload_json"]) for row in rows]
 
     def _list_products_by_taric_sync(
         self,
