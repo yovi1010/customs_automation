@@ -29,6 +29,7 @@ from customs_assistant.valuation.apportionment import (
     apportion_auto,
 )
 from customs_assistant.valuation.calculator import ValuationCalculator
+from customs_assistant.valuation.cascade_review import attach_valuation_cascade_review
 from customs_assistant.valuation.historical_goods import HistoricalGoodsRepository
 from customs_assistant.valuation.historical_goods_models import (
     HistoricalGoodRecord,
@@ -460,6 +461,7 @@ class ValuationOrchestrator:
                 "BLOCKED: Invoice base price could not be determined from the document. "
                 "Please provide the total invoice value manually."
             )
+            attach_valuation_cascade_review(result, val_input, item_info=item_info)
             self._stamp_result(result, val_input, item_info)
             return result
 
@@ -700,6 +702,7 @@ class ValuationOrchestrator:
 
         # Enrich with duty calculation before stamping so the ID covers final result fields.
         core_result = await self._enrich_with_duty(core_result, item_info)
+        attach_valuation_cascade_review(core_result, val_input, item_info=item_info)
         self._stamp_result(core_result, val_input, item_info)
         return core_result
 
@@ -739,11 +742,19 @@ class ValuationOrchestrator:
         customs_value = selling_price_eur - total_deductions
 
         if customs_value < 0:
-            return self._create_failure_result(
+            result = self._create_failure_result(
                 "Method D calculation resulted in a negative customs value. "
                 "Deductions exceed the resale price. "
                 "Please verify the data and try Method E or F."
             )
+            attach_valuation_cascade_review(
+                result,
+                val_input,
+                item_info=item_info,
+                deductive_input=deductive_input,
+            )
+            self._stamp_result(result, val_input, item_info)
+            return result
 
         steps = [
             ValuationStep(
@@ -806,6 +817,12 @@ class ValuationOrchestrator:
         )
 
         result = await self._enrich_with_duty(result, item_info)
+        attach_valuation_cascade_review(
+            result,
+            val_input,
+            item_info=item_info,
+            deductive_input=deductive_input,
+        )
         self._stamp_result(result, val_input, item_info)
         return result
 
@@ -908,6 +925,12 @@ class ValuationOrchestrator:
         )
 
         result = await self._enrich_with_duty(result, item_info)
+        attach_valuation_cascade_review(
+            result,
+            val_input,
+            item_info=item_info,
+            computed_input=computed_input,
+        )
         self._stamp_result(result, val_input, item_info)
         return result
 
@@ -992,6 +1015,7 @@ class ValuationOrchestrator:
             )
 
         core_result = await self._enrich_with_duty(core_result, item_info)
+        attach_valuation_cascade_review(core_result, val_input, item_info=item_info)
         self._stamp_result(core_result, val_input, item_info)
         return core_result
 

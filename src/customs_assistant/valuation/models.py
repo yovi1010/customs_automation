@@ -4,7 +4,17 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
-from customs_assistant.core.models import ValuationBreakdown, ValuationResult  # noqa: F401  re-export
+from customs_assistant.core.models import (  # noqa: F401  re-export
+    ValuationAdjustmentReview,
+    ValuationBreakdown,
+    ValuationCascadeMethodReview,
+    ValuationCascadeReview,
+    ValuationIncotermReview,
+    ValuationManualMethodInputReview,
+    ValuationRelatedPartyReview,
+    ValuationResult,
+    ValuationReviewRequirement,
+)
 
 
 class TransferPricingRequiredError(Exception):

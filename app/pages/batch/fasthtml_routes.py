@@ -154,6 +154,195 @@ def _string_list(value: object) -> list[str]:
     return [str(value)]
 
 
+def _review_value_text(value: object) -> str:
+    """Return a compact reviewer-facing text value."""
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if text.lower() in {"none", "null", "n/a"}:
+        return ""
+    return text
+
+
+def _review_status_badge(status: object) -> object:
+    """Render a compact valuation review status badge."""
+    status_text = _review_value_text(status) or "not_applicable"
+    colors = {
+        "selected": ("#DCFCE7", "#166534"),
+        "present": ("#DCFCE7", "#166534"),
+        "attempted": ("#EFF6FF", "#1D4ED8"),
+        "awaiting_data": ("#FEF9C3", "#854D0E"),
+        "needs_review": ("#FEF9C3", "#854D0E"),
+        "missing": ("#FEE2E2", "#991B1B"),
+        "blocked": ("#FEE2E2", "#991B1B"),
+        "not_applicable": ("#F1F5F9", "#475569"),
+        "skipped": ("#F1F5F9", "#475569"),
+    }.get(status_text, ("#F1F5F9", "#475569"))
+    return Span(
+        status_text.replace("_", " ").title(),
+        style=(
+            f"background:{colors[0]}; color:{colors[1]}; border-radius:999px; "
+            "padding:2px 8px; font-size:12px; font-weight:600; white-space:nowrap;"
+        ),
+    )
+
+
+def _review_dict(value: object) -> dict[str, object]:
+    """Return a dict for valuation review objects."""
+    return _item_to_dict(value)
+
+
+def _review_list(value: object) -> list[dict[str, object]]:
+    """Return a list of dicts for valuation review collections."""
+    if not isinstance(value, list | tuple):
+        return []
+    return [_review_dict(item) for item in value if _review_dict(item)]
+
+
+def _render_requirement_rows(requirements: object) -> list[object]:
+    """Render valuation review requirement rows."""
+    rows: list[object] = []
+    for requirement in _review_list(requirements):
+        rows.append(
+            Div(
+                Div(
+                    Span(
+                        _review_value_text(requirement.get("label")) or _review_value_text(requirement.get("key")),
+                        style="font-size:13px; color:#334155;",
+                    ),
+                    _review_status_badge(requirement.get("status")),
+                    style="display:flex; justify-content:space-between; align-items:center; gap:8px;",
+                ),
+                Div(
+                    _review_value_text(requirement.get("note")) or _review_value_text(requirement.get("article")),
+                    style="font-size:12px; color:#64748B; margin-top:4px;",
+                )
+                if _review_value_text(requirement.get("note")) or _review_value_text(requirement.get("article"))
+                else None,
+                style="padding:8px 0; border-bottom:1px solid #F1F5F9;",
+            )
+        )
+    return rows
+
+
+def _render_batch_valuation_cascade_review(review_value: object) -> object | None:
+    """Render the UCC Article 70-74 valuation cascade review for batch items."""
+    review = _review_dict(review_value)
+    if not review:
+        return None
+
+    methods = _review_list(review.get("methods"))
+    additions = _review_list(review.get("additions"))
+    deductions = _review_list(review.get("deductions"))
+    manual_inputs = _review_list(review.get("manual_inputs"))
+    currency_rate = _review_dict(review.get("currency_rate"))
+    incoterm = _review_dict(review.get("incoterm"))
+    related_party = _review_dict(review.get("related_party"))
+    visible_adjustments = [
+        item
+        for item in additions + deductions
+        if item.get("status") in {"present", "missing", "needs_review"}
+    ]
+
+    return Div(
+        Div(
+            Div(
+                "UCC Article 70-74 cascade",
+                style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase; margin-bottom:8px;",
+            ),
+            *[
+                Div(
+                    Div(
+                        Span(
+                            f"Method {method.get('method_code')} - {method.get('method_name')}",
+                            style="font-size:13px; font-weight:600; color:#0F172A;",
+                        ),
+                        _review_status_badge(method.get("status")),
+                        style="display:flex; justify-content:space-between; align-items:center; gap:8px;",
+                    ),
+                    Div(
+                        _review_value_text(method.get("article")),
+                        style="font-size:12px; color:#64748B; margin-top:4px;",
+                    ),
+                    Div(
+                        _review_value_text(method.get("fallback_reason")),
+                        style="font-size:12px; color:#854D0E; margin-top:4px;",
+                    )
+                    if _review_value_text(method.get("fallback_reason"))
+                    else None,
+                    style="padding:8px 0; border-bottom:1px solid #F1F5F9;",
+                )
+                for method in methods
+            ],
+            style="padding:12px; border:1px solid #E2E8F0; border-radius:8px; margin-bottom:12px;",
+        ),
+        Div(
+            Div(
+                Div("Currency rate", style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase;"),
+                _review_status_badge(currency_rate.get("status")),
+                Div(
+                    _review_value_text(currency_rate.get("note")),
+                    style="font-size:12px; color:#334155; margin-top:4px;",
+                ),
+                style="padding:8px; border:1px solid #E2E8F0; border-radius:8px;",
+            ),
+            Div(
+                Div("Incoterm logic", style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase;"),
+                Div(
+                    _review_value_text(incoterm.get("logic")),
+                    style="font-size:12px; color:#334155; margin-top:4px;",
+                ),
+                style="padding:8px; border:1px solid #E2E8F0; border-radius:8px;",
+            ),
+            Div(
+                Div("Related-party check", style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase;"),
+                _review_status_badge(related_party.get("status")),
+                Div(
+                    _review_value_text(related_party.get("note")),
+                    style="font-size:12px; color:#334155; margin-top:4px;",
+                ),
+                style="padding:8px; border:1px solid #E2E8F0; border-radius:8px;",
+            ),
+            style="display:grid; grid-template-columns:1fr; gap:8px; margin-bottom:12px;",
+        ),
+        Div(
+            Div("Additions and deductions", style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase; margin-bottom:8px;"),
+            *[
+                Div(
+                    Span(str(item.get("label")), style="font-size:13px; color:#334155;"),
+                    _review_status_badge(item.get("status")),
+                    Span(
+                        f"{item.get('amount')} {item.get('currency')}",
+                        style="font-size:12px; color:#64748B; font-family:'JetBrains Mono', monospace;",
+                    ),
+                    style="display:grid; grid-template-columns:1fr auto auto; gap:8px; align-items:center; padding:8px 0; border-bottom:1px solid #F1F5F9;",
+                )
+                for item in visible_adjustments
+            ],
+            style="padding:12px; border:1px solid #E2E8F0; border-radius:8px; margin-bottom:12px;",
+        )
+        if visible_adjustments
+        else None,
+        Div(
+            Div("Manual Method D/E/F inputs", style="font-size:12px; color:#64748B; font-weight:600; text-transform:uppercase; margin-bottom:8px;"),
+            *[
+                Div(
+                    Div(
+                        Span(str(manual_input.get("label")), style="font-size:13px; font-weight:600; color:#0F172A;"),
+                        _review_status_badge("present" if manual_input.get("provided") else "needs_review"),
+                        style="display:flex; justify-content:space-between; align-items:center;",
+                    ),
+                    *_render_requirement_rows(manual_input.get("required_fields")),
+                    style="padding:8px 0; border-bottom:1px solid #F1F5F9;",
+                )
+                for manual_input in manual_inputs
+            ],
+            style="padding:12px; border:1px solid #E2E8F0; border-radius:8px;",
+        ),
+        style="padding:12px 0 0; border-top:1px solid #F1F5F9; margin-top:12px;",
+    )
+
+
 def _int_list(value: object) -> list[int]:
     """Normalize a scalar or list-like value into integers."""
     raw_values: list[object]
@@ -940,6 +1129,9 @@ def ItemDetailPanel(
     regulatory_citations = [str(value) for value in d.get("regulatory_citations", []) if value]
     taric_measures_url = get_taric_url(taric_code)
     missing_information = [str(value) for value in d.get("missing_information", []) if value]
+    valuation_cascade_review = _render_batch_valuation_cascade_review(
+        d.get("valuation_cascade_review")
+    )
 
     # Format duty values — None means duty lookup was blocked
     duty_rate_display = f"{duty_rate:.2f}%" if duty_rate is not None else "⚠️ Pending — Duty Rate Unavailable"
@@ -1051,6 +1243,7 @@ def ItemDetailPanel(
             Div(duty_amount_display, style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace; text-align:right;"),
             style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0;"
         ),
+        valuation_cascade_review,
         Div(
             Div("Regulatory Measures", style="font-size:12px; font-weight:500; color:#64748B; text-transform:uppercase; margin-bottom:0.5rem;"),
             _regulatory_measure_risk_cards(measure_risks),

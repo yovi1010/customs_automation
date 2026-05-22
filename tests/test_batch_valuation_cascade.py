@@ -1,5 +1,6 @@
 """Tests for AUDIT-007: Method D/E cascade in batch valuation."""
 
+from datetime import date
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 
@@ -8,6 +9,8 @@ import pytest
 from customs_assistant.batch.models import BatchJob, ItemStatus, ProcessedLineItem
 from customs_assistant.batch.valuation import BatchValuator
 from customs_assistant.core.models import RegulatoryWarning, ValuationResult
+from customs_assistant.valuation.cascade_review import build_valuation_cascade_review
+from customs_assistant.valuation.models import ValuationInput
 
 
 def _make_item(**overrides) -> ProcessedLineItem:
@@ -174,3 +177,34 @@ async def test_regulatory_warnings_propagate_into_batch_item_and_breakdown():
     assert "Taric=7213911000" in result.regulatory_citations[0]
     assert result.duty_breakdown is not None
     assert "Regulatory measures" in result.duty_breakdown
+
+
+@pytest.mark.asyncio
+async def test_valuation_cascade_review_propagates_into_batch_item():
+    """Structured valuation cascade review is preserved for batch review UI."""
+    val_input = ValuationInput(
+        base_price=Decimal("1000"),
+        currency="EUR",
+        invoice_date=date.today(),
+        incoterm="FOB",
+    )
+    val_result = ValuationResult(
+        transaction_value=Decimal("1000"),
+        currency="EUR",
+        customs_value=Decimal("1000"),
+        valuation_method="Method A - Transaction Value",
+        duty_rate=Decimal("5"),
+        duty_amount=Decimal("50"),
+    )
+    val_result.cascade_review = build_valuation_cascade_review(val_input, val_result)
+    orchestrator = MagicMock()
+    orchestrator.calculate = AsyncMock(return_value=val_result)
+    valuator = BatchValuator(orchestrator)
+    item = _make_item()
+    job = BatchJob(job_id="test", trade_direction="import")
+
+    result = await valuator.valuate_item(item, job=job)
+
+    assert result.valuation_cascade_review is not None
+    assert result.valuation_cascade_review.selected_method_code == "A"
+    assert any(method.method_code == "A" for method in result.valuation_cascade_review.methods)

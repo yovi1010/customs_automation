@@ -24,6 +24,7 @@ from customs_assistant.core.models import (
     ValuationSubStage,
 )
 from customs_assistant.core.utils import compute_prompt_sha
+from customs_assistant.valuation.cascade_review import attach_valuation_cascade_review
 from customs_assistant.valuation.models import TransferPricingRequiredError, ValuationInput
 from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E
 
@@ -1359,6 +1360,13 @@ class ConversationHandler:
             )
 
         # Method D succeeded -- proceed to final response
+        self._populate_condition_audit(val_result, session)
+        attach_valuation_cascade_review(
+            val_result,
+            val_input,
+            item_info=session.item,
+            deductive_input=deductive_input,
+        )
         session.valuation = val_result
         session.stage = SessionStage.COMPLETE
         session.valuation_substage = None
@@ -1425,6 +1433,13 @@ class ConversationHandler:
             return await self._run_method_f_only(session)
 
         # Method E succeeded -- proceed to final response
+        self._populate_condition_audit(val_result, session)
+        attach_valuation_cascade_review(
+            val_result,
+            val_input,
+            item_info=session.item,
+            computed_input=computed_input,
+        )
         session.valuation = val_result
         session.stage = SessionStage.COMPLETE
         session.valuation_substage = None
@@ -1451,6 +1466,8 @@ class ConversationHandler:
             val_input, session.item
         )
 
+        self._populate_condition_audit(val_result, session)
+        attach_valuation_cascade_review(val_result, val_input, item_info=session.item)
         session.valuation = val_result
         session.stage = SessionStage.COMPLETE
         session.valuation_substage = None
@@ -1659,6 +1676,7 @@ class ConversationHandler:
 
         # MVP-207: Populate valuation condition audit trail from conversation context
         self._populate_condition_audit(val_result, session)
+        attach_valuation_cascade_review(val_result, val_input, item_info=session.item)
 
         # --- Detect Method D/E sentinel results ---
         if val_result.valuation_method == METHOD_AWAITING_D:
