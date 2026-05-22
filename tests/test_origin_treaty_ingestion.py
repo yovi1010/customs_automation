@@ -19,6 +19,10 @@ from customs_assistant.core.content.origin_treaties import (
     normalize_hs_range,
     serialize_origin_treaty_agreements,
 )
+from customs_assistant.core.content.origin_treaty_profiles import (
+    PARSER_PROFILE_CONFIGS,
+    parser_profile_choices,
+)
 from customs_assistant.core.content.repository import ContentRepository
 from tools.content_ingest.bronze.capture_origin_treaties import (
     OriginTreatyBronzeManifest,
@@ -75,6 +79,20 @@ OFFICIAL_SOURCE_MANIFEST = (
     / "bronze"
     / "origin_treaty_official_sources.json"
 )
+EXPECTED_OFFICIAL_SOURCE_PROFILES = {
+    "ceta": {"ceta"},
+    "eu_japan": {"eu-japan"},
+    "eu_korea": {"eu-korea"},
+    "eu_switzerland": {"eu-switzerland"},
+    "eu_turkey": {"eu-turkey"},
+    "eusfta": {"eu-singapore"},
+    "evfta": {"eu-vietnam"},
+    "gsp_standard": {"gsp-standard"},
+    "gsp_plus": {"gsp-plus"},
+    "gsp_eba": {"gsp-eba"},
+    "pem_2023": {"pem"},
+    "uk_eu": {"uk-eu"},
+}
 
 
 def test_origin_treaty_fixture_preserves_citations_and_normalizes_ranges() -> None:
@@ -748,19 +766,42 @@ def test_origin_treaty_bronze_capture_checksums_and_manifest_input(
 
 
 def test_origin_treaty_official_source_manifest_is_valid() -> None:
-    """Checked-in official source manifest carries per-source parser profiles."""
+    """Checked-in official source manifest carries official parser-profile coverage."""
     manifest = load_origin_treaty_source_specs(OFFICIAL_SOURCE_MANIFEST)
+    profiles_by_agreement: dict[str, set[str]] = {}
+    for source in manifest.sources:
+        assert source.agreement_slug is not None
+        assert source.parser_profile is not None
+        profiles_by_agreement.setdefault(source.agreement_slug, set()).add(
+            source.parser_profile
+        )
 
     assert manifest.source_family == "origin_treaty_official_sources"
-    assert len(manifest.sources) >= 6
-    assert {source.agreement_slug for source in manifest.sources} >= {
-        "ceta",
-        "eu_japan",
-        "pem_2023",
-        "uk_eu",
-    }
+    assert len(manifest.sources) >= 17
+    assert profiles_by_agreement.keys() >= EXPECTED_OFFICIAL_SOURCE_PROFILES.keys()
+    for agreement_slug, expected_profiles in EXPECTED_OFFICIAL_SOURCE_PROFILES.items():
+        assert profiles_by_agreement[agreement_slug] >= expected_profiles
     assert all(source.url.startswith("https://") for source in manifest.sources)
-    assert all(source.parser_profile for source in manifest.sources)
+    assert all(source.filename for source in manifest.sources)
+    assert all(source.source_title for source in manifest.sources)
+
+
+def test_origin_treaty_parser_profiles_cover_official_source_manifest() -> None:
+    """Official source parser profiles are registered with canonical agreement metadata."""
+    choices = set(parser_profile_choices())
+    for expected_profiles in EXPECTED_OFFICIAL_SOURCE_PROFILES.values():
+        assert choices >= expected_profiles
+
+    expected_profile_slugs = {
+        profile: agreement_slug
+        for agreement_slug, profiles in EXPECTED_OFFICIAL_SOURCE_PROFILES.items()
+        for profile in profiles
+    }
+    for profile, agreement_slug in expected_profile_slugs.items():
+        config = PARSER_PROFILE_CONFIGS[profile]
+        assert config.slug == agreement_slug
+        assert config.aliases
+        assert config.psr_source_citation
 
 
 @pytest.mark.asyncio

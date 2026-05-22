@@ -48,6 +48,94 @@
       "parser_profile": "eu-japan",
       "source_title": "Agreement between the European Union and Japan for an Economic Partnership",
       "url": "https://publications.europa.eu/resource/cellar/d40c8f20-09a4-11e9-81b4-01aa75ed71a1.0006.02/DOC_1"
+    },
+    {
+      "agreement_slug": "eu_korea",
+      "display_name": "EU-South Korea Free Trade Agreement",
+      "filename": "eu_korea_origin_protocol_celex_22011a0514_02.html",
+      "parser_profile": "eu-korea",
+      "source_title": "EU-Korea FTA Protocol concerning the definition of originating products and methods of administrative cooperation",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:22011A0514(02)"
+    },
+    {
+      "agreement_slug": "eu_switzerland",
+      "display_name": "EU-Switzerland/EFTA Rules of Origin",
+      "filename": "eu_switzerland_protocol_3_decision_2016_121.html",
+      "parser_profile": "eu-switzerland",
+      "source_title": "Decision No 2/2016 amending EU-Switzerland Protocol 3 on rules of origin",
+      "url": "https://eur-lex.europa.eu/eli/dec/2016/121/oj/eng"
+    },
+    {
+      "agreement_slug": "eu_turkey",
+      "display_name": "EU-Turkey Customs Union and Origin Regimes",
+      "filename": "eu_turkey_customs_cooperation_decision_2006_646.html",
+      "parser_profile": "eu-turkey",
+      "source_title": "Decision No 1/2006 laying down implementing customs provisions for the EU-Turkey customs union",
+      "url": "https://eur-lex.europa.eu/eli/dec/2006/646/oj/eng"
+    },
+    {
+      "agreement_slug": "eusfta",
+      "display_name": "EU-Singapore Free Trade Agreement",
+      "filename": "eu_singapore_fta_celex_22019a1114_01.html",
+      "parser_profile": "eu-singapore",
+      "source_title": "EU-Singapore FTA Protocol 1 concerning rules of origin",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:22019A1114(01)"
+    },
+    {
+      "agreement_slug": "evfta",
+      "display_name": "EU-Vietnam Free Trade Agreement",
+      "filename": "eu_vietnam_fta_celex_22020a0612_01.html",
+      "parser_profile": "eu-vietnam",
+      "source_title": "EU-Vietnam FTA Protocol 1 concerning rules of origin",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:22020A0612(01)"
+    },
+    {
+      "agreement_slug": "gsp_standard",
+      "display_name": "Generalised Scheme of Preferences (GSP) - Standard",
+      "filename": "gsp_standard_regulation_978_2012.html",
+      "parser_profile": "gsp-standard",
+      "source_title": "Regulation (EU) No 978/2012 applying the standard GSP arrangement",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32012R0978"
+    },
+    {
+      "agreement_slug": "gsp_plus",
+      "display_name": "Generalised Scheme of Preferences (GSP+) - Special Incentive Arrangement",
+      "filename": "gsp_plus_regulation_978_2012.html",
+      "parser_profile": "gsp-plus",
+      "source_title": "Regulation (EU) No 978/2012 applying the GSP+ special incentive arrangement",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32012R0978"
+    },
+    {
+      "agreement_slug": "gsp_eba",
+      "display_name": "Everything But Arms (EBA) - Least Developed Countries",
+      "filename": "gsp_eba_regulation_978_2012.html",
+      "parser_profile": "gsp-eba",
+      "source_title": "Regulation (EU) No 978/2012 applying the Everything But Arms arrangement",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32012R0978"
+    },
+    {
+      "agreement_slug": "gsp_standard",
+      "display_name": "Generalised Scheme of Preferences (GSP) - Standard",
+      "filename": "gsp_rules_of_origin_delegated_regulation_2015_2446.html",
+      "parser_profile": "gsp-standard",
+      "source_title": "Commission Delegated Regulation (EU) 2015/2446, Annex 22-03 GSP rules of origin",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32015R2446"
+    },
+    {
+      "agreement_slug": "gsp_plus",
+      "display_name": "Generalised Scheme of Preferences (GSP+) - Special Incentive Arrangement",
+      "filename": "gsp_plus_rules_of_origin_delegated_regulation_2015_2446.html",
+      "parser_profile": "gsp-plus",
+      "source_title": "Commission Delegated Regulation (EU) 2015/2446, Annex 22-03 GSP rules of origin",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32015R2446"
+    },
+    {
+      "agreement_slug": "gsp_eba",
+      "display_name": "Everything But Arms (EBA) - Least Developed Countries",
+      "filename": "gsp_eba_rules_of_origin_delegated_regulation_2015_2446.html",
+      "parser_profile": "gsp-eba",
+      "source_title": "Commission Delegated Regulation (EU) 2015/2446, Annex 22-03 GSP rules of origin",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32015R2446"
     }
   ]
 }
