@@ -132,13 +132,13 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-010",
         title="Rebuild production content from TARIC state",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Emit official_measures.json, rebuild content.db, refresh manifest counts, and "
             "generate diagnostics from the normalized TARIC baseline plus replayed deltas."
         ),
-        notes="Next sprint active lane; rebuild production content from replayed TARIC state.",
+        notes="PR #244 opened; production content rebuild tooling and validation are ready for review.",
         branch="ticket-SPR-010",
     ),
     SprintTask(
@@ -446,14 +446,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-033",
         title="Product master and decision history",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Add persistent product records with prior classifications, origin "
             "determinations, valuation notes, evidence attachments, reviewer signoff, "
             "validity dates, and change history."
         ),
-        notes="Next sprint active lane; establish reusable product decisions and history contracts.",
+        notes="PR #242 opened; product master persistence and decision history contracts are ready for review.",
         branch="ticket-SPR-033",
     ),
     SprintTask(
@@ -484,14 +484,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-036",
         title="Human approval and role controls",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Introduce explicit reviewer roles and approval states for prepared, "
             "reviewed, approved, blocked, superseded, and filed decisions."
         ),
-        notes="PR #241 opened; shared human reviewer roles, approval states, and transition controls are ready for review.",
-        branch="ticket-SPR-036",
+        notes="Merged in PR #241; shared human reviewer roles, approval states, and transition controls are in master.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-037",
@@ -625,15 +625,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-047",
         title="Model-cost and latency guardrails",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Add per-workflow latency and cost estimates, cache reuse, local retrieval "
             "fallbacks, batch rate limiting visibility, and clear warnings when live "
             "web/LLM lookups are disabled."
         ),
-        notes="PR #240 opened; typed cost, latency, cache, fallback, and batch rate-limit guardrails are ready for review.",
-        branch="ticket-SPR-047",
+        notes="Merged in PR #240; typed cost, latency, cache, fallback, and batch rate-limit guardrails are in master.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-048",
@@ -769,7 +769,7 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-056",
         title="Ideal flow step 6: origin preference determination",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Evaluate preferential origin per line using agreement selection, source "
@@ -778,15 +778,15 @@ SPRINT_TASKS: list[SprintTask] = [
             "evidence states with treaty citations."
         ),
         notes=(
-            "Next sprint active lane; use deterministic origin checks to produce measurable "
-            "qualification states per declaration line."
+            "PR #243 opened; deterministic declaration origin preference evaluation is "
+            "ready for review."
         ),
         branch="ticket-SPR-056",
     ),
     SprintTask(
         ticket_id="SPR-057",
         title="Ideal flow step 7: valuation and duty worksheet",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Create a declaration valuation worksheet that applies the UCC Article 70-74 "
@@ -795,8 +795,8 @@ SPRINT_TASKS: list[SprintTask] = [
             "expressions, and reviewer overrides per line and shipment."
         ),
         notes=(
-            "Next sprint active lane; extend cascade review into a declaration valuation "
-            "and duty worksheet."
+            "PR #245 opened; declaration valuation worksheet and batch adapter are "
+            "ready for review."
         ),
         branch="ticket-SPR-057",
     ),
