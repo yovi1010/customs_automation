@@ -354,14 +354,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-026",
         title="Origin evidence-to-rule matching",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Connect BOM components, input HS codes, supplier declarations, "
             "manufacturing notes, EXW value, proof of origin, and direct transport "
             "evidence to specific PSR requirements and missing-field prompts."
         ),
-        notes="Next cycle active lane; connect origin evidence to deterministic PSR checklist outcomes.",
+        notes="PR #251 opened; origin evidence-to-rule checklist contracts are ready for review.",
         branch="ticket-SPR-026",
     ),
     SprintTask(
@@ -471,14 +471,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-035",
         title="Reusable audit evidence pack",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Generate an audit packet containing product facts, source excerpts, "
             "classification reasoning, origin qualification checks, valuation method, "
             "TARIC measures, evidence provenance, reviewer decisions, and lineage IDs."
         ),
-        notes="Next cycle active lane; compose classification, origin, valuation, evidence, and approval lineage into an audit packet.",
+        notes="PR #249 opened; reusable audit evidence pack contracts are ready for review.",
         branch="ticket-SPR-035",
     ),
     SprintTask(
@@ -599,14 +599,14 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-045",
         title="Source citation UX upgrade",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.REVIEW,
         owner="Codex",
         description=(
             "Standardize source cards across classification, origin, valuation, and "
             "batch with source family, citation anchor, effective date, excerpt, "
             "confidence, official URL/path, and coverage status."
         ),
-        notes="Next cycle active lane; standardize citation/source cards across workflow surfaces.",
+        notes="PR #250 opened; standardized source citation cards are ready for review.",
         branch="ticket-SPR-045",
     ),
     SprintTask(
