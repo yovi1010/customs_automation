@@ -7,8 +7,14 @@ import json
 import logging
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from customs_assistant.core.models import ClassificationResult, LegalContext
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from customs_assistant.classification.precedent_refresh import PrecedentFreshnessIndicator
 
 logger = logging.getLogger(__name__)
 
@@ -20,16 +26,18 @@ class AuditTrailExporter:
     def to_json(
         classification: ClassificationResult,
         legal_context: LegalContext,
-        output_path: str | None = None
+        output_path: str | None = None,
+        precedent_freshness: "Sequence[PrecedentFreshnessIndicator]" = (),
     ) -> str:
         """
         Export audit trail as JSON.
-        
+
         Args:
             classification: Classification result
             legal_context: Legal context (BTI, ECJ, GIRs)
             output_path: Optional file path to save JSON
-        
+            precedent_freshness: Optional BTI/ECJ runtime freshness indicators
+
         Returns:
             JSON string
         """
@@ -95,6 +103,10 @@ class AuditTrailExporter:
                     "correlation_id": classification.correlation_id,
                 }
             },
+            "precedent_freshness": [
+                indicator.model_dump(mode="json")
+                for indicator in precedent_freshness
+            ],
             "audit_summary": legal_context.audit_summary
         }
 
@@ -141,7 +153,10 @@ class AuditTrailExporter:
         return md_lines
 
     @staticmethod
-    def _format_legal_context(legal_context: LegalContext) -> list[str]:
+    def _format_legal_context(
+        legal_context: LegalContext,
+        precedent_freshness: "Sequence[PrecedentFreshnessIndicator]" = (),
+    ) -> list[str]:
         md_lines = []
         # GIR rules
         if legal_context.gir_rules_applied:
@@ -195,13 +210,22 @@ class AuditTrailExporter:
                 legal_context.audit_summary,
                 ""
             ])
+        if precedent_freshness:
+            md_lines.extend([
+                "## Precedent Data Freshness",
+                "",
+            ])
+            for indicator in precedent_freshness:
+                md_lines.append(f"- {indicator.audit_note()}")
+            md_lines.append("")
         return md_lines
 
     @staticmethod
     def to_markdown(
         classification: ClassificationResult,
         legal_context: LegalContext,
-        output_path: str | None = None
+        output_path: str | None = None,
+        precedent_freshness: "Sequence[PrecedentFreshnessIndicator]" = (),
     ) -> str:
         """
         Export audit trail as Markdown.
@@ -210,13 +234,14 @@ class AuditTrailExporter:
             classification: Classification result
             legal_context: Legal context
             output_path: Optional file path to save Markdown
+            precedent_freshness: Optional BTI/ECJ runtime freshness indicators
 
         Returns:
             Markdown string
         """
         md_lines = AuditTrailExporter._format_classification_header(classification)
         md_lines.extend(AuditTrailExporter._format_alternatives(classification))
-        md_lines.extend(AuditTrailExporter._format_legal_context(legal_context))
+        md_lines.extend(AuditTrailExporter._format_legal_context(legal_context, precedent_freshness))
 
         md_output = "\n".join(md_lines)
 
