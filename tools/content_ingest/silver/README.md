@@ -50,6 +50,17 @@ Daily update ZIPs should be replayed onto a retained baseline export before the
 result is treated as a full production corpus. A single daily ZIP only contains
 the changed rows for that publication window.
 
+Replay daily ZIPs chronologically and emit the same `official_measures.json`
+contract used by the gold bundle builder with:
+
+```powershell
+python tools/content_ingest/silver/replay_taric_daily_deltas.py `
+  "C:\Users\vikto\Downloads\TARIC\TARIC DATA\2026\May" `
+  "C:\Users\vikto\Downloads\TARIC_20260520_1915.zip" `
+  --output src/customs_assistant/data/taric_measures/official_measures.json `
+  --report taric-replay-report.json
+```
+
 Full monthly/baseline Excel packages can also be staged table-for-table before
 relationship joins or replay logic are applied. The staging parser classifies
 the official baseline workbooks for duties import/export, measure conditions,
