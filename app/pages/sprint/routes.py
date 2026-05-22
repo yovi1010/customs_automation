@@ -354,15 +354,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-026",
         title="Origin evidence-to-rule matching",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Connect BOM components, input HS codes, supplier declarations, "
             "manufacturing notes, EXW value, proof of origin, and direct transport "
             "evidence to specific PSR requirements and missing-field prompts."
         ),
-        notes="PR #251 opened; origin evidence-to-rule checklist contracts are ready for review.",
-        branch="ticket-SPR-026",
+        notes="Merged in PR #251; origin evidence-to-rule checklist contracts are in master.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-027",
@@ -471,15 +471,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-035",
         title="Reusable audit evidence pack",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Generate an audit packet containing product facts, source excerpts, "
             "classification reasoning, origin qualification checks, valuation method, "
             "TARIC measures, evidence provenance, reviewer decisions, and lineage IDs."
         ),
-        notes="PR #249 opened; reusable audit evidence pack contracts are ready for review.",
-        branch="ticket-SPR-035",
+        notes="Merged in PR #249; reusable audit evidence pack contracts are in master.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-036",
@@ -535,15 +535,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-040",
         title="Landed cost and duty calculation confidence",
-        status=SprintStatus.IN_PROGRESS,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Report duty-rate source, duty expression parsing, exchange-rate source, "
             "quota assumptions, preferential vs MFN rate choice, VAT/excise exclusions, "
             "and calculation confidence."
         ),
-        notes="Next cycle active lane; surface source confidence and unresolved assumptions for duty and landed-cost outputs.",
-        branch="ticket-SPR-040",
+        notes="Merged in PR #252; landed-cost and duty calculation confidence contracts are in master.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-041",
@@ -599,15 +599,15 @@ SPRINT_TASKS: list[SprintTask] = [
     SprintTask(
         ticket_id="SPR-045",
         title="Source citation UX upgrade",
-        status=SprintStatus.REVIEW,
+        status=SprintStatus.DONE,
         owner="Codex",
         description=(
             "Standardize source cards across classification, origin, valuation, and "
             "batch with source family, citation anchor, effective date, excerpt, "
             "confidence, official URL/path, and coverage status."
         ),
-        notes="PR #250 opened; standardized source citation cards are ready for review.",
-        branch="ticket-SPR-045",
+        notes="Merged in PR #250; standardized source citation cards are in master.",
+        branch="master",
     ),
     SprintTask(
         ticket_id="SPR-046",
