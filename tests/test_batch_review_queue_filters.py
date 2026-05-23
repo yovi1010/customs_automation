@@ -2,7 +2,8 @@
 
 from fasthtml.core import to_xml
 
-from app.pages.batch.fasthtml_routes import ProgressiveReviewTable
+from app.i18n import set_lang
+from app.pages.batch.fasthtml_routes import ProgressiveReviewTable, ReviewFocusSummary
 from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
 from customs_assistant.batch.review_queue import (
     BatchReviewQueueFilters,
@@ -150,6 +151,7 @@ def test_review_queue_filters_consume_future_assignment_and_approval_fields() ->
 def test_completed_review_table_renders_queue_filter_controls() -> None:
     """Completed batch review table exposes issue, owner, and approval filters."""
 
+    set_lang("en")
     job = BatchJob(
         job_id="queue-filters",
         status=JobStatus.COMPLETE,
@@ -161,12 +163,31 @@ def test_completed_review_table_renders_queue_filter_controls() -> None:
     html = to_xml(ProgressiveReviewTable(job.job_id, job))
 
     assert "batch-review-queue-filters" in html
-    assert "Low confidence 1" in html
-    assert "Regulatory blocked 1" in html
-    assert "Missing origin proof 1" in html
-    assert "Missing valuation data 1" in html
-    assert "Duplicate product 2" in html
+    assert "Low Confidence 1" in html
+    assert "Regulatory Blocked 1" in html
+    assert "Missing Origin Proof 1" in html
+    assert "Missing Valuation Data 1" in html
+    assert "Duplicate Product 2" in html
     assert "batch-review-owner-filter" in html
     assert "batch-review-approval-filter" in html
     assert "doesExternalFilterPass" in html
     assert "review_issue_keys" in html
+    assert "window.setBatchReviewWorkflowFilter" in html
+    assert "workflow_key" in html
+
+
+def test_review_focus_summary_counts_reviewed_rows_as_ready() -> None:
+    """Reviewed rows should not remain in the 'Need Review' summary bucket."""
+
+    set_lang("en")
+    html = to_xml(
+        ReviewFocusSummary(
+            [
+                {"description": "Reviewed row", "approval_status": "reviewed"},
+                {"description": "Blocked row", "approval_status": "blocked"},
+            ]
+        )
+    )
+
+    assert "Need Review 0" in html
+    assert "Ready 1" in html

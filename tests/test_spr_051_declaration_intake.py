@@ -15,6 +15,7 @@ from openpyxl import load_workbook
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 
 import app.main as app_main
+from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import (
     FileQueueItem,
     _add_batch_file_column,
@@ -115,6 +116,7 @@ def test_declaration_intake_infers_supported_source_types() -> None:
 def test_file_queue_item_renders_lineage_metadata() -> None:
     """Batch queue rows show source type, checksum, actor, timestamp, and lineage."""
 
+    set_lang("en")
     html = to_xml(
         FileQueueItem(
             {
@@ -134,12 +136,13 @@ def test_file_queue_item_renders_lineage_metadata() -> None:
         )
     )
 
-    assert "Supplier declaration" in html
-    assert "SHA abcd1234" in html
-    assert "Evidence ev-123" in html
-    assert "Job decl-456" in html
-    assert "Uploaded by session_actor:reviewer" in html
-    assert "Captured 2026-05-21 10:30:00" in html
+    assert "Supplier Declaration" in html
+    assert "Technical Details" in html
+    assert "abcd1234efef" in html
+    assert "ev-123" in html
+    assert "decl-456" in html
+    assert "session_actor:reviewer" in html
+    assert "2026-05-21 10:30:00" in html
     assert "2.0 KB" in html
 
 
