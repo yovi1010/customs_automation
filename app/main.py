@@ -76,6 +76,8 @@ from app.pages.chat.fasthtml_routes import (
 )
 from app.pages.landing.routes import render_landing
 from app.pages.operations.routes import (
+    render_operations_board,
+    render_operations_board_content,
     render_operations_dashboard,
     render_operations_dashboard_content,
 )
@@ -168,7 +170,7 @@ hdrs = (
         src="https://cdn.jsdelivr.net/npm/ag-grid-community@32.2.0/dist/ag-grid-community.min.js"
     ),
     Link(rel="stylesheet", href="/assets/styles.css?v=1.4"),
-    Link(rel="stylesheet", href="/assets/custom.css?v=2.6"),
+    Link(rel="stylesheet", href="/assets/custom.css?v=2.8"),
     Link(rel="stylesheet", href="/assets/progressive-loading.css?v=1.0"),
     Script(src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"),
     Script(src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"),
@@ -527,7 +529,7 @@ app, rt = fast_app(
 )
 
 
-def create_header(show_back: bool = False):
+def create_header(show_back: bool = False, show_new_session: bool = True):
     """Recreate the application header to match the premium design."""
     current_lang = get_lang()
     lang_label = "English" if current_lang == "en" else "Български"
@@ -559,6 +561,15 @@ def create_header(show_back: bool = False):
                 # App navigation items
                 Div(
                     Ul(
+                        Li(
+                            A(
+                                I(cls="bi bi-kanban me-2"),
+                                t("header.operations"),
+                                href="/operations",
+                                cls="nav-link-custom nav-link-operations",
+                            ),
+                            cls="nav-item d-flex align-items-center",
+                        ),
                         # Language Switcher
                         Li(
                             A(
@@ -588,20 +599,8 @@ def create_header(show_back: bool = False):
                                 ),
                                 cls="dropdown-menu dropdown-menu-end",
                             ),
-                            cls="nav-item dropdown me-2 d-flex align-items-center",
+                            cls="nav-item dropdown d-flex align-items-center",
                         ),
-                        # Location/Origin Badge
-                        Li(
-                            Div(
-                                I(cls="bi bi-geo-alt-fill"),
-                                cls="btn-origin-badge me-2",
-                                title="Origin configured",
-                                id="session-stage",
-                                style="height: 28px; width: 28px; display: flex; align-items: center; justify-content: center;",
-                            ),
-                            cls="nav-item d-flex align-items-center",
-                        ),
-                        # New Session Button
                         Li(
                             Button(
                                 I(cls="bi bi-plus-lg me-1"),
@@ -612,8 +611,10 @@ def create_header(show_back: bool = False):
                                 hx_confirm="Are you sure you want to clear your current progress and start a new session?",
                             ),
                             cls="nav-item d-flex align-items-center",
-                        ),
-                        cls="navbar-nav flex-row align-items-center",
+                        )
+                        if show_new_session
+                        else None,
+                        cls="navbar-nav flex-row align-items-center header-actions",
                     ),
                     cls="ms-auto",
                 ),
@@ -632,14 +633,14 @@ from app.admin.feedback import (
 from app.db.feedback import insert_feedback
 
 
-def layout(*c, show_back: bool = False):
+def layout(*c, show_back: bool = False, show_new_session: bool = True):
     """Base layout function that wraps all page content."""
     banner = demo_banner()
     footer = build_footer()
     children = []
     if banner:
         children.append(banner)
-    children.append(create_header(show_back=show_back))
+    children.append(create_header(show_back=show_back, show_new_session=show_new_session))
     children.append(Div(*c, id="main-content"))
     if footer:
         children.append(footer)
@@ -735,7 +736,7 @@ async def post(request, session):
 
 @rt("/")
 async def get():
-    return layout(render_landing())
+    return layout(render_landing(), show_new_session=False)
 
 
 @rt("/sprint")
@@ -757,6 +758,18 @@ async def post_sprint_login(request, session):
         session[SPRINT_SESSION_KEY] = True
         return render_sprint_page()
     return render_sprint_login(invalid=True)
+
+
+@rt("/operations")
+async def get_operations_board():
+    snapshot = build_operations_snapshot(batch_processor.snapshot_jobs())
+    return layout(render_operations_board(snapshot), show_back=True)
+
+
+@rt("/operations/summary")
+async def get_operations_board_summary():
+    snapshot = build_operations_snapshot(batch_processor.snapshot_jobs())
+    return render_operations_board_content(snapshot)
 
 
 @rt("/admin/taric-diagnostics")

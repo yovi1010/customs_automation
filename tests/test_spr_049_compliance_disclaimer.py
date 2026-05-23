@@ -21,14 +21,15 @@ def test_responsibility_notice_states_advisory_draft_and_human_owner() -> None:
 
 
 def test_responsibility_notice_appears_on_product_entry_points() -> None:
-    """Landing, chat, and batch workflows should expose the same disclaimer."""
+    """Chat and batch workflows should expose the shared disclaimer."""
 
     for html in (
-        to_xml(render_landing()),
         to_xml(render_chat_page(session_id="")),
         to_xml(render_batch_page(session_id="spr-049")),
     ):
         assert RESPONSIBILITY_NOTICE_BODY in html
+
+    assert RESPONSIBILITY_NOTICE_BODY not in to_xml(render_landing())
 
 
 def test_spr_049_ticket_is_done_on_master() -> None:

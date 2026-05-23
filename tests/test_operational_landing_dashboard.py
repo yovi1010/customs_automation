@@ -1,41 +1,72 @@
-"""Tests for the SPR-044 operational landing dashboard."""
+"""Tests for the focused landing workflow chooser."""
 
 from fasthtml.core import to_xml
+from starlette.testclient import TestClient
 
+from app.i18n import set_lang
 from app.pages.landing.routes import render_landing
 
 
-def test_landing_renders_operational_dashboard_sections() -> None:
-    """Landing should expose the operational review dashboard, not just mode cards."""
+def _render_landing_html() -> str:
+    """Render the landing page in English for deterministic assertions."""
 
+    set_lang("en")
     html = to_xml(render_landing())
-
-    assert "Operations Dashboard" in html
-    assert "Open review items" in html
-    assert "Blocked risks" in html
-    assert "Recent decisions" in html
-    assert "Content version" in html
-    assert "Coverage Warnings" in html
-    assert "Low-confidence classifications" in html
-    assert "ADD/CVD exposure cannot be auto-cleared" in html
-    assert "Origin treaty corpus has partial coverage" in html
+    set_lang("bg")
+    return html
 
 
-def test_landing_keeps_investigation_and_batch_entry_points() -> None:
-    """Dashboard cards should still route users into chat and batch workflows."""
+def test_landing_renders_two_primary_workflow_cards() -> None:
+    """Landing should focus on the chat and batch start paths."""
 
-    html = to_xml(render_landing())
+    html = _render_landing_html()
 
-    assert "Investigation workspace" in html
-    assert "Batch review queue" in html
+    assert "Choose your workflow" in html
+    assert "Chat investigation" in html
+    assert "Batch document review" in html
+    assert "Start in chat" in html
+    assert "Open batch review" in html
     assert 'href="/chat"' in html
     assert 'href="/batch"' in html
+    assert "Operations Dashboard" not in html
+    assert "CHAT" not in html
+    assert "BATCH" not in html
+    assert "Get started" not in html
+    assert "Start work" not in html
+    assert "Begin a single investigation in chat or move straight into document-based batch review." not in html
+    assert "AI draft only" not in html
+    assert 'class="start-work-arrow-icon"' in html
+    assert "bi-arrow-right" not in html
 
 
-def test_landing_displays_runtime_taric_content_version() -> None:
-    """Dashboard should show the configured content version for audit context."""
+def test_landing_offers_a_secondary_operations_board_path() -> None:
+    """Landing should leave operations monitoring to global navigation."""
 
-    html = to_xml(render_landing())
+    html = _render_landing_html()
 
-    assert "TARIC 2026-01-01" in html
-    assert "Runtime regulatory content stamped into assessments." in html
+    assert "Operations board" not in html
+    assert "It may be empty until investigations or batch reviews have been recorded." not in html
+    assert 'href="/operations"' not in html
+
+
+def test_global_nav_exposes_operations_and_landing_hides_new_session(monkeypatch) -> None:
+    """The header should expose operations globally and hide new-session on landing only."""
+
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+
+    from app.main import app
+
+    with TestClient(app) as client:
+        landing = client.get("/")
+        chat = client.get("/chat")
+
+    assert landing.status_code == 200
+    assert chat.status_code == 200
+    assert 'href="/operations"' in landing.text
+    assert 'href="/operations"' in chat.text
+    assert ("Operations" in landing.text) or ("Операции" in landing.text)
+    assert 'id="session-stage"' not in landing.text
+    assert "btn-origin-badge" not in landing.text
+    assert "Нова Сесия" not in landing.text
+    assert "New Session" not in landing.text
+    assert ("Нова Сесия" in chat.text) or ("New Session" in chat.text)

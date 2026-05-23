@@ -6,7 +6,9 @@ from datetime import UTC, datetime
 
 from fasthtml.common import *
 
+from app.i18n import t
 from customs_assistant.observability import (
+    DeclarationStepOperationsSnapshot,
     HealthStatus,
     OperationsAlert,
     OperationsAlertHook,
@@ -15,6 +17,67 @@ from customs_assistant.observability import (
     OperationsDashboardSnapshot,
     OperationsHealthProbeSnapshot,
 )
+
+
+def render_operations_board(snapshot: OperationsDashboardSnapshot) -> object:
+    """Render the user-facing operations board page.
+
+    Args:
+        snapshot: Current typed operations snapshot.
+
+    Returns:
+        FastHTML element tree for the workflow operations board.
+
+    Raises:
+        None.
+    """
+
+    return Div(
+        Style(_OPERATIONS_CSS),
+        Div(
+            _board_hero(snapshot),
+            render_operations_board_content(snapshot),
+            cls="remote-ops-shell",
+        ),
+        cls="remote-ops-page",
+    )
+
+
+def render_operations_board_content(snapshot: OperationsDashboardSnapshot) -> object:
+    """Render the HTMX-refreshable user operations board content.
+
+    Args:
+        snapshot: Current typed operations snapshot.
+
+    Returns:
+        FastHTML element tree for the refreshable board content fragment.
+
+    Raises:
+        None.
+    """
+
+    has_history = _has_operational_history(snapshot)
+    board_sections: list[object] = (
+        [
+            _board_summary_grid(snapshot),
+            _board_alerts_panel(snapshot.alerts),
+            Div(
+                _board_jobs_panel(snapshot.jobs),
+                _board_step_progress_panel(snapshot),
+                cls="remote-ops-main-grid",
+            ),
+        ]
+        if has_history
+        else [_board_empty_state()]
+    )
+
+    return Div(
+        *board_sections,
+        id="operations-board-content",
+        hx_get="/operations/summary",
+        hx_trigger="every 5s",
+        hx_swap="outerHTML",
+    )
 
 
 def render_operations_dashboard(snapshot: OperationsDashboardSnapshot) -> object:
@@ -38,6 +101,28 @@ def render_operations_dashboard(snapshot: OperationsDashboardSnapshot) -> object
             cls="remote-ops-shell",
         ),
         cls="remote-ops-page",
+    )
+
+
+def _board_hero(snapshot: OperationsDashboardSnapshot) -> object:
+    """Render the user-facing operations board hero."""
+
+    return Div(
+        Div(
+            Div(t("operations.eyebrow"), cls="remote-ops-eyebrow"),
+            H1(t("operations.title"), cls="remote-ops-title"),
+            P(
+                t("operations.subtitle"),
+                cls="remote-ops-subtitle",
+            ),
+        ),
+        Div(
+            Div(t("operations.updated"), cls="remote-ops-label"),
+            Div(_format_datetime(snapshot.generated_at), cls="remote-ops-mono"),
+            Div(t("operations.refreshes"), cls="remote-ops-refresh"),
+            cls="remote-ops-hero-meta",
+        ),
+        cls="remote-ops-hero",
     )
 
 
@@ -89,6 +174,201 @@ def _hero(snapshot: OperationsDashboardSnapshot) -> object:
             cls="remote-ops-hero-meta",
         ),
         cls="remote-ops-hero",
+    )
+
+
+def _has_operational_history(snapshot: OperationsDashboardSnapshot) -> bool:
+    """Return whether the user-facing operations board has meaningful activity."""
+
+    if snapshot.summary.total_jobs > 0:
+        return True
+    return any(_step_has_activity(step) for step in snapshot.step_progress)
+
+
+def _step_has_activity(step: DeclarationStepOperationsSnapshot) -> bool:
+    """Return whether a workflow step has any recorded operational activity."""
+
+    return any(
+        (
+            step.started_count,
+            step.success_count,
+            step.retry_count,
+            step.fallback_count,
+            step.blocked_count,
+            step.human_review_count,
+            step.exported_count,
+            step.failure_count,
+            step.stuck_count,
+            step.in_flight_count,
+        )
+    )
+
+
+def _board_summary_grid(snapshot: OperationsDashboardSnapshot) -> object:
+    """Render a compact summary grid for user-facing operations."""
+
+    summary = snapshot.summary
+    return Div(
+        _summary_card(
+            t("operations.summary_queue"),
+            str(summary.queue_depth),
+            t("operations.summary_queue_detail"),
+            "warning" if summary.queue_depth else "success",
+        ),
+        _summary_card(
+            t("operations.summary_blocked"),
+            str(summary.blocked_declarations),
+            t("operations.summary_blocked_detail"),
+            "warning" if summary.blocked_declarations else "success",
+        ),
+        _summary_card(
+            t("operations.summary_active_jobs"),
+            str(summary.active_jobs),
+            t("operations.summary_active_jobs_detail"),
+            "warning" if summary.active_jobs else "neutral",
+        ),
+        _summary_card(
+            t("operations.summary_content"),
+            summary.content_bundle_version,
+            t("operations.summary_content_detail"),
+            "neutral",
+            mono=True,
+        ),
+        cls="remote-ops-summary-grid",
+    )
+
+
+def _board_alerts_panel(alerts: tuple[OperationsAlert, ...]) -> object:
+    """Render operational alerts with user-facing copy."""
+
+    return Div(
+        Div(
+            H2(t("operations.alerts_title"), cls="remote-ops-section-title"),
+            Span(str(len(alerts)), cls="remote-ops-count"),
+            cls="remote-ops-section-head",
+        ),
+        Div(
+            *[_alert_row(alert) for alert in alerts]
+            or [Div(t("operations.alerts_empty"), cls="remote-ops-empty")],
+            cls="remote-ops-row-list",
+        ),
+        cls="remote-ops-card remote-ops-section",
+    )
+
+
+def _board_jobs_panel(jobs: tuple[OperationsBatchJobSnapshot, ...]) -> object:
+    """Render recent batch jobs for the user-facing operations board."""
+
+    rows = [
+        Tr(
+            Td(job.job_id[:8], cls="remote-ops-mono"),
+            Td(Span(job.status.title(), cls=f"remote-ops-badge {_tone_for_job(job)}")),
+            Td(f"{job.processed_items}/{job.total_items}"),
+            Td(str(job.queued_items)),
+            Td(str(job.blocked_items)),
+            Td(str(job.error_items)),
+            Td(_format_age(job.age_seconds)),
+            Td(_format_age(job.eta_seconds)),
+        )
+        for job in jobs
+    ]
+    return Div(
+        Div(
+            H2(t("operations.jobs_title"), cls="remote-ops-section-title"),
+            Span(str(len(jobs)), cls="remote-ops-count"),
+            cls="remote-ops-section-head",
+        ),
+        Div(
+            Table(
+                Thead(
+                    Tr(
+                        Th("Job"),
+                        Th("Status"),
+                        Th("Progress"),
+                        Th("Queued"),
+                        Th("Blocked"),
+                        Th("Errors"),
+                        Th("Age"),
+                        Th("ETA"),
+                    )
+                ),
+                Tbody(*rows)
+                if rows
+                else Tbody(Tr(Td(t("operations.jobs_empty"), colspan=8, cls="remote-ops-empty"))),
+                cls="remote-ops-table",
+            ),
+            cls="remote-ops-table-wrap",
+        ),
+        cls="remote-ops-card remote-ops-section",
+    )
+
+
+def _board_step_progress_panel(snapshot: OperationsDashboardSnapshot) -> object:
+    """Render recorded workflow activity for the user-facing operations board."""
+
+    active_steps = [step for step in snapshot.step_progress if _step_has_activity(step)]
+    rows = [
+        Tr(
+            Td(step.label),
+            Td(str(step.started_count)),
+            Td(str(step.success_count)),
+            Td(str(step.in_flight_count)),
+            Td(str(step.blocked_count)),
+            Td(str(step.human_review_count)),
+            Td(str(step.failure_count)),
+            Td(str(step.stuck_count)),
+            Td(_format_ms(step.average_latency_ms)),
+        )
+        for step in active_steps
+    ]
+    return Div(
+        Div(
+            H2(t("operations.step_progress_title"), cls="remote-ops-section-title"),
+            Span(t("operations.step_progress_caption"), cls="remote-ops-count"),
+            cls="remote-ops-section-head",
+        ),
+        Div(
+            Table(
+                Thead(
+                    Tr(
+                        Th("Step"),
+                        Th("Started"),
+                        Th("Success"),
+                        Th("In flight"),
+                        Th("Blocked"),
+                        Th("Human review"),
+                        Th("Failures"),
+                        Th("Stuck"),
+                        Th("Avg latency"),
+                    )
+                ),
+                Tbody(*rows)
+                if rows
+                else Tbody(Tr(Td(t("operations.step_progress_empty"), colspan=9, cls="remote-ops-empty"))),
+                cls="remote-ops-table",
+            ),
+            cls="remote-ops-table-wrap",
+        ),
+        cls="remote-ops-card remote-ops-section",
+    )
+
+
+def _board_empty_state() -> object:
+    """Render an empty state for the operations board."""
+
+    return Div(
+        Div(
+            Div(I(cls="bi bi-kanban"), cls="remote-ops-empty-icon"),
+            H2(t("operations.empty_title"), cls="remote-ops-title remote-ops-empty-title"),
+            P(t("operations.empty_body"), cls="remote-ops-subtitle remote-ops-empty-copy"),
+            Div(
+                A(t("operations.empty_chat"), href="/chat", cls="remote-ops-primary-action"),
+                A(t("operations.empty_batch"), href="/batch", cls="remote-ops-secondary-action"),
+                cls="remote-ops-inline-actions",
+            ),
+            P(t("operations.empty_note"), cls="remote-ops-refresh remote-ops-empty-note"),
+            cls="remote-ops-card remote-ops-empty-state",
+        ),
     )
 
 
@@ -595,6 +875,75 @@ _OPERATIONS_CSS = """
     padding: 16px;
     text-align: center;
 }
+.remote-ops-empty-state {
+    align-items: center;
+    display: flex;
+    flex-direction: column;
+    margin-bottom: 24px;
+    padding: 48px 24px;
+    text-align: center;
+}
+.remote-ops-empty-icon {
+    align-items: center;
+    background: #EFF6FF;
+    border-radius: 999px;
+    color: #2563EB;
+    display: inline-flex;
+    font-size: 24px;
+    height: 56px;
+    justify-content: center;
+    margin-bottom: 16px;
+    width: 56px;
+}
+.remote-ops-empty-title {
+    margin-bottom: 12px;
+}
+.remote-ops-empty-copy {
+    max-width: 560px;
+}
+.remote-ops-inline-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    justify-content: center;
+    margin-top: 24px;
+}
+.remote-ops-primary-action,
+.remote-ops-secondary-action {
+    align-items: center;
+    border-radius: 6px;
+    display: inline-flex;
+    font-size: 14px;
+    font-weight: 700;
+    justify-content: center;
+    min-height: 40px;
+    padding: 8px 16px;
+    text-decoration: none;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.remote-ops-primary-action {
+    background: #2563EB;
+    border: 1px solid #2563EB;
+    color: #FFFFFF;
+}
+.remote-ops-primary-action:hover {
+    background: #1D4ED8;
+    border-color: #1D4ED8;
+    color: #FFFFFF;
+}
+.remote-ops-secondary-action {
+    background: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    color: #334155;
+}
+.remote-ops-secondary-action:hover {
+    background: #F8FAFC;
+    border-color: #CBD5E1;
+    color: #0F172A;
+}
+.remote-ops-empty-note {
+    margin-top: 16px;
+}
 .remote-ops-table-wrap {
     overflow-x: auto;
 }
@@ -641,6 +990,9 @@ _OPERATIONS_CSS = """
     }
     .remote-ops-row {
         flex-direction: column;
+    }
+    .remote-ops-empty-state {
+        padding: 32px 16px;
     }
 }
 """

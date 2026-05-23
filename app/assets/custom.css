@@ -641,18 +641,38 @@ a.navbar-brand-custom {
 }
 
 .nav-link-custom {
-    color: rgba(255, 255, 255, 0.8) !important;
+    color: var(--vibe-slate-300) !important;
     font-size: 0.875rem !important;
     font-weight: 500 !important;
-    padding: 0.5rem 1rem !important;
+    height: 34px !important;
+    padding: 0 0.625rem !important;
     border-radius: 0.5rem !important;
     transition: all 0.2s ease !important;
     text-decoration: none !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 0.5rem !important;
+    border-bottom: 2px solid transparent !important;
 }
 
 .nav-link-custom:hover {
     color: white !important;
     background-color: rgba(255, 255, 255, 0.05) !important;
+    border-bottom-color: var(--vibe-blue-600) !important;
+}
+
+.header-actions {
+    gap: 16px !important;
+}
+
+.header-actions .nav-item {
+    margin: 0 !important;
+}
+
+.header-actions .nav-link-custom,
+.header-actions .btn-language,
+.header-actions .btn-new-session {
+    margin: 0 !important;
 }
 
 .btn-language {
@@ -684,14 +704,14 @@ a.navbar-brand-custom {
 
 .btn-language.dropdown-toggle::after {
     margin-left: 0.5rem !important;
-    vertical-align: middle !important;
-    margin-top: 2px !important;
+    margin-top: 0 !important;
+    vertical-align: 0.125em !important;
 }
 
 .btn-new-session {
-    background-color: var(--vibe-slate-700) !important;
+    background-color: var(--vibe-blue-600) !important;
     color: white !important;
-    border: none !important;
+    border: 1px solid var(--vibe-blue-600) !important;
     height: 34px !important;
     padding: 0 0.875rem !important;
     border-radius: 0.5rem !important;
@@ -704,27 +724,8 @@ a.navbar-brand-custom {
 }
 
 .btn-new-session:hover {
-    background-color: var(--vibe-slate-600) !important;
-    transform: none !important;
-}
-
-.btn-origin-badge {
-    background-color: transparent !important;
-    color: rgba(255, 255, 255, 0.55) !important;
-    width: 34px !important;
-    height: 34px !important;
-    border-radius: 6px !important;
-    display: flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    border: 1px solid rgba(255, 255, 255, 0.15) !important;
-    padding: 0 !important;
-    transition: all 0.2s ease !important;
-}
-
-.btn-origin-badge:hover {
-    background-color: rgba(255, 255, 255, 0.08) !important;
-    color: rgba(255, 255, 255, 0.8) !important;
+    background-color: var(--vibe-blue-700) !important;
+    border-color: var(--vibe-blue-700) !important;
     transform: none !important;
 }
 
