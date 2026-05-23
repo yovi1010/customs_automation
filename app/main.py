@@ -58,6 +58,7 @@ from app.pages.batch.fasthtml_routes import (
     _build_review_rows,
     batch_files,
     get_session_batch_files,
+    normalize_ocr_review_text,
     render_batch_page,
 )
 from app.pages.chat.fasthtml_routes import (
@@ -406,10 +407,13 @@ def _document_inputs_from_verified_context(
         text = active_ocr_text if file_id == active_file_id else ocr_cache.get(file_id, "")
         if not text:
             continue
+        normalized_text = normalize_ocr_review_text(text)
+        if not normalized_text:
+            continue
         inputs.append(
             DocumentInput(
                 filename=str(file_record["filename"]),
-                text=text,
+                text=normalized_text,
                 file_id=file_id,
                 is_primary=bool(file_record.get("is_primary")),
                 source_type="ocr_verified" if file_id == active_file_id else "ocr_cache",
@@ -503,7 +507,10 @@ def _build_verified_documents_context(
         summary_lines = (
             submitted_summary
             if file_id == active_file_id and submitted_summary
-            else _document_summary_from_reconciler(filename, text)
+            else _document_summary_from_reconciler(
+                filename,
+                normalize_ocr_review_text(text),
+            )
         )
         triage_lines = _document_triage_summary_lines(
             (triage_cache or {}).get(file_id)
@@ -513,7 +520,7 @@ def _build_verified_documents_context(
         sections.append(
             f"--- {filename} ---\n"
             f"VERIFIED SUMMARY:\n{chr(10).join(summary_lines)}\n\n"
-            f"LINE ITEMS / RAW CONTENT:\n{text}"
+            f"LINE ITEMS / RAW CONTENT:\n{normalize_ocr_review_text(text)}"
         )
 
     return "\n\n".join(sections), active_file_id, shipment_bundle
@@ -1652,7 +1659,7 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
     if file_id is None:
         raise ValueError("Batch file row has no valid id.")
     if not _batch_file_is_ocr_supported(row):
-        return "No preview available for this file type."
+        return t("batch.file_type_preview_unavailable")
     if file_id in _ocr_cache:
         text_data = _ocr_cache[file_id]
         if file_id not in _triage_cache:
@@ -1856,7 +1863,7 @@ async def post(request, session):
     session_id = session.get("session_id") or ""
     # After user hits "Confirm & Process" on OCR screen
     form = await request.form()
-    ocr_text = str(form.get("ocr_text", ""))
+    ocr_text = normalize_ocr_review_text(str(form.get("ocr_text", "")))
     origin_config = _batch_origin_config_from_form(form)
 
     files = list(get_session_batch_files(session_id))
@@ -1877,6 +1884,15 @@ async def post(request, session):
         None,
         session_id,
     )
+    active_file_id = _active_document_id_from_form(form)
+    if active_file_id is not None:
+        _ocr_cache[active_file_id] = ocr_text
+        _session_file_map[active_file_id] = session_id
+    for file_record in files:
+        file_id = int(file_record["id"])
+        text_for_file = ocr_text if file_id == active_file_id else _ocr_cache.get(file_id, "")
+        if text_for_file:
+            await _triage_ocr_text_for_file(file_record, text_for_file, None, session_id)
     context_text, active_file_id, shipment_bundle = _build_verified_documents_context(
         files,
         form,
@@ -1884,10 +1900,6 @@ async def post(request, session):
         _ocr_cache,
         _triage_cache,
     )
-    if active_file_id is not None:
-        _ocr_cache[active_file_id] = ocr_text
-        _session_file_map[active_file_id] = session_id
-
     invoice = UploadedInvoice(
         filename=primary_file["filename"],
         file_type=ext,
@@ -1912,13 +1924,37 @@ async def post(request):
     """Return refreshed document evidence for edited OCR text."""
 
     form = await request.form()
-    ocr_text = (
+    ocr_text = normalize_ocr_review_text(
+        (
         _form_text(form, "ocr_text")
         or _form_text(form, "ocr_text_raw")
         or ""
+        )
     )
     filename = _form_text(form, "document_filename") or ""
     return DocumentEvidencePanel(ocr_text, filename=filename)
+
+
+@rt("/batch/ocr/draft")
+async def post(request, session):
+    """Persist the latest OCR draft for the active verification document."""
+
+    form = await request.form()
+    file_id = _active_document_id_from_form(form)
+    session_id = session.get("session_id") or ""
+    if file_id is None:
+        return Response(status_code=204)
+    active_file = _get_session_batch_file(session_id, file_id)
+    if not active_file:
+        return Response(status_code=404)
+    raw_text = (
+        _form_text(form, "ocr_text_raw")
+        or _form_text(form, "ocr_text")
+        or ""
+    )
+    _ocr_cache[file_id] = raw_text
+    _session_file_map[file_id] = session_id
+    return Response(status_code=204)
 
 
 @rt("/batch/verify/{file_id}")

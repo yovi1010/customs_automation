@@ -1189,6 +1189,7 @@ a.navbar-brand-custom {
     display: flex;
     align-items: center;
     gap: 0.75rem;
+    min-width: 0;
 }
 
 .file-icon {
@@ -1203,6 +1204,69 @@ a.navbar-brand-custom {
     color: var(--vibe-slate-400);
     border: 1px solid var(--vibe-slate-200);
     flex-shrink: 0;
+}
+
+.vibe-file-details {
+    margin-top: 0.5rem;
+}
+
+.vibe-file-details summary {
+    list-style: none;
+}
+
+.vibe-file-details summary::-webkit-details-marker {
+    display: none;
+}
+
+.vibe-file-details-summary {
+    cursor: pointer !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 0.375rem !important;
+}
+
+.vibe-file-details-body {
+    display: grid !important;
+    gap: 0.375rem !important;
+    margin-top: 0.5rem !important;
+    padding: 0.75rem !important;
+    background: #F8FAFC !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    min-width: 0 !important;
+}
+
+.vibe-file-details-row {
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: flex-start !important;
+    gap: 0.75rem !important;
+}
+
+.vibe-upload-guidance-card {
+    background: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 12px !important;
+    padding: 16px !important;
+}
+
+.vibe-upload-guidance-grid {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 12px !important;
+}
+
+.vibe-upload-guidance-step {
+    display: flex !important;
+    align-items: flex-start !important;
+    gap: 8px !important;
+    padding: 12px !important;
+    background: #F8FAFC !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    color: #334155 !important;
+    font-size: 0.875rem !important;
+    line-height: 1.45 !important;
 }
 
 /* Delete button on file rows */
@@ -3331,22 +3395,102 @@ a.navbar-brand-custom {
     flex: 1 !important;
     overflow: hidden !important;
     min-height: 0 !important;
+    background: #F8FAFC !important;
 }
 
 .verification-left {
-    flex: 1 !important;
+    flex: 1.15 !important;
     min-width: 0 !important;
     overflow: hidden !important;
     position: relative !important;
 }
 
 .verification-right {
-    flex: 1 !important;
+    flex: 0.85 !important;
     min-width: 0 !important;
     display: flex !important;
     flex-direction: column !important;
     border-left: 1px solid #E2E8F0 !important;
     overflow-y: auto !important;
+    background: #FFFFFF !important;
+}
+
+.vibe-verify-context-strip {
+    padding: 12px 16px !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+    background: linear-gradient(180deg, #F8FAFC 0%, #FFFFFF 100%) !important;
+}
+
+.vibe-verify-context-strip-inner {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 12px !important;
+    flex-wrap: wrap !important;
+}
+
+.vibe-verify-context-label {
+    font-size: 11px !important;
+    font-weight: 700 !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.04em !important;
+    color: #64748B !important;
+}
+
+.vibe-verify-context-doc-count {
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    color: #2563EB !important;
+}
+
+.vibe-verify-context-filename {
+    font-size: 14px !important;
+    font-weight: 600 !important;
+    color: #0F172A !important;
+}
+
+.vibe-verify-context-badge {
+    display: inline-flex !important;
+    align-items: center !important;
+    padding: 2px 8px !important;
+    border-radius: 999px !important;
+    font-size: 11px !important;
+    font-weight: 700 !important;
+    text-transform: uppercase !important;
+}
+
+.vibe-verify-context-badge.primary {
+    background: #DBEAFE !important;
+    color: #1D4ED8 !important;
+}
+
+.vibe-verify-context-badge.supporting {
+    background: #E2E8F0 !important;
+    color: #475569 !important;
+}
+
+.vibe-verify-context-health {
+    display: inline-flex !important;
+    align-items: center !important;
+    padding: 4px 8px !important;
+    border-radius: 999px !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+}
+
+.vibe-verify-context-health.ready {
+    background: #DCFCE7 !important;
+    color: #166534 !important;
+}
+
+.vibe-verify-context-health.warning {
+    background: #FEF3C7 !important;
+    color: #92400E !important;
+}
+
+.vibe-verify-context-note {
+    font-size: 12px !important;
+    color: #64748B !important;
 }
 
 /* ============================================
@@ -3599,7 +3743,8 @@ a.navbar-brand-custom {
     background: white !important;
     border: 1px solid #E2E8F0 !important;
     border-radius: 8px !important;
-    overflow: hidden !important;
+    overflow: auto !important;
+    min-height: 360px !important;
 }
 
 /* Review Table AG Grid Theme */
@@ -4414,5 +4559,161 @@ a.navbar-brand-custom {
 
 .vibe-doc-evidence-radio:hover {
     background: #F8FAFC !important;
+}
+
+.vibe-ocr-warning-banner {
+    margin: 16px 16px 0 16px !important;
+    padding: 12px !important;
+    border: 1px solid #FDE68A !important;
+    border-radius: 10px !important;
+    background: #FFFBEB !important;
+}
+
+.vibe-ocr-warning-copy {
+    display: flex !important;
+    align-items: flex-start !important;
+    gap: 10px !important;
+    color: #92400E !important;
+}
+
+.vibe-ocr-warning-title {
+    font-size: 13px !important;
+    font-weight: 700 !important;
+    margin-bottom: 4px !important;
+}
+
+.vibe-ocr-warning-list {
+    margin: 0 !important;
+    padding-left: 18px !important;
+    font-size: 12px !important;
+    line-height: 1.5 !important;
+}
+
+.vibe-ocr-warning-footnote {
+    margin-top: 8px !important;
+    font-size: 12px !important;
+    color: #A16207 !important;
+}
+
+.batch-review-reason-chip,
+.batch-review-workflow-chip {
+    display: inline-flex !important;
+    align-items: center !important;
+    border-radius: 999px !important;
+    padding: 4px 8px !important;
+    font-size: 11px !important;
+    font-weight: 700 !important;
+    white-space: nowrap !important;
+}
+
+.batch-review-reason-chip-default {
+    background: #EFF6FF !important;
+    color: #1D4ED8 !important;
+}
+
+.batch-review-reason-chip-warning {
+    background: #FEF3C7 !important;
+    color: #92400E !important;
+}
+
+.batch-review-reason-chip-muted {
+    background: #F1F5F9 !important;
+    color: #64748B !important;
+}
+
+.batch-review-workflow-ready {
+    background: #DCFCE7 !important;
+    color: #166534 !important;
+}
+
+.batch-review-workflow-needs_review {
+    background: #DBEAFE !important;
+    color: #1D4ED8 !important;
+}
+
+.batch-review-workflow-reviewed {
+    background: #E2E8F0 !important;
+    color: #334155 !important;
+}
+
+.batch-review-workflow-blocked {
+    background: #FEF3C7 !important;
+    color: #92400E !important;
+}
+
+.batch-review-workflow-approved {
+    background: #DCFCE7 !important;
+    color: #166534 !important;
+}
+
+.vibe-detail-summary-card {
+    padding: 16px !important;
+    background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%) !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 10px !important;
+}
+
+.vibe-detail-summary-title {
+    font-size: 13px !important;
+    font-weight: 700 !important;
+    color: #0F172A !important;
+}
+
+.vibe-detail-summary-row {
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: flex-start !important;
+    gap: 12px !important;
+}
+
+.vibe-detail-summary-label {
+    font-size: 11px !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.04em !important;
+    color: #64748B !important;
+    font-weight: 700 !important;
+}
+
+.vibe-detail-summary-value {
+    font-size: 13px !important;
+    color: #0F172A !important;
+    font-weight: 600 !important;
+    text-align: right !important;
+}
+
+.review-table-card .ag-header-cell-text {
+    white-space: normal !important;
+    line-height: 1.2 !important;
+}
+
+.review-table-card .ag-header-row {
+    min-height: 48px !important;
+}
+
+@media (max-width: 1100px) {
+    .vibe-batch-review-layout {
+        flex-direction: column !important;
+    }
+
+    .vibe-batch-detail-col,
+    .vibe-batch-detail-panel {
+        width: 100% !important;
+        max-width: none !important;
+        flex-basis: auto !important;
+    }
+
+    .verification-split {
+        flex-direction: column !important;
+    }
+
+    .verification-right {
+        border-left: none !important;
+        border-top: 1px solid #E2E8F0 !important;
+        max-height: 50vh !important;
+    }
+
+    .vibe-upload-guidance-grid {
+        grid-template-columns: 1fr !important;
+    }
 }
 

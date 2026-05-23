@@ -8,6 +8,7 @@ from customs_assistant.batch.document_intelligence import (
 )
 from customs_assistant.batch.origin import build_ocr_fields_from_context
 from fasthtml.core import to_xml
+from app.i18n import set_lang
 
 
 FREIGHT_INVOICE_TEXT = """
@@ -311,6 +312,7 @@ def test_reconciler_extracts_supplier_declaration_and_bom_components():
 def test_document_evidence_panel_renders_review_contract():
     from app.pages.batch.fasthtml_routes import DocumentEvidencePanel
 
+    set_lang("en")
     html = to_xml(
         DocumentEvidencePanel(FREIGHT_INVOICE_TEXT, filename="inv_4.pdf")
     ).lower()
@@ -334,6 +336,7 @@ def test_document_evidence_panel_renders_review_contract():
 def test_document_evidence_panel_renders_original_invoice_as_invoice():
     from app.pages.batch.fasthtml_routes import DocumentEvidencePanel
 
+    set_lang("en")
     html = to_xml(
         DocumentEvidencePanel(VEHICLE_ORIGINAL_INVOICE_TEXT, filename="inv_1.pdf")
     ).lower()
@@ -348,6 +351,7 @@ def test_document_evidence_panel_renders_original_invoice_as_invoice():
 def test_ocr_text_panel_refreshes_document_evidence_after_edits():
     from app.pages.batch.fasthtml_routes import OcrTextPanel
 
+    set_lang("en")
     html = to_xml(
         OcrTextPanel(FREIGHT_INVOICE_TEXT, filename="inv_4.pdf", file_id=7)
     ).lower()
@@ -360,6 +364,7 @@ def test_ocr_text_panel_refreshes_document_evidence_after_edits():
     assert "/batch/document-evidence/preview" in html
     assert "refreshbatchdocumentevidence" in html
     assert "synchiddentext" in html
+    assert "&lt;table&gt;" in html
 
 
 def test_confirmed_batch_context_includes_all_available_ocr_documents():
@@ -406,6 +411,7 @@ def test_confirmed_batch_context_includes_all_available_ocr_documents():
     assert "=== Shipment Evidence Bundle ===" in context
     assert "PRIMARY GOODS DOCUMENT: commercial_invoice.pdf" in context
     assert "Fresh oranges" in context
+    assert "<table>" not in context
     assert "GOODS CANDIDATE 1: Zitrusfrüchte" in context
     assert "GOODS CANDIDATE 1 DECISION: ignore" in context
     assert "ORIGIN CONTEXT:" not in context
