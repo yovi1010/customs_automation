@@ -3938,7 +3938,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
             ),
             Div(
                 BatchOriginControls(),
-                cls="p-3 border-bottom bg-slate-50",
+                cls="verification-origin-controls",
             ),
             # Split View — left holds all pre-rendered PDF panes; JS shows/hides them
             # instantly on tab click. Only the right (OCR text) panel is swapped via HTMX.

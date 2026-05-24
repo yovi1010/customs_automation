@@ -46,6 +46,7 @@ def test_ocr_verification_does_not_nest_batch_view_and_submits_active_document(m
     assert 'hx-swap="innerHTML"' in html
     assert "#document-file-id" in html
     assert "[name='ocr_text_raw']" in html
+    assert "verification-origin-controls" in html
 
 
 def test_ocr_loading_replaces_stable_batch_view() -> None:
@@ -101,5 +102,19 @@ def test_pdf_viewer_can_retry_initialization_after_dropdown_switch() -> None:
     ).read_text(encoding="utf-8")
 
     assert "typeof window.__pdfViewers[fileId].init === 'function'" in main_source
+    assert "pane.style.setProperty('display', 'flex', 'important');" in main_source
+    assert "swap.then(function() { window.switchVerifyTab(fileId, idx, total); });" in main_source
     assert "init:     function() {{ initViewer(); }}," in route_source
     assert "requestAnimationFrame(function() {{ initViewer(); }});" in route_source
+
+
+def test_verification_layout_keeps_document_panes_tall_and_page_scrollable() -> None:
+    """The OCR verify screen should not trap scrolling in a tiny right pane."""
+
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert ".batch-container:has(.verification-container) #batch-view" in css
+    assert "overflow: visible !important;" in css
+    assert "min-height: clamp(420px, 58dvh, 640px) !important;" in css
+    assert ".verification-origin-controls #batch-origin-auto-copy" in css
+    assert ".pdf-viewer-wrapper" in css and "width: 100% !important;" in css

@@ -3623,8 +3623,9 @@ a.navbar-brand-custom {
     display: flex !important;
     flex-direction: column !important;
     /* fill all space left by #batch-view in the flex chain */
-    flex: 1 !important;
+    flex: 0 0 auto !important;
     min-height: 0 !important;
+    height: auto !important;
 }
 
 .verification-header {
@@ -3644,13 +3645,46 @@ a.navbar-brand-custom {
     background: #F8FAFC !important;
     font-size: 0.8125rem !important;
     gap: 1rem !important;
+    flex-wrap: wrap !important;
+}
+
+.verification-origin-controls {
+    padding: 8px 16px !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+    background: #FFFFFF !important;
+}
+
+.verification-origin-controls #batch-origin-controls {
+    margin: 0 !important;
+}
+
+.verification-origin-controls #batch-origin-mode-box {
+    align-items: center !important;
+    background: transparent !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    display: flex !important;
+    justify-content: space-between !important;
+    gap: 16px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+}
+
+.verification-origin-controls #batch-origin-mode-box > .d-flex {
+    margin: 0 !important;
+}
+
+.verification-origin-controls #batch-origin-auto-copy,
+.verification-origin-controls #batch-origin-controls > p,
+.verification-origin-controls #batch-origin-manual-fields {
+    display: none !important;
 }
 
 .verification-split {
     display: flex !important;
     flex: 1 !important;
     overflow: hidden !important;
-    min-height: 0 !important;
+    min-height: clamp(420px, 58dvh, 640px) !important;
     background: #F8FAFC !important;
 }
 
@@ -3659,6 +3693,7 @@ a.navbar-brand-custom {
     min-width: 0 !important;
     overflow: hidden !important;
     position: relative !important;
+    display: flex !important;
 }
 
 .verification-right {
@@ -3669,6 +3704,7 @@ a.navbar-brand-custom {
     border-left: 1px solid #E2E8F0 !important;
     overflow-y: auto !important;
     background: #FFFFFF !important;
+    min-height: 0 !important;
 }
 
 .vibe-verify-context-strip {
@@ -4331,11 +4367,11 @@ a.navbar-brand-custom {
 /* #batch-view fills all remaining space (works for both direct child and the
    HTMX double-nest where two #batch-view divs are stacked) */
 .batch-container:has(.verification-container) #batch-view {
-    flex: 1 !important;
+    flex: 0 0 auto !important;
     display: flex !important;
     flex-direction: column !important;
     min-height: 0 !important;
-    overflow: hidden !important;
+    overflow: visible !important;
 }
 
 /* Keep upload/file-queue steps narrow & centered inside the wide container */
@@ -4437,6 +4473,7 @@ a.navbar-brand-custom {
     background: #F8FAFC !important;
     overflow: hidden !important;
     height: 100% !important;
+    width: 100% !important;
 }
 
 .pdf-viewer-toolbar {
@@ -4511,6 +4548,7 @@ a.navbar-brand-custom {
     align-items: flex-start !important;
     padding: 1rem !important;
     background: #CBD5E1 !important;
+    min-height: 0 !important;
 }
 
 .pdf-canvas-inner {

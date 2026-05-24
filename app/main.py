@@ -197,7 +197,7 @@ window.switchVerifyTab = function(fileId, idx, total) {
     var pane = document.getElementById('verify-pdf-pane-' + fileId);
     if (pane) {
         console.log('Showing pane:', pane.id);
-        pane.style.setProperty('display', '', 'important');
+        pane.style.setProperty('display', 'flex', 'important');
         void pane.offsetHeight;
     } else {
         console.error('Pane not found for ID:', fileId);
@@ -222,7 +222,10 @@ window.switchVerifyDocumentSelect = function(select) {
     var total = parseInt(option.getAttribute('data-total') || String(select.options.length), 10);
     window.switchVerifyTab(fileId, idx, total);
     if (window.htmx) {
-        htmx.ajax('GET', '/batch/verify/' + fileId, { target: '#verification-right', swap: 'outerHTML' });
+        var swap = htmx.ajax('GET', '/batch/verify/' + fileId, { target: '#verification-right', swap: 'outerHTML' });
+        if (swap && typeof swap.then === 'function') {
+            swap.then(function() { window.switchVerifyTab(fileId, idx, total); });
+        }
     }
 };
 """),

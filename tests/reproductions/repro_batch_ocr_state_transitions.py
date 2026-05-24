@@ -74,6 +74,13 @@ def _assert_primary_selection_targets_rows_only() -> None:
     assert 'hx-post="/batch/file/12/primary" hx-swap="outerHTML" hx-target="#file-queue-list"' in html
 
 
+def _assert_verification_layout_is_scrollable() -> None:
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+    assert "overflow: visible !important;" in css
+    assert "min-height: clamp(420px, 58dvh, 640px) !important;" in css
+    assert ".verification-origin-controls #batch-origin-auto-copy" in css
+
+
 def main() -> int:
     set_lang("en")
     checks = [
@@ -81,6 +88,7 @@ def main() -> int:
         ("OCR loading target", _assert_loading_swaps_into_stable_batch_view),
         ("document warning context", _assert_warning_context_can_update_oob),
         ("primary row-only swap", _assert_primary_selection_targets_rows_only),
+        ("verification layout scroll", _assert_verification_layout_is_scrollable),
     ]
     failures = 0
     for label, check in checks:
