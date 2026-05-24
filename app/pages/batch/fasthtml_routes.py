@@ -312,6 +312,45 @@ def _render_requirement_rows(requirements: object) -> list[object]:
     return rows
 
 
+def _render_valuation_method_row(method: dict[str, object]) -> object:
+    """Render a compact row for one UCC valuation cascade method."""
+    status = (_review_value_text(method.get("status")) or "").lower()
+    is_skipped = status in {"skipped", "not_applicable"}
+    method_article = _review_value_text(method.get("article"))
+    fallback_reason = _review_value_text(method.get("fallback_reason"))
+    requirement_rows = [] if is_skipped else _render_requirement_rows(method.get("required_data"))
+
+    return Div(
+        Div(
+            Span(
+                f"Method {method.get('method_code')} - {method.get('method_name')}",
+                style="font-size:13px; font-weight:600; color:#0F172A;",
+            ),
+            _review_status_badge(method.get("status")),
+            style="display:flex; justify-content:space-between; align-items:center; gap:8px;",
+        ),
+        Div(
+            method_article,
+            style="font-size:12px; color:#64748B; margin-top:4px;",
+        )
+        if method_article
+        else None,
+        Div(
+            fallback_reason,
+            style="font-size:12px; color:#854D0E; margin-top:4px;",
+        )
+        if fallback_reason and not is_skipped
+        else None,
+        Div(
+            *requirement_rows,
+            style="margin-top:4px;",
+        )
+        if requirement_rows
+        else None,
+        style="padding:8px 0; border-bottom:1px solid #F1F5F9;",
+    )
+
+
 def _render_batch_valuation_cascade_review(review_value: object) -> object | None:
     """Render the UCC Article 70-74 valuation cascade review for batch items."""
     review = _review_dict(review_value)
@@ -330,6 +369,19 @@ def _render_batch_valuation_cascade_review(review_value: object) -> object | Non
         for item in additions + deductions
         if item.get("status") in {"present", "missing", "needs_review"}
     ]
+    method_statuses = {
+        _review_value_text(method.get("method_code")): (
+            _review_value_text(method.get("status")) or ""
+        ).lower()
+        for method in methods
+        if _review_value_text(method.get("method_code"))
+    }
+    visible_manual_inputs = [
+        manual_input
+        for manual_input in manual_inputs
+        if method_statuses.get(_review_value_text(manual_input.get("method_code")))
+        not in {"skipped", "not_applicable"}
+    ]
 
     return Div(
         Div(
@@ -337,30 +389,7 @@ def _render_batch_valuation_cascade_review(review_value: object) -> object | Non
                 "UCC Article 70-74 cascade",
                 style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase; margin-bottom:8px;",
             ),
-            *[
-                Div(
-                    Div(
-                        Span(
-                            f"Method {method.get('method_code')} - {method.get('method_name')}",
-                            style="font-size:13px; font-weight:600; color:#0F172A;",
-                        ),
-                        _review_status_badge(method.get("status")),
-                        style="display:flex; justify-content:space-between; align-items:center; gap:8px;",
-                    ),
-                    Div(
-                        _review_value_text(method.get("article")),
-                        style="font-size:12px; color:#64748B; margin-top:4px;",
-                    ),
-                    Div(
-                        _review_value_text(method.get("fallback_reason")),
-                        style="font-size:12px; color:#854D0E; margin-top:4px;",
-                    )
-                    if _review_value_text(method.get("fallback_reason"))
-                    else None,
-                    style="padding:8px 0; border-bottom:1px solid #F1F5F9;",
-                )
-                for method in methods
-            ],
+            *[_render_valuation_method_row(method) for method in methods],
             style="padding:12px; border:1px solid #E2E8F0; border-radius:8px; margin-bottom:12px;",
         ),
         Div(
@@ -422,10 +451,12 @@ def _render_batch_valuation_cascade_review(review_value: object) -> object | Non
                     *_render_requirement_rows(manual_input.get("required_fields")),
                     style="padding:8px 0; border-bottom:1px solid #F1F5F9;",
                 )
-                for manual_input in manual_inputs
+                for manual_input in visible_manual_inputs
             ],
             style="padding:12px; border:1px solid #E2E8F0; border-radius:8px;",
-        ),
+        )
+        if visible_manual_inputs
+        else None,
         style="padding:12px 0 0; border-top:1px solid #F1F5F9; margin-top:12px;",
     )
 
@@ -736,12 +767,12 @@ def WorkflowHeader(active_step="upload"):
                 href="/",
                 cls="vibe-back-link",
             ),
-            cls="me-5",
+            cls="workflow-back",
         ),
         Div(*step_elements, cls="vibe-stepper"),
         id="workflow-header",
         hx_swap_oob="true",
-        cls="d-flex align-items-center mb-8",
+        cls="workflow-header d-flex align-items-center mb-8",
     )
 
 
@@ -1821,8 +1852,11 @@ def ItemDetailPanel(
                 Button(
                     I(cls="bi bi-x"),
                     cls="vibe-batch-detail-close",
+                    aria_label="Close item details",
+                    title="Close item details",
                     hx_get="/batch/item/clear-detail",
                     hx_target="#detail-panel-container",
+                    onclick="window.lastSelectedRowIdx = null; if (window.refreshBatchReviewActiveRow) window.refreshBatchReviewActiveRow();",
                 ),
                 cls="vibe-batch-detail-header",
             ),
@@ -2031,14 +2065,14 @@ def ItemDetailPanel(
                 )
                 if is_reviewed
                 else None,
-                Div(
-                    Button(
-                        I(cls="bi bi-check-circle me-1"),
-                        t("panel.mark_reviewed"),
-                        cls="vibe-batch-action-btn vibe-batch-action-primary w-100",
-                        hx_post=f"/batch/item/{job_id}/{idx}/review",
-                        hx_target="#detail-panel-container",
-                    )
+                    Div(
+                        Button(
+                            I(cls="bi bi-check-circle me-1"),
+                            t("panel.mark_reviewed"),
+                            cls="vibe-batch-action-btn vibe-batch-action-outline",
+                            hx_post=f"/batch/item/{job_id}/{idx}/review",
+                            hx_target="#detail-panel-container",
+                        )
                     if not is_reviewed
                     else None,
                     Button(
@@ -2048,7 +2082,7 @@ def ItemDetailPanel(
                         else t("batch.complete_review_before_approval")
                         if approval_blocked
                         else t("table.approve"),
-                        cls=f"vibe-batch-action-btn {'vibe-batch-action-approved' if is_approved else 'vibe-batch-action-approve'} w-100 mt-2",
+                        cls=f"vibe-batch-action-btn {'vibe-batch-action-approved' if is_approved else 'vibe-batch-action-approve'}",
                         hx_post=f"/batch/item/{job_id}/{idx}/approve",
                         hx_target="#detail-panel-container",
                         disabled=is_approved or approval_blocked,
@@ -2456,6 +2490,7 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             field: 'review_reason_summary',
             flex: 2.5,
             minWidth: 220,
+            headerClass: 'batch-review-header-left',
             resizable: true,
             sortable: true,
             filter: false,
@@ -2529,6 +2564,7 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             headerName: i18n.value,
             field: 'invoice_value',
             width: 112,
+            headerClass: 'batch-review-header-right',
             resizable: true,
             sortable: true,
             filter: false,
@@ -2545,6 +2581,7 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             headerName: i18n.duty,
             field: 'duty_amount',
             width: 112,
+            headerClass: 'batch-review-header-right',
             resizable: true,
             sortable: true,
             filter: false,
@@ -2581,6 +2618,14 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
         return true;
     }}
 
+    function refreshBatchReviewActiveRow(api) {{
+        const gridApi = api || window.reviewGridApi;
+        if (gridApi && typeof gridApi.redrawRows === 'function') {{
+            gridApi.redrawRows();
+        }}
+    }}
+    window.refreshBatchReviewActiveRow = refreshBatchReviewActiveRow;
+
     const gridOptions = {{
         columnDefs: columnDefs,
         rowData: rowData,
@@ -2596,6 +2641,7 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
         tooltipShowDelay: 0,
         tooltipHideDelay: 2000,
         rowSelection: 'multiple',
+        suppressRowClickSelection: true,
         isExternalFilterPresent: function() {{
             const filters = window.batchReviewQueueFilters || {{}};
             return Boolean(
@@ -2610,21 +2656,24 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
         isRowSelectable: function(rowNode) {{
             return !(rowNode.data && rowNode.data.workflow_key === 'blocked');
         }},
-        getRowStyle: function(params) {{
-            if (params.data && params.data.workflow_key === 'blocked') {{
-                return {{ backgroundColor: '#FEF9C3' }};
+        rowClassRules: {{
+            'batch-review-active-row': function(params) {{
+                return Boolean(params.data && window.lastSelectedRowIdx === params.data.idx);
+            }},
+            'batch-review-row-blocked': function(params) {{
+                return Boolean(params.data && params.data.workflow_key === 'blocked');
             }}
-            return null;
         }},
         {get_row_id}
         onRowClicked: function(event) {{
+            if (!event.data) return;
             if (window.lastSelectedRowIdx === event.data.idx) {{
-                // Clicked already-selected row — deselect and close panel
-                event.api.deselectAll();
                 window.lastSelectedRowIdx = null;
+                refreshBatchReviewActiveRow(event.api);
                 htmx.ajax('GET', '/batch/item/clear-detail', '#detail-panel-container');
             }} else {{
                 window.lastSelectedRowIdx = event.data.idx;
+                refreshBatchReviewActiveRow(event.api);
                 htmx.ajax('GET', '/batch/item/{job_id}/' + event.data.idx + '/detail', '#detail-panel-container');
             }}
         }},
@@ -2640,13 +2689,11 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
                 hidden.value = row.idx;
                 if (btn && btn.parentNode) btn.parentNode.appendChild(hidden);
             }});
-            if (selectedRows.length === 0) {{
-                window.lastSelectedRowIdx = null;
-            }}
         }},
         onGridReady: function(params) {{
             window.lastSelectedRowIdx = null;
             params.api.refreshHeader();
+            refreshBatchReviewActiveRow(params.api);
         }}
     }};
 
@@ -2931,6 +2978,7 @@ def OcrTextPanel(ocr_text: str, filename: str = "", file_id: int | None = None) 
     normalized_text = normalize_ocr_review_text(ocr_text or "")
     raw_text = ocr_text or ""
     return Div(
+        Div(BatchOriginControls(), cls="vibe-doc-evidence-origin-settings"),
         DocumentEvidencePanel(ocr_text, filename=filename),
         Input(
             type="hidden",
@@ -3218,30 +3266,52 @@ def _candidate_field_key(index: int) -> str:
     return f"field_goods_candidate_{index}"
 
 
+_TECHNICAL_TOKEN_RE = re.compile(
+    r"\b(?:[A-HJ-NPR-Z0-9]{17}|[A-Z]{2,}[A-Z0-9-]{4,}|\d{6,}[A-Z0-9-]*)\b"
+)
+
+
+def _candidate_description_nodes(text: str) -> list[object]:
+    """Return description fragments with technical identifiers styled as mono.
+
+    Args:
+        text: Candidate description text.
+
+    Returns:
+        FastHTML nodes with technical identifiers wrapped in monospace spans.
+    """
+
+    nodes: list[object] = []
+    cursor = 0
+    for match in _TECHNICAL_TOKEN_RE.finditer(text or ""):
+        if match.start() > cursor:
+            nodes.append(text[cursor : match.start()])
+        nodes.append(Span(match.group(0), cls="vibe-doc-mono-token"))
+        cursor = match.end()
+    if cursor < len(text or ""):
+        nodes.append((text or "")[cursor:])
+    return nodes or [text]
+
+
 def _ocr_warning_banner(ocr_text: str) -> object | None:
-    """Render a compact OCR warning banner when anomalies are detected."""
+    """Render compact OCR warnings in an accordion when anomalies are detected."""
 
     flags = _ocr_review_flags(ocr_text)
     if not flags:
         return None
-    return Div(
-        Div(
-            I(cls="bi bi-exclamation-triangle-fill"),
-            Div(
-                Div(t("ocr.warning_banner_title"), cls="vibe-ocr-warning-title"),
-                Ul(
-                    *[
-                        Li(_ocr_review_warning_copy(flag))
-                        for flag in flags
-                    ],
-                    cls="vibe-ocr-warning-list",
-                ),
-                Div(t("ocr.warning_review_tip"), cls="vibe-ocr-warning-footnote"),
-            ),
-            cls="vibe-ocr-warning-copy",
+    return Details(
+        Summary(
+            I(cls="bi bi-exclamation-triangle-fill me-2"),
+            Span(t("ocr.view_warnings")),
+            cls="vibe-ocr-warning-summary",
         ),
-        cls="vibe-ocr-warning-banner",
-        id="ocr-warning-banner",
+        Ul(
+            *[Li(_ocr_review_warning_copy(flag)) for flag in flags],
+            cls="vibe-ocr-warning-list",
+        ),
+        Div(t("ocr.warning_review_tip"), cls="vibe-ocr-warning-footnote"),
+        cls="vibe-ocr-warning-accordion",
+        id="ocr-warning-accordion",
     )
 
 
@@ -3331,8 +3401,8 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
     status_label, status_class, status_icon = _evidence_review_status(bundle)
     if _ocr_review_flags(ocr_text):
         status_label = t("batch.extraction_needs_review")
-        status_class = "danger"
-        status_icon = "bi-exclamation-octagon-fill"
+        status_class = "warning"
+        status_icon = "bi-exclamation-triangle-fill"
     raw_text_has_content = bool(normalized_text.strip())
     goods_rows = []
     for idx, candidate in enumerate(bundle.goods_candidates, 1):
@@ -3345,57 +3415,57 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
             if candidate.value is not None
             else t("batch.value_missing")
         )
+        value_cls = (
+            "vibe-doc-candidate-price warning"
+            if candidate.value is None
+            else "vibe-doc-candidate-price"
+        )
         goods_rows.append(
             Div(
                 Div(
-                    Span(str(idx), cls="vibe-doc-evidence-index"),
                     Div(
-                        Div(candidate.description, cls="vibe-doc-evidence-main"),
                         Div(
-                            value_label,
-                            cls=(
-                                "vibe-doc-evidence-meta text-warning"
-                                if candidate.value is None
-                                else "vibe-doc-evidence-meta"
+                            Span(str(idx), cls="vibe-doc-evidence-index"),
+                            Div(
+                                *_candidate_description_nodes(candidate.description),
+                                cls="vibe-doc-evidence-main",
                             ),
+                            cls="vibe-doc-candidate-title",
                         ),
+                        Span(value_label, cls=value_cls),
+                        cls="vibe-doc-candidate-head",
                     ),
-                    cls="d-flex align-items-start gap-2",
+                    Div(_evidence_excerpt(excerpt), cls="vibe-doc-evidence-excerpt"),
+                    *[
+                        Div(
+                            I(cls="bi bi-exclamation-triangle-fill me-1"),
+                            missing,
+                            cls="vibe-doc-evidence-issue",
+                        )
+                        for missing in candidate.missing_information
+                    ],
+                    Span(
+                        I(cls="bi bi-check2 me-1"),
+                        t("batch.selected"),
+                        cls="vibe-doc-candidate-selected-badge",
+                    ),
+                    Input(type="hidden", name=f"{candidate_key}_decision", value="use"),
+                    cls="vibe-doc-candidate-card selected",
+                    role="checkbox",
+                    aria_checked="true",
+                    tabindex="0",
+                    onclick=(
+                        "var card=this;"
+                        "var input=card.querySelector('input[type=hidden][name$=\"_decision\"]');"
+                        "var badge=card.querySelector('.vibe-doc-candidate-selected-badge');"
+                        "var selected=card.classList.toggle('selected');"
+                        "card.setAttribute('aria-checked',selected?'true':'false');"
+                        "if(input){input.value=selected?'use':'ignore';}"
+                        f"if(badge){{badge.innerHTML=selected?'<i class=\"bi bi-check2 me-1\"></i>{t('batch.selected')}':'{t('batch.ignored')}';}}"
+                    ),
+                    onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}",
                 ),
-                Div(_evidence_excerpt(excerpt), cls="vibe-doc-evidence-excerpt"),
-                *[
-                    Div(
-                        I(cls="bi bi-exclamation-triangle-fill me-1"),
-                        missing,
-                        cls="vibe-doc-evidence-issue",
-                    )
-                    for missing in candidate.missing_information
-                ],
                 Input(type="hidden", name=candidate_key, value=candidate.description),
-                Div(
-                    Label(
-                        Input(
-                            type="radio",
-                            name=f"{candidate_key}_decision",
-                            value="use",
-                            checked=True,
-                            cls="form-check-input me-1",
-                        ),
-                        t("batch.use_for_classification"),
-                        cls="vibe-doc-evidence-radio",
-                    ),
-                    Label(
-                        Input(
-                            type="radio",
-                            name=f"{candidate_key}_decision",
-                            value="ignore",
-                            cls="form-check-input me-1",
-                        ),
-                        t("batch.ignore_candidate"),
-                        cls="vibe-doc-evidence-radio",
-                    ),
-                    cls="vibe-doc-evidence-controls",
-                ),
                 cls="vibe-doc-evidence-row",
             )
         )
@@ -3524,7 +3594,6 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
 
     return Div(
         *hidden_fields,
-        _ocr_warning_banner(ocr_text),
         Div(
             Div(
                 Div(
@@ -3535,6 +3604,7 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
                 Span(status_label, cls=f"vibe-doc-evidence-badge {status_class}"),
                 cls="d-flex align-items-center justify-content-between",
             ),
+            _ocr_warning_banner(ocr_text),
             Div(
                 Div(
                     Span(t("batch.evidence_type"), cls="vibe-doc-evidence-label"),
@@ -3545,6 +3615,8 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
                         cls="vibe-doc-evidence-value",
                     ),
                     cls="vibe-doc-evidence-kv",
+                    tabindex="0",
+                    onclick="document.querySelectorAll('.vibe-doc-evidence-kv.active-field').forEach(function(el){el.classList.remove('active-field')});this.classList.add('active-field');",
                 ),
                 Div(
                     Span(t("batch.evidence_role"), cls="vibe-doc-evidence-label"),
@@ -3555,6 +3627,8 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
                         cls="vibe-doc-evidence-value",
                     ),
                     cls="vibe-doc-evidence-kv",
+                    tabindex="0",
+                    onclick="document.querySelectorAll('.vibe-doc-evidence-kv.active-field').forEach(function(el){el.classList.remove('active-field')});this.classList.add('active-field');",
                 ),
                 cls="vibe-doc-evidence-summary",
             ),
@@ -3593,7 +3667,7 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
                 *(issue_rows or [Div(t("batch.no_exceptions"), cls="vibe-doc-evidence-empty")]),
                 cls="vibe-doc-evidence-section",
             ),
-            cls="vibe-doc-evidence-card",
+            cls=f"vibe-doc-evidence-card {status_class}",
         ),
         cls="vibe-doc-evidence-panel",
         id="document-evidence-panel",
@@ -3614,6 +3688,9 @@ def OcrVerificationPanel(active_file_id: int, extracted_text: str = "", session_
 
     # Get the active file
     active_file = next((f for f in files if f["id"] == active_file_id), files[0])
+    active_index = files.index(active_file)
+    previous_file = files[active_index - 1] if active_index > 0 else None
+    next_file = files[active_index + 1] if active_index < len(files) - 1 else None
 
     # Build one PDF pane per file.  All are rendered into the DOM; non-active panes
     # are hidden via display:none and their PDF.js viewer is lazily initialised on
@@ -3851,94 +3928,103 @@ if (!window.__pdfDragHandlers[{fid}]) {{
         Div(
             Div(
                 Div(
-                    H3(t("ocr.verify_docs"), cls="h5 font-semibold mb-0"),
                     Div(
+                        H3(t("ocr.verify_docs"), cls="h6 font-semibold mb-0"),
                         Span(
-                            f"{files.index(active_file) + 1}/{len(files)}",
-                            cls="badge bg-indigo-100 text-primary ms-2 fw-bold",
+                            t("ocr.context_counter").format(
+                                current=active_index + 1,
+                                total=len(files),
+                            ),
+                            cls="vibe-verify-doc-counter",
                             id="verify-doc-counter",
                         ),
-                        Span(
-                            t("ocr.context_scope").format(count=len(files)),
-                            cls="small text-slate-500 ms-2",
+                        Div(
+                            Button(
+                                I(cls="bi bi-chevron-left"),
+                                id="vibe-verify-prev-btn",
+                                cls="vibe-verify-nav-btn",
+                                type="button",
+                                disabled=previous_file is None,
+                                data_target_id=str(previous_file["id"] if previous_file else ""),
+                                title=t("ocr.previous_document"),
+                                onclick=(
+                                    "var select=document.getElementById('vibe-verify-document-select');"
+                                    "var target=this.getAttribute('data-target-id');"
+                                    "if(select&&target){select.value=target;"
+                                    "window.switchVerifyDocumentSelect&&window.switchVerifyDocumentSelect(select);}}"
+                                ),
+                            ),
+                            Button(
+                                I(cls="bi bi-chevron-right"),
+                                id="vibe-verify-next-btn",
+                                cls="vibe-verify-nav-btn",
+                                type="button",
+                                disabled=next_file is None,
+                                data_target_id=str(next_file["id"] if next_file else ""),
+                                title=t("ocr.next_document"),
+                                onclick=(
+                                    "var select=document.getElementById('vibe-verify-document-select');"
+                                    "var target=this.getAttribute('data-target-id');"
+                                    "if(select&&target){select.value=target;"
+                                    "window.switchVerifyDocumentSelect&&window.switchVerifyDocumentSelect(select);}}"
+                                ),
+                            ),
+                            cls="vibe-verify-prev-next",
                         ),
-                        cls="d-flex align-items-center flex-wrap",
+                        cls="vibe-verify-title-group",
                     ),
-                    cls="d-flex align-items-center flex-wrap",
-                ),
-                Button(
-                    I(cls="bi bi-check-circle me-2"),
-                    t("ocr.confirm_scope").format(count=len(files)),
-                    hx_post="/batch/process/confirmed",
-                    hx_target="#batch-view",
-                    hx_swap="innerHTML",
-                    hx_include="[name='ocr_text'], [name='ocr_text_raw'], #document-file-id, #document-filename, [name^='field_'], #batch-origin-controls input, #batch-origin-controls select",
-                    cls="vibe-btn-action fw-semibold",
+                    Div(
+                        Select(
+                            *[
+                                Option(
+                                    t("ocr.document_select_option").format(
+                                        current=idx + 1,
+                                        total=len(files),
+                                        filename=f["filename"],
+                                    ),
+                                    value=str(f["id"]),
+                                    selected=f["id"] == active_file_id,
+                                    data_index=str(idx + 1),
+                                    data_total=str(len(files)),
+                                )
+                                for idx, f in enumerate(files)
+                            ],
+                            id="vibe-verify-document-select",
+                            cls="vibe-verify-document-select",
+                            onchange="window.switchVerifyDocumentSelect && window.switchVerifyDocumentSelect(this)",
+                        ),
+                        Div(
+                            Button(
+                                t("ocr.side_by_side"),
+                                cls="seg-btn active",
+                                onclick="(function(btn){btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.removeProperty('display');r.style.removeProperty('display')})(this)",
+                            ),
+                            Button(
+                                t("ocr.doc_only"),
+                                cls="seg-btn",
+                                onclick="(function(btn){btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.removeProperty('display');r.style.setProperty('display','none','important')})(this)",
+                            ),
+                            Button(
+                                t("ocr.text_only"),
+                                cls="seg-btn",
+                                onclick="(function(btn){btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.setProperty('display','none','important');r.style.removeProperty('display')})(this)",
+                            ),
+                            cls="segmented-control",
+                        ),
+                        cls="vibe-verify-header-controls",
+                    ),
+                    Button(
+                        I(cls="bi bi-check-circle me-2"),
+                        t("ocr.confirm_scope").format(count=len(files)),
+                        hx_post="/batch/process/confirmed",
+                        hx_target="#batch-view",
+                        hx_swap="innerHTML",
+                        hx_include="[name='ocr_text'], [name='ocr_text_raw'], #document-file-id, #document-filename, [name^='field_'], #batch-origin-controls input, #batch-origin-controls select",
+                        cls="vibe-btn-action fw-semibold",
+                    ),
+                    cls="vibe-verify-sticky-header",
                 ),
                 cls="verification-header",
-            ),
-            # Toolbar
-            Div(
-                Div(
-                    Label(t("ocr.document_selector_label"), cls="vibe-verify-document-label"),
-                    Select(
-                        *[
-                            Option(
-                                t("ocr.document_select_option").format(
-                                    current=idx + 1,
-                                    total=len(files),
-                                    filename=f["filename"],
-                                ),
-                                value=str(f["id"]),
-                                selected=f["id"] == active_file_id,
-                                data_index=str(idx + 1),
-                                data_total=str(len(files)),
-                            )
-                            for idx, f in enumerate(files)
-                        ],
-                        id="vibe-verify-document-select",
-                        cls="vibe-verify-document-select",
-                        onchange="window.switchVerifyDocumentSelect && window.switchVerifyDocumentSelect(this)",
-                    ),
-                    cls="vibe-verify-document-picker",
-                ),
-                Div(
-                    Button(
-                        t("ocr.side_by_side"),
-                        cls="seg-btn active",
-                        onclick="(function(btn){btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.removeProperty('display');r.style.removeProperty('display')})(this)",
-                    ),
-                    Button(
-                        t("ocr.doc_only"),
-                        cls="seg-btn",
-                        onclick="(function(btn){btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.removeProperty('display');r.style.setProperty('display','none','important')})(this)",
-                    ),
-                    Button(
-                        t("ocr.text_only"),
-                        cls="seg-btn",
-                        onclick="(function(btn){btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.setProperty('display','none','important');r.style.removeProperty('display')})(this)",
-                    ),
-                    cls="segmented-control",
-                ),
-                Div(
-                    Span(
-                        I(cls="bi bi-check-circle-fill me-1"),
-                        t("ocr.complete"),
-                        cls="badge bg-emerald-100 text-emerald-700",
-                    ),
-                    cls="ms-auto",
-                ),
-                cls="verification-toolbar",
-            ),
-            VerifyContextStrip(
-                active_file=active_file,
-                file_index=files.index(active_file) + 1,
-                total_files=len(files),
-                ocr_text=ocr_text,
-            ),
-            Div(
-                BatchOriginControls(),
-                cls="verification-origin-controls",
             ),
             # Split View — left holds all pre-rendered PDF panes; JS shows/hides them
             # instantly on tab click. Only the right (OCR text) panel is swapped via HTMX.
@@ -3962,7 +4048,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
         ),
         Script(
             "requestAnimationFrame(function(){"
-            f"if(window.switchVerifyTab) window.switchVerifyTab({active_file['id']}, {files.index(active_file) + 1}, {len(files)});"
+            f"if(window.switchVerifyTab) window.switchVerifyTab({active_file['id']}, {active_index + 1}, {len(files)});"
             "});"
         ),
         cls="batch-verify-fragment",
@@ -4070,15 +4156,38 @@ def _file_size_label(value: object) -> str:
         Human-readable file size.
     """
 
+    if value is None or value == "":
+        return t("upload.size_pending")
     try:
-        size = int(value or 0)
+        size = int(value)
     except (TypeError, ValueError):
-        size = 0
+        return t("upload.size_pending")
+    if size <= 0:
+        return t("upload.size_empty")
     if size >= 1024 * 1024:
         return f"{size / (1024 * 1024):.1f} MB"
     if size >= 1024:
         return f"{size / 1024:.1f} KB"
     return f"{size} B"
+
+
+def _file_size_class(value: object) -> str:
+    """Return the file-size metadata class for queue rows.
+
+    Args:
+        value: Raw byte count from the batch file row.
+
+    Returns:
+        CSS class for normal, pending, or empty-file size state.
+    """
+
+    if value is None or value == "":
+        return "file-size file-size-pending"
+    try:
+        size = int(value)
+    except (TypeError, ValueError):
+        return "file-size file-size-pending"
+    return "file-size file-size-error" if size <= 0 else "file-size"
 
 
 def _source_type_label(value: object) -> str:
@@ -4144,80 +4253,24 @@ def FileQueueItem(f):
     """Component for a single file in the queue."""
     icon = get_file_icon(f["filename"])
     is_primary = f["is_primary"]
-    checksum = str(f.get("checksum_sha256") or "")
-    evidence_id = str(f.get("evidence_id") or "")
-    intake_job_id = str(f.get("intake_job_id") or "")
-    upload_actor = str(f.get("upload_actor") or "")
-    captured_at = _captured_at_label(_lineage_json_field(f, "captured_at"))
     source_type = _source_type_label(f.get("source_type"))
 
     badge_cls = "file-badge-primary" if is_primary else "file-badge-supporting"
     badge_text = (
         t("upload.primary_invoice") if is_primary else t("upload.supporting_doc")
     )
-    technical_details = Details(
-        Summary(
-            Span(t("upload.technical_details"), cls="small fw-semibold text-slate-600"),
-            cls="vibe-file-details-summary",
-        ),
-        Div(
-            Div(
-                Span(t("upload.evidence_id_label"), cls="text-muted small"),
-                Span(
-                    evidence_id or t("upload.evidence_pending"),
-                    cls="small text-slate-700",
-                ),
-                cls="vibe-file-details-row",
-            ),
-            Div(
-                Span(t("upload.job_id_label"), cls="text-muted small"),
-                Span(
-                    intake_job_id or t("upload.job_pending"),
-                    cls="small text-slate-700",
-                ),
-                cls="vibe-file-details-row",
-            ),
-            Div(
-                Span(t("upload.uploaded_by_label"), cls="text-muted small"),
-                Span(
-                    upload_actor or t("upload.uploader_pending"),
-                    cls="small text-slate-700",
-                ),
-                cls="vibe-file-details-row",
-            ),
-            Div(
-                Span(t("upload.captured_at_label"), cls="text-muted small"),
-                Span(
-                    captured_at or t("upload.capture_pending"),
-                    cls="small text-slate-700",
-                ),
-                cls="vibe-file-details-row",
-            ),
-            Div(
-                Span(t("upload.checksum_label"), cls="text-muted small"),
-                Span(
-                    checksum[:12] if checksum else t("upload.checksum_pending"),
-                    cls="small text-slate-700 font-monospace",
-                ),
-                cls="vibe-file-details-row",
-            ),
-            cls="vibe-file-details-body",
-        ),
-        cls="vibe-file-details",
-    )
 
     return Div(
         Div(
             Div(I(cls=icon), cls="file-icon"),
             Div(
-                Div(f["filename"], cls="fw-medium text-slate-900 small"),
+                Div(f["filename"], cls="file-name"),
                 Div(
                     Span(badge_text, cls=f"file-badge {badge_cls} me-2"),
-                    Span(source_type, cls="file-badge file-badge-supporting me-2"),
-                    Span(_file_size_label(f.get("size_bytes")), cls="text-muted small"),
+                    Span(source_type, cls="file-badge file-badge-source me-2"),
+                    Span(_file_size_label(f.get("size_bytes")), cls=_file_size_class(f.get("size_bytes"))),
                     cls="d-flex align-items-center mt-1",
                 ),
-                technical_details,
             ),
             cls="file-info",
         ),
@@ -4243,7 +4296,7 @@ def FileQueueItem(f):
                 hx_target="#file-queue-container",
                 hx_swap="outerHTML",
             ),
-            cls="d-flex align-items-center",
+            cls="file-actions",
         ),
         cls="file-item",
         id=f"file-item-{f['id']}",
@@ -4269,7 +4322,7 @@ def BatchOriginControls() -> object:
                         "if(fields){fields.style.display=this.checked?'none':'';}"
                         f"if(copy){{copy.textContent=this.checked?{json.dumps(t('batch.origin_auto_copy'))}:{json.dumps(t('batch.origin_manual_copy'))};}}"
                         f"if(label){{label.textContent=this.checked?{json.dumps(t('batch.origin_auto_label'))}:{json.dumps(t('batch.origin_manual_label'))};}}"
-                        "if(box){box.setAttribute('style',this.checked?'background:#DCFCE7; border:1px solid #BBF7D0; border-radius:8px;':'background:#FEF9C3; border:1px solid #FDE68A; border-radius:8px;');}"
+                        "if(box){box.setAttribute('style',this.checked?'background:#DCFCE7; border:1px solid #BBF7D0; border-radius:8px; padding:16px;':'background:#FEF9C3; border:1px solid #FDE68A; border-radius:8px; padding:16px;');}"
                     ),
                 ),
                 I(cls="bi bi-check-circle-fill", style="color:#166534; font-size:1rem;"),
@@ -4285,9 +4338,9 @@ def BatchOriginControls() -> object:
                 id="batch-origin-auto-copy",
                 cls="small text-slate-500 mb-0",
             ),
-            cls="mb-3 p-3",
+            cls="mb-3",
             id="batch-origin-mode-box",
-            style="background:#DCFCE7; border:1px solid #BBF7D0; border-radius:8px;",
+            style="background:#DCFCE7; border:1px solid #BBF7D0; border-radius:8px; padding:16px;",
         ),
         P(
             t("batch.origin_inference_copy"),
@@ -4354,17 +4407,17 @@ def UploadGuidanceCard() -> object:
         ),
         Div(
             Div(
-                I(cls="bi bi-receipt-cutoff text-primary"),
+                I(cls="bi bi-receipt-cutoff"),
                 Span(t("upload.guidance_primary")),
                 cls="vibe-upload-guidance-step",
             ),
             Div(
-                I(cls="bi bi-files text-primary"),
+                I(cls="bi bi-files"),
                 Span(t("upload.guidance_supporting")),
                 cls="vibe-upload-guidance-step",
             ),
             Div(
-                I(cls="bi bi-search text-primary"),
+                I(cls="bi bi-search"),
                 Span(t("upload.guidance_review")),
                 cls="vibe-upload-guidance-step",
             ),
@@ -4423,9 +4476,9 @@ def FileQueueList(session_id: str = ""):
                     ),
                     cls="p-4 bg-slate-50/50 border-top mt-0",
                 ),
-                cls="file-list-card animate-in",
+            cls="file-list-card animate-in",
             ),
-            cls="mt-4",
+            cls="mt-0",
         ),
         id="file-queue-container",
     )

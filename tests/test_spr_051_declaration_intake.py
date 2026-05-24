@@ -113,8 +113,8 @@ def test_declaration_intake_infers_supported_source_types() -> None:
     assert infer_declaration_source_type("sku_master.xlsx") == "product_master"
 
 
-def test_file_queue_item_renders_lineage_metadata() -> None:
-    """Batch queue rows show source type, checksum, actor, timestamp, and lineage."""
+def test_file_queue_item_hides_lineage_metadata_during_upload() -> None:
+    """Batch queue rows keep lineage metadata out of the upload-phase row."""
 
     set_lang("en")
     html = to_xml(
@@ -137,12 +137,12 @@ def test_file_queue_item_renders_lineage_metadata() -> None:
     )
 
     assert "Supplier Declaration" in html
-    assert "Technical Details" in html
-    assert "abcd1234efef" in html
-    assert "ev-123" in html
-    assert "decl-456" in html
-    assert "session_actor:reviewer" in html
-    assert "2026-05-21 10:30:00" in html
+    assert "Technical Details" not in html
+    assert "abcd1234efef" not in html
+    assert "ev-123" not in html
+    assert "decl-456" not in html
+    assert "session_actor:reviewer" not in html
+    assert "2026-05-21 10:30:00" not in html
     assert "2.0 KB" in html
 
 

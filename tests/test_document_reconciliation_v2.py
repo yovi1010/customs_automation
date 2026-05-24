@@ -329,8 +329,8 @@ def test_document_evidence_panel_renders_review_contract():
     assert "commercial invoice value missing" in html
     assert "field_goods_candidate_1" in html
     assert "field_goods_candidate_1_decision" in html
-    assert "use for classification" in html
-    assert "ignore candidate" in html
+    assert "vibe-doc-candidate-card" in html
+    assert "selected" in html
 
 
 def test_document_evidence_panel_renders_original_invoice_as_invoice():

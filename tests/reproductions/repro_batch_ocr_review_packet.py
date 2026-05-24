@@ -101,8 +101,8 @@ def _assert_ocr_trust_contract() -> None:
     assert "Извличането изисква преглед" in html, (
         "Structured OCR should visibly warn when markup artifacts or broken table alignment are detected."
     )
-    assert "Открити са OCR аномалии" in html, (
-        "The evidence review card should explain why the extraction is unsafe to trust."
+    assert "Виж OCR предупреждения" in html, (
+        "The evidence review card should keep OCR warning details available without a large banner."
     )
 
 
@@ -123,8 +123,8 @@ def _assert_verification_scope_and_context() -> None:
     assert "Потвърди OCR за 2 документа" in html, (
         "The verification CTA should make the scope explicit before moving into batch review."
     )
-    assert "verify-context-strip" in html, (
-        "Document-only and text-only modes should retain a compact context strip."
+    assert "vibe-verify-sticky-header" in html and "verify-context-strip" not in html, (
+        "The verify screen should use a single compressed sticky header without a separate context strip."
     )
     assert "Evidence review" not in html and "Preferential origin check enabled" not in html, (
         "The Bulgarian batch flow should not leak core English UI copy."
@@ -148,8 +148,8 @@ def _assert_upload_queue_is_task_focused() -> None:
             }
         )
     )
-    assert "Технически детайли" in html, (
-        "Upload rows should collapse SHA/evidence metadata behind a details affordance."
+    assert "Технически детайли" not in html and "c84ab4349911" not in html, (
+        "Upload rows should hide SHA/evidence metadata until later verification surfaces."
     )
 
 

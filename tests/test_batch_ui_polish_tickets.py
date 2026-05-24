@@ -10,9 +10,13 @@ import app.pages.batch.fasthtml_routes as batch_routes
 from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import (
     DocumentEvidencePanel,
+    FileQueueItem,
     ItemDetailPanel,
     OcrVerificationPanel,
+    OcrTextPanel,
     ProgressiveReviewTable,
+    UploadGuidanceCard,
+    WorkflowHeader,
     render_batch_page,
 )
 from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
@@ -33,8 +37,65 @@ def _job() -> BatchJob:
                 line_number=1,
                 description="Red wine, Cabernet Sauvignon, bottled 750ml",
                 taric_code="2204217800",
+                origin_country="CA",
+                invoice_value=10800.0,
+                duty_amount=540.0,
                 status=ItemStatus.SUCCESS,
                 classification_confidence="high",
+                valuation_cascade_review={
+                    "selected_method_code": "A",
+                    "selected_method": "Transaction Value",
+                    "methods": [
+                        {
+                            "method_code": "A",
+                            "method_name": "Transaction Value",
+                            "article": "UCC Article 70",
+                            "status": "selected",
+                            "required_data": [
+                                {
+                                    "key": "invoice_value",
+                                    "label": "Commercial invoice value",
+                                    "status": "present",
+                                    "article": "UCC Article 70",
+                                }
+                            ],
+                        },
+                        {
+                            "method_code": "D",
+                            "method_name": "Deductive Value",
+                            "article": "UCC Article 74(2)(c)",
+                            "status": "skipped",
+                            "required_data": [
+                                {
+                                    "key": "resale_price",
+                                    "label": "Resale price",
+                                    "status": "missing",
+                                    "article": "UCC Article 74",
+                                }
+                            ],
+                            "fallback_reason": "Not needed when Method A is selected.",
+                        },
+                    ],
+                    "currency_rate": {
+                        "key": "rate",
+                        "label": "ECB rate",
+                        "status": "present",
+                    },
+                    "manual_inputs": [
+                        {
+                            "method_code": "D",
+                            "label": "Method D - Deductive Value",
+                            "provided": False,
+                            "required_fields": [
+                                {
+                                    "key": "resale_price",
+                                    "label": "Resale price",
+                                    "status": "missing",
+                                }
+                            ],
+                        }
+                    ],
+                },
             )
         ],
     )
@@ -52,8 +113,94 @@ def test_batch_workflow_hides_global_draft_notice() -> None:
     assert "show_demo_banner=False" in main_source.split('@rt("/batch")', 1)[1]
 
 
+def test_batch_upload_stepper_uses_shared_content_rhythm() -> None:
+    """The upload wizard header should align to the same pillar as upload content."""
+
+    set_lang("en")
+    header_html = to_xml(WorkflowHeader("upload"))
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert "workflow-header" in header_html
+    assert "vibe-step-dot-active" in header_html
+    assert "vibe-step-text-pending" in header_html
+    assert "#workflow-header" in css and "max-width: 720px !important;" in css
+    assert "gap: 32px !important;" in css
+    assert ".workflow-content" in css and "margin-top: 32px !important;" in css
+    assert ".vibe-step-line" in css
+    assert "background-color: var(--vibe-slate-200) !important;" in css
+    assert ".vibe-step-text-pending" in css
+    assert "color: var(--vibe-slate-500) !important;" in css
+
+
+def test_upload_guidance_cards_are_consistent() -> None:
+    """Instruction cards should use one icon color, equal heights, and 6px radius."""
+
+    set_lang("en")
+    html = to_xml(UploadGuidanceCard())
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert html.count("vibe-upload-guidance-step") == 3
+    assert "text-primary" not in html
+    assert ".vibe-upload-guidance-step" in css
+    assert "border-radius: 6px !important;" in css
+    assert "height: 100% !important;" in css
+    assert "align-items: stretch !important;" in css
+    assert ".vibe-upload-guidance-step i" in css
+    assert "color: #2563EB !important;" in css
+
+
+def test_uploaded_file_rows_use_minimal_badges_and_typography() -> None:
+    """Uploaded file rows should avoid technical clutter and colorful secondary badges."""
+
+    set_lang("en")
+    html = to_xml(
+        FileQueueItem(
+            {
+                "id": 99,
+                "filename": "inv_1.pdf",
+                "is_primary": False,
+                "size_bytes": 0,
+                "source_type": "invoice",
+            }
+        )
+    )
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert "Technical Details" not in html
+    assert "0 B" not in html
+    assert "Empty file" in html
+    assert "file-size-error" in html
+    assert "file-name" in html
+    assert "file-size" in html
+    assert "file-badge-source" in html
+    assert ".file-badge-primary" in css
+    assert "background-color: #2563EB !important;" in css
+    assert "color: #FFFFFF !important;" in css
+    assert ".file-badge-source" in css
+    assert "background-color: #F1F5F9 !important;" in css
+    assert "color: #334155 !important;" in css
+    assert ".file-delete-btn:hover" in css
+    assert "border-radius: 999px !important;" in css
+
+
+def test_upload_context_and_primary_action_polish() -> None:
+    """Bottom context controls should use design tokens and a directional CTA hover."""
+
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert ".upload-context-textarea" in css
+    assert "border: 1px solid #E2E8F0 !important;" in css
+    assert "border-radius: 6px !important;" in css
+    assert "#batch-origin-mode-box" in css
+    assert "padding: 16px !important;" in css
+    assert "#batch-origin-auto-copy" in css
+    assert "font-size: 12px !important;" in css
+    assert ".vibe-btn-primary:hover i.bi-arrow-right" in css
+    assert "transform: translateX(2px) !important;" in css
+
+
 def test_ocr_verification_uses_scalable_document_select(monkeypatch) -> None:
-    """OCR verification should use a select control instead of horizontal tabs."""
+    """OCR verification should compress document controls into one sticky row."""
 
     set_lang("en")
     files = [
@@ -73,10 +220,15 @@ def test_ocr_verification_uses_scalable_document_select(monkeypatch) -> None:
     assert "vibe-verify-tabs" not in html
     assert "vibe-verify-document-select" in html
     assert "Document 1 of 12" in html
+    assert "verification-toolbar" not in html
+    assert "verify-context-strip" not in html
+    assert "vibe-verify-prev-next" in html
+    assert "vibe-verify-sticky-header" in html
+    assert "vibe-doc-evidence-origin-settings" in html
 
 
 def test_ocr_empty_goods_state_explains_unstructured_raw_text() -> None:
-    """Empty goods extraction should acknowledge raw text instead of implying no data."""
+    """Evidence review should minimize warning clutter and acknowledge raw text."""
 
     set_lang("en")
     html = to_xml(
@@ -88,6 +240,99 @@ def test_ocr_empty_goods_state_explains_unstructured_raw_text() -> None:
 
     assert "Data present in raw text but could not be automatically structured." in html
     assert "vibe-doc-evidence-empty-actionable" in html
+    warning_html = to_xml(
+        DocumentEvidencePanel(
+            "COMMERCIAL INVOICE\nSeller</b>: Example Foods Ltd.\n| # | Description | HS Code | Qty | Unit | Unit Price | Total |\n| 1 | Wine | 13294ABV, | 2023 | btl | 4.5 | 10800.0 |",
+            filename="invoice.pdf",
+        )
+    )
+    assert "vibe-ocr-warning-banner" not in warning_html
+    assert "vibe-doc-evidence-card warning" in warning_html
+    assert "View OCR Warnings" in warning_html
+    assert "vibe-ocr-warning-accordion" in warning_html
+
+
+def test_ocr_goods_candidates_use_selectable_cards() -> None:
+    """Goods candidates should use compact selectable cards, not visible radios."""
+
+    set_lang("en")
+    html = to_xml(
+        DocumentEvidencePanel(
+            "COMMERCIAL INVOICE\n"
+            "Item: Ford Fusion 2017 accidented vehicle VIN 1FA6P8TH5H5300001 for export\n"
+            "Value: 2600.0 CAD\n",
+            filename="inv_1.pdf",
+        )
+    )
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert 'type="radio"' not in html
+    assert "vibe-doc-candidate-card selected" in html
+    assert "vibe-doc-candidate-price" in html
+    assert "vibe-doc-candidate-selected-badge" in html
+    assert "vibe-doc-mono-token" in html
+    assert "field_goods_candidate_1_decision" in html
+    assert 'role="checkbox"' in html
+    assert 'aria-checked="true"' in html
+    card_start = html.index("vibe-doc-candidate-card selected")
+    decision_start = html.index("field_goods_candidate_1_decision")
+    description_start = html.index('name="field_goods_candidate_1"')
+    assert card_start < decision_start < description_start
+    assert ".vibe-doc-candidate-card.selected" in css
+    assert "border: 2px solid #2563EB !important;" in css
+    assert ".vibe-doc-candidate-price" in css
+    assert "margin-left: auto !important;" in css
+
+
+def test_ocr_verify_css_enforces_workspace_compression() -> None:
+    """Verify screen CSS should favor a compressed, independently scrolling workspace."""
+
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert ".vibe-verify-sticky-header" in css
+    assert "position: sticky !important;" in css
+    assert "border-bottom: 1px solid #E2E8F0 !important;" in css
+    assert ".verification-toolbar" in css
+    assert "background: transparent !important;" in css
+    assert ".verification-split" in css
+    assert "gap: 24px !important;" in css
+    assert ".verification-left" in css
+    assert "overflow-y: auto !important;" in css
+    assert ".vibe-verify-document-select option:checked" in css
+    assert "background-color: #2563EB !important;" in css
+    assert ".vibe-doc-evidence-badge.success" in css
+    assert ".vibe-doc-evidence-badge.warning" in css
+    assert "font-weight: 500 !important;" in css
+    assert ".ocr-markdown-preview" in css
+    assert "font-size: 12px !important;" in css
+    assert ".vibe-doc-evidence-kv.active-field" in css
+
+
+def test_ocr_verify_interactions_preserve_state() -> None:
+    """Verify interactions should submit card state and not reset origin controls."""
+
+    set_lang("en")
+    evidence_html = to_xml(
+        DocumentEvidencePanel(
+            "COMMERCIAL INVOICE\n"
+            "Item: Ford Fusion 2017 accidented vehicle VIN 1FA6P8TH5H5300001 for export\n",
+            filename="inv_1.pdf",
+        )
+    )
+    panel_html = to_xml(
+        OcrTextPanel(
+            "COMMERCIAL INVOICE\nItem: Ford Fusion 2017 accidented vehicle",
+            filename="inv_1.pdf",
+            file_id=1,
+        )
+    )
+    main_source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
+
+    assert "vibe-doc-evidence-origin-settings" not in evidence_html
+    assert "vibe-doc-evidence-origin-settings" in panel_html
+    assert "document.getElementById('vibe-verify-prev-btn')" in main_source
+    assert "prevBtn.setAttribute('data-target-id', prevOption.value)" in main_source
+    assert "nextBtn.setAttribute('data-target-id', nextOption.value)" in main_source
 
 
 def test_review_filters_and_detail_actions_have_visible_states() -> None:
@@ -96,9 +341,42 @@ def test_review_filters_and_detail_actions_have_visible_states() -> None:
     set_lang("en")
     html = to_xml(ProgressiveReviewTable("batch-ui-polish", _job()))
     panel_html = to_xml(ItemDetailPanel("batch-ui-polish", 0, _job().items[0]))
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+    grid_source = (ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "batch-review-filter-chip active" in html
     assert "vibe-batch-detail-action-footer" in panel_html
+    assert "vibe-batch-action-outline" in panel_html
+    assert "vibe-batch-action-approve" in panel_html
+    assert 'aria-label="Close item details"' in panel_html
+    assert "Method D - Deductive Value" in panel_html
+    assert "UCC Article 74(2)(c)" in panel_html
+    skipped_section = panel_html.split("Method D - Deductive Value", 1)[1].split(
+        "Currency rate", 1
+    )[0]
+    assert "Resale price" not in skipped_section
+    assert "Missing" not in skipped_section
+    assert "headerClass: 'batch-review-header-left'" in grid_source
+    assert "headerClass: 'batch-review-header-right'" in grid_source
+    assert "cellClass: 'cell-monospace'" in grid_source
+    assert "cellClass: 'cell-numeric'" in grid_source
+    assert "suppressRowClickSelection: true" in grid_source
+    assert "batch-review-active-row" in grid_source
+    assert "window.refreshBatchReviewActiveRow" in grid_source
+    selection_section = grid_source.split("onSelectionChanged", 1)[1].split(
+        "onGridReady", 1
+    )[0]
+    assert "lastSelectedRowIdx = null" not in selection_section
+    assert "backgroundColor: '#FEF9C3'" not in grid_source
+    assert ".ag-row.ag-row-selected::before" not in css
+    assert ".ag-row.batch-review-active-row::before" in css
+    assert "background-color: #EFF6FF !important;" in css
+    assert "box-shadow: 0 -1px 2px 0 rgba(0, 0, 0, 0.05) !important;" in css
+    assert ".vibe-detail-summary-label" in css and "font-size: 12px !important;" in css
+    assert ".vibe-detail-summary-value" in css and "font-size: 14px !important;" in css
+    assert ".vibe-batch-detail-title" in css and "font-size: 16px !important;" in css
 
 
 def test_batch_css_enforces_design_system_tokens() -> None:
@@ -110,7 +388,7 @@ def test_batch_css_enforces_design_system_tokens() -> None:
     assert ".batch-review-filter-chip" in css and "border-radius: 6px;" in css
     assert ".vibe-batch-action-btn" in css and "border-radius: 6px !important;" in css
     assert ".vibe-batch-reviewed-badge" in css and "background: #DCFCE7 !important;" in css
-    assert ".vibe-ocr-warning-banner" in css and "background: #FEF9C3 !important;" in css
+    assert ".vibe-ocr-warning-accordion" in css and "background: #FFFBEB !important;" in css
     assert ".vibe-batch-detail-panel .vibe-accordion-item" in css
     assert ".ag-grid-container .ag-theme-alpine .ag-header-cell-text" in css
     assert "color: #64748B !important;" in css

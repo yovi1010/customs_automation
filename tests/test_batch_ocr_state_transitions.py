@@ -46,7 +46,7 @@ def test_ocr_verification_does_not_nest_batch_view_and_submits_active_document(m
     assert 'hx-swap="innerHTML"' in html
     assert "#document-file-id" in html
     assert "[name='ocr_text_raw']" in html
-    assert "verification-origin-controls" in html
+    assert "vibe-doc-evidence-origin-settings" in html
 
 
 def test_ocr_loading_replaces_stable_batch_view() -> None:

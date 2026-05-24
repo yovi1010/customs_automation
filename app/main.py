@@ -205,7 +205,27 @@ window.switchVerifyTab = function(fileId, idx, total) {
     }
     
     var counter = document.getElementById('verify-doc-counter');
-    if (counter) counter.textContent = idx + '/' + total;
+    if (counter) counter.textContent = 'Document ' + idx + ' of ' + total;
+    var prevBtn = document.getElementById('vibe-verify-prev-btn');
+    var nextBtn = document.getElementById('vibe-verify-next-btn');
+    if (select && prevBtn && nextBtn) {
+        var prevOption = select.options[idx - 2];
+        var nextOption = select.options[idx];
+        if (prevOption) {
+            prevBtn.disabled = false;
+            prevBtn.setAttribute('data-target-id', prevOption.value);
+        } else {
+            prevBtn.disabled = true;
+            prevBtn.setAttribute('data-target-id', '');
+        }
+        if (nextOption) {
+            nextBtn.disabled = false;
+            nextBtn.setAttribute('data-target-id', nextOption.value);
+        } else {
+            nextBtn.disabled = true;
+            nextBtn.setAttribute('data-target-id', '');
+        }
+    }
     if (window.__pdfLazyInits && window.__pdfLazyInits[fileId]) {
         window.__pdfLazyInits[fileId]();
         delete window.__pdfLazyInits[fileId];
@@ -2008,19 +2028,10 @@ async def get(file_id: int, session):
         user_msg, _ = friendly_error(e, extra_context="/batch/verify/{file_id}")
         text_data = user_msg
 
-    return (
-        OcrTextPanel(
-            text_data,
-            filename=active_file["filename"],
-            file_id=active_file["id"],
-        ),
-        VerifyContextStrip(
-            active_file=active_file,
-            file_index=files.index(active_file) + 1,
-            total_files=len(files),
-            ocr_text=text_data,
-            oob=True,
-        ),
+    return OcrTextPanel(
+        text_data,
+        filename=active_file["filename"],
+        file_id=active_file["id"],
     )
 
 
