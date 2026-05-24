@@ -7,12 +7,12 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 
 import httpx
-from openai import AsyncOpenAI
 
 from customs_assistant.core.config import EmbeddingProvider, get_config
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from openai import AsyncOpenAI
 
 
 class EmbeddingProviderError(RuntimeError):
@@ -48,6 +48,8 @@ class OpenAIEmbeddingProvider(BaseEmbeddingProvider):
 
     def __init__(self, model: str) -> None:
         super().__init__(model, EmbeddingProvider.OPENAI)
+        from openai import AsyncOpenAI
+
         self._client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
     async def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:

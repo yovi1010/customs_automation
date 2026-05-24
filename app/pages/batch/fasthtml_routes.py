@@ -4,7 +4,6 @@ from typing import cast
 
 from fasthtml.common import *
 
-from app.components.banner import responsibility_notice
 from app.i18n import t
 from app.pages.shared.citations import (
     coerce_source_citation,
@@ -2055,7 +2054,7 @@ def ItemDetailPanel(
                         disabled=is_approved or approval_blocked,
                         title=approval_title,
                     ),
-                    style="margin-top: 24px;"
+                    cls="vibe-batch-detail-action-footer",
                 ),
                 cls="vibe-batch-detail-body",
             ),
@@ -2586,7 +2585,7 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
         columnDefs: columnDefs,
         rowData: rowData,
         rowHeight: 48,
-        headerHeight: 40,
+        headerHeight: 48,
         defaultColDef: {{
             resizable: true,
             sortable: true,
@@ -2809,7 +2808,6 @@ def ReviewTable(
     return Div(
         WorkflowHeader("review"),
         Div(
-            responsibility_notice(),
             _build_progress_header(total, processed, is_complete, progress_pct),
             # Header with progress — replaced inline for initial render only
             # Main layout: table + detail panel
@@ -3253,6 +3251,7 @@ def VerifyContextStrip(
     file_index: int,
     total_files: int,
     ocr_text: str,
+    oob: bool = False,
 ) -> object:
     """Render compact persistent verification context across view modes."""
 
@@ -3302,6 +3301,7 @@ def VerifyContextStrip(
             cls="vibe-verify-context-strip-inner",
         ),
         id="verify-context-strip",
+        hx_swap_oob="outerHTML:#verify-context-strip" if oob else None,
         cls="vibe-verify-context-strip",
     )
 
@@ -3333,6 +3333,7 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
         status_label = t("batch.extraction_needs_review")
         status_class = "danger"
         status_icon = "bi-exclamation-octagon-fill"
+    raw_text_has_content = bool(normalized_text.strip())
     goods_rows = []
     for idx, candidate in enumerate(bundle.goods_candidates, 1):
         candidate_key = _candidate_field_key(idx)
@@ -3559,7 +3560,22 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
             ),
             Div(
                 Div(t("batch.goods_candidates"), cls="vibe-doc-evidence-section-title"),
-                *(goods_rows or [Div(t("batch.no_goods_candidates"), cls="vibe-doc-evidence-empty")]),
+                *(
+                    goods_rows
+                    or [
+                        Div(
+                            t("batch.raw_text_unstructured")
+                            if raw_text_has_content
+                            else t("batch.no_goods_candidates"),
+                            cls=(
+                                "vibe-doc-evidence-empty "
+                                "vibe-doc-evidence-empty-actionable"
+                                if raw_text_has_content
+                                else "vibe-doc-evidence-empty"
+                            ),
+                        )
+                    ]
+                ),
                 cls="vibe-doc-evidence-section",
             ),
             Div(
@@ -3595,33 +3611,6 @@ def OcrVerificationPanel(active_file_id: int, extracted_text: str = "", session_
     files = list(get_session_batch_files(session_id or "legacy"))
     if not files:
         return Div("No files to verify")
-
-    # Build file tabs — onclick handles instant PDF switch in JS;
-    # HTMX swaps only the right (OCR text) panel, not the whole page.
-    tabs = []
-    for idx, f in enumerate(files):
-        is_active = f["id"] == active_file_id
-        badge_cls = (
-            "vibe-verify-tab-badge primary"
-            if f["is_primary"]
-            else "vibe-verify-tab-badge supporting"
-        )
-        badge_text = t("status.primary") if f["is_primary"] else t("status.supporting")
-
-        tabs.append(
-            Button(
-                Span(f["filename"]),
-                Span(badge_text, cls=badge_cls),
-                onclick=f"switchVerifyTab({f['id']},{idx + 1},{len(files)})",
-                # HTMX fires in parallel: swaps only the OCR text panel
-                hx_get=f"/batch/verify/{f['id']}",
-                hx_target="#verification-right",
-                hx_swap="outerHTML",
-                hx_trigger="click",
-                cls=f"vibe-verify-tab{' active' if is_active else ''}",
-                data_fid=str(f["id"]),
-            )
-        )
 
     # Get the active file
     active_file = next((f for f in files if f["id"] == active_file_id), files[0])
@@ -3687,6 +3676,7 @@ def OcrVerificationPanel(active_file_id: int, extracted_text: str = "", session_
                     Div(
                         Canvas(id=f"pdf-canvas-{fid}"),
                         id=f"pdf-canvas-inner-{fid}",
+                        cls="pdf-canvas-inner",
                     ),
                     cls="pdf-canvas-container",
                     id=f"pdf-canvas-wrapper-{fid}",
@@ -3702,6 +3692,7 @@ window.__pdfViewers = window.__pdfViewers || {{}};
     var currentPage = 1;
     var pdfDoc = null;
     var rendering = false;
+    var initStarted = false;
     var dpr = window.devicePixelRatio || 1;
     // fitScale: scale that fits the full page in the viewer at 100% zoom
     var fitScale = 1.0;
@@ -3741,7 +3732,10 @@ window.__pdfViewers = window.__pdfViewers || {{}};
     }}
 
     function initViewer() {{
+        if (pdfDoc) {{ renderPage(currentPage); return; }}
+        if (initStarted) return;
         if (typeof pdfjsLib === 'undefined') {{ setTimeout(initViewer, 100); return; }}
+        initStarted = true;
         pdfjsLib.GlobalWorkerOptions.workerSrc =
             'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
         pdfjsLib.getDocument(pdfUrl).promise.then(function(pdf) {{
@@ -3758,11 +3752,12 @@ window.__pdfViewers = window.__pdfViewers || {{}};
                 fitScale = Math.max(fitScale, 0.1);
                 renderPage(1);
             }}).catch(function() {{ renderPage(1); }});
-        }}).catch(function(err) {{ console.error('PDF.js error:', err); }});
+        }}).catch(function(err) {{ initStarted = false; console.error('PDF.js error:', err); }});
     }}
 
     // Register this viewer instance
     window.__pdfViewers[fid] = {{
+        init:     function() {{ initViewer(); }},
         zoomIn:   function() {{ zoomFactor = Math.min(+(zoomFactor + 0.05).toFixed(2), 5.0); renderPage(currentPage); }},
         zoomOut:  function() {{ zoomFactor = Math.max(+(zoomFactor - 0.05).toFixed(2), 0.05); renderPage(currentPage); }},
         prevPage: function() {{ if (currentPage > 1) {{ currentPage--; renderPage(currentPage); }} }},
@@ -3773,7 +3768,7 @@ window.__pdfViewers = window.__pdfViewers || {{}};
     // PDF.js measures clientWidth/clientHeight and loads the document.
     // Inactive panes: lazy-init on first tab click (avoid sizing a display:none canvas).
     if ({"true" if is_active_pane else "false"}) {{
-        setTimeout(function() {{ initViewer(); }}, 0);
+        requestAnimationFrame(function() {{ initViewer(); }});
     }} else {{
         window.__pdfLazyInits = window.__pdfLazyInits || {{}};
         window.__pdfLazyInits[{fid}] = function() {{ initViewer(); }};
@@ -3853,7 +3848,6 @@ if (!window.__pdfDragHandlers[{fid}]) {{
     ocr_text = extracted_text or ""
 
     return Div(
-        WorkflowHeader("verify"),
         Div(
             Div(
                 Div(
@@ -3877,15 +3871,37 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                     t("ocr.confirm_scope").format(count=len(files)),
                     hx_post="/batch/process/confirmed",
                     hx_target="#batch-view",
-                    hx_include="[name='ocr_text'], [name^='field_'], #batch-origin-controls input, #batch-origin-controls select",
+                    hx_swap="innerHTML",
+                    hx_include="[name='ocr_text'], [name='ocr_text_raw'], #document-file-id, #document-filename, [name^='field_'], #batch-origin-controls input, #batch-origin-controls select",
                     cls="vibe-btn-action fw-semibold",
                 ),
                 cls="verification-header",
             ),
-            # File tabs
-            Div(*tabs, cls="vibe-verify-tabs"),
             # Toolbar
             Div(
+                Div(
+                    Label(t("ocr.document_selector_label"), cls="vibe-verify-document-label"),
+                    Select(
+                        *[
+                            Option(
+                                t("ocr.document_select_option").format(
+                                    current=idx + 1,
+                                    total=len(files),
+                                    filename=f["filename"],
+                                ),
+                                value=str(f["id"]),
+                                selected=f["id"] == active_file_id,
+                                data_index=str(idx + 1),
+                                data_total=str(len(files)),
+                            )
+                            for idx, f in enumerate(files)
+                        ],
+                        id="vibe-verify-document-select",
+                        cls="vibe-verify-document-select",
+                        onchange="window.switchVerifyDocumentSelect && window.switchVerifyDocumentSelect(this)",
+                    ),
+                    cls="vibe-verify-document-picker",
+                ),
                 Div(
                     Button(
                         t("ocr.side_by_side"),
@@ -3944,7 +3960,12 @@ if (!window.__pdfDragHandlers[{fid}]) {{
             + ",".join(str(f["id"]) for f in files if f["id"] != active_file_id)
             + "];ids.forEach(function(id){fetch('/batch/verify/'+id,{priority:'low'}).catch(function(){})});})();"
         ),
-        id="batch-view",
+        Script(
+            "requestAnimationFrame(function(){"
+            f"if(window.switchVerifyTab) window.switchVerifyTab({active_file['id']}, {files.index(active_file) + 1}, {len(files)});"
+            "});"
+        ),
+        cls="batch-verify-fragment",
     )
 
 
@@ -3961,9 +3982,10 @@ def OcrLoadingContainer():
             id="upload-progress-container",
             hx_get="/batch/ocr/run",
             hx_trigger="every 1s",
-            hx_swap="outerHTML",
+            hx_target="#batch-view",
+            hx_swap="innerHTML",
         ),
-        WorkflowHeader("verify"),
+        Template(WorkflowHeader("verify")),
     )
 
 
@@ -4206,7 +4228,7 @@ def FileQueueItem(f):
                     cls="file-set-primary-btn",
                     type="button",
                     hx_post=f"/batch/file/{f['id']}/primary",
-                    hx_target="#file-queue-container",
+                    hx_target="#file-queue-list",
                     hx_swap="outerHTML",
                 ),
                 cls="d-flex align-items-center",
@@ -4373,7 +4395,7 @@ def FileQueueList(session_id: str = ""):
                     ),
                     cls="file-list-header",
                 ),
-                Div(*[FileQueueItem(f) for f in files], id="file-queue-list"),
+                FileQueueItemsList(session_id=session_id, files=files),
                 # Additional context
                 Div(
                     Label(t("upload.add_context"), cls="upload-context-label"),
@@ -4407,6 +4429,16 @@ def FileQueueList(session_id: str = ""):
         ),
         id="file-queue-container",
     )
+
+
+def FileQueueItemsList(
+    session_id: str = "",
+    files: list[object] | None = None,
+) -> object:
+    """Render only the uploaded-file rows for low-disruption queue updates."""
+
+    queue_files = files if files is not None else list(get_session_batch_files(session_id or "legacy"))
+    return Div(*[FileQueueItem(f) for f in queue_files], id="file-queue-list")
 
 
 def UploadZone():
@@ -4825,7 +4857,6 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
 def render_batch_page(session_id: str = ""):
     return Div(
         WorkflowHeader("upload"),
-        responsibility_notice(),
         Div(
             Div(
                 UploadZone(),

@@ -1,0 +1,165 @@
+"""Reproduce chat workflow UI tickets 1-8."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from fasthtml.core import to_xml
+
+from app.pages.chat.fasthtml_routes import ChatMessage, ClassificationState, ValuationState
+
+
+ROOT = Path(__file__).resolve().parents[2]
+CHAT_ROUTES = ROOT / "app" / "pages" / "chat" / "fasthtml_routes.py"
+CUSTOM_CSS = ROOT / "app" / "assets" / "custom.css"
+MAIN_APP = ROOT / "app" / "main.py"
+
+
+def _source(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _css_block(css: str, selector: str) -> str:
+    match = re.search(rf"(?ms)^{re.escape(selector)} \{{(?P<body>.*?)^\}}", css)
+    if match:
+        return match.group("body")
+    return css.split(f"{selector} {{", 1)[1].split("}", 1)[0]
+
+
+def test_context_listener_switches_to_classification_for_new_classification_result() -> None:
+    """A classification result must activate the classification tab regardless of current tab."""
+    source = _source(MAIN_APP)
+
+    assert "elif response.classification:" in source
+    assert "vibeRevealResultsPanel" in source
+    assert 'placeholder_msg.get("module")' in source
+
+
+def test_view_details_uses_focus_sidebar_action() -> None:
+    """Chat result details action focuses the existing panel instead of behaving like a toggle."""
+    html = to_xml(
+        ChatMessage(
+            {
+                "id": 42,
+                "role": "assistant",
+                "content": "Done",
+                "data": (
+                    '{"classification": {"taric_code": "8471300000", '
+                    '"description": "Portable computer", "confidence": "high"}}'
+                ),
+            }
+        )
+    )
+
+    assert "vibeFocusResult" in html
+    assert "View in Sidebar" in html or "Фокус в панела" in html
+    assert "target === content" in _source(CHAT_ROUTES)
+
+
+def test_user_avatar_is_rendered_after_bubble_without_row_reverse() -> None:
+    """The user avatar should sit to the right of the right-aligned bubble."""
+    html = to_xml(
+        ChatMessage({"id": 7, "role": "user", "content": "Cotton shirt", "data": None})
+    )
+    css = _source(CUSTOM_CSS)
+    user_block = _css_block(css, ".vibe-msg-user")
+
+    assert html.index("vibe-user-bubble") < html.index("vibe-avatar")
+    assert "row-reverse" not in user_block
+    assert "gap: 1rem !important;" not in _css_block(css, ".vibe-msg")
+    assert "gap: 8px !important;" in _css_block(css, ".vibe-msg")
+
+
+def test_input_bar_uses_action_blue_focus_and_slate_attachment_icon() -> None:
+    """Input focus and attachment icon follow DESIGN.md tokens without layout shift."""
+    css = _source(CUSTOM_CSS)
+
+    assert "border-color: #2563EB !important;" in _css_block(
+        css, ".vibe-input-wrapper:focus-within"
+    )
+    assert "box-shadow: none !important;" in _css_block(
+        css, ".vibe-input-wrapper:focus-within"
+    )
+    assert "color: #64748B !important;" in _css_block(css, ".vibe-input-action")
+    assert "display: inline-flex !important;" in _css_block(css, ".vibe-send-btn")
+
+
+def test_panel_metadata_is_last_in_classification_panel() -> None:
+    """Model/timestamp metadata should be the final panel element."""
+    html = to_xml(
+        ClassificationState(
+            {
+                "classification": {
+                    "taric_code": "8471300000",
+                    "description": "Portable computer",
+                    "confidence": "high",
+                    "model_id": "deepseek-v4-flash",
+                    "taric_version": "2026-01-01",
+                    "decided_at": "2026-05-24T09:00:00",
+                }
+            }
+        )
+    )
+
+    assert html.rfind("vibe-lineage-footer") > html.rfind("sec-classification-lineage")
+    assert html.rfind("vibe-lineage-footer") > html.rfind("vibe-feedback")
+
+
+def test_valuation_amount_column_is_right_aligned_and_decimal_formatted() -> None:
+    """Amount (EUR) header and cells align right with two decimal places."""
+    html = to_xml(
+        ValuationState(
+            {
+                "valuation": {
+                    "valuation_method": "Method A",
+                    "customs_value": 1234,
+                    "breakdown": {
+                        "steps": [
+                            {"label": "Invoice", "category": "base", "eur_amount": 1234}
+                        ]
+                    },
+                }
+            }
+        )
+    )
+
+    assert 'class="text-end"' in html
+    assert "€1,234.00" in html
+
+
+def test_component_standardization_styles_are_present() -> None:
+    """Badges, info boxes, and accordions use the standardized containment rules."""
+    css = _source(CUSTOM_CSS)
+    source = _source(CHAT_ROUTES)
+
+    assert "border-radius: 6px !important;" in _css_block(css, ".vibe-conf-pill")
+    assert "background: #FFFFFF !important;" in _css_block(css, ".vibe-origin-banner")
+    assert "border: 1px solid #E2E8F0 !important;" in _css_block(
+        css, ".vibe-origin-banner"
+    )
+    assert "border: none" in source
+    assert "border-start border-3" not in source
+
+
+def test_navigation_chrome_uses_exact_gap_radius_and_action_blue() -> None:
+    """Global chrome spacing and New Session button match DESIGN.md."""
+    css = _source(CUSTOM_CSS)
+
+    assert "gap: 8px !important;" in _css_block(css, ".nav-link-custom")
+    assert "gap: 8px !important;" in _css_block(css, ".btn-language")
+    new_session = _css_block(css, ".btn-new-session")
+    assert "background-color: #2563EB !important;" in new_session
+    assert "border-radius: 6px !important;" in new_session
+
+
+def test_refreshed_results_tabs_remain_localized() -> None:
+    """OOB and HTMX tab chrome should use locale keys rather than hardcoded English."""
+    source = _source(MAIN_APP)
+
+    assert 't("tabs.classification")' in source
+    assert 't("tabs.origin")' in source
+    assert 't("tabs.valuation")' in source
+    assert 't("btn.export")' in source
+    assert '"Classification",' not in source
+    assert '"Customs Value",' not in source

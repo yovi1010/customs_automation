@@ -448,12 +448,12 @@ class FlowCaptureRunner:
             scenario.scroll_targets,
         )
 
-        await page.locator("#tabs-container .vibe-tab-btn").nth(1).click()
+        await self._safe_click(page.locator("#tabs-container .vibe-tab-btn").nth(1))
         await page.wait_for_function(
             "() => document.querySelectorAll('#inline-prompt-container button').length >= 1",
             timeout=30000,
         )
-        await page.locator("#inline-prompt-container button").first.click()
+        await self._safe_click(page.locator("#inline-prompt-container button").first)
         await page.wait_for_selector(".vibe-origin-badge", timeout=120000)
         await page.wait_for_timeout(1200)
         await self._capture_step(
@@ -464,7 +464,7 @@ class FlowCaptureRunner:
             scenario.scroll_targets,
         )
 
-        await page.locator("#tabs-container .vibe-tab-btn").nth(2).click()
+        await self._safe_click(page.locator("#tabs-container .vibe-tab-btn").nth(2))
         await page.wait_for_timeout(1200)
         await self._wait_for_input_enabled(page)
         await self._send_chat_message(page, scenario.valuation_prompt)
@@ -648,10 +648,12 @@ class FlowCaptureRunner:
             scenario.scroll_targets,
         )
 
-        await self._safe_click(page.get_by_role("button", name=re.compile("formatted", re.I)))
+        await self._safe_click(
+            page.get_by_role("button", name=re.compile(r"formatted|форматиран", re.I))
+        )
         await page.wait_for_timeout(500)
         await self._safe_click(page.locator("button[hx-post='/batch/process/confirmed']"))
-        await page.wait_for_selector("#review-table-container", timeout=180000)
+        await self._wait_for_batch_review(page)
         await page.wait_for_timeout(1500)
         await self._capture_step(
             page,
@@ -698,6 +700,49 @@ class FlowCaptureRunner:
                 await self._wait_for_detail_panel(page, timeout=10000)
             except PlaywrightTimeoutError:
                 LOGGER.warning("AG Grid detail panel did not open in time.")
+
+    async def _wait_for_batch_review(self, page: Page) -> None:
+        """Wait for the batch review surface, following progress redirects if needed.
+
+        Args:
+            page: Current browser page.
+
+        Raises:
+            PlaywrightTimeoutError: If the review surface does not become available.
+        """
+
+        review_selector = "#review-table-container"
+        progress_selector = "#upload-progress-container"
+
+        try:
+            await page.wait_for_selector(review_selector, timeout=180000)
+            return
+        except PlaywrightTimeoutError:
+            pass
+
+        progress = page.locator(progress_selector)
+        if not await progress.count():
+            raise PlaywrightTimeoutError("Batch review did not render and no progress container was found.")
+
+        status_target = await progress.get_attribute("hx-get")
+        if not status_target:
+            raise PlaywrightTimeoutError("Batch progress container is missing hx-get job polling metadata.")
+
+        job_match = re.search(r"/batch/(?:status|review)/([^/?#]+)", status_target)
+        if not job_match:
+            raise PlaywrightTimeoutError(f"Could not extract job id from polling target {status_target!r}.")
+
+        job_id = job_match.group(1)
+        review_url = f"{self._manifest.base_url}/batch/review/{job_id}"
+
+        for _ in range(24):
+            await page.goto(review_url, wait_until="networkidle")
+            review = page.locator(review_selector)
+            if await review.count():
+                return
+            await page.wait_for_timeout(5000)
+
+        raise PlaywrightTimeoutError(f"Batch review did not become available for job {job_id}.")
 
     async def _wait_for_detail_panel(self, page: Page, timeout: int) -> None:
         """Wait for the review detail panel to render meaningful content.

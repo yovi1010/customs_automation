@@ -47,6 +47,7 @@ from app.errors import friendly_error
 from app.i18n import get_lang, set_lang, t
 from app.pages.batch.fasthtml_routes import (
     DocumentEvidencePanel,
+    FileQueueItemsList,
     FileQueueList,
     ItemDetailPanel,
     OcrLoadingContainer,
@@ -55,6 +56,7 @@ from app.pages.batch.fasthtml_routes import (
     ProgressiveReviewTable,
     ReviewProgressOob,
     UploadProgressContainer,
+    VerifyContextStrip,
     _build_review_rows,
     batch_files,
     get_session_batch_files,
@@ -184,6 +186,8 @@ window.switchVerifyTab = function(fileId, idx, total) {
     document.querySelectorAll('.vibe-verify-tab').forEach(function(t) { t.classList.remove('active'); });
     var activeTab = document.querySelector('[data-fid="' + fileId + '"]');
     if (activeTab) activeTab.classList.add('active');
+    var select = document.getElementById('vibe-verify-document-select');
+    if (select) select.value = String(fileId);
     
     var panes = document.querySelectorAll('.verify-pdf-pane');
     panes.forEach(function(p) { 
@@ -204,6 +208,21 @@ window.switchVerifyTab = function(fileId, idx, total) {
     if (window.__pdfLazyInits && window.__pdfLazyInits[fileId]) {
         window.__pdfLazyInits[fileId]();
         delete window.__pdfLazyInits[fileId];
+    } else if (window.__pdfViewers && window.__pdfViewers[fileId] && typeof window.__pdfViewers[fileId].init === 'function') {
+        window.__pdfViewers[fileId].init();
+    }
+};
+
+window.switchVerifyDocumentSelect = function(select) {
+    if (!select) return;
+    var option = select.options[select.selectedIndex];
+    if (!option) return;
+    var fileId = parseInt(option.value, 10);
+    var idx = parseInt(option.getAttribute('data-index') || '1', 10);
+    var total = parseInt(option.getAttribute('data-total') || String(select.options.length), 10);
+    window.switchVerifyTab(fileId, idx, total);
+    if (window.htmx) {
+        htmx.ajax('GET', '/batch/verify/' + fileId, { target: '#verification-right', swap: 'outerHTML' });
     }
 };
 """),
@@ -640,9 +659,14 @@ from app.admin.feedback import (
 from app.db.feedback import insert_feedback
 
 
-def layout(*c, show_back: bool = False, show_new_session: bool = True):
+def layout(
+    *c,
+    show_back: bool = False,
+    show_new_session: bool = True,
+    show_demo_banner: bool = True,
+):
     """Base layout function that wraps all page content."""
-    banner = demo_banner()
+    banner = demo_banner() if show_demo_banner else None
     footer = build_footer()
     children = []
     if banner:
@@ -805,7 +829,11 @@ async def get_operations_summary(session=None):
 @rt("/chat")
 async def get_chat(session):
     session_id = session.get("session_id") or ""
-    return layout(render_chat_page(session_id=session_id), show_back=True)
+    return layout(
+        render_chat_page(session_id=session_id),
+        show_back=True,
+        show_demo_banner=False,
+    )
 
 
 @rt("/chat/message")
@@ -881,12 +909,13 @@ async def get(msg_id: int, session):
         if not placeholder_msg:
             return "Message not found"
 
-        # Get the preceding user message to process it
-        # We look for the latest 'user' message scoped to this session
+        # Get the user message that created this placeholder, scoped to this session.
+        # The placeholder is inserted immediately after its user message, so use the
+        # nearest preceding user row instead of process-global state.
         all_msgs = list(get_session_messages(http_session_id or "legacy"))
         user_msg = None
         for m in reversed(all_msgs):
-            if m["role"] == "user":
+            if m["role"] == "user" and int(m.get("id", 0)) < int(msg_id):
                 user_msg = m
                 break
 
@@ -905,7 +934,11 @@ async def get(msg_id: int, session):
             app.chat_session_id = session_id
 
         # Process message via Assistant LLM
-        active_tab = getattr(app, "active_tab", "classification")
+        active_tab = (
+            placeholder_msg.get("module")
+            or user_msg.get("module")
+            or "classification"
+        )
         response = await assistant.process_message(
             session_id=session_id,
             message=user_msg["content"],
@@ -936,10 +969,8 @@ async def get(msg_id: int, session):
 
         updates = [final_bubble]
 
-        # Only swap the right panel when we have a NEW result for the active tab.
-        # This avoids flashing classification data when the user is mid-way through
-        # an origin or valuation conversation (where response.classification is still
-        # populated from a previous step but shouldn't trigger a panel swap).
+        # Swap the right panel to the module that produced the newest structured
+        # result, even if the user was viewing another tab when they asked.
         has_new_result = False
         effective_tab = active_tab
 
@@ -949,7 +980,7 @@ async def get(msg_id: int, session):
         elif response.origin:
             has_new_result = True
             effective_tab = "origin"
-        elif response.classification and active_tab == "classification":
+        elif response.classification:
             has_new_result = True
             effective_tab = "classification"
 
@@ -971,7 +1002,7 @@ async def get(msg_id: int, session):
                     Div(
                         Div(
                             TabButton(
-                                "Classification",
+                                t("tabs.classification"),
                                 "bi-box",
                                 active=(effective_tab == "classification"),
                                 url="/chat/tabs/classification",
@@ -979,7 +1010,7 @@ async def get(msg_id: int, session):
                                 swap="innerHTML",
                             ),
                             TabButton(
-                                "Origin",
+                                t("tabs.origin"),
                                 "bi-globe",
                                 active=(effective_tab == "origin"),
                                 url="/chat/tabs/origin",
@@ -987,7 +1018,7 @@ async def get(msg_id: int, session):
                                 swap="innerHTML",
                             ),
                             TabButton(
-                                "Customs Value",
+                                t("tabs.valuation"),
                                 "bi-currency-euro",
                                 active=(effective_tab == "valuation"),
                                 url="/chat/tabs/valuation",
@@ -999,7 +1030,7 @@ async def get(msg_id: int, session):
                         ),
                         A(
                             I(cls="bi bi-download me-1"),
-                            "Export",
+                            t("btn.export"),
                             cls="vibe-export-btn",
                             href="/chat/export",
                             download="customs_audit_trail.json",
@@ -1017,11 +1048,11 @@ async def get(msg_id: int, session):
                 # routed to the correct handler.
                 Script(
                     NotStr(
-                        f"window._vibeClassificationReady = true; var _at = document.getElementById('active-tab'); if(_at) _at.value = '{effective_tab}';"
+                        f"window._vibeClassificationReady = true; var _at = document.getElementById('active-tab'); if(_at) _at.value = '{effective_tab}'; if(window.vibeUpdateMobileResultsTrigger) window.vibeUpdateMobileResultsTrigger(); if(window.vibeRevealResultsPanel) window.vibeRevealResultsPanel('{effective_tab}');"
                     )
                 ),
                 id="results-panel",
-                cls="vibe-panel",
+                cls="vibe-panel vibe-results-panel",
                 hx_swap_oob="true",
             )
             updates.append(results_panel_oob)
@@ -1132,7 +1163,7 @@ def _build_panel_inner(tab_content, active_tab="classification"):
         Div(
             Div(
                 TabButton(
-                    "Classification",
+                    t("tabs.classification"),
                     "bi-box",
                     active=(active_tab == "classification"),
                     url="/chat/tabs/classification",
@@ -1140,7 +1171,7 @@ def _build_panel_inner(tab_content, active_tab="classification"):
                     swap="innerHTML",
                 ),
                 TabButton(
-                    "Origin",
+                    t("tabs.origin"),
                     "bi-globe",
                     active=(active_tab == "origin"),
                     url="/chat/tabs/origin",
@@ -1148,7 +1179,7 @@ def _build_panel_inner(tab_content, active_tab="classification"):
                     swap="innerHTML",
                 ),
                 TabButton(
-                    "Customs Value",
+                    t("tabs.valuation"),
                     "bi-currency-euro",
                     active=(active_tab == "valuation"),
                     url="/chat/tabs/valuation",
@@ -1160,7 +1191,7 @@ def _build_panel_inner(tab_content, active_tab="classification"):
             ),
             A(
                 I(cls="bi bi-download me-1"),
-                "Export",
+                t("btn.export"),
                 cls="vibe-export-btn",
                 href="/chat/export",
                 download="customs_audit_trail.json",
@@ -1478,7 +1509,7 @@ def get(session=None):
 @rt("/batch")
 async def get_batch(session):
     session_id = session.get("session_id") or ""
-    return layout(render_batch_page(session_id=session_id))
+    return layout(render_batch_page(session_id=session_id), show_demo_banner=False)
 
 
 def _batch_row_value(row: object, key: str, default: object = None) -> object:
@@ -1785,7 +1816,7 @@ def delete(id: int, session):
 def post(id: int, session):
     session_id = session.get("session_id") or ""
     _set_primary_batch_file(session_id, id)
-    return FileQueueList(session_id=session_id)
+    return FileQueueItemsList(session_id=session_id)
 
 
 @rt("/batch/process")
@@ -1973,10 +2004,19 @@ async def get(file_id: int, session):
         user_msg, _ = friendly_error(e, extra_context="/batch/verify/{file_id}")
         text_data = user_msg
 
-    return OcrTextPanel(
-        text_data,
-        filename=active_file["filename"],
-        file_id=active_file["id"],
+    return (
+        OcrTextPanel(
+            text_data,
+            filename=active_file["filename"],
+            file_id=active_file["id"],
+        ),
+        VerifyContextStrip(
+            active_file=active_file,
+            file_index=files.index(active_file) + 1,
+            total_files=len(files),
+            ocr_text=text_data,
+            oob=True,
+        ),
     )
 
 

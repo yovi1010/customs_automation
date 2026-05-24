@@ -4,7 +4,6 @@ from pathlib import Path
 
 from fasthtml.common import *
 
-from app.components.banner import responsibility_notice
 from app.i18n import t
 from app.pages.shared.citations import (
     SourceCitationCard,
@@ -464,14 +463,14 @@ def ChatMessage(msg):
                     Span(taric, cls="vibe-taric-code-text"),
                     Div(desc, cls="vibe-taric-chat-desc"),
                     Button(
-                        t("btn.view_details"),
+                        t("btn.view_sidebar"),
                         cls="vibe-details-btn",
-                        onclick="event.preventDefault(); htmx.ajax('GET', '/chat/tabs/classification', {target: '#results-panel', swap: 'innerHTML'}); document.querySelectorAll('.vibe-tab-btn').forEach(b => b.classList.remove('active')); document.querySelector('[onclick*=\\'/chat/tabs/classification\\']').classList.add('active');",
+                        onclick="event.preventDefault(); vibeFocusResult('classification', 'result-content');",
                     ),
                     cls="vibe-taric-chat-card",
                 ),
             ),
-            cls="vibe-msg animate-in slide-in-from-left-4 mb-2",
+            cls="vibe-msg animate-in slide-in-from-left-4",
             id=f"msg-{msg['id']}",
         )
 
@@ -696,12 +695,12 @@ def CollapsibleSection(title, content_id, content, initially_open=True):
             style=(
                 "width:100%; display:flex; justify-content:space-between; align-items:center;"
                 "padding:0.75rem 1rem; background:#FFFFFF;"
-                "border:none; border-bottom:1px solid #E2E8F0; cursor:pointer;"
+                "border:none; cursor:pointer;"
                 "outline:none; box-shadow:none;"
             ),
         ),
         Div(content, id=content_id, style=body_style),
-        style="background:#FFFFFF; border:1px solid #E2E8F0; border-radius:8px; overflow:hidden; margin-bottom:1rem;",
+        style="background:#FFFFFF; border: none; border-bottom:1px solid #E2E8F0; border-radius:0; overflow:hidden; margin-bottom:0;",
     )
 
 
@@ -768,9 +767,9 @@ def LineageDetails(lineage: dict, title: str, content_id: str):
     ]
     rows = [
         Div(
-            Span(label, cls="text-xs text-slate-500"),
-            Span(value, cls="text-xs font-monospace text-slate-800 text-break"),
-            style="display:grid; grid-template-columns: 136px 1fr; gap:16px; padding:8px 0; border-bottom:1px solid #E2E8F0;",
+            Span(label, cls="vibe-lineage-key"),
+            Span(value, cls="vibe-lineage-value"),
+            cls="vibe-lineage-row",
         )
         for label, value in fields
         if value
@@ -780,8 +779,21 @@ def LineageDetails(lineage: dict, title: str, content_id: str):
     return CollapsibleSection(
         title,
         content_id,
-        Div(*rows, style="padding:8px 16px 16px 16px;"),
+        Div(*rows, cls="vibe-lineage-grid"),
         initially_open=False,
+    )
+
+
+def MetadataFooter(model_id: str, taric_version: str, decided_at: str):
+    """Render bottom-aligned model and timestamp metadata."""
+    if not (model_id or taric_version or decided_at):
+        return None
+    return Div(
+        Span(
+            f"{model_id} · TARIC {taric_version} · {decided_at}",
+            cls="vibe-lineage-footer-text",
+        ),
+        cls="vibe-lineage-footer",
     )
 
 
@@ -939,27 +951,17 @@ def _origin_get(data, origin, key, default=None):
 
 def _OriginBanner(title, body, icon_cls="bi-info-circle", tone="info"):
     """Render a compact origin status banner."""
-    tones = {
-        "info": ("#EFF6FF", "#BFDBFE", "#1E40AF"),
-        "success": ("#DCFCE7", "#BBF7D0", "#166534"),
-        "warning": ("#FEF9C3", "#FDE68A", "#854D0E"),
-        "error": ("#FEE2E2", "#FECACA", "#991B1B"),
-    }
-    bg, border, fg = tones.get(tone, tones["info"])
     return Div(
         Div(
-            I(cls=f"bi {icon_cls}", style=f"color:{fg}; font-size:1rem;"),
+            I(cls=f"bi {icon_cls}", style="color:#64748B; font-size:1rem;"),
             Div(
-                Div(title, style=f"font-weight:600; color:{fg}; font-size:0.875rem;"),
+                Div(title, style="font-weight:600; color:#0F172A; font-size:0.875rem;"),
                 Div(body, style="color:#334155; font-size:0.875rem; line-height:1.5;"),
                 style="min-width:0;",
             ),
             style="display:flex; gap:0.75rem; align-items:flex-start;",
         ),
-        style=(
-            f"background:{bg}; border:1px solid {border}; border-radius:8px; "
-            "padding:0.75rem 1rem; margin-bottom:1rem;"
-        ),
+        cls=f"vibe-origin-banner vibe-origin-banner-{tone}",
     )
 
 
@@ -2299,15 +2301,9 @@ def ClassificationState(data):
             else None,
             # ECJ / BTI accordions
             Div(*accordions, cls="vibe-accordion") if accordions else None,
-            Div(
-                Span(
-                    f"{model_id} · TARIC {taric_version} · {decided_at}" if model_id or taric_version or decided_at else "",
-                    cls="vibe-lineage-footer-text",
-                ),
-                cls="vibe-lineage-footer",
-            ) if model_id or taric_version else None,
             LineageDetails(c, "Decision Lineage", "sec-classification-lineage"),
             FeedbackWidget(decision_id=decision_id, decision_type="classification"),
+            MetadataFooter(model_id, taric_version, decided_at),
             cls="vibe-result-inner animate-in",
         ),
         cls="vibe-panel-content",
@@ -2382,7 +2378,7 @@ def OriginState(data):
                                 cls="small fw-bold mb-1",
                             ),
                             P(r.get("rule_text"), cls="small text-muted"),
-                            cls="border-start border-3 border-blue-400 ps-3 mb-3",
+                            cls="vibe-origin-agreement-card",
                             )
                             for r in applicable_rules
                         ],
@@ -2392,18 +2388,12 @@ def OriginState(data):
                     else None,
                 non_pref_panel,
                 citations,
-                Div(
-                    Span(
-                        f"{model_id} · TARIC {taric_version} · {decided_at}" if model_id or taric_version or decided_at else "",
-                        cls="vibe-lineage-footer-text",
-                    ),
-                    cls="vibe-lineage-footer",
-                ) if model_id or taric_version else None,
                 LineageDetails(o, "Decision Lineage", "sec-origin-lineage"),
                 FeedbackWidget(
                     decision_id=decision_id,
                     decision_type="origin",
                 ),
+                MetadataFooter(model_id, taric_version, decided_at),
                 cls="vibe-result-inner animate-in",
             ),
         ),
@@ -2465,7 +2455,7 @@ def ValuationState(data):
                         Tr(
                             Th(t("lbl.description")),
                             Th(t("table.status")),
-                            Th("Amount (EUR)"),
+                            Th("Amount (EUR)", cls="text-end"),
                             cls="text-slate-500 small uppercase",
                         )
                     ),
@@ -2487,7 +2477,7 @@ def ValuationState(data):
                             for s in steps
                         ]
                     ),
-                    cls="table table-sm",
+                    cls="table table-sm vibe-valuation-table",
                 )
                 if steps
                 else P("No calculation steps recorded.", cls="text-muted small italic"),
@@ -2513,18 +2503,12 @@ def ValuationState(data):
                     ),
                 ),
                 regulatory_section,
-                Div(
-                    Span(
-                        f"{model_id} · TARIC {taric_version} · {decided_at}" if model_id or taric_version or decided_at else "",
-                        cls="vibe-lineage-footer-text",
-                    ),
-                    cls="vibe-lineage-footer",
-                ) if model_id or taric_version else None,
                 LineageDetails(v, "Decision Lineage", "sec-valuation-lineage"),
                 FeedbackWidget(
                     decision_id=decision_id,
                     decision_type="valuation",
                 ),
+                MetadataFooter(model_id, taric_version, decided_at),
                 cls="vibe-result-inner animate-in",
             ),
         ),
@@ -2588,7 +2572,6 @@ def render_chat_page(session_id: str = ""):
     history = [m for m in history if m.get("content") != "welcome"]
 
     return Div(
-        responsibility_notice(),
         # Split View
         Div(
             # Left: Chat Panel
@@ -2682,7 +2665,7 @@ def render_chat_page(session_id: str = ""):
                     ),
                     cls="vibe-input-container",
                 ),
-                cls="vibe-panel",
+                cls="vibe-panel vibe-chat-panel",
             ),
             # Right: Results Panel
             Div(
@@ -2731,9 +2714,31 @@ def render_chat_page(session_id: str = ""):
                     cls="vibe-panel-inner",
                 ),
                 id="results-panel",
-                cls="vibe-panel",
+                cls="vibe-panel vibe-results-panel",
             ),
             cls="vibe-split-view",
+        ),
+        Button(
+            I(cls="bi bi-file-earmark-text"),
+            Span("View Results"),
+            id="mobile-results-trigger",
+            cls="vibe-mobile-results-trigger",
+            type="button",
+            onclick="vibeOpenResultsSheet()",
+            aria_label="View results",
+            hidden=True,
+        ),
+        Div(
+            Button(
+                I(cls="bi bi-x-lg"),
+                cls="vibe-mobile-results-close",
+                type="button",
+                onclick="vibeCloseResultsSheet()",
+                aria_label="Close results",
+            ),
+            cls="vibe-mobile-results-backdrop",
+            id="mobile-results-backdrop",
+            onclick="if(event.target === this) vibeCloseResultsSheet();",
         ),
         # Inject translated strings for JS components
         Script(
@@ -2860,6 +2865,7 @@ def render_chat_page(session_id: str = ""):
                         });
                         chatArea.scrollTop = chatArea.scrollHeight;
                         htmx.process(chatArea);
+                        vibeUpdateMobileResultsTrigger();
                     });
             }
 
@@ -2875,6 +2881,7 @@ def render_chat_page(session_id: str = ""):
                     + '<div class="vibe-skeleton-bar vibe-skeleton-bar-xs" style="width: 65%;"></div>'
                     + '</div>'
                     + '</div>';
+                vibeUpdateMobileResultsTrigger();
             }
 
             // Submit a suggestion pill exactly as if the user typed it and hit send.
@@ -2890,11 +2897,91 @@ def render_chat_page(session_id: str = ""):
                     var chatArea = document.getElementById('chat-area');
                     if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;
                 }
+                vibeUpdateMobileResultsTrigger();
             });
             (function() {
                 var chatArea = document.getElementById('chat-area');
                 if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;
+                vibeUpdateMobileResultsTrigger();
             })();
+
+            function vibeHasGeneratedResults() {
+                var result = document.getElementById('result-content');
+                if (!result) return false;
+                if (result.querySelector('.vibe-empty-state')) return false;
+                if (result.querySelector('.vibe-skeleton-container')) return false;
+                return !!(result.dataset.taricCode
+                    || result.querySelector('.vibe-result-inner')
+                    || result.querySelector('.vibe-taric-code-text')
+                    || result.querySelector('.vibe-valuation-grid'));
+            }
+
+            function vibeUpdateMobileResultsTrigger() {
+                var trigger = document.getElementById('mobile-results-trigger');
+                if (!trigger) return;
+                trigger.hidden = !vibeHasGeneratedResults();
+            }
+
+            function vibeOpenResultsSheet() {
+                var panel = document.getElementById('results-panel');
+                var backdrop = document.getElementById('mobile-results-backdrop');
+                if (panel) panel.classList.add('is-open');
+                if (backdrop) backdrop.classList.add('is-open');
+                document.body.classList.add('vibe-results-sheet-open');
+            }
+
+            function vibeCloseResultsSheet() {
+                var panel = document.getElementById('results-panel');
+                var backdrop = document.getElementById('mobile-results-backdrop');
+                if (panel) panel.classList.remove('is-open');
+                if (backdrop) backdrop.classList.remove('is-open');
+                document.body.classList.remove('vibe-results-sheet-open');
+            }
+
+            function vibeRunPanelFocus(sectionId) {
+                var panel = document.getElementById('results-panel');
+                var content = document.getElementById('result-content');
+                var target = sectionId ? document.getElementById(sectionId) : content;
+                if (!panel) return;
+                if (window.matchMedia && window.matchMedia('(max-width: 767.98px)').matches) {
+                    vibeOpenResultsSheet();
+                }
+                panel.classList.remove('vibe-panel-highlight');
+                void panel.offsetWidth;
+                panel.classList.add('vibe-panel-highlight');
+                setTimeout(function() { panel.classList.remove('vibe-panel-highlight'); }, 1200);
+                if (target === content && content) {
+                    content.scrollTo({ top: 0, behavior: 'smooth' });
+                } else if (target && content && content.contains(target) && typeof target.scrollIntoView === 'function') {
+                    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                } else if (content) {
+                    content.scrollTo({ top: 0, behavior: 'smooth' });
+                }
+            }
+
+            function vibeFocusResult(tabKey, sectionId) {
+                var active = document.getElementById('active-tab');
+                var currentTab = active ? active.value : 'classification';
+                if (tabKey && tabKey !== currentTab && window.htmx) {
+                    var afterSwap = function(evt) {
+                        if (evt.detail && evt.detail.target && evt.detail.target.id === 'results-panel') {
+                            document.body.removeEventListener('htmx:afterSwap', afterSwap);
+                            setTimeout(function() { vibeRunPanelFocus(sectionId); }, 50);
+                        }
+                    };
+                    document.body.addEventListener('htmx:afterSwap', afterSwap);
+                    htmx.ajax('GET', '/chat/tabs/' + tabKey, { target: '#results-panel', swap: 'innerHTML' });
+                    if (active) active.value = tabKey;
+                    return;
+                }
+                vibeRunPanelFocus(sectionId);
+            }
+
+            function vibeRevealResultsPanel(tabKey) {
+                var active = document.getElementById('active-tab');
+                if (active && tabKey) active.value = tabKey;
+                setTimeout(function() { vibeRunPanelFocus('result-content'); }, 50);
+            }
 
             // ---- Inline Carryover Prompt ----
             function vibeTabClick(event, btn, tabKey, hxGet, hxTarget, hxSwap, placeholder) {

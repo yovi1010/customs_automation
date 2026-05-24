@@ -100,13 +100,8 @@ class BatchClassifier:
         self.assistant = assistant or CustomsAssistant()
 
     def _get_origin_processor(self) -> OriginBatchProcessor:
-        """Create an OriginBatchProcessor with a fresh OriginEngine."""
-        from customs_assistant.core.config import get_origin_config
-        origin_config = get_origin_config()
-        engine = OriginEngine(
-            db_path=origin_config.db_path,
-            chroma_path=origin_config.chroma_path,
-        )
+        """Create an OriginBatchProcessor with the app-configured OriginEngine."""
+        engine = OriginEngine()
         return OriginBatchProcessor(engine)
 
     def _get_required_documents(self, preference_eligible: bool, agreement: str) -> list[str]:

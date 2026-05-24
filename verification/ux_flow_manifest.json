@@ -1,0 +1,73 @@
+{
+  "base_url": "http://127.0.0.1:5001",
+  "server": {
+    "auto_start": true,
+    "host": "127.0.0.1",
+    "port": 5001,
+    "mock_llm": true,
+    "startup_timeout_seconds": 90
+  },
+  "output_root": "C:\\Users\\vikto\\Desktop\\Taric\\customs_automation\\verification\\ux_captures",
+  "viewports": [
+    {
+      "name": "desktop",
+      "width": 1600,
+      "height": 1400,
+      "is_mobile": false
+    },
+    {
+      "name": "mobile",
+      "width": 430,
+      "height": 932,
+      "is_mobile": true
+    }
+  ],
+  "chat_scenarios": [
+    {
+      "name": "chat-classification-origin-valuation",
+      "route": "/chat",
+      "classification_prompt": "Classify a portable laptop computer with CPU, display, keyboard, SSD, Wi-Fi, and lithium battery installed.",
+      "origin_prompt": "Import into Bulgaria from Vietnam. Final assembly and testing in Vietnam, memory modules from South Korea, EU-origin firmware licence. Check preferential origin and show any evidence gaps.",
+      "valuation_prompt": "Invoice value 18000 EUR, Incoterm FCA. Explain the customs value, the duty logic, and whether freight or insurance still need to be added.",
+      "wait_for_taric_selector": "[data-taric-code]",
+      "scroll_targets": [
+        {
+          "selector": "#chat-area",
+          "label": "chat-area"
+        },
+        {
+          "selector": "#results-panel",
+          "label": "results-panel"
+        }
+      ]
+    }
+  ],
+  "batch_scenarios": [
+    {
+      "name": "batch-ocr-review",
+      "route": "/batch",
+      "upload_files": [
+        "C:\\Users\\vikto\\Desktop\\Taric\\customs_automation\\data\\demo\\wine_chile_red.pdf",
+        "C:\\Users\\vikto\\Desktop\\Taric\\customs_automation\\data\\demo\\beef_brazil_frozen.pdf"
+      ],
+      "scroll_targets": [
+        {
+          "selector": "#verification-left",
+          "label": "verification-left"
+        },
+        {
+          "selector": "#structured-view",
+          "label": "ocr-structured-view"
+        },
+        {
+          "selector": "#review-ag-grid",
+          "label": "review-grid"
+        },
+        {
+          "selector": "#detail-panel-container",
+          "label": "detail-panel"
+        }
+      ]
+    }
+  ]
+}

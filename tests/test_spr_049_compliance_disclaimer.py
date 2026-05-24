@@ -20,14 +20,11 @@ def test_responsibility_notice_states_advisory_draft_and_human_owner() -> None:
     assert "before any customs submission" in html
 
 
-def test_responsibility_notice_appears_on_product_entry_points() -> None:
-    """Chat and batch workflows should expose the shared disclaimer."""
+def test_responsibility_notice_is_hidden_from_workspace_entry_points() -> None:
+    """Chat and Batch reclaim workspace height while keeping the shared component available."""
 
-    for html in (
-        to_xml(render_chat_page(session_id="")),
-        to_xml(render_batch_page(session_id="spr-049")),
-    ):
-        assert RESPONSIBILITY_NOTICE_BODY in html
+    assert RESPONSIBILITY_NOTICE_BODY not in to_xml(render_chat_page(session_id=""))
+    assert RESPONSIBILITY_NOTICE_BODY not in to_xml(render_batch_page(session_id="spr-049"))
 
     assert RESPONSIBILITY_NOTICE_BODY not in to_xml(render_landing())
 
