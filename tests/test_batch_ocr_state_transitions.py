@@ -118,3 +118,13 @@ def test_verification_layout_keeps_document_panes_tall_and_page_scrollable() -> 
     assert "min-height: clamp(420px, 58dvh, 640px) !important;" in css
     assert ".verification-origin-controls #batch-origin-auto-copy" in css
     assert ".pdf-viewer-wrapper" in css and "width: 100% !important;" in css
+
+
+def test_post_confirm_handoff_does_not_render_empty_trampoline() -> None:
+    """After OCR confirm, status polling should render visible review content."""
+
+    main_source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
+
+    assert 'Template(WorkflowHeader("review"))' in main_source
+    assert main_source.count("return ProgressiveReviewTable(job_id, job)") >= 2
+    assert 'hx_get=f"/batch/review/{job_id}"' not in main_source

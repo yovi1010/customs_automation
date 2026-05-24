@@ -27,8 +27,8 @@ def test_completed_empty_batch_renders_recovery_state() -> None:
     assert "approve-selected-btn" not in html
 
 
-def test_batch_status_complete_zero_items_routes_to_empty_state() -> None:
-    """The status endpoint must not 500 when complete jobs contain no items."""
+def test_batch_status_complete_zero_items_renders_empty_state() -> None:
+    """The status endpoint must visibly render complete jobs with no items."""
     from app.main import app, batch_processor
 
     set_lang("en")
@@ -45,7 +45,8 @@ def test_batch_status_complete_zero_items_routes_to_empty_state() -> None:
     response = TestClient(app).get(f"/batch/status/{job.job_id}")
 
     assert response.status_code == 200
-    assert f"/batch/review/{job.job_id}" in response.text
+    assert "vibe-empty-state-card" in response.text
+    assert f"/batch/review/{job.job_id}" not in response.text
     assert "Internal Server Error" not in response.text
 
 

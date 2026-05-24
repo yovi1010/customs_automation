@@ -57,6 +57,7 @@ from app.pages.batch.fasthtml_routes import (
     ReviewProgressOob,
     UploadProgressContainer,
     VerifyContextStrip,
+    WorkflowHeader,
     _build_review_rows,
     batch_files,
     get_session_batch_files,
@@ -1854,7 +1855,7 @@ async def post(request, session):
         )
 
         # Replace the batch view content with the progress container
-        return UploadProgressContainer(job_id)
+        return UploadProgressContainer(job_id), Template(WorkflowHeader("review"))
     except Exception as e:
         user_msg, cid = friendly_error(e, extra_context="/batch/process")
         return ErrorState(user_msg, cid)
@@ -1950,7 +1951,7 @@ async def post(request, session):
     job_id = batch_processor.submit_job(
         invoice, origin_config=origin_config, language=get_lang()
     )
-    return UploadProgressContainer(job_id)
+    return UploadProgressContainer(job_id), Template(WorkflowHeader("review"))
 
 
 @rt("/batch/document-evidence/preview")
@@ -2045,22 +2046,7 @@ def get(job_id: str):
         )
 
     if job.status == JobStatus.COMPLETE:
-        if job.total_items == 0 and not job.items:
-            return Div(
-                id="upload-progress-container",
-                hx_get=f"/batch/review/{job_id}",
-                hx_trigger="load",
-                hx_target="#batch-view",
-                hx_swap="innerHTML",
-            )
-        # Show the success state (checkmark + green bar). The component itself
-        # triggers a load-delayed HTMX request that swaps in the ReviewTable
-        # after 600 ms (Ticket 3.2).
-        return UploadProgressContainer(
-            job_id,
-            status_text="All items classified successfully.",
-            success=True,
-        )
+        return ProgressiveReviewTable(job_id, job)
     elif job.status == JobStatus.ERROR:
         return UploadProgressContainer(
             job_id,
@@ -2072,13 +2058,7 @@ def get(job_id: str):
     # As soon as items are extracted, switch to the progressive table immediately
     # rather than waiting for the job to complete first.
     if job.total_items > 0:
-        return Div(
-            id="upload-progress-container",
-            hx_get=f"/batch/review/{job_id}",
-            hx_trigger="load",
-            hx_target="#batch-view",
-            hx_swap="innerHTML",
-        )
+        return ProgressiveReviewTable(job_id, job)
 
     return UploadProgressContainer(job_id, progress=0, status_text="Initializing...")
 

@@ -81,6 +81,13 @@ def _assert_verification_layout_is_scrollable() -> None:
     assert ".verification-origin-controls #batch-origin-auto-copy" in css
 
 
+def _assert_confirm_handoff_is_visible() -> None:
+    source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
+    assert 'Template(WorkflowHeader("review"))' in source
+    assert source.count("return ProgressiveReviewTable(job_id, job)") >= 2
+    assert 'hx_get=f"/batch/review/{job_id}"' not in source
+
+
 def main() -> int:
     set_lang("en")
     checks = [
@@ -89,6 +96,7 @@ def main() -> int:
         ("document warning context", _assert_warning_context_can_update_oob),
         ("primary row-only swap", _assert_primary_selection_targets_rows_only),
         ("verification layout scroll", _assert_verification_layout_is_scrollable),
+        ("visible confirm handoff", _assert_confirm_handoff_is_visible),
     ]
     failures = 0
     for label, check in checks:
