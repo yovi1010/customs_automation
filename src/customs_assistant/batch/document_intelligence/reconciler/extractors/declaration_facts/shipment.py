@@ -1,0 +1,936 @@
+# ruff: noqa
+"""Shipment declaration fact extraction helpers."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import re
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+
+from customs_assistant.batch.document_intelligence.reconciler.calibration import reconciler_confidence
+from customs_assistant.batch.document_intelligence.merging import (
+    merge_declaration_fact_candidates,
+)
+from customs_assistant.batch.document_intelligence.models import (
+    DeclarationFact,
+    DeclarationFactBundle,
+    DeclarationFactCategory,
+    DeclarationGoodsLine,
+    DeclarationMissingSourceWarning,
+    DeclarationSourceAnchor,
+    DocumentBundle,
+    DocumentInput,
+    DocumentLink,
+    DocumentOriginEvidence,
+    DocumentRecord,
+    DocumentRole,
+    DocumentType,
+    GoodsLineCandidate,
+    TransportEvidence,
+    ValuationEvidence,
+)
+from customs_assistant.batch.document_intelligence.signal_dictionaries import (
+    PartyRoleName,
+    combined_aliases,
+    group_aliases,
+    line_item_aliases,
+    match_any_signal,
+    match_trade_token,
+    normalize_language_codes,
+    party_aliases,
+)
+from customs_assistant.batch.language_detection import (
+    DocumentLanguageContext,
+    detect_document_languages,
+)
+from customs_assistant.batch.text_normalization import normalize_ocr_text
+from customs_assistant.batch.trade_dates import (
+    TradeDocumentDateParseResult,
+    TradeDocumentDateStatus,
+    parse_trade_document_date,
+)
+from customs_assistant.core.config import get_config
+from customs_assistant.core.models import (
+    ConfirmationRequest,
+    EvidenceConflict,
+    EvidenceFact,
+    EvidenceProvenance,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class ShipmentFactExtractorMixin:
+    """Mixin for shipment declaration fact extraction helpers."""
+
+    def _extract_declaration_facts(
+        self,
+        normalized_text: str,
+        *,
+        filename: str,
+        source_type: str,
+        document_record: DocumentRecord,
+        goods_candidates: list[GoodsLineCandidate],
+        valuation_evidence: ValuationEvidence,
+        origin_evidence: DocumentOriginEvidence,
+        transport_evidence: TransportEvidence,
+        language_codes: list[str] | None = None,
+    ) -> DeclarationFactBundle:
+        """Extract typed declaration facts from one normalized document.
+
+        Args:
+            normalized_text: Line-oriented OCR or reviewer text.
+            filename: Source file name.
+            source_type: Source label, such as ocr_verified or mistral_ocr.
+            document_record: Classified document metadata.
+            goods_candidates: Goods candidates extracted from the document.
+            valuation_evidence: Valuation facts already extracted.
+            origin_evidence: Origin facts already extracted.
+            transport_evidence: Transport facts already extracted.
+
+        Returns:
+            Grouped declaration facts with source anchors and warnings.
+        """
+
+        bundle = DeclarationFactBundle()
+        applied_language_codes = normalize_language_codes(language_codes or ["en"])
+        for line_number, line in enumerate(normalized_text.splitlines(), 1):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            self._extract_line_declaration_facts(
+                bundle,
+                stripped,
+                filename=filename,
+                source_type=source_type,
+                line_number=line_number,
+                language_codes=applied_language_codes,
+            )
+
+        self._add_evidence_backed_declaration_facts(
+            bundle,
+            origin_evidence=origin_evidence,
+            transport_evidence=transport_evidence,
+            valuation_evidence=valuation_evidence,
+        )
+        bundle.goods.lines.extend(self._goods_declaration_lines_from_candidates(goods_candidates))
+        return bundle
+
+    def _extract_line_declaration_facts(
+        self,
+        bundle: DeclarationFactBundle,
+        line: str,
+        *,
+        filename: str,
+        source_type: str,
+        line_number: int,
+        language_codes: list[str],
+    ) -> None:
+        """Populate declaration facts from one OCR line."""
+
+        lowered = line.lower()
+        invoice_number_value = self._invoice_number_from_line(line, language_codes)
+        if invoice_number_value and bundle.invoice.invoice_number is None:
+            bundle.invoice.invoice_number = self._make_declaration_fact(
+                key="invoice.invoice_number",
+                category=DeclarationFactCategory.INVOICE,
+                value=invoice_number_value,
+                label="Invoice number",
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                confidence=reconciler_confidence("shipment_line_description"),
+                material=True,
+            )
+            if bundle.reference_numbers.invoice_number is None:
+                bundle.reference_numbers.invoice_number = self._copy_fact_for_group(
+                    bundle.invoice.invoice_number,
+                    key="reference.invoice_number",
+                    category=DeclarationFactCategory.REFERENCE_NUMBER,
+                )
+
+        date_parse = parse_trade_document_date(line)
+        has_trade_date = date_parse.status in {
+            TradeDocumentDateStatus.PARSED,
+            TradeDocumentDateStatus.AMBIGUOUS,
+        }
+        has_invoice_date_label = self._line_has_any_label(
+            line,
+            group_aliases(language_codes, "invoice_date_label"),
+        ) or ("invoice" in lowered and "date" in lowered)
+        if has_trade_date and bundle.invoice.invoice_date is None and has_invoice_date_label:
+            bundle.invoice.invoice_date = self._make_declaration_fact(
+                key="invoice.invoice_date",
+                category=DeclarationFactCategory.INVOICE,
+                value=self._date_fact_value(date_parse),
+                label="Invoice date",
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                confidence=date_parse.confidence,
+                material=True,
+                requires_confirmation=date_parse.requires_confirmation,
+                notes=date_parse.ambiguity_reason or "",
+            )
+        if (
+            has_trade_date
+            and bundle.shipment.shipment_date is None
+            and any(
+                marker in lowered
+                for marker in (
+                    "shipment date",
+                    "shipping date",
+                    "export date",
+                    "departure date",
+                )
+            )
+        ):
+            bundle.shipment.shipment_date = self._make_declaration_fact(
+                key="shipment.shipment_date",
+                category=DeclarationFactCategory.SHIPMENT,
+                value=self._date_fact_value(date_parse),
+                label="Shipment date",
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                confidence=min(date_parse.confidence, 0.76),
+                material=True,
+                requires_confirmation=date_parse.requires_confirmation,
+                notes=date_parse.ambiguity_reason or "",
+            )
+
+        self._extract_party_declaration_facts(
+            bundle,
+            line,
+            filename=filename,
+            source_type=source_type,
+            line_number=line_number,
+            language_codes=language_codes,
+        )
+        self._extract_country_declaration_facts(
+            bundle,
+            line,
+            filename=filename,
+            source_type=source_type,
+            line_number=line_number,
+            language_codes=language_codes,
+        )
+        self._extract_package_declaration_facts(
+            bundle,
+            line,
+            filename=filename,
+            source_type=source_type,
+            line_number=line_number,
+            language_codes=language_codes,
+        )
+        self._extract_transport_declaration_facts(
+            bundle,
+            line,
+            filename=filename,
+            source_type=source_type,
+            line_number=line_number,
+            language_codes=language_codes,
+        )
+        self._extract_invoice_amount_facts(
+            bundle,
+            line,
+            filename=filename,
+            source_type=source_type,
+            line_number=line_number,
+            language_codes=language_codes,
+        )
+        self._extract_incoterm_facts(
+            bundle,
+            line,
+            filename=filename,
+            source_type=source_type,
+            line_number=line_number,
+        )
+        self._extract_reference_number_facts(
+            bundle,
+            line,
+            filename=filename,
+            source_type=source_type,
+            line_number=line_number,
+        )
+
+    def _extract_package_declaration_facts(
+        self,
+        bundle: DeclarationFactBundle,
+        line: str,
+        *,
+        filename: str,
+        source_type: str,
+        line_number: int,
+        language_codes: list[str],
+    ) -> None:
+        """Extract package and weight facts from one line."""
+
+        package_match = self._PACKAGE_RE.search(line)
+        if (
+            package_match
+            and package_match.group("type").lower()
+            in {
+                "pcs",
+                "pieces",
+            }
+            and any(marker in line.lower() for marker in ("product", "quantity"))
+        ):
+            package_match = None
+        if package_match and bundle.packages.package_count is None:
+            bundle.packages.package_count = self._make_declaration_fact(
+                key="package.package_count",
+                category=DeclarationFactCategory.PACKAGE,
+                value=package_match.group("count").replace(",", "."),
+                label="Package count",
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                confidence=reconciler_confidence("shipment_package_fact"),
+                material=True,
+                requires_confirmation=True,
+            )
+            bundle.packages.package_type = self._make_declaration_fact(
+                key="package.package_type",
+                category=DeclarationFactCategory.PACKAGE,
+                value=package_match.group("type"),
+                label="Package type",
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                confidence=reconciler_confidence("shipment_package_fact"),
+                material=True,
+                requires_confirmation=True,
+            )
+
+        weight_value = self._weight_value_from_line(line, language_codes)
+        if weight_value is None:
+            return
+        key, amount, unit = weight_value
+        if getattr(bundle.packages, key) is not None:
+            return
+        setattr(
+            bundle.packages,
+            key,
+            self._make_declaration_fact(
+                key=f"package.{key}",
+                category=DeclarationFactCategory.PACKAGE,
+                value=f"{amount} {unit.upper()}",
+                label="Gross weight" if key == "gross_weight" else "Net weight",
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                confidence=reconciler_confidence("shipment_transport_mode"),
+                material=True,
+                requires_confirmation=True,
+            ),
+        )
+
+    def _extract_transport_declaration_facts(
+        self,
+        bundle: DeclarationFactBundle,
+        line: str,
+        *,
+        filename: str,
+        source_type: str,
+        line_number: int,
+        language_codes: list[str],
+    ) -> None:
+        """Extract transport facts from one line."""
+
+        route_from = self._route_line_value(
+            line,
+            tuple(self._route_aliases_for_direction(language_codes, "from")),
+        )
+        if route_from and bundle.transport.route_from is None:
+            bundle.transport.route_from = self._make_declaration_fact(
+                key="transport.route_from",
+                category=DeclarationFactCategory.TRANSPORT,
+                value=route_from,
+                label="Route from",
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                confidence=reconciler_confidence("shipment_package_fact"),
+                material=True,
+            )
+        route_to = self._route_line_value(
+            line,
+            tuple(self._route_aliases_for_direction(language_codes, "to")),
+        )
+        if route_to and bundle.transport.route_to is None:
+            bundle.transport.route_to = self._make_declaration_fact(
+                key="transport.route_to",
+                category=DeclarationFactCategory.TRANSPORT,
+                value=route_to,
+                label="Route to",
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                confidence=reconciler_confidence("shipment_package_fact"),
+                material=True,
+            )
+        carrier = self._extract_label_value(line, party_aliases(language_codes, "carrier"))
+        if carrier and bundle.transport.carrier is None:
+            bundle.transport.carrier = self._make_declaration_fact(
+                key="transport.carrier",
+                category=DeclarationFactCategory.TRANSPORT,
+                value=carrier,
+                label="Carrier",
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                confidence=reconciler_confidence("shipment_container"),
+                material=False,
+            )
+        container = self._CONTAINER_RE.search(line)
+        if container and bundle.transport.container_number is None:
+            bundle.transport.container_number = self._make_declaration_fact(
+                key="transport.container_number",
+                category=DeclarationFactCategory.TRANSPORT,
+                value=container.group("value"),
+                label="Container number",
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                confidence=reconciler_confidence("shipment_transport_mode"),
+                material=True,
+                requires_confirmation=True,
+            )
+        mode = self._TRANSPORT_MODE_RE.search(line)
+        if mode and bundle.transport.mode is None:
+            bundle.transport.mode = self._make_declaration_fact(
+                key="transport.mode",
+                category=DeclarationFactCategory.TRANSPORT,
+                value=mode.group("mode").upper(),
+                label="Transport mode",
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                confidence=reconciler_confidence("shipment_reference_number"),
+                material=False,
+            )
+        if self._DIRECT_TRANSPORT_RE.search(line) and bundle.transport.direct_transport is None:
+            bundle.transport.direct_transport = self._make_declaration_fact(
+                key="transport.direct_transport",
+                category=DeclarationFactCategory.TRANSPORT,
+                value=True,
+                label="Direct transport evidence",
+                filename=filename,
+                source_type=source_type,
+                line=line,
+                line_number=line_number,
+                confidence=reconciler_confidence("shipment_direct_transport"),
+                material=True,
+                requires_confirmation=True,
+            )
+
+    def _add_evidence_backed_declaration_facts(
+        self,
+        bundle: DeclarationFactBundle,
+        *,
+        origin_evidence: DocumentOriginEvidence,
+        transport_evidence: TransportEvidence,
+        valuation_evidence: ValuationEvidence,
+    ) -> None:
+        """Promote existing evidence facts into the declaration fact bundle."""
+
+        if bundle.countries.origin_country is None and origin_evidence.claimed_origin:
+            bundle.countries.origin_country = self._fact_to_declaration_fact(
+                origin_evidence.claimed_origin,
+                key="country.origin_country",
+                category=DeclarationFactCategory.COUNTRY,
+                label="Origin country",
+            )
+        if bundle.countries.dispatch_country is None and origin_evidence.dispatch_country:
+            bundle.countries.dispatch_country = self._fact_to_declaration_fact(
+                origin_evidence.dispatch_country,
+                key="country.dispatch_country",
+                category=DeclarationFactCategory.COUNTRY,
+                label="Dispatch country",
+            )
+        if bundle.transport.route_from is None and transport_evidence.route_from:
+            bundle.transport.route_from = self._fact_to_declaration_fact(
+                transport_evidence.route_from,
+                key="transport.route_from",
+                category=DeclarationFactCategory.TRANSPORT,
+                label="Route from",
+            )
+        if bundle.transport.route_to is None and transport_evidence.route_to:
+            bundle.transport.route_to = self._fact_to_declaration_fact(
+                transport_evidence.route_to,
+                key="transport.route_to",
+                category=DeclarationFactCategory.TRANSPORT,
+                label="Route to",
+            )
+        if bundle.transport.direct_transport is None and transport_evidence.direct_transport_hints:
+            bundle.transport.direct_transport = self._fact_to_declaration_fact(
+                transport_evidence.direct_transport_hints[0],
+                key="transport.direct_transport",
+                category=DeclarationFactCategory.TRANSPORT,
+                label="Direct transport evidence",
+                value=True,
+            )
+        if bundle.currencies.freight_currency is None and valuation_evidence.freight_amounts:
+            freight_fact = valuation_evidence.freight_amounts[0]
+            currency = self._currency_from_text(str(freight_fact.value)) or "EUR"
+            bundle.currencies.freight_currency = self._fact_to_declaration_fact(
+                freight_fact,
+                key="currency.freight_currency",
+                category=DeclarationFactCategory.CURRENCY,
+                label="Freight currency",
+                value=currency,
+            )
+
+    def _goods_declaration_lines_from_candidates(
+        self,
+        candidates: list[GoodsLineCandidate],
+    ) -> list[DeclarationGoodsLine]:
+        """Convert goods candidates into anchored declaration goods lines."""
+
+        lines: list[DeclarationGoodsLine] = []
+        for index, candidate in enumerate(candidates, 1):
+            line_id = f"goods-{index:03d}"
+            description = self._candidate_fact(
+                candidate,
+                key=f"goods.{line_id}.description",
+                category=DeclarationFactCategory.GOODS,
+                value=candidate.description,
+                label="Goods description",
+                material=True,
+                requires_confirmation=candidate.requires_confirmation,
+            )
+            quantity_value, unit_value = self._quantity_from_candidate(candidate)
+            quantity = (
+                self._candidate_fact(
+                    candidate,
+                    key=f"goods.{line_id}.quantity",
+                    category=DeclarationFactCategory.GOODS,
+                    value=quantity_value,
+                    label="Goods quantity",
+                    material=True,
+                    requires_confirmation=True,
+                    confidence=reconciler_confidence("shipment_goods_quantity"),
+                )
+                if quantity_value is not None
+                else None
+            )
+            unit = (
+                self._candidate_fact(
+                    candidate,
+                    key=f"goods.{line_id}.unit",
+                    category=DeclarationFactCategory.GOODS,
+                    value=unit_value,
+                    label="Goods unit",
+                    material=True,
+                    requires_confirmation=True,
+                    confidence=reconciler_confidence("shipment_goods_quantity"),
+                )
+                if unit_value
+                else None
+            )
+            line_value = self._amount_from_candidate(candidate)
+            value = (
+                self._candidate_fact(
+                    candidate,
+                    key=f"goods.{line_id}.value",
+                    category=DeclarationFactCategory.GOODS,
+                    value=line_value,
+                    label="Goods line value",
+                    material=True,
+                    requires_confirmation=True,
+                    confidence=reconciler_confidence("shipment_goods_value"),
+                )
+                if line_value
+                else None
+            )
+            hs_code = self._hs_code_from_candidate(candidate)
+            hs_fact = (
+                self._candidate_fact(
+                    candidate,
+                    key=f"goods.{line_id}.hs_code",
+                    category=DeclarationFactCategory.GOODS,
+                    value=hs_code,
+                    label="HS/CN/TARIC code",
+                    material=True,
+                    requires_confirmation=True,
+                    confidence=reconciler_confidence("shipment_goods_hs_code"),
+                )
+                if hs_code
+                else None
+            )
+            origin_country = (
+                self._candidate_fact(
+                    candidate,
+                    key=f"goods.{line_id}.origin_country",
+                    category=DeclarationFactCategory.GOODS,
+                    value=candidate.origin_country,
+                    label="Goods origin country",
+                    material=True,
+                    requires_confirmation=True,
+                    confidence=reconciler_confidence("shipment_goods_country"),
+                )
+                if candidate.origin_country
+                else None
+            )
+            currency = self._candidate_fact(
+                candidate,
+                key=f"goods.{line_id}.currency",
+                category=DeclarationFactCategory.GOODS,
+                value=candidate.currency,
+                label="Goods currency",
+                material=True,
+                confidence=reconciler_confidence("shipment_goods_currency"),
+            )
+            lines.append(
+                DeclarationGoodsLine(
+                    line_id=line_id,
+                    description=description,
+                    quantity=quantity,
+                    unit=unit,
+                    value=value,
+                    currency=currency,
+                    origin_country=origin_country,
+                    hs_code=hs_fact,
+                    source_document_type=candidate.source_document_type,
+                    confidence=candidate.confidence,
+                )
+            )
+        return lines
+
+    def _make_declaration_fact(
+        self,
+        *,
+        key: str,
+        category: DeclarationFactCategory,
+        value: object,
+        label: str,
+        filename: str,
+        source_type: str,
+        line: str,
+        line_number: int,
+        confidence: float,
+        material: bool,
+        requires_confirmation: bool = False,
+        notes: str = "",
+    ) -> DeclarationFact:
+        """Build a declaration fact from one OCR line."""
+
+        return DeclarationFact(
+            key=key,
+            category=category,
+            value=value,
+            label=label,
+            confidence=confidence,
+            anchors=[
+                DeclarationSourceAnchor(
+                    source_document=filename,
+                    source_type=source_type,
+                    field_path=key,
+                    excerpt=line[:240],
+                    row_number=line_number,
+                    line_number=line_number,
+                    confidence=confidence,
+                )
+            ],
+            material=material,
+            requires_confirmation=requires_confirmation,
+            notes=notes,
+        )
+
+    def _date_fact_value(
+        self,
+        parse_result: TradeDocumentDateParseResult,
+    ) -> dict[str, object]:
+        """Return structured date metadata for a declaration fact.
+
+        Args:
+            parse_result: Parsed trade document date result.
+
+        Returns:
+            JSON-compatible date metadata preserving raw and parsed values.
+        """
+
+        return {
+            "raw_date": parse_result.raw_text,
+            "parsed_date": (parse_result.parsed_date.isoformat() if parse_result.parsed_date is not None else None),
+            "status": parse_result.status.value,
+            "requires_confirmation": parse_result.requires_confirmation,
+        }
+
+    def _fact_to_declaration_fact(
+        self,
+        fact: EvidenceFact,
+        *,
+        key: str,
+        category: DeclarationFactCategory,
+        label: str,
+        value: object | None = None,
+    ) -> DeclarationFact:
+        """Convert a shared evidence fact into a declaration fact."""
+
+        return DeclarationFact(
+            key=key,
+            category=category,
+            value=fact.value if value is None else value,
+            label=label,
+            confidence=fact.confidence,
+            anchors=[self._anchor_from_provenance(item) for item in fact.provenance],
+            material=fact.material,
+            requires_confirmation=fact.requires_confirmation,
+            notes=fact.notes,
+        )
+
+    def _copy_fact_for_group(
+        self,
+        fact: DeclarationFact,
+        *,
+        key: str,
+        category: DeclarationFactCategory,
+    ) -> DeclarationFact:
+        """Copy a fact into another declaration group while preserving anchors."""
+
+        return DeclarationFact(
+            key=key,
+            category=category,
+            value=fact.value,
+            label=fact.label,
+            confidence=fact.confidence,
+            anchors=[anchor.model_copy(deep=True) for anchor in fact.anchors],
+            material=fact.material,
+            requires_confirmation=fact.requires_confirmation,
+            notes=fact.notes,
+        )
+
+    def _candidate_fact(
+        self,
+        candidate: GoodsLineCandidate,
+        *,
+        key: str,
+        category: DeclarationFactCategory,
+        value: object,
+        label: str,
+        material: bool,
+        requires_confirmation: bool = False,
+        confidence: float | None = None,
+    ) -> DeclarationFact:
+        """Build a declaration fact from a goods candidate."""
+
+        provenance = candidate.provenance[0] if candidate.provenance else EvidenceProvenance()
+        return DeclarationFact(
+            key=key,
+            category=category,
+            value=value,
+            label=label,
+            confidence=confidence if confidence is not None else candidate.confidence,
+            anchors=[self._anchor_from_provenance(provenance)],
+            material=material,
+            requires_confirmation=requires_confirmation,
+        )
+
+    def _anchor_from_provenance(
+        self,
+        provenance: EvidenceProvenance,
+    ) -> DeclarationSourceAnchor:
+        """Convert shared evidence provenance into a declaration source anchor."""
+
+        return DeclarationSourceAnchor(
+            source_document=provenance.source_document,
+            source_type=provenance.source_type,
+            field_path=provenance.field_path,
+            excerpt=provenance.excerpt,
+            page_number=provenance.page_number,
+            table_id=provenance.table_id,
+            row_number=provenance.line_number,
+            line_number=provenance.line_number,
+            confidence=provenance.confidence,
+        )
+
+    def _extract_label_value(self, line: str, labels: Sequence[str]) -> str | None:
+        """Extract a value after one of several textual labels."""
+
+        value = self._label_tail_from_line(line, labels)
+        return value[:160] if value else None
+
+    def _label_tail_from_line(self, line: str, labels: Sequence[str]) -> str | None:
+        """Extract text after a dictionary-backed label.
+
+        Args:
+            line: Source OCR line.
+            labels: Candidate labels.
+
+        Returns:
+            Cleaned text after the matched label, or None.
+        """
+
+        for label in sorted(labels, key=len, reverse=True):
+            pattern = re.compile(
+                rf"(?<![\w-]){re.escape(label)}(?![\w-])"
+                rf"\s*(?:no\.?|number|nr\.?|№|#)?\s*[:#№-]?\s*(?P<value>.+)$",
+                re.IGNORECASE,
+            )
+            match = pattern.search(line)
+            if not match:
+                continue
+            value = re.sub(r"\s+", " ", match.group("value")).strip(" ,.;:-")
+            return value or None
+        return None
+
+    def _line_has_any_label(self, line: str, labels: Sequence[str]) -> bool:
+        """Return whether a line contains any dictionary-backed label."""
+
+        return match_any_signal(line, labels) is not None
+
+    def _invoice_number_from_line(
+        self,
+        line: str,
+        language_codes: list[str],
+    ) -> str | None:
+        """Extract invoice number from multilingual invoice labels."""
+
+        invoice_number = self._INVOICE_NUMBER_RE.search(line)
+        if invoice_number:
+            return invoice_number.group("value")
+        value = self._label_tail_from_line(
+            line,
+            group_aliases(language_codes, "invoice_number_label"),
+        )
+        if not value:
+            return None
+        value = re.split(
+            r"(?<![\w-])"
+            r"(?:invoice|date|дата|datum|facture|fattura|factura|faktura)"
+            r"(?![\w-])",
+            value,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0]
+        match = re.search(
+            r"[A-Z\u0410-\u042F0-9][A-Z\u0410-\u042F0-9./-]{1,}",
+            value,
+            re.IGNORECASE,
+        )
+        return match.group(0).strip(" ,.;:-") if match else value[:80]
+
+    def _weight_value_from_line(
+        self,
+        line: str,
+        language_codes: list[str],
+    ) -> tuple[str, str, str] | None:
+        """Extract package weight key, amount, and unit from one line."""
+
+        weight_match = self._WEIGHT_RE.search(line)
+        if weight_match:
+            label = weight_match.group("label").casefold()
+            key = "gross_weight" if any(term in label for term in ("gross", "brutto", "bruto")) else "net_weight"
+            return key, weight_match.group("amount"), weight_match.group("unit")
+
+        if not self._line_has_any_label(
+            line,
+            group_aliases(language_codes, "weight_labels"),
+        ):
+            return None
+        amount_match = re.search(
+            r"(?P<amount>\d+(?:[.,]\d+)?)\s*"
+            r"(?P<unit>kg|kgs|kilograms?|t|tonnes?)\b",
+            line,
+            re.IGNORECASE,
+        )
+        if not amount_match:
+            return None
+        lower = line.casefold()
+        gross_aliases = line_item_aliases(language_codes, "gross_weight")
+        net_aliases = line_item_aliases(language_codes, "net_weight")
+        if any(alias.casefold() in lower for alias in gross_aliases):
+            key = "gross_weight"
+        elif any(alias.casefold() in lower for alias in net_aliases):
+            key = "net_weight"
+        else:
+            key = "gross_weight"
+        return key, amount_match.group("amount"), amount_match.group("unit")
+
+    def _first_matching_line(self, normalized_text: str, needles: Sequence[str]) -> str:
+        """Return the first line containing any needle."""
+
+        for line in normalized_text.splitlines():
+            lowered = line.casefold()
+            if any(needle.casefold() in lowered for needle in needles):
+                return line.strip()[:240]
+        return normalized_text[:240]
+
+    def _first_matching_alias_line(
+        self,
+        normalized_text: str,
+        aliases: Sequence[str],
+    ) -> str | None:
+        """Return the first line matching dictionary-backed aliases."""
+
+        for line in normalized_text.splitlines():
+            if self._line_has_any_label(line, aliases):
+                return line.strip()[:240]
+        return None
+
+    def _first_matching_invoice_number_line(
+        self,
+        normalized_text: str,
+        language_codes: list[str],
+    ) -> str | None:
+        """Return the first line containing a multilingual invoice number."""
+
+        for line in normalized_text.splitlines():
+            if self._invoice_number_from_line(line, language_codes):
+                return line.strip()[:240]
+        return None
+
+    def _first_matching_party_line(
+        self,
+        normalized_text: str,
+        language_codes: list[str],
+    ) -> str | None:
+        """Return the first line containing a core party label."""
+
+        for line in normalized_text.splitlines():
+            if any(
+                self._line_has_any_label(line, party_aliases(language_codes, role))
+                for role in ("seller", "buyer", "exporter", "importer", "consignee")
+            ):
+                return line.strip()[:240]
+        return None
+
+    def _first_matching_pattern_line(
+        self,
+        normalized_text: str,
+        pattern: re.Pattern[str],
+    ) -> str | None:
+        """Return the first line matching a compiled pattern."""
+
+        for line in normalized_text.splitlines():
+            if pattern.search(line):
+                return line.strip()[:240]
+        return None
+
+    def _first_line_containing(
+        self,
+        normalized_text: str,
+        needles: tuple[str, ...],
+    ) -> str | None:
+        """Return the first line containing any case-insensitive text needle."""
+
+        for line in normalized_text.splitlines():
+            lowered = line.lower()
+            if any(needle in lowered for needle in needles):
+                return line.strip()[:240]
+        return None

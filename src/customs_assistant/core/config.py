@@ -242,6 +242,42 @@ class CustomsConfig(BaseModel):
     document_family_ambiguity_margin: float = Field(
         default=float(os.getenv("CUSTOMS_DOCUMENT_FAMILY_AMBIGUITY_MARGIN", "1.5"))
     )
+    # Triage threshold introduced in CA-P1-019. Provenance: initial fixed
+    # production guardrail; replace with empirical calibration once enough
+    # reviewer-labeled triage outcomes are available.
+    triage_confidence_threshold: float = Field(
+        default=float(os.getenv("CUSTOMS_TRIAGE_CONFIDENCE_THRESHOLD", "0.68"))
+    )
+    # Triage ambiguity margin introduced in CA-P1-019. Provenance: prior
+    # document_family_ambiguity_margin default retained as the fallback.
+    triage_ambiguity_margin: float = Field(
+        default=float(
+            os.getenv(
+                "CUSTOMS_TRIAGE_AMBIGUITY_MARGIN",
+                os.getenv("CUSTOMS_DOCUMENT_FAMILY_AMBIGUITY_MARGIN", "1.5"),
+            )
+        )
+    )
+    # Triage LLM confidence haircut introduced in CA-P1-019. Provenance:
+    # conservative fixed calibration pending an empirical calibration table.
+    triage_llm_confidence_haircut: float = Field(
+        default=float(os.getenv("CUSTOMS_TRIAGE_LLM_CONFIDENCE_HAIRCUT", "0.8"))
+    )
+    # Triage LLM input cap introduced in CA-P1-019. Provenance: previous
+    # hardcoded 6000-character prompt slice moved into configuration.
+    triage_max_llm_chars: int = Field(
+        default=int(os.getenv("CUSTOMS_TRIAGE_MAX_LLM_CHARS", "6000"))
+    )
+    reconciler_parallel_enabled: bool = Field(
+        default=os.getenv("CUSTOMS_RECONCILER_PARALLEL_ENABLED", "true").lower()
+        == "true"
+    )
+    reconciler_parallel_min_documents: int = Field(
+        default=int(os.getenv("CUSTOMS_RECONCILER_PARALLEL_MIN_DOCUMENTS", "2"))
+    )
+    reconciler_max_workers: int = Field(
+        default=int(os.getenv("CUSTOMS_RECONCILER_MAX_WORKERS", "4"))
+    )
 
     # Mistral API Key (for OCR)
     mistral_api_key: str | None = Field(
