@@ -18,9 +18,9 @@ and generating a final `ValuationResult`.
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Literal, Optional, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, Optional, Self, TypeAlias
 
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, Field, computed_field, model_validator
 
 if TYPE_CHECKING:
     from customs_assistant.core.duty_expression import DutyExpression
@@ -148,6 +148,19 @@ TaricRiskCategory: TypeAlias = Literal[
     "other",
 ]
 ContentCoverageStatus: TypeAlias = Literal["full", "partial", "metadata-only", "missing"]
+BTIBindingStatus: TypeAlias = Literal[
+    "binding_on_user",
+    "persuasive_only",
+    "expired",
+    "unknown",
+]
+BTILegalWeight: TypeAlias = Literal[
+    "binding",
+    "persuasive",
+    "expired",
+    "unknown",
+]
+ClassificationEvidenceSource: TypeAlias = Literal["bti", "ecj"]
 
 
 class EvidenceProvenance(BaseModel):
@@ -520,6 +533,7 @@ class Item(BaseModel):
     material: str | None = None
     intended_use: str | None = None
     country_of_origin: str | None = None
+    importer_eori: str | None = None
     taric_code: str | None = None  # Expected for valuation
     image_base64: str | None = None  # Optional product image
     language: str | None = None  # Language for response (e.g., "en", "bg")
@@ -549,6 +563,34 @@ class ClassificationResult(BaseModel):
     reasoning: str = Field(..., description="Step-by-step reasoning citing legal notes")
     alternatives: list[Alternative] = Field(default_factory=list)
     legal_notes_used: list[str] = Field(default_factory=list)
+    pre_classification_evidence: list["PreClassificationEvidence"] = Field(
+        default_factory=list,
+        description="Precedent evidence retrieved before the classification LLM call",
+    )
+    post_classification_citations: list["PostClassificationCitation"] = Field(
+        default_factory=list,
+        description="Display-only citations attached after the classification decision",
+    )
+    pre_classification_retrieval_query_hash: str = Field(
+        default="",
+        description="Stable hash of the pre-classification retrieval query",
+    )
+    pre_classification_retrieval_corpus_version: str = Field(
+        default="",
+        description="BTI/ECJ corpus versions used for pre-classification retrieval",
+    )
+    classification_warnings: list["ClassificationWarning"] = Field(
+        default_factory=list,
+        description="Review warnings specific to classification confidence and precedent conflicts",
+    )
+    requires_final_confirmation: bool = Field(
+        default=False,
+        description="Whether a human reviewer must confirm before relying on the result",
+    )
+    final_confirmation_reason: str | None = Field(
+        default=None,
+        description="Reviewer-facing reason final confirmation is required",
+    )
     bti_references: list["BTIDecision"] = Field(default_factory=list)
     ecj_rulings: list["ECJRuling"] = Field(default_factory=list)
     regulatory_warnings: list["RegulatoryWarning"] = Field(default_factory=list)
@@ -611,6 +653,104 @@ class BTIDecision(BaseModel):
     language: str | None = None  # LANGUAGE
     place_of_issue: str | None = None  # PLACE_OF_ISSUE
     date_of_issue: str | None = None  # DATE_OF_ISSUE
+    holder_name: str | None = None
+    holder_eori: str | None = None
+    holder_match: bool | None = None
+    valid_from: date | None = None
+    valid_to: date | None = None
+    binding_status: BTIBindingStatus = "unknown"
+    legal_weight: BTILegalWeight = "unknown"
+
+    @model_validator(mode="after")
+    def _derive_binding_status(self) -> Self:
+        """Derive BTI binding status from holder and validity metadata.
+
+        Args:
+            None.
+
+        Returns:
+            The validated BTI decision with legal status fields filled.
+
+        Raises:
+            None.
+        """
+
+        if self.valid_from is None:
+            self.valid_from = self._parse_optional_date(self.start_date)
+        if self.valid_to is None:
+            self.valid_to = self._parse_optional_date(self.end_date)
+
+        today = date.today()
+        status_text = (self.status or "").strip().lower()
+        expired = (
+            self.valid_to is not None
+            and self.valid_to < today
+        ) or status_text in {"expired", "invalid", "not valid"}
+        not_yet_valid = self.valid_from is not None and self.valid_from > today
+        valid_now = status_text == "valid" or (
+            (self.valid_from is None or self.valid_from <= today)
+            and (self.valid_to is None or self.valid_to >= today)
+            and (self.valid_from is not None or self.valid_to is not None)
+        )
+
+        if expired or not_yet_valid:
+            self.binding_status = "expired"
+            self.legal_weight = "expired"
+            return self
+
+        if self.holder_match is True and valid_now:
+            self.binding_status = "binding_on_user"
+            self.legal_weight = "binding"
+            return self
+
+        if (
+            status_text == "valid"
+            or self.valid_from is not None
+            or self.valid_to is not None
+            or self.holder_match is False
+        ):
+            self.binding_status = "persuasive_only"
+            self.legal_weight = "persuasive"
+            return self
+
+        self.binding_status = "unknown"
+        self.legal_weight = "unknown"
+        return self
+
+    def legal_disclaimer(self) -> str:
+        """Return the user-facing legal disclaimer for this BTI.
+
+        Args:
+            None.
+
+        Returns:
+            Human-readable legal status disclaimer.
+
+        Raises:
+            None.
+        """
+
+        if self.binding_status == "binding_on_user":
+            return "This BTI appears to match the importer and validity period, so it may bind customs authorities for these goods."
+        if self.binding_status == "expired":
+            return "This BTI is expired and should not increase classification confidence without separate legal review."
+        if self.binding_status == "persuasive_only":
+            return "This BTI is held by another party and is persuasive only. It does not bind customs authorities for your goods."
+        return "BTI binding status could not be determined from the available metadata."
+
+    @staticmethod
+    def _parse_optional_date(value: str | date | None) -> date | None:
+        if value is None or isinstance(value, date):
+            return value
+        stripped = str(value).strip()
+        if not stripped:
+            return None
+        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%Y/%m/%d"):
+            try:
+                return datetime.strptime(stripped[:10], fmt).date()
+            except ValueError:
+                continue
+        return None
 
 
 # ============================================================================
@@ -636,6 +776,78 @@ class ECJRuling(BaseModel):
     confidence_score: float = Field(
         default=0.0, description="Relevance score (0.0-1.0)"
     )
+
+
+class PreClassificationEvidence(BaseModel):
+    """Precedent evidence retrieved before the classification LLM call.
+
+    Args:
+        candidate_code: Candidate TARIC/CN/HS code supported or contradicted.
+        source_type: Evidence family, currently BTI or ECJ.
+        source_reference: BTI reference or ECJ case number.
+        jurisdiction: Court or customs jurisdiction.
+        member_state: EU member state for BTI decisions, when available.
+        evidence_date: Decision or ruling date.
+        product_similarity_summary: Short summary of product similarity.
+        legal_status: Binding, persuasive, expired, or case-law status.
+        reason_may_apply: Why this precedent might support the candidate.
+        reason_may_not_apply: Why this precedent may be distinguishable.
+        bti_decision: Original BTI decision, when the source is BTI.
+        ecj_ruling: Original ECJ ruling, when the source is ECJ.
+    """
+
+    candidate_code: str
+    source_type: ClassificationEvidenceSource
+    source_reference: str
+    jurisdiction: str | None = None
+    member_state: str | None = None
+    evidence_date: date | str | None = None
+    product_similarity_summary: str
+    legal_status: str = "unknown"
+    reason_may_apply: str
+    reason_may_not_apply: str
+    bti_decision: BTIDecision | None = None
+    ecj_ruling: ECJRuling | None = None
+
+
+class PostClassificationCitation(BaseModel):
+    """Display-only citation attached after the classification decision.
+
+    Args:
+        source_type: Citation family, currently BTI or ECJ.
+        reference: BTI reference, ECJ case number, or other source anchor.
+        candidate_code: Final classification code the citation was fetched for.
+        title: Human-readable title.
+        legal_status: Binding, persuasive, expired, or case-law status.
+        display_enrichment: Always true for post-decision citations.
+        summary: Short citation summary for UI and audit display.
+    """
+
+    source_type: ClassificationEvidenceSource
+    reference: str
+    candidate_code: str
+    title: str = ""
+    legal_status: str = "display_enrichment"
+    display_enrichment: bool = True
+    summary: str = ""
+
+
+class ClassificationWarning(BaseModel):
+    """Review warning surfaced during classification.
+
+    Args:
+        warning_type: Stable machine-readable warning category.
+        severity: User-facing warning severity.
+        message: Reviewer-facing warning text.
+        affected_codes: Candidate codes involved in the warning.
+        source_references: BTI/ECJ references behind the warning.
+    """
+
+    warning_type: str
+    severity: ReviewSeverity = "review_required"
+    message: str
+    affected_codes: list[str] = Field(default_factory=list)
+    source_references: list[str] = Field(default_factory=list)
 
 
 # ============================================================================
@@ -1869,6 +2081,7 @@ class AssistantResponse(BaseModel):
 def _rebuild_models() -> None:
     from customs_assistant.core.duty_expression import DutyExpression
 
+    ClassificationResult.model_rebuild()
     OriginResult.model_rebuild()
     OriginFlowResult.model_rebuild()
     ValuationResult.model_rebuild(_types_namespace={"DutyExpression": DutyExpression})

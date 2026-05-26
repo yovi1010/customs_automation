@@ -2,6 +2,7 @@
 TARIC Classifier - One-shot classification with clarification flow.
 """
 
+import asyncio
 import hashlib
 import inspect
 import json
@@ -19,9 +20,14 @@ from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 from customs_assistant.core.models import (
     Alternative,
+    BTIDecision,
     ClassificationResult,
+    ClassificationWarning,
     ConfidenceLevel,
+    ECJRuling,
     Item,
+    PostClassificationCitation,
+    PreClassificationEvidence,
 )
 
 logger = logging.getLogger(__name__)
@@ -67,6 +73,9 @@ CLASSIFICATION_PROMPT_TEMPLATE = """Classify the following item into a 10-digit 
 ## Legal Context (HS and CN Notes)
 {context}
 
+## Pre-classification evidence
+{pre_classification_evidence}
+
 ## Instructions
 1. First, identify the correct Section and Chapter, checking legal notes for exclusions
 2. Then identify the 4-digit heading
@@ -75,6 +84,9 @@ CLASSIFICATION_PROMPT_TEMPLATE = """Classify the following item into a 10-digit 
 5. Add the final 2 TARIC digits (usually 00, but CHECK if specific measures apply).
    - Note: 4-digit and 6-digit codes should be fully expanded to 8 or 10 digits based on the specific product nature.
    - Do NOT default to .00.00 if a more specific subheading exists (e.g. .90.00).
+6. If pre-classification evidence is available, compare at least the top 3 precedent-backed candidate codes before selecting a final code.
+   - Distinguish accepted precedents from rejected or distinguishable precedents in the reasoning.
+   - Treat third-party or expired BTIs according to their legal status; expired BTIs must not increase confidence.
 
 If you need more information to classify accurately, respond with a clarification question.
 IMPORTANT: If the user indicates they have NO MORE INFORMATION, do NOT ask again. Classify what you have.
@@ -190,6 +202,14 @@ class TARICClassifier:
         context = await self.context_engine.get_classification_context(
             item.description, item.material, item.intended_use
         )
+        (
+            pre_classification_evidence,
+            retrieval_query_hash,
+            retrieval_corpus_version,
+        ) = await self._retrieve_pre_classification_evidence(item, context)
+        evidence_block = self._format_pre_classification_evidence_block(
+            pre_classification_evidence
+        )
 
         # Build prompt
         supporting_context_line = f"\nAdditional context from supporting documents: {item.additional_context}" if item.additional_context else ""
@@ -199,6 +219,7 @@ class TARICClassifier:
             use_line=f"Intended use: {item.intended_use}" if item.intended_use else "",
             origin_line=f"Country of origin: {item.country_of_origin}" if item.country_of_origin else "",
             context=context,
+            pre_classification_evidence=evidence_block,
         ) + supporting_context_line
 
         # Format system prompt with language
@@ -231,6 +252,10 @@ class TARICClassifier:
 
         # Parse response
         result = self._parse_response(response)
+        result.pre_classification_evidence = pre_classification_evidence
+        result.pre_classification_retrieval_query_hash = retrieval_query_hash
+        result.pre_classification_retrieval_corpus_version = retrieval_corpus_version
+        self._apply_precedent_conflict_warnings(result)
 
         # Validate and Refine if necessary
         if (
@@ -249,13 +274,20 @@ class TARICClassifier:
                 logger.warning(f"Initial code {result.taric_code} is NOT declarable. Attempting refinement...")
                 result = await self._validate_and_refine(item, result, context)
 
-        # Search for relevant BTI decisions if we have a code
+        self._apply_precedent_selection_warning(result)
+
+        # Search for relevant BTI/ECJ references after decision only for display enrichment.
         if result.taric_code and not result.needs_clarification:
-            bti_decisions = self.bti_search.search_by_code(
+            bti_decisions = await asyncio.to_thread(
+                self.bti_search.search_by_code,
                 result.taric_code,
-                limit=5
+                limit=5,
+                importer_eori=item.importer_eori,
             )
             result.bti_references = bti_decisions
+            result.post_classification_citations.extend(
+                self._post_bti_citations(result.taric_code, bti_decisions)
+            )
             logger.info(f"Attached {len(bti_decisions)} BTI references for code {result.taric_code}")
 
             # Search for relevant ECJ rulings
@@ -265,6 +297,9 @@ class TARICClassifier:
                 max_results=3
             )
             result.ecj_rulings = ecj_rulings
+            result.post_classification_citations.extend(
+                self._post_ecj_citations(result.taric_code, ecj_rulings)
+            )
             logger.info(f"Attached {len(ecj_rulings)} ECJ rulings for code {result.taric_code}")
 
             try:
@@ -295,6 +330,477 @@ class TARICClassifier:
 
         self._stamp_result(result, item)
         return result
+
+    async def _retrieve_pre_classification_evidence(
+        self,
+        item: Item,
+        context: str,
+    ) -> tuple[list[PreClassificationEvidence], str, str]:
+        """Retrieve BTI and ECJ evidence before the classification LLM call.
+
+        Args:
+            item: Product input being classified.
+            context: Legal context returned by the context engine.
+
+        Returns:
+            Tuple of evidence items, retrieval query hash, and corpus version.
+
+        Raises:
+            None. Retrieval failures are logged and treated as no evidence.
+        """
+
+        chapter_hints = self._extract_chapter_hints(context)
+        if not chapter_hints:
+            chapter_hints = self.context_engine.identify_likely_chapters(item.description)
+
+        query_payload = {
+            "description": item.description,
+            "material": item.material,
+            "intended_use": item.intended_use,
+            "country": item.country_of_origin,
+            "language": item.language,
+            "chapter_hints": chapter_hints,
+        }
+        retrieval_query_hash = hashlib.sha256(
+            json.dumps(query_payload, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest()[:12]
+
+        bti_decisions: list[BTIDecision] = []
+        try:
+            bti_decisions = await asyncio.to_thread(
+                self.bti_search.search_by_product,
+                item.description,
+                material=item.material,
+                intended_use=item.intended_use,
+                chapter_hints=chapter_hints,
+                country=item.country_of_origin,
+                language=item.language,
+                importer_eori=item.importer_eori,
+                limit=8,
+            )
+        except Exception as exc:
+            logger.warning("Pre-classification BTI retrieval failed: %s", exc)
+
+        candidate_headings = self._candidate_headings(bti_decisions, chapter_hints)
+        ecj_rulings: list[ECJRuling] = []
+        try:
+            ecj_rulings = await self.ecj_search.search_pre_classification(
+                product_description=item.description,
+                candidate_headings=candidate_headings,
+                max_results=5,
+            )
+        except Exception as exc:
+            logger.warning("Pre-classification ECJ retrieval failed: %s", exc)
+
+        evidence = [
+            self._bti_to_pre_evidence(decision, item)
+            for decision in bti_decisions
+        ]
+        evidence.extend(
+            self._ecj_to_pre_evidence(ruling, item)
+            for ruling in ecj_rulings
+        )
+        corpus_version = "|".join(
+            version
+            for version in (
+                self._safe_corpus_version(self.bti_search),
+                self._safe_corpus_version(self.ecj_search),
+            )
+            if version
+        )
+        return evidence, retrieval_query_hash, corpus_version
+
+    def _format_pre_classification_evidence_block(
+        self,
+        evidence: list[PreClassificationEvidence],
+    ) -> str:
+        """Format precedent evidence for injection into the classification prompt.
+
+        Args:
+            evidence: Pre-classification evidence records.
+
+        Returns:
+            Prompt-ready evidence block.
+
+        Raises:
+            None.
+        """
+
+        if not evidence:
+            return "No BTI or ECJ precedent evidence found before code selection."
+
+        lines = [
+            "Pre-classification evidence was retrieved before selecting the TARIC code.",
+            "Use it as selection evidence when comparing candidate codes.",
+        ]
+        for index, record in enumerate(evidence[:8], start=1):
+            lines.extend(
+                [
+                    f"\nEvidence {index}",
+                    f"- Candidate code: {record.candidate_code}",
+                    f"- Source type: {record.source_type.upper()}",
+                    f"- Source reference: {record.source_reference}",
+                    f"- Jurisdiction/member state/date: "
+                    f"{record.jurisdiction or 'N/A'} / {record.member_state or 'N/A'} / "
+                    f"{record.evidence_date or 'N/A'}",
+                    f"- Product similarity summary: {record.product_similarity_summary}",
+                    f"- Legal status: {record.legal_status}",
+                    f"- Reason it may apply: {record.reason_may_apply}",
+                    f"- Reason it may not apply: {record.reason_may_not_apply}",
+                ]
+            )
+        candidate_count = len({record.candidate_code for record in evidence if record.candidate_code})
+        if candidate_count >= 3:
+            lines.append(
+                "\nAt least three precedent-backed candidate codes are available; compare the top 3 explicitly."
+            )
+        return "\n".join(lines)
+
+    def _apply_precedent_conflict_warnings(self, result: ClassificationResult) -> None:
+        """Downgrade confidence and require review for conflicting BTI precedents.
+
+        Args:
+            result: Classification result to mutate.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+
+        bti_evidence = [
+            evidence
+            for evidence in result.pre_classification_evidence
+            if evidence.source_type == "bti"
+            and evidence.bti_decision is not None
+            and evidence.bti_decision.legal_weight != "expired"
+        ]
+        if not bti_evidence:
+            return
+
+        codes = [
+            self._digits(evidence.candidate_code)
+            for evidence in bti_evidence
+            if self._digits(evidence.candidate_code)
+        ]
+        conflicting = (
+            len({code[:6] for code in codes if len(code) >= 6}) > 1
+            or len({code[:8] for code in codes if len(code) >= 8}) > 1
+            or len({code[:10] for code in codes if len(code) >= 10}) > 1
+        )
+        if not conflicting:
+            return
+
+        affected_codes = sorted({code for code in codes if code})
+        source_refs = [
+            evidence.source_reference
+            for evidence in bti_evidence
+            if evidence.source_reference
+        ]
+        message = (
+            "Similar BTI precedents point to different candidate codes "
+            f"({', '.join(affected_codes)}). Manual review or an own BTI application is recommended."
+        )
+        if not any(warning.warning_type == "conflicting_bti" for warning in result.classification_warnings):
+            result.classification_warnings.append(
+                ClassificationWarning(
+                    warning_type="conflicting_bti",
+                    severity="review_required",
+                    message=message,
+                    affected_codes=affected_codes,
+                    source_references=source_refs,
+                )
+            )
+        result.requires_final_confirmation = True
+        result.final_confirmation_reason = message
+        if result.confidence == ConfidenceLevel.HIGH:
+            result.confidence = ConfidenceLevel.MEDIUM
+        elif result.confidence == ConfidenceLevel.MEDIUM:
+            result.confidence = ConfidenceLevel.LOW
+        conflict_note = "Confidence downgraded because conflicting BTI precedents were retrieved before classification."
+        result.confidence_reasoning = (
+            f"{result.confidence_reasoning} {conflict_note}"
+            if result.confidence_reasoning
+            else conflict_note
+        )
+
+    def _apply_precedent_selection_warning(self, result: ClassificationResult) -> None:
+        """Require review when the selected code ignores stronger precedent evidence.
+
+        Args:
+            result: Classification result to mutate.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+
+        if (
+            result.needs_clarification
+            or not result.taric_code
+            or any(warning.warning_type == "conflicting_bti" for warning in result.classification_warnings)
+        ):
+            return
+
+        selected_code = self._digits(result.taric_code)
+        strongest_codes = self._strongest_precedent_codes(result.pre_classification_evidence)
+        if len(strongest_codes) != 1:
+            return
+
+        strongest_code = strongest_codes[0]
+        if self._codes_compatible(selected_code, strongest_code):
+            return
+
+        message = (
+            "The selected TARIC code does not align with the strongest "
+            f"pre-classification precedent-backed candidate ({strongest_code}). "
+            "Manual review is required before relying on the classification."
+        )
+        if not any(warning.warning_type == "precedent_mismatch" for warning in result.classification_warnings):
+            result.classification_warnings.append(
+                ClassificationWarning(
+                    warning_type="precedent_mismatch",
+                    severity="review_required",
+                    message=message,
+                    affected_codes=[selected_code, strongest_code],
+                    source_references=[
+                        evidence.source_reference
+                        for evidence in result.pre_classification_evidence
+                        if self._codes_compatible(strongest_code, evidence.candidate_code)
+                    ],
+                )
+            )
+        result.requires_final_confirmation = True
+        result.final_confirmation_reason = message
+        if result.confidence == ConfidenceLevel.HIGH:
+            result.confidence = ConfidenceLevel.MEDIUM
+        elif result.confidence == ConfidenceLevel.MEDIUM:
+            result.confidence = ConfidenceLevel.LOW
+        mismatch_note = (
+            "Confidence downgraded because the final code did not match the strongest "
+            "pre-classification precedent evidence."
+        )
+        result.confidence_reasoning = (
+            f"{result.confidence_reasoning} {mismatch_note}"
+            if result.confidence_reasoning
+            else mismatch_note
+        )
+
+    @classmethod
+    def _strongest_precedent_codes(
+        cls,
+        evidence_items: list[PreClassificationEvidence],
+    ) -> list[str]:
+        scores: dict[str, int] = {}
+        for evidence in evidence_items:
+            code = cls._digits(evidence.candidate_code)
+            if len(code) < 4:
+                continue
+            weight = cls._precedent_weight(evidence)
+            if weight <= 0:
+                continue
+            scores[code] = scores.get(code, 0) + weight
+
+        if not scores:
+            return []
+        top_score = max(scores.values())
+        return sorted(code for code, score in scores.items() if score == top_score)
+
+    @staticmethod
+    def _precedent_weight(evidence: PreClassificationEvidence) -> int:
+        if evidence.source_type == "bti":
+            if evidence.bti_decision is not None:
+                if evidence.bti_decision.legal_weight == "binding":
+                    return 6
+                if evidence.bti_decision.legal_weight == "persuasive":
+                    return 3
+                if evidence.bti_decision.legal_weight == "expired":
+                    return 0
+            if evidence.legal_status == "binding_on_user":
+                return 6
+            if evidence.legal_status == "persuasive_only":
+                return 3
+            if evidence.legal_status == "expired":
+                return 0
+            return 1
+        if evidence.source_type == "ecj":
+            return 2
+        return 0
+
+    @classmethod
+    def _codes_compatible(cls, left: str, right: str) -> bool:
+        left_digits = cls._digits(left)
+        right_digits = cls._digits(right)
+        if len(left_digits) < 4 or len(right_digits) < 4:
+            return False
+        comparison_length = min(len(left_digits), len(right_digits), 10)
+        return left_digits[:comparison_length] == right_digits[:comparison_length]
+
+    @staticmethod
+    def _extract_chapter_hints(context: str) -> list[str]:
+        chapters: list[str] = []
+        for match in re.finditer(r"\bChapter\s+(\d{1,2})\b", context, re.IGNORECASE):
+            chapter = match.group(1).zfill(2)
+            if chapter not in chapters:
+                chapters.append(chapter)
+        return chapters[:5]
+
+    @staticmethod
+    def _candidate_headings(
+        bti_decisions: list[BTIDecision],
+        chapter_hints: list[str],
+    ) -> list[str]:
+        headings: list[str] = []
+        for decision in bti_decisions:
+            code = TARICClassifier._digits(decision.nomenclature_code)
+            if len(code) >= 4 and code[:4] not in headings:
+                headings.append(code[:4])
+        for chapter in chapter_hints:
+            clean_chapter = TARICClassifier._digits(chapter).zfill(2)
+            if clean_chapter and clean_chapter not in headings:
+                headings.append(clean_chapter)
+        return headings[:6]
+
+    @staticmethod
+    def _bti_to_pre_evidence(
+        decision: BTIDecision,
+        item: Item,
+    ) -> PreClassificationEvidence:
+        code = TARICClassifier._digits(decision.nomenclature_code)
+        similarity = TARICClassifier._similarity_summary(
+            item,
+            decision.description_of_goods,
+            decision.keywords,
+        )
+        return PreClassificationEvidence(
+            candidate_code=code,
+            source_type="bti",
+            source_reference=decision.bti_reference,
+            jurisdiction="EU Binding Tariff Information",
+            member_state=decision.issuing_country or None,
+            evidence_date=decision.date_of_issue or decision.valid_from,
+            product_similarity_summary=similarity,
+            legal_status=decision.binding_status,
+            reason_may_apply=(
+                "The BTI describes goods with similar objective characteristics "
+                f"and assigns nomenclature code {code}."
+            ),
+            reason_may_not_apply=decision.legal_disclaimer(),
+            bti_decision=decision,
+        )
+
+    @staticmethod
+    def _ecj_to_pre_evidence(
+        ruling: ECJRuling,
+        item: Item,
+    ) -> PreClassificationEvidence:
+        candidate_code = ""
+        for code in ruling.taric_codes_discussed:
+            digits = TARICClassifier._digits(code)
+            if digits:
+                candidate_code = digits
+                break
+        if not candidate_code:
+            candidate_code = "principle"
+        return PreClassificationEvidence(
+            candidate_code=candidate_code,
+            source_type="ecj",
+            source_reference=ruling.case_number,
+            jurisdiction="Court of Justice of the European Union",
+            evidence_date=ruling.date,
+            product_similarity_summary=TARICClassifier._similarity_summary(
+                item,
+                ruling.summary,
+                ruling.relevance,
+            ),
+            legal_status="case_law",
+            reason_may_apply=ruling.relevance or "The ruling discusses a relevant classification principle.",
+            reason_may_not_apply=(
+                "The ruling must be distinguished if the product's objective characteristics "
+                "or candidate headings differ from the goods in the case."
+            ),
+            ecj_ruling=ruling,
+        )
+
+    @staticmethod
+    def _post_bti_citations(
+        taric_code: str,
+        decisions: list[BTIDecision],
+    ) -> list[PostClassificationCitation]:
+        return [
+            PostClassificationCitation(
+                source_type="bti",
+                reference=decision.bti_reference,
+                candidate_code=taric_code,
+                title=f"BTI decision {decision.bti_reference}",
+                legal_status=f"display_enrichment:{decision.binding_status}",
+                summary=decision.description_of_goods,
+            )
+            for decision in decisions
+        ]
+
+    @staticmethod
+    def _post_ecj_citations(
+        taric_code: str,
+        rulings: list[ECJRuling],
+    ) -> list[PostClassificationCitation]:
+        return [
+            PostClassificationCitation(
+                source_type="ecj",
+                reference=ruling.case_number,
+                candidate_code=taric_code,
+                title=ruling.title,
+                legal_status="display_enrichment:case_law",
+                summary=ruling.summary,
+            )
+            for ruling in rulings
+        ]
+
+    @staticmethod
+    def _safe_corpus_version(search_engine: object) -> str:
+        corpus_version = getattr(search_engine, "corpus_version", None)
+        if not callable(corpus_version):
+            return ""
+        try:
+            version = corpus_version()
+        except Exception as exc:
+            logger.warning("Could not read precedent corpus version: %s", exc)
+            return ""
+        return str(version) if version else ""
+
+    @staticmethod
+    def _similarity_summary(
+        item: Item,
+        text: str,
+        keywords: str | None = None,
+    ) -> str:
+        query_terms = {
+            term.lower()
+            for term in re.findall(
+                r"[A-Za-z0-9][A-Za-z0-9\-]{2,}",
+                " ".join(
+                    part
+                    for part in (
+                        item.description,
+                        item.material or "",
+                        item.intended_use or "",
+                    )
+                    if part
+                ),
+            )
+        }
+        source_text = f"{text} {keywords or ''}".lower()
+        matched_terms = sorted(term for term in query_terms if term in source_text)
+        if matched_terms:
+            return f"Matched product terms: {', '.join(matched_terms[:6])}."
+        return "Retrieved as a product-description or candidate-heading precedent; verify product comparability."
+
+    @staticmethod
+    def _digits(value: str) -> str:
+        return "".join(character for character in str(value) if character.isdigit())
 
     def _stamp_result(self, result: ClassificationResult, item: Item) -> None:
         """Stamp classification lineage fields on a completed result.
@@ -328,10 +834,30 @@ class TARICClassifier:
                 "description": result.description,
                 "confidence": result.confidence,
                 "needs_clarification": result.needs_clarification,
+                "pre_classification_evidence": [
+                    evidence.model_dump(
+                        mode="json",
+                        exclude={"bti_decision", "ecj_ruling"},
+                    )
+                    for evidence in result.pre_classification_evidence
+                ],
+                "pre_classification_retrieval_query_hash": (
+                    result.pre_classification_retrieval_query_hash
+                ),
+                "pre_classification_retrieval_corpus_version": (
+                    result.pre_classification_retrieval_corpus_version
+                ),
             },
             model_id=result.model_id,
             prompt_sha=result.prompt_sha,
-            content_version=result.taric_version,
+            content_version="|".join(
+                part
+                for part in (
+                    result.taric_version,
+                    result.pre_classification_retrieval_corpus_version,
+                )
+                if part
+            ),
             decided_at=result.decided_at,
         )
 

@@ -151,6 +151,13 @@ def _parse_reasoning(reasoning_data):
         "alternatives",
         "bti_references",
         "ecj_rulings",
+        "pre_classification_evidence",
+        "post_classification_citations",
+        "classification_warnings",
+        "pre_classification_retrieval_query_hash",
+        "pre_classification_retrieval_corpus_version",
+        "requires_final_confirmation",
+        "final_confirmation_reason",
         "legal_notes_used",  # Has its own accordion
         # Complex nested structures not suitable for simple key-value display
         "needs_clarification",
@@ -869,6 +876,8 @@ def _compact_source_row(
     effective_date=None,
     confidence=None,
     coverage_status=None,
+    legal_status=None,
+    legal_disclaimer=None,
 ):
     """Render a compact citation/source row for result panels."""
     title_text = _present_text(title)
@@ -888,6 +897,8 @@ def _compact_source_row(
         confidence=confidence,
         official_url_or_path=url_text or None,
         coverage_status=_present_text(coverage_status) or _present_text(badge) or None,
+        legal_status=_present_text(legal_status) or None,
+        legal_disclaimer=_present_text(legal_disclaimer) or None,
     )
     return render_source_citation_card(card, icon_cls=icon_cls)
 
@@ -927,6 +938,66 @@ def _source_section(title, content_id, rows, initially_open=False):
         content_id,
         Div(*filtered_rows, style="padding:1rem;"),
         initially_open=initially_open,
+    )
+
+
+def _bti_legal_status_label(status):
+    status_text = _present_text(status) or "unknown"
+    return status_text.replace("_", " ").title()
+
+
+def _bti_legal_disclaimer(ref_data):
+    status = _present_text(ref_data.get("binding_status")) or "unknown"
+    explicit = _present_text(ref_data.get("legal_disclaimer"))
+    if explicit:
+        return explicit
+    if status == "persuasive_only":
+        return "This BTI is held by another party and is persuasive only. It does not bind customs authorities for your goods."
+    if status == "expired":
+        return "This BTI is expired and should not increase classification confidence without separate legal review."
+    if status == "binding_on_user":
+        return "This BTI appears to match the importer and validity period, so it may bind customs authorities for these goods."
+    return "BTI binding status could not be determined from the available metadata."
+
+
+def _bti_status_style(status):
+    status_text = _present_text(status) or "unknown"
+    if status_text == "binding_on_user":
+        return "color:#166534; background:#DCFCE7; border:1px solid #BBF7D0;"
+    if status_text == "expired":
+        return "color:#991B1B; background:#FEE2E2; border:1px solid #FECACA;"
+    if status_text == "persuasive_only":
+        return "color:#854D0E; background:#FEF9C3; border:1px solid #FDE68A;"
+    return "color:#64748B; background:#F8FAFC; border:1px solid #E2E8F0;"
+
+
+def _render_classification_warning_panel(classification):
+    warnings = [
+        _as_dict(warning) or {}
+        for warning in _as_list((_as_dict(classification) or {}).get("classification_warnings"))
+    ]
+    warnings = [warning for warning in warnings if warning]
+    if not warnings:
+        return None
+    return Div(
+        Div(
+            I(cls="bi bi-exclamation-triangle-fill", style="color:#854D0E;"),
+            Span(
+                "Classification review warning",
+                style="font-size:13px; font-weight:700; color:#0F172A;",
+            ),
+            style="display:flex; align-items:center; gap:8px; margin-bottom:8px;",
+        ),
+        *[
+            P(
+                _present_text(warning.get("message")),
+                style="font-size:13px; color:#334155; margin:0 0 8px 0;",
+            )
+            for warning in warnings
+            if _present_text(warning.get("message"))
+        ],
+        cls="classification-warning-panel",
+        style="background:#FEF9C3; border:1px solid #FDE68A; border-radius:8px; padding:16px; margin-bottom:16px;",
     )
 
 
@@ -1605,6 +1676,8 @@ def _render_classification_sources(data, classification, taric_url):
     bti_refs = _as_list(c.get("bti_references"))
     if bti_refs:
         ref_labels = []
+        legal_statuses = []
+        legal_disclaimers = []
         for ref in bti_refs[:5]:
             ref_data = _as_dict(ref) or {}
             ref_labels.append(
@@ -1612,6 +1685,10 @@ def _render_classification_sources(data, classification, taric_url):
                 or _present_text(ref_data.get("reference"))
                 or "BTI decision"
             )
+            status = _present_text(ref_data.get("binding_status"))
+            if status:
+                legal_statuses.append(_bti_legal_status_label(status))
+            legal_disclaimers.append(_bti_legal_disclaimer(ref_data))
         rows.append(
             _compact_source_row(
                 "BTI decisions",
@@ -1619,7 +1696,47 @@ def _render_classification_sources(data, classification, taric_url):
                 source_family="bti_decision",
                 citation_anchor=", ".join(ref_labels),
                 coverage_status=f"{len(bti_refs)} references",
+                legal_status=", ".join(dict.fromkeys(legal_statuses)) or None,
+                legal_disclaimer=legal_disclaimers[0] if legal_disclaimers else None,
                 icon_cls="bi-file-earmark-text",
+            )
+        )
+
+    pre_evidence = _as_list(c.get("pre_classification_evidence"))
+    if pre_evidence:
+        candidate_codes = []
+        for evidence in pre_evidence[:8]:
+            evidence_data = _as_dict(evidence) or {}
+            code = _present_text(evidence_data.get("candidate_code"))
+            if code:
+                candidate_codes.append(code)
+        rows.append(
+            _compact_source_row(
+                "Pre-classification evidence",
+                detail=(
+                    f"{len(pre_evidence)} precedent item(s) retrieved before reasoning"
+                    f" across {', '.join(dict.fromkeys(candidate_codes[:5]))}."
+                ),
+                source_family="classification_precedent",
+                citation_anchor=c.get("pre_classification_retrieval_query_hash"),
+                coverage_status=c.get("pre_classification_retrieval_corpus_version"),
+                icon_cls="bi-diagram-3",
+            )
+        )
+
+    post_citations = _as_list(c.get("post_classification_citations"))
+    if post_citations:
+        rows.append(
+            _compact_source_row(
+                "Display enrichment citations",
+                detail=f"{len(post_citations)} citation(s) attached after the classification decision for display.",
+                source_family="classification_display_enrichment",
+                citation_anchor=", ".join(
+                    _present_text((_as_dict(citation) or {}).get("reference")) or "citation"
+                    for citation in post_citations[:5]
+                ),
+                coverage_status="post-classification display only",
+                icon_cls="bi-link-45deg",
             )
         )
 
@@ -2121,6 +2238,7 @@ def ClassificationState(data):
         "sec-classification-regulatory",
         section_title="Regulatory exposure details",
     )
+    classification_warning_panel = _render_classification_warning_panel(c)
     source_panel = _render_classification_sources(data, c, taric_url)
 
     # Accordions (ECJ + BTI)
@@ -2168,7 +2286,7 @@ def ClassificationState(data):
                     ),
                     Div(
                         Span(
-                            f"🏳 {r.get('issuing_country', 'N/A')}",
+                            f"{r.get('issuing_country', 'N/A')}",
                             cls="text-xs text-slate-500 me-3",
                         )
                         if r.get("issuing_country")
@@ -2180,9 +2298,22 @@ def ClassificationState(data):
                         ),
                         cls="mb-2",
                     ),
+                    Span(
+                        _bti_legal_status_label(r.get("binding_status")),
+                        style=(
+                            "display:inline-block; font-size:11px; font-weight:700; "
+                            "border-radius:999px; padding:2px 8px; margin-bottom:8px; "
+                            f"{_bti_status_style(r.get('binding_status'))}"
+                        ),
+                    ),
                     P(
                         r.get("description_of_goods", "")[:200],
                         cls="text-sm text-slate-600 mb-2",
+                    ),
+                    P(
+                        _bti_legal_disclaimer(r),
+                        cls="text-xs mb-2",
+                        style="color:#854D0E;",
                     ),
                     P(
                         Strong("Justification: "),
@@ -2311,6 +2442,7 @@ def ClassificationState(data):
                 f"{confidence_label} CONFIDENCE",
                 cls=f"vibe-conf-pill {conf_cls}",
             ),
+            classification_warning_panel,
             source_panel,
             regulatory_section,
             # Collapsible: Classification Reasoning

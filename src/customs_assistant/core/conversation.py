@@ -866,6 +866,9 @@ class ConversationHandler:
             session.item.description += f" {message}"
             session.item.language = session.language
 
+        if session.conversation_context.source_country:
+            session.item.country_of_origin = session.conversation_context.source_country
+
         result = await self.classifier.classify(session.item)
         result.correlation_id = session.session_id
         if result.needs_clarification:
@@ -878,13 +881,13 @@ class ConversationHandler:
 
         session.classification = result
         session.item.taric_code = result.taric_code
-        if session.conversation_context.source_country:
-            session.item.country_of_origin = session.conversation_context.source_country
 
-        ecj_rulings = await self.ecj_search.search(
-            taric_code=result.taric_code,
-            product_description=session.item.description,
-        )
+        ecj_rulings = list(result.ecj_rulings)
+        if not ecj_rulings:
+            ecj_rulings = await self.ecj_search.search(
+                taric_code=result.taric_code,
+                product_description=session.item.description,
+            )
         session.ecj_rulings = ecj_rulings
 
         msg = self.response_formatter.format_classification_result(result, ecj_rulings)
