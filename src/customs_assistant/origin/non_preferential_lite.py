@@ -63,6 +63,13 @@ ANNEX_22_01_WARNING_TEMPLATE = (
     "as a high-confidence final non-preferential origin determination."
 )
 
+ANNEX_22_02_CERTIFICATE_WARNING = (
+    "Non-preferential origin may require a certificate of origin using the "
+    "Annex 22-02 model or equivalent documentary proof when TARIC measures, "
+    "quota/surveillance rules, or customs authorities require origin evidence. "
+    "Verify certificate requirements before lodging the declaration."
+)
+
 NON_PREF_ORIGIN_PROMPT = """\
 You are a customs origin expert applying EU non-preferential origin rules
 under UCC Article 60 (Regulation (EU) No 952/2013, Articles 59-63).
@@ -111,7 +118,9 @@ Respond with a single JSON object:
   "confidence": "<high/medium/low>",
   "confidence_reasoning": "<Why this confidence level>",
   "explanation": "<Clear explanation of the origin determination>",
-  "art_61_check": "<Which Art. 61 minimal operations were considered and rejected, if any>"
+  "art_61_check": "<Which Art. 61 minimal operations were considered and rejected, if any>",
+  "non_preferential_certificate_may_be_required": true,
+  "certificate_warning": "<Annex 22-02 certificate reminder or null>"
 }}
 ```
 
@@ -216,6 +225,31 @@ def _apply_annex_22_01_guardrail(
             "annex_22_01_check": "applicable_list_rule_required",
             "annex_22_01_warning": annex_warning,
             "manual_review_required": True,
+        }
+    )
+
+
+def _apply_annex_22_02_certificate_acknowledgement(
+    result: NonPreferentialResult,
+) -> NonPreferentialResult:
+    """Add the Annex 22-02 certificate requirement acknowledgement.
+
+    Non-preferential origin certificates are measure- and authority-driven, so
+    this lite evaluator cannot decide that a certificate is definitely required.
+    It does, however, need to make the possible Annex 22-02 proof obligation
+    visible wherever a non-preferential result is shown.
+
+    Args:
+        result: Parsed and guardrailed non-preferential result.
+
+    Returns:
+        Result with the certificate warning populated.
+    """
+
+    return result.model_copy(
+        update={
+            "non_preferential_certificate_may_be_required": True,
+            "certificate_warning": ANNEX_22_02_CERTIFICATE_WARNING,
         }
     )
 
@@ -336,6 +370,7 @@ async def determine_non_preferential_origin(
             annex_warning,
             list_rule_checked=annex_22_01_list_rule_checked,
         )
+        result = _apply_annex_22_02_certificate_acknowledgement(result)
         logger.info(
             "Non-pref origin result: country=%s, confidence=%s, substantial=%s, manual_review=%s",
             result.origin_country,
@@ -357,8 +392,9 @@ async def determine_non_preferential_origin(
             explanation="Non-preferential origin could not be determined due to a technical error.",
             art_61_check="",
         )
-        return _apply_annex_22_01_guardrail(
+        guarded_result = _apply_annex_22_01_guardrail(
             result,
             annex_warning,
             list_rule_checked=annex_22_01_list_rule_checked,
         )
+        return _apply_annex_22_02_certificate_acknowledgement(guarded_result)

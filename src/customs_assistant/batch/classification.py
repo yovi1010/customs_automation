@@ -388,6 +388,11 @@ class BatchClassifier:
                 and non_pref_result.annex_22_01_warning not in item.origin_evidence
             ):
                 item.origin_evidence.append(non_pref_result.annex_22_01_warning)
+            if (
+                non_pref_result.certificate_warning
+                and non_pref_result.certificate_warning not in item.origin_evidence
+            ):
+                item.origin_evidence.append(non_pref_result.certificate_warning)
             if non_pref_result.manual_review_required:
                 item.origin_review_required = True
                 item.status = ItemStatus.REQUIRES_INPUT

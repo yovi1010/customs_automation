@@ -72,3 +72,21 @@ def test_item_detail_panel_renders_annex_22_01_origin_warning() -> None:
 
     assert "annex 22-01 list-rule review required" in html
     assert "annex 22-01 list rules apply" in html
+
+
+def test_item_detail_panel_renders_annex_22_02_certificate_warning() -> None:
+    """Batch detail panel elevates Annex 22-02 certificate warnings."""
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Plastic toy figure",
+        taric_code="9503000000",
+        origin_flow_status="no_agreement",
+        origin_evidence=[
+            "Origin diagnostic: Non-preferential origin may require a certificate of origin using the Annex 22-02 model.",
+        ],
+    )
+
+    html = to_xml(ItemDetailPanel("job-1", 0, item)).lower()
+
+    assert "annex 22-02 certificate may be required" in html
+    assert "certificate of origin" in html

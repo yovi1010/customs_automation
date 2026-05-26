@@ -1990,6 +1990,10 @@ def _render_non_preferential_result(result):
     assessment = result.get("confidence_reasoning")
     annex_warning = result.get("annex_22_01_warning")
     manual_review_required = bool(result.get("manual_review_required"))
+    certificate_warning = result.get("certificate_warning")
+    certificate_may_be_required = bool(
+        result.get("non_preferential_certificate_may_be_required")
+    )
     warning_text = str(
         annex_warning or "Manual review is required before finalising this non-preferential origin result."
     )
@@ -2016,10 +2020,29 @@ def _render_non_preferential_result(result):
         if annex_warning or manual_review_required
         else None
     )
+    certificate_panel = (
+        Div(
+            I(cls="bi bi-file-earmark-text-fill", style="font-size:0.875rem; margin-top:2px;"),
+            Div(
+                Strong(
+                    "Annex 22-02 certificate may be required",
+                    style="display:block; font-size:0.875rem; color:#854D0E; margin-bottom:4px;",
+                ),
+                P(
+                    str(certificate_warning),
+                    style="font-size:0.8125rem; color:#854D0E; margin:0;",
+                ),
+            ),
+            style="display:flex; gap:8px; background:#FEF9C3; color:#854D0E; border:1px solid #FDE68A; border-radius:8px; padding:12px; margin-bottom:16px;",
+        )
+        if certificate_may_be_required and certificate_warning
+        else None
+    )
 
     return Div(
         H6("Non-preferential origin", cls="font-semibold text-sm mb-2"),
         warning_panel,
+        certificate_panel,
         Div(
             Div(
                 Span(country_name, style="font-weight:600; color:#0F172A;"),
@@ -2033,6 +2056,58 @@ def _render_non_preferential_result(result):
         P(explanation, cls="text-slate-700 mb-2") if explanation else None,
         P(assessment, cls="small text-muted mb-0") if assessment else None,
         style="background:#FFFFFF; border:1px solid #E2E8F0; border-radius:8px; padding:1rem; margin-bottom:1rem;",
+    )
+
+
+def _origin_checklist_status(item):
+    """Return UI status for an origin evidence checklist item."""
+    item_data = _as_dict(item) or {}
+    explicit_status = _present_text(item_data.get("evidence_status"))
+    if explicit_status:
+        return explicit_status
+    status = _present_text(item_data.get("status"))
+    status_map = {
+        "satisfied": "present",
+        "missing": "missing",
+        "review_required": "needs_review",
+        "failed": "needs_review",
+        "not_applicable": "not_applicable",
+    }
+    return status_map.get(status, "needs_review")
+
+
+def _render_origin_evidence_checklist(checklist):
+    """Render origin checklist item statuses."""
+    checklist_data = _as_dict(checklist) or {}
+    raw_items = checklist_data.get("checklist_items") if checklist_data else checklist
+    rows = []
+    for raw_item in _as_list(raw_items):
+        item = _as_dict(raw_item) or {}
+        if not item:
+            continue
+        label = _present_text(item.get("label")) or _present_text(item.get("requirement_id"))
+        summary = _present_text(item.get("evidence_summary")) or _present_text(item.get("prompt"))
+        rows.append(
+            Div(
+                Div(
+                    Span(label, style="font-size:13px; font-weight:600; color:#0F172A;"),
+                    _review_status_badge(_origin_checklist_status(item)),
+                    style="display:flex; justify-content:space-between; align-items:center; gap:8px;",
+                ),
+                P(summary, style="font-size:12px; color:#64748B; margin:4px 0 0;")
+                if summary
+                else None,
+                style="padding:8px 0; border-bottom:1px solid #F1F5F9;",
+            )
+        )
+
+    if not rows:
+        return None
+
+    return Div(
+        H6("Origin evidence checklist", cls="font-semibold text-sm mb-2"),
+        Div(*rows, style="padding:0 16px 8px;"),
+        style="background:#FFFFFF; border:1px solid #E2E8F0; border-radius:8px; padding:16px; margin-bottom:16px;",
     )
 
 
@@ -2416,6 +2491,9 @@ def OriginState(data):
         data, o, "non_preferential"
     )
     non_pref_panel = _render_non_preferential_result(non_preferential_result)
+    evidence_checklist = _render_origin_evidence_checklist(
+        _origin_get(data, o, "evidence_checklist")
+    )
     applicable_rules = [
         rule for rule in (_as_dict(raw_rule) for raw_rule in _as_list(o.get("applicable_rules"))) if rule
     ]
@@ -2468,6 +2546,7 @@ def OriginState(data):
                 if applicable_rules
                 else None,
                 non_pref_panel,
+                evidence_checklist,
                 citations,
                 LineageDetails(o, "Decision Lineage", "sec-origin-lineage"),
                 FeedbackWidget(
