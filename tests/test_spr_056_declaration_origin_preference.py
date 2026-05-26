@@ -50,6 +50,17 @@ def _uk_cth_rule() -> DeclarationOriginPsrRule:
     )
 
 
+def _pem_cth_rule() -> DeclarationOriginPsrRule:
+    return DeclarationOriginPsrRule(
+        agreement_slug="pem_2023",
+        agreement_name="PEM Convention (2023 Transitional Rules)",
+        hs_range="8501",
+        rule_text="CTH.",
+        source_citation="PEM Appendix I, row 8501",
+        article_ref="Appendix I",
+    )
+
+
 def _base_context(
     *,
     rule: DeclarationOriginPsrRule | None = None,
@@ -147,6 +158,41 @@ async def test_preference_fails_when_deterministic_psr_fails() -> None:
     assert result.status == DeclarationOriginPreferenceStatus.DOES_NOT_QUALIFY
     assert result.preference_eligible is False
     assert result.deterministic_status == DeterministicOriginStatus.LIKELY_DOES_NOT_QUALIFY
+    assert result.missing_evidence == []
+
+
+async def test_pem_diagonal_cumulation_maps_partner_proof_and_ltsd_evidence() -> None:
+    """PEM diagonal and LTSD evidence can satisfy the strengthened cumulation gate."""
+
+    context = _base_context(
+        rule=_pem_cth_rule(),
+        materials=[
+            DeclarationOriginMaterial(
+                hs_code="850120",
+                description="Swiss stator",
+                origin_country="Switzerland",
+                origin_status=MaterialOriginStatus.CUMULATED,
+                supplier_declaration_available=True,
+                value=Decimal("25"),
+            )
+        ],
+        proof_type="EUR-MED",
+        source_country="Switzerland",
+    )
+    context.agreement_slug = "pem_2023"
+    context.agreement_name = "PEM Convention (2023 Transitional Rules)"
+    context.cumulation_applied = True
+    context.cumulation_type = "diagonal"
+    context.supplier_declarations_available = True
+    context.cumulation_partner_proof_available = True
+    context.pem_rule_compatibility_confirmed = True
+    context.repeated_supplies = True
+    context.long_term_supplier_declaration_available = True
+
+    result = await determine_declaration_origin_preference(context)
+
+    assert result.status == DeclarationOriginPreferenceStatus.QUALIFIES
+    assert result.deterministic_status == DeterministicOriginStatus.LIKELY_QUALIFIES
     assert result.missing_evidence == []
 
 

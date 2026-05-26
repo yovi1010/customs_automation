@@ -368,6 +368,24 @@ html, body {
     color: var(--ca-neutral-text);
 }
 
+.source-citation-card--binding_law,
+.source-citation-card--binding_user_bti {
+    border-left: 4px solid var(--ca-success-text);
+}
+
+.source-citation-card--persuasive_precedent,
+.source-citation-card--document_evidence {
+    border-left: 4px solid var(--ca-action);
+}
+
+.source-citation-card--llm_inferred {
+    border-left: 4px solid var(--ca-warning-text);
+}
+
+.source-citation-card--unknown {
+    border-left: 4px solid var(--ca-border);
+}
+
 .ca-review-control {
     align-items: center;
     border: 1px solid transparent;

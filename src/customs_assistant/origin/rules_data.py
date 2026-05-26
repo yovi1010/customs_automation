@@ -12,6 +12,7 @@ customs-correct assessments.
 """
 
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -58,11 +59,23 @@ class ChapterToleranceRule(BaseModel):
     chapters: list[str] = Field(
         description="List of chapter ranges (e.g., ['01-24'], ['50-63'])"
     )
-    type: str = Field(
+    type: Literal["value_exw", "weight"] = Field(
         description="Calculation basis: 'value_exw' (ex-works price) or 'weight'"
     )
     value: float = Field(description="Tolerance percentage")
     notes: str = Field(default="", description="Regulatory reference or additional notes")
+    rule_text: str = Field(
+        default="",
+        description="Raw or normalized agreement tolerance text for audit output",
+    )
+    agricultural_chapters_permitted: bool = Field(
+        default=False,
+        description="Whether this rule explicitly permits tolerance for HS chapters 1-24",
+    )
+    restriction: Literal["none", "same_heading_only"] = Field(
+        default="none",
+        description="Additional restriction that must be satisfied before tolerance applies",
+    )
 
 
 class ToleranceRules(BaseModel):
@@ -97,6 +110,29 @@ class ToleranceRules(BaseModel):
             except ValueError:
                 return False
         return False
+
+
+def format_tolerance_rule_text(rule: ChapterToleranceRule) -> str:
+    """Return audit-ready text for a chapter tolerance rule.
+
+    Args:
+        rule: Structured chapter tolerance rule.
+
+    Returns:
+        Raw rule text when configured, otherwise normalized text preserving
+        chapter range, basis, threshold, notes, and restrictions.
+
+    Raises:
+        ValueError: If the rule model contains invalid data.
+    """
+
+    if rule.rule_text.strip():
+        return rule.rule_text.strip()
+    basis = "by weight" if rule.type == "weight" else "of ex-works price"
+    chapter_text = ", ".join(rule.chapters)
+    restriction = "" if rule.restriction == "none" else f"; restriction: {rule.restriction.replace('_', ' ')}"
+    note = "" if not rule.notes else f"; {rule.notes}"
+    return f"Chapters {chapter_text}: {rule.value}% {basis}{restriction}{note}"
 
 
 class CumulationRule(BaseModel):
@@ -172,7 +208,7 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ),
         tolerance=ToleranceRules(
             rules=[
-                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=15.0, notes="GSP/EBA — Reg. 2015/2446 Art. 44"),
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=15.0, notes="GSP/EBA — Reg. 2015/2446 Art. 44", agricultural_chapters_permitted=True),
                 ChapterToleranceRule(chapters=["50-63"], type="weight", value=8.0, notes="Textile materials"),
                 ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=10.0, notes="General manufactured goods"),
             ],
@@ -222,7 +258,7 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ),
         tolerance=ToleranceRules(
             rules=[
-                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=15.0, notes="GSP/EBA — Reg. 2015/2446 Art. 44"),
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=15.0, notes="GSP/EBA — Reg. 2015/2446 Art. 44", agricultural_chapters_permitted=True),
                 ChapterToleranceRule(chapters=["50-63"], type="weight", value=8.0, notes="Textile materials"),
                 ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=10.0, notes="General manufactured goods"),
             ],
@@ -262,7 +298,15 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ),
         tolerance=ToleranceRules(
             rules=[
-                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=10.0, notes="Agricultural and fishery products"),
+                ChapterToleranceRule(
+                    chapters=["01-24"],
+                    type="value_exw",
+                    value=10.0,
+                    notes="Agricultural and fishery products; same-heading restriction applies where the tolerance is used to rescue a failed PSR.",
+                    agricultural_chapters_permitted=True,
+                    restriction="same_heading_only",
+                    rule_text="Chapter 1-24 agricultural and fishery tolerance: 10% of ex-works price; same-heading restriction applies to non-conforming materials.",
+                ),
                 ChapterToleranceRule(chapters=["50-63"], type="weight", value=8.0, notes="Textile materials"),
                 ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=10.0, notes="General manufactured goods"),
             ],
@@ -298,9 +342,10 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ),
         tolerance=ToleranceRules(
             rules=[
-                ChapterToleranceRule(chapters=["01-97"], type="value_exw", value=10.0, notes="All products — value-based tolerance"),
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=10.0, notes="Agricultural products explicitly covered by CETA tolerance", agricultural_chapters_permitted=True),
+                ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=10.0, notes="General non-textile products — value-based tolerance"),
             ],
-            notes="CETA tolerance rules — uniform 10% value-based"
+            notes="CETA tolerance rules — textile chapters 50-63 require textile-specific tolerance review"
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
@@ -332,7 +377,7 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ),
         tolerance=ToleranceRules(
             rules=[
-                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=10.0, notes="Agricultural products"),
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=10.0, notes="Agricultural products", agricultural_chapters_permitted=True),
                 ChapterToleranceRule(chapters=["50-63"], type="weight", value=8.0, notes="Textile materials"),
                 ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=10.0, notes="General manufactured goods"),
             ],
@@ -369,7 +414,7 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ),
         tolerance=ToleranceRules(
             rules=[
-                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=15.0, notes="GSP/EBA — Reg. 2015/2446 Art. 44"),
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=15.0, notes="GSP/EBA — Reg. 2015/2446 Art. 44", agricultural_chapters_permitted=True),
                 ChapterToleranceRule(chapters=["50-63"], type="weight", value=8.0, notes="Textile materials"),
                 ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=10.0, notes="General manufactured goods"),
             ],
@@ -406,9 +451,10 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ),
         tolerance=ToleranceRules(
             rules=[
-                ChapterToleranceRule(chapters=["01-97"], type="value_exw", value=15.0, notes="All products — uniform 15% tolerance — Reg. 2015/2446 Art. 44"),
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=15.0, notes="Agricultural products explicitly covered — Reg. 2015/2446 Art. 44", agricultural_chapters_permitted=True),
+                ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=15.0, notes="General non-textile products — Reg. 2015/2446 Art. 44"),
             ],
-            notes="GSP Standard tolerance rules — 15% value-based for all chapters"
+            notes="GSP Standard tolerance rules — textile chapters 50-63 require textile-specific tolerance review"
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
@@ -439,9 +485,10 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ),
         tolerance=ToleranceRules(
             rules=[
-                ChapterToleranceRule(chapters=["01-97"], type="value_exw", value=15.0, notes="All products — uniform 15% tolerance — Reg. 2015/2446 Art. 44"),
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=15.0, notes="Agricultural products explicitly covered — Reg. 2015/2446 Art. 44", agricultural_chapters_permitted=True),
+                ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=15.0, notes="General non-textile products — Reg. 2015/2446 Art. 44"),
             ],
-            notes="GSP+ tolerance rules — 15% value-based for all chapters (same as Standard)"
+            notes="GSP+ tolerance rules — textile chapters 50-63 require textile-specific tolerance review"
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
@@ -473,9 +520,10 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ),
         tolerance=ToleranceRules(
             rules=[
-                ChapterToleranceRule(chapters=["01-97"], type="value_exw", value=15.0, notes="All products — uniform 15% tolerance — Reg. 2015/2446 Art. 44"),
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=15.0, notes="Agricultural products explicitly covered — Reg. 2015/2446 Art. 44", agricultural_chapters_permitted=True),
+                ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=15.0, notes="General non-textile products — Reg. 2015/2446 Art. 44"),
             ],
-            notes="EBA tolerance rules — 15% value-based for all chapters (same as Standard GSP)"
+            notes="EBA tolerance rules — textile chapters 50-63 require textile-specific tolerance review"
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
@@ -509,7 +557,7 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ),
         tolerance=ToleranceRules(
             rules=[
-                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=10.0, notes="Agricultural products"),
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=10.0, notes="Agricultural products", agricultural_chapters_permitted=True),
                 ChapterToleranceRule(chapters=["50-63"], type="weight", value=10.0, notes="Textile materials"),
                 ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=10.0, notes="General manufactured goods"),
             ],
@@ -544,11 +592,10 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ),
         tolerance=ToleranceRules(
             rules=[
-                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=10.0, notes="Agricultural products"),
-                ChapterToleranceRule(chapters=["50-63"], type="value_exw", value=10.0, notes="Textile materials — value-based"),
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=10.0, notes="Agricultural products", agricultural_chapters_permitted=True),
                 ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=10.0, notes="General manufactured goods"),
             ],
-            notes="EU-Korea FTA tolerance rules"
+            notes="EU-Korea FTA tolerance rules — textile chapters 50-63 require textile-specific tolerance review"
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
@@ -576,9 +623,10 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ),
         tolerance=ToleranceRules(
             rules=[
-                ChapterToleranceRule(chapters=["01-97"], type="value_exw", value=10.0, notes="All products — uniform tolerance"),
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=10.0, notes="Agricultural products explicitly covered", agricultural_chapters_permitted=True),
+                ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=10.0, notes="General non-textile products"),
             ],
-            notes="EU-Singapore FTA tolerance rules"
+            notes="EU-Singapore FTA tolerance rules — textile chapters 50-63 require textile-specific tolerance review"
         ),
         proof_requirements=ProofRequirements(
             accepted_proofs=[
@@ -606,7 +654,7 @@ AGREEMENT_RULES: dict[str, AgreementRules] = {
         ),
         tolerance=ToleranceRules(
             rules=[
-                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=0.0, notes="Agricultural products — PEM rules apply"),
+                ChapterToleranceRule(chapters=["01-24"], type="value_exw", value=0.0, notes="Agricultural products — PEM rules apply", agricultural_chapters_permitted=True),
                 ChapterToleranceRule(chapters=["50-63"], type="weight", value=0.0, notes="Textile products — PEM rules apply"),
                 ChapterToleranceRule(chapters=["25-49", "64-97"], type="value_exw", value=0.0, notes="Industrial goods — free circulation, no tolerance needed"),
             ],

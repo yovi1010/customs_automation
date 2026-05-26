@@ -629,6 +629,9 @@ class OriginConversationHandler:
         if result.non_preferential_result is not None:
             origin.non_preferential_result = result.non_preferential_result
 
+        if result.evidence_checklist is not None:
+            origin.evidence_checklist = result.evidence_checklist
+
         if ctx.direct_transport is None:
             return
 

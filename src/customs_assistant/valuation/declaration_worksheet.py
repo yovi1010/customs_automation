@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal, Protocol, TypeAlias
@@ -15,6 +16,7 @@ from customs_assistant.core.models import (
     ValuationCascadeReview,  # noqa: TC001  Pydantic needs runtime model type.
     ValuationResult,  # noqa: TC001  Pydantic needs runtime model type.
 )
+from customs_assistant.valuation.apportionment import allocate_largest_remainder
 from customs_assistant.valuation.cascade_review import build_valuation_cascade_review
 from customs_assistant.valuation.models import Additions, Deductions, ValuationInput
 
@@ -24,6 +26,20 @@ ReviewSeverity: TypeAlias = Literal["info", "review_required", "blocking"]
 DutyWorksheetStatus: TypeAlias = Literal["calculated", "manual_required", "missing"]
 
 _MONEY = Decimal("0.01")
+
+
+@dataclass(frozen=True)
+class _LineAllocation:
+    """Shipment-level cost allocations for one declaration line."""
+
+    share: Decimal
+    freight_to_eu_border: Decimal | None
+    freight_internal_eu: Decimal | None
+    insurance_cost: Decimal | None
+    additions: Additions
+    deductions: Deductions
+    audit_note: str
+
 
 _DECIMAL_LINE_FIELDS = {
     "invoice_value",
@@ -391,13 +407,13 @@ async def build_declaration_valuation_worksheet(
         provider = ValuationOrchestrator()
 
     shipment, lines = _apply_overrides(worksheet_input)
-    shares = _line_value_shares(lines)
+    allocations = _shipment_line_allocations(shipment, lines)
     line_worksheets = await asyncio.gather(
         *(
             _calculate_line_worksheet(
                 line,
                 shipment,
-                share=shares[index],
+                allocation=allocations[index],
                 provider=provider,
                 overrides=[
                     override
@@ -410,13 +426,13 @@ async def build_declaration_valuation_worksheet(
     )
     shipment_actions = _shipment_review_actions(shipment, line_worksheets)
     all_actions = shipment_actions + [
-        action
-        for line_worksheet in line_worksheets
-        for action in line_worksheet.review_actions
+        action for line_worksheet in line_worksheets for action in line_worksheet.review_actions
     ]
     total_customs = sum((line.valuation_result.customs_value for line in line_worksheets), Decimal("0"))
     total_duty = sum((line.duty.duty_amount or Decimal("0") for line in line_worksheets), Decimal("0"))
-    total_landed = total_customs + total_duty if all(line.duty.status == "calculated" for line in line_worksheets) else None
+    total_landed = (
+        total_customs + total_duty if all(line.duty.status == "calculated" for line in line_worksheets) else None
+    )
     can_approve = not any(action.blocking for action in all_actions)
     return DeclarationValuationWorksheet(
         shipment_id=shipment.shipment_id,
@@ -492,11 +508,11 @@ async def _calculate_line_worksheet(
     line: DeclarationValuationLineInput,
     shipment: DeclarationValuationShipmentInput,
     *,
-    share: Decimal,
+    allocation: _LineAllocation,
     provider: DeclarationValuationProvider,
     overrides: list[DeclarationValuationReviewerOverride],
 ) -> DeclarationValuationLineWorksheet:
-    valuation_input = _valuation_input_for_line(line, shipment, share)
+    valuation_input = _valuation_input_for_line(line, shipment, allocation)
     result = await provider.calculate(
         valuation_input,
         DeclarationValuationItemInfo(
@@ -517,11 +533,11 @@ async def _calculate_line_worksheet(
 def _valuation_input_for_line(
     line: DeclarationValuationLineInput,
     shipment: DeclarationValuationShipmentInput,
-    share: Decimal,
+    allocation: _LineAllocation,
 ) -> ValuationInput:
-    additions = _combine_additions(line.additions, _scale_additions(shipment.additions, share))
-    deductions = _combine_deductions(line.deductions, _scale_deductions(shipment.deductions, share))
-    return ValuationInput(
+    additions = _combine_additions(line.additions, allocation.additions)
+    deductions = _combine_deductions(line.deductions, allocation.deductions)
+    valuation_input = ValuationInput(
         base_price=line.invoice_value,
         currency=line.currency or shipment.currency,
         invoice_date=line.invoice_date or shipment.invoice_date,
@@ -529,26 +545,24 @@ def _valuation_input_for_line(
         incoterm_named_place=line.incoterm_named_place or shipment.incoterm_named_place,
         quantity=line.quantity,
         unit=line.unit,
-        freight_to_eu_border=_line_or_allocated(line.freight_to_eu_border, shipment.freight_to_eu_border, share),
-        freight_internal_eu=_line_or_allocated(line.freight_internal_eu, shipment.freight_internal_eu, share),
+        freight_to_eu_border=_line_or_allocated(line.freight_to_eu_border, allocation.freight_to_eu_border),
+        freight_internal_eu=_line_or_allocated(line.freight_internal_eu, allocation.freight_internal_eu),
         freight_split_detected=line.freight_split_detected or shipment.freight_split_detected,
-        insurance_cost=_line_or_allocated(line.insurance_cost, shipment.insurance_cost, share),
+        insurance_cost=_line_or_allocated(line.insurance_cost, allocation.insurance_cost),
         additions=additions,
         deductions=deductions,
         buyer_seller_related=(
-            shipment.buyer_seller_related
-            if line.buyer_seller_related is None
-            else line.buyer_seller_related
+            shipment.buyer_seller_related if line.buyer_seller_related is None else line.buyer_seller_related
         ),
         relationship_justified=(
-            shipment.relationship_justified
-            if line.relationship_justified is None
-            else line.relationship_justified
+            shipment.relationship_justified if line.relationship_justified is None else line.relationship_justified
         ),
         manual_customs_value=line.manual_customs_value,
         manual_method_details=line.manual_method_details,
         reverse_d_e=shipment.reverse_d_e if line.reverse_d_e is None else line.reverse_d_e,
     )
+    valuation_input.warnings.append(allocation.audit_note)
+    return valuation_input
 
 
 def _apply_overrides(
@@ -642,33 +656,87 @@ def _line_value_shares(lines: list[DeclarationValuationLineInput]) -> list[Decim
     return [line.invoice_value / total for line in lines]
 
 
+def _shipment_line_allocations(
+    shipment: DeclarationValuationShipmentInput,
+    lines: list[DeclarationValuationLineInput],
+) -> list[_LineAllocation]:
+    basis = [line.invoice_value for line in lines]
+    if sum(basis, Decimal("0")) <= 0:
+        basis = [Decimal("1") for _line in lines]
+    shares = _line_value_shares(lines)
+
+    freight_to_border = _allocate_optional(shipment.freight_to_eu_border, basis)
+    freight_internal = _allocate_optional(shipment.freight_internal_eu, basis)
+    insurance = _allocate_optional(shipment.insurance_cost, basis)
+    addition_allocations = {
+        field_name: allocate_largest_remainder(
+            basis,
+            Decimal(str(getattr(shipment.additions, field_name))),
+            total_share=sum(basis, Decimal("0")),
+        )
+        for field_name in Additions.model_fields
+    }
+    deduction_allocations = {
+        field_name: allocate_largest_remainder(
+            basis,
+            Decimal(str(getattr(shipment.deductions, field_name))),
+            total_share=sum(basis, Decimal("0")),
+        )
+        for field_name in Deductions.model_fields
+    }
+
+    audit_note = (
+        "Shipment-level valuation costs apportioned by invoice line value using "
+        "largest-remainder cent allocation; per-component line sums reconcile exactly "
+        "to shipment totals."
+    )
+    return [
+        _LineAllocation(
+            share=shares[index],
+            freight_to_eu_border=freight_to_border[index],
+            freight_internal_eu=freight_internal[index],
+            insurance_cost=insurance[index],
+            additions=Additions(**{field_name: values[index] for field_name, values in addition_allocations.items()}),
+            deductions=Deductions(
+                **{field_name: values[index] for field_name, values in deduction_allocations.items()}
+            ),
+            audit_note=audit_note,
+        )
+        for index, _line in enumerate(lines)
+    ]
+
+
+def _allocate_optional(
+    amount: Decimal | None,
+    basis: list[Decimal],
+) -> list[Decimal | None]:
+    if amount is None:
+        return [None for _share in basis]
+    return allocate_largest_remainder(
+        basis,
+        amount,
+        total_share=sum(basis, Decimal("0")),
+    )
+
+
 def _line_or_allocated(
     line_amount: Decimal | None,
-    shipment_amount: Decimal | None,
-    share: Decimal,
+    allocated_amount: Decimal | None,
 ) -> Decimal | None:
     if line_amount is not None:
         return line_amount
-    if shipment_amount is None:
-        return None
-    return _money(shipment_amount * share)
+    return allocated_amount
 
 
 def _scale_additions(additions: Additions, share: Decimal) -> Additions:
     return Additions(
-        **{
-            field_name: _money(Decimal(str(value)) * share)
-            for field_name, value in additions.model_dump().items()
-        }
+        **{field_name: _money(Decimal(str(value)) * share) for field_name, value in additions.model_dump().items()}
     )
 
 
 def _scale_deductions(deductions: Deductions, share: Decimal) -> Deductions:
     return Deductions(
-        **{
-            field_name: _money(Decimal(str(value)) * share)
-            for field_name, value in deductions.model_dump().items()
-        }
+        **{field_name: _money(Decimal(str(value)) * share) for field_name, value in deductions.model_dump().items()}
     )
 
 
@@ -710,9 +778,7 @@ def _duty_worksheet(
     line: DeclarationValuationLineInput,
 ) -> DeclarationValuationDutyWorksheet:
     duty_expression_text = (
-        display_duty_expression(result.duty_expression)
-        if result.duty_expression is not None
-        else None
+        display_duty_expression(result.duty_expression) if result.duty_expression is not None else None
     )
     if line.duty_amount_override is not None:
         duty_amount = line.duty_amount_override

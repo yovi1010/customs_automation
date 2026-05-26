@@ -10,9 +10,14 @@ from __future__ import annotations
 import re
 from decimal import Decimal
 from enum import StrEnum
+from typing import TYPE_CHECKING, TypeAlias
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
 
+from customs_assistant.core.models import (
+    OriginEvidenceChecklistView,
+    OriginEvidenceChecklistViewItem,
+)
 from customs_assistant.origin.deterministic_evaluator import (
     CriterionEvaluation,
     CriterionEvaluationStatus,
@@ -25,7 +30,13 @@ from customs_assistant.origin.deterministic_evaluator import (
     PsrCriterionType,
     evaluate_origin_deterministically,
 )
-from customs_assistant.origin.rules_data import get_agreement_rules
+from customs_assistant.origin.rules_data import CumulationType, get_agreement_rules
+
+if TYPE_CHECKING:
+    from customs_assistant.core.models import EvidenceStatus, OriginEvidenceType
+else:
+    EvidenceStatus: TypeAlias = str
+    OriginEvidenceType: TypeAlias = str
 
 
 class OriginEvidenceField(StrEnum):
@@ -115,6 +126,7 @@ class OriginEvidenceChecklistItem(BaseModel):
         label: Human-readable requirement label.
         status: Deterministic evidence status.
         evidence_fields: Evidence fields that support the requirement.
+        evidence_types: Document evidence types that can satisfy the requirement.
         prompt: Reviewer-facing prompt when evidence is missing or needs review.
         alternative_index: One-based PSR alternative index, when applicable.
         criterion_type: Parsed criterion type for PSR requirements.
@@ -131,6 +143,7 @@ class OriginEvidenceChecklistItem(BaseModel):
     label: str
     status: OriginEvidenceRequirementStatus
     evidence_fields: list[OriginEvidenceField] = Field(default_factory=list)
+    evidence_types: list[OriginEvidenceType] = Field(default_factory=list)
     prompt: str = ""
     alternative_index: int | None = None
     criterion_type: PsrCriterionType | None = None
@@ -140,6 +153,23 @@ class OriginEvidenceChecklistItem(BaseModel):
     failed_evidence: list[str] = Field(default_factory=list)
     blocking: bool = True
     evaluation_status: CriterionEvaluationStatus | None = None
+
+    @computed_field  # type: ignore[misc]
+    @property
+    def evidence_status(self) -> EvidenceStatus:
+        """Return UI-facing evidence status values.
+
+        Returns:
+            Evidence status constrained to the shared ``EvidenceStatus`` type.
+        """
+
+        if self.status == OriginEvidenceRequirementStatus.SATISFIED:
+            return "present"
+        if self.status == OriginEvidenceRequirementStatus.MISSING:
+            return "missing"
+        if self.status == OriginEvidenceRequirementStatus.NOT_APPLICABLE:
+            return "not_applicable"
+        return "needs_review"
 
 
 class OriginEvidenceChecklistRequest(BaseModel):
@@ -154,6 +184,11 @@ class OriginEvidenceChecklistRequest(BaseModel):
         accepted_proofs: Explicit accepted proof types; agreement defaults are used when empty.
         direct_transport: Whether direct transport or non-alteration is evidenced.
         direct_transport_evidence: Transport evidence snippets or document references.
+        cumulation_type: Explicit cumulation type override when not derivable from the agreement.
+        cumulation_partner_proof_available: Proof of origin from the cumulating partner.
+        pem_rule_compatibility_confirmed: Whether diagonal PEM rule compatibility was checked.
+        long_term_supplier_declaration_available: Long-term supplier declaration for repeated supplies.
+        repeated_supplies: Whether the origin claim covers repeated supplier deliveries.
     """
 
     evaluation_request: DeterministicOriginEvaluationRequest
@@ -164,6 +199,11 @@ class OriginEvidenceChecklistRequest(BaseModel):
     accepted_proofs: list[str] = Field(default_factory=list)
     direct_transport: bool | None = None
     direct_transport_evidence: list[str] = Field(default_factory=list)
+    cumulation_type: CumulationType | None = None
+    cumulation_partner_proof_available: bool | None = None
+    pem_rule_compatibility_confirmed: bool | None = None
+    long_term_supplier_declaration_available: bool | None = None
+    repeated_supplies: bool = False
 
     @field_validator("input_hs_codes")
     @classmethod
@@ -228,6 +268,7 @@ def build_origin_evidence_checklist(
     checklist_items = _build_psr_items(request, evaluation)
     checklist_items.append(_build_insufficient_operations_item(request, evaluation))
     checklist_items.append(_build_supplier_declaration_item(request, evaluation))
+    checklist_items.extend(_build_cumulation_items(request))
     checklist_items.append(_build_proof_item(request))
     checklist_items.append(_build_transport_item(request))
 
@@ -252,6 +293,37 @@ def build_origin_evidence_checklist(
         missing_fields=missing_fields,
         review_required=review_required,
         can_claim_preference=_claim_preference_state(evaluation, checklist_items),
+    )
+
+
+def origin_evidence_checklist_to_view(
+    result: OriginEvidenceChecklistResult,
+) -> OriginEvidenceChecklistView:
+    """Convert the origin-domain checklist into a UI-safe core payload.
+
+    Args:
+        result: Full deterministic checklist result.
+
+    Returns:
+        Core checklist view with shared evidence status and evidence types.
+    """
+
+    return OriginEvidenceChecklistView(
+        checklist_items=[
+            OriginEvidenceChecklistViewItem(
+                requirement_id=item.requirement_id,
+                label=item.label,
+                status=item.evidence_status,
+                evidence_types=list(item.evidence_types),
+                prompt=item.prompt,
+                evidence_summary=item.evidence_summary,
+                blocking=item.blocking,
+            )
+            for item in result.checklist_items
+        ],
+        missing_fields=[field.value for field in result.missing_fields],
+        review_required=result.review_required,
+        can_claim_preference=result.can_claim_preference,
     )
 
 
@@ -304,7 +376,7 @@ def _build_condition_item(
     criterion_result: CriterionEvaluation | None,
     blocking: bool,
 ) -> OriginEvidenceChecklistItem:
-    fields = _fields_for_condition(condition.criterion_type)
+    fields = _fields_for_condition_result(condition.criterion_type, criterion_result)
     missing_fields = _missing_fields_for_condition(request, condition, criterion_result)
     status = _status_for_condition(criterion_result, missing_fields)
     return OriginEvidenceChecklistItem(
@@ -313,7 +385,8 @@ def _build_condition_item(
         label=_condition_label(condition.criterion_type),
         status=status,
         evidence_fields=fields,
-        prompt=_prompt_for_condition(condition.criterion_type),
+        evidence_types=_evidence_types_for_condition(condition.criterion_type),
+        prompt=_prompt_for_condition_result(condition.criterion_type, criterion_result),
         alternative_index=alternative_index,
         criterion_type=condition.criterion_type,
         rule_text=condition.raw_text,
@@ -336,12 +409,7 @@ def _build_tolerance_item(
     else:
         status = _status_from_evaluation_status(criterion_result.status)
 
-    evidence_fields = [
-        OriginEvidenceField.EXW_VALUE,
-        OriginEvidenceField.MATERIAL_VALUES,
-    ]
-    if any(field == OriginEvidenceField.TOTAL_WEIGHT for field in missing_fields):
-        evidence_fields = [OriginEvidenceField.TOTAL_WEIGHT]
+    evidence_fields = _tolerance_evidence_fields(missing_fields, criterion_result)
 
     return OriginEvidenceChecklistItem(
         requirement_id=f"psr:alt-{criterion_result.alternative_index}:tolerance",
@@ -349,11 +417,12 @@ def _build_tolerance_item(
         label="Tolerance rescue check",
         status=status,
         evidence_fields=evidence_fields,
-        prompt="Provide the values or weights needed to test the applicable origin tolerance.",
+        evidence_types=_evidence_types_for_fields(evidence_fields),
+        prompt=_prompt_for_tolerance(criterion_result),
         alternative_index=criterion_result.alternative_index,
         criterion_type=PsrCriterionType.TOLERANCE,
-        rule_text="Tolerance / de minimis check",
-        evidence_summary=_value_evidence_summary(request),
+        rule_text=criterion_result.rule_text or "Tolerance / de minimis check",
+        evidence_summary=_tolerance_evidence_summary(request, evidence_fields),
         missing_fields=missing_fields,
         failed_evidence=list(criterion_result.failed_materials),
         blocking=blocking,
@@ -391,6 +460,7 @@ def _build_insufficient_operations_item(
         label="Insufficient operations screen",
         status=status,
         evidence_fields=[OriginEvidenceField.MANUFACTURING_NOTES],
+        evidence_types=["manufacturing_statement"],
         prompt="Provide manufacturing notes showing the processing steps and production location.",
         criterion_type=PsrCriterionType.INSUFFICIENT_OPERATIONS,
         rule_text="Core origin requirement: processing must not be limited to insufficient operations.",
@@ -441,6 +511,7 @@ def _build_supplier_declaration_item(
         label="Supplier declarations for originating inputs",
         status=status,
         evidence_fields=[OriginEvidenceField.SUPPLIER_DECLARATION],
+        evidence_types=["supplier_declaration"],
         prompt="Provide supplier declarations for originating or cumulated input materials.",
         criterion_type=PsrCriterionType.CUMULATION if _cumulation_claimed(request) else None,
         rule_text="Supplier declarations support originating status and cumulation claims.",
@@ -485,6 +556,7 @@ def _build_proof_item(
         label="Proof of origin",
         status=status,
         evidence_fields=[OriginEvidenceField.PROOF_OF_ORIGIN],
+        evidence_types=_proof_evidence_types(accepted_proofs),
         prompt=f"Provide accepted proof of origin{proof_hint}.",
         rule_text="Preference claims require valid proof of origin.",
         evidence_summary=_proof_evidence_summary(request),
@@ -519,6 +591,7 @@ def _build_transport_item(
         label="Direct transport / non-alteration",
         status=status,
         evidence_fields=[OriginEvidenceField.DIRECT_TRANSPORT],
+        evidence_types=["direct_transport", "non_alteration"],
         prompt=(
             "Provide direct transport or non-alteration evidence, such as a "
             "through transport document or customs control certificate."
@@ -527,6 +600,203 @@ def _build_transport_item(
         evidence_summary=_transport_evidence_summary(request),
         missing_fields=missing_fields,
         failed_evidence=failed_evidence,
+    )
+
+
+def _build_cumulation_items(
+    request: OriginEvidenceChecklistRequest,
+) -> list[OriginEvidenceChecklistItem]:
+    if not _cumulation_claimed(request):
+        return []
+
+    cumulation_type = _resolve_cumulation_type(request)
+    if cumulation_type == CumulationType.BILATERAL:
+        items = [_build_bilateral_cumulation_item(request)]
+    elif cumulation_type == CumulationType.DIAGONAL:
+        items = [
+            _build_diagonal_partner_proof_item(request),
+            _build_diagonal_pem_compatibility_item(request),
+        ]
+    elif cumulation_type == CumulationType.FULL:
+        items = [_build_full_cumulation_item(request)]
+    else:
+        items = [_build_unknown_cumulation_item(request)]
+
+    if _repeated_supplies(request):
+        items.append(_build_long_term_supplier_declaration_item(request))
+    return items
+
+
+def _build_bilateral_cumulation_item(
+    request: OriginEvidenceChecklistRequest,
+) -> OriginEvidenceChecklistItem:
+    supplier_available = _supplier_declarations_available(request)
+    partner_proof_available = _cumulation_partner_proof_available(request)
+    if supplier_available or partner_proof_available is True:
+        status = OriginEvidenceRequirementStatus.SATISFIED
+        missing_fields: list[OriginEvidenceField] = []
+    else:
+        status = OriginEvidenceRequirementStatus.MISSING
+        missing_fields = [OriginEvidenceField.SUPPLIER_DECLARATION]
+
+    return OriginEvidenceChecklistItem(
+        requirement_id="support:cumulation:bilateral_supplier_proof",
+        requirement_kind=OriginEvidenceRequirementKind.SUPPORTING_EVIDENCE,
+        label="Bilateral cumulation supplier proof",
+        status=status,
+        evidence_fields=[
+            OriginEvidenceField.SUPPLIER_DECLARATION,
+            OriginEvidenceField.PROOF_OF_ORIGIN,
+        ],
+        evidence_types=["supplier_declaration", "statement_on_origin"],
+        prompt=(
+            "Provide supplier declarations or an applicable origin statement "
+            "for materials cumulated from the bilateral partner."
+        ),
+        criterion_type=PsrCriterionType.CUMULATION,
+        rule_text="Bilateral cumulation requires proof that partner inputs are originating.",
+        evidence_summary=_cumulation_materials_summary(request),
+        missing_fields=missing_fields,
+    )
+
+
+def _build_diagonal_partner_proof_item(
+    request: OriginEvidenceChecklistRequest,
+) -> OriginEvidenceChecklistItem:
+    partner_proof_available = _cumulation_partner_proof_available(request)
+    if partner_proof_available is True:
+        status = OriginEvidenceRequirementStatus.SATISFIED
+        missing_fields: list[OriginEvidenceField] = []
+    else:
+        status = OriginEvidenceRequirementStatus.MISSING
+        missing_fields = [OriginEvidenceField.PROOF_OF_ORIGIN]
+
+    return OriginEvidenceChecklistItem(
+        requirement_id="support:cumulation:diagonal_partner_proof",
+        requirement_kind=OriginEvidenceRequirementKind.SUPPORTING_EVIDENCE,
+        label="Diagonal cumulation partner proof",
+        status=status,
+        evidence_fields=[OriginEvidenceField.PROOF_OF_ORIGIN],
+        evidence_types=["eur_med", "eur1", "statement_on_origin"],
+        prompt=(
+            "Provide proof of origin from the cumulating partner, such as "
+            "EUR-MED, EUR.1, or an accepted origin statement."
+        ),
+        criterion_type=PsrCriterionType.CUMULATION,
+        rule_text="Diagonal cumulation requires proof of origin from the cumulating partner.",
+        evidence_summary=_cumulation_materials_summary(request),
+        missing_fields=missing_fields,
+    )
+
+
+def _build_diagonal_pem_compatibility_item(
+    request: OriginEvidenceChecklistRequest,
+) -> OriginEvidenceChecklistItem:
+    if not _requires_pem_rule_compatibility(request):
+        status = OriginEvidenceRequirementStatus.NOT_APPLICABLE
+        missing_fields: list[OriginEvidenceField] = []
+        prompt = "PEM rule compatibility is not required for this non-PEM diagonal claim."
+        failed_evidence: list[str] = []
+    elif _pem_rule_compatibility_confirmed(request) is True:
+        status = OriginEvidenceRequirementStatus.SATISFIED
+        missing_fields = []
+        prompt = "Keep the PEM rule-compatibility evidence with the origin file."
+        failed_evidence = []
+    elif _pem_rule_compatibility_confirmed(request) is False:
+        status = OriginEvidenceRequirementStatus.FAILED
+        missing_fields = []
+        prompt = "PEM diagonal cumulation cannot be claimed until rule compatibility is confirmed."
+        failed_evidence = ["PEM rule compatibility was marked not confirmed."]
+    else:
+        status = OriginEvidenceRequirementStatus.REVIEW_REQUIRED
+        missing_fields = [OriginEvidenceField.MANUAL_LEGAL_REVIEW]
+        prompt = "Confirm that the cumulating PEM partner applies compatible product-specific rules."
+        failed_evidence = []
+
+    return OriginEvidenceChecklistItem(
+        requirement_id="support:cumulation:diagonal_pem_rule_compatibility",
+        requirement_kind=OriginEvidenceRequirementKind.SUPPORTING_EVIDENCE,
+        label="PEM rule compatibility",
+        status=status,
+        evidence_fields=[OriginEvidenceField.MANUAL_LEGAL_REVIEW],
+        evidence_types=["other"],
+        prompt=prompt,
+        criterion_type=PsrCriterionType.CUMULATION,
+        rule_text="Diagonal PEM cumulation requires compatible origin rules across cumulating partners.",
+        evidence_summary=_cumulation_zone_summary(request),
+        missing_fields=missing_fields,
+        failed_evidence=failed_evidence,
+    )
+
+
+def _build_full_cumulation_item(
+    request: OriginEvidenceChecklistRequest,
+) -> OriginEvidenceChecklistItem:
+    if _has_manufacturing_notes(request):
+        status = OriginEvidenceRequirementStatus.SATISFIED
+        missing_fields: list[OriginEvidenceField] = []
+    else:
+        status = OriginEvidenceRequirementStatus.MISSING
+        missing_fields = [OriginEvidenceField.MANUFACTURING_NOTES]
+
+    return OriginEvidenceChecklistItem(
+        requirement_id="support:cumulation:full_manufacturing_operations",
+        requirement_kind=OriginEvidenceRequirementKind.SUPPORTING_EVIDENCE,
+        label="Full cumulation manufacturing evidence",
+        status=status,
+        evidence_fields=[OriginEvidenceField.MANUFACTURING_NOTES],
+        evidence_types=["manufacturing_statement"],
+        prompt=(
+            "Provide manufacturing-operation evidence from the cumulating parties "
+            "so full cumulation can count processing across the chain."
+        ),
+        criterion_type=PsrCriterionType.CUMULATION,
+        rule_text="Full cumulation requires evidence of manufacturing operations in the cumulation zone.",
+        evidence_summary=_manufacturing_evidence_summary(request),
+        missing_fields=missing_fields,
+    )
+
+
+def _build_long_term_supplier_declaration_item(
+    request: OriginEvidenceChecklistRequest,
+) -> OriginEvidenceChecklistItem:
+    if _long_term_supplier_declaration_available(request) is True:
+        status = OriginEvidenceRequirementStatus.SATISFIED
+        missing_fields: list[OriginEvidenceField] = []
+    else:
+        status = OriginEvidenceRequirementStatus.MISSING
+        missing_fields = [OriginEvidenceField.SUPPLIER_DECLARATION]
+
+    return OriginEvidenceChecklistItem(
+        requirement_id="support:cumulation:long_term_supplier_declaration",
+        requirement_kind=OriginEvidenceRequirementKind.SUPPORTING_EVIDENCE,
+        label="Long-term supplier declaration",
+        status=status,
+        evidence_fields=[OriginEvidenceField.SUPPLIER_DECLARATION],
+        evidence_types=["long_term_supplier_declaration"],
+        prompt="Provide a long-term supplier declaration for repeated supplies.",
+        criterion_type=PsrCriterionType.CUMULATION,
+        rule_text="Repeated supplies should be supported by a long-term supplier declaration.",
+        evidence_summary=_cumulation_materials_summary(request),
+        missing_fields=missing_fields,
+    )
+
+
+def _build_unknown_cumulation_item(
+    request: OriginEvidenceChecklistRequest,
+) -> OriginEvidenceChecklistItem:
+    return OriginEvidenceChecklistItem(
+        requirement_id="support:cumulation:type_review",
+        requirement_kind=OriginEvidenceRequirementKind.SUPPORTING_EVIDENCE,
+        label="Cumulation type review",
+        status=OriginEvidenceRequirementStatus.REVIEW_REQUIRED,
+        evidence_fields=[OriginEvidenceField.MANUAL_LEGAL_REVIEW],
+        evidence_types=["other"],
+        prompt="Confirm whether the claim uses bilateral, diagonal, or full cumulation.",
+        criterion_type=PsrCriterionType.CUMULATION,
+        rule_text="Cumulation requirements depend on the agreement and cumulation type.",
+        evidence_summary=_cumulation_materials_summary(request),
+        missing_fields=[OriginEvidenceField.MANUAL_LEGAL_REVIEW],
     )
 
 
@@ -554,6 +824,15 @@ def _fields_for_condition(
     if criterion_type == PsrCriterionType.UNSUPPORTED:
         return [OriginEvidenceField.MANUAL_LEGAL_REVIEW]
     return []
+
+
+def _fields_for_condition_result(
+    criterion_type: PsrCriterionType,
+    criterion_result: CriterionEvaluation | None,
+) -> list[OriginEvidenceField]:
+    if criterion_result is not None and criterion_result.reason_code == "threshold_boundary_manual_review":
+        return [OriginEvidenceField.MANUAL_LEGAL_REVIEW]
+    return _fields_for_condition(criterion_type)
 
 
 def _missing_fields_for_condition(
@@ -603,7 +882,7 @@ def _missing_fields_from_information(values: list[str]) -> list[OriginEvidenceFi
             fields.append(OriginEvidenceField.SUPPLIER_DECLARATION)
         elif "finished product hs" in lowered:
             fields.append(OriginEvidenceField.PRODUCT_HS_CODE)
-        elif "hs code" in lowered:
+        elif "hs code" in lowered or "hs heading" in lowered or "heading" in lowered:
             fields.append(OriginEvidenceField.INPUT_HS_CODES)
         elif "bom" in lowered or "bill of materials" in lowered:
             fields.append(OriginEvidenceField.BOM_COMPONENTS)
@@ -766,6 +1045,40 @@ def _prompt_for_condition(criterion_type: PsrCriterionType) -> str:
     return "Provide the evidence needed for this origin rule requirement."
 
 
+def _prompt_for_condition_result(
+    criterion_type: PsrCriterionType,
+    criterion_result: CriterionEvaluation | None,
+) -> str:
+    if criterion_result is not None and criterion_result.reason_code == "threshold_boundary_manual_review":
+        return "Route the threshold-boundary result to manual legal review before claiming preference."
+    return _prompt_for_condition(criterion_type)
+
+
+def _prompt_for_tolerance(criterion_result: CriterionEvaluation) -> str:
+    if criterion_result.reason_code == "textile_chapter_requires_weight_tolerance":
+        return (
+            "Provide the applicable weight-based textile tolerance rule plus finished-product "
+            "and non-conforming material weights."
+        )
+    if criterion_result.reason_code in {
+        "agricultural_tolerance_requires_heading_details",
+        "agricultural_tolerance_requires_process_details",
+        "agricultural_tolerance_same_heading_only",
+        "agricultural_tolerance_requires_agreement_rule",
+    }:
+        return (
+            "Provide the agreement-specific agricultural tolerance rule, agricultural processing "
+            "details, and HS headings for the finished product and non-conforming materials."
+        )
+    if criterion_result.reason_code == "exw_value_basis_required":
+        return "Provide product and non-conforming material values on an EXW basis."
+    if criterion_result.reason_code == "tolerance_requires_non_conforming_materials":
+        return "Identify the non-conforming non-originating materials before applying tolerance."
+    if criterion_result.reason_code == "threshold_boundary_manual_review":
+        return "Route the threshold-boundary result to manual legal review before claiming tolerance."
+    return "Provide the values or weights needed to test the applicable origin tolerance."
+
+
 def _condition_evidence_summary(
     request: OriginEvidenceChecklistRequest,
     criterion_type: PsrCriterionType,
@@ -806,6 +1119,82 @@ def _value_evidence_summary(request: OriginEvidenceChecklistRequest) -> str:
         f"Finished-product value: {product_text}; "
         f"non-originating material value: {material_text}."
     )
+
+
+def _weight_evidence_summary(request: OriginEvidenceChecklistRequest) -> str:
+    total_weight = request.evaluation_request.total_weight_kg
+    material_weights = [
+        material.weight_kg
+        for material in _non_originating_materials(request.evaluation_request.materials)
+    ]
+    total_text = "missing" if total_weight is None else str(total_weight)
+    material_text = "missing" if any(weight is None for weight in material_weights) else str(sum(material_weights))
+    return (
+        f"Finished-product weight: {total_text}; "
+        f"non-originating material weight: {material_text}."
+    )
+
+
+def _tolerance_evidence_summary(
+    request: OriginEvidenceChecklistRequest,
+    evidence_fields: list[OriginEvidenceField],
+) -> str:
+    parts: list[str] = []
+    if OriginEvidenceField.TOTAL_WEIGHT in evidence_fields:
+        parts.append(_weight_evidence_summary(request))
+    if (
+        OriginEvidenceField.EXW_VALUE in evidence_fields
+        or OriginEvidenceField.MATERIAL_VALUES in evidence_fields
+    ):
+        parts.append(_value_evidence_summary(request))
+    if OriginEvidenceField.INPUT_HS_CODES in evidence_fields:
+        parts.append(_tariff_shift_evidence_summary(request))
+    if OriginEvidenceField.MANUFACTURING_NOTES in evidence_fields:
+        parts.append(_manufacturing_evidence_summary(request))
+    return " ".join(parts) if parts else _value_evidence_summary(request)
+
+
+def _tolerance_evidence_fields(
+    missing_fields: list[OriginEvidenceField],
+    criterion_result: CriterionEvaluation,
+) -> list[OriginEvidenceField]:
+    fields: list[OriginEvidenceField] = []
+    if (
+        criterion_result.reason_code == "textile_chapter_requires_weight_tolerance"
+        or OriginEvidenceField.TOTAL_WEIGHT in missing_fields
+    ):
+        fields.append(OriginEvidenceField.TOTAL_WEIGHT)
+    if (
+        criterion_result.reason_code
+        in {
+            "agricultural_tolerance_requires_heading_details",
+            "agricultural_tolerance_same_heading_only",
+        }
+        or OriginEvidenceField.INPUT_HS_CODES in missing_fields
+    ):
+        fields.append(OriginEvidenceField.INPUT_HS_CODES)
+    if (
+        criterion_result.reason_code
+        in {
+            "agricultural_tolerance_requires_heading_details",
+            "agricultural_tolerance_requires_process_details",
+            "agricultural_tolerance_same_heading_only",
+        }
+        or OriginEvidenceField.MANUFACTURING_NOTES in missing_fields
+    ):
+        fields.append(OriginEvidenceField.MANUFACTURING_NOTES)
+    if not fields and criterion_result.reason_code == "threshold_boundary_manual_review":
+        fields.append(OriginEvidenceField.MANUAL_LEGAL_REVIEW)
+    if OriginEvidenceField.MANUAL_LEGAL_REVIEW in missing_fields:
+        fields.append(OriginEvidenceField.MANUAL_LEGAL_REVIEW)
+    if not fields:
+        fields.extend(
+            [
+                OriginEvidenceField.EXW_VALUE,
+                OriginEvidenceField.MATERIAL_VALUES,
+            ]
+        )
+    return _dedupe_fields(fields)
 
 
 def _manufacturing_evidence_summary(request: OriginEvidenceChecklistRequest) -> str:
@@ -934,6 +1323,152 @@ def _proof_key(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", value.lower())
 
 
+def _evidence_types_for_condition(
+    criterion_type: PsrCriterionType,
+) -> list[OriginEvidenceType]:
+    return _evidence_types_for_fields(_fields_for_condition(criterion_type))
+
+
+def _evidence_types_for_fields(
+    fields: list[OriginEvidenceField],
+) -> list[OriginEvidenceType]:
+    evidence_types: list[OriginEvidenceType] = []
+    for field in fields:
+        if field == OriginEvidenceField.BOM_COMPONENTS:
+            evidence_types.append("bom_component")
+        elif field == OriginEvidenceField.INPUT_HS_CODES:
+            evidence_types.append("input_hs_code")
+        elif field == OriginEvidenceField.EXW_VALUE:
+            evidence_types.append("exw_value")
+        elif field == OriginEvidenceField.MANUFACTURING_NOTES:
+            evidence_types.append("manufacturing_statement")
+        elif field == OriginEvidenceField.SUPPLIER_DECLARATION:
+            evidence_types.append("supplier_declaration")
+        elif field == OriginEvidenceField.PROOF_OF_ORIGIN:
+            evidence_types.extend(["eur1", "eur_med", "statement_on_origin", "rex"])
+        elif field == OriginEvidenceField.DIRECT_TRANSPORT:
+            evidence_types.extend(["direct_transport", "non_alteration"])
+        elif field == OriginEvidenceField.MANUAL_LEGAL_REVIEW:
+            evidence_types.append("other")
+    return _dedupe(evidence_types)
+
+
+def _proof_evidence_types(accepted_proofs: list[str]) -> list[OriginEvidenceType]:
+    if not accepted_proofs:
+        return ["eur1", "eur_med", "statement_on_origin", "rex"]
+
+    evidence_types: list[OriginEvidenceType] = []
+    for proof in accepted_proofs:
+        proof_key = _proof_key(proof)
+        if proof_key == "eur1":
+            evidence_types.append("eur1")
+        elif proof_key == "eurmed":
+            evidence_types.append("eur_med")
+        elif proof_key == "rex":
+            evidence_types.append("rex")
+        elif proof_key in {
+            "statementonorigin",
+            "statementoninvoice",
+            "origindeclaration",
+            "originstatement",
+        }:
+            evidence_types.append("statement_on_origin")
+        else:
+            evidence_types.append("other")
+    return _dedupe(evidence_types)
+
+
+def _resolve_cumulation_type(
+    request: OriginEvidenceChecklistRequest,
+) -> CumulationType | None:
+    if request.cumulation_type is not None:
+        return request.cumulation_type
+    claim = request.evaluation_request.cumulation
+    if claim is not None and claim.cumulation_type is not None:
+        return claim.cumulation_type
+    agreement_slug = request.evaluation_request.agreement_slug
+    if agreement_slug:
+        agreement_rules = get_agreement_rules(agreement_slug)
+        if agreement_rules is not None:
+            return agreement_rules.cumulation.cumulation_type
+    return None
+
+
+def _cumulation_partner_proof_available(
+    request: OriginEvidenceChecklistRequest,
+) -> bool | None:
+    if request.cumulation_partner_proof_available is not None:
+        return request.cumulation_partner_proof_available
+    claim = request.evaluation_request.cumulation
+    return claim.partner_origin_proof_available if claim is not None else None
+
+
+def _pem_rule_compatibility_confirmed(
+    request: OriginEvidenceChecklistRequest,
+) -> bool | None:
+    if request.pem_rule_compatibility_confirmed is not None:
+        return request.pem_rule_compatibility_confirmed
+    claim = request.evaluation_request.cumulation
+    return claim.pem_rule_compatibility_confirmed if claim is not None else None
+
+
+def _long_term_supplier_declaration_available(
+    request: OriginEvidenceChecklistRequest,
+) -> bool | None:
+    if request.long_term_supplier_declaration_available is not None:
+        return request.long_term_supplier_declaration_available
+    claim = request.evaluation_request.cumulation
+    if claim is None:
+        return None
+    return claim.long_term_supplier_declaration_available
+
+
+def _repeated_supplies(request: OriginEvidenceChecklistRequest) -> bool:
+    claim = request.evaluation_request.cumulation
+    return request.repeated_supplies or bool(claim is not None and claim.repeated_supplies)
+
+
+def _requires_pem_rule_compatibility(
+    request: OriginEvidenceChecklistRequest,
+) -> bool:
+    if _resolve_cumulation_type(request) != CumulationType.DIAGONAL:
+        return False
+    agreement_slug = request.evaluation_request.agreement_slug
+    if agreement_slug:
+        agreement_rules = get_agreement_rules(agreement_slug)
+        if agreement_rules is not None:
+            zone = agreement_rules.cumulation.diagonal_zone or ""
+            if "pem" in zone.lower() or "pan-euro-mediterranean" in zone.lower():
+                return True
+            return "pem" in agreement_rules.cumulation.notes.lower()
+    claim = request.evaluation_request.cumulation
+    claim_notes = claim.notes.lower() if claim is not None else ""
+    return "pem" in claim_notes
+
+
+def _cumulation_zone_summary(request: OriginEvidenceChecklistRequest) -> str:
+    agreement_slug = request.evaluation_request.agreement_slug
+    if agreement_slug:
+        agreement_rules = get_agreement_rules(agreement_slug)
+        if agreement_rules is not None:
+            zone = agreement_rules.cumulation.diagonal_zone
+            if zone:
+                return f"Cumulation zone: {zone}."
+    return "Cumulation zone evidence not supplied."
+
+
+def _cumulation_materials_summary(request: OriginEvidenceChecklistRequest) -> str:
+    materials = [
+        material
+        for material in request.evaluation_request.materials
+        if material.origin_status == MaterialOriginStatus.CUMULATED
+    ]
+    if not materials:
+        return "No cumulated materials supplied."
+    labels = ", ".join(_material_label(material) for material in materials)
+    return f"Cumulated materials: {labels}."
+
+
 def _build_missing_prompts(
     request: OriginEvidenceChecklistRequest,
     checklist_items: list[OriginEvidenceChecklistItem],
@@ -968,7 +1503,7 @@ def _prompt_for_field(
             "HS codes, and values."
         ),
         OriginEvidenceField.INPUT_HS_CODES: (
-            "Provide HS codes for every non-originating input material used in production."
+            "Provide HS codes/headings for every non-originating input material used in production."
         ),
         OriginEvidenceField.MATERIAL_VALUES: (
             "Provide values for all non-originating input materials on the same basis as EXW."
@@ -979,7 +1514,7 @@ def _prompt_for_field(
         ),
         OriginEvidenceField.MANUFACTURING_NOTES: (
             "Provide manufacturing notes showing processing steps, production location, "
-            "and whether operations go beyond minimal processing."
+            "specific agricultural processes, and whether operations go beyond minimal processing."
         ),
         OriginEvidenceField.SUPPLIER_DECLARATION: (
             "Provide supplier declarations for originating or cumulated input materials."
@@ -992,7 +1527,7 @@ def _prompt_for_field(
             "bill of lading or customs control certificate."
         ),
         OriginEvidenceField.MANUAL_LEGAL_REVIEW: (
-            "Route the unsupported product-specific rule to manual legal review."
+            "Route this origin requirement to manual legal review."
         ),
     }
     return prompts[field]
@@ -1002,6 +1537,11 @@ def _claim_preference_state(
     evaluation: DeterministicOriginEvaluationResult,
     checklist_items: list[OriginEvidenceChecklistItem],
 ) -> bool | None:
+    if evaluation.status in {
+        DeterministicOriginStatus.REQUIRES_MORE_INFO,
+        DeterministicOriginStatus.UNSUPPORTED_RULE,
+    }:
+        return None
     if evaluation.status == DeterministicOriginStatus.LIKELY_DOES_NOT_QUALIFY:
         return False
     if any(
@@ -1094,4 +1634,5 @@ __all__ = [
     "OriginEvidenceRequirementStatus",
     "OriginMissingFieldPrompt",
     "build_origin_evidence_checklist",
+    "origin_evidence_checklist_to_view",
 ]

@@ -25,20 +25,31 @@ from customs_assistant.core.models import (
     CumulationInfo,
     HSRuleSource,
     NonPreferentialResult,
+    OriginEvidenceChecklistView,
     OriginFlowResult,
     OriginRequest,
     OriginResult,
     ProofOfOriginInfo,
     ToleranceInfo,
 )
-from customs_assistant.origin.hybrid_retriever import OriginHybridRetriever
 from customs_assistant.origin.core_article_store import CoreArticleStore
+from customs_assistant.origin.deterministic_evaluator import (
+    CumulationClaim,
+    DeterministicOriginEvaluationRequest,
+)
+from customs_assistant.origin.evidence_matcher import (
+    OriginEvidenceChecklistRequest,
+    build_origin_evidence_checklist,
+    origin_evidence_checklist_to_view,
+)
+from customs_assistant.origin.hybrid_retriever import OriginHybridRetriever
 from customs_assistant.origin.non_preferential_lite import determine_non_preferential_origin
 from customs_assistant.origin.rules_data import (
     PEM_PARALLEL_SLUGS,
     PEM_PARALLEL_WARNING,
     CumulationType,
     ProofOfOriginType,
+    format_tolerance_rule_text,
     get_agreement_rules,
 )
 
@@ -65,6 +76,64 @@ def _has_country_signal(text: str) -> bool:
     words = set(text_lower.replace(".", "").replace(",", "").split())
     meaningful = words - known_tokens
     return len(meaningful) >= 1
+
+
+def _manufacturing_operations_from_request(request: OriginRequest) -> list[str]:
+    """Return manufacturing-operation snippets from request evidence.
+
+    Args:
+        request: Origin request with optional structured evidence.
+
+    Returns:
+        Non-empty manufacturing operation snippets.
+    """
+
+    operations: list[str] = []
+    if request.manufacturing_description:
+        operations.append(request.manufacturing_description)
+    if request.evidence is not None:
+        for item in request.evidence.manufacturing_notes:
+            if item.value:
+                operations.append(item.value)
+            elif item.notes:
+                operations.append(item.notes)
+    return [operation for operation in operations if operation.strip()]
+
+
+def _supplier_declarations_available_from_request(request: OriginRequest) -> bool:
+    """Return whether structured supplier declaration evidence is present.
+
+    Args:
+        request: Origin request with optional structured evidence.
+
+    Returns:
+        ``True`` when at least one supplier declaration is marked present.
+    """
+
+    if request.evidence is None:
+        return False
+    return any(item.status == "present" for item in request.evidence.supplier_declarations)
+
+
+def _direct_transport_evidence_from_request(request: OriginRequest) -> list[str]:
+    """Return transport evidence snippets from the request evidence bundle.
+
+    Args:
+        request: Origin request with optional structured evidence.
+
+    Returns:
+        Non-empty transport evidence snippets.
+    """
+
+    if request.evidence is None or request.evidence.direct_transport is None:
+        return []
+    evidence = request.evidence.direct_transport
+    values = [
+        evidence.value or "",
+        evidence.document_reference or "",
+        evidence.notes or "",
+    ]
+    return [value for value in values if value.strip()]
 
 
 _ORIGIN_COVERAGE_CATEGORIES: tuple[str, ...] = (
@@ -697,6 +766,9 @@ class OriginEngine:
                         type=chapter_rule.type,
                         value=chapter_rule.value,
                         notes=chapter_rule.notes,
+                        rule_text=format_tolerance_rule_text(chapter_rule),
+                        agricultural_chapters_permitted=chapter_rule.agricultural_chapters_permitted,
+                        restriction=chapter_rule.restriction,
                     )
 
             # Convert all rules to ChapterToleranceInfo
@@ -707,6 +779,9 @@ class OriginEngine:
                         type=rule.type,
                         value=rule.value,
                         notes=rule.notes,
+                        rule_text=format_tolerance_rule_text(rule),
+                        agricultural_chapters_permitted=rule.agricultural_chapters_permitted,
+                        restriction=rule.restriction,
                     )
                 )
 
@@ -983,8 +1058,6 @@ class OriginEngine:
                     )
 
                 rows = cursor.fetchall()
-
-            hs_norm = hs_code.replace(".", "")
 
             for row in rows:
                 slug, code, desc, rule, is_ex_raw = row
@@ -1540,6 +1613,93 @@ RULES:
     # ORIG-009: Trade-direction-aware entry point
     # =========================================================================
 
+    def _build_request_evidence_checklist(
+        self,
+        request: OriginRequest,
+        agreement_slug: str,
+        accepted_proofs: list[str],
+    ) -> OriginEvidenceChecklistView | None:
+        """Build a checklist from structured request evidence when available.
+
+        Args:
+            request: Origin flow request.
+            agreement_slug: Resolved agreement slug.
+            accepted_proofs: Accepted proof types for the agreement.
+
+        Returns:
+            UI-safe checklist view, or ``None`` when the request has no
+            structured evidence that needs checklist rendering.
+        """
+
+        if not request.cumulation_applied and request.evidence is None:
+            return None
+
+        manufacturing_operations = _manufacturing_operations_from_request(request)
+        supplier_declarations_available = _supplier_declarations_available_from_request(request)
+        direct_transport_evidence = _direct_transport_evidence_from_request(request)
+        claim = (
+            CumulationClaim(
+                applied=True,
+                cumulation_type=CumulationType(request.cumulation_type)
+                if request.cumulation_type
+                else None,
+                supplier_declarations_available=supplier_declarations_available,
+                partner_origin_proof_available=request.cumulation_partner_proof_available,
+                pem_rule_compatibility_confirmed=request.pem_rule_compatibility_confirmed,
+                long_term_supplier_declaration_available=request.long_term_supplier_declaration_available,
+                repeated_supplies=request.repeated_supplies,
+            )
+            if request.cumulation_applied
+            else None
+        )
+
+        checklist = build_origin_evidence_checklist(
+            OriginEvidenceChecklistRequest(
+                evaluation_request=DeterministicOriginEvaluationRequest(
+                    hs_code=request.hs_code,
+                    rule_text="Wholly obtained.",
+                    agreement_slug=agreement_slug,
+                    agreement_name=AGREEMENT_NAMES.get(agreement_slug, agreement_slug),
+                    product_value=request.exw_price,
+                    value_basis="exw" if request.exw_price is not None else "unknown",
+                    materials=[],
+                    manufacturing_operations=manufacturing_operations,
+                    bom_complete=True,
+                    is_wholly_obtained=True,
+                    cumulation=claim,
+                ),
+                supplier_declarations_available=supplier_declarations_available,
+                proof_of_origin_available=request.proof_of_origin_available,
+                proof_of_origin_type=request.proof_of_origin_type,
+                accepted_proofs=accepted_proofs,
+                direct_transport=request.direct_transport,
+                direct_transport_evidence=direct_transport_evidence,
+                cumulation_type=CumulationType(request.cumulation_type)
+                if request.cumulation_type
+                else None,
+                cumulation_partner_proof_available=request.cumulation_partner_proof_available,
+                pem_rule_compatibility_confirmed=request.pem_rule_compatibility_confirmed,
+                long_term_supplier_declaration_available=request.long_term_supplier_declaration_available,
+                repeated_supplies=request.repeated_supplies,
+            )
+        )
+        return origin_evidence_checklist_to_view(checklist)
+
+    def _evidence_checklist_blocks_preference(
+        self,
+        checklist: OriginEvidenceChecklistView | None,
+    ) -> bool:
+        """Return whether a checklist prevents confident preference.
+
+        Args:
+            checklist: UI-safe origin evidence checklist view.
+
+        Returns:
+            ``True`` when blocking evidence is missing or needs review.
+        """
+
+        return bool(checklist is not None and checklist.can_claim_preference is not True)
+
     async def _run_non_pref_alongside(
         self,
         request: OriginRequest,
@@ -1685,9 +1845,38 @@ RULES:
 
             # MVP-206: Run non-preferential alongside preferential confirmation
             np_result = await self._run_non_pref_alongside(request, "import")
+            evidence_checklist = self._build_request_evidence_checklist(
+                request,
+                agreement_slug,
+                accepted_proofs,
+            )
 
             # Direct transport confirmed → preferential
             if request.direct_transport:
+                if self._evidence_checklist_blocks_preference(evidence_checklist):
+                    return OriginFlowResult(
+                        status="requires_more_info",
+                        trade_direction="import",
+                        agreement=agreement_name,
+                        next_field="origin_evidence",
+                        next_question=(
+                            "Provide the missing origin evidence before claiming "
+                            f"preferential treatment under {agreement_name}."
+                        ),
+                        accepted_proofs=accepted_proofs,
+                        warnings=self._dedupe_warnings(
+                            [
+                                *warnings,
+                                "Missing or review-required cumulation evidence prevents a confident preferential-origin claim."
+                            ]
+                        ),
+                        explanation=(
+                            "Proof and direct transport are present, but the origin evidence "
+                            "checklist still has blocking items."
+                        ),
+                        non_preferential_result=np_result,
+                        evidence_checklist=evidence_checklist,
+                    )
                 return OriginFlowResult(
                     status="preferential",
                     trade_direction="import",
@@ -1700,6 +1889,7 @@ RULES:
                         "Preferential tariff treatment applies."
                     ),
                     non_preferential_result=np_result,
+                    evidence_checklist=evidence_checklist,
                 )
 
             # Goods transited through third country → preferential with warning
@@ -1713,13 +1903,14 @@ RULES:
                 trade_direction="import",
                 agreement=agreement_name,
                 accepted_proofs=accepted_proofs,
-                warnings=self._dedupe_warnings(warnings + [transport_warning]),
+                warnings=self._dedupe_warnings([*warnings, transport_warning]),
                 explanation=(
                     f"Proof of origin is available under {agreement_name}, but goods "
                     f"did not travel directly from {request.partner_country}. "
                     f"{transport_warning}"
                 ),
                 non_preferential_result=np_result,
+                evidence_checklist=evidence_checklist,
             )
 
         # Step 3b — No proof, consult not yet answered

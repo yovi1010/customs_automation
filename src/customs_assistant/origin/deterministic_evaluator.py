@@ -14,7 +14,11 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from customs_assistant.origin.rules_data import get_agreement_rules
+from customs_assistant.origin.rules_data import (
+    CumulationType,
+    format_tolerance_rule_text,
+    get_agreement_rules,
+)
 
 
 class MaterialOriginStatus(StrEnum):
@@ -128,13 +132,23 @@ class CumulationClaim(BaseModel):
 
     Args:
         applied: Whether the declarant intends to use cumulation.
+        cumulation_type: Type of cumulation being claimed.
         supplier_declarations_available: Whether supporting supplier declarations are available.
+        partner_origin_proof_available: Whether proof of origin from the cumulating partner is available.
+        pem_rule_compatibility_confirmed: Whether PEM diagonal rule compatibility has been confirmed.
+        long_term_supplier_declaration_available: Whether a long-term supplier declaration is available.
+        repeated_supplies: Whether the claim covers repeated supplies from the same supplier.
         allowed_countries: Optional explicit list of cumulation partners.
         notes: Reviewer-facing note about the cumulation claim.
     """
 
     applied: bool = False
+    cumulation_type: CumulationType | None = None
     supplier_declarations_available: bool = False
+    partner_origin_proof_available: bool | None = None
+    pem_rule_compatibility_confirmed: bool | None = None
+    long_term_supplier_declaration_available: bool | None = None
+    repeated_supplies: bool = False
     allowed_countries: list[str] = Field(default_factory=list)
     notes: str = ""
 
@@ -147,12 +161,16 @@ class ApplicableTolerance(BaseModel):
         basis: Calculation basis for the tolerance.
         source: Source of the threshold, such as an agreement slug or explicit request value.
         notes: Human-readable regulatory note.
+        rule_text: Raw tolerance rule text or normalized agreement text used for audit.
+        restriction: Additional agreement restriction for applying the tolerance.
     """
 
     percent: Decimal = Field(ge=Decimal("0"))
     basis: Literal["value_exw", "weight"]
     source: str
     notes: str = ""
+    rule_text: str = ""
+    restriction: Literal["none", "same_heading_only"] = "none"
 
 
 class ParsedPsrCondition(BaseModel):
@@ -194,6 +212,8 @@ class CriterionEvaluation(BaseModel):
         passed: Boolean pass/fail value, or None when more information is needed.
         alternative_index: PSR alternative index, if applicable.
         explanation: User-visible explanation of the result.
+        rule_text: Raw PSR or tolerance text that was evaluated.
+        reason_code: Stable machine-readable reason for review or failure.
         missing_information: Structured facts needed to complete the check.
         failed_materials: Materials that caused a criterion failure.
         warnings: Non-blocking caveats for the criterion.
@@ -204,6 +224,8 @@ class CriterionEvaluation(BaseModel):
     passed: bool | None = None
     alternative_index: int | None = None
     explanation: str = ""
+    rule_text: str = ""
+    reason_code: str | None = None
     missing_information: list[str] = Field(default_factory=list)
     failed_materials: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
@@ -327,6 +349,15 @@ class _AlternativeOutcome(BaseModel):
 
 _PERCENT = Decimal("100")
 _PERCENT_QUANT = Decimal("0.01")
+_BOUNDARY_REVIEW_PERCENT_POINTS = Decimal("0.5")
+_THRESHOLD_BOUNDARY_REASON = "threshold_boundary_manual_review"
+_TEXTILE_WEIGHT_TOLERANCE_REASON = "textile_chapter_requires_weight_tolerance"
+_AGRI_HEADING_INFO_REASON = "agricultural_tolerance_requires_heading_details"
+_AGRI_PROCESS_INFO_REASON = "agricultural_tolerance_requires_process_details"
+_AGRI_SAME_HEADING_REASON = "agricultural_tolerance_same_heading_only"
+_AGRI_AGREEMENT_RULE_REASON = "agricultural_tolerance_requires_agreement_rule"
+_EXW_VALUE_BASIS_REASON = "exw_value_basis_required"
+_NO_TOLERANCE_MATERIALS_REASON = "tolerance_requires_non_conforming_materials"
 _TARIFF_SHIFT_TYPES = {
     PsrCriterionType.CC,
     PsrCriterionType.CTH,
@@ -518,8 +549,14 @@ def evaluate_origin_deterministically(
     for outcome in alternative_outcomes:
         criterion_results.extend(outcome.criterion_results)
 
+    has_missing_cumulation = material_scope.cumulation_evaluation is not None and (
+        material_scope.cumulation_evaluation.status == CriterionEvaluationStatus.REQUIRES_MORE_INFO
+    )
     for outcome in alternative_outcomes:
-        if outcome.status == DeterministicOriginStatus.LIKELY_QUALIFIES:
+        if (
+            outcome.status == DeterministicOriginStatus.LIKELY_QUALIFIES
+            and not has_missing_cumulation
+        ):
             return _final_result(
                 status=DeterministicOriginStatus.LIKELY_QUALIFIES,
                 request=request,
@@ -557,9 +594,6 @@ def evaluate_origin_deterministically(
 
     has_missing_outcome = any(
         outcome.status == DeterministicOriginStatus.REQUIRES_MORE_INFO for outcome in alternative_outcomes
-    )
-    has_missing_cumulation = material_scope.cumulation_evaluation is not None and (
-        material_scope.cumulation_evaluation.status == CriterionEvaluationStatus.REQUIRES_MORE_INFO
     )
     if has_missing_outcome or has_missing_cumulation:
         return _final_result(
@@ -681,6 +715,7 @@ def _evaluate_condition(
             status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
             alternative_index=alternative_index,
             explanation="This PSR segment is not supported by the deterministic evaluator.",
+            rule_text=condition.raw_text,
             missing_information=["manual legal review of unsupported PSR text"],
         )
     )
@@ -696,6 +731,7 @@ def _evaluate_wholly_obtained_short_circuit(
         status=CriterionEvaluationStatus.PASSED,
         passed=True,
         explanation="Finished product is declared wholly obtained.",
+        rule_text=request.rule_text,
     )
 
 
@@ -711,6 +747,7 @@ def _evaluate_wholly_obtained(
             passed=True,
             alternative_index=alternative_index,
             explanation="Wholly obtained criterion is satisfied.",
+            rule_text=condition.raw_text,
         )
     if request.is_wholly_obtained is False:
         return CriterionEvaluation(
@@ -719,6 +756,7 @@ def _evaluate_wholly_obtained(
             passed=False,
             alternative_index=alternative_index,
             explanation="Finished product is not wholly obtained.",
+            rule_text=condition.raw_text,
         )
     return CriterionEvaluation(
         criterion_type=condition.criterion_type,
@@ -726,6 +764,7 @@ def _evaluate_wholly_obtained(
         passed=None,
         alternative_index=alternative_index,
         explanation="Wholly obtained status is not supplied.",
+        rule_text=condition.raw_text,
         missing_information=["is_wholly_obtained"],
     )
 
@@ -744,6 +783,7 @@ def _evaluate_tariff_shift(
                 status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
                 alternative_index=alternative_index,
                 explanation="Finished product HS code is too short for the tariff-shift test.",
+                rule_text=condition.raw_text,
                 missing_information=["finished product HS code at required tariff-shift level"],
             )
         )
@@ -754,6 +794,7 @@ def _evaluate_tariff_shift(
                 status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
                 alternative_index=alternative_index,
                 explanation="A complete BOM is required for tariff-shift evaluation.",
+                rule_text=condition.raw_text,
                 missing_information=["complete bill of materials"],
             )
         )
@@ -771,6 +812,7 @@ def _evaluate_tariff_shift(
                 status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
                 alternative_index=alternative_index,
                 explanation="Some non-originating materials lack HS codes at the required tariff-shift level.",
+                rule_text=condition.raw_text,
                 missing_information=["HS codes for non-originating materials"],
                 failed_materials=missing_materials,
             )
@@ -790,6 +832,7 @@ def _evaluate_tariff_shift(
                 passed=False,
                 alternative_index=alternative_index,
                 explanation=f"{condition.criterion_type.value.upper()} is not met for one or more non-originating materials.",
+                rule_text=condition.raw_text,
                 failed_materials=failed_labels,
             ),
             failed_materials=failed_materials,
@@ -802,6 +845,7 @@ def _evaluate_tariff_shift(
             passed=True,
             alternative_index=alternative_index,
             explanation=f"All non-originating materials change at the {condition.criterion_type.value.upper()} level.",
+            rule_text=condition.raw_text,
         )
     )
 
@@ -818,7 +862,16 @@ def _evaluate_max_nom(
             status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
             alternative_index=alternative_index,
             explanation="MaxNOM threshold could not be parsed.",
+            rule_text=condition.raw_text,
             missing_information=["MaxNOM threshold"],
+        )
+    if request.value_basis != "exw":
+        return _exw_value_basis_evaluation(
+            criterion_type=condition.criterion_type,
+            alternative_index=alternative_index,
+            rule_text=condition.raw_text,
+            threshold_label="MaxNOM",
+            supplied_basis=request.value_basis,
         )
     percent_result = _non_originating_value_percent(request, material_scope)
     if percent_result is None:
@@ -827,7 +880,17 @@ def _evaluate_max_nom(
             status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
             alternative_index=alternative_index,
             explanation="Product value and non-originating material values are required for MaxNOM.",
+            rule_text=condition.raw_text,
             missing_information=["product_value", "values for non-originating materials"],
+        )
+    if _is_threshold_boundary(percent_result, condition.threshold_percent):
+        return _threshold_boundary_evaluation(
+            criterion_type=condition.criterion_type,
+            alternative_index=alternative_index,
+            actual_percent=percent_result,
+            threshold_percent=condition.threshold_percent,
+            threshold_label="MaxNOM",
+            rule_text=condition.raw_text,
         )
     if percent_result <= condition.threshold_percent:
         return CriterionEvaluation(
@@ -836,6 +899,7 @@ def _evaluate_max_nom(
             passed=True,
             alternative_index=alternative_index,
             explanation=f"Non-originating materials are {percent_result}% of product value, within MaxNOM {condition.threshold_percent}%.",
+            rule_text=condition.raw_text,
         )
     return CriterionEvaluation(
         criterion_type=condition.criterion_type,
@@ -843,6 +907,7 @@ def _evaluate_max_nom(
         passed=False,
         alternative_index=alternative_index,
         explanation=f"Non-originating materials are {percent_result}% of product value, exceeding MaxNOM {condition.threshold_percent}%.",
+        rule_text=condition.raw_text,
     )
 
 
@@ -858,6 +923,7 @@ def _evaluate_value_added(
             status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
             alternative_index=alternative_index,
             explanation="Value-added threshold could not be parsed.",
+            rule_text=condition.raw_text,
             missing_information=["value-added threshold"],
         )
     if request.product_value is None or request.product_value <= 0:
@@ -866,6 +932,7 @@ def _evaluate_value_added(
             status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
             alternative_index=alternative_index,
             explanation="Product value is required for value-added calculation.",
+            rule_text=condition.raw_text,
             missing_information=["product_value"],
         )
     non_originating_value = _sum_known_values(material_scope.non_originating_materials)
@@ -875,6 +942,7 @@ def _evaluate_value_added(
             status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
             alternative_index=alternative_index,
             explanation="Non-originating material values are required for value-added calculation.",
+            rule_text=condition.raw_text,
             missing_information=["values for non-originating materials"],
         )
     originating_share = _safe_percent(request.product_value - non_originating_value, request.product_value)
@@ -884,7 +952,17 @@ def _evaluate_value_added(
             status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
             alternative_index=alternative_index,
             explanation="Value-added percentage could not be calculated.",
+            rule_text=condition.raw_text,
             missing_information=["product_value"],
+        )
+    if _is_threshold_boundary(originating_share, condition.threshold_percent):
+        return _threshold_boundary_evaluation(
+            criterion_type=condition.criterion_type,
+            alternative_index=alternative_index,
+            actual_percent=originating_share,
+            threshold_percent=condition.threshold_percent,
+            threshold_label="RVC/value-added",
+            rule_text=condition.raw_text,
         )
     if originating_share >= condition.threshold_percent:
         return CriterionEvaluation(
@@ -893,6 +971,7 @@ def _evaluate_value_added(
             passed=True,
             alternative_index=alternative_index,
             explanation=f"Originating value content is {originating_share}%, meeting the {condition.threshold_percent}% threshold.",
+            rule_text=condition.raw_text,
         )
     return CriterionEvaluation(
         criterion_type=condition.criterion_type,
@@ -900,6 +979,7 @@ def _evaluate_value_added(
         passed=False,
         alternative_index=alternative_index,
         explanation=f"Originating value content is {originating_share}%, below the {condition.threshold_percent}% threshold.",
+        rule_text=condition.raw_text,
     )
 
 
@@ -917,6 +997,7 @@ def _evaluate_specific_process(
                 status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
                 alternative_index=alternative_index,
                 explanation="Manufacturing operations are required for the specific-process rule.",
+                rule_text=condition.raw_text,
                 missing_information=["manufacturing_operations"],
             ),
             failed_materials=material_scope.non_originating_materials,
@@ -931,6 +1012,7 @@ def _evaluate_specific_process(
                 passed=True,
                 alternative_index=alternative_index,
                 explanation=f"Manufacturing operations include the required process terms: {', '.join(required_terms)}.",
+                rule_text=condition.raw_text,
             )
         )
 
@@ -942,6 +1024,7 @@ def _evaluate_specific_process(
                 passed=True,
                 alternative_index=alternative_index,
                 explanation="Manufacturing operations match the specific process described in the rule text.",
+                rule_text=condition.raw_text,
             )
         )
 
@@ -952,6 +1035,7 @@ def _evaluate_specific_process(
             passed=False,
             alternative_index=alternative_index,
             explanation="Manufacturing operations do not evidence the specific process required by the PSR.",
+            rule_text=condition.raw_text,
             failed_materials=[_material_label(material) for material in material_scope.non_originating_materials],
         ),
         failed_materials=material_scope.non_originating_materials,
@@ -973,13 +1057,126 @@ def _evaluate_tolerance(
                 passed=False,
                 alternative_index=alternative_index,
                 explanation="No applicable positive tolerance threshold is available.",
+                rule_text=request.rule_text,
             )
         )
 
     materials_to_tolerate = failed_materials or material_scope.non_originating_materials
+    if not materials_to_tolerate:
+        return _outcome(
+            CriterionEvaluation(
+                criterion_type=PsrCriterionType.TOLERANCE,
+                status=CriterionEvaluationStatus.FAILED,
+                passed=False,
+                alternative_index=alternative_index,
+                explanation=(
+                    "Tolerance cannot waive this PSR because no non-conforming "
+                    "non-originating materials were identified."
+                ),
+                rule_text=tolerance.rule_text,
+                reason_code=_NO_TOLERANCE_MATERIALS_REASON,
+            )
+        )
+    if _is_textile_chapter(request.hs_code) and tolerance.basis != "weight":
+        return _outcome(
+            CriterionEvaluation(
+                criterion_type=PsrCriterionType.TOLERANCE,
+                status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
+                passed=None,
+                alternative_index=alternative_index,
+                explanation=(
+                    "Textile chapters 50-63 require weight-based tolerance evidence; "
+                    "value-based tolerance cannot be used for this chapter."
+                ),
+                rule_text=tolerance.rule_text,
+                reason_code=_TEXTILE_WEIGHT_TOLERANCE_REASON,
+                missing_information=["weight-based textile tolerance rule and weights for non-conforming materials"],
+                failed_materials=[_material_label(material) for material in materials_to_tolerate],
+                warnings=[_TEXTILE_WEIGHT_TOLERANCE_REASON],
+            )
+        )
+    restriction_result = _evaluate_tolerance_restrictions(
+        alternative_index,
+        request,
+        tolerance,
+        materials_to_tolerate,
+    )
+    if restriction_result is not None:
+        return _outcome(restriction_result)
     if tolerance.basis == "weight":
         return _outcome(_evaluate_weight_tolerance(alternative_index, request, tolerance, materials_to_tolerate))
     return _outcome(_evaluate_value_tolerance(alternative_index, request, tolerance, materials_to_tolerate))
+
+
+def _evaluate_tolerance_restrictions(
+    alternative_index: int,
+    request: DeterministicOriginEvaluationRequest,
+    tolerance: ApplicableTolerance,
+    materials_to_tolerate: list[OriginMaterial],
+) -> CriterionEvaluation | None:
+    chapter = _hs_chapter(request.hs_code)
+    if chapter is None or not _is_agricultural_chapter(chapter):
+        return None
+    if tolerance.source == "explicit" and not request.agreement_slug:
+        return CriterionEvaluation(
+            criterion_type=PsrCriterionType.TOLERANCE,
+            status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
+            passed=None,
+            alternative_index=alternative_index,
+            explanation="Agricultural tolerance requires an agreement-specific tolerance rule before it can be applied.",
+            rule_text=tolerance.rule_text,
+            reason_code=_AGRI_AGREEMENT_RULE_REASON,
+            missing_information=["manual legal review of agreement-specific agricultural tolerance rule"],
+            failed_materials=[_material_label(material) for material in materials_to_tolerate],
+            warnings=[_AGRI_AGREEMENT_RULE_REASON],
+        )
+    if tolerance.restriction == "none":
+        return None
+    if not any(operation.strip() for operation in request.manufacturing_operations):
+        return CriterionEvaluation(
+            criterion_type=PsrCriterionType.TOLERANCE,
+            status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
+            passed=None,
+            alternative_index=alternative_index,
+            explanation="Agricultural tolerance requires specific processing details before it can be applied.",
+            rule_text=tolerance.rule_text,
+            reason_code=_AGRI_PROCESS_INFO_REASON,
+            missing_information=["specific processing details for agricultural goods"],
+            failed_materials=[_material_label(material) for material in materials_to_tolerate],
+            warnings=[_AGRI_PROCESS_INFO_REASON],
+        )
+    if tolerance.restriction == "same_heading_only":
+        product_heading = _hs_heading(request.hs_code)
+        material_headings = [_hs_heading(material.hs_code or "") for material in materials_to_tolerate]
+        if product_heading is None or any(heading is None for heading in material_headings):
+            return CriterionEvaluation(
+                criterion_type=PsrCriterionType.TOLERANCE,
+                status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
+                passed=None,
+                alternative_index=alternative_index,
+                explanation="Agricultural tolerance requires product and non-conforming material HS heading details.",
+                rule_text=tolerance.rule_text,
+                reason_code=_AGRI_HEADING_INFO_REASON,
+                missing_information=[
+                    "HS headings for agricultural tolerance materials",
+                    "specific processing details for agricultural goods",
+                ],
+                failed_materials=[_material_label(material) for material in materials_to_tolerate],
+                warnings=[_AGRI_HEADING_INFO_REASON],
+            )
+        if any(heading != product_heading for heading in material_headings):
+            return CriterionEvaluation(
+                criterion_type=PsrCriterionType.TOLERANCE,
+                status=CriterionEvaluationStatus.FAILED,
+                passed=False,
+                alternative_index=alternative_index,
+                explanation="Agricultural tolerance is restricted to non-conforming materials of the same heading.",
+                rule_text=tolerance.rule_text,
+                reason_code=_AGRI_SAME_HEADING_REASON,
+                failed_materials=[_material_label(material) for material in materials_to_tolerate],
+                warnings=[_AGRI_SAME_HEADING_REASON],
+            )
+    return None
 
 
 def _evaluate_value_tolerance(
@@ -988,12 +1185,21 @@ def _evaluate_value_tolerance(
     tolerance: ApplicableTolerance,
     materials_to_tolerate: list[OriginMaterial],
 ) -> CriterionEvaluation:
+    if request.value_basis != "exw":
+        return _exw_value_basis_evaluation(
+            criterion_type=PsrCriterionType.TOLERANCE,
+            alternative_index=alternative_index,
+            rule_text=tolerance.rule_text,
+            threshold_label="value tolerance",
+            supplied_basis=request.value_basis,
+        )
     if request.product_value is None or request.product_value <= 0:
         return CriterionEvaluation(
             criterion_type=PsrCriterionType.TOLERANCE,
             status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
             alternative_index=alternative_index,
             explanation="Product value is required for value-based tolerance.",
+            rule_text=tolerance.rule_text,
             missing_information=["product_value"],
         )
     value = _sum_known_values(materials_to_tolerate)
@@ -1003,6 +1209,7 @@ def _evaluate_value_tolerance(
             status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
             alternative_index=alternative_index,
             explanation="Values for non-conforming materials are required for value-based tolerance.",
+            rule_text=tolerance.rule_text,
             missing_information=["values for non-conforming materials"],
         )
     percent = _safe_percent(value, request.product_value)
@@ -1012,7 +1219,17 @@ def _evaluate_value_tolerance(
             status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
             alternative_index=alternative_index,
             explanation="Tolerance percentage could not be calculated.",
+            rule_text=tolerance.rule_text,
             missing_information=["product_value"],
+        )
+    if _is_threshold_boundary(percent, tolerance.percent):
+        return _threshold_boundary_evaluation(
+            criterion_type=PsrCriterionType.TOLERANCE,
+            alternative_index=alternative_index,
+            actual_percent=percent,
+            threshold_percent=tolerance.percent,
+            threshold_label="value tolerance",
+            rule_text=tolerance.rule_text,
         )
     if percent <= tolerance.percent:
         return CriterionEvaluation(
@@ -1021,6 +1238,7 @@ def _evaluate_value_tolerance(
             passed=True,
             alternative_index=alternative_index,
             explanation=f"Non-conforming materials are {percent}% of value, within {tolerance.percent}% tolerance.",
+            rule_text=tolerance.rule_text,
         )
     return CriterionEvaluation(
         criterion_type=PsrCriterionType.TOLERANCE,
@@ -1028,6 +1246,7 @@ def _evaluate_value_tolerance(
         passed=False,
         alternative_index=alternative_index,
         explanation=f"Non-conforming materials are {percent}% of value, exceeding {tolerance.percent}% tolerance.",
+        rule_text=tolerance.rule_text,
     )
 
 
@@ -1043,6 +1262,7 @@ def _evaluate_weight_tolerance(
             status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
             alternative_index=alternative_index,
             explanation="Total finished-product weight is required for weight-based tolerance.",
+            rule_text=tolerance.rule_text,
             missing_information=["total_weight_kg"],
         )
     weights = [material.weight_kg for material in materials_to_tolerate]
@@ -1052,10 +1272,20 @@ def _evaluate_weight_tolerance(
             status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
             alternative_index=alternative_index,
             explanation="Weights for non-conforming materials are required for weight-based tolerance.",
+            rule_text=tolerance.rule_text,
             missing_information=["weights for non-conforming materials"],
         )
     weight = sum((weight for weight in weights if weight is not None), Decimal("0"))
     percent = _safe_percent(weight, request.total_weight_kg)
+    if percent is not None and _is_threshold_boundary(percent, tolerance.percent):
+        return _threshold_boundary_evaluation(
+            criterion_type=PsrCriterionType.TOLERANCE,
+            alternative_index=alternative_index,
+            actual_percent=percent,
+            threshold_percent=tolerance.percent,
+            threshold_label="weight tolerance",
+            rule_text=tolerance.rule_text,
+        )
     if percent is not None and percent <= tolerance.percent:
         return CriterionEvaluation(
             criterion_type=PsrCriterionType.TOLERANCE,
@@ -1063,6 +1293,7 @@ def _evaluate_weight_tolerance(
             passed=True,
             alternative_index=alternative_index,
             explanation=f"Non-conforming textile materials are {percent}% by weight, within {tolerance.percent}% tolerance.",
+            rule_text=tolerance.rule_text,
         )
     return CriterionEvaluation(
         criterion_type=PsrCriterionType.TOLERANCE,
@@ -1070,6 +1301,7 @@ def _evaluate_weight_tolerance(
         passed=False,
         alternative_index=alternative_index,
         explanation=f"Non-conforming textile materials exceed {tolerance.percent}% weight tolerance.",
+        rule_text=tolerance.rule_text,
     )
 
 
@@ -1082,6 +1314,7 @@ def _evaluate_insufficient_operations(
             status=CriterionEvaluationStatus.NOT_APPLICABLE,
             passed=None,
             explanation="Wholly obtained goods are not disqualified by manufacturing operation checks.",
+            rule_text="Core origin requirement: insufficient operations.",
         )
 
     operations = [_normalize_text(operation) for operation in request.manufacturing_operations if operation.strip()]
@@ -1091,6 +1324,7 @@ def _evaluate_insufficient_operations(
             status=CriterionEvaluationStatus.NOT_APPLICABLE,
             passed=None,
             explanation="No manufacturing operations supplied for insufficient-operations screening.",
+            rule_text="Core origin requirement: insufficient operations.",
         )
 
     insufficient_operations = [operation for operation in operations if _is_insufficient_operation(operation)]
@@ -1100,6 +1334,7 @@ def _evaluate_insufficient_operations(
             status=CriterionEvaluationStatus.FAILED,
             passed=False,
             explanation="Only insufficient operations are evidenced; they cannot confer preferential origin.",
+            rule_text="Core origin requirement: insufficient operations.",
             failed_materials=list(request.manufacturing_operations),
         )
 
@@ -1109,6 +1344,7 @@ def _evaluate_insufficient_operations(
             status=CriterionEvaluationStatus.PASSED,
             passed=True,
             explanation="Some insufficient operations are present, but additional substantive processing is also evidenced.",
+            rule_text="Core origin requirement: insufficient operations.",
             warnings=["Verify that substantive operations go beyond the agreement's insufficient-operations list."],
         )
 
@@ -1117,6 +1353,7 @@ def _evaluate_insufficient_operations(
         status=CriterionEvaluationStatus.PASSED,
         passed=True,
         explanation="Manufacturing operations are not limited to common insufficient operations.",
+        rule_text="Core origin requirement: insufficient operations.",
     )
 
 
@@ -1172,6 +1409,7 @@ def _evaluate_cumulation(
                 status=CriterionEvaluationStatus.FAILED,
                 passed=False,
                 explanation=warning,
+                rule_text="Cumulation provisions.",
                 failed_materials=[_material_label(material) for material in cumulated_materials],
                 warnings=[warning],
             ),
@@ -1186,10 +1424,56 @@ def _evaluate_cumulation(
                 status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
                 passed=None,
                 explanation="Cumulation claim needs supplier declarations before materials can be treated as originating.",
+                rule_text="Cumulation provisions.",
                 missing_information=[missing],
                 failed_materials=[_material_label(material) for material in cumulated_materials],
             ),
             [missing],
+            [],
+        )
+
+    cumulation_type = _resolve_cumulation_type(request)
+    missing_evidence: list[str] = []
+    if cumulation_type == CumulationType.DIAGONAL:
+        if claim.partner_origin_proof_available is not True:
+            missing_evidence.append("proof of origin from cumulating partner")
+        if _requires_pem_rule_compatibility(request):
+            if claim.pem_rule_compatibility_confirmed is False:
+                warning = "PEM diagonal cumulation rule compatibility was not confirmed."
+                return (
+                    CriterionEvaluation(
+                        criterion_type=PsrCriterionType.CUMULATION,
+                        status=CriterionEvaluationStatus.FAILED,
+                        passed=False,
+                        explanation=warning,
+                        rule_text="Diagonal PEM cumulation provisions.",
+                        failed_materials=[_material_label(material) for material in cumulated_materials],
+                        warnings=[warning],
+                    ),
+                    [],
+                    [warning],
+                )
+            if claim.pem_rule_compatibility_confirmed is not True:
+                missing_evidence.append("PEM rule compatibility confirmation")
+
+    if cumulation_type == CumulationType.FULL and not request.manufacturing_operations:
+        missing_evidence.append("manufacturing operations evidence for full cumulation")
+
+    if claim.repeated_supplies and claim.long_term_supplier_declaration_available is not True:
+        missing_evidence.append("long-term supplier declaration for repeated supplies")
+
+    if missing_evidence:
+        return (
+            CriterionEvaluation(
+                criterion_type=PsrCriterionType.CUMULATION,
+                status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
+                passed=None,
+                explanation="Cumulation claim needs additional evidence before cumulated materials can be treated as originating.",
+                rule_text="Cumulation provisions.",
+                missing_information=missing_evidence,
+                failed_materials=[_material_label(material) for material in cumulated_materials],
+            ),
+            missing_evidence,
             [],
         )
 
@@ -1206,6 +1490,7 @@ def _evaluate_cumulation(
                 status=CriterionEvaluationStatus.FAILED,
                 passed=False,
                 explanation=warning,
+                rule_text="Cumulation provisions.",
                 failed_materials=[_material_label(material) for material in disallowed],
                 warnings=[warning],
             ),
@@ -1219,10 +1504,57 @@ def _evaluate_cumulation(
             status=CriterionEvaluationStatus.PASSED,
             passed=True,
             explanation="Cumulated materials have supplier declarations and fall within the allowed cumulation partners.",
+            rule_text="Cumulation provisions.",
         ),
         [],
         [],
     )
+
+
+def _resolve_cumulation_type(
+    request: DeterministicOriginEvaluationRequest,
+) -> CumulationType | None:
+    """Resolve the cumulation type from the claim or agreement defaults.
+
+    Args:
+        request: Deterministic evaluation request containing the cumulation claim.
+
+    Returns:
+        Cumulation type when supplied or known from agreement data.
+    """
+
+    claim = request.cumulation
+    if claim is not None and claim.cumulation_type is not None:
+        return claim.cumulation_type
+    if request.agreement_slug:
+        agreement_rules = get_agreement_rules(request.agreement_slug)
+        if agreement_rules is not None:
+            return agreement_rules.cumulation.cumulation_type
+    return None
+
+
+def _requires_pem_rule_compatibility(
+    request: DeterministicOriginEvaluationRequest,
+) -> bool:
+    """Return whether a diagonal claim needs explicit PEM compatibility evidence.
+
+    Args:
+        request: Deterministic evaluation request containing agreement context.
+
+    Returns:
+        ``True`` when the agreement cumulation zone is PEM-like.
+    """
+
+    if request.agreement_slug:
+        agreement_rules = get_agreement_rules(request.agreement_slug)
+        if agreement_rules is not None:
+            zone = agreement_rules.cumulation.diagonal_zone or ""
+            if "pem" in zone.lower() or "pan-euro-mediterranean" in zone.lower():
+                return True
+            notes = agreement_rules.cumulation.notes.lower()
+            return "pem" in notes
+    claim_notes = request.cumulation.notes.lower() if request.cumulation else ""
+    return "pem" in claim_notes
 
 
 def _cumulation_material_is_valid(
@@ -1234,7 +1566,38 @@ def _cumulation_material_is_valid(
         claim is not None
         and claim.applied
         and claim.supplier_declarations_available
+        and _cumulation_required_evidence_is_complete(request)
         and _country_is_allowed_for_cumulation(material.origin_country, request)
+    )
+
+
+def _cumulation_required_evidence_is_complete(
+    request: DeterministicOriginEvaluationRequest,
+) -> bool:
+    """Return whether the cumulation claim has type-specific evidence.
+
+    Args:
+        request: Deterministic evaluation request containing cumulation facts.
+
+    Returns:
+        ``True`` only when the available evidence is enough to treat cumulated
+        materials as originating.
+    """
+
+    claim = request.cumulation
+    if claim is None:
+        return False
+    cumulation_type = _resolve_cumulation_type(request)
+    if cumulation_type == CumulationType.DIAGONAL:
+        if claim.partner_origin_proof_available is not True:
+            return False
+        if _requires_pem_rule_compatibility(request) and claim.pem_rule_compatibility_confirmed is not True:
+            return False
+    if cumulation_type == CumulationType.FULL and not request.manufacturing_operations:
+        return False
+    return not (
+        claim.repeated_supplies
+        and claim.long_term_supplier_declaration_available is not True
     )
 
 
@@ -1261,24 +1624,44 @@ def _resolve_tolerance(
     request: DeterministicOriginEvaluationRequest,
 ) -> ApplicableTolerance | None:
     explicit_percent = request.tolerance_percent or _parse_explicit_tolerance(request.rule_text)
+    chapter = _hs_chapter(request.hs_code)
+    agreement_tolerance_rule = None
+    if request.agreement_slug and chapter is not None:
+        agreement_rules = get_agreement_rules(request.agreement_slug)
+        if agreement_rules is not None:
+            agreement_tolerance_rule = agreement_rules.tolerance.get_rule_for_chapter(chapter)
+
     if explicit_percent is not None:
+        if (
+            request.agreement_slug
+            and chapter is not None
+            and _is_agricultural_chapter(chapter)
+            and (
+                agreement_tolerance_rule is None
+                or not agreement_tolerance_rule.agricultural_chapters_permitted
+            )
+        ):
+            return None
+        explicit_basis: Literal["value_exw", "weight"] = request.tolerance_basis or (
+            "weight" if agreement_tolerance_rule is not None and agreement_tolerance_rule.type == "weight" else "value_exw"
+        )
         return ApplicableTolerance(
             percent=explicit_percent,
-            basis=request.tolerance_basis or "value_exw",
+            basis=explicit_basis,
             source="explicit",
             notes="Explicit tolerance supplied in request or PSR text.",
+            rule_text=request.rule_text,
+            restriction=agreement_tolerance_rule.restriction if agreement_tolerance_rule is not None else "none",
         )
 
     if not request.agreement_slug:
         return None
-    agreement_rules = get_agreement_rules(request.agreement_slug)
-    if agreement_rules is None:
-        return None
-    chapter = _hs_chapter(request.hs_code)
     if chapter is None:
         return None
-    tolerance_rule = agreement_rules.tolerance.get_rule_for_chapter(chapter)
+    tolerance_rule = agreement_tolerance_rule
     if tolerance_rule is None:
+        return None
+    if _is_agricultural_chapter(chapter) and not tolerance_rule.agricultural_chapters_permitted:
         return None
     basis: Literal["value_exw", "weight"] = "weight" if tolerance_rule.type == "weight" else "value_exw"
     return ApplicableTolerance(
@@ -1286,6 +1669,8 @@ def _resolve_tolerance(
         basis=basis,
         source=request.agreement_slug,
         notes=tolerance_rule.notes,
+        rule_text=format_tolerance_rule_text(tolerance_rule),
+        restriction=tolerance_rule.restriction,
     )
 
 
@@ -1430,6 +1815,59 @@ def _non_originating_value_percent(
     return _safe_percent(value, request.product_value)
 
 
+def _is_threshold_boundary(actual_percent: Decimal, threshold_percent: Decimal) -> bool:
+    return abs(actual_percent - threshold_percent) <= _BOUNDARY_REVIEW_PERCENT_POINTS
+
+
+def _threshold_boundary_evaluation(
+    *,
+    criterion_type: PsrCriterionType,
+    alternative_index: int,
+    actual_percent: Decimal,
+    threshold_percent: Decimal,
+    threshold_label: str,
+    rule_text: str,
+) -> CriterionEvaluation:
+    return CriterionEvaluation(
+        criterion_type=criterion_type,
+        status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
+        passed=None,
+        alternative_index=alternative_index,
+        explanation=(
+            f"{threshold_label} result {actual_percent}% is within "
+            f"{_BOUNDARY_REVIEW_PERCENT_POINTS} percentage points of the {threshold_percent}% threshold."
+        ),
+        rule_text=rule_text,
+        reason_code=_THRESHOLD_BOUNDARY_REASON,
+        missing_information=["manual legal review of threshold boundary values"],
+        warnings=[_THRESHOLD_BOUNDARY_REASON],
+    )
+
+
+def _exw_value_basis_evaluation(
+    *,
+    criterion_type: PsrCriterionType,
+    alternative_index: int,
+    rule_text: str,
+    threshold_label: str,
+    supplied_basis: str,
+) -> CriterionEvaluation:
+    return CriterionEvaluation(
+        criterion_type=criterion_type,
+        status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
+        passed=None,
+        alternative_index=alternative_index,
+        explanation=(
+            f"{threshold_label} requires product and material values on an EXW basis; "
+            f"supplied value basis is {supplied_basis}."
+        ),
+        rule_text=rule_text,
+        reason_code=_EXW_VALUE_BASIS_REASON,
+        missing_information=["product value on EXW basis"],
+        warnings=[_EXW_VALUE_BASIS_REASON],
+    )
+
+
 def _sum_known_values(materials: list[OriginMaterial]) -> Decimal | None:
     values = [material.value for material in materials]
     if any(value is None for value in values):
@@ -1459,6 +1897,22 @@ def _hs_chapter(hs_code: str) -> int | None:
         return int(digits[:2])
     except ValueError:
         return None
+
+
+def _hs_heading(hs_code: str) -> str | None:
+    digits = _digits_only(hs_code)
+    if len(digits) < 4:
+        return None
+    return digits[:4]
+
+
+def _is_textile_chapter(hs_code: str) -> bool:
+    chapter = _hs_chapter(hs_code)
+    return chapter is not None and 50 <= chapter <= 63
+
+
+def _is_agricultural_chapter(chapter: int) -> bool:
+    return 1 <= chapter <= 24
 
 
 def _digits_only(value: str) -> str:

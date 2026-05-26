@@ -106,6 +106,86 @@ def test_origin_state_renders_annex_22_01_warning_prominently() -> None:
     assert "medium" in html
 
 
+def test_origin_state_renders_annex_22_02_certificate_warning() -> None:
+    """OriginState shows Annex 22-02 certificate warning in the non-pref panel."""
+    html = to_xml(
+        OriginState(
+            {
+                "origin": {
+                    "hs_code": "950300",
+                    "agreement": "No agreement",
+                    "status": "likely_does_not_qualify",
+                    "confidence": "medium",
+                    "explanation": "Non-preferential origin applies.",
+                    "non_preferential_result": {
+                        "origin_country": "DE",
+                        "origin_country_name": "Germany",
+                        "rule_applied": "Art. 60 - last substantial processing",
+                        "confidence": "medium",
+                        "explanation": "Final processing takes place in Germany.",
+                        "non_preferential_certificate_may_be_required": True,
+                        "certificate_warning": (
+                            "Non-preferential origin may require a certificate of origin "
+                            "using the Annex 22-02 model."
+                        ),
+                    },
+                }
+            }
+        )
+    ).lower()
+
+    assert "annex 22-02 certificate may be required" in html
+    assert "certificate of origin" in html
+
+
+def test_origin_state_renders_evidence_checklist_statuses() -> None:
+    """Origin checklist items render present, missing, and needs-review statuses."""
+    html = to_xml(
+        OriginState(
+            {
+                "origin": {
+                    "hs_code": "850110",
+                    "agreement": "PEM Convention",
+                    "status": "requires_more_info",
+                    "confidence": "low",
+                    "explanation": "Cumulation evidence needs review.",
+                    "evidence_checklist": {
+                        "checklist_items": [
+                            {
+                                "requirement_id": "support:cumulation:bilateral_supplier_proof",
+                                "label": "Bilateral cumulation supplier proof",
+                                "status": "satisfied",
+                                "evidence_status": "present",
+                                "evidence_summary": "Supplier declaration supplied.",
+                            },
+                            {
+                                "requirement_id": "support:cumulation:diagonal_partner_proof",
+                                "label": "Diagonal cumulation partner proof",
+                                "status": "missing",
+                                "evidence_status": "missing",
+                                "evidence_summary": "Partner proof missing.",
+                            },
+                            {
+                                "requirement_id": "support:cumulation:diagonal_pem_rule_compatibility",
+                                "label": "PEM rule compatibility",
+                                "status": "review_required",
+                                "evidence_status": "needs_review",
+                                "evidence_summary": "Compatibility needs confirmation.",
+                            },
+                        ]
+                    },
+                }
+            }
+        )
+    ).lower()
+
+    assert "origin evidence checklist" in html
+    assert "bilateral cumulation supplier proof" in html
+    assert "present" in html
+    assert "missing" in html
+    assert "needs review" in html
+
+
 def test_origin_state_renders_proof_transport_missing_and_coverage_banners() -> None:
     """OriginState shows optional origin workflow banners when data is present."""
     html = to_xml(

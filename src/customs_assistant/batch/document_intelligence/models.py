@@ -93,6 +93,10 @@ class DocumentTriageDecision(BaseModel):
         needs_human_review: Whether the reviewer should confirm the type/role.
         rationale: Short audit-facing explanation without hidden chain-of-thought.
         source: Classifier source, such as deterministic or llm.
+        text_truncated: Whether OCR text was truncated before an LLM prompt.
+        input_chars_original: Original OCR character count for this decision.
+        input_chars_sent_to_llm: Character count sent to the LLM, or 0 when no
+            LLM call was made.
     """
 
     filename: str = ""
@@ -106,6 +110,9 @@ class DocumentTriageDecision(BaseModel):
     needs_human_review: bool = True
     rationale: str = ""
     source: str = "deterministic"
+    text_truncated: bool = False
+    input_chars_original: int = Field(default=0, ge=0)
+    input_chars_sent_to_llm: int = Field(default=0, ge=0)
     detected_languages: list[str] = Field(default_factory=list)
     language_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     applied_language_packs: list[str] = Field(default_factory=list)
@@ -145,6 +152,9 @@ class DocumentTriageGroup(BaseModel):
         needs_human_review: Whether any grouped page needs confirmation.
         rationale: Short audit-facing summary.
         source: Combined source label for the grouped decisions.
+        text_truncated: Whether any grouped page was truncated for an LLM prompt.
+        input_chars_original: Aggregate original OCR character count.
+        input_chars_sent_to_llm: Aggregate LLM prompt character count.
     """
 
     filename: str = ""
@@ -158,6 +168,9 @@ class DocumentTriageGroup(BaseModel):
     needs_human_review: bool = True
     rationale: str = ""
     source: str = "deterministic"
+    text_truncated: bool = False
+    input_chars_original: int = Field(default=0, ge=0)
+    input_chars_sent_to_llm: int = Field(default=0, ge=0)
     detected_languages: list[str] = Field(default_factory=list)
     language_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     applied_language_packs: list[str] = Field(default_factory=list)

@@ -1,6 +1,8 @@
 """Shared source citation card contract and FastHTML renderer."""
 
 from collections.abc import Mapping
+from datetime import date, datetime
+from typing import Literal
 
 from fasthtml.common import A
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,6 +13,15 @@ from app.pages.shared.design_system import (
     render_evidence_meta,
     render_risk_badge,
 )
+
+CitationLegalWeight = Literal[
+    "binding_law",
+    "binding_user_bti",
+    "persuasive_precedent",
+    "document_evidence",
+    "llm_inferred",
+    "unknown",
+]
 
 
 class SourceCitationCard(BaseModel):
@@ -27,8 +38,13 @@ class SourceCitationCard(BaseModel):
         official_url_or_path: Official URL or local source path.
         coverage_status: Corpus/source coverage status, such as complete,
             partial, missing, or review required.
+        legal_weight: Citation legal authority band.
         legal_status: Legal/binding status for precedent sources.
         legal_disclaimer: User-facing limitation for persuasive or expired sources.
+        corpus_version: Per-citation corpus or retrieval bundle version.
+        retrieved_at: Retrieval timestamp.
+        valid_from: First validity date, when known.
+        valid_to: Final validity date, when known.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -41,8 +57,13 @@ class SourceCitationCard(BaseModel):
     confidence: float | str | None = None
     official_url_or_path: str | None = None
     coverage_status: str | None = None
+    legal_weight: CitationLegalWeight = "unknown"
     legal_status: str | None = None
     legal_disclaimer: str | None = None
+    corpus_version: str | None = None
+    retrieved_at: datetime | date | str | None = None
+    valid_from: date | str | None = None
+    valid_to: date | str | None = None
 
 
 def coerce_source_citation(
@@ -121,14 +142,8 @@ def source_citation_from_mapping(
         A normalized source citation card.
     """
 
-    source_family = (
-        _first_text(mapping, "source_family", "source_type", "family", "type")
-        or default_source_family
-    )
-    title = (
-        _first_text(mapping, "title", "label", "source", "document", "name")
-        or default_title
-    )
+    source_family = _first_text(mapping, "source_family", "source_type", "family", "type") or default_source_family
+    title = _first_text(mapping, "title", "label", "source", "document", "name") or default_title
     citation_anchor = _first_text(
         mapping,
         "citation_anchor",
@@ -178,21 +193,24 @@ def source_citation_from_mapping(
         ),
         confidence=_first_confidence(mapping, confidence),
         official_url_or_path=source_path,
-        coverage_status=(
-            _first_text(mapping, "coverage_status", "coverage", "status")
-            or coverage_status
+        coverage_status=(_first_text(mapping, "coverage_status", "coverage", "status") or coverage_status),
+        legal_weight=(
+            _normalize_legal_weight(_first_text(mapping, "legal_weight")) or _legal_weight_for_source(source_family)
         ),
         legal_status=_first_text(
             mapping,
             "legal_status",
             "binding_status",
-            "legal_weight",
         ),
         legal_disclaimer=_first_text(
             mapping,
             "legal_disclaimer",
             "disclaimer",
         ),
+        corpus_version=_first_text(mapping, "corpus_version", "taric_version", "content_manifest_version"),
+        retrieved_at=_first_value(mapping, "retrieved_at", "fetched_at", "captured_at"),
+        valid_from=_first_value(mapping, "valid_from", "effective_from"),
+        valid_to=_first_value(mapping, "valid_to", "effective_to"),
     )
 
 
@@ -253,6 +271,12 @@ def render_source_citation_card(
     """
 
     source_label = _humanize_label(citation.source_family)
+    legal_weight = (
+        citation.legal_weight
+        if citation.legal_weight != "unknown"
+        else _legal_weight_for_source(citation.source_family)
+    )
+    legal_weight_label = _legal_weight_label(legal_weight)
     confidence_text = _confidence_text(citation.confidence)
     title = _present_text(citation.title) or "Source"
     source_path = _present_text(citation.official_url_or_path)
@@ -269,8 +293,13 @@ def render_source_citation_card(
     )
     meta_rows = [
         _meta_row("Source family", source_label),
+        _meta_row("Legal weight", legal_weight_label),
         _meta_row("Citation anchor", citation.citation_anchor),
         _meta_row("Effective date", citation.effective_date),
+        _meta_row("Corpus version", citation.corpus_version),
+        _meta_row("Retrieved", _date_text(citation.retrieved_at)),
+        _meta_row("Valid from", _date_text(citation.valid_from)),
+        _meta_row("Valid to", _date_text(citation.valid_to)),
         _meta_row("Coverage", citation.coverage_status),
         _meta_row("Legal status", citation.legal_status),
         _meta_row("Legal disclaimer", citation.legal_disclaimer),
@@ -282,12 +311,13 @@ def render_source_citation_card(
     return render_evidence_card(
         title_element,
         render_evidence_excerpt("Excerpt", citation.excerpt or ""),
-        badge=render_risk_badge(source_label, "info"),
+        badge=render_risk_badge(legal_weight_label, _legal_weight_tone(legal_weight)),
         icon_cls=icon_cls,
         meta_rows=visible_meta_rows,
-        cls="source-citation-card",
+        cls=f"source-citation-card source-citation-card--{legal_weight}".strip(),
         source_family=citation.source_family,
         data_coverage_status=citation.coverage_status or "",
+        data_legal_weight=legal_weight,
     )
 
 
@@ -339,6 +369,14 @@ def _first_confidence(
     return fallback
 
 
+def _first_value(mapping: Mapping[str, object], *keys: str) -> object | None:
+    for key in keys:
+        value = mapping.get(key)
+        if _present_text(value):
+            return value
+    return None
+
+
 def _first_url_or_path(parts: list[str]) -> str | None:
     for part in parts:
         if _is_linkable_source(part) or "/" in part or "\\" in part:
@@ -363,6 +401,75 @@ def _confidence_text(value: float | str | None) -> str | None:
 def _humanize_label(value: str | None) -> str:
     text = _present_text(value)
     return text.replace("_", " ").replace("-", " ").title() if text else ""
+
+
+def _normalize_legal_weight(value: str | None) -> CitationLegalWeight | None:
+    text = _present_text(value).lower().replace("-", "_").replace(" ", "_")
+    if text in {
+        "binding_law",
+        "binding_user_bti",
+        "persuasive_precedent",
+        "document_evidence",
+        "llm_inferred",
+        "unknown",
+    }:
+        return text  # type: ignore[return-value]
+    if text in {"binding", "law", "authoritative", "case_law"}:
+        return "binding_law"
+    if text in {"persuasive", "third_party_bti"}:
+        return "persuasive_precedent"
+    if text in {"document", "source_document"}:
+        return "document_evidence"
+    if text in {"llm", "model_inferred"}:
+        return "llm_inferred"
+    return None
+
+
+def _legal_weight_for_source(source_family: str | None) -> CitationLegalWeight:
+    source = _present_text(source_family).lower().replace("-", "_")
+    if any(token in source for token in ("ucc", "regulation", "taric_measure", "origin_treaty", "origin_psr")):
+        return "binding_law"
+    if any(token in source for token in ("cjeu", "ecj", "court")):
+        return "binding_law"
+    if source in {"own_bti", "binding_user_bti", "user_bti"}:
+        return "binding_user_bti"
+    if "bti" in source or "precedent" in source:
+        return "persuasive_precedent"
+    if any(token in source for token in ("document", "invoice", "ocr", "extracted")):
+        return "document_evidence"
+    if any(token in source for token in ("llm", "model", "similarity", "inferred")):
+        return "llm_inferred"
+    return "unknown"
+
+
+def _legal_weight_label(value: CitationLegalWeight) -> str:
+    labels: dict[CitationLegalWeight, str] = {
+        "binding_law": "Binding Law",
+        "binding_user_bti": "Binding User BTI",
+        "persuasive_precedent": "Persuasive Precedent",
+        "document_evidence": "Document Evidence",
+        "llm_inferred": "LLM-Inferred",
+        "unknown": "Unknown Weight",
+    }
+    return labels[value]
+
+
+def _legal_weight_tone(value: CitationLegalWeight) -> str:
+    if value in {"binding_law", "binding_user_bti"}:
+        return "success"
+    if value in {"persuasive_precedent", "document_evidence"}:
+        return "info"
+    if value == "llm_inferred":
+        return "warning"
+    return "neutral"
+
+
+def _date_text(value: object) -> str | None:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    return _present_text(value) or None
 
 
 def _meta_row(label: str, value: object, *, link: bool = False) -> object | None:

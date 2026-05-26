@@ -76,11 +76,20 @@ class IncotermPreprocessor:
                 )
 
         if incoterm == "DDP" and input_data.deductions.eu_duties_taxes <= 0:
-            input_data.ddp_deduction_pending = True
-            input_data.warnings.append(
-                "DDP term detected. Invoice price likely includes EU duties and taxes. "
-                "These MUST be deducted per Art. 72(e) to avoid overpaying duties."
+            reverse_inputs_missing = input_data.ddp_price_includes_import_vat is None or (
+                input_data.ddp_price_includes_import_vat is True and input_data.import_vat_rate is None
             )
+            input_data.ddp_deduction_pending = reverse_inputs_missing
+            if reverse_inputs_missing:
+                input_data.warnings.append(
+                    "DDP term detected. Invoice price likely includes EU duties and taxes. "
+                    "These MUST be deducted per Art. 72(e) to avoid overpaying duties."
+                )
+            else:
+                input_data.warnings.append(
+                    "DDP term detected. Reverse duty/VAT calculation inputs are present "
+                    "and will be used to exclude destination duties and taxes."
+                )
 
         # For any incoterm: if intra-EU freight is known, record it as a deduction
         # This applies when the base price includes delivery beyond the EU entry point
