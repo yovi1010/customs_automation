@@ -36,6 +36,7 @@ def test_punctuation_variants_for_trade_tokens() -> None:
     assert match_trade_token("BL No OCEAN-1", ["bl"]) is not None
     assert match_trade_token("Bill of Lading", ["bill of lading", "bl"]) is not None
     assert match_trade_token("BLT service note", ["bl"]) is None
+    assert match_trade_token("Payment Terms: BL+150", ["bl"]) is None
 
 
 def test_random_words_containing_short_tokens_do_not_match() -> None:
