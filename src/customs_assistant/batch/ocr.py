@@ -38,6 +38,7 @@ from customs_assistant.batch.trade_dates import (
 from customs_assistant.core.config import get_settings, get_valuation_config
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.utils import retry_async
+from customs_assistant.observability import record_metric_tag
 
 logger = logging.getLogger(__name__)
 
@@ -701,6 +702,7 @@ class DocumentExtractor:
             else:
                 if invoice.file_type in ["png", "jpg", "jpeg"]:
                     is_image = True
+                    source = "image"
                 elif invoice.file_type == "pdf":
                     mistral_key = settings.mistral_api_key
                     if mistral_key:
@@ -730,6 +732,8 @@ class DocumentExtractor:
                     except UnicodeDecodeError:
                         text_content = invoice.raw_content.decode("latin-1")
                     source = "csv"
+
+            record_metric_tag("ocr.source_used", source or "unknown")
 
             # NEW: chunking gate
             if not is_image and settings.chunking_enabled:

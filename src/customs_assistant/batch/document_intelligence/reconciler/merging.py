@@ -58,6 +58,7 @@ from customs_assistant.core.models import (
     EvidenceFact,
     EvidenceProvenance,
 )
+from customs_assistant.observability import record_metric_tag
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +151,7 @@ class ReconcilerMergingMixin:
             event_name,
             extra={"event": event_name, **fields},
         )
+        record_metric_tag("reconciler.primary_selection_branch", event_name)
 
     def _merge_goods_candidates(
         self,

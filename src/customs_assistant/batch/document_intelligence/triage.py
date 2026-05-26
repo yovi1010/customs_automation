@@ -28,6 +28,11 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
 )
 from customs_assistant.core.config import get_config, get_valuation_config
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
+from customs_assistant.observability import (
+    DecisionTelemetry,
+    TelemetryStatus,
+    emit_decision_event,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -625,6 +630,23 @@ class DocumentTriageClassifier:
                 }
             )
         logger.info("document_triage.%s", event_name, extra=extra)
+        escalation_reason = str(fields.get("escalation_reason") or "none")
+        emit_decision_event(
+            f"triage.{event_name}",
+            telemetry=DecisionTelemetry(
+                domain="triage",
+                confidence=decision.confidence if decision is not None else None,
+                requires_review=escalation_reason != "none",
+                extra={
+                    "document_type": decision.document_type.value if decision is not None else None,
+                    "document_role": decision.role.value if decision is not None else None,
+                    "source": decision.source if decision is not None else fields.get("source_type"),
+                    "escalation_reason": escalation_reason,
+                },
+            ),
+            status=TelemetryStatus.HUMAN_REVIEW if escalation_reason != "none" else TelemetryStatus.SUCCESS,
+            metric_tags={"triage.escalation_reason": escalation_reason},
+        )
 
     def _fallback_parse_response(self, response: str) -> dict[str, object]:
         """Extract key classification fields from malformed LLM text."""

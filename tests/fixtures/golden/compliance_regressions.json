@@ -1,0 +1,57 @@
+{
+  "suite_id": "p2-compliance-regressions",
+  "schema_version": "1.0",
+  "cases": [
+    {
+      "case_id": "classification-titanium-aircraft-bolts",
+      "domain": "classification",
+      "input_ref": "hash:classification:titanium-aircraft-bolts",
+      "expected": {
+        "taric_code": "8108903060",
+        "confidence_floor": "medium",
+        "requires_review": false
+      }
+    },
+    {
+      "case_id": "origin-uk-shirt-psr-tolerance",
+      "domain": "origin",
+      "input_ref": "hash:origin:uk-shirt-psr-tolerance",
+      "expected": {
+        "agreement": "uk_eu",
+        "psr_result": "cth_met",
+        "tolerance_result": "not_required",
+        "status": "likely_qualifies"
+      }
+    },
+    {
+      "case_id": "valuation-ddp-apportionment",
+      "domain": "valuation",
+      "input_ref": "hash:valuation:ddp-apportionment",
+      "expected": {
+        "method_selected": "Transaction Value (Article 70 UCC)",
+        "ddp_deduction_required": true,
+        "apportionment_basis": "value"
+      }
+    },
+    {
+      "case_id": "triage-bg-transport-invoice",
+      "domain": "triage",
+      "input_ref": "hash:triage:bg-transport-invoice",
+      "expected": {
+        "document_type": "freight_invoice",
+        "role": "supporting_transport",
+        "language": "bg"
+      }
+    },
+    {
+      "case_id": "reconciler-conflicting-commodity-values",
+      "domain": "reconciler",
+      "input_ref": "hash:reconciler:conflicting-commodity-values",
+      "expected": {
+        "primary_selection_branch": "primary_selected_explicit_user_choice",
+        "conflict_count_min": 1,
+        "requires_review": true
+      }
+    }
+  ]
+}

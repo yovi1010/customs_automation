@@ -44,6 +44,7 @@ from starlette.responses import PlainTextResponse, RedirectResponse, Response, S
 from app.components.banner import build_footer, demo_banner
 from app.db.safe_delete import safe_delete
 from app.errors import friendly_error
+from app.factory import create_app
 from app.i18n import get_lang, set_lang, t
 from app.pages.batch.fasthtml_routes import (
     DocumentEvidencePanel,
@@ -568,13 +569,13 @@ def _build_verified_documents_context(
 
     return "\n\n".join(sections), active_file_id, shipment_bundle
 
-# Initialize FastHTML app
+# Initialize FastHTML app.
 # live=False prevents the common Starlette/Uvicorn WebSocket disconnect RuntimeError on Windows.
-app, rt = fast_app(
+app, rt = create_app(
     hdrs=hdrs,
     live=False,
     static_path="app",
-    before=Beforeware(set_lang_hook),
+    before_hook=set_lang_hook,
     secret_key=_SESSION_SECRET,
 )
 

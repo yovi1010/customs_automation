@@ -33,6 +33,7 @@ from customs_assistant.core.models import (
     ValuationResult,
     ValuationStep,
 )
+from customs_assistant.observability import record_metric_tag
 from customs_assistant.valuation.audit import CascadeReviewer, LandedCostConfidenceBuilder
 from customs_assistant.valuation.calculator import ValuationCalculator
 from customs_assistant.valuation.cascade_review import attach_valuation_cascade_review
@@ -767,6 +768,7 @@ class ValuationOrchestrator:
         core_result = await self._enrich_with_duty_for_input(core_result, item_info, val_input)
         attach_valuation_cascade_review(core_result, val_input, item_info=item_info)
         self._stamp_result(core_result, val_input, item_info)
+        record_metric_tag("valuation.method_selected", core_result.valuation_method)
         return core_result
 
     async def _maybe_calculate_ddp_reverse_value(
@@ -855,6 +857,7 @@ class ValuationOrchestrator:
                 duty_lookup_attempted=False,
             )
             self._stamp_result(result, val_input, item_info)
+            record_metric_tag("valuation.method_selected", result.valuation_method)
             return result
 
         result = await self._enrich_with_duty_for_input(result, item_info, val_input)
@@ -865,6 +868,7 @@ class ValuationOrchestrator:
             deductive_input=deductive_input,
         )
         self._stamp_result(result, val_input, item_info)
+        record_metric_tag("valuation.method_selected", result.valuation_method)
         return result
 
     async def calculate_method_e(
@@ -889,6 +893,7 @@ class ValuationOrchestrator:
             computed_input=computed_input,
         )
         self._stamp_result(result, val_input, item_info)
+        record_metric_tag("valuation.method_selected", result.valuation_method)
         return result
 
     async def calculate_method_f(
@@ -905,6 +910,7 @@ class ValuationOrchestrator:
         core_result = await self._enrich_with_duty_for_input(core_result, item_info, val_input)
         attach_valuation_cascade_review(core_result, val_input, item_info=item_info)
         self._stamp_result(core_result, val_input, item_info)
+        record_metric_tag("valuation.method_selected", core_result.valuation_method)
         return core_result
 
     async def extract_method_d_data(self, user_response: str) -> DeductiveValueInput:
