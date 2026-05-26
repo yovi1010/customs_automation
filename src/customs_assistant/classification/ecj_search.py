@@ -154,6 +154,69 @@ class ECJSearchEngine:
             logger.error(f"ECJ search failed: {e}")
             return []
 
+    async def search_pre_classification(
+        self,
+        product_description: str,
+        candidate_headings: list[str],
+        max_results: int = 5,
+    ) -> list[ECJRuling]:
+        """Search ECJ precedents before the final classification LLM call.
+
+        Args:
+            product_description: User-supplied product description.
+            candidate_headings: Candidate HS headings or prefixes from BTI/context retrieval.
+            max_results: Maximum number of rulings to return.
+
+        Returns:
+            De-duplicated ECJ rulings relevant to the product and candidate headings.
+        """
+
+        headings = []
+        for heading in candidate_headings:
+            clean_heading = "".join(character for character in heading if character.isdigit())
+            if clean_heading and clean_heading not in headings:
+                headings.append(clean_heading[:4] if len(clean_heading) >= 4 else clean_heading)
+
+        if not headings:
+            return await self.search(
+                taric_code="",
+                product_description=product_description,
+                max_results=max_results,
+            )
+
+        rulings: list[ECJRuling] = []
+        seen: set[str] = set()
+        for heading in headings[:3]:
+            search_code = heading.ljust(10, "0")
+            for ruling in await self.search(
+                taric_code=search_code,
+                product_description=product_description,
+                max_results=max_results,
+            ):
+                key = ruling.case_number or ruling.title
+                if key in seen:
+                    continue
+                rulings.append(ruling)
+                seen.add(key)
+                if len(rulings) >= max_results:
+                    return rulings
+        return rulings
+
+    def corpus_version(self) -> str:
+        """Return a compact ECJ corpus version for lineage.
+
+        Args:
+            None.
+
+        Returns:
+            Stable corpus version string for the configured ECJ search mode.
+        """
+
+        if self._mode == ECJSearchMode.LOCAL:
+            return "ecj-local-index"
+        config = self.config
+        return f"ecj-llm:{config.provider.value}:{config.model}"
+
     async def _search_local(
         self,
         taric_code: str,
