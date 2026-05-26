@@ -956,5 +956,5 @@ def _short_trade_token_pattern(token_key: str) -> str:
     if token_key == "bom":
         return r"(?<![\w-])b\s*\.?\s*o\s*\.?\s*m\.?(?![\w-])"
     if token_key == "bl":
-        return r"(?<![\w-])b\s*(?:/|\.|\s)\s*l\.?(?![\w-])"
+        return r"(?<![\w-])b\s*(?:/|\.|\s)?\s*l\.?(?![\w-])"
     return rf"(?<![\w-]){re.escape(token_key)}(?![\w-])"

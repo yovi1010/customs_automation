@@ -33,7 +33,9 @@ def test_punctuation_variants_for_trade_tokens() -> None:
     assert match_trade_token("C.M.R. INTERNATIONAL", ["cmr"]) is not None
     assert match_trade_token("A.W.B. 123-456", ["awb"]) is not None
     assert match_trade_token("B/L No OCEAN-1", ["b/l", "bl"]) is not None
+    assert match_trade_token("BL No OCEAN-1", ["bl"]) is not None
     assert match_trade_token("Bill of Lading", ["bill of lading", "bl"]) is not None
+    assert match_trade_token("BLT service note", ["bl"]) is None
 
 
 def test_random_words_containing_short_tokens_do_not_match() -> None:
