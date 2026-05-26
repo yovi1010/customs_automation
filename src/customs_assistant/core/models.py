@@ -147,6 +147,7 @@ TaricRiskCategory: TypeAlias = Literal[
     "additional_code",
     "other",
 ]
+TaricAdditionalCodeType: TypeAlias = Literal["add_cvd", "safeguard", "quota", "suspension", "other"]
 ContentCoverageStatus: TypeAlias = Literal["full", "partial", "metadata-only", "missing"]
 BTIBindingStatus: TypeAlias = Literal[
     "binding_on_user",
@@ -277,6 +278,54 @@ class AdditionalCodeRequirement(BaseModel):
     citation: Citation | None = None
 
 
+class TaricAdditionalCode(BaseModel):
+    """Separate 4-character TARIC additional code required by a measure.
+
+    Args:
+        code: Four-character additional TARIC code, such as A999 or 1234.
+        type: Measure family requiring the additional code.
+        measure_id: TARIC measure type or measure identifier, when known.
+        description: Human-readable additional-code or manufacturer description.
+        required: Whether the declaration line must confirm this code.
+        source_citation: Source citation supporting the requirement.
+        conditions: Measure conditions tied to the additional code.
+
+    Returns:
+        A validated TARIC additional-code contract.
+
+    Raises:
+        ValueError: If ``code`` is not exactly four alphanumeric characters.
+    """
+
+    code: str
+    type: TaricAdditionalCodeType = "other"
+    measure_id: str | int | None = None
+    description: str = ""
+    required: bool = False
+    source_citation: Citation | None = None
+    conditions: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _normalize_code(self) -> Self:
+        """Normalize and validate the four-character additional code.
+
+        Args:
+            None.
+
+        Returns:
+            The validated model instance.
+
+        Raises:
+            ValueError: If the code is not four alphanumeric characters.
+        """
+
+        normalized = str(self.code).strip().upper().replace(" ", "")
+        if len(normalized) != 4 or not normalized.isalnum():
+            raise ValueError("TARIC additional code must be exactly 4 alphanumeric characters")
+        self.code = normalized
+        return self
+
+
 class QuotaExposure(BaseModel):
     """Quota exposure and declaration evidence requirement.
 
@@ -342,6 +391,7 @@ class TaricMeasureRisk(BaseModel):
         regulation_oj_ref: Official Journal reference.
         source_url: Official source URL.
         additional_code: Additional-code/manufacturer requirement.
+        additional_codes: Separate 4-character TARIC additional codes surfaced by the measure.
         quota: Quota exposure details.
         licence_or_restriction: Licence, proof, or restriction requirement.
         review_fields: Stable fields that reviewer UI/export layers should collect.
@@ -362,6 +412,7 @@ class TaricMeasureRisk(BaseModel):
     regulation_oj_ref: str | None = None
     source_url: str | None = None
     additional_code: AdditionalCodeRequirement | None = None
+    additional_codes: list[TaricAdditionalCode] = Field(default_factory=list)
     quota: QuotaExposure | None = None
     licence_or_restriction: LicenceOrRestrictionRequirement | None = None
     review_fields: list[ReviewFieldKey] = Field(default_factory=list)
@@ -598,8 +649,24 @@ class ClassificationResult(BaseModel):
         default_factory=list,
         description="Structured TARIC risk contracts for ADD/CVD, quotas, and restrictions",
     )
+    additional_codes: list[TaricAdditionalCode] = Field(
+        default_factory=list,
+        description="Separate 4-character TARIC additional codes required by measures",
+    )
     needs_clarification: bool = False
     clarification_question: str | None = None
+    gir_rule_applied: str | None = Field(
+        default=None,
+        description="GIR rule that ultimately resolved the classification",
+    )
+    essential_character_factors: list[str] = Field(
+        default_factory=list,
+        description="GIR 3(b) factor analysis for composite goods and sets",
+    )
+    debug_metadata: dict[str, CustomsMetadataValue] = Field(
+        default_factory=dict,
+        description="Internal parser/refinement diagnostics for audit debugging",
+    )
 
     # Lineage / audit fields (MVP-107)
     decision_id: str = Field(default="", description="Stable audit decision identifier")
@@ -1237,6 +1304,30 @@ class RegulatoryWarning(BaseModel):
             else "not_applicable",
             citation=citation,
         )
+        additional_codes = []
+        normalized_additional_code = _coerce_taric_additional_code(self.additional_code)
+        if normalized_additional_code:
+            additional_codes.append(
+                TaricAdditionalCode(
+                    code=normalized_additional_code,
+                    type=_additional_code_type(
+                        self.risk_category,
+                        self.measure_type_id,
+                        self.label,
+                    ),
+                    measure_id=self.measure_type_id,
+                    description=_metadata_text(
+                        self.metadata,
+                        "additional_code_description",
+                        "additional_code_text",
+                        "manufacturer_name",
+                    )
+                    or "",
+                    required=self.additional_code_required or self.manufacturer_required,
+                    source_citation=citation,
+                    conditions=_metadata_conditions(self.metadata),
+                )
+            )
         quota = QuotaExposure(
             exposed=bool(self.quota_order_number),
             order_number=self.quota_order_number,
@@ -1292,6 +1383,7 @@ class RegulatoryWarning(BaseModel):
             regulation_oj_ref=self.regulation_oj_ref,
             source_url=self.source_url,
             additional_code=additional_code,
+            additional_codes=additional_codes,
             quota=quota,
             licence_or_restriction=licence_or_restriction,
             review_fields=_normalize_review_fields(self.review_fields),
@@ -1339,6 +1431,50 @@ def _format_validity(
         return f"from {valid_from}"
     if valid_to:
         return f"until {valid_to}"
+    return None
+
+
+def _additional_code_type(
+    risk_category: str,
+    measure_type_id: int,
+    label: str,
+) -> TaricAdditionalCodeType:
+    """Map TARIC measure metadata to an additional-code family."""
+
+    text = f"{risk_category} {label}".lower()
+    if risk_category == "add_cvd" or measure_type_id in {552, 554}:
+        return "add_cvd"
+    if "safeguard" in text:
+        return "safeguard"
+    if risk_category == "quota" or "quota" in text:
+        return "quota"
+    if risk_category == "suspension" or "suspension" in text:
+        return "suspension"
+    return "other"
+
+
+def _metadata_conditions(metadata: dict[str, str | int | float | bool | None]) -> list[str]:
+    """Return compact additional-code condition text from scalar metadata."""
+
+    conditions: list[str] = []
+    for key in ("conditions", "condition", "risk_controls", "risk_rationale"):
+        value = metadata.get(key)
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text and text.lower() != "none" and text not in conditions:
+            conditions.append(text)
+    return conditions
+
+
+def _coerce_taric_additional_code(value: str | None) -> str | None:
+    """Return a valid four-character TARIC additional code, if present."""
+
+    if value is None:
+        return None
+    normalized = str(value).strip().upper().replace(" ", "")
+    if len(normalized) == 4 and normalized.isalnum():
+        return normalized
     return None
 
 

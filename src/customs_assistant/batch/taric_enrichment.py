@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from customs_assistant.core.duty_expression import DutyExpression  # noqa: TC001
 from customs_assistant.core.duty_service import DutyResult, TaricDutyService
-from customs_assistant.core.models import ReviewFieldKey, TaricMeasureRisk  # noqa: TC001
+from customs_assistant.core.models import ReviewFieldKey, TaricAdditionalCode, TaricMeasureRisk
 
 
 class DeclarationTaricLineContext(BaseModel):
@@ -21,6 +21,7 @@ class DeclarationTaricLineContext(BaseModel):
         origin_country: Origin or geographical context.
         reference_date: Date used to evaluate validity.
         additional_code: Reviewer-supplied additional TARIC code.
+        additional_codes: Reviewer-supplied additional TARIC code contracts.
         preferential_agreements: Potential preferential agreements to review.
     """
 
@@ -29,6 +30,7 @@ class DeclarationTaricLineContext(BaseModel):
     origin_country: str | None = None
     reference_date: date | str | None = None
     additional_code: str | None = None
+    additional_codes: list[TaricAdditionalCode] = Field(default_factory=list)
     preferential_agreements: list[str] = Field(default_factory=list)
 
 
@@ -82,6 +84,7 @@ class DeclarationTaricEnrichment(BaseModel):
         mfn_duty_rate: MFN duty rate from duty lookup, when available.
         duty_expression: Parsed duty expression when available.
         measure_risks: Structured TARIC measure risks.
+        additional_codes: Separate 4-character TARIC additional codes surfaced by measures.
         preferential_opportunities: Preference/suspension opportunities.
         review_actions: Reviewer actions required before approval/export.
         blocking_action_count: Number of blocking review actions.
@@ -94,6 +97,7 @@ class DeclarationTaricEnrichment(BaseModel):
     mfn_duty_rate: float | None = None
     duty_expression: DutyExpression | None = None
     measure_risks: list[TaricMeasureRisk] = Field(default_factory=list)
+    additional_codes: list[TaricAdditionalCode] = Field(default_factory=list)
     preferential_opportunities: list[PreferentialOpportunity] = Field(default_factory=list)
     review_actions: list[DeclarationTaricReviewAction] = Field(default_factory=list)
     blocking_action_count: int = 0
@@ -140,6 +144,7 @@ async def enrich_declaration_taric_line(
         context.origin_country or "",
     )
     risks = list(result.measure_risks)
+    additional_codes = _additional_codes_from_context_and_risks(context, risks)
     opportunities = _preferential_opportunities(context, risks)
     review_actions = _review_actions_for_risks(risks)
     return DeclarationTaricEnrichment(
@@ -149,6 +154,7 @@ async def enrich_declaration_taric_line(
         mfn_duty_rate=result.rate,
         duty_expression=result.duty_expression,
         measure_risks=risks,
+        additional_codes=additional_codes,
         preferential_opportunities=opportunities,
         review_actions=review_actions,
         blocking_action_count=sum(1 for action in review_actions if action.blocking),
@@ -214,6 +220,50 @@ def _review_actions_for_risks(
                 reason="Structured TARIC measure requires reviewer signoff.",
             )
     return actions
+
+
+def _additional_codes_from_context_and_risks(
+    context: DeclarationTaricLineContext,
+    risks: list[TaricMeasureRisk],
+) -> list[TaricAdditionalCode]:
+    """Return unique additional TARIC codes from reviewer context and risks."""
+
+    additional_codes: list[TaricAdditionalCode] = []
+    seen: set[tuple[str, str]] = set()
+
+    def append(additional_code: TaricAdditionalCode) -> None:
+        key = (additional_code.code, str(additional_code.measure_id or ""))
+        if key in seen:
+            return
+        seen.add(key)
+        additional_codes.append(additional_code)
+
+    for additional_code in context.additional_codes:
+        append(additional_code)
+    if context.additional_code:
+        normalized = context.additional_code.strip().upper().replace(" ", "")
+        if len(normalized) == 4 and normalized.isalnum():
+            append(TaricAdditionalCode(code=normalized, type="other", required=True))
+    for risk in risks:
+        for additional_code in risk.additional_codes:
+            append(additional_code)
+        requirement = risk.additional_code
+        if requirement is None or not requirement.additional_code:
+            continue
+        try:
+            append(
+                TaricAdditionalCode(
+                    code=requirement.additional_code,
+                    type="add_cvd" if risk.risk_category == "add_cvd" else "other",
+                    measure_id=risk.measure_type_id,
+                    description=requirement.description or "",
+                    required=requirement.required,
+                    source_citation=requirement.citation,
+                )
+            )
+        except ValueError:
+            continue
+    return additional_codes
 
 
 def _append_additional_code_actions(

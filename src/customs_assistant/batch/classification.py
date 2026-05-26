@@ -191,6 +191,7 @@ class BatchClassifier:
         item.classification_confidence = cl_result.confidence
         item.legal_notes = cl_result.legal_notes_used
         item.alternatives = cl_result.alternatives
+        item.additional_codes = cl_result.additional_codes
         item.classification_decision_id = cl_result.decision_id
         item.classification_model_provider = cl_result.model_provider
         item.classification_model_id = cl_result.model_id

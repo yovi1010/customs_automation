@@ -40,7 +40,7 @@ from customs_assistant.batch.review_queue import (
     unassigned_owner_filter_value,
 )
 from customs_assistant.core.config import get_config
-from customs_assistant.core.models import TaricMeasureRisk
+from customs_assistant.core.models import TaricAdditionalCode, TaricMeasureRisk
 
 
 # Bootstrap Helper Components
@@ -498,6 +498,42 @@ def _measure_risks_from_data(value: object) -> list[TaricMeasureRisk]:
     return risks
 
 
+def _additional_codes_from_data(
+    value: object,
+    *,
+    risks: list[TaricMeasureRisk] | None = None,
+    item_data: dict[str, object] | None = None,
+) -> list[str]:
+    """Return separate 4-character TARIC additional codes for display."""
+
+    codes: list[str] = []
+
+    def append(raw_code: object) -> None:
+        text = str(raw_code or "").strip().upper()
+        if text and text not in codes:
+            codes.append(text)
+
+    raw_values = value if isinstance(value, (list, tuple)) else [value] if value is not None else []
+    for raw_value in raw_values:
+        if isinstance(raw_value, TaricAdditionalCode):
+            append(raw_value.code)
+        elif isinstance(raw_value, dict):
+            append(raw_value.get("code"))
+        else:
+            append(raw_value)
+
+    for risk in risks or []:
+        for additional_code in risk.additional_codes:
+            append(additional_code.code)
+        if risk.additional_code is not None and risk.additional_code.additional_code:
+            append(risk.additional_code.additional_code)
+
+    if item_data is not None:
+        append(item_data.get("regulatory_additional_taric_code"))
+        append(item_data.get("additional_taric_code"))
+    return codes
+
+
 def _optional_bool_from_data(value: object) -> bool | None:
     """Normalize form/model boolean values while preserving unanswered fields."""
     if isinstance(value, bool):
@@ -671,6 +707,8 @@ def _risk_detail_lines(risk: TaricMeasureRisk) -> list[str]:
             details.append(f"Additional code {risk.additional_code.additional_code}")
         if risk.additional_code.manufacturer_name:
             details.append(f"Manufacturer {risk.additional_code.manufacturer_name}")
+    for additional_code in risk.additional_codes:
+        details.append(f"Additional TARIC code {additional_code.code}")
     if risk.quota is not None:
         if risk.quota.order_number:
             details.append(f"Quota order {risk.quota.order_number}")
@@ -1221,6 +1259,10 @@ def _classification_workbench_data(item_data: dict[str, object]) -> dict[str, ob
         {
             "rank": 1,
             "taric_code": taric_code,
+            "additional_codes": _additional_codes_from_data(
+                item_data.get("additional_codes"),
+                item_data=item_data,
+            ),
             "description": _text_value_any(item_data, "taric_description", "description"),
             "source": "model_primary",
             "reasoning": _text_value(item_data, "classification_reasoning"),
@@ -1309,6 +1351,9 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
             if not code:
                 continue
             selected = bool(candidate.get("selected"))
+            candidate_additional_codes = _additional_codes_from_data(
+                candidate.get("additional_codes")
+            )
             candidate_cards.append(
                 Div(
                     Div(
@@ -1341,6 +1386,19 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
                         _text_value(candidate, "description") or "No description supplied.",
                         style="font-size:13px; color:#334155; margin-bottom:4px;",
                     ),
+                    Div(
+                        Span("Additional TARIC code(s)", style="font-size:12px; font-weight:600; color:#64748B;"),
+                        Span(
+                            ", ".join(candidate_additional_codes),
+                            style=(
+                                "font-family:'JetBrains Mono', monospace; font-size:12px; "
+                                "font-weight:600; color:#0F172A;"
+                            ),
+                        ),
+                        style="display:flex; justify-content:space-between; gap:8px; margin-bottom:4px;",
+                    )
+                    if candidate_additional_codes
+                    else None,
                     Div(
                         _text_value(candidate, "reasoning"),
                         style="font-size:12px; color:#64748B;",
@@ -1668,6 +1726,11 @@ def ItemDetailPanel(
     duty_amount = d.get("duty_amount")
     origin_country = d.get("origin_country", "N/A")
     measure_risks = _measure_risks_from_data(d.get("measure_risks"))
+    additional_taric_codes = _additional_codes_from_data(
+        d.get("additional_codes"),
+        risks=measure_risks,
+        item_data=d,
+    )
     regulatory_warnings = [str(value) for value in d.get("regulatory_warnings", []) if value]
     taric_measures_url = get_taric_url(taric_code)
     regulatory_citation_cards = _render_batch_source_cards(
@@ -1888,12 +1951,25 @@ def ItemDetailPanel(
             Div(
                 Div(
                     Div(
+                        Div("TARIC code", style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase; margin-bottom:0.25rem;"),
                         taric_code,
                         style=(
                             "font-family:'JetBrains Mono', 'SF Mono', ui-monospace, monospace;"
                             "font-size:16px; font-weight:500; color:#0F172A;"
                         )
                     ),
+                    Div(
+                        Div("Additional TARIC code(s)", style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase; margin-top:0.75rem; margin-bottom:0.25rem;"),
+                        Div(
+                            ", ".join(additional_taric_codes),
+                            style=(
+                                "font-family:'JetBrains Mono', 'SF Mono', ui-monospace, monospace;"
+                                "font-size:14px; font-weight:600; color:#0F172A;"
+                            ),
+                        ),
+                    )
+                    if additional_taric_codes
+                    else None,
                     Div(taric_desc, style="font-size:0.8125rem; color:#64748B; margin-top:0.5rem;"),
                     cls="mb-4"
                 )
@@ -1937,6 +2013,16 @@ def ItemDetailPanel(
                             Span(taric_code, cls="vibe-detail-summary-value font-monospace"),
                             cls="vibe-detail-summary-row",
                         ),
+                        Div(
+                            Span("Additional TARIC code(s)", cls="vibe-detail-summary-label"),
+                            Span(
+                                ", ".join(additional_taric_codes),
+                                cls="vibe-detail-summary-value font-monospace",
+                            ),
+                            cls="vibe-detail-summary-row",
+                        )
+                        if additional_taric_codes
+                        else None,
                         Div(
                             Span(t("batch.decision_missing_info"), cls="vibe-detail-summary-label"),
                             Span(
