@@ -41,6 +41,29 @@ Net Weight: 980 kg
 """
 
 
+BG_COMMERCIAL_INVOICE_TEXT = """
+Фактура
+Номер на фактура: BG-1001
+Дата на фактура: 12.05.2026
+Продавач: София Експорт ООД
+Купувач: Дунав Импорт ЕООД
+Описание: Пресни портокали
+Количество: 100 кашона
+Единична цена: 12.00 EUR
+Обща сума: 1200.00 EUR
+"""
+
+
+BG_CMR_TEXT = """
+Международна товарителница CMR
+Превозвач: Балкан Транс
+От: София
+До: Виена
+Камион: CB1234AB
+Описание: Машинни части
+"""
+
+
 @pytest.mark.asyncio
 async def test_triage_uses_deterministic_result_for_clear_invoice() -> None:
     """Clear commercial invoice signals should not spend an LLM call."""
@@ -179,6 +202,87 @@ async def test_triage_marks_unknown_low_confidence_for_review() -> None:
     assert decision.document_type == DocumentType.UNKNOWN
     assert decision.needs_human_review is True
     assert "document_family_signals" in decision.missing_signals
+
+
+@pytest.mark.asyncio
+async def test_triage_classifies_bulgarian_commercial_invoice() -> None:
+    """Bulgarian invoice labels should not fall through to UNKNOWN."""
+
+    classifier = DocumentTriageClassifier(llm_fallback_enabled=False)
+
+    decision = await classifier.classify_document(
+        BG_COMMERCIAL_INVOICE_TEXT,
+        filename="bg_invoice.pdf",
+    )
+
+    assert decision.document_type == DocumentType.COMMERCIAL_INVOICE
+    assert decision.needs_human_review is False
+    assert "bg" in decision.applied_language_packs
+
+
+@pytest.mark.asyncio
+async def test_triage_classifies_bulgarian_cmr_transport_document() -> None:
+    """Bulgarian CMR and transport labels should classify as transport."""
+
+    classifier = DocumentTriageClassifier(llm_fallback_enabled=False)
+
+    decision = await classifier.classify_document(
+        BG_CMR_TEXT,
+        filename="bg_cmr.pdf",
+    )
+
+    assert decision.document_type in {DocumentType.CMR, DocumentType.TRANSPORT_DOCUMENT}
+    assert decision.role == DocumentRole.SUPPORTING_TRANSPORT
+    assert "bg" in decision.applied_language_packs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "invoice_text",
+    [
+        """
+        Facture commerciale
+        Numéro de facture: FR-1
+        Date de facture: 12.05.2026
+        Vendeur: Paris Export
+        Acheteur: Sofia Import
+        Description Quantité Prix unitaire Prix total
+        Pièces métalliques 10 5.00 50.00 EUR
+        Total facture: 50.00 EUR
+        """,
+        """
+        Fattura commerciale
+        Numero fattura: IT-1
+        Data fattura: 12.05.2026
+        Venditore: Roma Export
+        Acquirente: Sofia Import
+        Descrizione Quantità Prezzo unitario Prezzo totale
+        Componenti metallici 10 5.00 50.00 EUR
+        Totale fattura: 50.00 EUR
+        """,
+        """
+        Factură comercială
+        Număr factură: RO-1
+        Data facturii: 12.05.2026
+        Vânzător: Bucuresti Export
+        Cumpărător: Sofia Import
+        Descriere Cantitate Preț unitar Preț total
+        Piese metalice 10 5.00 50.00 EUR
+        Total factură: 50.00 EUR
+        """,
+    ],
+)
+async def test_triage_eu_invoice_samples_avoid_review_when_primary_fields_exist(
+    invoice_text: str,
+) -> None:
+    """EU-language invoice samples with core fields should stay deterministic."""
+
+    classifier = DocumentTriageClassifier(llm_fallback_enabled=False)
+
+    decision = await classifier.classify_document(invoice_text, filename="eu_invoice.pdf")
+
+    assert decision.document_type == DocumentType.COMMERCIAL_INVOICE
+    assert decision.needs_human_review is False
 
 
 def test_verified_context_includes_cached_triage_summary(monkeypatch) -> None:
