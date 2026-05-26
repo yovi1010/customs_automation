@@ -304,7 +304,7 @@ def _build_condition_item(
     criterion_result: CriterionEvaluation | None,
     blocking: bool,
 ) -> OriginEvidenceChecklistItem:
-    fields = _fields_for_condition(condition.criterion_type)
+    fields = _fields_for_condition_result(condition.criterion_type, criterion_result)
     missing_fields = _missing_fields_for_condition(request, condition, criterion_result)
     status = _status_for_condition(criterion_result, missing_fields)
     return OriginEvidenceChecklistItem(
@@ -313,7 +313,7 @@ def _build_condition_item(
         label=_condition_label(condition.criterion_type),
         status=status,
         evidence_fields=fields,
-        prompt=_prompt_for_condition(condition.criterion_type),
+        prompt=_prompt_for_condition_result(condition.criterion_type, criterion_result),
         alternative_index=alternative_index,
         criterion_type=condition.criterion_type,
         rule_text=condition.raw_text,
@@ -336,12 +336,7 @@ def _build_tolerance_item(
     else:
         status = _status_from_evaluation_status(criterion_result.status)
 
-    evidence_fields = [
-        OriginEvidenceField.EXW_VALUE,
-        OriginEvidenceField.MATERIAL_VALUES,
-    ]
-    if any(field == OriginEvidenceField.TOTAL_WEIGHT for field in missing_fields):
-        evidence_fields = [OriginEvidenceField.TOTAL_WEIGHT]
+    evidence_fields = _tolerance_evidence_fields(missing_fields, criterion_result)
 
     return OriginEvidenceChecklistItem(
         requirement_id=f"psr:alt-{criterion_result.alternative_index}:tolerance",
@@ -349,11 +344,11 @@ def _build_tolerance_item(
         label="Tolerance rescue check",
         status=status,
         evidence_fields=evidence_fields,
-        prompt="Provide the values or weights needed to test the applicable origin tolerance.",
+        prompt=_prompt_for_tolerance(criterion_result),
         alternative_index=criterion_result.alternative_index,
         criterion_type=PsrCriterionType.TOLERANCE,
-        rule_text="Tolerance / de minimis check",
-        evidence_summary=_value_evidence_summary(request),
+        rule_text=criterion_result.rule_text or "Tolerance / de minimis check",
+        evidence_summary=_tolerance_evidence_summary(request, evidence_fields),
         missing_fields=missing_fields,
         failed_evidence=list(criterion_result.failed_materials),
         blocking=blocking,
@@ -556,6 +551,15 @@ def _fields_for_condition(
     return []
 
 
+def _fields_for_condition_result(
+    criterion_type: PsrCriterionType,
+    criterion_result: CriterionEvaluation | None,
+) -> list[OriginEvidenceField]:
+    if criterion_result is not None and criterion_result.reason_code == "threshold_boundary_manual_review":
+        return [OriginEvidenceField.MANUAL_LEGAL_REVIEW]
+    return _fields_for_condition(criterion_type)
+
+
 def _missing_fields_for_condition(
     request: OriginEvidenceChecklistRequest,
     condition: ParsedPsrCondition,
@@ -603,7 +607,7 @@ def _missing_fields_from_information(values: list[str]) -> list[OriginEvidenceFi
             fields.append(OriginEvidenceField.SUPPLIER_DECLARATION)
         elif "finished product hs" in lowered:
             fields.append(OriginEvidenceField.PRODUCT_HS_CODE)
-        elif "hs code" in lowered:
+        elif "hs code" in lowered or "hs heading" in lowered or "heading" in lowered:
             fields.append(OriginEvidenceField.INPUT_HS_CODES)
         elif "bom" in lowered or "bill of materials" in lowered:
             fields.append(OriginEvidenceField.BOM_COMPONENTS)
@@ -766,6 +770,40 @@ def _prompt_for_condition(criterion_type: PsrCriterionType) -> str:
     return "Provide the evidence needed for this origin rule requirement."
 
 
+def _prompt_for_condition_result(
+    criterion_type: PsrCriterionType,
+    criterion_result: CriterionEvaluation | None,
+) -> str:
+    if criterion_result is not None and criterion_result.reason_code == "threshold_boundary_manual_review":
+        return "Route the threshold-boundary result to manual legal review before claiming preference."
+    return _prompt_for_condition(criterion_type)
+
+
+def _prompt_for_tolerance(criterion_result: CriterionEvaluation) -> str:
+    if criterion_result.reason_code == "textile_chapter_requires_weight_tolerance":
+        return (
+            "Provide the applicable weight-based textile tolerance rule plus finished-product "
+            "and non-conforming material weights."
+        )
+    if criterion_result.reason_code in {
+        "agricultural_tolerance_requires_heading_details",
+        "agricultural_tolerance_requires_process_details",
+        "agricultural_tolerance_same_heading_only",
+        "agricultural_tolerance_requires_agreement_rule",
+    }:
+        return (
+            "Provide the agreement-specific agricultural tolerance rule, agricultural processing "
+            "details, and HS headings for the finished product and non-conforming materials."
+        )
+    if criterion_result.reason_code == "exw_value_basis_required":
+        return "Provide product and non-conforming material values on an EXW basis."
+    if criterion_result.reason_code == "tolerance_requires_non_conforming_materials":
+        return "Identify the non-conforming non-originating materials before applying tolerance."
+    if criterion_result.reason_code == "threshold_boundary_manual_review":
+        return "Route the threshold-boundary result to manual legal review before claiming tolerance."
+    return "Provide the values or weights needed to test the applicable origin tolerance."
+
+
 def _condition_evidence_summary(
     request: OriginEvidenceChecklistRequest,
     criterion_type: PsrCriterionType,
@@ -806,6 +844,82 @@ def _value_evidence_summary(request: OriginEvidenceChecklistRequest) -> str:
         f"Finished-product value: {product_text}; "
         f"non-originating material value: {material_text}."
     )
+
+
+def _weight_evidence_summary(request: OriginEvidenceChecklistRequest) -> str:
+    total_weight = request.evaluation_request.total_weight_kg
+    material_weights = [
+        material.weight_kg
+        for material in _non_originating_materials(request.evaluation_request.materials)
+    ]
+    total_text = "missing" if total_weight is None else str(total_weight)
+    material_text = "missing" if any(weight is None for weight in material_weights) else str(sum(material_weights))
+    return (
+        f"Finished-product weight: {total_text}; "
+        f"non-originating material weight: {material_text}."
+    )
+
+
+def _tolerance_evidence_summary(
+    request: OriginEvidenceChecklistRequest,
+    evidence_fields: list[OriginEvidenceField],
+) -> str:
+    parts: list[str] = []
+    if OriginEvidenceField.TOTAL_WEIGHT in evidence_fields:
+        parts.append(_weight_evidence_summary(request))
+    if (
+        OriginEvidenceField.EXW_VALUE in evidence_fields
+        or OriginEvidenceField.MATERIAL_VALUES in evidence_fields
+    ):
+        parts.append(_value_evidence_summary(request))
+    if OriginEvidenceField.INPUT_HS_CODES in evidence_fields:
+        parts.append(_tariff_shift_evidence_summary(request))
+    if OriginEvidenceField.MANUFACTURING_NOTES in evidence_fields:
+        parts.append(_manufacturing_evidence_summary(request))
+    return " ".join(parts) if parts else _value_evidence_summary(request)
+
+
+def _tolerance_evidence_fields(
+    missing_fields: list[OriginEvidenceField],
+    criterion_result: CriterionEvaluation,
+) -> list[OriginEvidenceField]:
+    fields: list[OriginEvidenceField] = []
+    if (
+        criterion_result.reason_code == "textile_chapter_requires_weight_tolerance"
+        or OriginEvidenceField.TOTAL_WEIGHT in missing_fields
+    ):
+        fields.append(OriginEvidenceField.TOTAL_WEIGHT)
+    if (
+        criterion_result.reason_code
+        in {
+            "agricultural_tolerance_requires_heading_details",
+            "agricultural_tolerance_same_heading_only",
+        }
+        or OriginEvidenceField.INPUT_HS_CODES in missing_fields
+    ):
+        fields.append(OriginEvidenceField.INPUT_HS_CODES)
+    if (
+        criterion_result.reason_code
+        in {
+            "agricultural_tolerance_requires_heading_details",
+            "agricultural_tolerance_requires_process_details",
+            "agricultural_tolerance_same_heading_only",
+        }
+        or OriginEvidenceField.MANUFACTURING_NOTES in missing_fields
+    ):
+        fields.append(OriginEvidenceField.MANUFACTURING_NOTES)
+    if not fields and criterion_result.reason_code == "threshold_boundary_manual_review":
+        fields.append(OriginEvidenceField.MANUAL_LEGAL_REVIEW)
+    if OriginEvidenceField.MANUAL_LEGAL_REVIEW in missing_fields:
+        fields.append(OriginEvidenceField.MANUAL_LEGAL_REVIEW)
+    if not fields:
+        fields.extend(
+            [
+                OriginEvidenceField.EXW_VALUE,
+                OriginEvidenceField.MATERIAL_VALUES,
+            ]
+        )
+    return _dedupe_fields(fields)
 
 
 def _manufacturing_evidence_summary(request: OriginEvidenceChecklistRequest) -> str:
@@ -968,7 +1082,7 @@ def _prompt_for_field(
             "HS codes, and values."
         ),
         OriginEvidenceField.INPUT_HS_CODES: (
-            "Provide HS codes for every non-originating input material used in production."
+            "Provide HS codes/headings for every non-originating input material used in production."
         ),
         OriginEvidenceField.MATERIAL_VALUES: (
             "Provide values for all non-originating input materials on the same basis as EXW."
@@ -979,7 +1093,7 @@ def _prompt_for_field(
         ),
         OriginEvidenceField.MANUFACTURING_NOTES: (
             "Provide manufacturing notes showing processing steps, production location, "
-            "and whether operations go beyond minimal processing."
+            "specific agricultural processes, and whether operations go beyond minimal processing."
         ),
         OriginEvidenceField.SUPPLIER_DECLARATION: (
             "Provide supplier declarations for originating or cumulated input materials."
@@ -992,7 +1106,7 @@ def _prompt_for_field(
             "bill of lading or customs control certificate."
         ),
         OriginEvidenceField.MANUAL_LEGAL_REVIEW: (
-            "Route the unsupported product-specific rule to manual legal review."
+            "Route this origin requirement to manual legal review."
         ),
     }
     return prompts[field]

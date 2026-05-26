@@ -900,6 +900,17 @@ class ChapterToleranceInfo(BaseModel):
     notes: str = Field(
         default="", description="Regulatory reference or additional notes"
     )
+    rule_text: str = Field(
+        default="", description="Raw or normalized agreement tolerance text"
+    )
+    agricultural_chapters_permitted: bool = Field(
+        default=False,
+        description="Whether chapters 1-24 are explicitly permitted by the rule",
+    )
+    restriction: Literal["none", "same_heading_only"] = Field(
+        default="none",
+        description="Additional restriction such as same_heading_only",
+    )
 
 
 class ToleranceInfo(BaseModel):

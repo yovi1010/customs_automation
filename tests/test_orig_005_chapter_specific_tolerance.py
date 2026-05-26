@@ -179,16 +179,14 @@ class TestAgreementRulesChapterSpecific:
         assert rules is not None
         assert len(rules.tolerance.rules) > 0
 
-    def test_ceta_textile_is_value_based(self):
-        """CETA uses value-based tolerance even for textiles."""
+    def test_ceta_textile_has_no_default_value_tolerance(self):
+        """CETA textile chapters do not inherit generic value tolerance."""
         rules = get_agreement_rules("ceta")
         textile_rule = rules.tolerance.get_rule_for_chapter(55)
-        assert textile_rule is not None
-        assert textile_rule.type == "value_exw"
-        assert textile_rule.value == 10.0
+        assert textile_rule is None
 
     def test_gsp_standard_has_15_percent_tolerance(self):
-        """GSP Standard has 15% tolerance across all chapters."""
+        """GSP Standard has explicit agri/general tolerance without textile value default."""
         rules = get_agreement_rules("gsp_standard")
         # Check agriculture
         agri_rule = rules.tolerance.get_rule_for_chapter(10)
@@ -196,11 +194,10 @@ class TestAgreementRulesChapterSpecific:
         assert agri_rule.value == 15.0
         # Check textiles
         textile_rule = rules.tolerance.get_rule_for_chapter(55)
-        assert textile_rule is not None
-        assert textile_rule.value == 15.0
+        assert textile_rule is None
 
     def test_gsp_plus_has_15_percent_tolerance(self):
-        """GSP+ has 15% tolerance across all chapters."""
+        """GSP+ has explicit agri/general tolerance without textile value default."""
         rules = get_agreement_rules("gsp_plus")
         # Check agriculture
         agri_rule = rules.tolerance.get_rule_for_chapter(10)
@@ -208,11 +205,10 @@ class TestAgreementRulesChapterSpecific:
         assert agri_rule.value == 15.0
         # Check textiles
         textile_rule = rules.tolerance.get_rule_for_chapter(55)
-        assert textile_rule is not None
-        assert textile_rule.value == 15.0
+        assert textile_rule is None
 
     def test_gsp_eba_has_15_percent_tolerance(self):
-        """EBA has 15% tolerance across all chapters."""
+        """EBA has explicit agri/general tolerance without textile value default."""
         rules = get_agreement_rules("gsp_eba")
         # Check agriculture
         agri_rule = rules.tolerance.get_rule_for_chapter(10)
@@ -220,8 +216,15 @@ class TestAgreementRulesChapterSpecific:
         assert agri_rule.value == 15.0
         # Check textiles
         textile_rule = rules.tolerance.get_rule_for_chapter(55)
-        assert textile_rule is not None
-        assert textile_rule.value == 15.0
+        assert textile_rule is None
+
+    def test_uk_eu_agriculture_rule_has_same_heading_restriction(self):
+        """UK-EU chapter 20 tolerance carries the configured agri restriction."""
+        rules = get_agreement_rules("uk_eu")
+        agri_rule = rules.tolerance.get_rule_for_chapter(20)
+        assert agri_rule is not None
+        assert agri_rule.agricultural_chapters_permitted is True
+        assert agri_rule.restriction == "same_heading_only"
 
 
 # ---------------------------------------------------------------------------
@@ -364,6 +367,7 @@ class TestOriginEngineChapterSpecificTolerance:
             assert result.tolerance.applicable_rule is not None
             # Textile should be weight-based
             assert result.tolerance.applicable_rule.type == "weight"
+            assert result.tolerance.applicable_rule.rule_text
 
         asyncio.run(run_test())
 

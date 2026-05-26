@@ -21,6 +21,7 @@ def _material(
     hs_code: str | None,
     *,
     value: str | None = None,
+    weight_kg: str | None = None,
     origin_status: MaterialOriginStatus = MaterialOriginStatus.NON_ORIGINATING,
     origin_country: str | None = None,
     description: str = "component",
@@ -29,6 +30,7 @@ def _material(
         hs_code=hs_code,
         description=description,
         value=Decimal(value) if value is not None else None,
+        weight_kg=Decimal(weight_kg) if weight_kg is not None else None,
         origin_status=origin_status,
         origin_country=origin_country,
     )
@@ -260,3 +262,122 @@ def test_tolerance_rescue_marks_failed_base_psr_non_blocking() -> None:
     assert tolerance_item.blocking is True
     assert result.review_required is False
     assert result.can_claim_preference is True
+
+
+def test_textile_value_tolerance_checklist_requests_weight_evidence() -> None:
+    """Textile value-tolerance attempts ask for weight-based evidence."""
+
+    result = build_origin_evidence_checklist(
+        OriginEvidenceChecklistRequest(
+            evaluation_request=DeterministicOriginEvaluationRequest(
+                hs_code="610910",
+                rule_text="CTH.",
+                tolerance_percent=Decimal("10"),
+                tolerance_basis="value_exw",
+                bom_complete=True,
+                product_value=Decimal("100"),
+                materials=[_material("610990", value="5", description="shirt panel")],
+                manufacturing_operations=["substantial sewing"],
+            ),
+            proof_of_origin_available=True,
+            proof_of_origin_type="statement on origin",
+            direct_transport=True,
+        )
+    )
+
+    tolerance_item = _item(result.checklist_items, "psr:alt-1:tolerance")
+    assert tolerance_item.status == OriginEvidenceRequirementStatus.MISSING
+    assert tolerance_item.evidence_fields == [OriginEvidenceField.TOTAL_WEIGHT]
+    assert tolerance_item.missing_fields == [OriginEvidenceField.TOTAL_WEIGHT]
+    assert "weight-based textile tolerance" in tolerance_item.prompt
+    assert OriginEvidenceField.TOTAL_WEIGHT in _prompt_fields(result)
+
+
+def test_agricultural_tolerance_checklist_requests_process_and_heading_details() -> None:
+    """Agricultural exceptions surface heading and process evidence prompts."""
+
+    result = build_origin_evidence_checklist(
+        OriginEvidenceChecklistRequest(
+            evaluation_request=DeterministicOriginEvaluationRequest(
+                hs_code="200190",
+                rule_text="Manufacture from fresh vegetables.",
+                agreement_slug="uk_eu",
+                bom_complete=True,
+                product_value=Decimal("100"),
+                materials=[_material(None, value="5", description="prepared vegetables")],
+                manufacturing_operations=["substantial processing"],
+            ),
+            proof_of_origin_available=True,
+            proof_of_origin_type="statement on origin",
+            direct_transport=True,
+        )
+    )
+
+    tolerance_item = _item(result.checklist_items, "psr:alt-1:tolerance")
+    assert tolerance_item.status == OriginEvidenceRequirementStatus.MISSING
+    assert {
+        OriginEvidenceField.INPUT_HS_CODES,
+        OriginEvidenceField.MANUFACTURING_NOTES,
+    } <= set(tolerance_item.evidence_fields)
+    assert "agricultural processing details" in tolerance_item.prompt
+    assert {
+        OriginEvidenceField.INPUT_HS_CODES,
+        OriginEvidenceField.MANUFACTURING_NOTES,
+    } <= _prompt_fields(result)
+
+
+def test_explicit_agricultural_tolerance_without_agreement_requests_manual_review() -> None:
+    """Agreement-less agricultural tolerance requests are routed to legal review."""
+
+    result = build_origin_evidence_checklist(
+        OriginEvidenceChecklistRequest(
+            evaluation_request=DeterministicOriginEvaluationRequest(
+                hs_code="200190",
+                rule_text="Manufacture from fresh vegetables. Tolerance 10%.",
+                bom_complete=True,
+                product_value=Decimal("100"),
+                materials=[_material("200110", value="5", description="prepared vegetables")],
+                manufacturing_operations=["substantial processing"],
+            ),
+            proof_of_origin_available=True,
+            proof_of_origin_type="statement on origin",
+            direct_transport=True,
+        )
+    )
+
+    tolerance_item = _item(result.checklist_items, "psr:alt-1:tolerance")
+    assert tolerance_item.status == OriginEvidenceRequirementStatus.MISSING
+    assert tolerance_item.evidence_fields == [OriginEvidenceField.MANUAL_LEGAL_REVIEW]
+    assert tolerance_item.missing_fields == [OriginEvidenceField.MANUAL_LEGAL_REVIEW]
+    assert "agreement-specific agricultural tolerance rule" in tolerance_item.prompt
+    assert OriginEvidenceField.MANUAL_LEGAL_REVIEW in _prompt_fields(result)
+
+
+def test_boundary_review_checklist_routes_to_manual_legal_review() -> None:
+    """Threshold-boundary values produce a manual-review checklist action."""
+
+    result = build_origin_evidence_checklist(
+        OriginEvidenceChecklistRequest(
+            evaluation_request=DeterministicOriginEvaluationRequest(
+                hs_code="850110",
+                rule_text="MaxNOM 40 % (EXW).",
+                bom_complete=True,
+                product_value=Decimal("100"),
+                materials=[_material("850120", value="40")],
+                manufacturing_operations=["substantial production"],
+            ),
+            proof_of_origin_available=True,
+            proof_of_origin_type="statement on origin",
+            direct_transport=True,
+        )
+    )
+
+    max_nom_item = _item(
+        result.checklist_items,
+        "psr:alt-1:max_non_originating_materials",
+    )
+    assert max_nom_item.status == OriginEvidenceRequirementStatus.MISSING
+    assert max_nom_item.evidence_fields == [OriginEvidenceField.MANUAL_LEGAL_REVIEW]
+    assert max_nom_item.missing_fields == [OriginEvidenceField.MANUAL_LEGAL_REVIEW]
+    assert "manual legal review" in max_nom_item.prompt
+    assert OriginEvidenceField.MANUAL_LEGAL_REVIEW in _prompt_fields(result)
