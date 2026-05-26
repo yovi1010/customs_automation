@@ -111,9 +111,7 @@ class TreatyMetadataFixture(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     slug: str
-    display_name: str = Field(
-        validation_alias=AliasChoices("display_name", "name", "title")
-    )
+    display_name: str = Field(validation_alias=AliasChoices("display_name", "name", "title"))
     parties: list[str] = Field(default_factory=list)
     scheme_type: str | None = "preferential"
     effective_from: str | None = None
@@ -135,9 +133,7 @@ class TreatyArticleFixture(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    article_number: str = Field(
-        validation_alias=AliasChoices("article_number", "article", "number")
-    )
+    article_number: str = Field(validation_alias=AliasChoices("article_number", "article", "number"))
     title: str = ""
     text: str
     citation_anchor: str | None = Field(
@@ -220,9 +216,7 @@ class OriginTreatyFixture(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    metadata: TreatyMetadataFixture = Field(
-        validation_alias=AliasChoices("metadata", "agreement")
-    )
+    metadata: TreatyMetadataFixture = Field(validation_alias=AliasChoices("metadata", "agreement"))
     articles: list[TreatyArticleFixture] = Field(default_factory=list)
     psr_rules: list[TreatyPsrFixture] = Field(
         default_factory=list,
@@ -720,14 +714,15 @@ def build_agreement_coverage_report(
                 source.effective_to or record.metadata.effective_to,
             ),
             confidence=1.0,
+            legal_weight="binding_law",
+            corpus_version=content_manifest_version or None,
+            valid_from=source.effective_from or record.metadata.effective_from,
+            valid_to=source.effective_to or record.metadata.effective_to,
         )
         if source is not None and (source.url_or_path or source.title)
         else None
     )
-    warnings = [
-        f"Missing treaty content category: {category}"
-        for category in record.coverage.missing_categories
-    ]
+    warnings = [f"Missing treaty content category: {category}" for category in record.coverage.missing_categories]
     return AgreementCoverageReport(
         agreement_slug=record.metadata.slug,
         display_name=record.metadata.display_name,
@@ -801,21 +796,13 @@ def build_origin_treaty_quality_report(
     counts = {
         "agreements": len(records),
         "full_coverage": sum(1 for report in coverage_reports if report.status == "full"),
-        "partial_coverage": sum(
-            1 for report in coverage_reports if report.status == "partial"
-        ),
-        "metadata_only": sum(
-            1 for report in coverage_reports if report.status == "metadata-only"
-        ),
-        "missing_coverage": sum(
-            1 for report in coverage_reports if report.status == "missing"
-        ),
+        "partial_coverage": sum(1 for report in coverage_reports if report.status == "partial"),
+        "metadata_only": sum(1 for report in coverage_reports if report.status == "metadata-only"),
+        "missing_coverage": sum(1 for report in coverage_reports if report.status == "missing"),
         "articles": sum(len(record.articles) for record in records),
         "psr_rules": sum(len(record.psr_rules) for record in records),
         "core_rules": sum(len(record.core_rules) for record in records),
-        "quality_gate_failures": sum(
-            1 for issue in issues if issue.metadata.get("quality_gate") is True
-        ),
+        "quality_gate_failures": sum(1 for issue in issues if issue.metadata.get("quality_gate") is True),
     }
     return ContentQualityReport(
         source_family="origin_treaty",
@@ -914,24 +901,14 @@ def _fixtures_from_payload(payload: object) -> list[OriginTreatyFixture]:
     if isinstance(payload, dict):
         if isinstance(payload.get("agreements"), list):
             return [
-                OriginTreatyFixture.model_validate(item)
-                for item in payload["agreements"]
-                if isinstance(item, dict)
+                OriginTreatyFixture.model_validate(item) for item in payload["agreements"] if isinstance(item, dict)
             ]
         if isinstance(payload.get("records"), list):
-            return [
-                OriginTreatyFixture.model_validate(item)
-                for item in payload["records"]
-                if isinstance(item, dict)
-            ]
+            return [OriginTreatyFixture.model_validate(item) for item in payload["records"] if isinstance(item, dict)]
         return [OriginTreatyFixture.model_validate(payload)]
 
     if isinstance(payload, list):
-        return [
-            OriginTreatyFixture.model_validate(item)
-            for item in payload
-            if isinstance(item, dict)
-        ]
+        return [OriginTreatyFixture.model_validate(item) for item in payload if isinstance(item, dict)]
     return []
 
 
@@ -1306,10 +1283,7 @@ def _build_quality_gate_issues(
                 source_family="origin_treaty",
                 source_key=coverage.citations[0].url_or_path if coverage.citations else "",
                 code=coverage.agreement_slug,
-                message=(
-                    "Agreement coverage does not meet the required "
-                    f"{minimum_coverage_status} gate"
-                ),
+                message=(f"Agreement coverage does not meet the required {minimum_coverage_status} gate"),
                 metadata={
                     "quality_gate": True,
                     "required_status": minimum_coverage_status,
@@ -1344,16 +1318,9 @@ def _normalize_psr_rule(rule: TreatyPsrFixture) -> NormalizedTreatyPsrRule:
 def _serialize_origin_treaty_record(record: NormalizedOriginTreaty) -> dict[str, object]:
     return {
         "metadata": record.metadata.model_dump(mode="json", exclude_none=True),
-        "articles": [
-            article.model_dump(mode="json", exclude_none=True)
-            for article in record.articles
-        ],
-        "psr_rules": [
-            rule.model_dump(mode="json", exclude_none=True) for rule in record.psr_rules
-        ],
-        "core_rules": [
-            rule.model_dump(mode="json", exclude_none=True) for rule in record.core_rules
-        ],
+        "articles": [article.model_dump(mode="json", exclude_none=True) for article in record.articles],
+        "psr_rules": [rule.model_dump(mode="json", exclude_none=True) for rule in record.psr_rules],
+        "core_rules": [rule.model_dump(mode="json", exclude_none=True) for rule in record.core_rules],
         "coverage": record.coverage.model_dump(mode="json"),
         "aliases": record.aliases,
     }

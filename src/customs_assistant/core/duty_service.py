@@ -183,7 +183,7 @@ class TaricDutyService:
         return DutyResult(
             rate=rate,
             warnings=warnings,
-            measure_risks=_warnings_to_measure_risks(warnings),
+            measure_risks=_warnings_to_measure_risks(warnings, code=taric_code),
             duty_expression=duty_expression,
         )
 
@@ -220,7 +220,7 @@ class TaricDutyService:
         """
 
         warnings = await self.get_regulatory_warnings(taric_code, origin_country)
-        return _warnings_to_measure_risks(warnings)
+        return _warnings_to_measure_risks(warnings, code=taric_code)
 
     async def _fetch_regulatory_warnings(
         self, taric_code: str, origin_country: str
@@ -449,6 +449,10 @@ class TaricDutyService:
                 metadata = {
                     "description": _find_text(measure, "description") or _find_text(measure, "measureDescription"),
                     "origin_country": origin_country,
+                    "additional_code_type_id": _find_text(measure, "additionalCodeTypeId")
+                    or _find_text(measure, "additional_code_type_id"),
+                    "additional_code_description": _find_text(measure, "additionalCodeDescription")
+                    or _find_text(measure, "additional_code_description"),
                     "duty_expression": duty_expression,
                     "quota_order_number": quota_order_number,
                     "document_code": document_code,
@@ -555,8 +559,13 @@ class TaricDutyService:
         Check if the TARIC code exists in the database by checking for measures.
         Using goodsMeasForWs is more reliable than goodsDescrForWs for validation.
         """
-        # Ensure 10 digits for API call
-        check_code = taric_code.ljust(10, "0")
+        check_code = "".join(character for character in taric_code if character.isdigit())
+        if len(check_code) != 10:
+            logger.warning(
+                "TARIC existence check requires an exact 10-digit code; got '%s'",
+                taric_code,
+            )
+            return False
 
         # We need a valid country context for measures, usually generic 'US' or 'CN' works to see if code is valid
         origin_country = "US"
@@ -766,6 +775,8 @@ def _resolve_measure_type_id(value: int | None, label: str | None) -> int | None
 
 def _warnings_to_measure_risks(
     warnings: list[RegulatoryWarning],
+    *,
+    code: str | None = None,
 ) -> list[TaricMeasureRisk]:
     """Convert regulatory warnings into structured declaration risks.
 
@@ -790,6 +801,8 @@ def _warnings_to_measure_risks(
     ] = set()
     for warning in warnings:
         risk = warning.to_measure_risk()
+        if code and risk.code is None:
+            risk.code = code
         key = (
             risk.measure_type_id,
             risk.label,

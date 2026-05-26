@@ -1,5 +1,6 @@
 """Tests for shared customs content and workflow contracts."""
 
+from datetime import date, datetime
 from decimal import Decimal
 
 from customs_assistant.core.models import (
@@ -59,6 +60,36 @@ def test_taric_measure_risk_contract_groups_review_requirements() -> None:
         "manual_signoff",
     ]
     assert risk.citations[0].citation == "OJ L 2026/123"
+
+
+def test_citation_legal_weight_and_corpus_metadata_validate() -> None:
+    """CA-P1-018: Citation model carries legal weight and corpus metadata."""
+
+    citation = Citation(
+        source_type="ucc_regulation",
+        title="Union Customs Code Article 70",
+        citation="Article 70",
+        corpus_version="regulatory-2026-05-01",
+        retrieved_at=datetime(2026, 5, 1, 12, 0),
+        valid_from=date(2016, 5, 1),
+    )
+
+    assert citation.legal_weight == "binding_law"
+    assert citation.corpus_version == "regulatory-2026-05-01"
+    assert citation.retrieved_at == datetime(2026, 5, 1, 12, 0)
+    assert citation.valid_from == date(2016, 5, 1)
+
+
+def test_citation_source_type_maps_to_non_authority_weight() -> None:
+    """CA-P1-018: Model similarity sources are explicitly tentative."""
+
+    citation = Citation(
+        source_type="model_similarity",
+        title="Similarity match",
+        citation="neighbor-1",
+    )
+
+    assert citation.legal_weight == "llm_inferred"
 
 
 def test_regulatory_warning_converts_to_measure_risk_contract() -> None:

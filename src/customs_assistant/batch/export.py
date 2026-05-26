@@ -51,6 +51,18 @@ def _first_bool(*values: bool | None) -> bool | None:
     return None
 
 
+def _additional_code_text(item: ProcessedLineItem) -> str:
+    """Return reviewer-supplied or structured additional TARIC codes."""
+
+    legacy = _first_text(
+        item.regulatory_additional_taric_code,
+        item.additional_taric_code,
+    )
+    if legacy:
+        return legacy
+    return "; ".join(additional_code.code for additional_code in item.additional_codes)
+
+
 def _regulatory_review_labels(item: ProcessedLineItem) -> str:
     """Render required regulatory reviewer fields for the audit sheet."""
     return "; ".join(
@@ -226,10 +238,7 @@ def _audit_rows(items: list[ProcessedLineItem]) -> list[dict]:
             "Regulatory Review Required": _regulatory_review_labels(item),
             "Regulatory Review Missing Fields": _missing_regulatory_review_labels(item),
             "Manufacturer": _first_text(item.regulatory_manufacturer, item.manufacturer_name),
-            "Additional TARIC Code": _first_text(
-                item.regulatory_additional_taric_code,
-                item.additional_taric_code,
-            ),
+            "Additional TARIC Code": _additional_code_text(item),
             "Proof/Licence Present": _yes_no(
                 _first_bool(
                     item.regulatory_proof_or_licence_present,

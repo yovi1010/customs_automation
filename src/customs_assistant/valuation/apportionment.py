@@ -12,12 +12,13 @@ to the first line(s) to prevent accumulation error.
 """
 
 import logging
-from decimal import ROUND_HALF_UP, Decimal, getcontext
+from decimal import ROUND_FLOOR, Decimal, getcontext
 
 logger = logging.getLogger(__name__)
 
 # Use sufficient precision for division
 getcontext().prec = 28
+_CENT = Decimal("0.01")
 
 
 class ApportionmentLine:
@@ -61,9 +62,7 @@ def apportion_by_weight(
     weights: list[Decimal] = []
     for i, line in enumerate(lines):
         if line.gross_weight is None:
-            raise ValueError(
-                f"Line {i} has no gross_weight — cannot apportion by weight"
-            )
+            raise ValueError(f"Line {i} has no gross_weight — cannot apportion by weight")
         if line.gross_weight < 0:
             raise ValueError(f"Line {i} has negative gross_weight: {line.gross_weight}")
         weights.append(line.gross_weight)
@@ -99,9 +98,7 @@ def apportion_by_value(
     values: list[Decimal] = []
     for i, line in enumerate(lines):
         if line.line_value is None:
-            raise ValueError(
-                f"Line {i} has no line_value — cannot apportion by value"
-            )
+            raise ValueError(f"Line {i} has no line_value — cannot apportion by value")
         if line.line_value < 0:
             raise ValueError(f"Line {i} has negative line_value: {line.line_value}")
         values.append(line.line_value)
@@ -128,24 +125,18 @@ def apportion_auto(
         (apportioned_amounts, method_name) where method_name is
         ``"weight"`` or ``"value"``.
     """
-    all_have_weight = all(
-        line.gross_weight is not None and line.gross_weight > 0 for line in lines
-    )
+    all_have_weight = all(line.gross_weight is not None and line.gross_weight > 0 for line in lines)
     if all_have_weight:
         try:
             return apportion_by_weight(lines, total_amount), "weight"
         except ValueError:
             logger.warning("Weight apportionment failed, falling back to value")
 
-    all_have_value = all(
-        line.line_value is not None and line.line_value > 0 for line in lines
-    )
+    all_have_value = all(line.line_value is not None and line.line_value > 0 for line in lines)
     if all_have_value:
         return apportion_by_value(lines, total_amount), "value"
 
-    raise ValueError(
-        "Cannot apportion: some lines lack both gross_weight and line_value"
-    )
+    raise ValueError("Cannot apportion: some lines lack both gross_weight and line_value")
 
 
 def _distribute(
@@ -155,28 +146,69 @@ def _distribute(
 ) -> list[Decimal]:
     """Distribute *total_amount* proportional to *shares*.
 
-    Uses ROUND_HALF_UP and allocates rounding remainder to the first
-    lines to ensure the result sums exactly to *total_amount*.
+    Uses largest-remainder allocation so rounded line amounts sum exactly to
+    *total_amount* while preserving proportional shares before rounding.
     """
-    result: list[Decimal] = []
-    allocated = Decimal("0")
 
-    for share in shares:
-        proportion = share / total_share
-        amount = (total_amount * proportion).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
-        result.append(amount)
-        allocated += amount
+    return allocate_largest_remainder(
+        shares,
+        total_amount,
+        total_share=total_share,
+    )
 
-    # Distribute rounding remainder to first line(s)
-    remainder = total_amount - allocated
-    idx = 0
-    while remainder != Decimal("0") and idx < len(result):
-        penny = Decimal("0.01") if remainder > 0 else Decimal("-0.01")
-        result[idx] += penny
-        allocated += penny
-        remainder = total_amount - allocated
-        idx += 1
+
+def allocate_largest_remainder(
+    shares: list[Decimal],
+    total_amount: Decimal,
+    *,
+    total_share: Decimal | None = None,
+    precision: Decimal = _CENT,
+) -> list[Decimal]:
+    """Allocate a Decimal amount exactly using largest remainders.
+
+    Args:
+        shares: Non-negative proportional shares for each output line.
+        total_amount: Total amount to allocate.
+        total_share: Optional precomputed sum of shares.
+        precision: Currency precision, normally one cent.
+
+    Returns:
+        Rounded allocations whose sum equals ``total_amount`` rounded to
+        ``precision``.
+
+    Raises:
+        ValueError: If shares are invalid or precision is not positive.
+    """
+
+    if precision <= 0:
+        raise ValueError("precision must be positive")
+    if not shares:
+        return []
+    if any(share < 0 for share in shares):
+        raise ValueError("shares must be non-negative")
+
+    share_total = total_share if total_share is not None else sum(shares, Decimal("0"))
+    if share_total <= 0:
+        raise ValueError(f"Total share is zero or negative: {share_total}")
+
+    rounded_total = total_amount.quantize(precision)
+    exact_amounts = [(rounded_total * share) / share_total for share in shares]
+    floors: list[Decimal] = []
+    remainders: list[tuple[Decimal, int]] = []
+
+    for index, exact in enumerate(exact_amounts):
+        floor_units = (exact / precision).to_integral_value(rounding=ROUND_FLOOR)
+        floor_amount = floor_units * precision
+        floors.append(floor_amount)
+        remainders.append((exact - floor_amount, index))
+
+    allocated = sum(floors, Decimal("0"))
+    remainder_units = int(((rounded_total - allocated) / precision).to_integral_value())
+    if remainder_units < 0:
+        raise ValueError("largest-remainder allocation produced a negative remainder")
+
+    result = list(floors)
+    for _remainder, index in sorted(remainders, key=lambda item: (-item[0], item[1]))[:remainder_units]:
+        result[index] += precision
 
     return result

@@ -18,6 +18,7 @@ from customs_assistant.core.models import (
     ECJRuling,
     ReviewFieldKey,
     ReviewSeverity,
+    TaricAdditionalCode,
     TaricMeasureRisk,
     TaricRiskCategory,
 )
@@ -123,6 +124,7 @@ class CandidateRegulatoryExposure(BaseModel):
         blocking: Whether any risk blocks confirmation without review.
         summary: Compact reviewer-facing exposure summary.
         risks: Structured TARIC risks behind the summary.
+        additional_codes: Separate TARIC additional codes surfaced by the risks.
 
     Returns:
         A validated exposure summary.
@@ -138,6 +140,7 @@ class CandidateRegulatoryExposure(BaseModel):
     blocking: bool = False
     summary: str = "No regulatory exposure surfaced."
     risks: list[TaricMeasureRisk] = Field(default_factory=list)
+    additional_codes: list[TaricAdditionalCode] = Field(default_factory=list)
 
 
 class CandidateEvidenceContext(BaseModel):
@@ -459,6 +462,8 @@ def summarize_regulatory_exposure(
     review_fields: list[ReviewFieldKey] = []
     highest_severity: ReviewSeverity = "info"
     blocking = False
+    additional_codes: list[TaricAdditionalCode] = []
+    seen_additional_codes: set[tuple[str, str]] = set()
     for risk in measure_risks:
         if risk.risk_category not in categories:
             categories.append(risk.risk_category)
@@ -467,6 +472,12 @@ def summarize_regulatory_exposure(
                 review_fields.append(field)
         highest_severity = _higher_severity(highest_severity, risk.severity)
         blocking = blocking or risk.severity == "blocked"
+        for additional_code in _additional_codes_for_risk(risk):
+            key = (additional_code.code, str(additional_code.measure_id or ""))
+            if key in seen_additional_codes:
+                continue
+            seen_additional_codes.add(key)
+            additional_codes.append(additional_code)
 
     return CandidateRegulatoryExposure(
         risk_count=len(measure_risks),
@@ -476,6 +487,7 @@ def summarize_regulatory_exposure(
         blocking=blocking,
         summary=_exposure_summary(categories, highest_severity, len(measure_risks)),
         risks=list(measure_risks),
+        additional_codes=additional_codes,
     )
 
 
@@ -594,3 +606,24 @@ def _exposure_summary(
         return "No regulatory exposure surfaced."
     category_text = ", ".join(category.replace("_", "/") for category in categories)
     return f"{risk_count} regulatory exposure(s): {category_text}. Highest severity: {highest_severity}."
+
+
+def _additional_codes_for_risk(risk: TaricMeasureRisk) -> list[TaricAdditionalCode]:
+    if risk.additional_codes:
+        return list(risk.additional_codes)
+    requirement = risk.additional_code
+    if requirement is None or not requirement.additional_code:
+        return []
+    try:
+        return [
+            TaricAdditionalCode(
+                code=requirement.additional_code,
+                type="add_cvd" if risk.risk_category == "add_cvd" else "other",
+                measure_id=risk.measure_type_id,
+                description=requirement.description or "",
+                required=requirement.required,
+                source_citation=requirement.citation,
+            )
+        ]
+    except ValueError:
+        return []

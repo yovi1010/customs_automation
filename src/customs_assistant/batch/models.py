@@ -14,6 +14,7 @@ from customs_assistant.core.models import (
     Alternative,
     ConfidenceLevel,
     ECJRuling,
+    TaricAdditionalCode,
     TaricMeasureRisk,
     ValuationCascadeReview,
 )
@@ -124,6 +125,7 @@ def _risk_requires_additional_code(risk: TaricMeasureRisk) -> bool:
                 or bool(risk.additional_code.manufacturer_name)
             )
         )
+        or any(additional_code.required for additional_code in risk.additional_codes)
     )
 
 
@@ -457,6 +459,7 @@ class ProcessedLineItem(BaseModel):
     regulatory_measure_type_ids: list[int] = Field(default_factory=list)
     regulatory_warnings: list[str] = Field(default_factory=list)
     measure_risks: list[TaricMeasureRisk] = Field(default_factory=list)
+    additional_codes: list[TaricAdditionalCode] = Field(default_factory=list)
     regulatory_citations: list[str] = Field(default_factory=list)
     # Legacy names kept while valuation and older exports migrate to regulatory_*.
     manufacturer_name: str | None = None

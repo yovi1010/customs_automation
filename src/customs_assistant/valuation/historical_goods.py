@@ -24,6 +24,16 @@ _QUANTITY_MISMATCH_WARNING = (
     "Manual adjustment based on published price lists is required."
 )
 
+
+def _is_unknown_country(value: str | None) -> bool:
+    """Return True when a country value is a missing-data placeholder."""
+
+    if value is None:
+        return False
+    normalized = value.strip().lower()
+    return normalized in {"unknown", "none", "null", "n/a", "na"}
+
+
 class HistoricalGoodsRepository:
     """
     Repository for historical goods valuation data.
@@ -32,7 +42,8 @@ class HistoricalGoodsRepository:
     Thread safety is ensured by creating a new SQLite connection for each operation
     (avoiding shared connections across threads).
     """
-    def __init__(self, db_path: str = None):
+
+    def __init__(self, db_path: str | None = None):
         if db_path is None:
             # Use configured data path
             data_path = get_config().data_path
@@ -70,7 +81,9 @@ class HistoricalGoodsRepository:
 
             # Create indices for faster searches
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_historical_goods_taric ON historical_goods(taric_code)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_historical_goods_country ON historical_goods(country_of_origin)")
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_historical_goods_country ON historical_goods(country_of_origin)"
+            )
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_historical_goods_date ON historical_goods(export_date)")
             conn.commit()
 
@@ -97,7 +110,8 @@ class HistoricalGoodsRepository:
     def _add_record_sync(self, record: HistoricalGoodRecord) -> str:
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
-            cursor.execute("""
+            cursor.execute(
+                """
                 INSERT INTO historical_goods (
                     id, taric_code, description, country_of_origin,
                     physical_characteristics, quality_grade, brand_reputation,
@@ -105,24 +119,26 @@ class HistoricalGoodsRepository:
                     customs_value_eur, valuation_method_used, source,
                     commercially_interchangeable, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                record.id,
-                record.taric_code,
-                record.description,
-                record.country_of_origin,
-                record.physical_characteristics,
-                record.quality_grade,
-                record.brand_reputation,
-                record.export_date.isoformat(),
-                record.commercial_level,
-                str(record.quantity),
-                record.unit,
-                str(record.customs_value_eur),
-                record.valuation_method_used,
-                record.source,
-                1 if record.commercially_interchangeable else 0,
-                record.created_at.isoformat()
-            ))
+            """,
+                (
+                    record.id,
+                    record.taric_code,
+                    record.description,
+                    record.country_of_origin,
+                    record.physical_characteristics,
+                    record.quality_grade,
+                    record.brand_reputation,
+                    record.export_date.isoformat(),
+                    record.commercial_level,
+                    str(record.quantity),
+                    record.unit,
+                    str(record.customs_value_eur),
+                    record.valuation_method_used,
+                    record.source,
+                    1 if record.commercially_interchangeable else 0,
+                    record.created_at.isoformat(),
+                ),
+            )
             conn.commit()
         return record.id
 
@@ -143,13 +159,17 @@ class HistoricalGoodsRepository:
             valuation_method_used=row[12],
             source=row[13],
             commercially_interchangeable=bool(row[14]),
-            created_at=datetime.fromisoformat(row[15])
+            created_at=datetime.fromisoformat(row[15]),
         )
 
     async def find_identical(self, criteria: IdenticalGoodsCriteria) -> MethodBResult | None:
         return await asyncio.to_thread(self._find_identical_sync, criteria)
 
     def _find_identical_sync(self, criteria: IdenticalGoodsCriteria) -> MethodBResult | None:
+        if _is_unknown_country(criteria.country_of_origin):
+            logger.warning("Method B historical lookup blocked for Unknown country_of_origin.")
+            return None
+
         # Normalize unit on read
         normalized_unit, unit_warning = normalize_unit(criteria.unit)
 
@@ -173,12 +193,14 @@ class HistoricalGoodsRepository:
                 AND (unit = ? OR UPPER(unit) = UPPER(?))
                 AND export_date BETWEEN ? AND ?
             """
-            params.extend([
-                normalized_unit,
-                criteria.unit,
-                criteria.export_date_start.isoformat(),
-                criteria.export_date_end.isoformat()
-            ])
+            params.extend(
+                [
+                    normalized_unit,
+                    criteria.unit,
+                    criteria.export_date_start.isoformat(),
+                    criteria.export_date_end.isoformat(),
+                ]
+            )
 
             cursor.execute(query, params)
             rows = cursor.fetchall()
@@ -195,14 +217,12 @@ class HistoricalGoodsRepository:
         for record in records:
             if min_value is None or record.customs_value_eur < min_value:
                 min_value = record.customs_value_eur
-                mismatch_warning = self._check_quantity_mismatch(
-                    record.quantity, criteria.quantity, threshold
-                )
+                mismatch_warning = self._check_quantity_mismatch(record.quantity, criteria.quantity, threshold)
                 best_result = MethodBResult(
                     matched_record=record,
                     adjusted_value_eur=record.customs_value_eur,
                     quantity_mismatch_warning=mismatch_warning,
-                    unit_normalization_warning=unit_warning
+                    unit_normalization_warning=unit_warning,
                 )
 
         return best_result
@@ -211,6 +231,10 @@ class HistoricalGoodsRepository:
         return await asyncio.to_thread(self._find_similar_sync, criteria)
 
     def _find_similar_sync(self, criteria: SimilarGoodsCriteria) -> MethodCResult | None:
+        if _is_unknown_country(criteria.country_of_origin):
+            logger.warning("Method C historical lookup blocked for Unknown country_of_origin.")
+            return None
+
         # Relaxed matching: same HS chapter (first 4 digits)
         hs_chapter = criteria.taric_code[:4]
 
@@ -237,12 +261,14 @@ class HistoricalGoodsRepository:
                 AND (unit = ? OR UPPER(unit) = UPPER(?))
                 AND export_date BETWEEN ? AND ?
             """
-            params.extend([
-                normalized_unit,
-                criteria.unit,
-                criteria.export_date_start.isoformat(),
-                criteria.export_date_end.isoformat()
-            ])
+            params.extend(
+                [
+                    normalized_unit,
+                    criteria.unit,
+                    criteria.export_date_start.isoformat(),
+                    criteria.export_date_end.isoformat(),
+                ]
+            )
 
             if criteria.commercially_interchangeable:
                 query += " AND commercially_interchangeable = 1"
@@ -262,14 +288,12 @@ class HistoricalGoodsRepository:
         for record in records:
             if min_value is None or record.customs_value_eur < min_value:
                 min_value = record.customs_value_eur
-                mismatch_warning = self._check_quantity_mismatch(
-                    record.quantity, criteria.quantity, threshold
-                )
+                mismatch_warning = self._check_quantity_mismatch(record.quantity, criteria.quantity, threshold)
                 best_result = MethodCResult(
                     matched_record=record,
                     adjusted_value_eur=record.customs_value_eur,
                     quantity_mismatch_warning=mismatch_warning,
-                    unit_normalization_warning=unit_warning
+                    unit_normalization_warning=unit_warning,
                 )
 
         return best_result

@@ -60,6 +60,16 @@ class OriginSubStage(StrEnum):
     DETERMINE = "determine"
 
 
+CitationLegalWeight: TypeAlias = Literal[
+    "binding_law",
+    "binding_user_bti",
+    "persuasive_precedent",
+    "document_evidence",
+    "llm_inferred",
+    "unknown",
+]
+
+
 class ValuationSubStage(StrEnum):
     """Sub-stages for conversational valuation."""
 
@@ -88,6 +98,11 @@ class Citation(BaseModel):
         effective_date: Effective date or date range text.
         excerpt: Short supporting excerpt.
         confidence: Retrieval/source confidence from 0.0 to 1.0.
+        legal_weight: Legal authority band for the citation.
+        corpus_version: Corpus or retrieval bundle version for this citation.
+        retrieved_at: Timestamp when the citation was retrieved.
+        valid_from: First validity date, when known.
+        valid_to: Final validity date, when known.
     """
 
     source_type: str
@@ -97,6 +112,53 @@ class Citation(BaseModel):
     effective_date: str | None = None
     excerpt: str = ""
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    legal_weight: CitationLegalWeight = "unknown"
+    corpus_version: str | None = None
+    retrieved_at: datetime | None = None
+    valid_from: date | None = None
+    valid_to: date | None = None
+
+    @model_validator(mode="after")
+    def _derive_legal_weight(self) -> Self:
+        """Derive a legal-weight band from source type when omitted.
+
+        Args:
+            None.
+
+        Returns:
+            Citation with a legal-weight band filled where source type is known.
+
+        Raises:
+            None.
+        """
+
+        if self.legal_weight != "unknown":
+            return self
+
+        source = self.source_type.strip().lower().replace("-", "_")
+        if any(
+            token in source
+            for token in (
+                "ucc",
+                "regulation",
+                "taric_measure",
+                "origin_treaty",
+                "origin_psr",
+                "cjeu",
+                "ecj",
+                "court",
+            )
+        ):
+            self.legal_weight = "binding_law"
+        elif source in {"own_bti", "binding_user_bti", "user_bti"}:
+            self.legal_weight = "binding_user_bti"
+        elif "bti" in source or "precedent" in source:
+            self.legal_weight = "persuasive_precedent"
+        elif any(token in source for token in ("document", "invoice", "ocr", "extracted")):
+            self.legal_weight = "document_evidence"
+        elif any(token in source for token in ("llm", "model", "similarity", "inferred")):
+            self.legal_weight = "llm_inferred"
+        return self
 
 
 CustomsMetadataValue: TypeAlias = str | int | float | bool | None | list[object] | dict[str, object]
@@ -147,6 +209,7 @@ TaricRiskCategory: TypeAlias = Literal[
     "additional_code",
     "other",
 ]
+TaricAdditionalCodeType: TypeAlias = Literal["add_cvd", "safeguard", "quota", "suspension", "other"]
 ContentCoverageStatus: TypeAlias = Literal["full", "partial", "metadata-only", "missing"]
 BTIBindingStatus: TypeAlias = Literal[
     "binding_on_user",
@@ -277,6 +340,54 @@ class AdditionalCodeRequirement(BaseModel):
     citation: Citation | None = None
 
 
+class TaricAdditionalCode(BaseModel):
+    """Separate 4-character TARIC additional code required by a measure.
+
+    Args:
+        code: Four-character additional TARIC code, such as A999 or 1234.
+        type: Measure family requiring the additional code.
+        measure_id: TARIC measure type or measure identifier, when known.
+        description: Human-readable additional-code or manufacturer description.
+        required: Whether the declaration line must confirm this code.
+        source_citation: Source citation supporting the requirement.
+        conditions: Measure conditions tied to the additional code.
+
+    Returns:
+        A validated TARIC additional-code contract.
+
+    Raises:
+        ValueError: If ``code`` is not exactly four alphanumeric characters.
+    """
+
+    code: str
+    type: TaricAdditionalCodeType = "other"
+    measure_id: str | int | None = None
+    description: str = ""
+    required: bool = False
+    source_citation: Citation | None = None
+    conditions: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _normalize_code(self) -> Self:
+        """Normalize and validate the four-character additional code.
+
+        Args:
+            None.
+
+        Returns:
+            The validated model instance.
+
+        Raises:
+            ValueError: If the code is not four alphanumeric characters.
+        """
+
+        normalized = str(self.code).strip().upper().replace(" ", "")
+        if len(normalized) != 4 or not normalized.isalnum():
+            raise ValueError("TARIC additional code must be exactly 4 alphanumeric characters")
+        self.code = normalized
+        return self
+
+
 class QuotaExposure(BaseModel):
     """Quota exposure and declaration evidence requirement.
 
@@ -342,6 +453,7 @@ class TaricMeasureRisk(BaseModel):
         regulation_oj_ref: Official Journal reference.
         source_url: Official source URL.
         additional_code: Additional-code/manufacturer requirement.
+        additional_codes: Separate 4-character TARIC additional codes surfaced by the measure.
         quota: Quota exposure details.
         licence_or_restriction: Licence, proof, or restriction requirement.
         review_fields: Stable fields that reviewer UI/export layers should collect.
@@ -362,6 +474,7 @@ class TaricMeasureRisk(BaseModel):
     regulation_oj_ref: str | None = None
     source_url: str | None = None
     additional_code: AdditionalCodeRequirement | None = None
+    additional_codes: list[TaricAdditionalCode] = Field(default_factory=list)
     quota: QuotaExposure | None = None
     licence_or_restriction: LicenceOrRestrictionRequirement | None = None
     review_fields: list[ReviewFieldKey] = Field(default_factory=list)
@@ -537,9 +650,7 @@ class Item(BaseModel):
     taric_code: str | None = None  # Expected for valuation
     image_base64: str | None = None  # Optional product image
     language: str | None = None  # Language for response (e.g., "en", "bg")
-    additional_context: str | None = (
-        None  # Supporting doc context (material specs, intended use, etc.)
-    )
+    additional_context: str | None = None  # Supporting doc context (material specs, intended use, etc.)
 
 
 class Alternative(BaseModel):
@@ -557,9 +668,7 @@ class ClassificationResult(BaseModel):
     taric_code_formatted: str = Field(..., description="Formatted: XXXX.XX.XX.XX")
     description: str = Field(..., description="Official code description")
     confidence: ConfidenceLevel
-    confidence_reasoning: str | None = Field(
-        default=None, description="Why this confidence level was chosen"
-    )
+    confidence_reasoning: str | None = Field(default=None, description="Why this confidence level was chosen")
     reasoning: str = Field(..., description="Step-by-step reasoning citing legal notes")
     alternatives: list[Alternative] = Field(default_factory=list)
     legal_notes_used: list[str] = Field(default_factory=list)
@@ -598,8 +707,24 @@ class ClassificationResult(BaseModel):
         default_factory=list,
         description="Structured TARIC risk contracts for ADD/CVD, quotas, and restrictions",
     )
+    additional_codes: list[TaricAdditionalCode] = Field(
+        default_factory=list,
+        description="Separate 4-character TARIC additional codes required by measures",
+    )
     needs_clarification: bool = False
     clarification_question: str | None = None
+    gir_rule_applied: str | None = Field(
+        default=None,
+        description="GIR rule that ultimately resolved the classification",
+    )
+    essential_character_factors: list[str] = Field(
+        default_factory=list,
+        description="GIR 3(b) factor analysis for composite goods and sets",
+    )
+    debug_metadata: dict[str, CustomsMetadataValue] = Field(
+        default_factory=dict,
+        description="Internal parser/refinement diagnostics for audit debugging",
+    )
 
     # Lineage / audit fields (MVP-107)
     decision_id: str = Field(default="", description="Stable audit decision identifier")
@@ -682,10 +807,11 @@ class BTIDecision(BaseModel):
 
         today = date.today()
         status_text = (self.status or "").strip().lower()
-        expired = (
-            self.valid_to is not None
-            and self.valid_to < today
-        ) or status_text in {"expired", "invalid", "not valid"}
+        expired = (self.valid_to is not None and self.valid_to < today) or status_text in {
+            "expired",
+            "invalid",
+            "not valid",
+        }
         not_yet_valid = self.valid_from is not None and self.valid_from > today
         valid_now = status_text == "valid" or (
             (self.valid_from is None or self.valid_from <= today)
@@ -733,7 +859,9 @@ class BTIDecision(BaseModel):
         if self.binding_status == "binding_on_user":
             return "This BTI appears to match the importer and validity period, so it may bind customs authorities for these goods."
         if self.binding_status == "expired":
-            return "This BTI is expired and should not increase classification confidence without separate legal review."
+            return (
+                "This BTI is expired and should not increase classification confidence without separate legal review."
+            )
         if self.binding_status == "persuasive_only":
             return "This BTI is held by another party and is persuasive only. It does not bind customs authorities for your goods."
         return "BTI binding status could not be determined from the available metadata."
@@ -766,16 +894,10 @@ class ECJRuling(BaseModel):
     date: str | None = None
     taric_codes_discussed: list[str] = Field(default_factory=list)
     summary: str
-    relevance: str = Field(
-        description="Why this ruling is relevant (supports/contradicts)"
-    )
-    legal_principle: str | None = Field(
-        default=None, description="Legal principle or OPI rule applied"
-    )
+    relevance: str = Field(description="Why this ruling is relevant (supports/contradicts)")
+    legal_principle: str | None = Field(default=None, description="Legal principle or OPI rule applied")
     url: str | None = None
-    confidence_score: float = Field(
-        default=0.0, description="Relevance score (0.0-1.0)"
-    )
+    confidence_score: float = Field(default=0.0, description="Relevance score (0.0-1.0)")
 
 
 class PreClassificationEvidence(BaseModel):
@@ -819,6 +941,11 @@ class PostClassificationCitation(BaseModel):
         candidate_code: Final classification code the citation was fetched for.
         title: Human-readable title.
         legal_status: Binding, persuasive, expired, or case-law status.
+        legal_weight: Legal authority band shown in citation renderers.
+        corpus_version: Corpus version or retrieval bundle date for this citation.
+        retrieved_at: Retrieval timestamp.
+        valid_from: First validity date when known.
+        valid_to: Final validity date when known.
         display_enrichment: Always true for post-decision citations.
         summary: Short citation summary for UI and audit display.
     """
@@ -828,8 +955,35 @@ class PostClassificationCitation(BaseModel):
     candidate_code: str
     title: str = ""
     legal_status: str = "display_enrichment"
+    legal_weight: CitationLegalWeight = "unknown"
+    corpus_version: str | None = None
+    retrieved_at: datetime | None = None
+    valid_from: date | None = None
+    valid_to: date | None = None
     display_enrichment: bool = True
     summary: str = ""
+
+    @model_validator(mode="after")
+    def _derive_legal_weight(self) -> Self:
+        """Derive legal weight from the citation source when omitted.
+
+        Args:
+            None.
+
+        Returns:
+            Citation with legal weight populated for BTI/ECJ display sources.
+
+        Raises:
+            None.
+        """
+
+        if self.legal_weight != "unknown":
+            return self
+        if self.source_type == "ecj":
+            self.legal_weight = "binding_law"
+        elif self.source_type == "bti":
+            self.legal_weight = "persuasive_precedent"
+        return self
 
 
 class ClassificationWarning(BaseModel):
@@ -890,12 +1044,8 @@ class CumulationInfo(BaseModel):
 class ChapterToleranceInfo(BaseModel):
     """Chapter-specific tolerance rule information."""
 
-    chapters: list[str] = Field(
-        description="List of chapter ranges (e.g., ['01-24'], ['50-63'])"
-    )
-    type: str = Field(
-        description="Calculation basis: 'value_exw' (ex-works price) or 'weight'"
-    )
+    chapters: list[str] = Field(description="List of chapter ranges (e.g., ['01-24'], ['50-63'])")
+    type: str = Field(description="Calculation basis: 'value_exw' (ex-works price) or 'weight'")
     value: float = Field(description="Tolerance percentage")
     notes: str = Field(
         default="", description="Regulatory reference or additional notes"
@@ -916,19 +1066,11 @@ class ChapterToleranceInfo(BaseModel):
 class ToleranceInfo(BaseModel):
     """De minimis / tolerance information with chapter-specific rules."""
 
-    general_percent: float = Field(
-        default=0.0, description="Deprecated: use rules instead"
-    )
-    textile_percent: float | None = Field(
-        default=None, description="Deprecated: use rules instead"
-    )
-    applies_to_product: bool = Field(
-        default=True, description="Whether tolerance is applicable to this product"
-    )
+    general_percent: float = Field(default=0.0, description="Deprecated: use rules instead")
+    textile_percent: float | None = Field(default=None, description="Deprecated: use rules instead")
+    applies_to_product: bool = Field(default=True, description="Whether tolerance is applicable to this product")
     notes: str = ""
-    rules: list[ChapterToleranceInfo] = Field(
-        default_factory=list, description="Chapter-specific tolerance rules"
-    )
+    rules: list[ChapterToleranceInfo] = Field(default_factory=list, description="Chapter-specific tolerance rules")
     applicable_rule: ChapterToleranceInfo | None = Field(
         default=None,
         description="The specific rule applicable to this product's HS chapter",
@@ -1085,9 +1227,7 @@ class OriginFlowResult(BaseModel):
     agreement: str | None = None
     next_question: str | None = None  # Human-readable question (Chat renders this)
     next_field: str | None = None  # Field name to populate next (Batch OCR lookup)
-    origin_result: OriginResult | None = (
-        None  # Full result when PSR analysis is done
-    )
+    origin_result: OriginResult | None = None  # Full result when PSR analysis is done
     accepted_proofs: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     explanation: str = ""
@@ -1120,8 +1260,6 @@ class NonPreferentialResult(BaseModel):
     ] = "not_applicable"
     annex_22_01_warning: str | None = None
     manual_review_required: bool = False
-
-
 
 
 # ============================================================================
@@ -1210,6 +1348,11 @@ class RegulatoryWarning(BaseModel):
                 effective_date=_format_validity(self.valid_from, self.valid_to),
                 excerpt=self.summary or "",
                 confidence=1.0,
+                legal_weight="binding_law",
+                corpus_version=_metadata_text(self.metadata, "corpus_version", "taric_version"),
+                retrieved_at=_metadata_datetime(self.metadata, "retrieved_at", "fetched_at"),
+                valid_from=self.valid_from if isinstance(self.valid_from, date) else None,
+                valid_to=self.valid_to if isinstance(self.valid_to, date) else None,
             )
             if self.regulation_oj_ref or self.document_code or self.source_url or self.summary
             else None
@@ -1237,15 +1380,37 @@ class RegulatoryWarning(BaseModel):
             else "not_applicable",
             citation=citation,
         )
+        additional_codes = []
+        normalized_additional_code = _coerce_taric_additional_code(self.additional_code)
+        if normalized_additional_code:
+            additional_codes.append(
+                TaricAdditionalCode(
+                    code=normalized_additional_code,
+                    type=_additional_code_type(
+                        self.risk_category,
+                        self.measure_type_id,
+                        self.label,
+                    ),
+                    measure_id=self.measure_type_id,
+                    description=_metadata_text(
+                        self.metadata,
+                        "additional_code_description",
+                        "additional_code_text",
+                        "manufacturer_name",
+                    )
+                    or "",
+                    required=self.additional_code_required or self.manufacturer_required,
+                    source_citation=citation,
+                    conditions=_metadata_conditions(self.metadata),
+                )
+            )
         quota = QuotaExposure(
             exposed=bool(self.quota_order_number),
             order_number=self.quota_order_number,
             balance=_metadata_decimal(self.metadata, "quota_balance", "balance"),
             unit=_metadata_text(self.metadata, "quota_unit", "unit"),
             licence_required=self.licence_required,
-            evidence_status="needs_review"
-            if self.quota_order_number or self.licence_required
-            else "not_applicable",
+            evidence_status="needs_review" if self.quota_order_number or self.licence_required else "not_applicable",
             citation=citation,
         )
         requirement_type = _licence_requirement_type(
@@ -1256,7 +1421,8 @@ class RegulatoryWarning(BaseModel):
         )
         licence_requirement_required = bool(
             self.licence_required
-            or self.risk_category in {
+            or self.risk_category
+            in {
                 "prohibition",
                 "restriction",
                 "licence",
@@ -1292,6 +1458,7 @@ class RegulatoryWarning(BaseModel):
             regulation_oj_ref=self.regulation_oj_ref,
             source_url=self.source_url,
             additional_code=additional_code,
+            additional_codes=additional_codes,
             quota=quota,
             licence_or_restriction=licence_or_restriction,
             review_fields=_normalize_review_fields(self.review_fields),
@@ -1339,6 +1506,50 @@ def _format_validity(
         return f"from {valid_from}"
     if valid_to:
         return f"until {valid_to}"
+    return None
+
+
+def _additional_code_type(
+    risk_category: str,
+    measure_type_id: int,
+    label: str,
+) -> TaricAdditionalCodeType:
+    """Map TARIC measure metadata to an additional-code family."""
+
+    text = f"{risk_category} {label}".lower()
+    if risk_category == "add_cvd" or measure_type_id in {552, 554}:
+        return "add_cvd"
+    if "safeguard" in text:
+        return "safeguard"
+    if risk_category == "quota" or "quota" in text:
+        return "quota"
+    if risk_category == "suspension" or "suspension" in text:
+        return "suspension"
+    return "other"
+
+
+def _metadata_conditions(metadata: dict[str, str | int | float | bool | None]) -> list[str]:
+    """Return compact additional-code condition text from scalar metadata."""
+
+    conditions: list[str] = []
+    for key in ("conditions", "condition", "risk_controls", "risk_rationale"):
+        value = metadata.get(key)
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text and text.lower() != "none" and text not in conditions:
+            conditions.append(text)
+    return conditions
+
+
+def _coerce_taric_additional_code(value: str | None) -> str | None:
+    """Return a valid four-character TARIC additional code, if present."""
+
+    if value is None:
+        return None
+    normalized = str(value).strip().upper().replace(" ", "")
+    if len(normalized) == 4 and normalized.isalnum():
+        return normalized
     return None
 
 
@@ -1390,6 +1601,21 @@ def _metadata_text(
         text = str(value).strip()
         if text and text.lower() != "none":
             return text
+    return None
+
+
+def _metadata_datetime(
+    metadata: dict[str, CustomsMetadataValue],
+    *keys: str,
+) -> datetime | None:
+    for key in keys:
+        text = _metadata_text(metadata, key)
+        if text is None:
+            continue
+        try:
+            return datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            continue
     return None
 
 
@@ -1639,6 +1865,7 @@ class ValuationManualMethodInputReview(BaseModel):
         label: Human-readable method label.
         provided: Whether enough manual input is already available.
         required_fields: Fields reviewers must provide for the method.
+        calculation_table: Optional structured calculation rows for manual method review.
         note: Reviewer-facing explanation.
 
     Returns:
@@ -1652,6 +1879,7 @@ class ValuationManualMethodInputReview(BaseModel):
     label: str
     provided: bool = False
     required_fields: list[ValuationReviewRequirement] = Field(default_factory=list)
+    calculation_table: list[dict[str, CustomsMetadataValue]] = Field(default_factory=list)
     note: str = ""
 
 
@@ -1938,8 +2166,7 @@ class ValuationResult(BaseModel):
     landed_cost_confidence: LandedCostConfidence | None = Field(
         default=None,
         description=(
-            "Transparent duty, FX, quota, preference, and tax-exclusion "
-            "confidence contract for landed-cost outputs"
+            "Transparent duty, FX, quota, preference, and tax-exclusion confidence contract for landed-cost outputs"
         ),
     )
 
@@ -2053,9 +2280,7 @@ class SessionState(BaseModel):
     stage: SessionStage = SessionStage.GREETING
     origin_substage: OriginSubStage | None = None
     valuation_substage: ValuationSubStage | None = None
-    conversation_context: ConversationContext = Field(
-        default_factory=ConversationContext
-    )
+    conversation_context: ConversationContext = Field(default_factory=ConversationContext)
     item: Item | None = None
     classification: ClassificationResult | None = None
     ecj_rulings: list[ECJRuling] = Field(default_factory=list)

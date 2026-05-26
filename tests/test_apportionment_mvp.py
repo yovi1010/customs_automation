@@ -16,6 +16,7 @@ from customs_assistant.core.models import (
 )
 from customs_assistant.valuation.apportionment import (
     ApportionmentLine,
+    allocate_largest_remainder,
     apportion_auto,
     apportion_by_value,
     apportion_by_weight,
@@ -147,6 +148,58 @@ class TestApportionByValue:
         # 100/400 = 100, 300/400 = 300
         assert shares[0] == Decimal("100.00")
         assert shares[1] == Decimal("300.00")
+
+
+class TestLargestRemainderAllocator:
+    """Tests for exact-cent largest-remainder allocation."""
+
+    def test_three_lines_split_one_hundred_exactly(self):
+        """CA-P1-017: Three equal shares of 100 EUR reconcile to the cent."""
+
+        shares = allocate_largest_remainder(
+            [Decimal("1"), Decimal("1"), Decimal("1")],
+            Decimal("100.00"),
+        )
+
+        assert shares == [Decimal("33.34"), Decimal("33.33"), Decimal("33.33")]
+        assert sum(shares) == Decimal("100.00")
+
+    def test_many_lines_repeating_decimals_reconcile(self):
+        """CA-P1-017: Many repeating decimal shares still sum to total."""
+
+        basis = [Decimal(str(index + 1)) for index in range(17)]
+        allocations = allocate_largest_remainder(basis, Decimal("1234.56"))
+
+        assert sum(allocations) == Decimal("1234.56")
+        assert len(allocations) == len(basis)
+
+    def test_zero_value_lines_receive_zero_when_positive_basis_exists(self):
+        """CA-P1-017: Zero-value lines do not receive component allocations."""
+
+        allocations = allocate_largest_remainder(
+            [Decimal("0"), Decimal("10"), Decimal("30")],
+            Decimal("100.00"),
+        )
+
+        assert allocations[0] == Decimal("0.00")
+        assert sum(allocations) == Decimal("100.00")
+
+    def test_randomized_allocations_reconcile(self):
+        """CA-P1-017: Property-style random component allocations reconcile."""
+
+        import random
+
+        rng = random.Random(57017)
+        for _case in range(100):
+            line_count = rng.randint(1, 40)
+            basis = [Decimal(str(rng.randint(0, 10000))) for _line in range(line_count)]
+            if sum(basis, Decimal("0")) <= 0:
+                basis[0] = Decimal("1")
+            total = Decimal(str(rng.randint(0, 100000))) / Decimal("100")
+
+            allocations = allocate_largest_remainder(basis, total)
+
+            assert sum(allocations) == total.quantize(Decimal("0.01"))
 
 
 # ============================================================================
@@ -334,10 +387,7 @@ class TestAuditStepRecordsMethod:
             result = await orchestrator.calculate(val_input, item_info)
 
         assert result.breakdown is not None
-        apportionment_steps = [
-            s for s in result.breakdown.steps
-            if s.category == "apportionment_method"
-        ]
+        apportionment_steps = [s for s in result.breakdown.steps if s.category == "apportionment_method"]
         assert len(apportionment_steps) == 1, (
             f"Expected exactly 1 apportionment_method step, got {len(apportionment_steps)}: "
             f"{[s.label for s in result.breakdown.steps]}"

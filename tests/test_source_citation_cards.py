@@ -1,5 +1,7 @@
 """Focused tests for standardized source citation cards."""
 
+from datetime import date, datetime
+
 from fasthtml.core import to_xml
 
 from app.pages.batch.fasthtml_routes import ItemDetailPanel
@@ -47,6 +49,51 @@ def test_source_citation_card_renders_standard_contract_fields() -> None:
     assert "a change of tariff heading is required" in html
 
 
+def test_source_citation_card_renders_legal_weight_and_versions() -> None:
+    """CA-P1-018: Citation cards expose legal weight and per-citation version data."""
+
+    html = to_xml(
+        render_source_citation_card(
+            SourceCitationCard(
+                source_family="ucc_regulation",
+                title="Union Customs Code Article 70",
+                citation_anchor="Article 70",
+                legal_weight="binding_law",
+                corpus_version="ucc-corpus-2026-05-01",
+                retrieved_at=datetime(2026, 5, 1, 12, 0),
+                valid_from=date(2016, 5, 1),
+                excerpt="Transaction value is the primary method.",
+            )
+        )
+    ).lower()
+
+    assert "binding law" in html
+    assert "legal weight" in html
+    assert "corpus version" in html
+    assert "ucc-corpus-2026-05-01" in html
+    assert "retrieved" in html
+    assert "2026-05-01" in html
+
+
+def test_source_citation_card_labels_llm_inferred_evidence() -> None:
+    """CA-P1-018: LLM-inferred evidence cannot look like legal authority."""
+
+    html = to_xml(
+        render_source_citation_card(
+            SourceCitationCard(
+                source_family="model_similarity",
+                title="Similarity explanation",
+                citation_anchor="embedding-neighbor-1",
+                excerpt="Model inferred that the products are similar.",
+            )
+        )
+    ).lower()
+
+    assert "llm-inferred" in html
+    assert "legal weight" in html
+    assert "binding law" not in html
+
+
 def test_chat_states_render_standard_source_cards() -> None:
     """Classification, origin, and valuation chat panels share citation cards."""
     classification_html = to_xml(
@@ -68,6 +115,8 @@ def test_chat_states_render_standard_source_cards() -> None:
                             "confidence": 0.92,
                             "official_url_or_path": "https://example.test/taric",
                             "coverage_status": "complete",
+                            "legal_weight": "binding_law",
+                            "corpus_version": "taric-2026-05-22",
                         }
                     ],
                 }
@@ -93,6 +142,8 @@ def test_chat_states_render_standard_source_cards() -> None:
                             "confidence": "high",
                             "official_url_or_path": "https://example.test/orig-2",
                             "coverage_status": "partial",
+                            "legal_weight": "binding_law",
+                            "corpus_version": "origin-2026-05-22",
                         }
                     ],
                 }
@@ -119,6 +170,8 @@ def test_chat_states_render_standard_source_cards() -> None:
                             "confidence": 1.0,
                             "official_url_or_path": "https://example.test/ucc",
                             "coverage_status": "complete",
+                            "legal_weight": "binding_law",
+                            "corpus_version": "ucc-2026-05-22",
                         }
                     ],
                 },
@@ -131,17 +184,20 @@ def test_chat_states_render_standard_source_cards() -> None:
     assert "measure-7213911000" in classification_html
     assert "2026-05-22" in classification_html
     assert "92%" in classification_html
+    assert "taric-2026-05-22" in classification_html
 
     assert "source-citation-card" in origin_html
     assert "origin treaty" in origin_html
     assert "row 8501" in origin_html
     assert "partial" in origin_html
+    assert "origin-2026-05-22" in origin_html
 
     assert "source-citation-card" in valuation_html
     assert "ucc valuation" in valuation_html
     assert "article 70" in valuation_html
     assert "2016-05-01" in valuation_html
     assert "100%" in valuation_html
+    assert "ucc-2026-05-22" in valuation_html
 
 
 def test_batch_detail_panel_renders_standard_source_cards() -> None:
