@@ -9,6 +9,7 @@ import re
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 
+from customs_assistant.batch.document_intelligence.conflicts import normalize_conflict_value
 from customs_assistant.batch.document_intelligence.merging import (
     merge_declaration_fact_candidates,
 )
@@ -170,9 +171,11 @@ class ReconcilerMergingMixin:
                 merged[key] = candidate.model_copy(deep=True)
             else:
                 merged[key].provenance.extend(candidate.provenance)
+                missing_seen = set(merged[key].missing_information)
                 for missing in candidate.missing_information:
-                    if missing not in merged[key].missing_information:
+                    if missing not in missing_seen:
                         merged[key].missing_information.append(missing)
+                        missing_seen.add(missing)
         return list(merged.values())
 
     def _merge_valuation_evidence(
@@ -182,6 +185,7 @@ class ReconcilerMergingMixin:
         """Merge valuation evidence from document-level bundles."""
 
         evidence = ValuationEvidence()
+        missing_seen: set[str] = set()
         for bundle in bundles:
             if evidence.goods_value is None and bundle.valuation_evidence.goods_value:
                 evidence.goods_value = bundle.valuation_evidence.goods_value
@@ -190,8 +194,9 @@ class ReconcilerMergingMixin:
             evidence.freight_amounts.extend(bundle.valuation_evidence.freight_amounts)
             evidence.insurance_amounts.extend(bundle.valuation_evidence.insurance_amounts)
             for missing in bundle.valuation_evidence.missing_fields:
-                if missing not in evidence.missing_fields:
+                if missing not in missing_seen:
                     evidence.missing_fields.append(missing)
+                    missing_seen.add(missing)
         return evidence
 
     def _merge_origin_evidence(
@@ -201,6 +206,7 @@ class ReconcilerMergingMixin:
         """Merge origin evidence from document-level bundles."""
 
         evidence = DocumentOriginEvidence()
+        missing_seen: set[str] = set()
         for bundle in bundles:
             origin = bundle.origin_evidence
             if evidence.claimed_origin is None and origin.claimed_origin:
@@ -213,8 +219,9 @@ class ReconcilerMergingMixin:
                 evidence.supplier_declaration = origin.supplier_declaration
             evidence.bom_facts.extend(origin.bom_facts)
             for missing in origin.missing_fields:
-                if missing not in evidence.missing_fields:
+                if missing not in missing_seen:
                     evidence.missing_fields.append(missing)
+                    missing_seen.add(missing)
         return evidence
 
     def _merge_transport_evidence(
@@ -299,10 +306,25 @@ class ReconcilerMergingMixin:
         for bundle in bundles:
             declaration = bundle.declaration_facts
             merged.goods.lines.extend(line.model_copy(deep=True) for line in declaration.goods.lines)
+            existing_alternative_keys = {self._declaration_fact_dedup_key(fact) for fact in merged.alternatives}
+            for fact in declaration.alternatives:
+                key = self._declaration_fact_dedup_key(fact)
+                if key in existing_alternative_keys:
+                    continue
+                merged.alternatives.append(fact.model_copy(deep=True))
+                existing_alternative_keys.add(key)
             merged.conflicts.extend(conflict.model_copy(deep=True) for conflict in declaration.conflicts)
 
         self._attach_declaration_conflicts(merged, merged.conflicts)
         return merged
+
+    @staticmethod
+    def _declaration_fact_dedup_key(fact: DeclarationFact) -> tuple[str, str, str]:
+        """Return a set-backed deduplication key for declaration alternatives."""
+
+        normalized = normalize_conflict_value(fact.key, fact.value)
+        source = fact.anchors[0].source_document if fact.anchors else ""
+        return fact.key, f"{normalized.kind}:{normalized.key}", source
 
     def _merge_fact_group_with_policy(
         self,
@@ -371,10 +393,12 @@ class ReconcilerMergingMixin:
         """Merge missing-information keys preserving first-seen order."""
 
         missing: list[str] = []
+        seen: set[str] = set()
         for bundle in bundles:
             for item in bundle.missing_information:
-                if item not in missing:
+                if item not in seen:
                     missing.append(item)
+                    seen.add(item)
         return missing
 
     def _build_document_links(

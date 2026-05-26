@@ -4,18 +4,20 @@ import json
 import logging
 import re
 from datetime import date
-from typing import Any
 
 import pandas as pd
+from pydantic import BaseModel, Field
 
 try:
     import pypdf
+
     HAS_PYPDF = True
 except ImportError:
     HAS_PYPDF = False
 
 try:
     from mistralai import Mistral
+
     HAS_MISTRAL = True
 except ImportError:
     HAS_MISTRAL = False
@@ -38,6 +40,28 @@ from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.utils import retry_async
 
 logger = logging.getLogger(__name__)
+
+
+class OcrResult(BaseModel):
+    """Structured OCR extraction result.
+
+    Args:
+        text: Extracted OCR text when extraction succeeds.
+        source: OCR source identifier, such as pypdf or mistral_ocr.
+        success: Whether usable text was extracted.
+        error: Structured error message when extraction fails.
+        provider: Provider or library that produced the result.
+        attempts: Number of OCR attempts made.
+        pages: Number of pages represented when known.
+    """
+
+    text: str = ""
+    source: str = ""
+    success: bool = False
+    error: str | None = None
+    provider: str = ""
+    attempts: int = Field(default=0, ge=0)
+    pages: int | None = Field(default=None, ge=0)
 
 
 class DocumentExtractor:
@@ -79,18 +103,59 @@ class DocumentExtractor:
 
     def _extract_pdf_text(self, content: bytes) -> str:
         """Extract text from PDF bytes."""
+        return self._extract_pdf_text_result(content).text
+
+    def _extract_pdf_text_result(self, content: bytes) -> OcrResult:
+        """Extract text from PDF bytes with structured failure metadata.
+
+        Args:
+            content: PDF file bytes.
+
+        Returns:
+            OCR result with text or a structured error.
+        """
+
         if not HAS_PYPDF:
             logger.warning("pypdf not installed, cannot extract PDF text")
-            return ""
+            return OcrResult(
+                source="pypdf",
+                provider="pypdf",
+                success=False,
+                error="pypdf_not_installed",
+                attempts=0,
+            )
         try:
             reader = pypdf.PdfReader(io.BytesIO(content))
-            text_parts = []
+            text_parts: list[str] = []
             for page in reader.pages:
                 text_parts.append(page.extract_text() or "")
-            return "\f".join(text_parts)  # form-feed preserves page boundaries for chunker
+            text = "\f".join(text_parts)  # form-feed preserves page boundaries for chunker
+            if not text.strip():
+                return OcrResult(
+                    source="pypdf",
+                    provider="pypdf",
+                    success=False,
+                    error="no_text_extracted",
+                    attempts=1,
+                    pages=len(reader.pages),
+                )
+            return OcrResult(
+                text=text,
+                source="pypdf",
+                provider="pypdf",
+                success=True,
+                attempts=1,
+                pages=len(reader.pages),
+            )
         except Exception as e:
             logger.error(f"PDF extraction failed: {e}")
-            return ""
+            return OcrResult(
+                source="pypdf",
+                provider="pypdf",
+                success=False,
+                error=f"pdf_extraction_failed: {type(e).__name__}",
+                attempts=1,
+            )
 
     def _extract_excel_text(self, content: bytes) -> str:
         """Extract text from Excel bytes as CSV-like format. Reads all sheets."""
@@ -137,18 +202,12 @@ class DocumentExtractor:
             Items with invoice date metadata and review messages added.
         """
 
-        parsed_text = (
-            parse_result.parsed_date.isoformat()
-            if parse_result.parsed_date is not None
-            else None
-        )
+        parsed_text = parse_result.parsed_date.isoformat() if parse_result.parsed_date is not None else None
         for item in items:
             item["invoice_date_raw"] = parse_result.raw_text
             item["invoice_date_parsed"] = parsed_text
             item["invoice_date_parse_status"] = parse_result.status.value
-            item["invoice_date_requires_confirmation"] = (
-                parse_result.requires_confirmation
-            )
+            item["invoice_date_requires_confirmation"] = parse_result.requires_confirmation
             if parse_result.requires_confirmation:
                 item["manual_signoff_required"] = True
                 missing = item.setdefault("missing_information", [])
@@ -246,9 +305,7 @@ class DocumentExtractor:
 
         normalized_text = self._normalize_ocr_text(text_content)
         language_context = detect_document_languages(normalized_text)
-        applied_language_codes = normalize_language_codes(
-            language_context.applied_language_packs
-        )
+        applied_language_codes = normalize_language_codes(language_context.applied_language_packs)
         description_labels = line_item_aliases(applied_language_codes, "description")
         currency_match = re.search(r"\b(EUR|USD|GBP|BGN|CHF|TRY)\b", normalized_text)
         currency = currency_match.group(1) if currency_match else "EUR"
@@ -262,14 +319,10 @@ class DocumentExtractor:
             )
             if product_tail is None:
                 legacy_match = self._TRANSPORT_PRODUCT_TAIL_RE.search(line)
-                product_tail = (
-                    legacy_match.group("description") if legacy_match else None
-                )
+                product_tail = legacy_match.group("description") if legacy_match else None
             if product_tail is None:
                 continue
-            description = self._clean_transport_product_description(
-                product_tail
-            )
+            description = self._clean_transport_product_description(product_tail)
             if description is None:
                 continue
 
@@ -313,9 +366,7 @@ class DocumentExtractor:
                 flags=re.IGNORECASE,
             )
             if candidate_match:
-                candidates[candidate_match.group("idx")] = candidate_match.group(
-                    "value"
-                ).strip()
+                candidates[candidate_match.group("idx")] = candidate_match.group("value").strip()
                 continue
             decision_match = re.match(
                 r"\s*GOODS CANDIDATE (?P<idx>\d+) DECISION\s*:\s*(?P<value>.+?)\s*$",
@@ -323,9 +374,7 @@ class DocumentExtractor:
                 flags=re.IGNORECASE,
             )
             if decision_match:
-                decisions[decision_match.group("idx")] = decision_match.group(
-                    "value"
-                ).strip().lower()
+                decisions[decision_match.group("idx")] = decision_match.group("value").strip().lower()
 
         rejected: set[str] = set()
         for idx, decision in decisions.items():
@@ -356,74 +405,258 @@ class DocumentExtractor:
         for item in items:
             description = str(item.get("description", "")).casefold()
             if any(
-                description == candidate
-                or candidate in description
-                or description in candidate
+                description == candidate or candidate in description or description in candidate
                 for candidate in rejected
             ):
-                logger.info(
-                    "Skipping reviewer-ignored goods candidate during extraction"
-                )
+                logger.info("Skipping reviewer-ignored goods candidate during extraction")
                 continue
             filtered.append(item)
         return filtered
 
+    def _parse_llm_json_response(self, response: str) -> dict[str, object]:
+        """Parse an LLM extraction response without greedy JSON slicing.
+
+        Args:
+            response: Raw LLM response text.
+
+        Returns:
+            Parsed JSON object with at least an ``items`` list when possible.
+
+        Raises:
+            ValueError: If no extraction JSON can be parsed.
+        """
+
+        cleaned = response.replace("```json", "").replace("```", "").strip()
+        try:
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError as strict_error:
+            logger.warning(
+                "Strict OCR JSON parsing failed; attempting strict=False fallback: %s",
+                strict_error,
+            )
+
+        try:
+            parsed = json.loads(cleaned, strict=False)
+            if isinstance(parsed, dict):
+                logger.warning("OCR JSON parsed with strict=False fallback")
+                return parsed
+        except json.JSONDecodeError:
+            pass
+
+        objects = self._balanced_json_objects(cleaned)
+        if len(objects) > 1:
+            logger.warning(
+                "OCR response contained %d JSON objects; selecting extraction payload",
+                len(objects),
+            )
+        for json_text in objects:
+            parsed_object = self._loads_json_object(json_text)
+            if parsed_object is None:
+                continue
+            if "items" in parsed_object or "invoice_date" in parsed_object:
+                return parsed_object
+
+        fallback = self._regex_item_fallback(cleaned)
+        if fallback.get("items"):
+            return fallback
+
+        raise ValueError(
+            f"Could not parse LLM response as JSON after balanced extraction. response_length={len(cleaned)}"
+        )
+
+    def _loads_json_object(self, json_text: str) -> dict[str, object] | None:
+        """Load one JSON object, logging strict fallback when needed."""
+
+        try:
+            parsed = json.loads(json_text)
+            return parsed if isinstance(parsed, dict) else None
+        except json.JSONDecodeError as strict_error:
+            logger.warning(
+                "Strict OCR JSON object parsing failed; attempting strict=False fallback: %s",
+                strict_error,
+            )
+        try:
+            parsed = json.loads(json_text, strict=False)
+            if isinstance(parsed, dict):
+                logger.warning("OCR JSON object parsed with strict=False fallback")
+                return parsed
+        except json.JSONDecodeError:
+            return None
+        return None
+
+    def _balanced_json_objects(self, text: str) -> list[str]:
+        """Extract balanced top-level JSON objects from arbitrary text."""
+
+        objects: list[str] = []
+        start: int | None = None
+        depth = 0
+        in_string = False
+        escaped = False
+        for index, char in enumerate(text):
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+            if char == '"':
+                in_string = True
+                continue
+            if char == "{":
+                if depth == 0:
+                    start = index
+                depth += 1
+            elif char == "}" and depth:
+                depth -= 1
+                if depth == 0 and start is not None:
+                    objects.append(text[start : index + 1])
+                    start = None
+        return objects
+
+    def _regex_item_fallback(self, cleaned: str) -> dict[str, object]:
+        """Recover simple item fragments from malformed OCR JSON."""
+
+        logger.warning("JSON still invalid, attempting regex item extraction fallback")
+        data: dict[str, object] = {"items": []}
+        date_match = re.search(r'"invoice_date"\s*:\s*"([^"]+)"', cleaned)
+        if date_match:
+            data["invoice_date"] = date_match.group(1)
+
+        items: list[dict[str, object]] = []
+        for json_text in self._balanced_json_objects(cleaned):
+            if '"description"' not in json_text:
+                continue
+            parsed_object = self._loads_json_object(json_text)
+            if parsed_object is not None:
+                items.append(parsed_object)
+        data["items"] = items
+        return data
+
     async def _extract_with_mistral_ocr(self, content: bytes, max_retries: int = 3) -> str:
         """Extract text from PDF using Mistral OCR with retry for transient errors."""
+        return (await self._extract_with_mistral_ocr_result(content, max_retries)).text
+
+    async def _extract_with_mistral_ocr_result(
+        self,
+        content: bytes,
+        max_retries: int = 3,
+    ) -> OcrResult:
+        """Extract text from PDF using Mistral OCR with structured errors.
+
+        Args:
+            content: PDF file bytes.
+            max_retries: Maximum attempts for transient provider failures.
+
+        Returns:
+            OCR result with extracted text or a structured error code.
+        """
+
         api_key = get_settings().mistral_api_key
         if not api_key or not HAS_MISTRAL:
             logger.warning("Mistral OCR requested but not available (key missing or lib missing)")
-            return ""
+            return OcrResult(
+                source="mistral_ocr",
+                provider="mistral",
+                success=False,
+                error="mistral_unavailable",
+                attempts=0,
+            )
 
         import asyncio
-        last_exception = None
+
+        last_exception: Exception | None = None
         client = Mistral(api_key=api_key)
-        b64_content = base64.b64encode(content).decode('utf-8')
+        b64_content = base64.b64encode(content).decode("utf-8")
         for attempt in range(max_retries):
             try:
-
                 # Use data URI for file content
                 response = await client.ocr.process_async(
-                    document={
-                        "type": "document_url",
-                        "document_url": f"data:application/pdf;base64,{b64_content}"
-                    },
+                    document={"type": "document_url", "document_url": f"data:application/pdf;base64,{b64_content}"},
                     model="mistral-ocr-latest",
                     extract_header=True,
                     extract_footer=True,
                 )
 
                 # Combine pages (include header/footer extracted by Mistral)
-                full_text = []
+                full_text: list[str] = []
                 for page in response.pages:
-                    header = getattr(page, 'header', None) or ""
-                    footer = getattr(page, 'footer', None) or ""
+                    header = getattr(page, "header", None) or ""
+                    footer = getattr(page, "footer", None) or ""
                     page_md = f"{header}\n\n{page.markdown}" if header else page.markdown
                     if footer:
                         page_md = f"{page_md}\n\n{footer}"
                     full_text.append(page_md)
 
-                return "\n\n".join(full_text)
+                text = "\n\n".join(full_text)
+                if not text.strip():
+                    return OcrResult(
+                        source="mistral_ocr",
+                        provider="mistral",
+                        success=False,
+                        error="no_text_extracted",
+                        attempts=attempt + 1,
+                        pages=len(response.pages),
+                    )
+                return OcrResult(
+                    text=text,
+                    source="mistral_ocr",
+                    provider="mistral",
+                    success=True,
+                    attempts=attempt + 1,
+                    pages=len(response.pages),
+                )
 
             except Exception as e:
                 last_exception = e
                 error_str = str(e).lower()
-                is_transient = any(x in error_str for x in [
-                    '500', '503', '502', '429', 'rate limit', 'timeout',
-                    'connection', 'internal_server_error', 'service unavailable',
-                    'temporarily', 'overloaded', 'capacity'
-                ])
+                is_transient = any(
+                    x in error_str
+                    for x in [
+                        "500",
+                        "503",
+                        "502",
+                        "429",
+                        "rate limit",
+                        "timeout",
+                        "connection",
+                        "internal_server_error",
+                        "service unavailable",
+                        "temporarily",
+                        "overloaded",
+                        "capacity",
+                    ]
+                )
                 if not is_transient or attempt == max_retries - 1:
                     logger.error(f"Mistral OCR failed (attempt {attempt + 1}/{max_retries}): {e}")
-                    return ""
-                delay = 2 ** attempt
-                logger.warning(f"Mistral OCR transient error (attempt {attempt + 1}/{max_retries}): {e}. Retrying in {delay}s...")
+                    return OcrResult(
+                        source="mistral_ocr",
+                        provider="mistral",
+                        success=False,
+                        error=f"mistral_ocr_failed: {type(e).__name__}",
+                        attempts=attempt + 1,
+                    )
+                delay = 2**attempt
+                logger.warning(
+                    f"Mistral OCR transient error (attempt {attempt + 1}/{max_retries}): {e}. Retrying in {delay}s..."
+                )
                 await asyncio.sleep(delay)
 
         logger.error(f"Mistral OCR failed after {max_retries} attempts: {last_exception}")
-        return ""
+        return OcrResult(
+            source="mistral_ocr",
+            provider="mistral",
+            success=False,
+            error="mistral_ocr_failed",
+            attempts=max_retries,
+        )
 
-    async def extract_items(self, invoice: UploadedInvoice, rate_limiter: Any | None = None) -> tuple[list[dict], date | None]:
+    async def extract_items(
+        self, invoice: UploadedInvoice, rate_limiter: object | None = None
+    ) -> tuple[list[dict], date | None]:
         """
         Extract line items from invoice using LLM (Mistral/GPT/Gemini).
         """
@@ -460,7 +693,9 @@ class DocumentExtractor:
 
             # Check if OCR is already verified - skip re-extraction
             if invoice.ocr_verified and invoice.additional_context:
-                logger.info(f"Using OCR-verified text, skipping re-extraction. Length: {len(invoice.additional_context)}")
+                logger.info(
+                    f"Using OCR-verified text, skipping re-extraction. Length: {len(invoice.additional_context)}"
+                )
                 text_content = invoice.additional_context
                 source = "ocr_verified"  # NB: page markers from Mistral OCR are lost after user editing; chunker falls back to line-based splitting
             else:
@@ -470,23 +705,30 @@ class DocumentExtractor:
                     mistral_key = settings.mistral_api_key
                     if mistral_key:
                         logger.info("Attempting extraction with Mistral OCR")
-                        text_content = await self._extract_with_mistral_ocr(invoice.raw_content)
-                        source = "mistral_ocr"
+                        ocr_result = await self._extract_with_mistral_ocr_result(invoice.raw_content)
+                        text_content = ocr_result.text
+                        source = ocr_result.source or "mistral_ocr"
 
-                    if not text_content: # Fallback to local
+                    if not text_content:  # Fallback to local
                         logger.info("Falling back to local pypdf extraction")
-                        text_content = self._extract_pdf_text(invoice.raw_content)
-                        source = "pypdf"
+                        ocr_result = self._extract_pdf_text_result(invoice.raw_content)
+                        text_content = ocr_result.text
+                        source = ocr_result.source or "pypdf"
                         if not text_content.strip():
-                            raise ValueError("Could not extract text from PDF. Please use a text-based PDF or configure Mistral OCR for scanned documents.")
+                            error = ocr_result.error or "no_text_extracted"
+                            raise ValueError(
+                                "Could not extract text from PDF. "
+                                "Please use a text-based PDF or configure Mistral OCR "
+                                f"for scanned documents. OCR error: {error}"
+                            )
                 elif invoice.file_type in ["xlsx", "xls"]:
                     text_content = self._extract_excel_text(invoice.raw_content)
                     source = "excel"
                 else:
                     try:
-                        text_content = invoice.raw_content.decode('utf-8')
+                        text_content = invoice.raw_content.decode("utf-8")
                     except UnicodeDecodeError:
-                        text_content = invoice.raw_content.decode('latin-1')
+                        text_content = invoice.raw_content.decode("latin-1")
                     source = "csv"
 
             # NEW: chunking gate
@@ -499,11 +741,11 @@ class DocumentExtractor:
                     overlap_pages=settings.chunk_overlap_pages,
                 )
                 if chunker.needs_chunking(text_content):
-                    logger.info(f"Document exceeds chunk threshold "
-                                f"({len(text_content)} chars), using chunked extraction")
+                    logger.info(
+                        f"Document exceeds chunk threshold ({len(text_content)} chars), using chunked extraction"
+                    )
                     extractor = ChunkedExtractor(provider, chunker, rate_limiter)
-                    return await extractor.extract_all(
-                        text_content, source, invoice.additional_context or "")
+                    return await extractor.extract_all(text_content, source, invoice.additional_context or "")
 
             # Single-call extraction path
             context_injection = ""
@@ -512,7 +754,7 @@ class DocumentExtractor:
                 logger.info(f"Using user context: {len(invoice.additional_context)} chars")
 
             if is_image:
-                b64_img = base64.b64encode(invoice.raw_content).decode('utf-8')
+                b64_img = base64.b64encode(invoice.raw_content).decode("utf-8")
                 final_prompt = prompt + context_injection
                 response = await retry_async(provider.generate_with_image, final_prompt, b64_img, json_mode=True)
             else:
@@ -520,50 +762,7 @@ class DocumentExtractor:
                 full_prompt = f"{prompt}\n\n{content_header}\n{text_content}{context_injection}"
                 response = await retry_async(provider.generate, full_prompt, json_mode=True, max_tokens=8192)
 
-            # Clean response (remove markdown if present)
-            cleaned = response.replace("```json", "").replace("```", "").strip()
-            try:
-                data = json.loads(cleaned, strict=False)
-            except json.JSONDecodeError as je:
-                logger.error(f"JSON parsing failed: {je}. Raw response: {cleaned[:500]}")
-                import re
-
-                # Try to extract JSON from the response if it's embedded in text
-                json_match = re.search(r'\{.*\}', cleaned, re.DOTALL)
-                success_overall = False
-                data = {"items": []}
-
-                if json_match:
-                    try:
-                        data = json.loads(json_match.group(), strict=False)
-                        success_overall = True
-                        logger.info("Successfully extracted JSON from malformed response")
-                    except json.JSONDecodeError:
-                        pass
-
-                if not success_overall:
-                    # Robust fallback: extract individual item fragments
-                    logger.warning("JSON still invalid, attempting regex item extraction fallback")
-
-                    # Also attempt to find invoice_date
-                    date_match = re.search(r'"invoice_date"\s*:\s*"([^"]+)"', cleaned)
-                    if date_match:
-                        data["invoice_date"] = date_match.group(1)
-
-                    # Extract item objects safely via regex
-                    for match_obj in re.finditer(r'\{[^{}]*"description"[^{}]*\}', cleaned, re.DOTALL):
-                        try:
-                            # Use strict=False to handle potential control characters
-                            item_data = json.loads(match_obj.group(), strict=False)
-                            data["items"].append(item_data)
-                        except json.JSONDecodeError:
-                            pass
-
-                    if not data["items"]:
-                        raise ValueError(
-                            "Could not parse LLM response as JSON. "
-                            f"Response started with: {cleaned[:200]}"
-                        ) from None
+            data = self._parse_llm_json_response(response)
             invoice_date = None
             raw_date = data.get("invoice_date")
             date_source = str(raw_date) if raw_date else text_content

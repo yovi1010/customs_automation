@@ -9,6 +9,10 @@ import re
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 
+from customs_assistant.batch.document_intelligence.conflicts import (
+    is_missing_value,
+    normalize_conflict_value,
+)
 from customs_assistant.batch.document_intelligence.merging import (
     merge_declaration_fact_candidates,
 )
@@ -77,23 +81,57 @@ class ReconcilerConflictMixin:
         conflicts: list[EvidenceConflict] = []
         for key, key_facts in by_key.items():
             values: dict[str, list[DeclarationFact]] = {}
+            missing_facts: list[DeclarationFact] = []
             for fact in key_facts:
-                normalized = str(fact.value).strip().casefold()
-                if normalized:
-                    values.setdefault(normalized, []).append(fact)
-            if len(values) <= 1:
+                normalized = normalize_conflict_value(key, fact.value)
+                if normalized.is_missing:
+                    missing_facts.append(fact)
+                    continue
+                values.setdefault(f"{normalized.kind}:{normalized.key}", []).append(fact)
+            has_missing_disagreement = bool(missing_facts) and bool(values) and any(fact.material for fact in key_facts)
+            if len(values) <= 1 and not has_missing_disagreement:
                 continue
-            display_values = [str(group[0].value) for group in values.values()]
+            display_values = []
+            seen_display_values: set[str] = set()
+            if has_missing_disagreement:
+                display_values.append("<missing>")
+                seen_display_values.add("<missing>")
+            for group in values.values():
+                value = str(group[0].value)
+                if value in seen_display_values:
+                    continue
+                display_values.append(value)
+                seen_display_values.add(value)
             provenance = [anchor.to_provenance() for fact in key_facts for anchor in fact.anchors]
+            source_values = self._source_value_summary_for_facts(key_facts)
+            conflict_kind = "missing_data_disagreement" if has_missing_disagreement else "value_disagreement"
             conflicts.append(
                 EvidenceConflict(
                     field_key=key,
                     values=display_values,
-                    explanation=f"Conflicting declaration values were extracted for {key}.",
+                    explanation=(
+                        f"{conflict_kind}: conflicting declaration values were extracted for {key}: {source_values}."
+                    ),
                     provenance=provenance,
                 )
             )
         return conflicts
+
+    @staticmethod
+    def _source_value_summary_for_facts(facts: list[DeclarationFact]) -> str:
+        """Return source filenames paired with declaration fact values."""
+
+        parts: list[str] = []
+        seen: set[tuple[str, str]] = set()
+        for fact in facts:
+            source = fact.anchors[0].source_document if fact.anchors else "unknown source"
+            value = "<missing>" if is_missing_value(fact.value) else str(fact.value)
+            key = (source, value)
+            if key in seen:
+                continue
+            seen.add(key)
+            parts.append(f"{source}: {value}")
+        return "; ".join(parts)
 
     def _attach_declaration_conflicts(
         self,

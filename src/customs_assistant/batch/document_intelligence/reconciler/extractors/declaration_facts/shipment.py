@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 
 from customs_assistant.batch.document_intelligence.reconciler.calibration import reconciler_confidence
+from customs_assistant.batch.document_intelligence.conflicts import normalize_conflict_value
 from customs_assistant.batch.document_intelligence.merging import (
     merge_declaration_fact_candidates,
 )
@@ -132,8 +133,8 @@ class ShipmentFactExtractorMixin:
 
         lowered = line.lower()
         invoice_number_value = self._invoice_number_from_line(line, language_codes)
-        if invoice_number_value and bundle.invoice.invoice_number is None:
-            bundle.invoice.invoice_number = self._make_declaration_fact(
+        if invoice_number_value:
+            invoice_number_fact = self._make_declaration_fact(
                 key="invoice.invoice_number",
                 category=DeclarationFactCategory.INVOICE,
                 value=invoice_number_value,
@@ -145,7 +146,11 @@ class ShipmentFactExtractorMixin:
                 confidence=reconciler_confidence("shipment_line_description"),
                 material=True,
             )
-            if bundle.reference_numbers.invoice_number is None:
+            if bundle.invoice.invoice_number is None:
+                bundle.invoice.invoice_number = invoice_number_fact
+            else:
+                self._retain_invoice_number_alternative(bundle, invoice_number_fact)
+            if bundle.reference_numbers.invoice_number is None and bundle.invoice.invoice_number is invoice_number_fact:
                 bundle.reference_numbers.invoice_number = self._copy_fact_for_group(
                     bundle.invoice.invoice_number,
                     key="reference.invoice_number",
@@ -258,6 +263,60 @@ class ShipmentFactExtractorMixin:
             source_type=source_type,
             line_number=line_number,
         )
+
+    def _retain_invoice_number_alternative(
+        self,
+        bundle: DeclarationFactBundle,
+        invoice_number_fact: DeclarationFact,
+    ) -> None:
+        """Retain additional invoice or proforma numbers for review."""
+
+        selected = bundle.invoice.invoice_number
+        if selected is None:
+            bundle.invoice.invoice_number = invoice_number_fact
+            return
+
+        selected_value = normalize_conflict_value(selected.key, selected.value)
+        incoming_value = normalize_conflict_value(invoice_number_fact.key, invoice_number_fact.value)
+        if selected_value == incoming_value:
+            existing_anchors = {
+                (
+                    anchor.source_document,
+                    anchor.source_type,
+                    anchor.field_path,
+                    anchor.line_number,
+                    anchor.row_number,
+                    anchor.excerpt,
+                )
+                for anchor in selected.anchors
+            }
+            for anchor in invoice_number_fact.anchors:
+                key = (
+                    anchor.source_document,
+                    anchor.source_type,
+                    anchor.field_path,
+                    anchor.line_number,
+                    anchor.row_number,
+                    anchor.excerpt,
+                )
+                if key not in existing_anchors:
+                    selected.anchors.append(anchor.model_copy(deep=True))
+                    existing_anchors.add(key)
+            return
+
+        invoice_number_fact.requires_confirmation = True
+        selected.requires_confirmation = True
+        selected.notes = self._append_fact_note(
+            selected.notes,
+            "Multiple invoice or proforma numbers were detected in the source document.",
+        )
+        alternative_keys = {
+            normalize_conflict_value(fact.key, fact.value).key
+            for fact in bundle.alternatives
+            if fact.key == invoice_number_fact.key
+        }
+        if incoming_value.key not in alternative_keys:
+            bundle.alternatives.append(invoice_number_fact)
 
     def _extract_package_declaration_facts(
         self,
@@ -714,6 +773,16 @@ class ShipmentFactExtractorMixin:
             requires_confirmation=fact.requires_confirmation,
             notes=fact.notes,
         )
+
+    @staticmethod
+    def _append_fact_note(existing: str, note: str) -> str:
+        """Append a reviewer note if it is not already present."""
+
+        if not existing:
+            return note
+        if note in existing:
+            return existing
+        return f"{existing} {note}"
 
     def _candidate_fact(
         self,

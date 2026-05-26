@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from customs_assistant.batch.document_intelligence.conflicts import (
+    is_missing_value,
+    normalize_conflict_value,
+)
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationSourceAnchor,
@@ -86,12 +90,13 @@ def _fact_sort_key(
     field_key: str,
     fact: DeclarationFact,
     source_types_by_document: dict[str, DocumentType],
-) -> tuple[int, float, str, str]:
+) -> tuple[int, int, float, str, str]:
     """Return deterministic sort key for selecting a fact."""
 
     document_type = _fact_document_type(fact, source_types_by_document)
     document_name = _fact_document_name(fact)
     return (
+        1 if is_missing_value(fact.value) else 0,
         source_rank(field_key, document_type),
         -fact.confidence,
         _normalized_value(fact),
@@ -120,9 +125,8 @@ def _fact_document_name(fact: DeclarationFact) -> str:
 def _normalized_value(fact: DeclarationFact) -> str:
     """Return normalized fact value for deterministic comparison."""
 
-    if isinstance(fact.value, dict) and fact.value.get("parsed_date"):
-        return str(fact.value["parsed_date"]).strip().casefold()
-    return str(fact.value).strip().casefold()
+    normalized = normalize_conflict_value(fact.key, fact.value)
+    return f"{normalized.kind}:{normalized.key}"
 
 
 def _merge_same_value_anchors(
@@ -173,31 +177,45 @@ def _build_conflict(
     """Return a conflict when candidate values disagree."""
 
     values_by_normalized: dict[str, DeclarationFact] = {}
+    missing_fact: DeclarationFact | None = None
     for fact in candidates:
-        normalized = _normalized_value(fact)
-        if normalized and normalized not in values_by_normalized:
-            values_by_normalized[normalized] = fact
-    if len(values_by_normalized) <= 1:
+        normalized = normalize_conflict_value(field_key, fact.value)
+        normalized_key = f"{normalized.kind}:{normalized.key}"
+        if normalized.is_missing:
+            if missing_fact is None:
+                missing_fact = fact
+            continue
+        if normalized_key not in values_by_normalized:
+            values_by_normalized[normalized_key] = fact
+
+    has_missing_disagreement = (
+        missing_fact is not None and bool(values_by_normalized) and any(fact.material for fact in candidates)
+    )
+    has_value_disagreement = len(values_by_normalized) > 1
+    if not has_missing_disagreement and not has_value_disagreement:
         return None
 
     selected_value = _display_value(selected)
     values = [selected_value]
+    if has_missing_disagreement and "<missing>" not in values:
+        values.append("<missing>")
+    seen_values = set(values)
     for fact in values_by_normalized.values():
         value = _display_value(fact)
-        if value not in values:
+        if value not in seen_values:
             values.append(value)
+            seen_values.add(value)
+    value_summary = _source_value_summary(candidates)
+    conflict_kind = "missing_data_disagreement" if has_missing_disagreement else "value_disagreement"
     return EvidenceConflict(
         field_key=field_key,
         values=values,
         explanation=(
-            f"Conflicting declaration values were extracted for {field_key}. "
+            f"{conflict_kind}: conflicting declaration values were extracted "
+            f"for {field_key}: {value_summary}. "
             f"{explanation} Review rejected alternatives before filing."
         ),
-        provenance=[
-            anchor.to_provenance()
-            for fact in candidates
-            for anchor in fact.anchors
-        ],
+        provenance=[anchor.to_provenance() for fact in candidates for anchor in fact.anchors],
         severity="review_required",
     )
 
@@ -215,6 +233,8 @@ def _append_note(existing: str, note: str) -> str:
 def _display_value(fact: DeclarationFact) -> str:
     """Return a human-readable fact value."""
 
+    if is_missing_value(fact.value):
+        return "<missing>"
     if isinstance(fact.value, dict):
         parsed_date = fact.value.get("parsed_date")
         raw_date = fact.value.get("raw_date")
@@ -223,3 +243,19 @@ def _display_value(fact: DeclarationFact) -> str:
         if parsed_date:
             return str(parsed_date)
     return str(fact.value)
+
+
+def _source_value_summary(facts: list[DeclarationFact]) -> str:
+    """Return source filenames paired with display values."""
+
+    seen: set[tuple[str, str]] = set()
+    parts: list[str] = []
+    for fact in facts:
+        source = _fact_document_name(fact) or "unknown source"
+        value = _display_value(fact)
+        key = (source, value)
+        if key in seen:
+            continue
+        seen.add(key)
+        parts.append(f"{source}: {value}")
+    return "; ".join(parts)

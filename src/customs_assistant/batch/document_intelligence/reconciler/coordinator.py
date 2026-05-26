@@ -352,7 +352,8 @@ class DocumentReconciler(
     )
     _HS_CODE_RE = re.compile(r"\b(?:HS|CN|TARIC)\s*(?:code)?\s*[:#-]?\s*(\d{4}(?:[.\s]?\d{2}){0,3})\b", re.IGNORECASE)
     _INVOICE_NUMBER_RE = re.compile(
-        r"\b(?:invoice|rechnung)\s*(?:no\.?|number|nr\.?|#)?\s*[:#-]\s*"
+        r"\b(?:(?:pro\s*forma|proforma)\s*(?:invoice)?|invoice|rechnung)\s*"
+        r"(?:no\.?|number|nr\.?|#)?\s*[:#-]\s*"
         r"(?P<value>[A-Z0-9][A-Z0-9./-]{2,})",
         re.IGNORECASE,
     )
@@ -404,7 +405,11 @@ class DocumentReconciler(
         r"\b(?:description|goods|product|item|make)\b.*\b(?:amount|value|unit\s+price|vin|quantity|qty)\b",
         re.IGNORECASE,
     )
-    _VIN_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{11,17}\b", re.IGNORECASE)
+    _VIN_RE = re.compile(
+        r"\b(?=[A-HJ-NPR-Z0-9]{17}\b)(?=[A-HJ-NPR-Z0-9]*\d)"
+        r"[A-HJ-NPR-Z0-9]{17}\b",
+        re.IGNORECASE,
+    )
     _VEHICLE_LINE_RE = re.compile(
         rf"^\s*\d+\s+"
         r"(?P<make>[A-Za-z][A-Za-z0-9-]*)\s+"

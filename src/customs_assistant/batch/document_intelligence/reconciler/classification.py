@@ -179,7 +179,7 @@ class ReconcilerClassificationMixin:
                 header_aliases,
             ):
                 return stripped[:240]
-            if self._VEHICLE_LINE_RE.match(stripped):
+            if self._vehicle_goods_candidate_from_line(stripped) is not None:
                 return stripped[:240]
             if self._VIN_RE.search(stripped) and self._amount_text_from_line(stripped):
                 return stripped[:240]
