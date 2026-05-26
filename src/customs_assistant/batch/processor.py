@@ -6,7 +6,7 @@ import asyncio
 import logging
 import threading
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 
 from customs_assistant.batch.aggregator import ResultAggregator
 from customs_assistant.batch.classification import BatchClassifier
@@ -330,12 +330,14 @@ class BatchProcessor:
                 invoice, rate_limiter=self.rate_limiter
             )
 
-            # Store invoice date on job (fall back to today if not extracted)
+            # Store invoice date on job only when reliably extracted.
             with self._lock:
-                job.invoice_date = invoice_date or date.today()
+                job.invoice_date = invoice_date
             if not invoice_date:
                 logger.warning(
-                    f"Invoice date not extracted from {invoice.filename}, using today's date"
+                    "Invoice date not extracted from %s; valuation will require "
+                    "a reviewer-supplied invoice date",
+                    invoice.filename,
                 )
 
             # 1b. Extract structured context from supporting documents (one-time)

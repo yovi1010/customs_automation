@@ -50,7 +50,7 @@ async def test_method_a_success():
     """Method A succeeds → method_used = 'A', status = SUCCESS."""
     valuator = BatchValuator(_make_orchestrator("Method A"))
     item = _make_item()
-    job = BatchJob(job_id="test", trade_direction="import")
+    job = BatchJob(job_id="test", trade_direction="import", invoice_date=date(2026, 5, 26))
     result = await valuator.valuate_item(item, job=job)
     assert result.valuation_method_used == "Method A"
     assert result.status != ItemStatus.ERROR
@@ -62,7 +62,7 @@ async def test_method_b_success():
     """Method B succeeds → method_used = 'B', status = SUCCESS."""
     valuator = BatchValuator(_make_orchestrator("Method B"))
     item = _make_item()
-    job = BatchJob(job_id="test", trade_direction="import")
+    job = BatchJob(job_id="test", trade_direction="import", invoice_date=date(2026, 5, 26))
     result = await valuator.valuate_item(item, job=job)
     assert result.valuation_method_used == "Method B"
     assert result.status != ItemStatus.ERROR
@@ -74,7 +74,7 @@ async def test_method_c_success():
     """Method C succeeds → method_used = 'C', status = SUCCESS."""
     valuator = BatchValuator(_make_orchestrator("Method C"))
     item = _make_item()
-    job = BatchJob(job_id="test", trade_direction="import")
+    job = BatchJob(job_id="test", trade_direction="import", invoice_date=date(2026, 5, 26))
     result = await valuator.valuate_item(item, job=job)
     assert result.valuation_method_used == "Method C"
     assert result.status != ItemStatus.ERROR
@@ -83,13 +83,13 @@ async def test_method_c_success():
 
 @pytest.mark.asyncio
 async def test_methods_a_to_e_all_exhausted_sets_requires_input():
-    """Methods A–E all fail → status = REQUIRES_INPUT, NOT ERROR."""
+    """Methods A-E all fail -> status = REQUIRES_INPUT, NOT ERROR."""
     valuator = BatchValuator(_make_orchestrator(
         "Awaiting Method D Data",
         fallback_reason="Methods A/B/C exhausted, Method D requires resale price.",
     ))
     item = _make_item()
-    job = BatchJob(job_id="test", trade_direction="import")
+    job = BatchJob(job_id="test", trade_direction="import", invoice_date=date(2026, 5, 26))
     result = await valuator.valuate_item(item, job=job)
     assert result.status == ItemStatus.REQUIRES_INPUT
     assert result.customs_value is None
@@ -105,7 +105,7 @@ async def test_methods_a_to_e_method_e_requires_input():
         fallback_reason="Methods A/B/C exhausted, Method E requires fabrication data.",
     ))
     item = _make_item()
-    job = BatchJob(job_id="test", trade_direction="import")
+    job = BatchJob(job_id="test", trade_direction="import", invoice_date=date(2026, 5, 26))
     result = await valuator.valuate_item(item, job=job)
     assert result.status == ItemStatus.REQUIRES_INPUT
     assert result.customs_value is None
@@ -116,7 +116,7 @@ async def test_all_methods_fail_sets_error():
     """All methods A-F exhausted → status = ERROR."""
     valuator = BatchValuator(_make_orchestrator("Failed"))
     item = _make_item()
-    job = BatchJob(job_id="test", trade_direction="import")
+    job = BatchJob(job_id="test", trade_direction="import", invoice_date=date(2026, 5, 26))
     result = await valuator.valuate_item(item, job=job)
     assert result.status == ItemStatus.ERROR
     assert result.customs_value is None
@@ -129,7 +129,7 @@ async def test_duty_breakdown_includes_method():
     """Duty breakdown markdown includes the method used."""
     valuator = BatchValuator(_make_orchestrator("Method A"))
     item = _make_item()
-    job = BatchJob(job_id="test", trade_direction="import")
+    job = BatchJob(job_id="test", trade_direction="import", invoice_date=date(2026, 5, 26))
     result = await valuator.valuate_item(item, job=job)
     assert result.duty_breakdown is not None
     assert "Method A" in result.duty_breakdown or "Method used" in result.duty_breakdown
@@ -159,7 +159,7 @@ async def test_regulatory_warnings_propagate_into_batch_item_and_breakdown():
     )
     valuator = BatchValuator(orchestrator)
     item = _make_item(taric_code="7213911000")
-    job = BatchJob(job_id="test", trade_direction="import")
+    job = BatchJob(job_id="test", trade_direction="import", invoice_date=date(2026, 5, 26))
 
     result = await valuator.valuate_item(item, job=job)
 
@@ -201,7 +201,7 @@ async def test_valuation_cascade_review_propagates_into_batch_item():
     orchestrator.calculate = AsyncMock(return_value=val_result)
     valuator = BatchValuator(orchestrator)
     item = _make_item()
-    job = BatchJob(job_id="test", trade_direction="import")
+    job = BatchJob(job_id="test", trade_direction="import", invoice_date=date(2026, 5, 26))
 
     result = await valuator.valuate_item(item, job=job)
 

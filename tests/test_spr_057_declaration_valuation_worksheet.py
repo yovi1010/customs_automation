@@ -324,7 +324,11 @@ async def test_batch_valuator_attaches_declaration_valuation_line_worksheet() ->
             unit="pcs",
             declaration_evidence_ids=["ev-123"],
         ),
-        job=BatchJob(job_id="decl-057-batch", trade_direction="import"),
+        job=BatchJob(
+            job_id="decl-057-batch",
+            trade_direction="import",
+            invoice_date=date(2026, 5, 20),
+        ),
     )
 
     assert result.declaration_valuation_worksheet is not None

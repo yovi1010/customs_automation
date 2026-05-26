@@ -2,7 +2,6 @@ import json
 import logging
 import re
 from contextlib import suppress
-from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -528,10 +527,26 @@ JSON ONLY. No markdown."""
             if sup.assists_or_tooling:
                 item.clarification_needed = (item.clarification_needed or "") + f"; Assists/tooling detected: {sup.assists_or_tooling} — value must be added to customs value"
 
+        if job is None or job.invoice_date is None:
+            item.status = ItemStatus.REQUIRES_INPUT
+            item.error_message = (
+                "BLOCKED: Invoice date is missing or ambiguous. Provide the "
+                "document invoice date before valuation and duty-rate lookup."
+            )
+            item.valuation_confidence = ConfidenceLevel.LOW
+            if "invoice_date" not in item.missing_information:
+                item.missing_information.append("invoice_date")
+            logger.error(
+                "Item %s: Missing invoice date; blocking valuation instead of "
+                "using runtime date",
+                item.line_number,
+            )
+            return item
+
         val_input = ValuationInput(
             base_price=Decimal(str(item.invoice_value or 0)),
             currency=item.currency or "EUR",
-            invoice_date=job.invoice_date if job and job.invoice_date else date.today(),
+            invoice_date=job.invoice_date,
             incoterm=val_incoterm,
             freight_to_eu_border=val_freight_to_eu,
             freight_internal_eu=val_freight_internal,

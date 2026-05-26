@@ -122,7 +122,9 @@ def test_reconciler_extracts_bulgarian_invoice_declaration_facts():
     assert bundle.declaration_facts.invoice.invoice_number is not None
     assert bundle.declaration_facts.invoice.invoice_number.value == "BG-1001"
     assert bundle.declaration_facts.invoice.invoice_date is not None
-    assert bundle.declaration_facts.invoice.invoice_date.value == "12.05.2026"
+    invoice_date_value = bundle.declaration_facts.invoice.invoice_date.value
+    assert invoice_date_value["raw_date"] == "12.05.2026"
+    assert invoice_date_value["parsed_date"] == "2026-05-12"
     assert bundle.declaration_facts.invoice.total_amount is not None
     assert bundle.declaration_facts.invoice.total_amount.value == "1200.00 EUR"
     assert bundle.declaration_facts.currencies.transaction_currency is not None
@@ -509,3 +511,143 @@ def test_confirmed_batch_bundle_carries_origin_context_from_all_documents():
         ]
     assert "SHIPMENT ORIGIN PROOF: EUR.1" in context
     assert "SHIPMENT DIRECT TRANSPORT EVIDENCE:" in context
+
+
+def test_reconcile_documents_uses_source_priority_across_bundle():
+    """CI value, packing data, and proof-of-origin country merge by authority."""
+
+    reconciler = DocumentReconciler()
+    bundle = reconciler.reconcile_documents(
+        [
+            DocumentInput(
+                filename="packing_list.pdf",
+                text="""
+                Packing List
+                Product Widgets
+                Package count: 20 cartons
+                Gross weight: 100 KG
+                Goods value 120.00 EUR
+                """,
+            ),
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text="""
+                Commercial Invoice
+                Invoice Number: CI-1
+                Invoice Date: 2026-05-26
+                Product Widgets
+                Package count: 10 cartons
+                Goods value 100.00 EUR
+                Country of origin: China
+                """,
+                is_primary=True,
+            ),
+            DocumentInput(
+                filename="eur1.pdf",
+                text="""
+                Movement Certificate EUR.1
+                Country of origin: Norway
+                """,
+            ),
+        ]
+    )
+
+    assert bundle.primary_goods_document == "commercial_invoice.pdf"
+    assert bundle.declaration_facts.invoice.goods_value is not None
+    assert bundle.declaration_facts.invoice.goods_value.value == "100.00 EUR"
+    assert bundle.declaration_facts.packages.package_count is not None
+    assert bundle.declaration_facts.packages.package_count.value == "20"
+    assert bundle.declaration_facts.countries.origin_country is not None
+    assert bundle.declaration_facts.countries.origin_country.value == "Norway"
+    assert "commercial_invoice_value" not in bundle.missing_information
+    assert "commercial_invoice_value" not in bundle.valuation_evidence.missing_fields
+    assert any(
+        fact.key == "country.origin_country" and fact.value == "China"
+        for fact in bundle.declaration_facts.alternatives
+    )
+    assert any(
+        conflict.field_key == "country.origin_country"
+        and "Norway" in conflict.values[0]
+        and "China" in conflict.values
+        for conflict in bundle.conflicts
+    )
+
+
+def test_reconcile_documents_source_priority_is_upload_order_invariant():
+    """Shuffling documents does not change selected declaration facts."""
+
+    import random
+
+    documents = [
+        DocumentInput(
+            filename="commercial_invoice.pdf",
+            text="""
+            Commercial Invoice
+            Product Widgets
+            Goods value 100.00 EUR
+            Country of origin: China
+            """,
+            is_primary=True,
+        ),
+        DocumentInput(
+            filename="packing_list.pdf",
+            text="""
+            Packing List
+            Product Widgets
+            Goods value 120.00 EUR
+            Package count: 20 cartons
+            """,
+        ),
+        DocumentInput(
+            filename="eur1.pdf",
+            text="""
+            Movement Certificate EUR.1
+            Country of origin: Norway
+            """,
+        ),
+    ]
+    rng = random.Random(42)
+    selected_values: set[tuple[str, str, str]] = set()
+
+    for _ in range(100):
+        shuffled = list(documents)
+        rng.shuffle(shuffled)
+        bundle = DocumentReconciler().reconcile_documents(shuffled)
+        assert bundle.declaration_facts.invoice.goods_value is not None
+        assert bundle.declaration_facts.packages.package_count is not None
+        assert bundle.declaration_facts.countries.origin_country is not None
+        selected_values.add(
+            (
+                str(bundle.declaration_facts.invoice.goods_value.value),
+                str(bundle.declaration_facts.packages.package_count.value),
+                str(bundle.declaration_facts.countries.origin_country.value),
+            )
+        )
+
+    assert selected_values == {("100.00 EUR", "20", "Norway")}
+
+
+def test_post_merge_missing_source_warnings_use_whole_bundle():
+    """A primary invoice source suppresses support-document-only warnings."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="packing_list.pdf",
+                text="Packing List\nProduct Widgets\nPackage count: 20 cartons",
+            ),
+            DocumentInput(
+                filename="commercial_invoice.pdf",
+                text="Commercial Invoice\nProduct Widgets\nGoods value 100.00 EUR\nCountry of origin: China",
+                is_primary=True,
+            ),
+        ]
+    )
+
+    warning_keys = {
+        warning.field_key
+        for warning in bundle.declaration_facts.missing_source_warnings
+    }
+    assert "document.primary_goods_document" not in warning_keys
+    assert "invoice.goods_value" not in warning_keys
+    assert "country.origin_country" not in warning_keys

@@ -1,10 +1,9 @@
 import base64
-import html
 import io
 import json
 import logging
 import re
-from datetime import date, datetime
+from datetime import date
 from typing import Any
 
 import pandas as pd
@@ -28,6 +27,12 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
 )
 from customs_assistant.batch.language_detection import detect_document_languages
 from customs_assistant.batch.models import UploadedInvoice
+from customs_assistant.batch.text_normalization import normalize_ocr_text
+from customs_assistant.batch.trade_dates import (
+    TradeDocumentDateParseResult,
+    TradeDocumentDateStatus,
+    parse_trade_document_date,
+)
 from customs_assistant.core.config import get_settings, get_valuation_config
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.utils import retry_async
@@ -115,14 +120,43 @@ class DocumentExtractor:
             Plain text with table rows and line breaks preserved where possible.
         """
 
-        text = re.sub(r"(?i)<br\s*/?>", "\n", text_content)
-        text = re.sub(r"(?i)</tr\s*>", "\n", text)
-        text = re.sub(r"(?i)</td\s*>", " ", text)
-        text = re.sub(r"(?i)<[^>]+>", " ", text)
-        text = html.unescape(text).replace("\xa0", " ")
-        text = re.sub(r"[ \t]+", " ", text)
-        text = re.sub(r"\n\s+", "\n", text)
-        return text.strip()
+        return normalize_ocr_text(text_content).normalized_text
+
+    def _annotate_invoice_date_parse_result(
+        self,
+        items: list[dict],
+        parse_result: TradeDocumentDateParseResult,
+    ) -> list[dict]:
+        """Attach invoice-date review metadata to extracted legacy items.
+
+        Args:
+            items: Extracted item dictionaries.
+            parse_result: Structured date parse result.
+
+        Returns:
+            Items with invoice date metadata and review messages added.
+        """
+
+        parsed_text = (
+            parse_result.parsed_date.isoformat()
+            if parse_result.parsed_date is not None
+            else None
+        )
+        for item in items:
+            item["invoice_date_raw"] = parse_result.raw_text
+            item["invoice_date_parsed"] = parsed_text
+            item["invoice_date_parse_status"] = parse_result.status.value
+            item["invoice_date_requires_confirmation"] = (
+                parse_result.requires_confirmation
+            )
+            if parse_result.requires_confirmation:
+                item["manual_signoff_required"] = True
+                missing = item.setdefault("missing_information", [])
+                if isinstance(missing, list):
+                    for message in parse_result.missing_information:
+                        if message not in missing:
+                            missing.append(message)
+        return items
 
     def _clean_transport_product_description(self, raw_description: str) -> str | None:
         """Clean a product descriptor found inside a transport invoice row.
@@ -399,7 +433,7 @@ class DocumentExtractor:
         prompt = """
         Extract all line items and the invoice date from this invoice.
         Return a JSON object with:
-        - "invoice_date": string (date in DD-MM-YYYY format, extracted from the document header/metadata)
+        - "invoice_date": string (preserve the raw document date value; do not invent a date)
         - "items": a list of objects, each with:
           - "description": string (detailed product description)
           - "value": number or null (unit price * quantity, or total line value)
@@ -407,7 +441,7 @@ class DocumentExtractor:
           - "incoterm": string (if available, e.g., CIF, FOB)
           - "origin_country": string (ISO 2 code if available, e.g., CN, US)
           - "missing_information": list of strings (only if a required data point is missing)
-        
+
         IMPORTANT: Only extract physical GOODS line items (products, merchandise).
         Do NOT extract transport/freight charges, shipping costs, or vehicle/truck references as items.
         If a freight/transport document names the physical shipped goods, extract that goods
@@ -526,16 +560,26 @@ class DocumentExtractor:
                             pass
 
                     if not data["items"]:
-                        raise ValueError(f"Could not parse LLM response as JSON. Response started with: {cleaned[:200]}")
-            # Parse invoice date (DD-MM-YYYY format)
+                        raise ValueError(
+                            "Could not parse LLM response as JSON. "
+                            f"Response started with: {cleaned[:200]}"
+                        ) from None
             invoice_date = None
             raw_date = data.get("invoice_date")
-            if raw_date:
-                try:
-                    invoice_date = datetime.strptime(raw_date, "%d-%m-%Y").date()
-                    logger.info(f"Extracted invoice date: {invoice_date.isoformat()}")
-                except ValueError:
-                    logger.warning(f"Could not parse invoice date '{raw_date}', falling back to today")
+            date_source = str(raw_date) if raw_date else text_content
+            date_parse = parse_trade_document_date(date_source)
+            if date_parse.is_reliable:
+                invoice_date = date_parse.parsed_date
+                logger.info(
+                    "Extracted invoice date from document OCR: %s",
+                    invoice_date.isoformat() if invoice_date else None,
+                )
+            elif date_parse.status != TradeDocumentDateStatus.MISSING:
+                logger.warning(
+                    "Invoice date requires review: raw=%r status=%s",
+                    date_parse.raw_text,
+                    date_parse.status.value,
+                )
 
             if not data.get("items") and text_content:
                 document_bundle = DocumentReconciler().reconcile_text(
@@ -560,7 +604,11 @@ class DocumentExtractor:
                     text_content,
                 )
 
-            return data.get("items", []), invoice_date
+            items = self._annotate_invoice_date_parse_result(
+                data.get("items", []),
+                date_parse,
+            )
+            return items, invoice_date
 
         except Exception as e:
             logger.error(f"Extraction failed: {e}")

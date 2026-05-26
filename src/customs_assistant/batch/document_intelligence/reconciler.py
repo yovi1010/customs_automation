@@ -7,10 +7,12 @@ classification, origin, and valuation engines.
 """
 
 import hashlib
-import html
 import re
 from collections.abc import Sequence
 
+from customs_assistant.batch.document_intelligence.merging import (
+    merge_declaration_fact_candidates,
+)
 from customs_assistant.batch.document_intelligence.models import (
     DeclarationFact,
     DeclarationFactBundle,
@@ -42,6 +44,12 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
 from customs_assistant.batch.language_detection import (
     DocumentLanguageContext,
     detect_document_languages,
+)
+from customs_assistant.batch.text_normalization import normalize_ocr_text
+from customs_assistant.batch.trade_dates import (
+    TradeDocumentDateParseResult,
+    TradeDocumentDateStatus,
+    parse_trade_document_date,
 )
 from customs_assistant.core.models import (
     ConfirmationRequest,
@@ -250,7 +258,7 @@ class DocumentReconciler:
         "CN¥": "CNY",
         "JP¥": "JPY",
         "₽": "RUB",
-        "руб": "RUB",
+        "руб": "RUB",  # noqa: RUF001 - currency aliases intentionally include Cyrillic text.
         "ruble": "RUB",
         "rouble": "RUB",
         "₹": "INR",
@@ -349,9 +357,6 @@ class DocumentReconciler:
         r"\b(?:invoice|rechnung)\s*(?:no\.?|number|nr\.?|#)?\s*[:#-]\s*"
         r"(?P<value>[A-Z0-9][A-Z0-9./-]{2,})",
         re.IGNORECASE,
-    )
-    _DATE_RE = re.compile(
-        r"\b(?P<date>\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})\b"
     )
     _INCOTERM_RE = re.compile(
         r"\b(?P<term>EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b"
@@ -461,6 +466,7 @@ class DocumentReconciler:
         *,
         filename: str = "",
         source_type: str = "ocr",
+        attach_missing_source_warnings: bool = True,
     ) -> DocumentBundle:
         """Build a document bundle from OCR or user-verified text.
 
@@ -468,6 +474,8 @@ class DocumentReconciler:
             text_content: OCR or manually verified document text.
             filename: Source filename shown in provenance.
             source_type: Source label, such as ocr_verified or mistral_ocr.
+            attach_missing_source_warnings: Whether to evaluate completeness for
+                this single-document bundle.
 
         Returns:
             Reconciled document bundle with evidence and review requests.
@@ -521,6 +529,14 @@ class DocumentReconciler:
             transport_evidence=transport_evidence,
             language_codes=language_codes,
         )
+        if attach_missing_source_warnings:
+            self._attach_missing_source_warnings(
+                declaration_facts,
+                document_records=[document_record],
+                primary_record=document_record
+                if document_record.role == DocumentRole.PRIMARY_GOODS_INVOICE
+                else None,
+            )
         missing_information: list[str] = []
         confirmations: list[ConfirmationRequest] = []
 
@@ -586,6 +602,7 @@ class DocumentReconciler:
                 document.text,
                 filename=document.filename,
                 source_type=document.source_type,
+                attach_missing_source_warnings=False,
             )
             for document in documents
             if document.text.strip()
@@ -610,7 +627,27 @@ class DocumentReconciler:
         origin_evidence = self._merge_origin_evidence(child_bundles)
         transport_evidence = self._merge_transport_evidence(child_bundles)
         declaration_facts = self._merge_declaration_facts(child_bundles)
-        missing_information = self._merge_missing_information(child_bundles)
+        self._sync_evidence_from_declaration_facts(
+            declaration_facts,
+            valuation_evidence=valuation_evidence,
+            origin_evidence=origin_evidence,
+            transport_evidence=transport_evidence,
+        )
+        self._attach_missing_source_warnings(
+            declaration_facts,
+            document_records=document_records,
+            primary_record=primary_record,
+        )
+        missing_information = self._post_merge_missing_information(
+            declaration_facts,
+            merged_goods=merged_goods,
+            primary_record=primary_record,
+        )
+        valuation_evidence.missing_fields = [
+            field
+            for field in valuation_evidence.missing_fields
+            if field in missing_information
+        ]
         conflicts = self._detect_document_conflicts(
             document_records,
             primary_record,
@@ -624,6 +661,10 @@ class DocumentReconciler:
 
         if primary_record is None and merged_goods and "commercial_invoice_value" not in missing_information:
             missing_information.append("commercial_invoice_value")
+        if (
+            "commercial_invoice_value" in missing_information
+            and "commercial_invoice_value" not in valuation_evidence.missing_fields
+        ):
             valuation_evidence.missing_fields.append("commercial_invoice_value")
 
         return DocumentBundle(
@@ -657,14 +698,7 @@ class DocumentReconciler:
             Plain text with row/line boundaries preserved.
         """
 
-        text = re.sub(r"(?i)<br\s*/?>", "\n", text_content)
-        text = re.sub(r"(?i)</tr\s*>", "\n", text)
-        text = re.sub(r"(?i)</td\s*>", " ", text)
-        text = re.sub(r"(?i)<[^>]+>", " ", text)
-        text = html.unescape(text).replace("\xa0", " ")
-        text = re.sub(r"[ \t]+", " ", text)
-        text = re.sub(r"\n\s+", "\n", text)
-        return text.strip()
+        return normalize_ocr_text(text_content).normalized_text
 
     def _bundle_id(self, filenames: list[str]) -> str:
         """Return stable short bundle id from source filenames."""
@@ -787,6 +821,51 @@ class DocumentReconciler:
             evidence.direct_transport_hints.extend(transport.direct_transport_hints)
         return evidence
 
+    def _sync_evidence_from_declaration_facts(
+        self,
+        declaration_facts: DeclarationFactBundle,
+        *,
+        valuation_evidence: ValuationEvidence,
+        origin_evidence: DocumentOriginEvidence,
+        transport_evidence: TransportEvidence,
+    ) -> None:
+        """Align legacy evidence containers with merged declaration facts.
+
+        Args:
+            declaration_facts: Source-prioritized declaration facts.
+            valuation_evidence: Valuation evidence to update in place.
+            origin_evidence: Origin evidence to update in place.
+            transport_evidence: Transport evidence to update in place.
+
+        Returns:
+            None.
+        """
+
+        if declaration_facts.invoice.goods_value is not None:
+            valuation_evidence.goods_value = (
+                declaration_facts.invoice.goods_value.to_evidence_fact()
+            )
+        if declaration_facts.incoterms.incoterm is not None:
+            valuation_evidence.incoterm = (
+                declaration_facts.incoterms.incoterm.to_evidence_fact()
+            )
+        if declaration_facts.countries.origin_country is not None:
+            origin_evidence.claimed_origin = (
+                declaration_facts.countries.origin_country.to_evidence_fact()
+            )
+        if declaration_facts.countries.dispatch_country is not None:
+            origin_evidence.dispatch_country = (
+                declaration_facts.countries.dispatch_country.to_evidence_fact()
+            )
+        if declaration_facts.transport.route_from is not None:
+            transport_evidence.route_from = (
+                declaration_facts.transport.route_from.to_evidence_fact()
+            )
+        if declaration_facts.transport.route_to is not None:
+            transport_evidence.route_to = (
+                declaration_facts.transport.route_to.to_evidence_fact()
+            )
+
     def _extract_declaration_facts(
         self,
         normalized_text: str,
@@ -840,10 +919,6 @@ class DocumentReconciler:
         bundle.goods.lines.extend(
             self._goods_declaration_lines_from_candidates(goods_candidates)
         )
-        self._attach_missing_source_warnings(
-            bundle,
-            document_record=document_record,
-        )
         return bundle
 
     def _extract_line_declaration_facts(
@@ -880,42 +955,60 @@ class DocumentReconciler:
                     category=DeclarationFactCategory.REFERENCE_NUMBER,
                 )
 
-        date_match = self._DATE_RE.search(line)
+        date_parse = parse_trade_document_date(line)
+        has_trade_date = date_parse.status in {
+            TradeDocumentDateStatus.PARSED,
+            TradeDocumentDateStatus.AMBIGUOUS,
+        }
+        has_invoice_date_label = self._line_has_any_label(
+            line,
+            group_aliases(language_codes, "invoice_date_label"),
+        ) or ("invoice" in lowered and "date" in lowered)
         if (
-            date_match
+            has_trade_date
             and bundle.invoice.invoice_date is None
-            and self._line_has_any_label(
-                line,
-                group_aliases(language_codes, "invoice_date_label"),
-            )
+            and has_invoice_date_label
         ):
             bundle.invoice.invoice_date = self._make_declaration_fact(
                 key="invoice.invoice_date",
                 category=DeclarationFactCategory.INVOICE,
-                value=date_match.group("date"),
+                value=self._date_fact_value(date_parse),
                 label="Invoice date",
                 filename=filename,
                 source_type=source_type,
                 line=line,
                 line_number=line_number,
-                confidence=0.8,
+                confidence=date_parse.confidence,
                 material=True,
+                requires_confirmation=date_parse.requires_confirmation,
+                notes=date_parse.ambiguity_reason or "",
             )
-        if date_match and bundle.shipment.shipment_date is None and any(
-            marker in lowered
-            for marker in ("shipment date", "shipping date", "export date", "departure date")
+        if (
+            has_trade_date
+            and bundle.shipment.shipment_date is None
+            and any(
+                marker in lowered
+                for marker in (
+                    "shipment date",
+                    "shipping date",
+                    "export date",
+                    "departure date",
+                )
+            )
         ):
             bundle.shipment.shipment_date = self._make_declaration_fact(
                 key="shipment.shipment_date",
                 category=DeclarationFactCategory.SHIPMENT,
-                value=date_match.group("date"),
+                value=self._date_fact_value(date_parse),
                 label="Shipment date",
                 filename=filename,
                 source_type=source_type,
                 line=line,
                 line_number=line_number,
-                confidence=0.76,
+                confidence=min(date_parse.confidence, 0.76),
                 material=True,
+                requires_confirmation=date_parse.requires_confirmation,
+                notes=date_parse.ambiguity_reason or "",
             )
 
         self._extract_party_declaration_facts(
@@ -1624,37 +1717,72 @@ class DocumentReconciler:
         """Merge declaration facts from document-level bundles."""
 
         merged = DeclarationFactBundle()
-        source_facts: list[DeclarationFact] = []
+        source_types_by_document = {
+            record.filename: record.document_type
+            for bundle in bundles
+            for record in bundle.documents
+        }
+        declarations = [bundle.declaration_facts for bundle in bundles]
+        for target_name in (
+            "shipment",
+            "parties",
+            "packages",
+            "transport",
+            "invoice",
+            "currencies",
+            "incoterms",
+            "countries",
+            "reference_numbers",
+        ):
+            self._merge_fact_group_with_policy(
+                merged,
+                getattr(merged, target_name),
+                [getattr(declaration, target_name) for declaration in declarations],
+                source_types_by_document,
+            )
+
         for bundle in bundles:
             declaration = bundle.declaration_facts
-            source_facts.extend(declaration.all_facts())
-            self._merge_fact_group(merged.shipment, declaration.shipment)
-            self._merge_fact_group(merged.parties, declaration.parties)
-            self._merge_fact_group(merged.packages, declaration.packages)
-            self._merge_fact_group(merged.transport, declaration.transport)
-            self._merge_fact_group(merged.invoice, declaration.invoice)
-            self._merge_fact_group(merged.currencies, declaration.currencies)
-            self._merge_fact_group(merged.incoterms, declaration.incoterms)
-            self._merge_fact_group(merged.countries, declaration.countries)
-            self._merge_fact_group(
-                merged.reference_numbers,
-                declaration.reference_numbers,
-            )
             merged.goods.lines.extend(
                 line.model_copy(deep=True) for line in declaration.goods.lines
-            )
-            merged.missing_source_warnings.extend(
-                warning.model_copy(deep=True)
-                for warning in declaration.missing_source_warnings
             )
             merged.conflicts.extend(
                 conflict.model_copy(deep=True) for conflict in declaration.conflicts
             )
 
-        detected_conflicts = self._detect_declaration_fact_conflicts(source_facts)
-        merged.conflicts.extend(detected_conflicts)
-        self._attach_declaration_conflicts(merged, detected_conflicts)
+        self._attach_declaration_conflicts(merged, merged.conflicts)
         return merged
+
+    def _merge_fact_group_with_policy(
+        self,
+        declaration_bundle: DeclarationFactBundle,
+        target: object,
+        sources: Sequence[object],
+        source_types_by_document: dict[str, DocumentType],
+    ) -> None:
+        """Merge one declaration fact group with source-priority policy."""
+
+        for field_name in type(target).model_fields:
+            candidates = [
+                incoming
+                for source in sources
+                if (incoming := getattr(source, field_name)) is not None
+            ]
+            if not candidates:
+                continue
+            field_key = candidates[0].key
+            result = merge_declaration_fact_candidates(
+                field_key,
+                candidates,
+                source_types_by_document,
+            )
+            if result.selected_fact is not None:
+                setattr(target, field_name, result.selected_fact)
+            declaration_bundle.alternatives.extend(
+                fact.model_copy(deep=True) for fact in result.rejected_alternatives
+            )
+            if result.conflict is not None:
+                declaration_bundle.conflicts.append(result.conflict)
 
     def _merge_fact_group(self, target: object, source: object) -> None:
         """Copy first available facts from source group into target group."""
@@ -1719,9 +1847,11 @@ class DocumentReconciler:
         self,
         bundle: DeclarationFactBundle,
         *,
-        document_record: DocumentRecord,
+        document_record: DocumentRecord | None = None,
+        document_records: list[DocumentRecord] | None = None,
+        primary_record: DocumentRecord | None = None,
     ) -> None:
-        """Attach missing-source warnings to material goods facts."""
+        """Attach post-merge missing-source warnings to material goods facts."""
 
         if not bundle.goods.lines:
             return
@@ -1762,7 +1892,16 @@ class DocumentReconciler:
                     related_fact_keys=["goods.description"],
                 )
             )
-        if document_record.role != DocumentRole.PRIMARY_GOODS_INVOICE:
+        records = document_records or ([document_record] if document_record else [])
+        effective_primary = primary_record or next(
+            (
+                record
+                for record in records
+                if record.role == DocumentRole.PRIMARY_GOODS_INVOICE
+            ),
+            None,
+        )
+        if effective_primary is None:
             warnings.append(
                 DeclarationMissingSourceWarning(
                     field_key="document.primary_goods_document",
@@ -1821,6 +1960,30 @@ class DocumentReconciler:
             requires_confirmation=requires_confirmation,
             notes=notes,
         )
+
+    def _date_fact_value(
+        self,
+        parse_result: TradeDocumentDateParseResult,
+    ) -> dict[str, object]:
+        """Return structured date metadata for a declaration fact.
+
+        Args:
+            parse_result: Parsed trade document date result.
+
+        Returns:
+            JSON-compatible date metadata preserving raw and parsed values.
+        """
+
+        return {
+            "raw_date": parse_result.raw_text,
+            "parsed_date": (
+                parse_result.parsed_date.isoformat()
+                if parse_result.parsed_date is not None
+                else None
+            ),
+            "status": parse_result.status.value,
+            "requires_confirmation": parse_result.requires_confirmation,
+        }
 
     def _fact_to_declaration_fact(
         self,
@@ -2088,6 +2251,32 @@ class DocumentReconciler:
         if normalized in self._AMBIGUOUS_UNPAIRED_CURRENCY_CODES:
             return None
         return normalized
+
+    def _post_merge_missing_information(
+        self,
+        bundle: DeclarationFactBundle,
+        *,
+        merged_goods: list[GoodsLineCandidate],
+        primary_record: DocumentRecord | None,
+    ) -> list[str]:
+        """Evaluate bundle-level missing information after source merging.
+
+        Args:
+            bundle: Merged declaration facts.
+            merged_goods: Merged goods candidates.
+            primary_record: Selected primary commercial invoice, if any.
+
+        Returns:
+            Missing-information keys for the whole document bundle.
+        """
+
+        missing: list[str] = []
+        has_goods_value = bundle.invoice.goods_value is not None or any(
+            line.value is not None for line in bundle.goods.lines
+        )
+        if merged_goods and (primary_record is None or not has_goods_value):
+            missing.append("commercial_invoice_value")
+        return missing
 
     def _merge_missing_information(
         self,

@@ -673,6 +673,7 @@ class DeclarationFactBundle(BaseModel):
         countries: Country facts.
         reference_numbers: Reference-number facts.
         goods: Goods row facts.
+        alternatives: Non-selected source facts retained for review.
         conflicts: Contradictions detected across declaration facts.
         missing_source_warnings: Missing-source warnings across declaration facts.
     """
@@ -687,6 +688,7 @@ class DeclarationFactBundle(BaseModel):
     countries: CountryDeclarationFacts = Field(default_factory=CountryDeclarationFacts)
     reference_numbers: ReferenceNumberDeclarationFacts = Field(default_factory=ReferenceNumberDeclarationFacts)
     goods: GoodsDeclarationFacts = Field(default_factory=GoodsDeclarationFacts)
+    alternatives: list[DeclarationFact] = Field(default_factory=list)
     conflicts: list[EvidenceConflict] = Field(default_factory=list)
     missing_source_warnings: list[DeclarationMissingSourceWarning] = Field(default_factory=list)
 
