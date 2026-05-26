@@ -1,5 +1,7 @@
 import pytest
+from fasthtml.core import to_xml
 
+from app.i18n import set_lang
 from customs_assistant.batch.document_intelligence import (
     DocumentInput,
     DocumentReconciler,
@@ -7,9 +9,6 @@ from customs_assistant.batch.document_intelligence import (
     DocumentType,
 )
 from customs_assistant.batch.origin import build_ocr_fields_from_context
-from fasthtml.core import to_xml
-from app.i18n import set_lang
-
 
 FREIGHT_INVOICE_TEXT = """
 GARTNER
@@ -45,6 +44,20 @@ N Make Model Year VIN Details Amount CAD
 3 Can-Am Maverick 2017 3JBPVAP22HJ000513 Accidented Vehicle for Export 1,900.00
 4 Jeep Wrangler 2015 1C4AJWAG9FL758474 Accidented Vehicle for Export 2,500.00
 Subtotal 9,100.00 GST# 829358043 QST# 1219713246 Discount 0.00 Invoice Total, CAD 9,100.00
+"""
+
+BG_INVOICE_TEXT = """
+Фактура
+Номер на фактура: BG-1001
+Дата на фактура: 12.05.2026
+Продавач: София Експорт ООД
+Купувач: Дунав Импорт ЕООД
+Вносител: Дунав Импорт ЕООД
+Описание: Пресни портокали
+Количество: 100 кашона
+Единична цена: 12.00 EUR
+Обща сума: 1200.00 EUR
+Бруто тегло: 980 kg
 """
 
 
@@ -89,6 +102,36 @@ def test_reconciler_classifies_original_invoice_vehicle_table():
     assert bundle.declaration_facts.invoice.total_amount.value == "9,100.00 CAD"
     assert bundle.declaration_facts.transport.container_number is not None
     assert bundle.declaration_facts.transport.container_number.value == "GLDU7337000"
+
+
+def test_reconciler_extracts_bulgarian_invoice_declaration_facts():
+    """Bulgarian invoice labels should produce mandatory declaration facts."""
+
+    reconciler = DocumentReconciler()
+
+    bundle = reconciler.reconcile_text(BG_INVOICE_TEXT, filename="bg_invoice.pdf")
+
+    document = bundle.documents[0]
+    assert document.document_type == DocumentType.COMMERCIAL_INVOICE
+    assert "bg" in document.applied_language_packs
+    assert bundle.declaration_facts.parties.seller is not None
+    assert bundle.declaration_facts.parties.seller.value == "София Експорт ООД"
+    assert bundle.declaration_facts.parties.buyer is not None
+    assert bundle.declaration_facts.parties.buyer.value == "Дунав Импорт ЕООД"
+    assert bundle.declaration_facts.parties.importer is not None
+    assert bundle.declaration_facts.invoice.invoice_number is not None
+    assert bundle.declaration_facts.invoice.invoice_number.value == "BG-1001"
+    assert bundle.declaration_facts.invoice.invoice_date is not None
+    assert bundle.declaration_facts.invoice.invoice_date.value == "12.05.2026"
+    assert bundle.declaration_facts.invoice.total_amount is not None
+    assert bundle.declaration_facts.invoice.total_amount.value == "1200.00 EUR"
+    assert bundle.declaration_facts.currencies.transaction_currency is not None
+    assert bundle.declaration_facts.currencies.transaction_currency.value == "EUR"
+    assert bundle.declaration_facts.packages.gross_weight is not None
+    assert bundle.declaration_facts.packages.gross_weight.value == "980 KG"
+    assert bundle.goods_candidates[0].description == "Пресни портокали"
+    assert bundle.goods_candidates[0].provenance[0].line_number == 7
+    assert bundle.declaration_facts.parties.seller.anchors[0].line_number == 4
 
 
 @pytest.mark.parametrize(

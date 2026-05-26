@@ -21,8 +21,13 @@ try:
 except ImportError:
     HAS_MISTRAL = False
 
-from customs_assistant.batch.models import UploadedInvoice
 from customs_assistant.batch.document_intelligence import DocumentReconciler
+from customs_assistant.batch.document_intelligence.signal_dictionaries import (
+    line_item_aliases,
+    normalize_language_codes,
+)
+from customs_assistant.batch.language_detection import detect_document_languages
+from customs_assistant.batch.models import UploadedInvoice
 from customs_assistant.core.config import get_settings, get_valuation_config
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.utils import retry_async
@@ -59,6 +64,12 @@ class DocumentExtractor:
         "auftragsnr",
         "von:",
         "nach:",
+        "транспорт",
+        "превоз",
+        "тегло",
+        "сума",
+        "от:",
+        "до:",
     )
 
     def _extract_pdf_text(self, content: bytes) -> str:
@@ -125,7 +136,8 @@ class DocumentExtractor:
 
         description = re.sub(r"\s+", " ", raw_description).strip(" :-")
         description = re.sub(
-            r"\b(?:gewicht|weight|fracht|freight|betrag|amount|netto)\b.*$",
+            r"\b(?:gewicht|weight|fracht|freight|betrag|amount|netto)\b.*$|"
+            r"(?:тегло|транспорт|превоз|сума).*$",
             "",
             description,
             flags=re.IGNORECASE,
@@ -149,7 +161,7 @@ class DocumentExtractor:
             flags=re.IGNORECASE,
         ).strip(" :-")
 
-        if len(description) < 3 or not re.search(r"[A-Za-zÀ-ž]", description):
+        if len(description) < 3 or not any(char.isalpha() for char in description):
             return None
 
         lowered = description.lower()
@@ -157,6 +169,32 @@ class DocumentExtractor:
             return None
 
         return description
+
+    def _transport_product_tail_from_line(
+        self,
+        line: str,
+        labels: list[str],
+    ) -> str | None:
+        """Extract goods text after a multilingual transport product label.
+
+        Args:
+            line: OCR line.
+            labels: Applied line-item description labels.
+
+        Returns:
+            Product description tail, or None.
+        """
+
+        for label in sorted(labels, key=len, reverse=True):
+            pattern = re.compile(
+                rf"(?<![\w-]){re.escape(label)}(?![\w-])"
+                rf"\s*[:#№-]?\s*(?P<description>.+)$",
+                re.IGNORECASE,
+            )
+            match = pattern.search(line)
+            if match:
+                return match.group("description")
+        return None
 
     def _extract_transport_goods_items(self, text_content: str) -> list[dict[str, object]]:
         """Extract goods descriptors from transport invoices when LLM extraction is empty.
@@ -173,19 +211,30 @@ class DocumentExtractor:
         """
 
         normalized_text = self._normalize_ocr_text(text_content)
+        language_context = detect_document_languages(normalized_text)
+        applied_language_codes = normalize_language_codes(
+            language_context.applied_language_packs
+        )
+        description_labels = line_item_aliases(applied_language_codes, "description")
         currency_match = re.search(r"\b(EUR|USD|GBP|BGN|CHF|TRY)\b", normalized_text)
         currency = currency_match.group(1) if currency_match else "EUR"
         items: list[dict[str, object]] = []
         seen: set[str] = set()
 
         for line in normalized_text.splitlines():
-            if not self._TRANSPORT_PRODUCT_LABEL_RE.search(line):
-                continue
-            match = self._TRANSPORT_PRODUCT_TAIL_RE.search(line)
-            if not match:
+            product_tail = self._transport_product_tail_from_line(
+                line,
+                description_labels,
+            )
+            if product_tail is None:
+                legacy_match = self._TRANSPORT_PRODUCT_TAIL_RE.search(line)
+                product_tail = (
+                    legacy_match.group("description") if legacy_match else None
+                )
+            if product_tail is None:
                 continue
             description = self._clean_transport_product_description(
-                match.group("description")
+                product_tail
             )
             if description is None:
                 continue

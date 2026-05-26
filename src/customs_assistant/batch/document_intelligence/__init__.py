@@ -30,6 +30,7 @@ from customs_assistant.batch.document_intelligence.models import (
     ShipmentDeclarationFacts,
     TransportDeclarationFacts,
     TransportEvidence,
+    TriageSignalExplanation,
     ValuationEvidence,
 )
 from customs_assistant.batch.document_intelligence.reconciler import DocumentReconciler
@@ -67,5 +68,6 @@ __all__ = [
     "ShipmentDeclarationFacts",
     "TransportDeclarationFacts",
     "TransportEvidence",
+    "TriageSignalExplanation",
     "ValuationEvidence",
 ]
