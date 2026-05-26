@@ -13,6 +13,8 @@ import pytest
 from customs_assistant.core.models import (
     ConfidenceLevel,
     NonPreferentialResult,
+    OriginEvidence,
+    OriginEvidenceBundle,
     OriginRequest,
     OriginResult,
 )
@@ -183,6 +185,23 @@ class TestNonPreferentialOriginLite:
         assert result.confidence == "high"
 
     @pytest.mark.asyncio
+    async def test_non_preferential_result_acknowledges_annex_22_02_certificate(self) -> None:
+        """Non-preferential assessments carry the Annex 22-02 certificate reminder."""
+        mock_llm = self._covered_chapter_llm()
+
+        with patch("customs_assistant.origin.non_preferential_lite.get_llm_provider", return_value=mock_llm):
+            result = await determine_non_preferential_origin(
+                product_description="Plastic toy figure",
+                hs_code="9503000000",
+                manufacturing_description="Moulding and painting in Germany.",
+                source_country="CN",
+            )
+
+        assert result.non_preferential_certificate_may_be_required is True
+        assert result.certificate_warning is not None
+        assert "Annex 22-02" in result.certificate_warning
+
+    @pytest.mark.asyncio
     async def test_covered_chapter_high_confidence_allowed_after_manual_confirmation(self) -> None:
         """Manual list-rule confirmation allows a checked Annex result."""
         mock_llm = self._covered_chapter_llm()
@@ -335,6 +354,49 @@ class TestNonPreferentialAlwaysRuns:
         assert result.status == "preferential", f"Expected preferential, got {result.status}"
         assert result.non_preferential_result is not None
         assert result.non_preferential_result.origin_country == "DE"
+        mock_np.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_import_flow_blocks_preference_when_cumulation_proof_missing(self) -> None:
+        """Import proof shortcut still blocks on missing cumulation evidence."""
+        engine = _make_engine()
+        mock_np = AsyncMock(return_value=self._mock_np_result())
+
+        request = OriginRequest(
+            trade_direction="import",
+            hs_code="8501100000",
+            partner_country="CH",
+            proof_of_origin_available=True,
+            proof_of_origin_type="EUR-MED",
+            direct_transport=True,
+            cumulation_applied=True,
+            cumulation_type="diagonal",
+            cumulation_partner_proof_available=False,
+            pem_rule_compatibility_confirmed=True,
+            evidence=OriginEvidenceBundle(
+                supplier_declarations=[
+                    OriginEvidence(
+                        evidence_type="supplier_declaration",
+                        status="present",
+                        value="Supplier declaration on file.",
+                    )
+                ]
+            ),
+        )
+        with (
+            patch("customs_assistant.origin.engine.determine_non_preferential_origin", mock_np),
+            patch.object(engine, "_resolve_agreement", return_value=("pem_2023", [])),
+        ):
+            result = await engine._import_flow(request)
+
+        assert result.status == "requires_more_info"
+        assert result.evidence_checklist is not None
+        assert result.evidence_checklist.can_claim_preference is None
+        assert any(
+            item.requirement_id == "support:cumulation:diagonal_partner_proof"
+            and item.status == "missing"
+            for item in result.evidence_checklist.checklist_items
+        )
         mock_np.assert_awaited_once()
 
     @pytest.mark.asyncio

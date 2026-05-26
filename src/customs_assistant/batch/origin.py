@@ -356,6 +356,11 @@ def _attach_flow_diagnostics_to_ocr_fields(
                 ocr_fields.evidence,
                 "Origin diagnostic: Annex 22-01 list-rule review is required before finalising non-preferential origin.",
             )
+    if non_pref_result is not None and non_pref_result.certificate_warning:
+        _append_unique_text(
+            ocr_fields.evidence,
+            f"Origin diagnostic: {non_pref_result.certificate_warning}",
+        )
     if flow_result.origin_result and flow_result.origin_result.is_preliminary:
         _append_unique_text(
             ocr_fields.evidence,

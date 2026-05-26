@@ -1132,8 +1132,15 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
     annex_warnings = [
         item for item in origin_evidence if "annex 22-01" in item.lower()
     ]
+    certificate_warnings = [
+        item
+        for item in origin_evidence
+        if "annex 22-02" in item.lower() or "certificate of origin" in item.lower()
+    ]
     origin_diagnostics = [
-        item for item in origin_evidence if item not in annex_warnings
+        item
+        for item in origin_evidence
+        if item not in annex_warnings and item not in certificate_warnings
     ]
     origin_citation_cards = _render_batch_source_cards(
         item_data.get("origin_citations"),
@@ -1183,6 +1190,25 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
             style="display:flex; gap:8px; background:#FEF9C3; color:#854D0E; border:1px solid #FDE68A; border-radius:8px; padding:12px; margin-bottom:1rem;",
         )
         if annex_warnings
+        else None,
+        Div(
+            I(cls="bi bi-file-earmark-text-fill", style="font-size:0.875rem; margin-top:2px;"),
+            Div(
+                Div(
+                    "Annex 22-02 certificate may be required",
+                    style="font-size:0.875rem; font-weight:600; color:#854D0E; margin-bottom:0.25rem;",
+                ),
+                Ul(
+                    *[
+                        Li(warning, style="font-size:0.8125rem; color:#854D0E;")
+                        for warning in certificate_warnings
+                    ],
+                    style="padding-left:1rem; margin-bottom:0;",
+                ),
+            ),
+            style="display:flex; gap:8px; background:#FEF9C3; color:#854D0E; border:1px solid #FDE68A; border-radius:8px; padding:12px; margin-bottom:1rem;",
+        )
+        if certificate_warnings
         else None,
         Div(
             Div("Dispatching Country", style=label_style),

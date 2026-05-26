@@ -27,6 +27,7 @@ from customs_assistant.origin.evidence_matcher import (
     OriginEvidenceRequirementStatus,
     OriginMissingFieldPrompt,
     build_origin_evidence_checklist,
+    origin_evidence_checklist_to_view,
 )
 from customs_assistant.origin.non_preferential_lite import determine_non_preferential_origin
 from customs_assistant.origin.rules_data import (
@@ -100,6 +101,7 @@ __all__ = [
     "get_proof_summary",
     "get_tolerance_summary",
     "is_eu_turkey_customs_union",
+    "origin_evidence_checklist_to_view",
     "origin_vector_fallback_message",
     "origin_vector_rebuild_required",
     "origin_vectors_are_required",

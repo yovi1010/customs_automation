@@ -20,7 +20,11 @@ from customs_assistant.origin.deterministic_evaluator import (
     OriginMaterial,
     evaluate_origin_deterministically,
 )
-from customs_assistant.origin.rules_data import AGREEMENT_RULES, get_agreement_rules
+from customs_assistant.origin.rules_data import (
+    AGREEMENT_RULES,
+    CumulationType,
+    get_agreement_rules,
+)
 
 if TYPE_CHECKING:
     from customs_assistant.core.content.repository import ContentRepository
@@ -140,7 +144,12 @@ class DeclarationOriginLineContext(BaseModel):
         is_wholly_obtained: Whether the product is claimed wholly obtained.
         supplier_declarations_available: Shipment-level supplier declaration flag.
         cumulation_applied: Whether cumulation is claimed.
+        cumulation_type: Bilateral, diagonal, full, or no cumulation.
         cumulation_countries: Explicit allowed cumulation partner countries.
+        cumulation_partner_proof_available: Proof from the cumulating partner.
+        pem_rule_compatibility_confirmed: PEM diagonal rule compatibility evidence.
+        long_term_supplier_declaration_available: LTSD evidence for repeated supplies.
+        repeated_supplies: Whether repeated supplies are being claimed.
         direct_transport: Whether direct transport/non-alteration is evidenced.
         direct_transport_evidence: Transport snippets supporting the condition.
         proof_available: Whether proof of origin is available.
@@ -167,7 +176,12 @@ class DeclarationOriginLineContext(BaseModel):
     is_wholly_obtained: bool | None = None
     supplier_declarations_available: bool | None = None
     cumulation_applied: bool = False
+    cumulation_type: Literal["bilateral", "diagonal", "full", "none"] | None = None
     cumulation_countries: list[str] = Field(default_factory=list)
+    cumulation_partner_proof_available: bool | None = None
+    pem_rule_compatibility_confirmed: bool | None = None
+    long_term_supplier_declaration_available: bool | None = None
+    repeated_supplies: bool = False
     direct_transport: bool | None = None
     direct_transport_evidence: list[str] = Field(default_factory=list)
     proof_available: bool | None = None
@@ -643,10 +657,46 @@ def _deterministic_request(
         tolerance_basis=context.tolerance_basis,
         cumulation=CumulationClaim(
             applied=context.cumulation_applied,
+            cumulation_type=_context_cumulation_type(context, agreement_slug),
             supplier_declarations_available=_supplier_declarations_available(context),
+            partner_origin_proof_available=_cumulation_partner_proof_available(context),
+            pem_rule_compatibility_confirmed=context.pem_rule_compatibility_confirmed,
+            long_term_supplier_declaration_available=_long_term_supplier_declaration_available(context),
+            repeated_supplies=context.repeated_supplies,
             allowed_countries=context.cumulation_countries,
         ),
     )
+
+
+def _context_cumulation_type(
+    context: DeclarationOriginLineContext,
+    agreement_slug: str | None,
+) -> CumulationType | None:
+    if context.cumulation_type:
+        return CumulationType(context.cumulation_type)
+    rules = get_agreement_rules(agreement_slug) if agreement_slug else None
+    return rules.cumulation.cumulation_type if rules is not None else None
+
+
+def _cumulation_partner_proof_available(
+    context: DeclarationOriginLineContext,
+) -> bool | None:
+    if context.cumulation_partner_proof_available is not None:
+        return context.cumulation_partner_proof_available
+    if not context.cumulation_applied or context.proof_available is not True:
+        return None
+    return bool(context.proof_type and _proof_key(context.proof_type) in {"eurmed", "eur1"})
+
+
+def _long_term_supplier_declaration_available(
+    context: DeclarationOriginLineContext,
+) -> bool | None:
+    if context.long_term_supplier_declaration_available is not None:
+        return context.long_term_supplier_declaration_available
+    if not context.proof_type:
+        return None
+    proof_key = _proof_key(context.proof_type)
+    return proof_key in {"ltsd", "longtermsupplierdeclaration"}
 
 
 def _origin_material(material: DeclarationOriginMaterial) -> OriginMaterial:
@@ -708,8 +758,12 @@ def _map_deterministic_missing(values: list[str]) -> list[str]:
     mapped: list[str] = []
     for value in values:
         lowered = value.lower()
-        if "supplier declaration" in lowered:
+        if "long-term supplier declaration" in lowered or "supplier declaration" in lowered:
             mapped.append("supplier_declaration")
+        elif "cumulating partner" in lowered or "proof of origin" in lowered:
+            mapped.append("proof_or_licence_present")
+        elif "pem rule compatibility" in lowered:
+            mapped.append("manual_signoff")
         elif "bom" in lowered or "material" in lowered or "hs code" in lowered:
             mapped.append("bom_components")
         elif "manufacturing" in lowered or "operation" in lowered or "process" in lowered:

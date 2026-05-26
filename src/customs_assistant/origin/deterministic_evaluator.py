@@ -14,7 +14,11 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from customs_assistant.origin.rules_data import format_tolerance_rule_text, get_agreement_rules
+from customs_assistant.origin.rules_data import (
+    CumulationType,
+    format_tolerance_rule_text,
+    get_agreement_rules,
+)
 
 
 class MaterialOriginStatus(StrEnum):
@@ -128,13 +132,23 @@ class CumulationClaim(BaseModel):
 
     Args:
         applied: Whether the declarant intends to use cumulation.
+        cumulation_type: Type of cumulation being claimed.
         supplier_declarations_available: Whether supporting supplier declarations are available.
+        partner_origin_proof_available: Whether proof of origin from the cumulating partner is available.
+        pem_rule_compatibility_confirmed: Whether PEM diagonal rule compatibility has been confirmed.
+        long_term_supplier_declaration_available: Whether a long-term supplier declaration is available.
+        repeated_supplies: Whether the claim covers repeated supplies from the same supplier.
         allowed_countries: Optional explicit list of cumulation partners.
         notes: Reviewer-facing note about the cumulation claim.
     """
 
     applied: bool = False
+    cumulation_type: CumulationType | None = None
     supplier_declarations_available: bool = False
+    partner_origin_proof_available: bool | None = None
+    pem_rule_compatibility_confirmed: bool | None = None
+    long_term_supplier_declaration_available: bool | None = None
+    repeated_supplies: bool = False
     allowed_countries: list[str] = Field(default_factory=list)
     notes: str = ""
 
@@ -535,8 +549,14 @@ def evaluate_origin_deterministically(
     for outcome in alternative_outcomes:
         criterion_results.extend(outcome.criterion_results)
 
+    has_missing_cumulation = material_scope.cumulation_evaluation is not None and (
+        material_scope.cumulation_evaluation.status == CriterionEvaluationStatus.REQUIRES_MORE_INFO
+    )
     for outcome in alternative_outcomes:
-        if outcome.status == DeterministicOriginStatus.LIKELY_QUALIFIES:
+        if (
+            outcome.status == DeterministicOriginStatus.LIKELY_QUALIFIES
+            and not has_missing_cumulation
+        ):
             return _final_result(
                 status=DeterministicOriginStatus.LIKELY_QUALIFIES,
                 request=request,
@@ -574,9 +594,6 @@ def evaluate_origin_deterministically(
 
     has_missing_outcome = any(
         outcome.status == DeterministicOriginStatus.REQUIRES_MORE_INFO for outcome in alternative_outcomes
-    )
-    has_missing_cumulation = material_scope.cumulation_evaluation is not None and (
-        material_scope.cumulation_evaluation.status == CriterionEvaluationStatus.REQUIRES_MORE_INFO
     )
     if has_missing_outcome or has_missing_cumulation:
         return _final_result(
@@ -1415,6 +1432,51 @@ def _evaluate_cumulation(
             [],
         )
 
+    cumulation_type = _resolve_cumulation_type(request)
+    missing_evidence: list[str] = []
+    if cumulation_type == CumulationType.DIAGONAL:
+        if claim.partner_origin_proof_available is not True:
+            missing_evidence.append("proof of origin from cumulating partner")
+        if _requires_pem_rule_compatibility(request):
+            if claim.pem_rule_compatibility_confirmed is False:
+                warning = "PEM diagonal cumulation rule compatibility was not confirmed."
+                return (
+                    CriterionEvaluation(
+                        criterion_type=PsrCriterionType.CUMULATION,
+                        status=CriterionEvaluationStatus.FAILED,
+                        passed=False,
+                        explanation=warning,
+                        rule_text="Diagonal PEM cumulation provisions.",
+                        failed_materials=[_material_label(material) for material in cumulated_materials],
+                        warnings=[warning],
+                    ),
+                    [],
+                    [warning],
+                )
+            if claim.pem_rule_compatibility_confirmed is not True:
+                missing_evidence.append("PEM rule compatibility confirmation")
+
+    if cumulation_type == CumulationType.FULL and not request.manufacturing_operations:
+        missing_evidence.append("manufacturing operations evidence for full cumulation")
+
+    if claim.repeated_supplies and claim.long_term_supplier_declaration_available is not True:
+        missing_evidence.append("long-term supplier declaration for repeated supplies")
+
+    if missing_evidence:
+        return (
+            CriterionEvaluation(
+                criterion_type=PsrCriterionType.CUMULATION,
+                status=CriterionEvaluationStatus.REQUIRES_MORE_INFO,
+                passed=None,
+                explanation="Cumulation claim needs additional evidence before cumulated materials can be treated as originating.",
+                rule_text="Cumulation provisions.",
+                missing_information=missing_evidence,
+                failed_materials=[_material_label(material) for material in cumulated_materials],
+            ),
+            missing_evidence,
+            [],
+        )
+
     disallowed = [
         material
         for material in cumulated_materials
@@ -1449,6 +1511,52 @@ def _evaluate_cumulation(
     )
 
 
+def _resolve_cumulation_type(
+    request: DeterministicOriginEvaluationRequest,
+) -> CumulationType | None:
+    """Resolve the cumulation type from the claim or agreement defaults.
+
+    Args:
+        request: Deterministic evaluation request containing the cumulation claim.
+
+    Returns:
+        Cumulation type when supplied or known from agreement data.
+    """
+
+    claim = request.cumulation
+    if claim is not None and claim.cumulation_type is not None:
+        return claim.cumulation_type
+    if request.agreement_slug:
+        agreement_rules = get_agreement_rules(request.agreement_slug)
+        if agreement_rules is not None:
+            return agreement_rules.cumulation.cumulation_type
+    return None
+
+
+def _requires_pem_rule_compatibility(
+    request: DeterministicOriginEvaluationRequest,
+) -> bool:
+    """Return whether a diagonal claim needs explicit PEM compatibility evidence.
+
+    Args:
+        request: Deterministic evaluation request containing agreement context.
+
+    Returns:
+        ``True`` when the agreement cumulation zone is PEM-like.
+    """
+
+    if request.agreement_slug:
+        agreement_rules = get_agreement_rules(request.agreement_slug)
+        if agreement_rules is not None:
+            zone = agreement_rules.cumulation.diagonal_zone or ""
+            if "pem" in zone.lower() or "pan-euro-mediterranean" in zone.lower():
+                return True
+            notes = agreement_rules.cumulation.notes.lower()
+            return "pem" in notes
+    claim_notes = request.cumulation.notes.lower() if request.cumulation else ""
+    return "pem" in claim_notes
+
+
 def _cumulation_material_is_valid(
     material: OriginMaterial,
     request: DeterministicOriginEvaluationRequest,
@@ -1458,7 +1566,38 @@ def _cumulation_material_is_valid(
         claim is not None
         and claim.applied
         and claim.supplier_declarations_available
+        and _cumulation_required_evidence_is_complete(request)
         and _country_is_allowed_for_cumulation(material.origin_country, request)
+    )
+
+
+def _cumulation_required_evidence_is_complete(
+    request: DeterministicOriginEvaluationRequest,
+) -> bool:
+    """Return whether the cumulation claim has type-specific evidence.
+
+    Args:
+        request: Deterministic evaluation request containing cumulation facts.
+
+    Returns:
+        ``True`` only when the available evidence is enough to treat cumulated
+        materials as originating.
+    """
+
+    claim = request.cumulation
+    if claim is None:
+        return False
+    cumulation_type = _resolve_cumulation_type(request)
+    if cumulation_type == CumulationType.DIAGONAL:
+        if claim.partner_origin_proof_available is not True:
+            return False
+        if _requires_pem_rule_compatibility(request) and claim.pem_rule_compatibility_confirmed is not True:
+            return False
+    if cumulation_type == CumulationType.FULL and not request.manufacturing_operations:
+        return False
+    return not (
+        claim.repeated_supplies
+        and claim.long_term_supplier_declaration_available is not True
     )
 
 

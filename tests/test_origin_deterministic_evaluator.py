@@ -15,6 +15,7 @@ from customs_assistant.origin.deterministic_evaluator import (
     evaluate_origin_deterministically,
     parse_psr_rule,
 )
+from customs_assistant.origin.rules_data import CumulationType
 
 
 def _material(
@@ -472,6 +473,70 @@ def test_missing_cumulation_proof_requires_more_information_when_needed() -> Non
 
     assert result.status == DeterministicOriginStatus.REQUIRES_MORE_INFO
     assert "supplier declarations for cumulated materials" in result.missing_information
+
+
+def test_pem_diagonal_cumulation_requires_partner_proof_before_claim() -> None:
+    """PEM diagonal cumulation cannot confidently pass without partner proof."""
+
+    result = evaluate_origin_deterministically(
+        DeterministicOriginEvaluationRequest(
+            hs_code="850110",
+            rule_text="CTH.",
+            agreement_slug="pem_2023",
+            materials=[
+                _material(
+                    "850120",
+                    origin_status=MaterialOriginStatus.CUMULATED,
+                    origin_country="Switzerland",
+                    description="Swiss motor component",
+                )
+            ],
+            manufacturing_operations=["substantial production"],
+            cumulation=CumulationClaim(
+                applied=True,
+                cumulation_type=CumulationType.DIAGONAL,
+                supplier_declarations_available=True,
+                partner_origin_proof_available=False,
+                pem_rule_compatibility_confirmed=True,
+            ),
+        )
+    )
+
+    assert result.status == DeterministicOriginStatus.REQUIRES_MORE_INFO
+    assert "proof of origin from cumulating partner" in result.missing_information
+    assert result.cumulation_applied is False
+
+
+@pytest.mark.integration
+def test_pem_diagonal_cumulation_with_proof_and_compatibility_can_pass() -> None:
+    """PEM diagonal cumulation passes when partner proof and compatibility are present."""
+
+    result = evaluate_origin_deterministically(
+        DeterministicOriginEvaluationRequest(
+            hs_code="850110",
+            rule_text="CTH.",
+            agreement_slug="pem_2023",
+            materials=[
+                _material(
+                    "850120",
+                    origin_status=MaterialOriginStatus.CUMULATED,
+                    origin_country="Switzerland",
+                    description="Swiss motor component",
+                )
+            ],
+            manufacturing_operations=["substantial production"],
+            cumulation=CumulationClaim(
+                applied=True,
+                cumulation_type=CumulationType.DIAGONAL,
+                supplier_declarations_available=True,
+                partner_origin_proof_available=True,
+                pem_rule_compatibility_confirmed=True,
+            ),
+        )
+    )
+
+    assert result.status == DeterministicOriginStatus.LIKELY_QUALIFIES
+    assert result.cumulation_applied is True
 
 
 def test_unsupported_rule_returns_unsupported_contract_status() -> None:

@@ -534,6 +534,44 @@ class OriginEvidenceBundle(BaseModel):
     review_required: bool = False
 
 
+class OriginEvidenceChecklistViewItem(BaseModel):
+    """UI-safe origin evidence checklist item.
+
+    Args:
+        requirement_id: Stable requirement identifier.
+        label: Human-readable requirement label.
+        status: Present, missing, needs-review, or non-applicable evidence state.
+        evidence_types: Structured evidence categories that can satisfy the item.
+        prompt: Reviewer-facing collection prompt.
+        evidence_summary: Short summary of supplied evidence.
+        blocking: Whether the item blocks a confident preferential-origin claim.
+    """
+
+    requirement_id: str
+    label: str
+    status: EvidenceStatus
+    evidence_types: list[OriginEvidenceType] = Field(default_factory=list)
+    prompt: str = ""
+    evidence_summary: str = ""
+    blocking: bool = True
+
+
+class OriginEvidenceChecklistView(BaseModel):
+    """UI-safe origin evidence checklist payload.
+
+    Args:
+        checklist_items: Reviewable evidence checklist rows.
+        missing_fields: Missing evidence field identifiers.
+        review_required: Whether blocking items need reviewer attention.
+        can_claim_preference: Whether the evidence supports a confident claim.
+    """
+
+    checklist_items: list[OriginEvidenceChecklistViewItem] = Field(default_factory=list)
+    missing_fields: list[str] = Field(default_factory=list)
+    review_required: bool = False
+    can_claim_preference: bool | None = None
+
+
 class AgreementCoverageReport(BaseModel):
     """Agreement content coverage report for origin workflows.
 
@@ -1143,6 +1181,10 @@ class OriginResult(BaseModel):
         default=None,
         description="Companion UCC Art. 60 non-preferential origin assessment",
     )
+    evidence_checklist: OriginEvidenceChecklistView | None = Field(
+        default=None,
+        description="Reviewable origin evidence checklist rendered in chat/batch surfaces.",
+    )
 
     # Warnings and disclaimers
     warnings: list[str] = Field(default_factory=list)
@@ -1187,6 +1229,28 @@ class OriginRequest(BaseModel):
     Both Chat and Batch flows populate this model and call
     ``OriginEngine.determine_origin()``.  Fields are optional so the engine
     can ask for them incrementally (``next_field`` / ``next_question``).
+
+    Args:
+        trade_direction: Import or export workflow.
+        hs_code: Finished-product HS/CN/TARIC code.
+        partner_country: Origin country for imports or destination for exports.
+        agreement_slug: Explicit agreement override.
+        proof_of_origin_available: Whether formal proof is held.
+        proof_of_origin_type: Proof type, such as EUR.1 or statement on origin.
+        manufacturing_description: Manufacturing process description.
+        bom_provided: Bill of materials facts supplied by the caller.
+        input_hs_codes: Input-material HS codes.
+        exw_price: Finished-product EXW value.
+        cumulation_applied: Whether the claim uses cumulation.
+        cumulation_type: Bilateral, diagonal, full, or no cumulation.
+        cumulation_partner_proof_available: Proof from a cumulating partner.
+        pem_rule_compatibility_confirmed: PEM diagonal compatibility evidence.
+        long_term_supplier_declaration_available: LTSD evidence for repeated supplies.
+        repeated_supplies: Whether repeated supplies are being claimed.
+        consult_if_no_proof: Import-only opt-in to consult despite no proof.
+        direct_transport: Direct transport or non-alteration evidence state.
+        evidence: Structured origin evidence bundle.
+        language: Language for PSR analysis.
     """
 
     trade_direction: Literal["import", "export"]
@@ -1199,6 +1263,12 @@ class OriginRequest(BaseModel):
     bom_provided: dict | None = None  # Bill of Materials
     input_hs_codes: list[str] | None = None
     exw_price: Decimal | None = None
+    cumulation_applied: bool = False
+    cumulation_type: Literal["bilateral", "diagonal", "full", "none"] | None = None
+    cumulation_partner_proof_available: bool | None = None
+    pem_rule_compatibility_confirmed: bool | None = None
+    long_term_supplier_declaration_available: bool | None = None
+    repeated_supplies: bool = False
     consult_if_no_proof: bool | None = None  # Import only: user chose "Consult"
     direct_transport: bool | None = None  # MVP-205: Direct transport from partner country to EU
     evidence: OriginEvidenceBundle | None = None
@@ -1235,6 +1305,10 @@ class OriginFlowResult(BaseModel):
         default=None,
         description="MVP-206: Non-preferential origin result (Art. 60 LLM assessment)",
     )
+    evidence_checklist: OriginEvidenceChecklistView | None = Field(
+        default=None,
+        description="Reviewable origin evidence checklist for the current workflow result.",
+    )
 
 
 class NonPreferentialResult(BaseModel):
@@ -1260,6 +1334,14 @@ class NonPreferentialResult(BaseModel):
     ] = "not_applicable"
     annex_22_01_warning: str | None = None
     manual_review_required: bool = False
+    non_preferential_certificate_may_be_required: bool = Field(
+        default=False,
+        description="Whether Annex 22-02 style non-preferential origin proof may be required.",
+    )
+    certificate_warning: str | None = Field(
+        default=None,
+        description="Reviewer-facing warning about possible non-preferential origin certificate requirements.",
+    )
 
 
 # ============================================================================
