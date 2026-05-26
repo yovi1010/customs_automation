@@ -1,0 +1,752 @@
+# ruff: noqa
+"""Public coordinator for document reconciliation."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import re
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+
+from customs_assistant.batch.document_intelligence.models import (
+    DocumentBundle,
+    DocumentInput,
+    DocumentRecord,
+    DocumentRole,
+    DocumentType,
+    GoodsLineCandidate,
+    ValuationEvidence,
+)
+from customs_assistant.batch.document_intelligence.reconciler.classification import (
+    ReconcilerClassificationMixin,
+)
+from customs_assistant.batch.document_intelligence.reconciler.conflicts import (
+    ReconcilerConflictMixin,
+)
+from customs_assistant.batch.document_intelligence.reconciler.extractors.declaration_facts.invoice import (
+    InvoiceFactExtractorMixin,
+)
+from customs_assistant.batch.document_intelligence.reconciler.extractors.declaration_facts.party import (
+    PartyFactExtractorMixin,
+)
+from customs_assistant.batch.document_intelligence.reconciler.extractors.declaration_facts.shipment import (
+    ShipmentFactExtractorMixin,
+)
+from customs_assistant.batch.document_intelligence.reconciler.extractors.goods import (
+    GoodsExtractorMixin,
+)
+from customs_assistant.batch.document_intelligence.reconciler.extractors.origin import (
+    OriginExtractorMixin,
+)
+from customs_assistant.batch.document_intelligence.reconciler.extractors.transport import (
+    TransportExtractorMixin,
+)
+from customs_assistant.batch.document_intelligence.reconciler.extractors.valuation import (
+    ValuationExtractorMixin,
+)
+from customs_assistant.batch.document_intelligence.reconciler.merging import (
+    ReconcilerMergingMixin,
+)
+from customs_assistant.batch.document_intelligence.reconciler.utils import (
+    ReconcilerUtilityMixin,
+)
+from customs_assistant.batch.language_detection import detect_document_languages
+from customs_assistant.batch.text_normalization import normalize_ocr_text
+from customs_assistant.core.config import get_config
+from customs_assistant.core.models import ConfirmationRequest, EvidenceFact
+
+logger = logging.getLogger(__name__)
+
+
+def _currency_alias_pattern(alias: str) -> str:
+    """Return a regex-safe currency alias pattern."""
+
+    escaped = re.escape(alias)
+    if alias[0].isalnum() and alias[-1].isalnum():
+        return rf"(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])"
+    return escaped
+
+
+class DocumentReconciler(
+    ReconcilerClassificationMixin,
+    GoodsExtractorMixin,
+    TransportExtractorMixin,
+    OriginExtractorMixin,
+    ValuationExtractorMixin,
+    InvoiceFactExtractorMixin,
+    PartyFactExtractorMixin,
+    ShipmentFactExtractorMixin,
+    ReconcilerMergingMixin,
+    ReconcilerConflictMixin,
+    ReconcilerUtilityMixin,
+):
+    """Reconcile OCR text into a typed document evidence bundle."""
+
+    _AMOUNT_PATTERN = r"\d{1,3}(?:[,\.\s]\d{3})*(?:[.,]\d{2})?|\d+(?:[.,]\d{2})?"
+    _ISO_CURRENCY_CODES = (
+        "AED",
+        "AFN",
+        "ALL",
+        "AMD",
+        "ANG",
+        "AOA",
+        "ARS",
+        "AUD",
+        "AWG",
+        "AZN",
+        "BAM",
+        "BBD",
+        "BDT",
+        "BGN",
+        "BHD",
+        "BIF",
+        "BMD",
+        "BND",
+        "BOB",
+        "BOV",
+        "BRL",
+        "BSD",
+        "BTN",
+        "BWP",
+        "BYN",
+        "BZD",
+        "CAD",
+        "CDF",
+        "CHE",
+        "CHF",
+        "CHW",
+        "CLF",
+        "CLP",
+        "CNY",
+        "COP",
+        "COU",
+        "CRC",
+        "CUC",
+        "CUP",
+        "CVE",
+        "CZK",
+        "DJF",
+        "DKK",
+        "DOP",
+        "DZD",
+        "EGP",
+        "ERN",
+        "ETB",
+        "EUR",
+        "FJD",
+        "FKP",
+        "GBP",
+        "GEL",
+        "GHS",
+        "GIP",
+        "GMD",
+        "GNF",
+        "GTQ",
+        "GYD",
+        "HKD",
+        "HNL",
+        "HTG",
+        "HUF",
+        "IDR",
+        "ILS",
+        "INR",
+        "IQD",
+        "IRR",
+        "ISK",
+        "JMD",
+        "JOD",
+        "JPY",
+        "KES",
+        "KGS",
+        "KHR",
+        "KMF",
+        "KPW",
+        "KRW",
+        "KWD",
+        "KYD",
+        "KZT",
+        "LAK",
+        "LBP",
+        "LKR",
+        "LRD",
+        "LSL",
+        "LYD",
+        "MAD",
+        "MDL",
+        "MGA",
+        "MKD",
+        "MMK",
+        "MNT",
+        "MOP",
+        "MRU",
+        "MUR",
+        "MVR",
+        "MWK",
+        "MXN",
+        "MXV",
+        "MYR",
+        "MZN",
+        "NAD",
+        "NGN",
+        "NIO",
+        "NOK",
+        "NPR",
+        "NZD",
+        "OMR",
+        "PAB",
+        "PEN",
+        "PGK",
+        "PHP",
+        "PKR",
+        "PLN",
+        "PYG",
+        "QAR",
+        "RON",
+        "RSD",
+        "RUB",
+        "RWF",
+        "SAR",
+        "SBD",
+        "SCR",
+        "SDG",
+        "SEK",
+        "SGD",
+        "SHP",
+        "SLE",
+        "SLL",
+        "SOS",
+        "SRD",
+        "SSP",
+        "STN",
+        "SVC",
+        "SYP",
+        "SZL",
+        "THB",
+        "TJS",
+        "TMT",
+        "TND",
+        "TOP",
+        "TRY",
+        "TTD",
+        "TWD",
+        "TZS",
+        "UAH",
+        "UGX",
+        "USD",
+        "USN",
+        "UYI",
+        "UYU",
+        "UYW",
+        "UZS",
+        "VED",
+        "VES",
+        "VND",
+        "VUV",
+        "WST",
+        "XAF",
+        "XCD",
+        "XOF",
+        "XPF",
+        "YER",
+        "ZAR",
+        "ZMW",
+        "ZWL",
+        # Common non-current or market aliases still found on older invoices.
+        "BYR",
+        "MRO",
+        "RMB",
+        "RUR",
+        "STD",
+        "VEF",
+    )
+    _CURRENCY_ALIAS_CODES = {
+        "€": "EUR",
+        "£": "GBP",
+        "¥": "JPY",
+        "￥": "JPY",
+        "CN¥": "CNY",
+        "JP¥": "JPY",
+        "₽": "RUB",
+        "руб": "RUB",
+        "ruble": "RUB",
+        "rouble": "RUB",
+        "₹": "INR",
+        "Rs": "INR",
+        "Rs.": "INR",
+        "₴": "UAH",
+        "hryvnia": "UAH",
+        "R$": "BRL",
+        "S/": "PEN",
+        "Bs": "BOB",
+        "Bs.": "BOB",
+        "₦": "NGN",
+        "₵": "GHS",
+        "R": "ZAR",
+        "د.إ": "AED",
+        "﷼": "SAR",
+        "₩": "KRW",
+        "฿": "THB",
+        "₫": "VND",
+        "₺": "TRY",
+        "₾": "GEL",
+        "₪": "ILS",
+        "₱": "PHP",
+        "₲": "PYG",
+        "₡": "CRC",
+        "₭": "LAK",
+        "₮": "MNT",
+        "₸": "KZT",
+        "৳": "BDT",
+        "රු": "LKR",
+        "KSh": "KES",
+        "USh": "UGX",
+        "TSh": "TZS",
+        "FCFA": "XAF",
+        "CFA": "XOF",
+        "EC$": "XCD",
+        "TT$": "TTD",
+        "J$": "JMD",
+        "Bds$": "BBD",
+        "A$": "AUD",
+        "AU$": "AUD",
+        "C$": "CAD",
+        "CA$": "CAD",
+        "NZ$": "NZD",
+        "HK$": "HKD",
+        "S$": "SGD",
+        "US$": "USD",
+        "$": "USD",
+        "yuan": "CNY",
+        "renminbi": "CNY",
+        "yen": "JPY",
+        "indian rupee": "INR",
+    }
+    _AMBIGUOUS_UNPAIRED_CURRENCY_CODES = {
+        "ALL",
+        "BAM",
+        "MAD",
+        "MOP",
+        "SLE",
+        "TOP",
+        "TRY",
+    }
+    _CURRENCY_CODE_PATTERN = r"(?<![A-Za-z])(?:" + "|".join(map(re.escape, _ISO_CURRENCY_CODES)) + r")(?![A-Za-z])"
+    _CURRENCY_ALIAS_PATTERN = (
+        r"(?:"
+        + "|".join(
+            map(
+                _currency_alias_pattern,
+                sorted(_CURRENCY_ALIAS_CODES, key=len, reverse=True),
+            )
+        )
+        + r")"
+    )
+    _CURRENCY_TOKEN_PATTERN = rf"(?:{_CURRENCY_CODE_PATTERN}|(?i:{_CURRENCY_ALIAS_PATTERN}))"
+    _CURRENCY_RE = re.compile(rf"(?P<amount>{_AMOUNT_PATTERN})\s*(?P<currency>{_CURRENCY_TOKEN_PATTERN})")
+    _CURRENCY_PREFIX_RE = re.compile(rf"(?P<currency>{_CURRENCY_TOKEN_PATTERN})\s*(?P<amount>{_AMOUNT_PATTERN})")
+    _CURRENCY_CODE_RE = re.compile(rf"(?P<currency>{_CURRENCY_TOKEN_PATTERN})")
+    _PRODUCT_LABEL_RE = re.compile(
+        r"\b(?:produkt|product|goods\s+description|description|item)\b",
+        re.IGNORECASE,
+    )
+    _HS_CODE_RE = re.compile(r"\b(?:HS|CN|TARIC)\s*(?:code)?\s*[:#-]?\s*(\d{4}(?:[.\s]?\d{2}){0,3})\b", re.IGNORECASE)
+    _INVOICE_NUMBER_RE = re.compile(
+        r"\b(?:invoice|rechnung)\s*(?:no\.?|number|nr\.?|#)?\s*[:#-]\s*"
+        r"(?P<value>[A-Z0-9][A-Z0-9./-]{2,})",
+        re.IGNORECASE,
+    )
+    _INCOTERM_RE = re.compile(
+        r"\b(?P<term>EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b"
+        r"(?:\s+(?P<place>[A-Za-z][A-Za-z0-9 .,'/-]{1,80}))?",
+        re.IGNORECASE,
+    )
+    _CONTAINER_RE = re.compile(
+        r"\b(?:container|cont\.?)\b\s*(?:n|no\.?|number|#)?\s*[:#-]?\s*"
+        r"(?P<value>[A-Z]{4}\d{7}|[A-Z0-9][A-Z0-9/-]{3,})\b",
+        re.IGNORECASE,
+    )
+    _PACKAGE_RE = re.compile(
+        r"\b(?P<count>\d+(?:[.,]\d+)?)\s*"
+        r"(?P<type>cartons?|cases?|packages?|boxes?|pallets?|pcs|pieces|colli|kolli)\b",
+        re.IGNORECASE,
+    )
+    _WEIGHT_RE = re.compile(
+        r"\b(?P<label>gross\s+weight|net\s+weight|gewicht)\s*[:#-]?\s*"
+        r"(?P<amount>\d+(?:[.,]\d+)?)\s*(?P<unit>kg|kgs|kilograms?|t|tonnes?)\b",
+        re.IGNORECASE,
+    )
+    _TRANSPORT_MODE_RE = re.compile(
+        r"\b(?P<mode>air|sea|ocean|road|rail|truck|lkw|vessel)\b",
+        re.IGNORECASE,
+    )
+    _BOM_LINE_RE = re.compile(
+        r"\b(?:component|input|material|bom)\b\s*[:\-]?\s*(?P<text>.+)",
+        re.IGNORECASE,
+    )
+    _PRODUCT_TAIL_RE = re.compile(
+        r"\b(?:produkt|product|goods\s+description|description|item)\b\s*[:\-]?\s*(?P<description>.+)",
+        re.IGNORECASE,
+    )
+    _INVOICE_HEADING_RE = re.compile(
+        r"\b(?:commercial|original|tax|sales|export|customs)?\s*invoice\b|\brechnung\b",
+        re.IGNORECASE,
+    )
+    _INVOICE_PARTY_RE = re.compile(
+        r"\b(?:bill\s+to|ship\s+to|seller|buyer|vendor|customer|consignee|sold\s+to|invoice\s+to)\b",
+        re.IGNORECASE,
+    )
+    _INVOICE_TOTAL_RE = re.compile(
+        r"\b(?:invoice\s+total|grand\s+total|amount\s+due|subtotal|goods\s+value|invoice\s+value)\b",
+        re.IGNORECASE,
+    )
+    _LINE_ITEM_HEADER_RE = re.compile(
+        r"\b(?:description|goods|product|item|make)\b.*\b(?:amount|value|unit\s+price|vin|quantity|qty)\b",
+        re.IGNORECASE,
+    )
+    _VIN_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{11,17}\b", re.IGNORECASE)
+    _VEHICLE_LINE_RE = re.compile(
+        rf"^\s*\d+\s+"
+        r"(?P<make>[A-Za-z][A-Za-z0-9-]*)\s+"
+        r"(?P<model>[A-Za-z][A-Za-z0-9 ./-]*?)\s+"
+        r"(?P<year>(?:19|20)\d{2})\s+"
+        r"(?P<vin>[A-HJ-NPR-Z0-9]{11,17})\s+"
+        rf"(?P<details>.+?)\s+(?P<amount>{_AMOUNT_PATTERN})\s*$",
+        re.IGNORECASE,
+    )
+    _STOP_TERMS = (
+        "fracht",
+        "freight",
+        "transport",
+        "lkw",
+        "truck",
+        "aufl",
+        "cont",
+        "container",
+        "gewicht",
+        "weight",
+        "betrag",
+        "amount",
+        "netto",
+        "brutto",
+        "umsatzsteuer",
+        "lade-nr",
+        "ref.nr",
+        "auftragsnr",
+        "von:",
+        "nach:",
+        "транспорт",
+        "превоз",
+        "тегло",
+        "сума",
+        "от:",
+        "до:",
+    )
+    _PROOF_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+        ("EUR.1", re.compile(r"\bEUR\.?\s*1\b|movement certificate", re.IGNORECASE)),
+        ("EUR-MED", re.compile(r"\bEUR[-\s]?MED\b", re.IGNORECASE)),
+        ("REX", re.compile(r"\bREX\b|registered exporter", re.IGNORECASE)),
+        ("Statement on origin", re.compile(r"statement on origin|origin declaration", re.IGNORECASE)),
+        ("LTSD", re.compile(r"long[-\s]?term supplier declaration|\bLTSD\b", re.IGNORECASE)),
+        ("Supplier Declaration", re.compile(r"supplier'?s?\s+declaration", re.IGNORECASE)),
+    )
+    _DIRECT_TRANSPORT_RE = re.compile(
+        r"direct transport|transported directly|shipped directly|"
+        r"no transhipment|no transshipment|single transport document|"
+        r"through bill of lading|under customs control|non[-\s]?alteration",
+        re.IGNORECASE,
+    )
+    _COUNTRY_VALUE_RE = re.compile(r"([A-Z]{2}|[A-Za-z][A-Za-z .()/-]{1,48})")
+
+    def __init__(self, *, parallel_enabled: bool | None = None) -> None:
+        """Initialize the stateless reconciler coordinator.
+
+        Args:
+            parallel_enabled: Optional override for multi-document parallelism.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+
+        self.parallel_enabled = (
+            parallel_enabled if parallel_enabled is not None else get_config().reconciler_parallel_enabled
+        )
+
+    def reconcile_text(
+        self,
+        text_content: str,
+        *,
+        filename: str = "",
+        source_type: str = "ocr",
+        attach_missing_source_warnings: bool = True,
+    ) -> DocumentBundle:
+        """Build a document bundle from OCR or user-verified text.
+
+        Args:
+            text_content: OCR or manually verified document text.
+            filename: Source filename shown in provenance.
+            source_type: Source label, such as ocr_verified or mistral_ocr.
+            attach_missing_source_warnings: Whether to evaluate completeness for
+                this single-document bundle.
+
+        Returns:
+            Reconciled document bundle with evidence and review requests.
+        """
+
+        normalized_text = self.normalize_text(text_content)
+        language_context = detect_document_languages(normalized_text)
+        language_codes = language_context.applied_language_packs
+        document_record = self._classify_document(
+            normalized_text,
+            filename=filename,
+            source_type=source_type,
+            language_context=language_context,
+        )
+        freight_facts = self._extract_freight_amounts(
+            normalized_text,
+            filename=filename,
+            source_type=source_type,
+            language_codes=language_codes,
+        )
+        goods_candidates = self._extract_goods_candidates(
+            normalized_text,
+            document_type=document_record.document_type,
+            filename=filename,
+            source_type=source_type,
+            language_codes=language_codes,
+        )
+        origin_evidence = self._extract_origin_evidence(
+            normalized_text,
+            filename=filename,
+            source_type=source_type,
+            language_codes=language_codes,
+        )
+        transport_evidence = self._extract_transport_evidence(
+            normalized_text,
+            filename=filename,
+            source_type=source_type,
+            freight_facts=freight_facts,
+            language_codes=language_codes,
+        )
+
+        valuation_evidence = ValuationEvidence(freight_amounts=freight_facts)
+        declaration_facts = self._extract_declaration_facts(
+            normalized_text,
+            filename=filename,
+            source_type=source_type,
+            document_record=document_record,
+            goods_candidates=goods_candidates,
+            valuation_evidence=valuation_evidence,
+            origin_evidence=origin_evidence,
+            transport_evidence=transport_evidence,
+            language_codes=language_codes,
+        )
+        if attach_missing_source_warnings:
+            self._attach_missing_source_warnings(
+                declaration_facts,
+                document_records=[document_record],
+                primary_record=document_record if document_record.role == DocumentRole.PRIMARY_GOODS_INVOICE else None,
+            )
+        missing_information: list[str] = []
+        confirmations: list[ConfirmationRequest] = []
+
+        if document_record.role != DocumentRole.PRIMARY_GOODS_INVOICE and goods_candidates:
+            missing_information.append("commercial_invoice_value")
+            valuation_evidence.missing_fields.append("commercial_invoice_value")
+            goods_fact = EvidenceFact(
+                key="goods.description",
+                value=goods_candidates[0].description,
+                label="Goods description",
+                confidence=goods_candidates[0].confidence,
+                provenance=goods_candidates[0].provenance,
+                material=True,
+                requires_confirmation=True,
+                notes="Goods descriptor was found in a supporting transport/freight document.",
+            )
+            confirmations.append(
+                ConfirmationRequest(
+                    confirmation_id="confirm_goods_from_supporting_document",
+                    field_key="goods.description",
+                    proposed_value=goods_candidates[0].description,
+                    question=(
+                        "Confirm that the product description found in the "
+                        "supporting transport document is classifiable goods."
+                    ),
+                    reason=(
+                        "The uploaded document appears to be a freight/transport document, not the commercial invoice."
+                    ),
+                    evidence=[goods_fact],
+                    required=False,
+                )
+            )
+
+        return DocumentBundle(
+            bundle_id=self._bundle_id([filename or "document"]),
+            documents=[document_record],
+            goods_candidates=goods_candidates,
+            merged_goods_candidates=goods_candidates,
+            valuation_evidence=valuation_evidence,
+            origin_evidence=origin_evidence,
+            transport_evidence=transport_evidence,
+            declaration_facts=declaration_facts,
+            missing_information=missing_information,
+            confirmation_requests=confirmations,
+        )
+
+    def reconcile_documents(self, documents: list[DocumentInput]) -> DocumentBundle:
+        """Reconcile multiple uploaded OCR documents into one shipment bundle.
+
+        Args:
+            documents: OCR text records for one shipment.
+
+        Returns:
+            Shipment-level bundle with merged goods, evidence, and conflicts.
+
+        Raises:
+            None.
+        """
+
+        processable_documents = [document for document in documents if document.text.strip()]
+        child_bundles = self._reconcile_child_documents(processable_documents)
+        if not child_bundles:
+            return DocumentBundle(bundle_id=self._bundle_id([]))
+
+        document_records = [record for bundle in child_bundles for record in bundle.documents]
+        primary_record = self._select_primary_document(document_records, documents)
+        supporting_documents = [
+            record.filename
+            for record in document_records
+            if primary_record is None or record.filename != primary_record.filename
+        ]
+        all_goods = [candidate for bundle in child_bundles for candidate in bundle.goods_candidates]
+        merged_goods = self._merge_goods_candidates(all_goods)
+        valuation_evidence = self._merge_valuation_evidence(child_bundles)
+        origin_evidence = self._merge_origin_evidence(child_bundles)
+        transport_evidence = self._merge_transport_evidence(child_bundles)
+        declaration_facts = self._merge_declaration_facts(child_bundles)
+        self._sync_evidence_from_declaration_facts(
+            declaration_facts,
+            valuation_evidence=valuation_evidence,
+            origin_evidence=origin_evidence,
+            transport_evidence=transport_evidence,
+        )
+        self._attach_missing_source_warnings(
+            declaration_facts,
+            document_records=document_records,
+            primary_record=primary_record,
+        )
+        missing_information = self._post_merge_missing_information(
+            declaration_facts,
+            merged_goods=merged_goods,
+            primary_record=primary_record,
+        )
+        valuation_evidence.missing_fields = [
+            field for field in valuation_evidence.missing_fields if field in missing_information
+        ]
+        conflicts = self._detect_document_conflicts(
+            document_records,
+            primary_record,
+            all_goods,
+            merged_goods,
+        )
+        for conflict in declaration_facts.conflicts:
+            if conflict not in conflicts:
+                conflicts.append(conflict)
+        document_links = self._build_document_links(document_records, primary_record)
+
+        if primary_record is None and merged_goods and "commercial_invoice_value" not in missing_information:
+            missing_information.append("commercial_invoice_value")
+        if (
+            "commercial_invoice_value" in missing_information
+            and "commercial_invoice_value" not in valuation_evidence.missing_fields
+        ):
+            valuation_evidence.missing_fields.append("commercial_invoice_value")
+
+        return DocumentBundle(
+            bundle_id=self._bundle_id([document.filename for document in documents]),
+            documents=document_records,
+            document_links=document_links,
+            primary_goods_document=primary_record.filename if primary_record else None,
+            supporting_documents=supporting_documents,
+            goods_candidates=all_goods,
+            merged_goods_candidates=merged_goods,
+            valuation_evidence=valuation_evidence,
+            origin_evidence=origin_evidence,
+            transport_evidence=transport_evidence,
+            declaration_facts=declaration_facts,
+            missing_information=missing_information,
+            conflicts=conflicts,
+            confirmation_requests=[
+                confirmation for bundle in child_bundles for confirmation in bundle.confirmation_requests
+            ],
+        )
+
+    def _reconcile_child_documents(
+        self,
+        documents: list[DocumentInput],
+    ) -> list[DocumentBundle]:
+        """Reconcile independent documents sequentially or in parallel.
+
+        Args:
+            documents: Non-empty document inputs to reconcile.
+
+        Returns:
+            Child bundles in the same order as the input documents.
+
+        Raises:
+            None.
+        """
+
+        if not documents:
+            return []
+        config = get_config()
+        should_parallelize = self.parallel_enabled and len(documents) >= config.reconciler_parallel_min_documents
+        if not should_parallelize:
+            return [self._reconcile_child_document(document) for document in documents]
+
+        max_workers = min(config.reconciler_max_workers, len(documents))
+        logger.info(
+            "document_reconciler.parallel_processing_started",
+            extra={
+                "event": "document_reconciler_parallel_processing_started",
+                "document_count": len(documents),
+                "max_workers": max_workers,
+            },
+        )
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            return list(executor.map(self._reconcile_child_document, documents))
+
+    def _reconcile_child_document(self, document: DocumentInput) -> DocumentBundle:
+        """Reconcile one child document without mutating shared state.
+
+        Args:
+            document: Document input with OCR text and source metadata.
+
+        Returns:
+            Document-level evidence bundle.
+
+        Raises:
+            None.
+        """
+
+        return self.reconcile_text(
+            document.text,
+            filename=document.filename,
+            source_type=document.source_type,
+            attach_missing_source_warnings=False,
+        )
+
+    def normalize_text(self, text_content: str) -> str:
+        """Normalize OCR HTML/markdown into line-oriented plain text.
+
+        Args:
+            text_content: OCR text, potentially including HTML table tags.
+
+        Returns:
+            Plain text with row/line boundaries preserved.
+        """
+
+        return normalize_ocr_text(text_content).normalized_text

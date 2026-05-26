@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import Counter
 
 from pydantic import ValidationError
 
@@ -121,9 +122,7 @@ _DOCUMENT_TYPE_ALIASES: dict[str, DocumentType] = {
     "unknown": DocumentType.UNKNOWN,
 }
 
-_ROLE_ALIASES: dict[str, DocumentRole] = {
-    role.value: role for role in DocumentRole
-}
+_ROLE_ALIASES: dict[str, DocumentRole] = {role.value: role for role in DocumentRole}
 _ROLE_ALIASES.update(
     {
         "primary": DocumentRole.PRIMARY_GOODS_INVOICE,
@@ -138,9 +137,7 @@ _ROLE_ALIASES.update(
     }
 )
 
-_PROFILE_ALIASES: dict[str, ExtractionProfile] = {
-    profile.value: profile for profile in ExtractionProfile
-}
+_PROFILE_ALIASES: dict[str, ExtractionProfile] = {profile.value: profile for profile in ExtractionProfile}
 
 _PROFILE_BY_TYPE: dict[DocumentType, ExtractionProfile] = {
     DocumentType.COMMERCIAL_INVOICE: ExtractionProfile.INVOICE,
@@ -184,7 +181,7 @@ class DocumentTriageClassifier:
         self,
         provider: BaseLLMProvider | None = None,
         *,
-        confidence_threshold: float = 0.68,
+        confidence_threshold: float | None = None,
         llm_fallback_enabled: bool = True,
     ) -> None:
         """Initialize the document triage classifier.
@@ -197,7 +194,9 @@ class DocumentTriageClassifier:
         """
 
         self.provider = provider
-        self.confidence_threshold = confidence_threshold
+        self.confidence_threshold = (
+            confidence_threshold if confidence_threshold is not None else get_config().triage_confidence_threshold
+        )
         self.llm_fallback_enabled = llm_fallback_enabled
         self.reconciler = DocumentReconciler()
 
@@ -227,12 +226,23 @@ class DocumentTriageClassifier:
             source_type=source_type,
             page_number=page_number,
         )
-        if not self.llm_fallback_enabled or not self._should_use_llm(
-            text,
-            deterministic,
-        ):
+        deterministic = deterministic.model_copy(update={"input_chars_original": len(text)})
+        should_use_llm = self._should_use_llm(text, deterministic)
+        if not self.llm_fallback_enabled or not should_use_llm:
+            if deterministic.document_type != DocumentType.UNKNOWN and not deterministic.needs_human_review:
+                self._emit_triage_event(
+                    "document_triage_deterministic_only_success",
+                    decision=deterministic,
+                    source_type=source_type,
+                )
             return deterministic
 
+        self._emit_triage_event(
+            "document_triage_llm_escalation",
+            decision=deterministic,
+            escalation_reason=deterministic.signal_explanation.escalation_reason,
+            source_type=source_type,
+        )
         try:
             llm_decision = await self._classify_with_llm(
                 text,
@@ -244,19 +254,44 @@ class DocumentTriageClassifier:
             missing = list(deterministic.missing_signals)
             if "llm_fallback_failed" not in missing:
                 missing.append("llm_fallback_failed")
+            max_chars = get_config().triage_max_llm_chars
+            text_truncated = len(text) > max_chars
+            if text_truncated and "text_truncated_for_llm" not in missing:
+                missing.append("text_truncated_for_llm")
             return deterministic.model_copy(
                 update={
                     "missing_signals": missing,
                     "needs_human_review": True,
+                    "text_truncated": text_truncated,
+                    "input_chars_original": len(text),
+                    "input_chars_sent_to_llm": min(len(text), max_chars),
                     "rationale": deterministic.rationale
                     or "Deterministic classification used after LLM fallback failed.",
                 }
             )
 
+        if deterministic.document_type != llm_decision.document_type or deterministic.role != llm_decision.role:
+            self._emit_triage_event(
+                "document_triage_deterministic_llm_disagreement",
+                decision=llm_decision,
+                deterministic_type=deterministic.document_type.value,
+                deterministic_role=deterministic.role.value,
+            )
+
         if llm_decision.confidence >= deterministic.confidence:
             return llm_decision
         if deterministic.document_type != DocumentType.UNKNOWN:
-            return deterministic
+            missing = list(deterministic.missing_signals)
+            if llm_decision.text_truncated and "text_truncated_for_llm" not in missing:
+                missing.append("text_truncated_for_llm")
+            return deterministic.model_copy(
+                update={
+                    "missing_signals": missing,
+                    "text_truncated": llm_decision.text_truncated,
+                    "input_chars_sent_to_llm": llm_decision.input_chars_sent_to_llm,
+                    "needs_human_review": deterministic.needs_human_review or llm_decision.text_truncated,
+                }
+            )
         return llm_decision
 
     async def classify_pages(
@@ -329,20 +364,20 @@ class DocumentTriageClassifier:
             normalized,
             language_codes=applied_language_packs,
         )
-        evidence = [
-            provenance.excerpt
-            for provenance in (record.provenance if record else [])
-            if provenance.excerpt
-        ]
+        evidence = [provenance.excerpt for provenance in (record.provenance if record else []) if provenance.excerpt]
         if not evidence:
             first_line = self._first_content_line(normalized)
             if first_line:
                 evidence = [first_line]
 
         profile = _PROFILE_BY_TYPE.get(document_type, ExtractionProfile.GENERIC)
-        role = role if role != DocumentRole.UNKNOWN else _ROLE_BY_TYPE.get(
-            document_type,
-            DocumentRole.UNKNOWN,
+        role = (
+            role
+            if role != DocumentRole.UNKNOWN
+            else _ROLE_BY_TYPE.get(
+                document_type,
+                DocumentRole.UNKNOWN,
+            )
         )
         missing_signals = self._deterministic_missing_signals(
             document_type,
@@ -350,9 +385,7 @@ class DocumentTriageClassifier:
             applied_language_packs,
         )
         needs_human_review = (
-            confidence < self.confidence_threshold
-            or document_type == DocumentType.UNKNOWN
-            or bool(missing_signals)
+            confidence < self.confidence_threshold or document_type == DocumentType.UNKNOWN or bool(missing_signals)
         )
         page_range = [page_number] if page_number is not None else []
         rationale = self._deterministic_rationale(document_type, role, evidence)
@@ -395,10 +428,19 @@ class DocumentTriageClassifier:
 
         provider = self.provider or get_llm_provider(get_valuation_config())
         page_label = str(page_number) if page_number is not None else "full document"
+        max_chars = get_config().triage_max_llm_chars
+        prompt_text = text[:max_chars]
+        text_truncated = len(text) > len(prompt_text)
+        if text_truncated:
+            self._emit_triage_event(
+                "document_triage_truncation",
+                original_chars=len(text),
+                sent_chars=len(prompt_text),
+            )
         prompt = DOCUMENT_TRIAGE_USER_PROMPT.format(
             filename=filename or "uploaded_document",
             page_label=page_label,
-            text=text[:6000],
+            text=prompt_text,
         )
         logger.debug("Document triage LLM prompt: %s", prompt)
         response = await provider.generate(
@@ -409,10 +451,23 @@ class DocumentTriageClassifier:
             json_mode=True,
         )
         logger.debug("Document triage LLM response: %s", response)
-        return self._parse_llm_response(
+        decision = self._parse_llm_response(
             response,
             filename=filename,
             page_number=page_number,
+            source_text=prompt_text,
+        )
+        missing_signals = list(decision.missing_signals)
+        if text_truncated and "text_truncated_for_llm" not in missing_signals:
+            missing_signals.append("text_truncated_for_llm")
+        return decision.model_copy(
+            update={
+                "missing_signals": missing_signals,
+                "text_truncated": text_truncated,
+                "input_chars_original": len(text),
+                "input_chars_sent_to_llm": len(prompt_text),
+                "needs_human_review": decision.needs_human_review or text_truncated,
+            }
         )
 
     def _parse_llm_response(
@@ -421,6 +476,7 @@ class DocumentTriageClassifier:
         *,
         filename: str,
         page_number: int | None,
+        source_text: str = "",
     ) -> DocumentTriageDecision:
         """Parse LLM JSON with regex fallback for malformed responses."""
 
@@ -435,17 +491,32 @@ class DocumentTriageClassifier:
             document_type,
             DocumentRole.UNKNOWN,
         )
-        profile = self._coerce_profile(
-            raw.get("recommended_extraction_profile")
-        ) or _PROFILE_BY_TYPE.get(document_type, ExtractionProfile.GENERIC)
-        confidence = self._coerce_confidence(raw.get("confidence"))
+        profile = self._coerce_profile(raw.get("recommended_extraction_profile")) or _PROFILE_BY_TYPE.get(
+            document_type, ExtractionProfile.GENERIC
+        )
+        raw_confidence = self._coerce_confidence(raw.get("confidence"))
+        confidence = self._calibrate_llm_confidence(raw_confidence)
         missing_signals = self._string_list(raw.get("missing_signals"))
         evidence = self._string_list(raw.get("evidence_snippets"))
+        missing_required_evidence = self._requires_evidence_span(
+            confidence,
+            evidence,
+            source_text,
+        )
+        if missing_required_evidence:
+            confidence = min(confidence, max(0.0, self.confidence_threshold - 0.01))
+            if "llm_evidence_span" not in missing_signals:
+                missing_signals.append("llm_evidence_span")
         needs_review_raw = raw.get("needs_human_review")
         needs_human_review = (
             bool(needs_review_raw)
             if isinstance(needs_review_raw, bool)
-            else confidence < self.confidence_threshold
+            else confidence < self.confidence_threshold or document_type == DocumentType.UNKNOWN
+        )
+        needs_human_review = (
+            needs_human_review
+            or missing_required_evidence
+            or confidence < self.confidence_threshold
             or document_type == DocumentType.UNKNOWN
         )
         page_range = [page_number] if page_number is not None else []
@@ -482,6 +553,78 @@ class DocumentTriageClassifier:
                 rationale="LLM response could not be validated.",
                 source="llm",
             )
+
+    def _calibrate_llm_confidence(self, raw_confidence: float) -> float:
+        """Apply the configured fixed LLM-confidence haircut.
+
+        Args:
+            raw_confidence: Provider self-reported confidence.
+
+        Returns:
+            Calibrated confidence clamped to the 0.0 to 1.0 range.
+        """
+
+        adjusted = raw_confidence * get_config().triage_llm_confidence_haircut
+        return max(0.0, min(adjusted, 1.0))
+
+    def _requires_evidence_span(
+        self,
+        confidence: float,
+        evidence: list[str],
+        source_text: str,
+    ) -> bool:
+        """Return whether a high-confidence LLM result lacks copied evidence.
+
+        Args:
+            confidence: Calibrated LLM confidence.
+            evidence: Evidence snippets returned by the LLM.
+            source_text: OCR text actually sent to the LLM.
+
+        Returns:
+            True when the result is high-confidence but unsupported by an OCR span.
+        """
+
+        if confidence < self.confidence_threshold:
+            return False
+        source = " ".join(source_text.casefold().split())
+        if not source:
+            return True
+        for snippet in evidence:
+            normalized = " ".join(snippet.casefold().split())
+            if len(normalized) >= 4 and normalized in source:
+                return False
+        return True
+
+    def _emit_triage_event(
+        self,
+        event_name: str,
+        *,
+        decision: DocumentTriageDecision | None = None,
+        **fields: object,
+    ) -> None:
+        """Emit a structured triage telemetry event.
+
+        Args:
+            event_name: Stable telemetry event name.
+            decision: Optional decision whose non-sensitive routing fields are
+                attached to the event.
+            **fields: Additional non-sensitive telemetry attributes.
+
+        Returns:
+            None.
+        """
+
+        extra: dict[str, object] = {"event": event_name, **fields}
+        if decision is not None:
+            extra.update(
+                {
+                    "document_type": decision.document_type.value,
+                    "document_role": decision.role.value,
+                    "confidence": decision.confidence,
+                    "source": decision.source,
+                }
+            )
+        logger.info("document_triage.%s", event_name, extra=extra)
 
     def _fallback_parse_response(self, response: str) -> dict[str, object]:
         """Extract key classification fields from malformed LLM text."""
@@ -726,7 +869,7 @@ class DocumentTriageClassifier:
         second_family, second_score = positive_scores[1]
         if top_family == second_family:
             return ""
-        margin = get_config().document_family_ambiguity_margin
+        margin = get_config().triage_ambiguity_margin
         if second_score >= 3.0 and top_score - second_score <= margin:
             return "ambiguous_family_scores"
         return ""
@@ -738,6 +881,7 @@ class DocumentTriageClassifier:
         """Group consecutive page decisions with the same routing family."""
 
         groups: list[DocumentTriageGroup] = []
+        decisions = self._smooth_grouping_decisions(decisions)
         for decision in decisions:
             current = groups[-1] if groups else None
             if current is None or not self._same_group(current, decision):
@@ -754,6 +898,9 @@ class DocumentTriageClassifier:
                         needs_human_review=decision.needs_human_review,
                         rationale=decision.rationale,
                         source=decision.source,
+                        text_truncated=decision.text_truncated,
+                        input_chars_original=decision.input_chars_original,
+                        input_chars_sent_to_llm=decision.input_chars_sent_to_llm,
                         detected_languages=list(decision.detected_languages),
                         language_confidence=decision.language_confidence,
                         applied_language_packs=list(decision.applied_language_packs),
@@ -772,15 +919,14 @@ class DocumentTriageClassifier:
                 [*current.missing_signals, *decision.missing_signals],
                 limit=8,
             )
-            current.needs_human_review = (
-                current.needs_human_review or decision.needs_human_review
-            )
+            current.needs_human_review = current.needs_human_review or decision.needs_human_review
             if decision.rationale and decision.rationale not in current.rationale:
-                current.rationale = " ".join(
-                    part for part in (current.rationale, decision.rationale) if part
-                )[:500]
+                current.rationale = " ".join(part for part in (current.rationale, decision.rationale) if part)[:500]
             if decision.source not in current.source.split("+"):
                 current.source = "+".join([current.source, decision.source])
+            current.text_truncated = current.text_truncated or decision.text_truncated
+            current.input_chars_original += decision.input_chars_original
+            current.input_chars_sent_to_llm += decision.input_chars_sent_to_llm
             current.detected_languages = self._dedupe_strings(
                 [*current.detected_languages, *decision.detected_languages],
                 limit=5,
@@ -795,6 +941,110 @@ class DocumentTriageClassifier:
             )
         return groups
 
+    def _smooth_grouping_decisions(
+        self,
+        decisions: list[DocumentTriageDecision],
+    ) -> list[DocumentTriageDecision]:
+        """Smooth isolated page-family anomalies before grouping.
+
+        Args:
+            decisions: Original page-level triage decisions.
+
+        Returns:
+            Decisions copied with isolated page group keys adjusted to the local
+            majority over a three-to-five-page window.
+        """
+
+        if len(decisions) < 3:
+            return decisions
+
+        smoothed: list[DocumentTriageDecision] = []
+        for index, decision in enumerate(decisions):
+            if index == 0 or index == len(decisions) - 1:
+                smoothed.append(decision)
+                continue
+
+            window = decisions[max(0, index - 2) : min(len(decisions), index + 3)]
+            counts = Counter(self._decision_group_key(item) for item in window)
+            top_key, top_count = counts.most_common(1)[0]
+            previous_key = self._decision_group_key(decisions[index - 1])
+            next_key = self._decision_group_key(decisions[index + 1])
+            current_key = self._decision_group_key(decision)
+            has_neighbor_majority = previous_key == next_key == top_key and current_key != top_key
+            has_window_majority = top_count >= 3 and current_key != top_key
+            if not (
+                (has_neighbor_majority or has_window_majority)
+                and self._is_weak_grouping_anomaly(decision)
+            ):
+                smoothed.append(decision)
+                continue
+
+            representative = next(item for item in window if self._decision_group_key(item) == top_key)
+            missing_signals = self._dedupe_strings(
+                [*decision.missing_signals, "grouping_smoothed_from_page_anomaly"],
+                limit=8,
+            )
+            source = decision.source
+            if "grouping_smoothing" not in source.split("+"):
+                source = "+".join([source, "grouping_smoothing"])
+            self._emit_triage_event(
+                "document_triage_grouping_anomaly",
+                decision=decision,
+                smoothed_document_type=representative.document_type.value,
+                smoothed_role=representative.role.value,
+            )
+            smoothed.append(
+                decision.model_copy(
+                    update={
+                        "document_type": representative.document_type,
+                        "role": representative.role,
+                        "recommended_extraction_profile": (representative.recommended_extraction_profile),
+                        "confidence": min(decision.confidence, representative.confidence),
+                        "missing_signals": missing_signals,
+                        "needs_human_review": True,
+                        "rationale": (f"{decision.rationale} Grouping smoothed from local page-family majority.")[:500],
+                        "source": source,
+                    }
+                )
+            )
+        return smoothed
+
+    def _is_weak_grouping_anomaly(self, decision: DocumentTriageDecision) -> bool:
+        """Return whether a page is weak enough for majority-vote smoothing.
+
+        Args:
+            decision: Candidate isolated page anomaly.
+
+        Returns:
+            True when the page has low confidence, needs review, or lacks strong
+            primary deterministic evidence.
+        """
+
+        return (
+            decision.needs_human_review
+            or decision.confidence < self.confidence_threshold
+            or not decision.signal_explanation.primary_signals
+        )
+
+    @staticmethod
+    def _decision_group_key(
+        decision: DocumentTriageDecision,
+    ) -> tuple[DocumentType, DocumentRole, ExtractionProfile]:
+        """Return the grouping key used for page smoothing.
+
+        Args:
+            decision: Page-level triage decision.
+
+        Returns:
+            Tuple of document type, role, and extraction profile.
+        """
+
+        return (
+            decision.document_type,
+            decision.role,
+            decision.recommended_extraction_profile,
+        )
+
     def _same_group(
         self,
         group: DocumentTriageGroup,
@@ -805,8 +1055,7 @@ class DocumentTriageClassifier:
         return (
             group.document_type == decision.document_type
             and group.role == decision.role
-            and group.recommended_extraction_profile
-            == decision.recommended_extraction_profile
+            and group.recommended_extraction_profile == decision.recommended_extraction_profile
         )
 
     def _deterministic_missing_signals(

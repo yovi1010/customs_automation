@@ -1,4 +1,5 @@
 import json
+import logging
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,6 +12,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentType,
     ExtractionProfile,
 )
+from customs_assistant.core.config import CustomsConfig, get_config, reset_config, set_config
 
 COMMERCIAL_INVOICE_TEXT = """
 Commercial Invoice
@@ -96,7 +98,7 @@ async def test_triage_llm_fallback_classifies_ambiguous_document() -> None:
                 "document_type": "bill_of_lading",
                 "role": "supporting_transport",
                 "confidence": 0.91,
-                "evidence_snippets": ["Port of Loading: Ningbo"],
+                "evidence_snippets": ["Cargo movement document"],
                 "missing_signals": [],
                 "recommended_extraction_profile": "transport",
                 "needs_human_review": False,
@@ -115,7 +117,7 @@ async def test_triage_llm_fallback_classifies_ambiguous_document() -> None:
     assert decision.document_type == DocumentType.BILL_OF_LADING
     assert decision.role == DocumentRole.SUPPORTING_TRANSPORT
     assert decision.recommended_extraction_profile == ExtractionProfile.TRANSPORT
-    assert decision.confidence == pytest.approx(0.91)
+    assert decision.confidence == pytest.approx(0.728)
     assert decision.source == "llm"
     provider.generate.assert_awaited_once()
 
@@ -125,9 +127,7 @@ async def test_triage_llm_response_has_regex_fallback() -> None:
     """Malformed LLM output should still recover a conservative classification."""
 
     provider = AsyncMock()
-    provider.generate = AsyncMock(
-        return_value="The document type is BILL_OF_LADING with confidence 0.88."
-    )
+    provider.generate = AsyncMock(return_value="The document type is BILL_OF_LADING with confidence 0.88.")
     classifier = DocumentTriageClassifier(provider=provider)
 
     decision = await classifier.classify_document(
@@ -137,7 +137,9 @@ async def test_triage_llm_response_has_regex_fallback() -> None:
     )
 
     assert decision.document_type == DocumentType.BILL_OF_LADING
-    assert decision.confidence == pytest.approx(0.88)
+    assert decision.confidence == pytest.approx(0.67)
+    assert decision.needs_human_review is True
+    assert "llm_evidence_span" in decision.missing_signals
     assert decision.role == DocumentRole.SUPPORTING_TRANSPORT
     assert decision.recommended_extraction_profile == ExtractionProfile.TRANSPORT
 
@@ -186,6 +188,288 @@ async def test_triage_groups_consecutive_pages_by_document_type() -> None:
     assert result.groups[1].page_range == [2, 3]
     assert result.groups[2].page_range == [4]
     assert result.needs_human_review is False
+
+
+@pytest.mark.asyncio
+async def test_triage_marks_truncated_llm_input() -> None:
+    """Long LLM-escalated documents should expose truncation metadata."""
+
+    reset_config()
+    set_config(CustomsConfig(triage_max_llm_chars=80))
+    provider = AsyncMock()
+    provider.generate = AsyncMock(
+        return_value=json.dumps(
+            {
+                "document_type": "commercial_invoice",
+                "role": "primary_goods_invoice",
+                "confidence": 0.95,
+                "evidence_snippets": ["Cargo movement document"],
+                "missing_signals": [],
+                "recommended_extraction_profile": "invoice",
+                "needs_human_review": False,
+                "rationale": "Invoice evidence found.",
+            }
+        )
+    )
+    classifier = DocumentTriageClassifier(provider=provider)
+
+    try:
+        decision = await classifier.classify_document(
+            "Cargo movement document\n" + ("Line item detail\n" * 40),
+            filename="long.pdf",
+        )
+    finally:
+        reset_config()
+
+    assert decision.text_truncated is True
+    assert decision.input_chars_original > decision.input_chars_sent_to_llm
+    assert decision.input_chars_sent_to_llm == 80
+    assert "text_truncated_for_llm" in decision.missing_signals
+
+
+def test_triage_calibrates_llm_confidence_from_config() -> None:
+    """LLM confidence should be haircutted by the configured calibration value."""
+
+    reset_config()
+    set_config(CustomsConfig(triage_llm_confidence_haircut=0.5))
+    classifier = DocumentTriageClassifier()
+
+    try:
+        decision = classifier._parse_llm_response(
+            json.dumps(
+                {
+                    "document_type": "commercial_invoice",
+                    "role": "primary_goods_invoice",
+                    "confidence": 0.9,
+                    "evidence_snippets": ["Commercial Invoice"],
+                    "recommended_extraction_profile": "invoice",
+                }
+            ),
+            filename="invoice.pdf",
+            page_number=1,
+            source_text="Commercial Invoice",
+        )
+    finally:
+        reset_config()
+
+    assert decision.confidence == pytest.approx(0.45)
+
+
+def test_triage_demotes_high_confidence_llm_without_evidence_span() -> None:
+    """High-confidence LLM results must cite copied OCR evidence."""
+
+    classifier = DocumentTriageClassifier()
+
+    decision = classifier._parse_llm_response(
+        json.dumps(
+            {
+                "document_type": "commercial_invoice",
+                "role": "primary_goods_invoice",
+                "confidence": 0.95,
+                "evidence_snippets": ["Not present in OCR"],
+                "recommended_extraction_profile": "invoice",
+                "needs_human_review": False,
+            }
+        ),
+        filename="invoice.pdf",
+        page_number=1,
+        source_text="Commercial Invoice",
+    )
+
+    assert decision.confidence == pytest.approx(0.67)
+    assert decision.needs_human_review is True
+    assert "llm_evidence_span" in decision.missing_signals
+
+
+def test_triage_requires_review_when_calibrated_llm_confidence_is_low() -> None:
+    """LLM review flags must not bypass calibrated confidence thresholds."""
+
+    classifier = DocumentTriageClassifier()
+
+    decision = classifier._parse_llm_response(
+        json.dumps(
+            {
+                "document_type": "commercial_invoice",
+                "role": "primary_goods_invoice",
+                "confidence": 0.7,
+                "evidence_snippets": ["Commercial Invoice"],
+                "recommended_extraction_profile": "invoice",
+                "needs_human_review": False,
+            }
+        ),
+        filename="invoice.pdf",
+        page_number=1,
+        source_text="Commercial Invoice",
+    )
+
+    assert decision.confidence == pytest.approx(0.56)
+    assert decision.needs_human_review is True
+
+
+@pytest.mark.asyncio
+async def test_triage_grouping_majority_vote_smooths_single_page_anomaly() -> None:
+    """One anomalous middle page should not split a three-page invoice."""
+
+    classifier = DocumentTriageClassifier(llm_fallback_enabled=False)
+
+    result = await classifier.classify_pages(
+        [
+            COMMERCIAL_INVOICE_TEXT,
+            "Continuation page\n100 cartons\nGross Weight: 1,050 kg\n",
+            COMMERCIAL_INVOICE_TEXT.replace("INV-1001", "INV-1001 page 3"),
+        ],
+        filename="three_page_invoice.pdf",
+    )
+
+    assert len(result.groups) == 1
+    assert result.groups[0].document_type == DocumentType.COMMERCIAL_INVOICE
+    assert result.groups[0].page_range == [1, 2, 3]
+    assert "grouping_smoothed_from_page_anomaly" in result.groups[0].missing_signals
+
+
+@pytest.mark.asyncio
+async def test_triage_grouping_does_not_smooth_strong_middle_document() -> None:
+    """A confident supporting document between invoices remains separate."""
+
+    classifier = DocumentTriageClassifier(llm_fallback_enabled=False)
+
+    result = await classifier.classify_pages(
+        [
+            COMMERCIAL_INVOICE_TEXT,
+            PACKING_LIST_TEXT,
+            COMMERCIAL_INVOICE_TEXT.replace("INV-1001", "INV-1001 page 3"),
+        ],
+        filename="invoice_packing_invoice.pdf",
+    )
+
+    assert [group.document_type for group in result.groups] == [
+        DocumentType.COMMERCIAL_INVOICE,
+        DocumentType.PACKING_LIST,
+        DocumentType.COMMERCIAL_INVOICE,
+    ]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_triage_integration_three_page_invoice_with_page_two_anomaly() -> None:
+    """A 3-page invoice with a noisy second page should group as one invoice."""
+
+    classifier = DocumentTriageClassifier(llm_fallback_enabled=False)
+
+    result = await classifier.classify_pages(
+        [
+            COMMERCIAL_INVOICE_TEXT,
+            "Continuation page\n100 cartons\nGross Weight: 1,050 kg\n",
+            COMMERCIAL_INVOICE_TEXT.replace("Fresh oranges", "Fresh oranges continued"),
+        ],
+        filename="invoice_bundle.pdf",
+    )
+
+    assert [group.document_type for group in result.groups] == [DocumentType.COMMERCIAL_INVOICE]
+    assert result.groups[0].page_range == [1, 2, 3]
+
+
+def test_triage_config_threshold_overrides_apply() -> None:
+    """Triage thresholds should come from centralized config."""
+
+    reset_config()
+    set_config(
+        CustomsConfig(
+            triage_confidence_threshold=0.9,
+            triage_ambiguity_margin=0.2,
+            triage_llm_confidence_haircut=0.5,
+            triage_max_llm_chars=25,
+        )
+    )
+
+    try:
+        classifier = DocumentTriageClassifier()
+        assert classifier.confidence_threshold == pytest.approx(0.9)
+        assert classifier._calibrate_llm_confidence(0.8) == pytest.approx(0.4)
+        assert get_config().triage_max_llm_chars == 25
+    finally:
+        reset_config()
+
+
+@pytest.mark.asyncio
+async def test_triage_emits_escalation_and_truncation_telemetry(caplog) -> None:
+    """LLM escalation and truncation should be visible as structured logs."""
+
+    reset_config()
+    set_config(CustomsConfig(triage_max_llm_chars=64))
+    provider = AsyncMock()
+    provider.generate = AsyncMock(
+        return_value=json.dumps(
+            {
+                "document_type": "commercial_invoice",
+                "role": "primary_goods_invoice",
+                "confidence": 0.95,
+                "evidence_snippets": ["Cargo movement document"],
+                "missing_signals": [],
+                "recommended_extraction_profile": "invoice",
+            }
+        )
+    )
+    classifier = DocumentTriageClassifier(provider=provider)
+    caplog.set_level(
+        logging.INFO,
+        logger="customs_assistant.batch.document_intelligence.triage",
+    )
+
+    try:
+        await classifier.classify_document(
+            "Cargo movement document\n" + ("Unclear text\n" * 30),
+            filename="long.pdf",
+        )
+    finally:
+        reset_config()
+
+    events = {getattr(record, "event", "") for record in caplog.records}
+    assert "document_triage_llm_escalation" in events
+    assert "document_triage_truncation" in events
+
+
+@pytest.mark.asyncio
+async def test_triage_emits_deterministic_disagreement_and_grouping_events(caplog) -> None:
+    """Core triage branches should expose structured telemetry."""
+
+    provider = AsyncMock()
+    provider.generate = AsyncMock(
+        return_value=json.dumps(
+            {
+                "document_type": "bill_of_lading",
+                "role": "supporting_transport",
+                "confidence": 0.95,
+                "evidence_snippets": ["Cargo movement document"],
+                "missing_signals": [],
+                "recommended_extraction_profile": "transport",
+            }
+        )
+    )
+    classifier = DocumentTriageClassifier(provider=provider)
+    caplog.set_level(
+        logging.INFO,
+        logger="customs_assistant.batch.document_intelligence.triage",
+    )
+
+    await classifier.classify_document(
+        "Cargo movement document\nCarrier reference CM-334",
+        filename="cargo.pdf",
+    )
+    await classifier.classify_document(COMMERCIAL_INVOICE_TEXT, filename="invoice.pdf")
+    await DocumentTriageClassifier(llm_fallback_enabled=False).classify_pages(
+        [
+            COMMERCIAL_INVOICE_TEXT,
+            "Continuation page\n100 cartons\nGross Weight: 1,050 kg\n",
+            COMMERCIAL_INVOICE_TEXT.replace("INV-1001", "INV-1001 page 3"),
+        ],
+        filename="invoice_bundle.pdf",
+    )
+
+    events = {getattr(record, "event", "") for record in caplog.records}
+    assert "document_triage_deterministic_llm_disagreement" in events
+    assert "document_triage_deterministic_only_success" in events
+    assert "document_triage_grouping_anomaly" in events
 
 
 @pytest.mark.asyncio
