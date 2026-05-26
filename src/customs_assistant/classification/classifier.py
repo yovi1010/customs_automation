@@ -28,6 +28,7 @@ from customs_assistant.core.models import (
     Item,
     PostClassificationCitation,
     PreClassificationEvidence,
+    TaricAdditionalCode,
 )
 
 logger = logging.getLogger(__name__)
@@ -45,7 +46,7 @@ You must apply the General Interpretative Rules (GIR 1-6) in strict order:
 **GIR 2(a)**: Incomplete, unfinished, or unassembled goods are classified as if complete/finished/assembled, provided they have the essential character of the complete article.
 **GIR 2(b)**: Mixtures and combinations of materials/substances are classified per GIR 3.
 **GIR 3(a)**: The heading which provides the most specific description takes priority over a more general heading.
-**GIR 3(b)**: Composite goods, sets, and goods put up in sets for retail sale are classified by the component that gives them their **essential character** (by weight, value, quantity, or role).
+**GIR 3(b)**: Composite goods, mixtures, and goods put up in sets for retail sale are classified by the component that gives them their **essential character**. Consider the function of each component, marketing/presentation, end-use, consumer perception, value, weight, quantity, and component role. Before applying GIR 3, explain why GIR 1 did not resolve the classification and how the legal notes were checked.
 **GIR 3(c)**: When 3(a) and 3(b) fail, classify under the heading which occurs **last in numerical order** among equally valid headings.
 **GIR 4**: Goods that cannot be classified by GIR 1-3 are classified under the heading for goods **most akin** to them.
 **GIR 5(a)**: Containers specially shaped for specific goods are classified with those goods (unless reusable).
@@ -55,6 +56,7 @@ You must apply the General Interpretative Rules (GIR 1-6) in strict order:
 Additional principles:
 - Be precise — the difference between codes can mean different duty rates
 - Always check Section and Chapter legal notes for exclusions first
+- For composite goods or retail sets, compare plausible candidate headings and reject alternatives using a multi-factor essential-character analysis.
 
 When uncertain, you may ask a clarifying question, BUT you MUST always include your best-guess TARIC code even when asking for clarification.
 If the user explicitly states they cannot provide more information (e.g., "I don't know", "No more info"), do NOT ask again — just classify with the best available information and set confidence to 'low'.
@@ -78,6 +80,7 @@ CLASSIFICATION_PROMPT_TEMPLATE = """Classify the following item into a 10-digit 
 
 ## Instructions
 1. First, identify the correct Section and Chapter, checking legal notes for exclusions
+   - If the product is a composite good, mixture, or retail set, state why GIR 1 did not resolve classification and how legal notes were checked before applying GIR 3.
 2. Then identify the 4-digit heading
 3. Refine to 6-digit subheading using HS explanatory notes
 4. Refine to 8-digit CN code using CN explanatory notes
@@ -87,6 +90,8 @@ CLASSIFICATION_PROMPT_TEMPLATE = """Classify the following item into a 10-digit 
 6. If pre-classification evidence is available, compare at least the top 3 precedent-backed candidate codes before selecting a final code.
    - Distinguish accepted precedents from rejected or distinguishable precedents in the reasoning.
    - Treat third-party or expired BTIs according to their legal status; expired BTIs must not increase confidence.
+
+7. For composite goods or sets, compare plausible headings and explicitly discuss essential-character factors: function of each component, marketing/presentation, end-use, consumer perception, value, weight, quantity, and component role.
 
 If you need more information to classify accurately, respond with a clarification question.
 IMPORTANT: If the user indicates they have NO MORE INFORMATION, do NOT ask again. Classify what you have.
@@ -100,6 +105,8 @@ Otherwise, respond with a JSON object in this exact format:
     "confidence": "high|medium|low",
     "confidence_reasoning": "Why this confidence level was chosen — what specific information is missing or ambiguous that prevents higher confidence",
     "reasoning": "Step-by-step reasoning citing specific legal notes",
+    "gir_rule_applied": "GIR 1|GIR 2(a)|GIR 2(b)|GIR 3(a)|GIR 3(b)|GIR 3(c)|GIR 4|GIR 5|GIR 6",
+    "essential_character_factors": ["function: ...", "marketing/presentation: ...", "end-use: ...", "consumer perception: ...", "value/weight/quantity/role: ..."],
     "alternatives": [
         {{"code": "YYYYYYYYYY", "description": "...", "reason_rejected": "..."}}
     ],
@@ -150,6 +157,73 @@ If none of the codes clearly match, respond with:
     "reasoning": "Why no code is a clear match"
 }}
 ```"""
+
+
+GENERIC_RESIDUAL_TERMS = {
+    "other",
+    "others",
+    "other than",
+    "not elsewhere",
+    "nesoi",
+    "n.e.s.",
+    "autres",
+    "autre",
+    "sonstige",
+    "anderer",
+    "andere",
+    "други",
+    "друга",
+    "altri",
+    "altre",
+    "otros",
+    "otras",
+    "overige",
+    "outros",
+}
+
+PRODUCT_CONSTRAINT_TERMS = {
+    "with",
+    "without",
+    "containing",
+    "built-in",
+    "for",
+    "of",
+    "less than",
+    "more than",
+    "not exceeding",
+    "exceeding",
+    "measuring",
+    "weighing",
+}
+
+ATTRIBUTE_STOPWORDS = {
+    "and",
+    "the",
+    "for",
+    "with",
+    "without",
+    "from",
+    "into",
+    "other",
+    "goods",
+    "articles",
+    "apparatus",
+    "product",
+    "set",
+    "sets",
+    "component",
+    "components",
+}
+
+RESIDUAL_REASONING_TERMS = {
+    "no more specific",
+    "not elsewhere",
+    "not covered",
+    "unspecified",
+    "other category",
+    "residual",
+    "fallback",
+}
 
 
 class TARICClassifier:
@@ -257,14 +331,13 @@ class TARICClassifier:
         result.pre_classification_retrieval_corpus_version = retrieval_corpus_version
         self._apply_precedent_conflict_warnings(result)
 
-        # Validate and Refine if necessary
-        if (
-            result.taric_code
-            and not result.needs_clarification
-            and result.taric_code.endswith("00")
-        ):
-            # Resolve last 2 digits if LLM defaulted to '00' suffix
-            result = await self._resolve_additional_digits(item, result)
+        # Validate and refine incomplete or defaulted codes before accepting them.
+        if result.taric_code and not result.needs_clarification:
+            clean_code = self._digits(result.taric_code)
+            if len(clean_code) < 8:
+                result = await self._validate_and_refine(item, result, context)
+            elif len(clean_code) < 10 or clean_code.endswith("00"):
+                result = await self._resolve_additional_digits(item, result)
 
         if result.taric_code and not result.needs_clarification:
             # Check if declarable
@@ -315,6 +388,17 @@ class TARICClassifier:
                     warning.to_measure_risk()
                     for warning in result.regulatory_warnings
                 ]
+                for risk in result.measure_risks:
+                    if risk.code is None:
+                        risk.code = result.taric_code
+                result.additional_codes = self._merge_additional_codes(
+                    result.additional_codes,
+                    [
+                        additional_code
+                        for risk in result.measure_risks
+                        for additional_code in risk.additional_codes
+                    ],
+                )
                 if result.regulatory_warnings:
                     logger.info(
                         "Attached %s TARIC regulatory warnings for code %s",
@@ -926,8 +1010,9 @@ Respond with JSON:
         """
         Recursively validate code and refine if invalid using generative candidates.
         """
-        code = initial_result.taric_code
+        code = self._digits(initial_result.taric_code)
         valid_prefix = ""
+        initial_result.debug_metadata["code_before_refinement"] = code
 
         # 1. Identify valid prefix
         # Try stripping digits (10 -> 8 -> 6 -> 4)
@@ -936,7 +1021,8 @@ Respond with JSON:
                 continue
             sub_code = code[:length]
             # Use local cache to verify if this prefix has any valid children
-            # This is more reliable than check_exists which pads with 0s and fails on intermediate nodes
+            # This is more reliable than check_exists for intermediate nodes,
+            # because existence checks now require an exact 10-digit code.
             valid_children = await self.duty_service.get_valid_children(sub_code, max_results=1)
             if valid_children:
                 valid_prefix = sub_code
@@ -984,6 +1070,28 @@ Respond with JSON:
                 )
             else:
                 initial_result.confidence = ConfidenceLevel.MEDIUM  # Refined is usually trustworthy but not perfect
+            selected_score = self._score_candidate_specificity(
+                final_code,
+                final_desc or "",
+                item.description,
+            )
+            initial_result.debug_metadata.update(
+                {
+                    "fallback_reason": "refined_from_invalid_or_incomplete_code",
+                    "specificity_score": selected_score,
+                    "candidate_specificity_scores": self._candidate_score_metadata(
+                        candidates,
+                        item.description,
+                    ),
+                }
+            )
+            self._append_rejected_candidate_alternatives(
+                initial_result,
+                candidates,
+                selected_code=final_code,
+                product_description=item.description,
+                reason_prefix="Rejected during TARIC refinement",
+            )
             # Log refinement details (not shown to user)
             logger.info(f"[Refinement] Initial code {code} -> {final_code} (prefix: {valid_prefix}), llm_fallback={llm_fallback_used}")
             return initial_result
@@ -994,14 +1102,35 @@ Respond with JSON:
                 short_prefix = code[:prefix_len]
                 fallback_codes = await self.duty_service.get_valid_children(short_prefix, max_results=3)
                 if fallback_codes:
-                    fallback_code = fallback_codes[0][0]  # Take first valid code
-                    fallback_desc = fallback_codes[0][1]
+                    fallback_code, fallback_desc, fallback_score = self._select_best_child(
+                        item.description,
+                        fallback_codes,
+                        explicit_code=code,
+                        reasoning=initial_result.reasoning,
+                    )
                     logger.info(f"Cache fallback successful: {fallback_code}")
                     initial_result.taric_code = fallback_code
                     formatted = f"{fallback_code[:4]}.{fallback_code[4:6]}.{fallback_code[6:8]}.{fallback_code[8:10]}"
                     initial_result.taric_code_formatted = formatted
                     initial_result.description = fallback_desc
                     initial_result.confidence = ConfidenceLevel.LOW
+                    initial_result.debug_metadata.update(
+                        {
+                            "fallback_reason": "cache_child_specificity_fallback",
+                            "specificity_score": fallback_score,
+                            "candidate_specificity_scores": self._candidate_score_metadata(
+                                fallback_codes,
+                                item.description,
+                            ),
+                        }
+                    )
+                    self._append_rejected_candidate_alternatives(
+                        initial_result,
+                        fallback_codes,
+                        selected_code=fallback_code,
+                        product_description=item.description,
+                        reason_prefix="Rejected by specificity fallback",
+                    )
                     # Log fallback details (not shown to user)
                     logger.info(f"[Fallback] Initial code {code} -> {fallback_code} (prefix: {short_prefix})")
                     return initial_result
@@ -1035,7 +1164,7 @@ Respond with JSON:
         Returns:
             Updated ClassificationResult with resolved 10-digit code.
         """
-        code = result.taric_code.strip()
+        code = self._digits(result.taric_code)
         if not code or len(code) < 8:
             return result
 
@@ -1051,12 +1180,40 @@ Respond with JSON:
             logger.info(f"SOAP lookup for 8-digit prefix {code_8}: {len(children)} children found")
 
         if len(children) == 0:
-            # No children → 8-digit code is already a leaf, append '00'
-            logger.info(f"No 10-digit children for {code_8}; appending '00' suffix")
-            result.taric_code = code_8 + "00"
-            result.taric_code_formatted = (
-                f"{code_8[:4]}.{code_8[4:6]}.{code_8[6:8]}.00"
-            )
+            # No children: only keep the conventional 00 suffix if the exact
+            # 10-digit candidate is declarable.
+            candidate_code = code if len(code) == 10 else f"{code_8}00"
+            if await self.duty_service.check_declarable(candidate_code):
+                logger.info(f"No 10-digit children for {code_8}; validated {candidate_code}")
+                result.taric_code = candidate_code
+                result.taric_code_formatted = self._format_code(candidate_code)
+                result.debug_metadata.update(
+                    {
+                        "fallback_reason": "validated_exact_code_without_children",
+                        "specificity_score": self._score_candidate_specificity(
+                            candidate_code,
+                            result.description,
+                            item.description,
+                        ),
+                    }
+                )
+            else:
+                logger.warning(
+                    "No children for %s and candidate %s is not declarable",
+                    code_8,
+                    candidate_code,
+                )
+                result.confidence = ConfidenceLevel.LOW
+                result.confidence_reasoning = (
+                    "The classifier returned an incomplete/default TARIC code, "
+                    "but no declarable child could be validated automatically."
+                )
+                result.debug_metadata.update(
+                    {
+                        "fallback_reason": "no_declarable_child_for_short_code",
+                        "candidate_code": candidate_code,
+                    }
+                )
             return result
 
         if len(children) == 1:
@@ -1090,12 +1247,48 @@ Respond with JSON:
             )
             parsed = self._parse_disambiguation_response(response, children)
             if parsed:
-                resolved_code, resolved_desc = parsed
+                resolved_code, resolved_desc, disambiguation_reasoning = parsed
+                if self._is_residual_code(resolved_code, resolved_desc) and not self._reasoning_supports_residual(
+                    disambiguation_reasoning
+                ):
+                    best_code, best_desc, best_score = self._select_best_child(
+                        item.description,
+                        children,
+                        explicit_code=resolved_code,
+                        reasoning=disambiguation_reasoning,
+                    )
+                    if best_code != resolved_code:
+                        result.alternatives.append(
+                            Alternative(
+                                code=resolved_code,
+                                description=resolved_desc,
+                                reason_rejected=(
+                                    "LLM selected a residual Other code without explaining why no "
+                                    f"more specific child applied; specificity score "
+                                    f"{self._score_candidate_specificity(resolved_code, resolved_desc, item.description):.2f}."
+                                ),
+                            )
+                        )
+                        resolved_code, resolved_desc = best_code, best_desc
+                        result.debug_metadata["fallback_reason"] = "residual_llm_selection_deprioritized"
+                        result.debug_metadata["specificity_score"] = best_score
                 logger.info(f"LLM disambiguated {code_8} → {resolved_code}")
                 result.taric_code = resolved_code
                 result.taric_code_formatted = (
                     f"{resolved_code[:4]}.{resolved_code[4:6]}."
                     f"{resolved_code[6:8]}.{resolved_code[8:10]}"
+                )
+                result.debug_metadata.setdefault(
+                    "specificity_score",
+                    self._score_candidate_specificity(
+                        resolved_code,
+                        resolved_desc,
+                        item.description,
+                    ),
+                )
+                result.debug_metadata["candidate_specificity_scores"] = self._candidate_score_metadata(
+                    children,
+                    item.description,
                 )
                 if resolved_desc and "description extraction failed" not in resolved_desc:
                     result.description = resolved_desc
@@ -1116,10 +1309,37 @@ Respond with JSON:
             "Please select the correct one."
         )
         result.alternatives = [
-            Alternative(code=c, description=d, reason_rejected="Pending user selection")
-            for c, d in children[1:]
+            Alternative(
+                code=c,
+                description=d,
+                reason_rejected=(
+                    "Pending user selection; "
+                    f"specificity score {self._score_candidate_specificity(c, d, item.description):.2f}"
+                ),
+            )
+            for c, d in children
         ]
-        resolved_code, resolved_desc = children[0]
+        resolved_code, resolved_desc, resolved_score = self._select_best_child(
+            item.description,
+            children,
+            explicit_code=code,
+            reasoning=result.reasoning,
+        )
+        result.alternatives = [
+            alternative
+            for alternative in result.alternatives
+            if alternative.code != resolved_code
+        ]
+        result.debug_metadata.update(
+            {
+                "fallback_reason": "child_disambiguation_specificity_fallback",
+                "specificity_score": resolved_score,
+                "candidate_specificity_scores": self._candidate_score_metadata(
+                    children,
+                    item.description,
+                ),
+            }
+        )
         result.taric_code = resolved_code
         result.taric_code_formatted = (
             f"{resolved_code[:4]}.{resolved_code[4:6]}."
@@ -1133,7 +1353,7 @@ Respond with JSON:
     def _parse_disambiguation_response(
         response: str,
         children: list[tuple[str, str]],
-    ) -> tuple[str, str] | None:
+    ) -> tuple[str, str, str] | None:
         """Parse LLM disambiguation response and match to a valid child.
 
         Args:
@@ -1141,7 +1361,8 @@ Respond with JSON:
             children: List of (code, description) tuples from get_valid_children.
 
         Returns:
-            Tuple of (code, description) if a valid match is found, else None.
+            Tuple of (code, description, reasoning) if a valid match is found,
+            else None.
         """
         valid_codes = {code for code, _ in children}
         try:
@@ -1152,7 +1373,7 @@ Respond with JSON:
                 if selected in valid_codes:
                     for code, desc in children:
                         if code == selected:
-                            return (code, desc)
+                            return (code, desc, str(data.get("reasoning") or ""))
         except json.JSONDecodeError:
             pass
 
@@ -1162,9 +1383,308 @@ Respond with JSON:
             if code in valid_codes:
                 for c, desc in children:
                     if c == code:
-                        return (code, desc)
+                        return (code, desc, response)
 
         return None
+
+    @staticmethod
+    def _digits(value: str) -> str:
+        """Return only decimal digits from a code-like string.
+
+        Args:
+            value: Raw code value.
+
+        Returns:
+            Digit-only value.
+        """
+
+        return "".join(character for character in str(value) if character.isdigit())
+
+    @staticmethod
+    def _format_code(code: str) -> str:
+        """Format an HS/CN/TARIC code without inventing missing digits.
+
+        Args:
+            code: Digit-only HS/CN/TARIC code.
+
+        Returns:
+            Dotted code at its current specificity.
+        """
+
+        digits = TARICClassifier._digits(code)
+        if len(digits) >= 10:
+            return f"{digits[:4]}.{digits[4:6]}.{digits[6:8]}.{digits[8:10]}"
+        if len(digits) >= 8:
+            return f"{digits[:4]}.{digits[4:6]}.{digits[6:8]}"
+        if len(digits) >= 6:
+            return f"{digits[:4]}.{digits[4:6]}"
+        if len(digits) >= 4:
+            return digits[:4]
+        return digits
+
+    @staticmethod
+    def _split_taric_and_additional_codes(value: object) -> tuple[str, list[TaricAdditionalCode]]:
+        """Split a nomenclature code from appended additional TARIC codes.
+
+        Args:
+            value: Raw LLM code value.
+
+        Returns:
+            Tuple of normalized nomenclature digits and separate additional codes.
+        """
+
+        text = str(value or "").strip().upper()
+        compact = re.sub(r"[\s.:-]+", "", text)
+        appended_codes: list[TaricAdditionalCode] = []
+        taric_code = ""
+        match = re.match(r"^(\d{4,10})([A-Z0-9]{4})?$", compact)
+        if match:
+            taric_code = match.group(1)[:10]
+            if match.group(2) and len(taric_code) == 10:
+                appended_codes.append(
+                    TaricAdditionalCode(
+                        code=match.group(2),
+                        type="other",
+                        description="Additional TARIC code appended to LLM nomenclature code",
+                        required=True,
+                    )
+                )
+            return taric_code, appended_codes
+
+        leading = re.match(r"^(\d{10})([A-Z0-9]{4})", compact)
+        if leading:
+            appended_codes.append(
+                TaricAdditionalCode(
+                    code=leading.group(2),
+                    type="other",
+                    description="Additional TARIC code appended to LLM nomenclature code",
+                    required=True,
+                )
+            )
+            return leading.group(1), appended_codes
+
+        return TARICClassifier._digits(text)[:10], appended_codes
+
+    @staticmethod
+    def _parse_additional_codes(value: object) -> list[TaricAdditionalCode]:
+        """Parse LLM-supplied additional-code objects.
+
+        Args:
+            value: JSON field containing additional TARIC code objects or strings.
+
+        Returns:
+            Valid additional-code models. Invalid entries are ignored.
+        """
+
+        if value is None:
+            return []
+        raw_values = value if isinstance(value, list) else [value]
+        additional_codes: list[TaricAdditionalCode] = []
+        for raw_value in raw_values:
+            try:
+                if isinstance(raw_value, dict):
+                    additional_codes.append(TaricAdditionalCode.model_validate(raw_value))
+                else:
+                    additional_codes.append(
+                        TaricAdditionalCode(
+                            code=str(raw_value),
+                            type="other",
+                            required=True,
+                        )
+                    )
+            except Exception:
+                logger.warning("Ignoring invalid TARIC additional code payload: %s", raw_value)
+        return additional_codes
+
+    @staticmethod
+    def _merge_additional_codes(
+        left: list[TaricAdditionalCode],
+        right: list[TaricAdditionalCode],
+    ) -> list[TaricAdditionalCode]:
+        """Merge additional-code lists by code and measure ID."""
+
+        merged: list[TaricAdditionalCode] = []
+        seen: set[tuple[str, str]] = set()
+        for additional_code in [*left, *right]:
+            key = (additional_code.code, str(additional_code.measure_id or ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(additional_code)
+        return merged
+
+    @staticmethod
+    def _score_specificity(code: str, description: str) -> float:
+        """Score how product-specific a TARIC child description appears.
+
+        Args:
+            code: TARIC code candidate.
+            description: Nomenclature description for the code.
+
+        Returns:
+            Numeric score where higher means more specific and less residual.
+        """
+
+        code_digits = TARICClassifier._digits(code)
+        text = (description or "").lower()
+        tokens = re.findall(r"[\w']+", text, flags=re.UNICODE)
+        unique_tokens = {
+            token
+            for token in tokens
+            if len(token) > 2 and token not in ATTRIBUTE_STOPWORDS
+        }
+        score = float(min(len(unique_tokens), 12))
+
+        for term in GENERIC_RESIDUAL_TERMS:
+            if term in text:
+                score -= 8.0
+        if TARICClassifier._is_residual_code(code_digits, description):
+            score -= 4.0
+        for term in PRODUCT_CONSTRAINT_TERMS:
+            if term in text:
+                score += 1.25
+        if re.search(r"\d", text):
+            score += 1.5
+        if "," in description or ";" in description:
+            score += 1.0
+        if len(code_digits) == 10:
+            score += 1.0
+        return score
+
+    @staticmethod
+    def _candidate_attribute_overlap(product_description: str, candidate_description: str) -> float:
+        product_tokens = {
+            token
+            for token in re.findall(r"[\w']+", product_description.lower(), flags=re.UNICODE)
+            if len(token) > 2 and token not in ATTRIBUTE_STOPWORDS
+        }
+        candidate_tokens = {
+            token
+            for token in re.findall(r"[\w']+", candidate_description.lower(), flags=re.UNICODE)
+            if len(token) > 2 and token not in ATTRIBUTE_STOPWORDS
+        }
+        if not product_tokens or not candidate_tokens:
+            return 0.0
+        overlap = product_tokens & candidate_tokens
+        return float(len(overlap) * 2)
+
+    @classmethod
+    def _score_candidate_specificity(
+        cls,
+        code: str,
+        description: str,
+        product_description: str,
+    ) -> float:
+        """Score a candidate against both nomenclature text and product attributes."""
+
+        return cls._score_specificity(code, description) + cls._candidate_attribute_overlap(
+            product_description,
+            description,
+        )
+
+    @classmethod
+    def _sort_children_by_specificity(
+        cls,
+        product_description: str,
+        children: list[tuple[str, str]],
+    ) -> list[tuple[str, str]]:
+        """Return declarable children ordered by specificity score."""
+
+        return sorted(
+            children,
+            key=lambda child: cls._score_candidate_specificity(
+                child[0],
+                child[1],
+                product_description,
+            ),
+            reverse=True,
+        )
+
+    @classmethod
+    def _select_best_child(
+        cls,
+        product_description: str,
+        children: list[tuple[str, str]],
+        *,
+        explicit_code: str,
+        reasoning: str,
+    ) -> tuple[str, str, float]:
+        """Select the best child while preserving justified residual choices."""
+
+        child_map = {code: desc for code, desc in children}
+        if (
+            explicit_code in child_map
+            and cls._is_residual_code(explicit_code, child_map[explicit_code])
+            and cls._reasoning_supports_residual(reasoning)
+        ):
+            score = cls._score_candidate_specificity(
+                explicit_code,
+                child_map[explicit_code],
+                product_description,
+            )
+            return explicit_code, child_map[explicit_code], score
+        best_code, best_desc = cls._sort_children_by_specificity(product_description, children)[0]
+        return (
+            best_code,
+            best_desc,
+            cls._score_candidate_specificity(best_code, best_desc, product_description),
+        )
+
+    @staticmethod
+    def _is_residual_code(code: str, description: str) -> bool:
+        """Return whether a candidate looks like a residual Other code."""
+
+        text = (description or "").lower()
+        code_digits = TARICClassifier._digits(code)
+        generic = any(term in text for term in GENERIC_RESIDUAL_TERMS)
+        residual_suffix = code_digits.endswith(("90", "99")) or code_digits[-4:] in {"9090", "9990", "9999"}
+        return generic or residual_suffix
+
+    @staticmethod
+    def _reasoning_supports_residual(reasoning: str) -> bool:
+        """Return whether reasoning justifies use of a residual code."""
+
+        text = (reasoning or "").lower()
+        return any(term in text for term in RESIDUAL_REASONING_TERMS)
+
+    @classmethod
+    def _candidate_score_metadata(
+        cls,
+        children: list[tuple[str, str]],
+        product_description: str,
+    ) -> dict[str, float]:
+        """Return per-candidate specificity scores for debug metadata."""
+
+        return {
+            code: cls._score_candidate_specificity(code, description, product_description)
+            for code, description in children
+        }
+
+    @classmethod
+    def _append_rejected_candidate_alternatives(
+        cls,
+        result: ClassificationResult,
+        candidates: list[tuple[str, str]],
+        *,
+        selected_code: str,
+        product_description: str,
+        reason_prefix: str,
+    ) -> None:
+        """Append rejected child candidates with specificity-score reasons."""
+
+        existing_codes = {cls._digits(alternative.code) for alternative in result.alternatives}
+        for code, description in candidates:
+            if code == selected_code or code in existing_codes:
+                continue
+            score = cls._score_candidate_specificity(code, description, product_description)
+            residual_note = " residual candidate" if cls._is_residual_code(code, description) else ""
+            result.alternatives.append(
+                Alternative(
+                    code=code,
+                    description=description,
+                    reason_rejected=f"{reason_prefix}{residual_note}; specificity score {score:.2f}.",
+                )
+            )
 
     async def _generate_candidates(self, description: str, prefix: str, context: str) -> tuple[list[tuple[str, str]], bool]:
         """
@@ -1195,6 +1715,7 @@ Respond with JSON:
             llm_candidates = await self._generate_candidates_llm(description, prefix, context)
             return [(code, "Generated code (description extraction failed)") for code in llm_candidates], True
 
+        valid_codes = self._sort_children_by_specificity(description, valid_codes)
         logger.info(f"Found {len(valid_codes)} valid codes under prefix {prefix}: {valid_codes[:5]}...")
 
         if len(valid_codes) == 1:
@@ -1301,7 +1822,7 @@ Output ONLY a JSON list of strings, e.g.:
             # 3. Look for 8-digit codes (CN)
 
             # Pattern 1: Explicit label (most reliable if present)
-            label_match = re.search(r'(?:TARIC|CN)\s*(?:code|код)?[:\s-]*(\d[\d\s\.]{7,15})', response, re.IGNORECASE)
+            label_match = re.search(r'(?:TARIC|CN|HS)\s*(?:code|код)?[:\s-]*(\d[\d\s\.]{3,18})', response, re.IGNORECASE)
 
             extracted_code = None
             if label_match:
@@ -1323,14 +1844,11 @@ Output ONLY a JSON list of strings, e.g.:
                         break
 
             if extracted_code:
-                # Pad to 10 if needed (e.g. if 8 digits found)
-                if len(extracted_code) < 10:
-                    extracted_code = extracted_code.ljust(10, "0")
+                extracted_code, extracted_additional_codes = self._split_taric_and_additional_codes(
+                    extracted_code
+                )
 
-                # Truncate if too long (unlikely with regex)
-                extracted_code = extracted_code[:10]
-
-                formatted = f"{extracted_code[:4]}.{extracted_code[4:6]}.{extracted_code[6:8]}.{extracted_code[8:10]}"
+                formatted = self._format_code(extracted_code)
 
                 logger.info(f"Regex fallback successful: Extracted {extracted_code}")
 
@@ -1351,7 +1869,12 @@ Output ONLY a JSON list of strings, e.g.:
                     description=description,
                     confidence=ConfidenceLevel.LOW,
                     reasoning=response, # Keep original text as reasoning
+                    additional_codes=extracted_additional_codes,
                     needs_clarification=False,
+                    debug_metadata={
+                        "parse_fallback": "regex",
+                        "extracted_code_length": len(extracted_code),
+                    },
                 )
 
             # Complete parse failure with no extractable code — flag for review but
@@ -1373,9 +1896,10 @@ Output ONLY a JSON list of strings, e.g.:
         # Check if clarification needed
         if data.get("needs_clarification"):
             # Extract best-guess code if provided by the LLM
-            best_guess = data.get("best_guess_code", "").replace(".", "").replace(" ", "")
+            best_guess, best_guess_additional_codes = self._split_taric_and_additional_codes(
+                data.get("best_guess_code", "")
+            )
             if best_guess:
-                best_guess = best_guess.ljust(10, "0")[:10]
                 # Validate that the chapter looks plausible (01-99)
                 try:
                     chapter = int(best_guess[:2])
@@ -1384,10 +1908,7 @@ Output ONLY a JSON list of strings, e.g.:
                 except ValueError:
                     best_guess = ""
 
-            best_guess_formatted = (
-                f"{best_guess[:4]}.{best_guess[4:6]}.{best_guess[6:8]}.{best_guess[8:10]}"
-                if best_guess else ""
-            )
+            best_guess_formatted = self._format_code(best_guess) if best_guess else ""
             clarification_q = data.get("clarification_question", "Please provide more details.")
             clarification_reason = data.get("clarification_reason", "")
             confidence_note = (
@@ -1405,29 +1926,34 @@ Output ONLY a JSON list of strings, e.g.:
                 description=data.get("best_guess_description", "Best-guess classification — clarification needed") if best_guess else "",
                 confidence=ConfidenceLevel.LOW,
                 reasoning=clarification_reason,
+                additional_codes=best_guess_additional_codes,
                 needs_clarification=True,
                 clarification_question=clarification_q,
                 confidence_reasoning=confidence_note,
+                debug_metadata={
+                    "parse_fallback": "json_clarification",
+                    "extracted_code_length": len(best_guess),
+                },
             )
 
         # Parse successful classification
-        taric_code = data.get("taric_code", "").replace(".", "").replace(" ", "")
-
-        # Validate length. If < 8 digits, it might be incomplete.
-        # But we must return 10 chars for formatting.
-        # If the model returned e.g. 330210, it effectively chose the root.
-        # We'll pad it, but ideally the model should have been more specific.
-        taric_code = taric_code.ljust(10, "0")[:10]
+        taric_code, appended_additional_codes = self._split_taric_and_additional_codes(
+            data.get("taric_code", "")
+        )
+        additional_codes = self._merge_additional_codes(
+            appended_additional_codes,
+            self._parse_additional_codes(data.get("additional_codes")),
+        )
 
         # Format as XXXX.XX.XX.XX
-        formatted = f"{taric_code[:4]}.{taric_code[4:6]}.{taric_code[6:8]}.{taric_code[8:10]}"
+        formatted = self._format_code(taric_code)
 
         # Parse alternatives
         alternatives = []
         for alt in data.get("alternatives", []):
             if isinstance(alt, dict):
                 alternatives.append(Alternative(
-                    code=alt.get("code", ""),
+                    code=self._split_taric_and_additional_codes(alt.get("code", ""))[0],
                     description=alt.get("description", ""),
                     reason_rejected=alt.get("reason_rejected", ""),
                 ))
@@ -1445,9 +1971,23 @@ Output ONLY a JSON list of strings, e.g.:
             confidence=confidence,
             confidence_reasoning=data.get("confidence_reasoning"),
             reasoning=data.get("reasoning", ""),
+            gir_rule_applied=data.get("gir_rule_applied"),
+            essential_character_factors=[
+                str(factor)
+                for factor in data.get("essential_character_factors", [])
+                if factor
+            ]
+            if isinstance(data.get("essential_character_factors"), list)
+            else [],
             alternatives=alternatives,
             legal_notes_used=data.get("legal_notes_used", []),
+            additional_codes=additional_codes,
             needs_clarification=False,
+            debug_metadata={
+                "parse_fallback": "json",
+                "extracted_code_length": len(taric_code),
+                "additional_code_count": len(additional_codes),
+            },
         )
 
     @staticmethod
