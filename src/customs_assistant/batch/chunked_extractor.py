@@ -60,10 +60,23 @@ class ChunkedExtractor:
         if additional_context:
             context_injection = f"\n\nAdditional context from user:\n{additional_context}"
 
-        full_prompt = f"{prompt}\n\nInvoice Content (Section {chunk.chunk_index + 1}):\n{chunk.text}{context_injection}"
+        warning_injection = ""
+        if chunk.chunk_warnings:
+            warning_lines = "\n".join(f"- {warning}" for warning in chunk.chunk_warnings)
+            warning_injection = (
+                "\n\nSection provenance warnings for review:\n"
+                f"{warning_lines}"
+            )
+
+        full_prompt = f"{prompt}{warning_injection}\n\nInvoice Content (Section {chunk.chunk_index + 1}):\n{chunk.text}{context_injection}"
 
         try:
-            response = await retry_async(self.provider.generate, full_prompt, json_mode=True)
+            response = await retry_async(
+                self.provider.generate,
+                full_prompt,
+                json_mode=True,
+                max_tokens=getattr(self.settings, "invoice_extraction_max_tokens", 8192),
+            )
             cleaned = response.replace("```json", "").replace("```", "").strip()
 
             try:
@@ -87,12 +100,16 @@ class ChunkedExtractor:
                 chunk_index=chunk.chunk_index,
                 header=header,
                 items=items,
-                raw_response=cleaned
+                raw_response=cleaned,
+                warnings=list(chunk.chunk_warnings),
             )
 
         except Exception as e:
             logger.error(f"Chunk {chunk.chunk_index + 1} extraction failed: {e}")
-            return ChunkResult(chunk_index=chunk.chunk_index)
+            return ChunkResult(
+                chunk_index=chunk.chunk_index,
+                warnings=list(chunk.chunk_warnings),
+            )
 
     def _pick_best_header(self, chunk_results: list[ChunkResult]) -> InvoiceHeader:
         """Select the most complete header across all chunks."""
@@ -174,6 +191,42 @@ class ChunkedExtractor:
 
         return accepted_items
 
+    def _apply_chunk_warnings(
+        self,
+        items: list[dict],
+        chunk_results: list[ChunkResult],
+    ) -> list[dict]:
+        """Attach chunk provenance warnings to extracted items.
+
+        Args:
+            items: Merged extraction item dictionaries.
+            chunk_results: Per-chunk extraction results with provenance warnings.
+
+        Returns:
+            Items with reviewer-visible warning text in ``missing_information``.
+        """
+
+        warnings: list[str] = []
+        seen: set[str] = set()
+        for result in chunk_results:
+            for warning in result.warnings:
+                if warning not in seen:
+                    warnings.append(warning)
+                    seen.add(warning)
+
+        if not warnings:
+            return items
+
+        for item in items:
+            missing = item.setdefault("missing_information", [])
+            if not isinstance(missing, list):
+                continue
+            for warning in warnings:
+                message = f"Document chunk warning: {warning}"
+                if message not in missing:
+                    missing.append(message)
+        return items
+
     async def extract_all(
         self, full_text: str, source: str, additional_context: str = ""
     ) -> tuple[list[dict], date | None]:
@@ -195,6 +248,7 @@ class ChunkedExtractor:
         best_header = self._pick_best_header(chunk_results)
         merged_items = self._merge_and_deduplicate(chunk_results)
         final_items = self._apply_header_defaults(merged_items, best_header)
+        final_items = self._apply_chunk_warnings(final_items, chunk_results)
 
         inv_date = None
         if best_header.invoice_date:

@@ -335,12 +335,44 @@ class SupportingDocContext(BaseModel):
     raw_summary: str | None = None
 
 
+class OcrResult(BaseModel):
+    """Structured document text extraction result.
+
+    Args:
+        text: Extracted text content, preserving page separators where possible.
+        source: Extraction source used for the text.
+        error: Human-readable extraction error, if extraction failed.
+        error_type: Stable error category or exception type name.
+        retries_attempted: Number of transient retries attempted.
+        page_confidences: OCR confidence values by page when the provider returns them.
+        warnings: Reviewer-facing extraction warnings.
+
+    Returns:
+        A structured OCR result that distinguishes empty documents from failures.
+
+    Raises:
+        pydantic.ValidationError: If field values cannot be coerced.
+    """
+
+    text: str
+    source: Literal["mistral_ocr", "pypdf", "excel", "ocr_verified", "empty"]
+    error: str | None = None
+    error_type: str | None = None
+    retries_attempted: int = 0
+    page_confidences: list[float] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
 class PageInfo(BaseModel):
     """A single page extracted from a document."""
     page_num: int              # 1-based page number
     text: str                  # Full text content of this page
     char_count: int            # len(text), precomputed for chunking math
     source: str                # "mistral_ocr", "pypdf", "excel", "csv"
+    oversized_page: bool = False
+    page_provenance_degraded: bool = False
+    overlap_reduced: bool = False
+    chunk_warnings: list[str] = Field(default_factory=list)
 
 
 class DocumentChunk(BaseModel):
@@ -352,6 +384,10 @@ class DocumentChunk(BaseModel):
     end_page: int              # Last page number (1-based)
     is_overlap_start: bool     # True if first page(s) are overlap from previous chunk
     is_overlap_end: bool       # True if last page(s) are overlap into next chunk
+    oversized_page: bool = False
+    page_provenance_degraded: bool = False
+    overlap_reduced: bool = False
+    chunk_warnings: list[str] = Field(default_factory=list)
 
     @property
     def text(self) -> str:
@@ -386,6 +422,7 @@ class ChunkResult(BaseModel):
     header: InvoiceHeader | None = None
     items: list[dict] = Field(default_factory=list)
     raw_response: str = ""     # For debugging: the raw LLM output
+    warnings: list[str] = Field(default_factory=list)
 
 
 class UploadedInvoice(BaseModel):
