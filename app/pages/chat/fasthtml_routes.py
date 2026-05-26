@@ -27,9 +27,7 @@ def _render_markdown(text):
     html = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", html)
     html = re.sub(r"\*(.+?)\*", r"<em>\1</em>", html)
     html = re.sub(r"^- (.+)$", r"<li>\1</li>", html, flags=re.MULTILINE)
-    html = re.sub(
-        r"(<li>.*?</li>(\s*<li>.*?</li>)*)", r"<ul>\1</ul>", html, flags=re.DOTALL
-    )
+    html = re.sub(r"(<li>.*?</li>(\s*<li>.*?</li>)*)", r"<ul>\1</ul>", html, flags=re.DOTALL)
     html = re.sub(r"\n{2,}", "</p><p>", html)
     html = html.replace("\n", "<br>")
     html = f"<p>{html}</p>" if not html.startswith("<") else html
@@ -63,9 +61,7 @@ def _parse_reasoning(reasoning_data):
                 raise ValueError("Expected a JSON object")
         except (json.JSONDecodeError, ValueError):
             # Not JSON — render as styled body text
-            return Div(
-                NotStr(_render_markdown(reasoning_data)), cls="vibe-reasoning-text"
-            )
+            return Div(NotStr(_render_markdown(reasoning_data)), cls="vibe-reasoning-text")
     else:
         return P("No reasoning provided.", cls="text-muted fst-italic")
 
@@ -86,11 +82,7 @@ def _parse_reasoning(reasoning_data):
 
     # PRIORITY 2: Fallback to reasoning/reasoning_text/explanation if no confidence_reasoning
     if not confidence_reasoning:
-        reasoning_body = (
-            data.get("reasoning")
-            or data.get("reasoning_text")
-            or data.get("explanation")
-        )
+        reasoning_body = data.get("reasoning") or data.get("reasoning_text") or data.get("explanation")
         if reasoning_body:
             elements.append(
                 Div(
@@ -196,13 +188,7 @@ def _find_hierarchy_json() -> Path | None:
                                 common .git dir in the main project root
       3. Installed package    — data is bundled inside the installed package
     """
-    _rel = (
-        Path("src")
-        / "customs_assistant"
-        / "data"
-        / "hs_notes"
-        / "customs_hierarchy.json"
-    )
+    _rel = Path("src") / "customs_assistant" / "data" / "hs_notes" / "customs_hierarchy.json"
 
     # Walk up the directory tree from this source file
     cursor = Path(__file__).resolve().parent
@@ -296,12 +282,7 @@ def _get_hierarchy_descriptions(clean_taric):
                     descs["heading"] = heading.get("description", "").rstrip(".")
                     for sub in heading.get("subheadings", []):
                         if sub.get("code", "") == sub_code:
-                            descs["subheading"] = (
-                                sub.get("description", "")
-                                .strip()
-                                .lstrip("- ")
-                                .rstrip(".")
-                            )
+                            descs["subheading"] = sub.get("description", "").strip().lstrip("- ").rstrip(".")
                             break
                     break  # found the heading we need
 
@@ -336,9 +317,7 @@ else:
     if "image_base64" not in cols:
         db.execute("ALTER TABLE messages ADD COLUMN image_base64 TEXT")
     if "module" not in cols:
-        db.execute(
-            "ALTER TABLE messages ADD COLUMN module TEXT DEFAULT 'classification'"
-        )
+        db.execute("ALTER TABLE messages ADD COLUMN module TEXT DEFAULT 'classification'")
     if "session_id" not in cols:
         db.execute("ALTER TABLE messages ADD COLUMN session_id TEXT")
         db.execute("UPDATE messages SET session_id = 'legacy' WHERE session_id IS NULL")
@@ -351,9 +330,8 @@ def get_session_messages(session_id: str):
 
 def get_session_module_messages(session_id: str, module: str):
     """Return messages for a session filtered by module, ordered by id."""
-    return messages.rows_where(
-        "session_id = ? AND module = ?", [session_id, module], order_by="id"
-    )
+    return messages.rows_where("session_id = ? AND module = ?", [session_id, module], order_by="id")
+
 
 _TAB_WELCOME_COPY = {
     "classification": (
@@ -376,9 +354,7 @@ _TAB_WELCOME_COPY = {
 
 def WelcomeCard(tab: str = "classification", oob: bool = False):
     """Tab-aware welcome message rendered in the left chat panel."""
-    title, _body, prompt = _TAB_WELCOME_COPY.get(
-        tab, _TAB_WELCOME_COPY["classification"]
-    )
+    title, _body, prompt = _TAB_WELCOME_COPY.get(tab, _TAB_WELCOME_COPY["classification"])
 
     card = Div(
         Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
@@ -411,10 +387,7 @@ def ChatHistoryContent(module: str = "classification", session_id: str = ""):
         module_msgs = list(get_session_module_messages(session_id, module))
     else:
         module_msgs = [
-            m
-            for m in messages()
-            if (m.get("module") or "classification") == module
-            and m.get("content") != "welcome"
+            m for m in messages() if (m.get("module") or "classification") == module and m.get("content") != "welcome"
         ]
     module_msgs = [m for m in module_msgs if m.get("content") != "welcome"]
     return Div(
@@ -741,9 +714,7 @@ def ErrorState(error_message: str, correlation_id: str = ""):
                 cls="text-slate-600 mb-4",
             ),
             correlation_block,
-            Button(
-                "Try Again", cls="vibe-details-btn", onclick="window.location.reload()"
-            ),
+            Button("Try Again", cls="vibe-details-btn", onclick="window.location.reload()"),
             cls="d-flex flex-column align-items-center text-center p-5 bg-white rounded-4 border border-slate-200 shadow-sm",
         ),
         id="result-content",
@@ -876,8 +847,13 @@ def _compact_source_row(
     effective_date=None,
     confidence=None,
     coverage_status=None,
+    legal_weight=None,
     legal_status=None,
     legal_disclaimer=None,
+    corpus_version=None,
+    retrieved_at=None,
+    valid_from=None,
+    valid_to=None,
 ):
     """Render a compact citation/source row for result panels."""
     title_text = _present_text(title)
@@ -897,8 +873,13 @@ def _compact_source_row(
         confidence=confidence,
         official_url_or_path=url_text or None,
         coverage_status=_present_text(coverage_status) or _present_text(badge) or None,
+        legal_weight=_present_text(legal_weight) or "unknown",
         legal_status=_present_text(legal_status) or None,
         legal_disclaimer=_present_text(legal_disclaimer) or None,
+        corpus_version=_present_text(corpus_version) or None,
+        retrieved_at=retrieved_at,
+        valid_from=valid_from,
+        valid_to=valid_to,
     )
     return render_source_citation_card(card, icon_cls=icon_cls)
 
@@ -973,8 +954,7 @@ def _bti_status_style(status):
 
 def _render_classification_warning_panel(classification):
     warnings = [
-        _as_dict(warning) or {}
-        for warning in _as_list((_as_dict(classification) or {}).get("classification_warnings"))
+        _as_dict(warning) or {} for warning in _as_list((_as_dict(classification) or {}).get("classification_warnings"))
     ]
     warnings = [warning for warning in warnings if warning]
     if not warnings:
@@ -1089,9 +1069,18 @@ def _render_origin_banners(data, origin):
         if transport_value is True or normalized_transport_value in {"present", "confirmed", "yes", "true"}:
             title, tone, icon = "Direct transport confirmed", "success", "bi-truck"
             body = transport_note or "Goods are indicated as transported directly or under customs control."
-        elif transport_value is False or normalized_transport_value in {"missing", "needs_review", "not confirmed", "no", "false"}:
+        elif transport_value is False or normalized_transport_value in {
+            "missing",
+            "needs_review",
+            "not confirmed",
+            "no",
+            "false",
+        }:
             title, tone, icon = "Direct transport not confirmed", "warning", "bi-exclamation-triangle"
-            body = transport_note or "Preferential treatment may require evidence of non-manipulation or customs control during transit."
+            body = (
+                transport_note
+                or "Preferential treatment may require evidence of non-manipulation or customs control during transit."
+            )
         else:
             title, tone, icon = "Direct transport", "info", "bi-truck"
             body = str(transport_note or transport_value)
@@ -1112,42 +1101,24 @@ def _render_origin_banners(data, origin):
     coverage_report = _as_dict(_origin_get(data, origin, "agreement_coverage"))
     coverage_report_warnings = []
     if coverage_report:
-        coverage_report_warnings = _unique_texts(
-            _as_list(coverage_report.get("warnings"))
-        )
+        coverage_report_warnings = _unique_texts(_as_list(coverage_report.get("warnings")))
         status = _present_text(coverage_report.get("status")).lower()
-        agreement = _present_text(
-            coverage_report.get("display_name")
-            or coverage_report.get("agreement_slug")
-        )
+        agreement = _present_text(coverage_report.get("display_name") or coverage_report.get("agreement_slug"))
         version = _present_text(coverage_report.get("content_manifest_version"))
-        missing_categories = _unique_texts(
-            _as_list(coverage_report.get("missing_categories"))
-        )
+        missing_categories = _unique_texts(_as_list(coverage_report.get("missing_categories")))
         if status == "full":
             title, tone, icon = "Authoritative origin corpus", "success", "bi-patch-check"
-            body = (
-                f"{agreement or 'Agreement'} content is loaded"
-                f"{f' from corpus {version}' if version else ''}."
-            )
+            body = f"{agreement or 'Agreement'} content is loaded{f' from corpus {version}' if version else ''}."
         elif status == "partial":
             title, tone, icon = "Partial origin corpus", "warning", "bi-exclamation-triangle"
-            missing_text = (
-                f" Missing: {', '.join(missing_categories)}."
-                if missing_categories
-                else ""
-            )
+            missing_text = f" Missing: {', '.join(missing_categories)}." if missing_categories else ""
             body = (
                 f"{agreement or 'Agreement'} content is partially loaded"
                 f"{f' from corpus {version}' if version else ''}.{missing_text}"
             )
         else:
             title, tone, icon = "Preliminary origin corpus", "warning", "bi-shield-exclamation"
-            missing_text = (
-                f" Missing: {', '.join(missing_categories)}."
-                if missing_categories
-                else ""
-            )
+            missing_text = f" Missing: {', '.join(missing_categories)}." if missing_categories else ""
             body = (
                 f"{agreement or 'Agreement'} content has {status or 'limited'} "
                 f"coverage{f' in corpus {version}' if version else ''}.{missing_text}"
@@ -1162,11 +1133,7 @@ def _render_origin_banners(data, origin):
     flow = _as_dict(page_data.get("origin_flow") or page_data.get("flow_result"))
     if flow:
         warning_sources.extend(_as_list(flow.get("warnings")))
-    diagnostics = [
-        warning
-        for warning in _unique_texts(warning_sources)
-        if warning not in coverage_report_warnings
-    ]
+    diagnostics = [warning for warning in _unique_texts(warning_sources) if warning not in coverage_report_warnings]
     if _origin_get(data, origin, "is_preliminary") is True and not any(
         "preliminary" in warning.lower() for warning in diagnostics
     ):
@@ -1175,10 +1142,11 @@ def _render_origin_banners(data, origin):
         )
     if diagnostics:
         diagnostic_text = "; ".join(diagnostics)
-        tone = "warning" if any(
-            term in diagnostic_text.lower()
-            for term in ("partial", "preliminary", "missing", "unavailable")
-        ) else "info"
+        tone = (
+            "warning"
+            if any(term in diagnostic_text.lower() for term in ("partial", "preliminary", "missing", "unavailable"))
+            else "info"
+        )
         banners.append(
             _OriginBanner(
                 "Origin diagnostics",
@@ -1219,10 +1187,7 @@ def _render_origin_citations(data, origin):
     coverage_report = _as_dict(origin_data.get("agreement_coverage"))
     if coverage_report:
         status = _present_text(coverage_report.get("status"))
-        agreement = _present_text(
-            coverage_report.get("display_name")
-            or coverage_report.get("agreement_slug")
-        )
+        agreement = _present_text(coverage_report.get("display_name") or coverage_report.get("agreement_slug"))
         version = _present_text(coverage_report.get("content_manifest_version"))
         missing = _unique_texts(_as_list(coverage_report.get("missing_categories")))
         detail_parts = []
@@ -1317,9 +1282,7 @@ def _render_origin_citations(data, origin):
                     url=proof.get("url") or proof.get("source_url"),
                     source_family=proof.get("source_family") or "origin_treaty",
                     citation_anchor=(
-                        proof.get("citation_anchor")
-                        or proof.get("article_ref")
-                        or proof.get("legal_basis")
+                        proof.get("citation_anchor") or proof.get("article_ref") or proof.get("legal_basis")
                     ),
                     effective_date=proof.get("effective_date") or proof.get("effective_from"),
                     confidence=proof.get("confidence"),
@@ -1343,16 +1306,10 @@ def _render_origin_citations(data, origin):
     transport_url = None
     if isinstance(direct_transport, dict):
         transport_meta = (
-            direct_transport.get("article_ref")
-            or direct_transport.get("legal_basis")
-            or direct_transport.get("source")
+            direct_transport.get("article_ref") or direct_transport.get("legal_basis") or direct_transport.get("source")
         )
         transport_url = direct_transport.get("url") or direct_transport.get("source_url")
-        transport_note = (
-            transport_note
-            or direct_transport.get("note")
-            or direct_transport.get("explanation")
-        )
+        transport_note = transport_note or direct_transport.get("note") or direct_transport.get("explanation")
         transport_value = direct_transport.get("status") or direct_transport.get("value")
     else:
         transport_value = direct_transport
@@ -1374,31 +1331,17 @@ def _render_origin_citations(data, origin):
                 meta=transport_meta,
                 url=transport_url,
                 source_family=(
-                    direct_transport.get("source_family")
-                    if isinstance(direct_transport, dict)
-                    else "origin_treaty"
+                    direct_transport.get("source_family") if isinstance(direct_transport, dict) else "origin_treaty"
                 )
                 or "origin_treaty",
                 citation_anchor=(
-                    direct_transport.get("citation_anchor")
-                    if isinstance(direct_transport, dict)
-                    else transport_meta
+                    direct_transport.get("citation_anchor") if isinstance(direct_transport, dict) else transport_meta
                 )
                 or transport_meta,
-                effective_date=(
-                    direct_transport.get("effective_date")
-                    if isinstance(direct_transport, dict)
-                    else None
-                ),
-                confidence=(
-                    direct_transport.get("confidence")
-                    if isinstance(direct_transport, dict)
-                    else None
-                ),
+                effective_date=(direct_transport.get("effective_date") if isinstance(direct_transport, dict) else None),
+                confidence=(direct_transport.get("confidence") if isinstance(direct_transport, dict) else None),
                 coverage_status=(
-                    direct_transport.get("coverage_status")
-                    if isinstance(direct_transport, dict)
-                    else None
+                    direct_transport.get("coverage_status") if isinstance(direct_transport, dict) else None
                 ),
                 icon_cls="bi-truck",
             )
@@ -1500,8 +1443,7 @@ def _regulatory_exposure_category(warning):
     if measure_id in {122, 123} or "quota" in label:
         return "Quota exposure"
     if measure_id in {277, 410, 430, 477} or any(
-        term in label
-        for term in ("prohibition", "restriction", "licence", "license", "permit")
+        term in label for term in ("prohibition", "restriction", "licence", "license", "permit")
     ):
         return "Restriction/licence exposure"
     return "Regulatory exposure"
@@ -1555,9 +1497,7 @@ def _render_regulatory_warnings_surface(
         if oj_ref:
             detail_parts.append(f"OJ reference: {oj_ref}")
         if bool(_warning_field(warning, "manufacturer_required", False)):
-            detail_parts.append(
-                "Manufacturer-specific review is required before declaration."
-            )
+            detail_parts.append("Manufacturer-specific review is required before declaration.")
         additional_code_required = bool(_warning_field(warning, "additional_code_required", False))
         additional_code = _warning_field(warning, "additional_code")
         if additional_code_required:
@@ -1585,27 +1525,19 @@ def _render_regulatory_warnings_surface(
         if note:
             detail_parts.append(str(note))
 
-        row_url = (
-            _warning_field(warning, "url")
-            or _warning_field(warning, "source_url")
-            or taric_url
-        )
+        row_url = _warning_field(warning, "url") or _warning_field(warning, "source_url") or taric_url
         warning_rows.append(
             _compact_source_row(
                 f"{category}: {label}",
                 detail=" ".join(detail_parts),
                 url=row_url,
-                source_family=_warning_field(warning, "source_family")
-                or "taric_official_measures",
+                source_family=_warning_field(warning, "source_family") or "taric_official_measures",
                 citation_anchor=(
                     _warning_field(warning, "citation_anchor")
                     or _warning_field(warning, "regulation_oj_ref")
                     or (f"measure type {measure_id}" if measure_id is not None else taric_code)
                 ),
-                effective_date=(
-                    _warning_field(warning, "effective_date")
-                    or _warning_field(warning, "valid_from")
-                ),
+                effective_date=(_warning_field(warning, "effective_date") or _warning_field(warning, "valid_from")),
                 confidence=_warning_field(warning, "confidence"),
                 coverage_status=_warning_field(warning, "coverage_status") or severity,
                 icon_cls="bi-exclamation-triangle",
@@ -1626,12 +1558,8 @@ def _render_regulatory_warnings_surface(
             ),
             cls="d-flex align-items-center gap-2 mb-2",
         ),
-        P(exposure_text, cls="small fw-semibold mb-1", style="color:#854D0E;")
-        if exposure_text
-        else None,
-        P(measure_text, cls="small mb-0", style="color:#854D0E;")
-        if measure_text
-        else None,
+        P(exposure_text, cls="small fw-semibold mb-1", style="color:#854D0E;") if exposure_text else None,
+        P(measure_text, cls="small mb-0", style="color:#854D0E;") if measure_text else None,
         cls="mt-4 p-3",
         style="background:#FEF9C3; border:1px solid #FDE68A; border-radius:8px;",
     )
@@ -1719,7 +1647,8 @@ def _render_classification_sources(data, classification, taric_url):
                 ),
                 source_family="classification_precedent",
                 citation_anchor=c.get("pre_classification_retrieval_query_hash"),
-                coverage_status=c.get("pre_classification_retrieval_corpus_version"),
+                corpus_version=c.get("pre_classification_retrieval_corpus_version"),
+                legal_weight="persuasive_precedent",
                 icon_cls="bi-diagram-3",
             )
         )
@@ -1736,6 +1665,7 @@ def _render_classification_sources(data, classification, taric_url):
                     for citation in post_citations[:5]
                 ),
                 coverage_status="post-classification display only",
+                legal_weight="persuasive_precedent",
                 icon_cls="bi-link-45deg",
             )
         )
@@ -1746,9 +1676,7 @@ def _render_classification_sources(data, classification, taric_url):
         for ruling in ecj_rulings[:5]:
             ruling_data = _as_dict(ruling) or {}
             case_labels.append(
-                _present_text(ruling_data.get("case_number"))
-                or _present_text(ruling_data.get("title"))
-                or "ECJ ruling"
+                _present_text(ruling_data.get("case_number")) or _present_text(ruling_data.get("title")) or "ECJ ruling"
             )
         rows.append(
             _compact_source_row(
@@ -1799,8 +1727,7 @@ def _render_valuation_sources(data, valuation):
         rows.append(
             _compact_source_row(
                 "Currency conversion",
-                detail=f"Exchange rate used: {exchange_rate}."
-                + (f" Currency: {currency}." if currency else ""),
+                detail=f"Exchange rate used: {exchange_rate}." + (f" Currency: {currency}." if currency else ""),
                 meta="ECB reference rate where available",
                 source_family="ecb_reference_rate",
                 citation_anchor=v.get("exchange_rate_source") or "ECB reference rate",
@@ -1921,9 +1848,7 @@ def _render_valuation_cascade_review(valuation):
     incoterm = _as_dict(review.get("incoterm")) or {}
     related_party = _as_dict(review.get("related_party")) or {}
     visible_adjustments = [
-        item
-        for item in additions + deductions
-        if item.get("status") in {"present", "missing", "needs_review"}
+        item for item in additions + deductions if item.get("status") in {"present", "missing", "needs_review"}
     ]
 
     return CollapsibleSection(
@@ -1968,7 +1893,10 @@ def _render_valuation_cascade_review(valuation):
             ),
             Div(
                 Div(
-                    Span("Currency rate", style="font-size:12px; color:#64748B; text-transform:uppercase; font-weight:600;"),
+                    Span(
+                        "Currency rate",
+                        style="font-size:12px; color:#64748B; text-transform:uppercase; font-weight:600;",
+                    ),
                     _review_status_badge(currency_rate.get("status")),
                     P(
                         _present_text(currency_rate.get("note")) or "Currency conversion reviewed.",
@@ -1977,7 +1905,10 @@ def _render_valuation_cascade_review(valuation):
                     style="padding:12px; border:1px solid #E2E8F0; border-radius:8px;",
                 ),
                 Div(
-                    Span("Incoterm logic", style="font-size:12px; color:#64748B; text-transform:uppercase; font-weight:600;"),
+                    Span(
+                        "Incoterm logic",
+                        style="font-size:12px; color:#64748B; text-transform:uppercase; font-weight:600;",
+                    ),
                     P(
                         _present_text(incoterm.get("logic")),
                         style="font-size:13px; color:#334155; margin:8px 0 0;",
@@ -1985,7 +1916,10 @@ def _render_valuation_cascade_review(valuation):
                     style="padding:12px; border:1px solid #E2E8F0; border-radius:8px;",
                 ),
                 Div(
-                    Span("Related-party check", style="font-size:12px; color:#64748B; text-transform:uppercase; font-weight:600;"),
+                    Span(
+                        "Related-party check",
+                        style="font-size:12px; color:#64748B; text-transform:uppercase; font-weight:600;",
+                    ),
                     _review_status_badge(related_party.get("status")),
                     P(
                         _present_text(related_party.get("note")),
@@ -2018,7 +1952,10 @@ def _render_valuation_cascade_review(valuation):
             if visible_adjustments
             else None,
             Div(
-                H6("Manual Method D/E/F inputs", style="font-size:14px; font-weight:600; color:#0F172A; margin:0 0 8px;"),
+                H6(
+                    "Manual Method D/E/F inputs",
+                    style="font-size:14px; font-weight:600; color:#0F172A; margin:0 0 8px;",
+                ),
                 *[
                     Div(
                         Div(
@@ -2054,8 +1991,7 @@ def _render_non_preferential_result(result):
     annex_warning = result.get("annex_22_01_warning")
     manual_review_required = bool(result.get("manual_review_required"))
     warning_text = str(
-        annex_warning
-        or "Manual review is required before finalising this non-preferential origin result."
+        annex_warning or "Manual review is required before finalising this non-preferential origin result."
     )
     conf_cls = "vibe-conf-low"
     if confidence == "HIGH":
@@ -2099,6 +2035,7 @@ def _render_non_preferential_result(result):
         style="background:#FFFFFF; border:1px solid #E2E8F0; border-radius:8px; padding:1rem; margin-bottom:1rem;",
     )
 
+
 def FeedbackWidget(decision_id: str, decision_type: str):
     """Render a thumbs-up/down feedback widget with optional comment field.
 
@@ -2118,9 +2055,7 @@ def FeedbackWidget(decision_id: str, decision_type: str):
                 type="button",
                 cls="vibe-feedback-btn vibe-feedback-up",
                 style="background:none; border:1px solid #E2E8F0; border-radius:6px; padding:4px 10px; cursor:pointer; color:#64748B; margin-right:4px; transition:all 0.15s;",
-                onclick=(
-                    f"vibeFeedback('{decision_id}','{decision_type}','up','{widget_id}')"
-                ),
+                onclick=(f"vibeFeedback('{decision_id}','{decision_type}','up','{widget_id}')"),
                 title="Thumbs up — this was useful",
             ),
             Button(
@@ -2128,9 +2063,7 @@ def FeedbackWidget(decision_id: str, decision_type: str):
                 type="button",
                 cls="vibe-feedback-btn vibe-feedback-down",
                 style="background:none; border:1px solid #E2E8F0; border-radius:6px; padding:4px 10px; cursor:pointer; color:#64748B; margin-right:8px; transition:all 0.15s;",
-                onclick=(
-                    f"vibeFeedback('{decision_id}','{decision_type}','down','{widget_id}')"
-                ),
+                onclick=(f"vibeFeedback('{decision_id}','{decision_type}','down','{widget_id}')"),
                 title="Thumbs down — this was not useful",
             ),
             id=f"{widget_id}-buttons",
@@ -2225,9 +2158,7 @@ def ClassificationState(data):
             ),
         ]
         if len(clean_taric) >= 10:
-            hierarchy_items.append(
-                HierarchyItem(f"TARIC {taric}", description=desc, is_last=True)
-            )
+            hierarchy_items.append(HierarchyItem(f"TARIC {taric}", description=desc, is_last=True))
     else:
         hierarchy_items = [HierarchyItem("Awaiting full code...", is_last=True)]
 
@@ -2376,10 +2307,7 @@ def ClassificationState(data):
         )
 
     alternatives_body = Div(
-        *[
-            _alt_item(alt, i == len(alternatives) - 1)
-            for i, alt in enumerate(alternatives)
-        ]
+        *[_alt_item(alt, i == len(alternatives) - 1) for i, alt in enumerate(alternatives)]
         if alternatives
         else [
             P(
@@ -2446,19 +2374,13 @@ def ClassificationState(data):
             source_panel,
             regulatory_section,
             # Collapsible: Classification Reasoning
-            CollapsibleSection(
-                t("results.classification_reasoning"), "sec-reasoning", reasoning_body
-            )
+            CollapsibleSection(t("results.classification_reasoning"), "sec-reasoning", reasoning_body)
             if reasoning
             else None,
             # Collapsible: Classification Hierarchy
-            CollapsibleSection(
-                t("panel.classification_hierarchy"), "sec-hierarchy", hierarchy_body
-            ),
+            CollapsibleSection(t("panel.classification_hierarchy"), "sec-hierarchy", hierarchy_body),
             # Collapsible: Alternatives Considered
-            CollapsibleSection(
-                t("results.alternatives"), "sec-alternatives", alternatives_body
-            )
+            CollapsibleSection(t("results.alternatives"), "sec-alternatives", alternatives_body)
             if alternatives
             else None,
             # ECJ / BTI accordions
@@ -2490,30 +2412,27 @@ def OriginState(data):
     decided_at = str(decided_at_raw)[:19] if decided_at_raw else ""
     banners = _render_origin_banners(data, o)
     citations = _render_origin_citations(data, o)
-    non_preferential_result = (
-        _origin_get(data, o, "non_preferential_result")
-        or _origin_get(data, o, "non_preferential")
+    non_preferential_result = _origin_get(data, o, "non_preferential_result") or _origin_get(
+        data, o, "non_preferential"
     )
     non_pref_panel = _render_non_preferential_result(non_preferential_result)
     applicable_rules = [
-        rule
-        for rule in (_as_dict(raw_rule) for raw_rule in _as_list(o.get("applicable_rules")))
-        if rule
+        rule for rule in (_as_dict(raw_rule) for raw_rule in _as_list(o.get("applicable_rules"))) if rule
     ]
 
     # ORIG-002: Render tri-state status badge.
     # "status" is the canonical field; fall back to legacy qualifies_preferential for
     # any serialized results that predate the schema change.
-    status = o.get('status')
-    if status == 'likely_qualifies':
+    status = o.get("status")
+    if status == "likely_qualifies":
         qual_text, qual_cls = t("status.likely_qualifies"), "vibe-origin-qualifies"
-    elif status == 'likely_does_not_qualify':
+    elif status == "likely_does_not_qualify":
         qual_text, qual_cls = t("status.likely_not_qualifies"), "vibe-origin-not-qualifies"
-    elif status == 'requires_more_info':
+    elif status == "requires_more_info":
         qual_text, qual_cls = t("status.requires_info"), "vibe-origin-unknown"
     else:
         # Legacy fallback for pre-ORIG-002 serialised results
-        qual = o.get('qualifies_preferential')
+        qual = o.get("qualifies_preferential")
         if qual is True:
             qual_text, qual_cls = t("status.qualifies_preference"), "vibe-origin-qualifies"
         elif qual is False:
@@ -2533,21 +2452,21 @@ def OriginState(data):
                 *banners,
                 Div(
                     H6(t("results.applicable_rules"), cls="font-semibold text-sm mb-2"),
-                        *[
-                            Div(
-                                P(
-                                    f"Agreement: {r.get('agreement')}",
+                    *[
+                        Div(
+                            P(
+                                f"Agreement: {r.get('agreement')}",
                                 cls="small fw-bold mb-1",
                             ),
                             P(r.get("rule_text"), cls="small text-muted"),
                             cls="vibe-origin-agreement-card",
-                            )
-                            for r in applicable_rules
-                        ],
-                        cls="mb-4",
-                    )
-                    if applicable_rules
-                    else None,
+                        )
+                        for r in applicable_rules
+                    ],
+                    cls="mb-4",
+                )
+                if applicable_rules
+                else None,
                 non_pref_panel,
                 citations,
                 LineageDetails(o, "Decision Lineage", "sec-origin-lineage"),
@@ -2591,9 +2510,7 @@ def ValuationState(data):
                 Div(
                     Div(
                         Div(t("panel.valuation_method_label"), cls="vibe-valuation-label"),
-                        Div(
-                            v.get("valuation_method", "N/A"), cls="vibe-valuation-value"
-                        ),
+                        Div(v.get("valuation_method", "N/A"), cls="vibe-valuation-value"),
                         cls="vibe-valuation-card",
                     ),
                     Div(
@@ -2647,20 +2564,26 @@ def ValuationState(data):
                 regulatory_summary,
                 Div(
                     Div(
-                        (f"Duty Rate: {v.get('duty_rate'):.2f}%"
-                         if v.get('duty_rate') is not None
-                         else "⚠️ Duty Rate: Pending — Duty Rate Unavailable"),
+                        (
+                            f"Duty Rate: {v.get('duty_rate'):.2f}%"
+                            if v.get("duty_rate") is not None
+                            else "⚠️ Duty Rate: Pending — Duty Rate Unavailable"
+                        ),
                         cls="text-sm font-semibold text-slate-700",
                     ),
                     Div(
-                        (f"Estimated Duty: €{v.get('duty_amount'):,.2f}"
-                         if v.get('duty_amount') is not None
-                         else "⚠️ Duty Amount: Pending — Duty Rate Unavailable"),
-                        cls="text-sm font-bold text-green-800" if v.get('duty_amount') is not None else "text-sm font-bold text-amber-700",
+                        (
+                            f"Estimated Duty: €{v.get('duty_amount'):,.2f}"
+                            if v.get("duty_amount") is not None
+                            else "⚠️ Duty Amount: Pending — Duty Rate Unavailable"
+                        ),
+                        cls="text-sm font-bold text-green-800"
+                        if v.get("duty_amount") is not None
+                        else "text-sm font-bold text-amber-700",
                     ),
                     cls=(
                         "mt-6 p-4 bg-green-50 border border-green-200 rounded-lg flex justify-between items-center"
-                        if v.get('duty_rate') is not None
+                        if v.get("duty_rate") is not None
                         else "mt-6 p-4 bg-amber-50 border border-amber-200 rounded-lg flex justify-between items-center"
                     ),
                 ),
@@ -2728,8 +2651,7 @@ def render_chat_page(session_id: str = ""):
         history = [
             m
             for m in messages()
-            if (m.get("module") or "classification") == "classification"
-            and m.get("content") != "welcome"
+            if (m.get("module") or "classification") == "classification" and m.get("content") != "welcome"
         ]
     history = [m for m in history if m.get("content") != "welcome"]
 

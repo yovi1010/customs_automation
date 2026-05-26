@@ -185,12 +185,67 @@ async def test_worksheet_allocates_shipment_adjustments_and_reuses_cascade_revie
     assert first_line.cascade_review.related_party.status == "present"
     assert first_line.duty.duty_amount == Decimal("46.60")
     assert first_line.duty.status == "calculated"
-    assert any(adjustment.key == "transport_to_border" and adjustment.amount == Decimal("110.00") for adjustment in first_line.additions)
-    assert any(adjustment.key == "insurance" and adjustment.amount == Decimal("11.00") for adjustment in first_line.additions)
-    assert any(adjustment.key == "assists" and adjustment.amount == Decimal("55.00") for adjustment in first_line.additions)
-    assert any(adjustment.key == "royalties" and adjustment.amount == Decimal("22.00") for adjustment in first_line.additions)
-    assert any(adjustment.key == "transport_internal_eu" and adjustment.amount == Decimal("27.50") for adjustment in first_line.deductions)
+    assert any(
+        adjustment.key == "transport_to_border" and adjustment.amount == Decimal("110.00")
+        for adjustment in first_line.additions
+    )
+    assert any(
+        adjustment.key == "insurance" and adjustment.amount == Decimal("11.00") for adjustment in first_line.additions
+    )
+    assert any(
+        adjustment.key == "assists" and adjustment.amount == Decimal("55.00") for adjustment in first_line.additions
+    )
+    assert any(
+        adjustment.key == "royalties" and adjustment.amount == Decimal("22.00") for adjustment in first_line.additions
+    )
+    assert any(
+        adjustment.key == "transport_internal_eu" and adjustment.amount == Decimal("27.50")
+        for adjustment in first_line.deductions
+    )
     assert "customs value EUR 2330.00" in worksheet.summary
+
+
+@pytest.mark.asyncio
+async def test_worksheet_apportionment_reconciles_component_totals() -> None:
+    """CA-P1-017: Shipment-level components reconcile exactly across lines."""
+
+    worksheet = await build_declaration_valuation_worksheet(
+        DeclarationValuationWorksheetInput(
+            shipment=DeclarationValuationShipmentInput(
+                shipment_id="decl-057-reconcile",
+                invoice_date=date(2026, 5, 20),
+                additions=Additions(
+                    transport_to_border=Decimal("100.00"),
+                    insurance=Decimal("17.00"),
+                    loading_charges=Decimal("9.99"),
+                    brokerage_fees=Decimal("3.33"),
+                    assists=Decimal("12.34"),
+                ),
+            ),
+            lines=[
+                DeclarationValuationLineInput(
+                    line_id=f"decl-line-{index}",
+                    description="Component",
+                    invoice_value=Decimal("1.00"),
+                )
+                for index in range(3)
+            ],
+        ),
+        orchestrator=_orchestrator(DutyResult(rate=0.0)),
+    )
+
+    for field_name, expected in {
+        "transport_to_border": Decimal("100.00"),
+        "insurance": Decimal("17.00"),
+        "loading_charges": Decimal("9.99"),
+        "brokerage_fees": Decimal("3.33"),
+        "assists": Decimal("12.34"),
+    }.items():
+        total = sum(getattr(line.valuation_input.additions, field_name) for line in worksheet.lines)
+        assert total == expected
+    assert all(
+        any("largest-remainder" in warning for warning in line.valuation_input.warnings) for line in worksheet.lines
+    )
 
 
 @pytest.mark.asyncio

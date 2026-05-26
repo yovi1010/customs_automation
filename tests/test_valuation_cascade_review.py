@@ -118,3 +118,31 @@ def test_cascade_review_marks_method_d_awaiting_manual_inputs() -> None:
     assert any("Method D requires resale data" in reason for reason in review.blocking_reasons)
     assert all(requirement.status == "missing" for requirement in manual_d.required_fields)
     assert any("Methods B and C" in reason for reason in review.fallback_reasons)
+
+
+def test_cascade_review_cites_missing_country_for_method_b_c_skip() -> None:
+    """CA-P1-014: Review artifact explains B/C same-country data gap."""
+
+    val_input = ValuationInput(
+        base_price=Decimal("1000.00"),
+        currency="EUR",
+        invoice_date=date(2026, 5, 1),
+    )
+    result = ValuationResult(
+        transaction_value=Decimal("0"),
+        currency="EUR",
+        customs_value=Decimal("0"),
+        valuation_method=METHOD_AWAITING_D,
+        fallback_reason="Methods A, B, and C did not produce a result.",
+    )
+    item_info = type("ItemInfo", (), {"taric_code": "1234567890", "country_of_origin": None})()
+
+    review = build_valuation_cascade_review(val_input, result, item_info=item_info)
+
+    method_b = next(method for method in review.methods if method.method_code == "B")
+    method_c = next(method for method in review.methods if method.method_code == "C")
+    assert method_b.fallback_reason is not None
+    assert "country_of_origin" in method_b.fallback_reason
+    assert method_c.fallback_reason is not None
+    assert "same-country" in method_c.fallback_reason
+    assert any("country_of_origin" in reason for reason in review.fallback_reasons)

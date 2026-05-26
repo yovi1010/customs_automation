@@ -128,7 +128,6 @@ If clarification is needed (AND user has not refused to provide info), include B
 ```"""
 
 
-
 CHILD_DISAMBIGUATION_PROMPT = """You are classifying a product into the EU TARIC nomenclature.
 
 ## Product Description
@@ -257,9 +256,7 @@ class TARICClassifier:
         self._model_id = config.model
         self._taric_version = get_config().taric_version
         self._closed = False
-        self._prompt_sha = hashlib.sha256(
-            CLASSIFICATION_SYSTEM_PROMPT.encode("utf-8")
-        ).hexdigest()[:12]
+        self._prompt_sha = hashlib.sha256(CLASSIFICATION_SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
         logger.info(f"Initialized classifier with {config.provider.value}/{config.model}")
 
     async def classify(self, item: Item) -> ClassificationResult:
@@ -281,29 +278,36 @@ class TARICClassifier:
             retrieval_query_hash,
             retrieval_corpus_version,
         ) = await self._retrieve_pre_classification_evidence(item, context)
-        evidence_block = self._format_pre_classification_evidence_block(
-            pre_classification_evidence
-        )
+        evidence_block = self._format_pre_classification_evidence_block(pre_classification_evidence)
 
         # Build prompt
-        supporting_context_line = f"\nAdditional context from supporting documents: {item.additional_context}" if item.additional_context else ""
-        prompt = CLASSIFICATION_PROMPT_TEMPLATE.format(
-            description=item.description,
-            material_line=f"Material: {item.material}" if item.material else "",
-            use_line=f"Intended use: {item.intended_use}" if item.intended_use else "",
-            origin_line=f"Country of origin: {item.country_of_origin}" if item.country_of_origin else "",
-            context=context,
-            pre_classification_evidence=evidence_block,
-        ) + supporting_context_line
+        supporting_context_line = (
+            f"\nAdditional context from supporting documents: {item.additional_context}"
+            if item.additional_context
+            else ""
+        )
+        prompt = (
+            CLASSIFICATION_PROMPT_TEMPLATE.format(
+                description=item.description,
+                material_line=f"Material: {item.material}" if item.material else "",
+                use_line=f"Intended use: {item.intended_use}" if item.intended_use else "",
+                origin_line=f"Country of origin: {item.country_of_origin}" if item.country_of_origin else "",
+                context=context,
+                pre_classification_evidence=evidence_block,
+            )
+            + supporting_context_line
+        )
 
         # Format system prompt with language
         language_name = {"en": "English", "bg": "Bulgarian"}.get(item.language or "en", "English")
         system_prompt = CLASSIFICATION_SYSTEM_PROMPT.format(language=language_name)
 
-        logger.debug(f"Classifier input: desc='{item.description[:100]}', "
-                    f"material='{item.material}', use='{item.intended_use}', "
-                    f"additional_context='{(item.additional_context or '')[:200]}', "
-                    f"prompt_length={len(prompt)}")
+        logger.debug(
+            f"Classifier input: desc='{item.description[:100]}', "
+            f"material='{item.material}', use='{item.intended_use}', "
+            f"additional_context='{(item.additional_context or '')[:200]}', "
+            f"prompt_length={len(prompt)}"
+        )
 
         # Call LLM
         if item.image_base64:
@@ -358,20 +362,28 @@ class TARICClassifier:
                 importer_eori=item.importer_eori,
             )
             result.bti_references = bti_decisions
+            bti_corpus_version = self._safe_corpus_version(self.bti_search)
             result.post_classification_citations.extend(
-                self._post_bti_citations(result.taric_code, bti_decisions)
+                self._post_bti_citations(
+                    result.taric_code,
+                    bti_decisions,
+                    corpus_version=bti_corpus_version,
+                )
             )
             logger.info(f"Attached {len(bti_decisions)} BTI references for code {result.taric_code}")
 
             # Search for relevant ECJ rulings
             ecj_rulings = await self.ecj_search.search(
-                taric_code=result.taric_code,
-                product_description=item.description,
-                max_results=3
+                taric_code=result.taric_code, product_description=item.description, max_results=3
             )
             result.ecj_rulings = ecj_rulings
+            ecj_corpus_version = self._safe_corpus_version(self.ecj_search)
             result.post_classification_citations.extend(
-                self._post_ecj_citations(result.taric_code, ecj_rulings)
+                self._post_ecj_citations(
+                    result.taric_code,
+                    ecj_rulings,
+                    corpus_version=ecj_corpus_version,
+                )
             )
             logger.info(f"Attached {len(ecj_rulings)} ECJ rulings for code {result.taric_code}")
 
@@ -384,20 +396,13 @@ class TARICClassifier:
                     result.regulatory_warnings = await warnings_result
                 else:
                     result.regulatory_warnings = list(warnings_result or [])
-                result.measure_risks = [
-                    warning.to_measure_risk()
-                    for warning in result.regulatory_warnings
-                ]
+                result.measure_risks = [warning.to_measure_risk() for warning in result.regulatory_warnings]
                 for risk in result.measure_risks:
                     if risk.code is None:
                         risk.code = result.taric_code
                 result.additional_codes = self._merge_additional_codes(
                     result.additional_codes,
-                    [
-                        additional_code
-                        for risk in result.measure_risks
-                        for additional_code in risk.additional_codes
-                    ],
+                    [additional_code for risk in result.measure_risks for additional_code in risk.additional_codes],
                 )
                 if result.regulatory_warnings:
                     logger.info(
@@ -476,14 +481,8 @@ class TARICClassifier:
         except Exception as exc:
             logger.warning("Pre-classification ECJ retrieval failed: %s", exc)
 
-        evidence = [
-            self._bti_to_pre_evidence(decision, item)
-            for decision in bti_decisions
-        ]
-        evidence.extend(
-            self._ecj_to_pre_evidence(ruling, item)
-            for ruling in ecj_rulings
-        )
+        evidence = [self._bti_to_pre_evidence(decision, item) for decision in bti_decisions]
+        evidence.extend(self._ecj_to_pre_evidence(ruling, item) for ruling in ecj_rulings)
         corpus_version = "|".join(
             version
             for version in (
@@ -564,9 +563,7 @@ class TARICClassifier:
             return
 
         codes = [
-            self._digits(evidence.candidate_code)
-            for evidence in bti_evidence
-            if self._digits(evidence.candidate_code)
+            self._digits(evidence.candidate_code) for evidence in bti_evidence if self._digits(evidence.candidate_code)
         ]
         conflicting = (
             len({code[:6] for code in codes if len(code) >= 6}) > 1
@@ -577,11 +574,7 @@ class TARICClassifier:
             return
 
         affected_codes = sorted({code for code in codes if code})
-        source_refs = [
-            evidence.source_reference
-            for evidence in bti_evidence
-            if evidence.source_reference
-        ]
+        source_refs = [evidence.source_reference for evidence in bti_evidence if evidence.source_reference]
         message = (
             "Similar BTI precedents point to different candidate codes "
             f"({', '.join(affected_codes)}). Manual review or an own BTI application is recommended."
@@ -604,9 +597,7 @@ class TARICClassifier:
             result.confidence = ConfidenceLevel.LOW
         conflict_note = "Confidence downgraded because conflicting BTI precedents were retrieved before classification."
         result.confidence_reasoning = (
-            f"{result.confidence_reasoning} {conflict_note}"
-            if result.confidence_reasoning
-            else conflict_note
+            f"{result.confidence_reasoning} {conflict_note}" if result.confidence_reasoning else conflict_note
         )
 
     def _apply_precedent_selection_warning(self, result: ClassificationResult) -> None:
@@ -668,9 +659,7 @@ class TARICClassifier:
             "pre-classification precedent evidence."
         )
         result.confidence_reasoning = (
-            f"{result.confidence_reasoning} {mismatch_note}"
-            if result.confidence_reasoning
-            else mismatch_note
+            f"{result.confidence_reasoning} {mismatch_note}" if result.confidence_reasoning else mismatch_note
         )
 
     @classmethod
@@ -769,8 +758,7 @@ class TARICClassifier:
             product_similarity_summary=similarity,
             legal_status=decision.binding_status,
             reason_may_apply=(
-                "The BTI describes goods with similar objective characteristics "
-                f"and assigns nomenclature code {code}."
+                f"The BTI describes goods with similar objective characteristics and assigns nomenclature code {code}."
             ),
             reason_may_not_apply=decision.legal_disclaimer(),
             bti_decision=decision,
@@ -813,7 +801,10 @@ class TARICClassifier:
     def _post_bti_citations(
         taric_code: str,
         decisions: list[BTIDecision],
+        *,
+        corpus_version: str | None = None,
     ) -> list[PostClassificationCitation]:
+        retrieved_at = datetime.now(UTC)
         return [
             PostClassificationCitation(
                 source_type="bti",
@@ -821,6 +812,13 @@ class TARICClassifier:
                 candidate_code=taric_code,
                 title=f"BTI decision {decision.bti_reference}",
                 legal_status=f"display_enrichment:{decision.binding_status}",
+                legal_weight=(
+                    "binding_user_bti" if decision.binding_status == "binding_on_user" else "persuasive_precedent"
+                ),
+                corpus_version=corpus_version,
+                retrieved_at=retrieved_at,
+                valid_from=decision.valid_from,
+                valid_to=decision.valid_to,
                 summary=decision.description_of_goods,
             )
             for decision in decisions
@@ -830,7 +828,10 @@ class TARICClassifier:
     def _post_ecj_citations(
         taric_code: str,
         rulings: list[ECJRuling],
+        *,
+        corpus_version: str | None = None,
     ) -> list[PostClassificationCitation]:
+        retrieved_at = datetime.now(UTC)
         return [
             PostClassificationCitation(
                 source_type="ecj",
@@ -838,6 +839,9 @@ class TARICClassifier:
                 candidate_code=taric_code,
                 title=ruling.title,
                 legal_status="display_enrichment:case_law",
+                legal_weight="binding_law",
+                corpus_version=corpus_version,
+                retrieved_at=retrieved_at,
                 summary=ruling.summary,
             )
             for ruling in rulings
@@ -925,12 +929,8 @@ class TARICClassifier:
                     )
                     for evidence in result.pre_classification_evidence
                 ],
-                "pre_classification_retrieval_query_hash": (
-                    result.pre_classification_retrieval_query_hash
-                ),
-                "pre_classification_retrieval_corpus_version": (
-                    result.pre_classification_retrieval_corpus_version
-                ),
+                "pre_classification_retrieval_query_hash": (result.pre_classification_retrieval_query_hash),
+                "pre_classification_retrieval_corpus_version": (result.pre_classification_retrieval_corpus_version),
             },
             model_id=result.model_id,
             prompt_sha=result.prompt_sha,
@@ -1006,7 +1006,9 @@ Respond with JSON:
         self._stamp_result(result, item)
         return result
 
-    async def _validate_and_refine(self, item: Item, initial_result: ClassificationResult, context: str) -> ClassificationResult:
+    async def _validate_and_refine(
+        self, item: Item, initial_result: ClassificationResult, context: str
+    ) -> ClassificationResult:
         """
         Recursively validate code and refine if invalid using generative candidates.
         """
@@ -1032,7 +1034,9 @@ Respond with JSON:
         if not valid_prefix:
             logger.warning("No valid prefix found even at 4 digits.")
             initial_result.confidence = ConfidenceLevel.LOW
-            initial_result.reasoning += "\n\n[WARNING] The generated TARIC code could not be validated against the official database."
+            initial_result.reasoning += (
+                "\n\n[WARNING] The generated TARIC code could not be validated against the official database."
+            )
             return initial_result
 
         # 2. Generative Refinement Loop
@@ -1093,7 +1097,9 @@ Respond with JSON:
                 reason_prefix="Rejected during TARIC refinement",
             )
             # Log refinement details (not shown to user)
-            logger.info(f"[Refinement] Initial code {code} -> {final_code} (prefix: {valid_prefix}), llm_fallback={llm_fallback_used}")
+            logger.info(
+                f"[Refinement] Initial code {code} -> {final_code} (prefix: {valid_prefix}), llm_fallback={llm_fallback_used}"
+            )
             return initial_result
         else:
             # Last resort: try to get ANY valid child from cache, bypassing LLM ranking
@@ -1135,7 +1141,9 @@ Respond with JSON:
                     logger.info(f"[Fallback] Initial code {code} -> {fallback_code} (prefix: {short_prefix})")
                     return initial_result
 
-            logger.warning(f"Generative refinement failed. No valid candidates found for code {code} (prefix: {valid_prefix}).")
+            logger.warning(
+                f"Generative refinement failed. No valid candidates found for code {code} (prefix: {valid_prefix})."
+            )
             initial_result.confidence = ConfidenceLevel.LOW
             # Don't append technical message to user-visible reasoning
             return initial_result
@@ -1222,17 +1230,14 @@ Respond with JSON:
             logger.info(f"Single child for {code_8}: using {resolved_code}")
             result.taric_code = resolved_code
             result.taric_code_formatted = (
-                f"{resolved_code[:4]}.{resolved_code[4:6]}."
-                f"{resolved_code[6:8]}.{resolved_code[8:10]}"
+                f"{resolved_code[:4]}.{resolved_code[4:6]}.{resolved_code[6:8]}.{resolved_code[8:10]}"
             )
             if resolved_desc and "description extraction failed" not in resolved_desc:
                 result.description = resolved_desc
             return result
 
         # Multiple children → disambiguate with LLM
-        children_list = "\n".join(
-            f"- {code_10}: {desc}" for code_10, desc in children
-        )
+        children_list = "\n".join(f"- {code_10}: {desc}" for code_10, desc in children)
         prompt = CHILD_DISAMBIGUATION_PROMPT.format(
             description=item.description,
             code_8=code_8,
@@ -1275,8 +1280,7 @@ Respond with JSON:
                 logger.info(f"LLM disambiguated {code_8} → {resolved_code}")
                 result.taric_code = resolved_code
                 result.taric_code_formatted = (
-                    f"{resolved_code[:4]}.{resolved_code[4:6]}."
-                    f"{resolved_code[6:8]}.{resolved_code[8:10]}"
+                    f"{resolved_code[:4]}.{resolved_code[4:6]}.{resolved_code[6:8]}.{resolved_code[8:10]}"
                 )
                 result.debug_metadata.setdefault(
                     "specificity_score",
@@ -1297,10 +1301,7 @@ Respond with JSON:
             logger.warning(f"LLM disambiguation failed for {code_8}: {e}")
 
         # LLM could not disambiguate: return all candidates with MEDIUM confidence
-        logger.info(
-            f"Could not disambiguate {code_8}; returning {len(children)} "
-            f"candidates for user selection"
-        )
+        logger.info(f"Could not disambiguate {code_8}; returning {len(children)} candidates for user selection")
         children_codes = [code_10 for code_10, _ in children]
         result.confidence = ConfidenceLevel.MEDIUM
         result.confidence_reasoning = (
@@ -1325,11 +1326,7 @@ Respond with JSON:
             explicit_code=code,
             reasoning=result.reasoning,
         )
-        result.alternatives = [
-            alternative
-            for alternative in result.alternatives
-            if alternative.code != resolved_code
-        ]
+        result.alternatives = [alternative for alternative in result.alternatives if alternative.code != resolved_code]
         result.debug_metadata.update(
             {
                 "fallback_reason": "child_disambiguation_specificity_fallback",
@@ -1342,8 +1339,7 @@ Respond with JSON:
         )
         result.taric_code = resolved_code
         result.taric_code_formatted = (
-            f"{resolved_code[:4]}.{resolved_code[4:6]}."
-            f"{resolved_code[6:8]}.{resolved_code[8:10]}"
+            f"{resolved_code[:4]}.{resolved_code[4:6]}.{resolved_code[6:8]}.{resolved_code[8:10]}"
         )
         if resolved_desc and "description extraction failed" not in resolved_desc:
             result.description = resolved_desc
@@ -1528,11 +1524,7 @@ Respond with JSON:
         code_digits = TARICClassifier._digits(code)
         text = (description or "").lower()
         tokens = re.findall(r"[\w']+", text, flags=re.UNICODE)
-        unique_tokens = {
-            token
-            for token in tokens
-            if len(token) > 2 and token not in ATTRIBUTE_STOPWORDS
-        }
+        unique_tokens = {token for token in tokens if len(token) > 2 and token not in ATTRIBUTE_STOPWORDS}
         score = float(min(len(unique_tokens), 12))
 
         for term in GENERIC_RESIDUAL_TERMS:
@@ -1686,7 +1678,9 @@ Respond with JSON:
                 )
             )
 
-    async def _generate_candidates(self, description: str, prefix: str, context: str) -> tuple[list[tuple[str, str]], bool]:
+    async def _generate_candidates(
+        self, description: str, prefix: str, context: str
+    ) -> tuple[list[tuple[str, str]], bool]:
         """
         Get valid TARIC codes under a prefix using local cache + LLM ranking.
 
@@ -1735,12 +1729,10 @@ Output ONLY a JSON list of the codes (10-digit numbers only) in order of relevan
 """
         try:
             response = await self.llm.generate(
-                prompt=prompt,
-                system="You are a TARIC code selector. Output only JSON lists of codes.",
-                temperature=0.1
+                prompt=prompt, system="You are a TARIC code selector. Output only JSON lists of codes.", temperature=0.1
             )
 
-            json_match = re.search(r'\[.*\]', response, re.DOTALL)
+            json_match = re.search(r"\[.*\]", response, re.DOTALL)
             if json_match:
                 ranked = json.loads(json_match.group(0))
                 # Filter to only include codes that are in our valid list
@@ -1752,7 +1744,9 @@ Output ONLY a JSON list of the codes (10-digit numbers only) in order of relevan
                     return ranked_valid, False
                 else:
                     # LLM returned codes not in our valid set - fall back to unranked
-                    logger.warning(f"LLM ranking returned no valid codes (got {ranked[:3]}...), using unranked fallback")
+                    logger.warning(
+                        f"LLM ranking returned no valid codes (got {ranked[:3]}...), using unranked fallback"
+                    )
                     return valid_codes, False
 
             logger.warning("Could not parse LLM ranking response, using unranked fallback")
@@ -1783,12 +1777,10 @@ Output ONLY a JSON list of strings, e.g.:
 """
         try:
             response = await self.llm.generate(
-                prompt=prompt,
-                system="You are a TARIC code generator. Output only JSON lists.",
-                temperature=0.0
+                prompt=prompt, system="You are a TARIC code generator. Output only JSON lists.", temperature=0.0
             )
 
-            json_match = re.search(r'\[.*\]', response, re.DOTALL)
+            json_match = re.search(r"\[.*\]", response, re.DOTALL)
             if json_match:
                 candidates = json.loads(json_match.group(0))
                 return [str(c) for c in candidates if isinstance(c, (str, int))]
@@ -1802,7 +1794,7 @@ Output ONLY a JSON list of strings, e.g.:
         """Parse LLM response into ClassificationResult."""
 
         # Extract JSON from response (might be wrapped in markdown)
-        json_match = re.search(r'```json\s*(.*?)\s*```', response, re.DOTALL)
+        json_match = re.search(r"```json\s*(.*?)\s*```", response, re.DOTALL)
         if json_match:
             json_str = json_match.group(1)
         else:
@@ -1814,7 +1806,9 @@ Output ONLY a JSON list of strings, e.g.:
             data = json.loads(json_str)
         except json.JSONDecodeError as je:
             # Fallback: try to extract key information using regex
-            logger.warning(f"Failed to parse JSON response (error: {je}). Raw first 500 chars: {response[:500]}... Attempting regex fallback.")
+            logger.warning(
+                f"Failed to parse JSON response (error: {je}). Raw first 500 chars: {response[:500]}... Attempting regex fallback."
+            )
 
             # Regex patterns to find TARIC code
             # 1. Look for explicit label "TARIC code:" followed by digits/spaces
@@ -1822,7 +1816,9 @@ Output ONLY a JSON list of strings, e.g.:
             # 3. Look for 8-digit codes (CN)
 
             # Pattern 1: Explicit label (most reliable if present)
-            label_match = re.search(r'(?:TARIC|CN|HS)\s*(?:code|код)?[:\s-]*(\d[\d\s\.]{3,18})', response, re.IGNORECASE)
+            label_match = re.search(
+                r"(?:TARIC|CN|HS)\s*(?:code|код)?[:\s-]*(\d[\d\s\.]{3,18})", response, re.IGNORECASE
+            )
 
             extracted_code = None
             if label_match:
@@ -1830,13 +1826,13 @@ Output ONLY a JSON list of strings, e.g.:
 
             # Pattern 2: detailed formatted code like 8703 40 90 00
             if not extracted_code:
-                fmt_match = re.search(r'\b\d{4}\s\d{2}\s\d{2}\s\d{2}\b', response)
+                fmt_match = re.search(r"\b\d{4}\s\d{2}\s\d{2}\s\d{2}\b", response)
                 if fmt_match:
                     extracted_code = fmt_match.group(0).replace(" ", "")
 
             # Pattern 3: 10 digit sequence with valid HS chapter prefix (01-99)
             if not extracted_code:
-                for ten_digit in re.finditer(r'\b\d{10}\b', response):
+                for ten_digit in re.finditer(r"\b\d{10}\b", response):
                     candidate = ten_digit.group(0)
                     chapter = int(candidate[:2])
                     if 1 <= chapter <= 99:
@@ -1844,9 +1840,7 @@ Output ONLY a JSON list of strings, e.g.:
                         break
 
             if extracted_code:
-                extracted_code, extracted_additional_codes = self._split_taric_and_additional_codes(
-                    extracted_code
-                )
+                extracted_code, extracted_additional_codes = self._split_taric_and_additional_codes(extracted_code)
 
                 formatted = self._format_code(extracted_code)
 
@@ -1857,9 +1851,13 @@ Output ONLY a JSON list of strings, e.g.:
                 description = "Predicted TARIC code (description extraction failed)"
 
                 # Try simple regex for description
-                desc_match = re.search(r'(?:(?:best_guess_)?description"?[ \t]*[:\-][ \t]*"?)([^"\n]+)', response, re.IGNORECASE)
+                desc_match = re.search(
+                    r'(?:(?:best_guess_)?description"?[ \t]*[:\-][ \t]*"?)([^"\n]+)', response, re.IGNORECASE
+                )
                 if not desc_match:
-                    desc_match = re.search(r'(?:Description|Item)\s*[:\-]\s*(.+?)(?:\n|$|Reasoning)', response, re.IGNORECASE)
+                    desc_match = re.search(
+                        r"(?:Description|Item)\s*[:\-]\s*(.+?)(?:\n|$|Reasoning)", response, re.IGNORECASE
+                    )
                 if desc_match:
                     description = desc_match.group(1).strip().rstrip('",')
 
@@ -1868,7 +1866,7 @@ Output ONLY a JSON list of strings, e.g.:
                     taric_code_formatted=formatted,
                     description=description,
                     confidence=ConfidenceLevel.LOW,
-                    reasoning=response, # Keep original text as reasoning
+                    reasoning=response,  # Keep original text as reasoning
                     additional_codes=extracted_additional_codes,
                     needs_clarification=False,
                     debug_metadata={
@@ -1912,18 +1910,15 @@ Output ONLY a JSON list of strings, e.g.:
             clarification_q = data.get("clarification_question", "Please provide more details.")
             clarification_reason = data.get("clarification_reason", "")
             confidence_note = (
-                f"⚠️ Clarification needed: {clarification_q} "
-                f"({clarification_reason})"
-                if best_guess else
-                clarification_q
+                f"⚠️ Clarification needed: {clarification_q} ({clarification_reason})" if best_guess else clarification_q
             )
-            logger.info(
-                f"Clarification needed. Best-guess code: '{best_guess}'. Question: {clarification_q[:100]}"
-            )
+            logger.info(f"Clarification needed. Best-guess code: '{best_guess}'. Question: {clarification_q[:100]}")
             return ClassificationResult(
                 taric_code=best_guess,
                 taric_code_formatted=best_guess_formatted,
-                description=data.get("best_guess_description", "Best-guess classification — clarification needed") if best_guess else "",
+                description=data.get("best_guess_description", "Best-guess classification — clarification needed")
+                if best_guess
+                else "",
                 confidence=ConfidenceLevel.LOW,
                 reasoning=clarification_reason,
                 additional_codes=best_guess_additional_codes,
@@ -1937,9 +1932,7 @@ Output ONLY a JSON list of strings, e.g.:
             )
 
         # Parse successful classification
-        taric_code, appended_additional_codes = self._split_taric_and_additional_codes(
-            data.get("taric_code", "")
-        )
+        taric_code, appended_additional_codes = self._split_taric_and_additional_codes(data.get("taric_code", ""))
         additional_codes = self._merge_additional_codes(
             appended_additional_codes,
             self._parse_additional_codes(data.get("additional_codes")),
@@ -1952,16 +1945,20 @@ Output ONLY a JSON list of strings, e.g.:
         alternatives = []
         for alt in data.get("alternatives", []):
             if isinstance(alt, dict):
-                alternatives.append(Alternative(
-                    code=self._split_taric_and_additional_codes(alt.get("code", ""))[0],
-                    description=alt.get("description", ""),
-                    reason_rejected=alt.get("reason_rejected", ""),
-                ))
+                alternatives.append(
+                    Alternative(
+                        code=self._split_taric_and_additional_codes(alt.get("code", ""))[0],
+                        description=alt.get("description", ""),
+                        reason_rejected=alt.get("reason_rejected", ""),
+                    )
+                )
 
         # Parse confidence
         conf_str = data.get("confidence", "medium").lower()
-        confidence = ConfidenceLevel.HIGH if conf_str == "high" else (
-            ConfidenceLevel.LOW if conf_str == "low" else ConfidenceLevel.MEDIUM
+        confidence = (
+            ConfidenceLevel.HIGH
+            if conf_str == "high"
+            else (ConfidenceLevel.LOW if conf_str == "low" else ConfidenceLevel.MEDIUM)
         )
 
         return ClassificationResult(
@@ -1973,9 +1970,7 @@ Output ONLY a JSON list of strings, e.g.:
             reasoning=data.get("reasoning", ""),
             gir_rule_applied=data.get("gir_rule_applied"),
             essential_character_factors=[
-                str(factor)
-                for factor in data.get("essential_character_factors", [])
-                if factor
+                str(factor) for factor in data.get("essential_character_factors", []) if factor
             ]
             if isinstance(data.get("essential_character_factors"), list)
             else [],
@@ -2038,6 +2033,7 @@ Output ONLY a JSON list of strings, e.g.:
 
         if hasattr(self, "llm") and self.llm:
             import asyncio
+
             # We can't await in sync close, but if this is called from async context (likely) or __del__ (sync)
             # logic gets tricky. Best effort:
             try:

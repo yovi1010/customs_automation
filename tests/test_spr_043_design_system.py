@@ -131,5 +131,5 @@ def test_source_citation_card_uses_consolidated_evidence_component() -> None:
     assert "ca-evidence-title-link" in html
     assert "ca-evidence-meta-grid" in html
     assert "ca-evidence-excerpt" in html
-    assert "ca-risk-badge--info" in html
-    assert "data-source-family=\"origin_treaty\"" in html
+    assert "ca-risk-badge--success" in html
+    assert 'data-source-family="origin_treaty"' in html

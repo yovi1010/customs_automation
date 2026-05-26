@@ -18,6 +18,7 @@ from customs_assistant.core.models import (
     ValuationReviewRequirement,
     ValuationReviewStatus,
 )
+from customs_assistant.valuation.method_d import select_greatest_aggregate_quantity
 from customs_assistant.valuation.models import (
     ComputedValueInput,
     DeductiveValueInput,
@@ -92,7 +93,7 @@ def build_valuation_cascade_review(
         val_input=val_input,
         item_info=item_info,
     )
-    fallback_reasons = _fallback_reasons(result, active_code)
+    fallback_reasons = _fallback_reasons(result, active_code, item_info)
     additions = _adjustment_reviews(val_input, result, "addition")
     deductions = _adjustment_reviews(val_input, result, "deduction")
     currency_rate = _currency_rate_requirement(val_input, result)
@@ -227,7 +228,7 @@ def _method_reviews(
                 article=article,
                 status=status,
                 required_data=_method_requirements(code, val_input, item_info),
-                fallback_reason=_method_fallback_reason(code, status, result, val_input),
+                fallback_reason=_method_fallback_reason(code, status, result, val_input, item_info),
                 notes=_method_notes(code, result, val_input),
             )
         )
@@ -282,14 +283,31 @@ def _method_requirements(
                 "UCC Article 74(2)",
             ),
             _requirement(
-                "origin_country",
+                "country_of_origin",
                 "Country of origin",
                 "present" if origin_country else "missing",
                 origin_country,
                 "UCC Article 74(2)",
+                note=(
+                    "Methods B/C require identical or similar goods from the same country of origin."
+                    if not origin_country
+                    else ""
+                ),
             ),
-            _requirement("commercial_level", "Commercial level comparability", _status_for_optional(val_input.commercial_level), val_input.commercial_level, "UCC Article 74(2)"),
-            _requirement("quantity", "Quantity and unit comparability", _status_for_optional(val_input.quantity), val_input.quantity, "UCC Article 74(2)"),
+            _requirement(
+                "commercial_level",
+                "Commercial level comparability",
+                _status_for_optional(val_input.commercial_level),
+                val_input.commercial_level,
+                "UCC Article 74(2)",
+            ),
+            _requirement(
+                "quantity",
+                "Quantity and unit comparability",
+                _status_for_optional(val_input.quantity),
+                val_input.quantity,
+                "UCC Article 74(2)",
+            ),
         ]
     if code == "D":
         return _deductive_requirements()
@@ -312,14 +330,25 @@ def _method_fallback_reason(
     status: str,
     result: ValuationResult,
     val_input: ValuationInput,
+    item_info: object | None,
 ) -> str | None:
     if code == "A" and status == "not_applicable":
         if val_input.buyer_seller_related and not val_input.relationship_justified:
             return "Article 70 transaction value blocked because related-party pricing was not justified."
         return "Article 70 transaction value did not produce the selected result."
     if code == "B" and status == "not_applicable":
+        if not _text_attr(item_info, "country_of_origin"):
+            return (
+                "REQUIRES_MORE_INFO: country_of_origin is required before Method B "
+                "can search same-country identical goods under UCC Article 74(2)."
+            )
         return "No suitable identical-goods value was selected for this line."
     if code == "C" and status == "not_applicable":
+        if not _text_attr(item_info, "country_of_origin"):
+            return (
+                "REQUIRES_MORE_INFO: country_of_origin is required before Method C "
+                "can search same-country similar goods under UCC Article 74(2)."
+            )
         return "No suitable similar-goods value was selected for this line."
     if code in {"D", "E"} and status == "awaiting_data":
         return result.fallback_reason
@@ -348,6 +377,7 @@ def _method_notes(
 def _fallback_reasons(
     result: ValuationResult,
     active_code: ValuationCascadeMethodCode | None,
+    item_info: object | None,
 ) -> list[str]:
     reasons: list[str] = []
     if result.fallback_reason:
@@ -356,6 +386,11 @@ def _fallback_reasons(
         reasons.append("Cascade advanced beyond Article 70 transaction value.")
     if active_code in {"D", "E", "F"}:
         reasons.append("Methods B and C did not provide a suitable historical value.")
+        if not _text_attr(item_info, "country_of_origin"):
+            reasons.append(
+                "REQUIRES_MORE_INFO: Methods B/C could not be applied because "
+                "country_of_origin is missing; same-country comparators are legally required."
+            )
     return _unique_texts(reasons)
 
 
@@ -535,6 +570,7 @@ def _manual_input_reviews(
     computed_input: ComputedValueInput | None,
 ) -> list[ValuationManualMethodInputReview]:
     d_required = _deductive_requirements(deductive_input)
+    method_d_table = _method_d_calculation_table(deductive_input)
     e_required = _computed_requirements(computed_input)
     f_required = [
         _requirement(
@@ -560,6 +596,7 @@ def _manual_input_reviews(
             label="Method D - Deductive Value",
             provided=deductive_input is not None,
             required_fields=d_required,
+            calculation_table=method_d_table,
             note="Active manual input step." if active_code == "D" else "",
         ),
         ValuationManualMethodInputReview(
@@ -582,12 +619,90 @@ def _manual_input_reviews(
 def _deductive_requirements(
     deductive_input: DeductiveValueInput | None = None,
 ) -> list[ValuationReviewRequirement]:
+    resale_selection = select_greatest_aggregate_quantity(deductive_input) if deductive_input is not None else None
+    resale_status: ValuationReviewStatus = (
+        "present" if resale_selection is not None and not resale_selection.requires_more_info else "missing"
+    )
     return [
-        _requirement("eu_unit_selling_price", "EU resale price", _input_status(deductive_input, "eu_unit_selling_price"), getattr(deductive_input, "eu_unit_selling_price", None), "UCC Article 74(2)(c)", manual_input=True),
-        _requirement("commissions", "Commissions", _input_status(deductive_input, "commissions"), getattr(deductive_input, "commissions", None), "UCC Article 74(2)(c)", manual_input=True),
-        _requirement("transport_internal_eu", "Transport within the EU", _input_status(deductive_input, "transport_internal_eu"), getattr(deductive_input, "transport_internal_eu", None), "UCC Article 74(2)(c)", manual_input=True),
-        _requirement("insurance_internal_eu", "Insurance within the EU", _input_status(deductive_input, "insurance_internal_eu"), getattr(deductive_input, "insurance_internal_eu", None), "UCC Article 74(2)(c)", manual_input=True),
-        _requirement("import_duties_taxes", "Import duties and taxes", _input_status(deductive_input, "import_duties_taxes"), getattr(deductive_input, "import_duties_taxes", None), "UCC Article 74(2)(c)", manual_input=True),
+        _requirement(
+            "eu_resale_data",
+            "EU resale table",
+            resale_status,
+            _method_d_selected_value(resale_selection),
+            "UCC Article 74(2)(c)",
+            note=(
+                resale_selection.reason
+                if resale_selection is not None
+                else "Method D requires a resale table to identify greatest aggregate quantity."
+            ),
+            manual_input=True,
+        ),
+        _requirement(
+            "commissions",
+            "Commissions",
+            _input_status(deductive_input, "commissions"),
+            getattr(deductive_input, "commissions", None),
+            "UCC Article 74(2)(c)",
+            manual_input=True,
+        ),
+        _requirement(
+            "transport_internal_eu",
+            "Transport within the EU",
+            _input_status(deductive_input, "transport_internal_eu"),
+            getattr(deductive_input, "transport_internal_eu", None),
+            "UCC Article 74(2)(c)",
+            manual_input=True,
+        ),
+        _requirement(
+            "insurance_internal_eu",
+            "Insurance within the EU",
+            _input_status(deductive_input, "insurance_internal_eu"),
+            getattr(deductive_input, "insurance_internal_eu", None),
+            "UCC Article 74(2)(c)",
+            manual_input=True,
+        ),
+        _requirement(
+            "import_duties_taxes",
+            "Import duties and taxes",
+            _input_status(deductive_input, "import_duties_taxes"),
+            getattr(deductive_input, "import_duties_taxes", None),
+            "UCC Article 74(2)(c)",
+            manual_input=True,
+        ),
+    ]
+
+
+def _method_d_selected_value(selection: object | None) -> CustomsMetadataValue:
+    if selection is None:
+        return None
+    selected_unit_price = getattr(selection, "selected_unit_price", None)
+    selected_quantity = getattr(selection, "selected_aggregate_quantity", None)
+    if selected_unit_price is None:
+        return None
+    return {
+        "selected_unit_price": str(selected_unit_price),
+        "selected_aggregate_quantity": str(selected_quantity) if selected_quantity is not None else None,
+    }
+
+
+def _method_d_calculation_table(
+    deductive_input: DeductiveValueInput | None,
+) -> list[dict[str, CustomsMetadataValue]]:
+    if deductive_input is None:
+        return []
+    selection = select_greatest_aggregate_quantity(deductive_input)
+    return [
+        {
+            "unit_price": str(row.unit_price),
+            "aggregate_quantity": str(row.aggregate_quantity),
+            "commercial_levels": row.commercial_levels,
+            "earliest_sale_date": row.earliest_sale_date.isoformat() if row.earliest_sale_date else None,
+            "included_sale_count": row.included_sale_count,
+            "excluded_related_sale_count": row.excluded_related_sale_count,
+            "selected": row.selected,
+            "note": row.note,
+        }
+        for row in selection.price_levels
     ]
 
 
@@ -595,11 +710,46 @@ def _computed_requirements(
     computed_input: ComputedValueInput | None = None,
 ) -> list[ValuationReviewRequirement]:
     return [
-        _requirement("cost_of_materials", "Cost of materials", _input_status(computed_input, "cost_of_materials"), getattr(computed_input, "cost_of_materials", None), "UCC Article 74(2)(d)", manual_input=True),
-        _requirement("cost_of_fabrication", "Fabrication or processing cost", _input_status(computed_input, "cost_of_fabrication"), getattr(computed_input, "cost_of_fabrication", None), "UCC Article 74(2)(d)", manual_input=True),
-        _requirement("profit_general_expenses", "Profit and general expenses", _input_status(computed_input, "profit_general_expenses"), getattr(computed_input, "profit_general_expenses", None), "UCC Article 74(2)(d)", manual_input=True),
-        _requirement("transport_to_eu_border", "Transport to EU border", _input_status(computed_input, "transport_to_eu_border"), getattr(computed_input, "transport_to_eu_border", None), "UCC Article 74(2)(d)", manual_input=True),
-        _requirement("insurance_to_eu_border", "Insurance to EU border", _input_status(computed_input, "insurance_to_eu_border"), getattr(computed_input, "insurance_to_eu_border", None), "UCC Article 74(2)(d)", manual_input=True),
+        _requirement(
+            "cost_of_materials",
+            "Cost of materials",
+            _input_status(computed_input, "cost_of_materials"),
+            getattr(computed_input, "cost_of_materials", None),
+            "UCC Article 74(2)(d)",
+            manual_input=True,
+        ),
+        _requirement(
+            "cost_of_fabrication",
+            "Fabrication or processing cost",
+            _input_status(computed_input, "cost_of_fabrication"),
+            getattr(computed_input, "cost_of_fabrication", None),
+            "UCC Article 74(2)(d)",
+            manual_input=True,
+        ),
+        _requirement(
+            "profit_general_expenses",
+            "Profit and general expenses",
+            _input_status(computed_input, "profit_general_expenses"),
+            getattr(computed_input, "profit_general_expenses", None),
+            "UCC Article 74(2)(d)",
+            manual_input=True,
+        ),
+        _requirement(
+            "transport_to_eu_border",
+            "Transport to EU border",
+            _input_status(computed_input, "transport_to_eu_border"),
+            getattr(computed_input, "transport_to_eu_border", None),
+            "UCC Article 74(2)(d)",
+            manual_input=True,
+        ),
+        _requirement(
+            "insurance_to_eu_border",
+            "Insurance to EU border",
+            _input_status(computed_input, "insurance_to_eu_border"),
+            getattr(computed_input, "insurance_to_eu_border", None),
+            "UCC Article 74(2)(d)",
+            manual_input=True,
+        ),
     ]
 
 
