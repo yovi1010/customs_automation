@@ -1,12 +1,12 @@
 import json
 import logging
 import re
-from contextlib import suppress
-from datetime import date, datetime
+from datetime import date
 from difflib import SequenceMatcher
 
 from customs_assistant.batch.chunker import DocumentChunker
 from customs_assistant.batch.models import ChunkResult, DocumentChunk, InvoiceHeader
+from customs_assistant.batch.trade_dates import parse_trade_document_date
 from customs_assistant.core.config import get_settings
 from customs_assistant.core.llm_providers import BaseLLMProvider
 from customs_assistant.core.utils import retry_async
@@ -35,7 +35,7 @@ class ChunkedExtractor:
         1. "header": If this section contains invoice header metadata (invoice number,
            date, buyer/seller info, currency, incoterm), return an object with:
            - "invoice_number": string (or "" if not found)
-           - "invoice_date": string in DD-MM-YYYY format (or "" if not found)
+           - "invoice_date": string preserving the raw document date value (or "" if not found)
            - "currency": string, ISO 4217 code (or "" if not found)
            - "incoterm": string, e.g. "CIF", "FOB" (or "" if not found)
            - "seller_name": string (or "")
@@ -198,7 +198,16 @@ class ChunkedExtractor:
 
         inv_date = None
         if best_header.invoice_date:
-            with suppress(ValueError):
-                inv_date = datetime.strptime(best_header.invoice_date, "%d-%m-%Y").date()
+            date_result = parse_trade_document_date(best_header.invoice_date)
+            if date_result.is_reliable:
+                inv_date = date_result.parsed_date
+            elif date_result.requires_confirmation:
+                for item in final_items:
+                    item["manual_signoff_required"] = True
+                    missing = item.setdefault("missing_information", [])
+                    if isinstance(missing, list):
+                        for message in date_result.missing_information:
+                            if message not in missing:
+                                missing.append(message)
 
         return final_items, inv_date

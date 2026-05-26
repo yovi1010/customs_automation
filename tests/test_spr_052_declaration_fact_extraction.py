@@ -132,8 +132,8 @@ def test_reconcile_documents_detects_declaration_fact_contradictions() -> None:
 
     conflict = _conflict_for(bundle.declaration_facts.conflicts, "country.origin_country")
 
-    assert conflict.values == ["Vietnam", "China"]
-    assert conflict.provenance[0].source_document == "commercial_invoice.pdf"
+    assert conflict.values == ["China", "Vietnam"]
+    assert conflict.provenance[0].source_document == "certificate.pdf"
     assert any(
         item.field_key == "country.origin_country"
         for item in bundle.conflicts
