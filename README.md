@@ -1,5 +1,7 @@
 # Customs Assistant
 
+[![CI](https://github.com/yovi1010/customs_automation/actions/workflows/ci.yml/badge.svg)](https://github.com/yovi1010/customs_automation/actions/workflows/ci.yml)
+
 End-to-end AI-powered customs classification, origin determination, and valuation assistant.
 
 ## Features

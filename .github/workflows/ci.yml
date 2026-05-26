@@ -7,7 +7,7 @@ on:
     branches: [master]
 
 jobs:
-  lint-and-test:
+  lint-type-test:
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -27,35 +27,59 @@ jobs:
       - name: Install dependencies
         run: uv pip install -e ".[dev]" --system
 
-      - name: Lint content ingestion surfaces with ruff
+      - name: Ruff lint
         run: >
           ruff check
-          src/customs_assistant/core/content
-          tools/content_ingest
-          tests/test_content_bundle_validation.py
-          tests/test_content_ci_fixture.py
-          tests/test_content_contracts.py
-          tests/test_content_repository.py
-          tests/test_origin_treaty_ingestion.py
-          tests/test_setup_data_wrapper.py
-          tests/test_taric_measure_fetch_tool.py
-          tests/test_taric_measure_normalization.py
+          app/factory.py
+          app/routes
+          app/pages/batch/flow_steps
+          src/customs_assistant/batch/chunker.py
+          src/customs_assistant/costs
+          src/customs_assistant/observability/decision.py
+          src/customs_assistant/origin/import_flow.py
+          src/customs_assistant/origin/llm_query.py
+          tests/test_architecture_split_compatibility.py
+          tests/test_chunker.py
+          tests/test_decision_observability.py
+          tests/test_golden_regression_suite.py
+          tests/test_llm_provider_observability.py
+          tests/test_per_decision_costs.py
 
-      - name: Run cloud-safe content ingestion tests
+      - name: Ruff format check
+        run: >
+          ruff format --check
+          app/factory.py
+          app/routes
+          app/pages/batch/flow_steps
+          src/customs_assistant/batch/chunker.py
+          src/customs_assistant/costs
+          src/customs_assistant/observability/decision.py
+          src/customs_assistant/origin/import_flow.py
+          src/customs_assistant/origin/llm_query.py
+          tests/test_architecture_split_compatibility.py
+          tests/test_chunker.py
+          tests/test_decision_observability.py
+          tests/test_golden_regression_suite.py
+          tests/test_llm_provider_observability.py
+          tests/test_per_decision_costs.py
+
+      - name: Mypy gradually typed core subset
+        run: >
+          mypy
+          --follow-imports=skip
+          src/customs_assistant/observability/decision.py
+          src/customs_assistant/costs
+          src/customs_assistant/batch/chunker.py
+          src/customs_assistant/origin/import_flow.py
+          src/customs_assistant/origin/llm_query.py
+
+      - name: Pytest with coverage
         env:
           CUSTOMS_USE_MOCK_LLM: "true"
-        run: >
-          pytest
-          tests/test_content_bundle_validation.py
-          tests/test_content_ci_fixture.py
-          tests/test_content_contracts.py
-          tests/test_content_repository.py
-          tests/test_origin_content_wiring.py
-          tests/test_origin_treaty_ingestion.py
-          tests/test_setup_data_wrapper.py
-          tests/test_taric_measure_fetch_tool.py
-          tests/test_taric_measure_normalization.py
-          -q --tb=short
+        run: coverage run -m pytest -q --tb=short
+
+      - name: Coverage XML
+        run: coverage xml
 
       - name: Build CI regulatory content fixture bundle
         env:
@@ -74,9 +98,23 @@ jobs:
           --data-dir tools/content_ingest/ci_fixtures/data
           --diagnostics content-bundle-diagnostics.json
 
-      - name: Upload content diagnostics
+      - name: Write CI self-test summary
+        run: |
+          {
+            echo "# CI self-test"
+            echo ""
+            echo "- Ruff lint and format completed"
+            echo "- Mypy gradual subset completed"
+            echo "- Pytest golden/content subset completed with coverage"
+            echo "- Regulatory content fixture validated"
+          } > ci-self-test-summary.md
+
+      - name: Upload coverage and diagnostics
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: content-bundle-diagnostics
-          path: content-bundle-diagnostics.json
+          name: ci-quality-artifacts
+          path: |
+            coverage.xml
+            content-bundle-diagnostics.json
+            ci-self-test-summary.md

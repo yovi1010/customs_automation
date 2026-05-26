@@ -30,6 +30,16 @@ from customs_assistant.core.models import (
     PreClassificationEvidence,
     TaricAdditionalCode,
 )
+from customs_assistant.costs import (
+    ActualUsageContext,
+    DecisionCostDomain,
+    classification_cache_key,
+    decision_cache,
+    reset_actual_usage_context,
+    retrieval_cache_key,
+    set_actual_usage_context,
+)
+from customs_assistant.observability import DecisionTelemetry, emit_decision_event
 
 logger = logging.getLogger(__name__)
 
@@ -269,6 +279,43 @@ class TARICClassifier:
         Returns:
             ClassificationResult with code, reasoning, and confidence
         """
+        chapter_hints = self.context_engine.identify_likely_chapters(item.description)
+        chapter_hint = chapter_hints[0] if chapter_hints else ""
+        cache_key = classification_cache_key(
+            description=item.description,
+            material=item.material,
+            intended_use=item.intended_use,
+            chapter_hint=chapter_hint,
+            taric_version=self._taric_version,
+            country_of_origin=item.country_of_origin,
+            additional_context=item.additional_context,
+            image_fingerprint=self._image_fingerprint(item.image_base64),
+            importer_eori=item.importer_eori,
+        )
+        cached_result = decision_cache.get_classification(cache_key)
+        if isinstance(cached_result, ClassificationResult):
+            cached_copy = cached_result.model_copy(deep=True)
+            emit_decision_event(
+                "classification.decision.cache_hit",
+                telemetry=DecisionTelemetry(
+                    decision_id=cached_copy.decision_id,
+                    session_id=cached_copy.correlation_id or None,
+                    domain="classification",
+                    model_provider=cached_copy.model_provider or self._model_provider,
+                    model_id=cached_copy.model_id or self._model_id,
+                    prompt_sha=cached_copy.prompt_sha or self._prompt_sha,
+                    taric_version=cached_copy.taric_version or self._taric_version,
+                    confidence=cached_copy.confidence.value,
+                    requires_review=cached_copy.needs_clarification or cached_copy.requires_final_confirmation,
+                    extra={"cache_hit": True},
+                ),
+                metric_tags={
+                    "classification.confidence_level": cached_copy.confidence.value,
+                    "classification.refinement_triggered": False,
+                },
+            )
+            return cached_copy
+
         # Get relevant context based on item description (async — uses LLM pre-pass)
         context = await self.context_engine.get_classification_context(
             item.description, item.material, item.intended_use
@@ -310,26 +357,36 @@ class TARICClassifier:
         )
 
         # Call LLM
-        if item.image_base64:
-            response = await self.llm.generate_with_image(
-                prompt=prompt,
-                image_base64=item.image_base64,
-                system=system_prompt,
-                temperature=0.1,
-                json_mode=True,
+        usage_token = set_actual_usage_context(
+            ActualUsageContext(
+                decision_id=f"classification:{cache_key.input_hash}",
+                domain=DecisionCostDomain.CLASSIFICATION,
             )
-        else:
-            response = await self.llm.generate(
-                prompt=prompt,
-                system=system_prompt,
-                temperature=0.1,
-                json_mode=True,
-            )
+        )
+        try:
+            if item.image_base64:
+                response = await self.llm.generate_with_image(
+                    prompt=prompt,
+                    image_base64=item.image_base64,
+                    system=system_prompt,
+                    temperature=0.1,
+                    json_mode=True,
+                )
+            else:
+                response = await self.llm.generate(
+                    prompt=prompt,
+                    system=system_prompt,
+                    temperature=0.1,
+                    json_mode=True,
+                )
+        finally:
+            reset_actual_usage_context(usage_token)
 
         logger.debug(f"Classifier raw LLM response: {response[:500]}")
 
         # Parse response
         result = self._parse_response(response)
+        refinement_triggered = False
         result.pre_classification_evidence = pre_classification_evidence
         result.pre_classification_retrieval_query_hash = retrieval_query_hash
         result.pre_classification_retrieval_corpus_version = retrieval_corpus_version
@@ -339,8 +396,10 @@ class TARICClassifier:
         if result.taric_code and not result.needs_clarification:
             clean_code = self._digits(result.taric_code)
             if len(clean_code) < 8:
+                refinement_triggered = True
                 result = await self._validate_and_refine(item, result, context)
             elif len(clean_code) < 10 or clean_code.endswith("00"):
+                refinement_triggered = True
                 result = await self._resolve_additional_digits(item, result)
 
         if result.taric_code and not result.needs_clarification:
@@ -349,18 +408,31 @@ class TARICClassifier:
 
             if not is_valid:
                 logger.warning(f"Initial code {result.taric_code} is NOT declarable. Attempting refinement...")
+                refinement_triggered = True
                 result = await self._validate_and_refine(item, result, context)
 
         self._apply_precedent_selection_warning(result)
 
         # Search for relevant BTI/ECJ references after decision only for display enrichment.
         if result.taric_code and not result.needs_clarification:
-            bti_decisions = await asyncio.to_thread(
-                self.bti_search.search_by_code,
-                result.taric_code,
-                limit=5,
+            bti_cache_key = retrieval_cache_key(
+                retrieval_type="bti",
+                code=result.taric_code,
+                description=item.description,
+                taric_version=self._taric_version,
                 importer_eori=item.importer_eori,
             )
+            cached_bti = decision_cache.get_retrieval(bti_cache_key)
+            if isinstance(cached_bti, list):
+                bti_decisions = cached_bti
+            else:
+                bti_decisions = await asyncio.to_thread(
+                    self.bti_search.search_by_code,
+                    result.taric_code,
+                    limit=5,
+                    importer_eori=item.importer_eori,
+                )
+                decision_cache.set_retrieval(bti_cache_key, bti_decisions)
             result.bti_references = bti_decisions
             bti_corpus_version = self._safe_corpus_version(self.bti_search)
             result.post_classification_citations.extend(
@@ -373,9 +445,20 @@ class TARICClassifier:
             logger.info(f"Attached {len(bti_decisions)} BTI references for code {result.taric_code}")
 
             # Search for relevant ECJ rulings
-            ecj_rulings = await self.ecj_search.search(
-                taric_code=result.taric_code, product_description=item.description, max_results=3
+            ecj_cache_key = retrieval_cache_key(
+                retrieval_type="ecj",
+                code=result.taric_code,
+                description=item.description,
+                taric_version=self._taric_version,
             )
+            cached_ecj = decision_cache.get_retrieval(ecj_cache_key)
+            if isinstance(cached_ecj, list):
+                ecj_rulings = cached_ecj
+            else:
+                ecj_rulings = await self.ecj_search.search(
+                    taric_code=result.taric_code, product_description=item.description, max_results=3
+                )
+                decision_cache.set_retrieval(ecj_cache_key, ecj_rulings)
             result.ecj_rulings = ecj_rulings
             ecj_corpus_version = self._safe_corpus_version(self.ecj_search)
             result.post_classification_citations.extend(
@@ -418,7 +501,46 @@ class TARICClassifier:
                 )
 
         self._stamp_result(result, item)
+        emit_decision_event(
+            "classification.decision.completed",
+            telemetry=DecisionTelemetry(
+                decision_id=result.decision_id,
+                session_id=result.correlation_id or None,
+                domain="classification",
+                model_provider=result.model_provider or self._model_provider,
+                model_id=result.model_id or self._model_id,
+                prompt_sha=result.prompt_sha or self._prompt_sha,
+                taric_version=result.taric_version or self._taric_version,
+                confidence=result.confidence.value,
+                requires_review=result.needs_clarification or result.requires_final_confirmation,
+                extra={
+                    "taric_code_length": len(self._digits(result.taric_code)),
+                    "needs_clarification": result.needs_clarification,
+                    "regulatory_warning_count": len(result.regulatory_warnings),
+                },
+            ),
+            metric_tags={
+                "classification.confidence_level": result.confidence.value,
+                "classification.refinement_triggered": refinement_triggered,
+            },
+        )
+        decision_cache.set_classification(cache_key, result.model_copy(deep=True))
         return result
+
+    @staticmethod
+    def _image_fingerprint(image_base64: str | None) -> str | None:
+        """Return a hash-only image fingerprint for cache isolation.
+
+        Args:
+            image_base64: Optional base64 product image.
+
+        Returns:
+            SHA-256 prefix when an image is present.
+        """
+
+        if not image_base64:
+            return None
+        return hashlib.sha256(image_base64.encode("utf-8")).hexdigest()[:24]
 
     async def _retrieve_pre_classification_evidence(
         self,

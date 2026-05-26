@@ -8,11 +8,14 @@ import json
 import logging
 import os
 import threading
+import time
 from abc import ABC, abstractmethod
 
 from customs_assistant.core.config import ModelConfig, get_config
 from customs_assistant.core.models import LLMProvider
 from customs_assistant.core.utils import retry_async, with_timeout
+from customs_assistant.costs import record_actual_usage
+from customs_assistant.observability import TelemetryStatus, emit_event, metrics_registry
 
 logger = logging.getLogger(__name__)
 
@@ -100,10 +103,33 @@ class BaseLLMProvider(ABC):
             The last exception: If all retries are exhausted.
         """
         timeout = get_config().llm_timeout_seconds
-        return await with_timeout(
-            retry_async(coro_func, *args, max_retries=3, base_delay=1.0),
-            seconds=timeout,
-        )
+        started_at = time.perf_counter()
+        bound_provider = getattr(coro_func, "__self__", None)
+        provider_name = bound_provider.__class__.__name__ if bound_provider is not None else "unknown"
+        model_id = str(getattr(bound_provider, "model", "") or "unknown")
+        status = TelemetryStatus.SUCCESS
+        try:
+            return await with_timeout(
+                retry_async(coro_func, *args, max_retries=3, base_delay=1.0),
+                seconds=timeout,
+            )
+        except Exception:
+            status = TelemetryStatus.FAILURE
+            raise
+        finally:
+            duration_ms = (time.perf_counter() - started_at) * 1000
+            metrics_registry.observe_duration("llm.call.duration", duration_ms)
+            emit_event(
+                "llm.call.completed",
+                status=status,
+                duration_ms=duration_ms,
+                metadata={
+                    "domain": "llm",
+                    "model_provider": provider_name,
+                    "model_id": model_id,
+                    "duration_ms": duration_ms,
+                },
+            )
 
 
 class OpenAIProvider(BaseLLMProvider):
@@ -150,6 +176,7 @@ class OpenAIProvider(BaseLLMProvider):
         if json_mode:
             pass
         response = await self.client.responses.create(**kwargs)
+        _record_provider_usage("openai", self.model, getattr(response, "usage", None))
         return response.output_text
 
     async def _generate_chat(
@@ -172,6 +199,7 @@ class OpenAIProvider(BaseLLMProvider):
         if tools:
             kwargs["tools"] = tools
         response = await self.client.chat.completions.create(**kwargs)
+        _record_provider_usage("openai", self.model, getattr(response, "usage", None))
         return response.choices[0].message.content
 
     async def generate_with_image(
@@ -207,6 +235,7 @@ class OpenAIProvider(BaseLLMProvider):
             kwargs["response_format"] = {"type": "json_object"}
 
         response = await self.client.chat.completions.create(**kwargs)
+        _record_provider_usage("openai", self.model, getattr(response, "usage", None))
         return response.choices[0].message.content
 
     async def close(self):
@@ -269,6 +298,7 @@ class DeepSeekProvider(BaseLLMProvider):
         if tools:
             kwargs["tools"] = tools
         response = await self.client.chat.completions.create(**kwargs)
+        _record_provider_usage("deepseek", self.model, getattr(response, "usage", None))
         return response.choices[0].message.content
 
     async def generate_with_image(
@@ -326,6 +356,7 @@ class AnthropicProvider(BaseLLMProvider):
         if system:
             kwargs["system"] = system
         response = await self.client.messages.create(**kwargs)
+        _record_provider_usage("anthropic", self.model, getattr(response, "usage", None))
         return response.content[0].text
 
     async def generate_with_image(
@@ -351,6 +382,7 @@ class AnthropicProvider(BaseLLMProvider):
             kwargs["system"] = system
 
         response = await self.client.messages.create(**kwargs)
+        _record_provider_usage("anthropic", self.model, getattr(response, "usage", None))
         return response.content[0].text
 
     async def close(self):
@@ -407,6 +439,7 @@ class GoogleProvider(BaseLLMProvider):
             contents=prompt,
             config=config,
         )
+        _record_provider_usage("google", self.model, getattr(response, "usage_metadata", None))
         return response.text
 
     async def generate_with_image(
@@ -447,6 +480,7 @@ class GoogleProvider(BaseLLMProvider):
             contents=contents,
             config=config,
         )
+        _record_provider_usage("google", self.model, getattr(response, "usage_metadata", None))
         return response.text
 
 
@@ -487,6 +521,7 @@ class GoogleProviderWithSearch(GoogleProvider):
             contents=prompt,
             config=config,
         )
+        _record_provider_usage("google", self.model, getattr(response, "usage_metadata", None))
 
         # Extract sources from grounding metadata
         sources = []
@@ -589,3 +624,56 @@ async def shutdown():
             await client.close()
         _clients.clear()
         _search_clients.clear()
+
+
+def _record_provider_usage(provider: str, model_id: str, usage: object | None) -> None:
+    """Record token usage returned by provider SDK responses.
+
+    Args:
+        provider: Provider name.
+        model_id: Model identifier.
+        usage: Provider-specific usage object or mapping.
+
+    Returns:
+        None.
+    """
+
+    if usage is None:
+        return
+    input_tokens = _usage_int(usage, ("input_tokens", "prompt_tokens", "prompt_token_count"))
+    output_tokens = _usage_int(usage, ("output_tokens", "completion_tokens", "candidates_token_count"))
+    total_tokens = _usage_int(usage, ("total_tokens", "total_token_count"))
+    if input_tokens is None and output_tokens is None and total_tokens is None:
+        return
+    record_actual_usage(
+        provider=provider,
+        model_id=model_id,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        total_tokens=total_tokens,
+    )
+
+
+def _usage_int(usage: object, names: tuple[str, ...]) -> int | None:
+    """Read an integer token count from a provider usage object.
+
+    Args:
+        usage: Provider-specific usage object or mapping.
+        names: Candidate field names.
+
+    Returns:
+        Integer token count if present.
+    """
+
+    for name in names:
+        if isinstance(usage, dict):
+            value = usage.get(name)
+        else:
+            value = getattr(usage, name, None)
+        if value is None:
+            continue
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            continue
+    return None
