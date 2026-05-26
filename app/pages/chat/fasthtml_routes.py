@@ -1934,16 +1934,46 @@ def _render_non_preferential_result(result):
     rule = result.get("rule_applied") or "UCC Art. 60"
     explanation = result.get("explanation") or result.get("processing_assessment")
     assessment = result.get("confidence_reasoning")
+    annex_warning = result.get("annex_22_01_warning")
+    manual_review_required = bool(result.get("manual_review_required"))
+    warning_text = str(
+        annex_warning
+        or "Manual review is required before finalising this non-preferential origin result."
+    )
+    conf_cls = "vibe-conf-low"
+    if confidence == "HIGH":
+        conf_cls = "vibe-conf-high"
+    elif confidence == "MEDIUM":
+        conf_cls = "vibe-conf-medium"
+    warning_panel = (
+        Div(
+            I(cls="bi bi-exclamation-triangle-fill", style="font-size:0.875rem; margin-top:2px;"),
+            Div(
+                Strong(
+                    "Annex 22-01 list-rule review required",
+                    style="display:block; font-size:0.875rem; color:#854D0E; margin-bottom:4px;",
+                ),
+                P(
+                    warning_text,
+                    style="font-size:0.8125rem; color:#854D0E; margin:0;",
+                ),
+            ),
+            style="display:flex; gap:8px; background:#FEF9C3; color:#854D0E; border:1px solid #FDE68A; border-radius:8px; padding:12px; margin-bottom:16px;",
+        )
+        if annex_warning or manual_review_required
+        else None
+    )
 
     return Div(
         H6("Non-preferential origin", cls="font-semibold text-sm mb-2"),
+        warning_panel,
         Div(
             Div(
                 Span(country_name, style="font-weight:600; color:#0F172A;"),
                 Span(f" ({country_code})" if country_code else "", cls="text-muted"),
                 style="font-size:0.9375rem;",
             ),
-            Span(confidence, cls="vibe-reasoning-badge vibe-conf-medium"),
+            Span(confidence, cls=f"vibe-reasoning-badge {conf_cls}"),
             style="display:flex; justify-content:space-between; align-items:center; gap:1rem;",
         ),
         P(rule, cls="small text-muted mb-2"),

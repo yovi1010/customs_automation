@@ -85,7 +85,7 @@ def generate_clarification_prompt_keyword(item: ProcessedLineItem) -> str:
 def generate_clarification_prompt(item: ProcessedLineItem) -> str:
     """Sync wrapper — kept for backward compatibility. Prefers LLM-based."""
     try:
-        loop = asyncio.get_running_loop()
+        asyncio.get_running_loop()
         # Already in async context — can't await here, fall back to keyword-based
         return generate_clarification_prompt_keyword(item)
     except RuntimeError:
@@ -379,6 +379,28 @@ class BatchClassifier:
             item.origin_rule = ", ".join(flow_result.origin_result.conditions) if flow_result.origin_result.conditions else None
             if flow_result.origin_result.confidence:
                 item.origin_confidence = flow_result.origin_result.confidence
+
+        if flow_result.non_preferential_result:
+            non_pref_result = flow_result.non_preferential_result
+            if (
+                non_pref_result.annex_22_01_warning
+                and non_pref_result.annex_22_01_warning not in item.origin_evidence
+            ):
+                item.origin_evidence.append(non_pref_result.annex_22_01_warning)
+            if non_pref_result.manual_review_required:
+                item.origin_review_required = True
+                item.status = ItemStatus.REQUIRES_INPUT
+                if "annex_22_01_list_rule" not in item.missing_information:
+                    item.missing_information.append("annex_22_01_list_rule")
+                if item.origin_confidence == ConfidenceLevel.HIGH:
+                    item.origin_confidence = ConfidenceLevel.MEDIUM
+                annex_note = "Annex 22-01 list-rule review required"
+                item.clarification_needed = (
+                    (item.clarification_needed + "; " if item.clarification_needed else "")
+                    + annex_note
+                    if annex_note not in (item.clarification_needed or "")
+                    else item.clarification_needed
+                )
 
         # Map OCR proof uncertainty flag
         item.requires_proof_review = batch_result.proof_ocr_uncertainty

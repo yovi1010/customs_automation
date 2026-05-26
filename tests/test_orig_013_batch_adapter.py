@@ -20,6 +20,7 @@ from customs_assistant.batch.origin import (
 from customs_assistant.core.models import (
     AgreementCoverageReport,
     ConfidenceLevel,
+    NonPreferentialResult,
     OriginFlowResult,
     OriginRequest,
     OriginResult,
@@ -823,6 +824,45 @@ class TestAutoResolveLoop:
         assert "fixture-v1" in evidence_text
         assert "origin vector retrieval disabled" in evidence_text
 
+    def test_annex_guardrail_is_preserved_in_batch_review_metadata(self):
+        """Annex 22-01 warnings survive into batch evidence and missing-info."""
+        engine = _make_engine()
+        non_pref_result = NonPreferentialResult(
+            origin_country="DE",
+            origin_country_name="Germany",
+            rule_applied="Art. 60 — last substantial processing",
+            processing_assessment="Final processing occurs in Germany.",
+            is_substantial=True,
+            confidence="medium",
+            confidence_reasoning="Annex 22-01 list rule must be checked.",
+            explanation="Preliminary non-preferential origin.",
+            art_61_check="No minimal operation identified.",
+            annex_22_01_check="applicable_list_rule_required",
+            annex_22_01_warning="Annex 22-01 list rules apply to HS/CN chapter 62.",
+            manual_review_required=True,
+        )
+        engine.determine_origin = AsyncMock(
+            return_value=_flow_result(
+                "no_agreement",
+                trade_direction="import",
+                non_preferential_result=non_pref_result,
+            )
+        )
+        processor = OriginBatchProcessor(engine)
+
+        result = _run(
+            processor.process_item(
+                ocr_fields=OcrDocumentFields(seller_country="Germany"),
+                trade_direction="import",
+                hs_code="6203420000",
+            )
+        )
+
+        evidence_text = "\n".join(result.ocr_fields_used.evidence).lower()
+        assert result.auto_resolved is False
+        assert result.missing_information == ["annex_22_01_list_rule"]
+        assert "annex 22-01 list rules apply" in evidence_text
+
     def test_all_final_statuses_terminate_loop(self):
         """All four final statuses terminate the loop with auto_resolved=True."""
         final_statuses = ["preferential", "non_preferential", "no_agreement", "conditions_not_met"]
@@ -1386,6 +1426,62 @@ async def test_classification_maps_missing_origin_evidence_to_review_required():
     assert "Missing origin data: bom_provided" in (result.clarification_needed or "")
     assert captured_requests[0].partner_country == "Canada"
     assert "Manufacturing location: Sofia" in (captured_requests[0].manufacturing_description or "")
+
+
+@pytest.mark.asyncio
+async def test_classification_maps_annex_guardrail_to_origin_review_required():
+    """Batch classification caps origin confidence and requests origin review."""
+    from customs_assistant.batch.classification import BatchClassifier
+    from customs_assistant.batch.models import BatchJob, ItemStatus, ProcessedLineItem
+    from customs_assistant.core.models import ClassificationResult, ConfidenceLevel
+
+    fake_assistant = MagicMock()
+    fake_assistant.classifier.classify = AsyncMock(return_value=ClassificationResult(
+        taric_code="6203420000",
+        taric_code_formatted="6203.42.00.00",
+        description="Men's trousers",
+        confidence=ConfidenceLevel.HIGH,
+        reasoning="Test",
+    ))
+    classifier = BatchClassifier(assistant=fake_assistant)
+
+    non_pref_result = NonPreferentialResult(
+        origin_country="DE",
+        origin_country_name="Germany",
+        rule_applied="Art. 60 — last substantial processing",
+        processing_assessment="Final processing occurs in Germany.",
+        is_substantial=True,
+        confidence="medium",
+        confidence_reasoning="Annex 22-01 list rule must be checked.",
+        explanation="Preliminary non-preferential origin.",
+        art_61_check="No minimal operation identified.",
+        annex_22_01_check="applicable_list_rule_required",
+        annex_22_01_warning="Annex 22-01 list rules apply to HS/CN chapter 62.",
+        manual_review_required=True,
+    )
+    engine = _make_engine()
+    engine.determine_origin = AsyncMock(return_value=_flow_result(
+        "no_agreement",
+        trade_direction="import",
+        non_preferential_result=non_pref_result,
+    ))
+
+    job = BatchJob(
+        job_id="origin-annex-review",
+        check_origin=True,
+        trade_direction="import",
+        target_market="Germany",
+    )
+    item = ProcessedLineItem(line_number=1, description="Men's trousers")
+
+    with patch.object(classifier, "_get_origin_processor", return_value=OriginBatchProcessor(engine)):
+        result = await classifier.classify_item(item, job=job, language="en")
+
+    assert result.status == ItemStatus.REQUIRES_INPUT
+    assert result.origin_review_required is True
+    assert result.origin_confidence == ConfidenceLevel.MEDIUM
+    assert "annex_22_01_list_rule" in result.missing_information
+    assert any("Annex 22-01 list rules apply" in item for item in result.origin_evidence)
 
 
 @pytest.mark.asyncio
