@@ -15,9 +15,17 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentTriageResult,
     DocumentType,
     ExtractionProfile,
+    TriageSignalExplanation,
 )
 from customs_assistant.batch.document_intelligence.reconciler import DocumentReconciler
-from customs_assistant.core.config import get_valuation_config
+from customs_assistant.batch.document_intelligence.signal_dictionaries import (
+    group_aliases,
+    line_item_aliases,
+    match_any_signal,
+    match_trade_token,
+    normalize_language_codes,
+)
+from customs_assistant.core.config import get_config, get_valuation_config
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 
 logger = logging.getLogger(__name__)
@@ -314,6 +322,13 @@ class DocumentTriageClassifier:
         document_type = record.document_type if record else DocumentType.UNKNOWN
         role = record.role if record else DocumentRole.UNKNOWN
         confidence = record.confidence if record else 0.4
+        applied_language_packs = record.applied_language_packs if record else ["en"]
+        detected_languages = record.detected_languages if record else []
+        language_confidence = record.language_confidence if record else 0.0
+        signal_explanation = self._score_document_families(
+            normalized,
+            language_codes=applied_language_packs,
+        )
         evidence = [
             provenance.excerpt
             for provenance in (record.provenance if record else [])
@@ -332,6 +347,7 @@ class DocumentTriageClassifier:
         missing_signals = self._deterministic_missing_signals(
             document_type,
             normalized,
+            applied_language_packs,
         )
         needs_human_review = (
             confidence < self.confidence_threshold
@@ -340,6 +356,15 @@ class DocumentTriageClassifier:
         )
         page_range = [page_number] if page_number is not None else []
         rationale = self._deterministic_rationale(document_type, role, evidence)
+        if record and record.matched_alias:
+            logger.debug(
+                "Document triage deterministic alias matched",
+                extra={
+                    "matched_alias": record.matched_alias,
+                    "matched_alias_span": record.matched_alias_span,
+                    "source_filename": filename,
+                },
+            )
 
         return DocumentTriageDecision(
             filename=filename,
@@ -353,6 +378,10 @@ class DocumentTriageClassifier:
             needs_human_review=needs_human_review,
             rationale=rationale,
             source="deterministic",
+            detected_languages=detected_languages,
+            language_confidence=language_confidence,
+            applied_language_packs=applied_language_packs,
+            signal_explanation=signal_explanation,
         )
 
     async def _classify_with_llm(
@@ -459,10 +488,16 @@ class DocumentTriageClassifier:
 
         parsed: dict[str, object] = {}
         lowered = response.lower()
-        for alias, document_type in _DOCUMENT_TYPE_ALIASES.items():
-            if alias in lowered:
-                parsed["document_type"] = document_type.value
-                break
+        alias_match = match_trade_token(lowered, _DOCUMENT_TYPE_ALIASES.keys())
+        if alias_match:
+            parsed["document_type"] = _DOCUMENT_TYPE_ALIASES[alias_match.alias].value
+            logger.debug(
+                "Document triage fallback alias matched",
+                extra={
+                    "matched_alias": alias_match.alias,
+                    "matched_alias_span": (alias_match.start, alias_match.end),
+                },
+            )
         confidence_match = re.search(
             r"confidence[^0-9]*(?P<value>0(?:\.\d+)?|1(?:\.0+)?)",
             lowered,
@@ -480,29 +515,221 @@ class DocumentTriageClassifier:
 
         if decision.document_type in {DocumentType.UNKNOWN, DocumentType.OTHER}:
             return True
+        explanation = decision.signal_explanation
         if decision.confidence < self.confidence_threshold:
-            return True
-        return self._has_conflicting_family_signals(text)
+            return bool(explanation.escalation_reason)
+        return bool(explanation.escalation_reason)
 
     def _has_conflicting_family_signals(self, text: str) -> bool:
-        """Return whether OCR text contains multiple strong document families."""
+        """Return whether weighted document-family scores are ambiguous."""
 
-        lower = text.lower()
-        families = 0
-        family_patterns = (
-            ("commercial invoice", "unit price", "goods value"),
-            ("freight invoice", "transport invoice", "fracht"),
-            ("bill of lading", "port of loading", "port of discharge"),
-            ("cmr", "internationaler frachtbrief", "lettre de voiture"),
-            ("air waybill", "awb ", "iata"),
-            ("packing list", "gross weight", "net weight"),
-            ("bill of materials", "bom", "input material"),
-            ("eur.1", "statement on origin", "supplier declaration"),
+        explanation = self._score_document_families(text, language_codes=["en"])
+        return bool(explanation.escalation_reason)
+
+    def _score_document_families(
+        self,
+        text: str,
+        *,
+        language_codes: list[str],
+    ) -> TriageSignalExplanation:
+        """Score document-family evidence with positional weights.
+
+        Args:
+            text: Normalized OCR text.
+            language_codes: Applied language dictionary packs.
+
+        Returns:
+            Explanation object with weighted scores and escalation reason.
+        """
+
+        applied_language_codes = normalize_language_codes(language_codes)
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        scores: dict[str, float] = {}
+        primary_signals: list[str] = []
+        secondary_signals: list[str] = []
+
+        def add(
+            family: DocumentType,
+            weight: float,
+            line: str,
+            alias: str,
+            *,
+            primary: bool,
+        ) -> None:
+            scores[family.value] = round(scores.get(family.value, 0.0) + weight, 3)
+            signal = f"{family.value}:{alias}:{line[:120]}"
+            target = primary_signals if primary else secondary_signals
+            if signal not in target:
+                target.append(signal)
+
+        for index, line in enumerate(lines, 1):
+            in_heading = index <= 6
+            in_footer = len(lines) >= 8 and index > max(6, len(lines) - 4)
+            body_weight = 0.25 if in_footer else 1.0
+
+            invoice_match = match_any_signal(
+                line,
+                group_aliases(applied_language_codes, "invoice_heading"),
+            )
+            freight_match = match_any_signal(
+                line,
+                group_aliases(applied_language_codes, "freight_signals"),
+            )
+            if in_heading and freight_match and invoice_match:
+                add(
+                    DocumentType.FREIGHT_INVOICE,
+                    7.0,
+                    line,
+                    freight_match.alias,
+                    primary=True,
+                )
+            elif in_heading and invoice_match:
+                add(
+                    DocumentType.COMMERCIAL_INVOICE,
+                    5.0,
+                    line,
+                    invoice_match.alias,
+                    primary=True,
+                )
+            elif invoice_match:
+                add(
+                    DocumentType.COMMERCIAL_INVOICE,
+                    0.75 * body_weight,
+                    line,
+                    invoice_match.alias,
+                    primary=False,
+                )
+
+            for family, group_name, weight in (
+                (DocumentType.BILL_OF_LADING, "bill_of_lading_signals", 7.0),
+                (DocumentType.CMR, "cmr_signals", 7.0),
+                (DocumentType.AIR_WAYBILL, "awb_signals", 7.0),
+                (DocumentType.PACKING_LIST, "packing_list_signals", 6.5),
+                (DocumentType.BILL_OF_MATERIALS, "bom_signals", 6.5),
+                (DocumentType.PROOF_OF_ORIGIN, "proof_of_origin_signals", 6.5),
+                (DocumentType.SUPPLIER_DECLARATION, "supplier_declaration_signals", 6.5),
+            ):
+                match = match_trade_token(
+                    line,
+                    group_aliases(applied_language_codes, group_name),
+                )
+                if not match:
+                    continue
+                if in_heading:
+                    add(family, weight, line, match.alias, primary=True)
+                else:
+                    add(family, 1.25 * body_weight, line, match.alias, primary=False)
+
+            has_line_item_header = self._line_item_header_signal(
+                line,
+                applied_language_codes,
+            )
+            if has_line_item_header:
+                add(
+                    DocumentType.COMMERCIAL_INVOICE,
+                    3.5 if in_heading else 2.5,
+                    line,
+                    "line_item_headers",
+                    primary=True,
+                )
+
+            if not has_line_item_header and match_any_signal(
+                line,
+                [
+                    *group_aliases(applied_language_codes, "total_labels"),
+                    *group_aliases(applied_language_codes, "goods_value_labels"),
+                ],
+            ):
+                add(
+                    DocumentType.COMMERCIAL_INVOICE,
+                    2.0 * body_weight,
+                    line,
+                    "value_label",
+                    primary=False,
+                )
+
+            if freight_match and not (in_heading and invoice_match):
+                add(
+                    DocumentType.FREIGHT_INVOICE,
+                    (2.0 if in_heading else 1.0) * body_weight,
+                    line,
+                    freight_match.alias,
+                    primary=in_heading,
+                )
+
+            if match_any_signal(line, group_aliases(applied_language_codes, "route_signals")):
+                add(
+                    DocumentType.TRANSPORT_DOCUMENT,
+                    (2.0 if in_heading else 0.8) * body_weight,
+                    line,
+                    "route_signal",
+                    primary=in_heading,
+                )
+
+            if match_any_signal(line, group_aliases(applied_language_codes, "weight_labels")):
+                add(
+                    DocumentType.PACKING_LIST,
+                    0.7 * body_weight,
+                    line,
+                    "weight_signal",
+                    primary=False,
+                )
+
+        escalation_reason = self._family_escalation_reason(
+            scores,
+            primary_signals,
         )
-        for patterns in family_patterns:
-            if any(pattern in lower for pattern in patterns):
-                families += 1
-        return families > 1
+        return TriageSignalExplanation(
+            family_scores=scores,
+            primary_signals=self._limit_strings(primary_signals, limit=8, max_len=220),
+            secondary_signals=self._limit_strings(secondary_signals, limit=10, max_len=220),
+            escalation_reason=escalation_reason,
+        )
+
+    def _line_item_header_signal(
+        self,
+        line: str,
+        language_codes: list[str],
+    ) -> bool:
+        """Return whether a line contains goods-table header evidence."""
+
+        description = match_any_signal(line, line_item_aliases(language_codes, "description"))
+        if not description:
+            return False
+        companion_aliases = [
+            *line_item_aliases(language_codes, "quantity"),
+            *line_item_aliases(language_codes, "unit_price"),
+            *line_item_aliases(language_codes, "total_price"),
+            *group_aliases(language_codes, "goods_value_labels"),
+        ]
+        return match_any_signal(line, companion_aliases) is not None
+
+    def _family_escalation_reason(
+        self,
+        scores: dict[str, float],
+        primary_signals: list[str],
+    ) -> str:
+        """Return an LLM escalation reason from weighted family scores."""
+
+        positive_scores = sorted(
+            ((family, score) for family, score in scores.items() if score > 0),
+            key=lambda item: item[1],
+            reverse=True,
+        )
+        if not positive_scores:
+            return "no_family_signal"
+        if not primary_signals:
+            return "no_primary_signal"
+        if len(positive_scores) < 2:
+            return ""
+        top_family, top_score = positive_scores[0]
+        second_family, second_score = positive_scores[1]
+        if top_family == second_family:
+            return ""
+        margin = get_config().document_family_ambiguity_margin
+        if second_score >= 3.0 and top_score - second_score <= margin:
+            return "ambiguous_family_scores"
+        return ""
 
     def _group_decisions(
         self,
@@ -527,6 +754,10 @@ class DocumentTriageClassifier:
                         needs_human_review=decision.needs_human_review,
                         rationale=decision.rationale,
                         source=decision.source,
+                        detected_languages=list(decision.detected_languages),
+                        language_confidence=decision.language_confidence,
+                        applied_language_packs=list(decision.applied_language_packs),
+                        signal_explanation=decision.signal_explanation,
                     )
                 )
                 continue
@@ -550,6 +781,18 @@ class DocumentTriageClassifier:
                 )[:500]
             if decision.source not in current.source.split("+"):
                 current.source = "+".join([current.source, decision.source])
+            current.detected_languages = self._dedupe_strings(
+                [*current.detected_languages, *decision.detected_languages],
+                limit=5,
+            )
+            current.applied_language_packs = self._dedupe_strings(
+                [*current.applied_language_packs, *decision.applied_language_packs],
+                limit=5,
+            )
+            current.language_confidence = max(
+                current.language_confidence,
+                decision.language_confidence,
+            )
         return groups
 
     def _same_group(
@@ -570,14 +813,21 @@ class DocumentTriageClassifier:
         self,
         document_type: DocumentType,
         normalized_text: str,
+        language_codes: list[str],
     ) -> list[str]:
         """Return missing or ambiguous signals from deterministic triage."""
 
-        lower = normalized_text.lower()
+        applied_language_codes = normalize_language_codes(language_codes)
         if document_type == DocumentType.UNKNOWN:
             return ["document_family_signals"]
-        if document_type == DocumentType.COMMERCIAL_INVOICE and not any(
-            marker in lower for marker in ("unit price", "goods value", "total")
+        if document_type == DocumentType.COMMERCIAL_INVOICE and not match_any_signal(
+            normalized_text,
+            [
+                *group_aliases(applied_language_codes, "goods_value_labels"),
+                *group_aliases(applied_language_codes, "total_labels"),
+                *line_item_aliases(applied_language_codes, "unit_price"),
+                *line_item_aliases(applied_language_codes, "total_price"),
+            ],
         ):
             return ["commercial_value_signal"]
         if document_type in {
@@ -585,7 +835,11 @@ class DocumentTriageClassifier:
             DocumentType.BILL_OF_LADING,
             DocumentType.CMR,
             DocumentType.AIR_WAYBILL,
-        } and not any(marker in lower for marker in ("from", "to", "von", "nach", "port")):
+            DocumentType.TRANSPORT_DOCUMENT,
+        } and not match_any_signal(
+            normalized_text,
+            group_aliases(applied_language_codes, "route_signals"),
+        ):
             return ["route_signal"]
         return []
 

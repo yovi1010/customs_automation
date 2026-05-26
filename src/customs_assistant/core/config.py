@@ -233,6 +233,15 @@ class CustomsConfig(BaseModel):
     chunk_overlap_pages: int = Field(default=int(os.getenv("CUSTOMS_CHUNK_OVERLAP_PAGES", "1")))
     chunk_dedup_similarity: float = Field(default=float(os.getenv("CUSTOMS_CHUNK_DEDUP_SIMILARITY", "0.9")))
     chunking_enabled: bool = Field(default=os.getenv("CUSTOMS_CHUNKING_ENABLED", "false").lower() == "true")
+    document_default_locale: str = Field(
+        default=os.getenv("CUSTOMS_DOCUMENT_DEFAULT_LOCALE", "en")
+    )
+    document_language_confidence_threshold: float = Field(
+        default=float(os.getenv("CUSTOMS_DOCUMENT_LANGUAGE_CONFIDENCE_THRESHOLD", "0.62"))
+    )
+    document_family_ambiguity_margin: float = Field(
+        default=float(os.getenv("CUSTOMS_DOCUMENT_FAMILY_AMBIGUITY_MARGIN", "1.5"))
+    )
 
     # Mistral API Key (for OCR)
     mistral_api_key: str | None = Field(

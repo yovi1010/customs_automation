@@ -25,6 +25,7 @@ dependencies = [
     "pypdf",
     "duckdb>=0.10.0",
     "mistralai>=1.0.0,<2.0.0",
+    "lingua-language-detector>=2.0",
     "defusedxml",
     "python-magic>=0.4.27; platform_system != 'Windows'",
     "python-magic-bin>=0.4.4; platform_system == 'Windows'",
