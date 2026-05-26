@@ -39,6 +39,7 @@ from customs_assistant.origin.rules_data import (
     PEM_PARALLEL_WARNING,
     CumulationType,
     ProofOfOriginType,
+    format_tolerance_rule_text,
     get_agreement_rules,
 )
 
@@ -697,6 +698,9 @@ class OriginEngine:
                         type=chapter_rule.type,
                         value=chapter_rule.value,
                         notes=chapter_rule.notes,
+                        rule_text=format_tolerance_rule_text(chapter_rule),
+                        agricultural_chapters_permitted=chapter_rule.agricultural_chapters_permitted,
+                        restriction=chapter_rule.restriction,
                     )
 
             # Convert all rules to ChapterToleranceInfo
@@ -707,6 +711,9 @@ class OriginEngine:
                         type=rule.type,
                         value=rule.value,
                         notes=rule.notes,
+                        rule_text=format_tolerance_rule_text(rule),
+                        agricultural_chapters_permitted=rule.agricultural_chapters_permitted,
+                        restriction=rule.restriction,
                     )
                 )
 

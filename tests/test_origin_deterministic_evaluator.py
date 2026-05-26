@@ -123,6 +123,53 @@ def test_max_non_originating_material_threshold(
     assert result.non_originating_value_percent == Decimal(f"{material_value}.00")
 
 
+@pytest.mark.parametrize("material_value", ["39.9", "40", "40.1"])
+def test_max_nom_boundary_values_require_manual_review(material_value: str) -> None:
+    result = evaluate_origin_deterministically(
+        DeterministicOriginEvaluationRequest(
+            hs_code="850110",
+            rule_text="MaxNOM 40 % (EXW).",
+            product_value=Decimal("100"),
+            materials=[_material("850120", value=material_value)],
+            manufacturing_operations=["substantial production"],
+        )
+    )
+
+    max_nom_check = next(
+        check
+        for check in result.criterion_results
+        if check.criterion_type == PsrCriterionType.MAX_NOM
+    )
+    assert result.status == DeterministicOriginStatus.REQUIRES_MORE_INFO
+    assert max_nom_check.status == CriterionEvaluationStatus.REQUIRES_MORE_INFO
+    assert max_nom_check.reason_code == "threshold_boundary_manual_review"
+    assert max_nom_check.rule_text == "MaxNOM 40 % (EXW)"
+    assert "threshold_boundary_manual_review" in result.warnings
+
+
+@pytest.mark.parametrize("value_basis", ["fob", "unknown"])
+def test_max_nom_requires_exw_value_basis(value_basis: str) -> None:
+    result = evaluate_origin_deterministically(
+        DeterministicOriginEvaluationRequest(
+            hs_code="850110",
+            rule_text="MaxNOM 40 % (EXW).",
+            product_value=Decimal("100"),
+            value_basis=value_basis,
+            materials=[_material("850120", value="35")],
+            manufacturing_operations=["substantial production"],
+        )
+    )
+
+    max_nom_check = next(
+        check
+        for check in result.criterion_results
+        if check.criterion_type == PsrCriterionType.MAX_NOM
+    )
+    assert result.status == DeterministicOriginStatus.REQUIRES_MORE_INFO
+    assert max_nom_check.status == CriterionEvaluationStatus.REQUIRES_MORE_INFO
+    assert max_nom_check.reason_code == "exw_value_basis_required"
+
+
 def test_value_added_threshold_uses_originating_share() -> None:
     result = evaluate_origin_deterministically(
         DeterministicOriginEvaluationRequest(
@@ -155,6 +202,57 @@ def test_value_tolerance_can_rescue_failed_cth_rule() -> None:
     assert result.selected_criterion == PsrCriterionType.TOLERANCE
 
 
+@pytest.mark.parametrize("value_basis", ["fob", "unknown"])
+def test_value_tolerance_requires_exw_value_basis(value_basis: str) -> None:
+    result = evaluate_origin_deterministically(
+        DeterministicOriginEvaluationRequest(
+            hs_code="850110",
+            rule_text="CTH.",
+            agreement_slug="uk_eu",
+            product_value=Decimal("100"),
+            value_basis=value_basis,
+            materials=[_material("850120", value="8")],
+            manufacturing_operations=["substantial production"],
+        )
+    )
+
+    tolerance_check = next(
+        check for check in result.criterion_results if check.criterion_type == PsrCriterionType.TOLERANCE
+    )
+    assert result.status == DeterministicOriginStatus.REQUIRES_MORE_INFO
+    assert tolerance_check.status == CriterionEvaluationStatus.REQUIRES_MORE_INFO
+    assert tolerance_check.reason_code == "exw_value_basis_required"
+
+
+@pytest.mark.parametrize(
+    "materials",
+    [
+        [],
+        [_material("540761", value="0", origin_status=MaterialOriginStatus.ORIGINATING)],
+    ],
+)
+def test_tolerance_does_not_rescue_process_rule_without_non_conforming_materials(
+    materials: list[OriginMaterial],
+) -> None:
+    result = evaluate_origin_deterministically(
+        DeterministicOriginEvaluationRequest(
+            hs_code="850110",
+            rule_text="Manufacture from yarn.",
+            agreement_slug="uk_eu",
+            product_value=Decimal("100"),
+            materials=materials,
+            manufacturing_operations=["substantial production"],
+        )
+    )
+
+    tolerance_check = next(
+        check for check in result.criterion_results if check.criterion_type == PsrCriterionType.TOLERANCE
+    )
+    assert result.status == DeterministicOriginStatus.LIKELY_DOES_NOT_QUALIFY
+    assert tolerance_check.status == CriterionEvaluationStatus.FAILED
+    assert tolerance_check.reason_code == "tolerance_requires_non_conforming_materials"
+
+
 def test_textile_weight_tolerance_can_rescue_specific_process_failure() -> None:
     result = evaluate_origin_deterministically(
         DeterministicOriginEvaluationRequest(
@@ -173,6 +271,154 @@ def test_textile_weight_tolerance_can_rescue_specific_process_failure() -> None:
         check for check in result.criterion_results if check.criterion_type == PsrCriterionType.TOLERANCE
     ]
     assert tolerance_checks[0].status == CriterionEvaluationStatus.PASSED
+
+
+def test_textile_chapter_61_blocks_value_based_tolerance() -> None:
+    result = evaluate_origin_deterministically(
+        DeterministicOriginEvaluationRequest(
+            hs_code="610910",
+            rule_text="CTH.",
+            tolerance_percent=Decimal("10"),
+            tolerance_basis="value_exw",
+            product_value=Decimal("100"),
+            materials=[_material("610990", value="5", description="non-originating shirt panel")],
+            manufacturing_operations=["substantial sewing"],
+        )
+    )
+
+    tolerance_check = next(
+        check for check in result.criterion_results if check.criterion_type == PsrCriterionType.TOLERANCE
+    )
+    assert result.status == DeterministicOriginStatus.REQUIRES_MORE_INFO
+    assert tolerance_check.status == CriterionEvaluationStatus.REQUIRES_MORE_INFO
+    assert tolerance_check.reason_code == "textile_chapter_requires_weight_tolerance"
+
+
+def test_textile_chapter_61_requires_weight_evidence_for_weight_tolerance() -> None:
+    missing = evaluate_origin_deterministically(
+        DeterministicOriginEvaluationRequest(
+            hs_code="610910",
+            rule_text="Manufacture from yarn.",
+            agreement_slug="uk_eu",
+            materials=[_material("540761", description="non-originating fabric")],
+            manufacturing_operations=["cut and sewn from fabric"],
+        )
+    )
+    supplied = evaluate_origin_deterministically(
+        DeterministicOriginEvaluationRequest(
+            hs_code="610910",
+            rule_text="Manufacture from yarn.",
+            agreement_slug="uk_eu",
+            total_weight_kg=Decimal("10"),
+            materials=[_material("540761", weight_kg="0.6", description="non-originating fabric")],
+            manufacturing_operations=["cut and sewn from fabric"],
+        )
+    )
+
+    missing_tolerance = next(
+        check for check in missing.criterion_results if check.criterion_type == PsrCriterionType.TOLERANCE
+    )
+    supplied_tolerance = next(
+        check for check in supplied.criterion_results if check.criterion_type == PsrCriterionType.TOLERANCE
+    )
+    assert missing.status == DeterministicOriginStatus.REQUIRES_MORE_INFO
+    assert missing_tolerance.status == CriterionEvaluationStatus.REQUIRES_MORE_INFO
+    assert supplied.status == DeterministicOriginStatus.LIKELY_QUALIFIES
+    assert supplied_tolerance.status == CriterionEvaluationStatus.PASSED
+
+
+def test_agricultural_chapter_20_follows_configured_same_heading_rule() -> None:
+    same_heading = evaluate_origin_deterministically(
+        DeterministicOriginEvaluationRequest(
+            hs_code="200190",
+            rule_text="Manufacture from fresh vegetables.",
+            agreement_slug="uk_eu",
+            product_value=Decimal("100"),
+            materials=[_material("200110", value="5", description="non-originating prepared vegetables")],
+            manufacturing_operations=["substantial processing"],
+        )
+    )
+    different_heading = evaluate_origin_deterministically(
+        DeterministicOriginEvaluationRequest(
+            hs_code="200190",
+            rule_text="Manufacture from fresh vegetables.",
+            agreement_slug="uk_eu",
+            product_value=Decimal("100"),
+            materials=[_material("080810", value="5", description="non-originating apples")],
+            manufacturing_operations=["substantial processing"],
+        )
+    )
+
+    failed_tolerance = next(
+        check
+        for check in different_heading.criterion_results
+        if check.criterion_type == PsrCriterionType.TOLERANCE
+    )
+    assert same_heading.status == DeterministicOriginStatus.LIKELY_QUALIFIES
+    assert same_heading.tolerance_applied is True
+    assert failed_tolerance.reason_code == "agricultural_tolerance_same_heading_only"
+    assert different_heading.status == DeterministicOriginStatus.LIKELY_DOES_NOT_QUALIFY
+
+
+def test_explicit_agricultural_tolerance_obeys_agreement_restriction() -> None:
+    result = evaluate_origin_deterministically(
+        DeterministicOriginEvaluationRequest(
+            hs_code="200190",
+            rule_text="Manufacture from fresh vegetables. Tolerance 10%.",
+            agreement_slug="uk_eu",
+            tolerance_percent=Decimal("10"),
+            product_value=Decimal("100"),
+            materials=[_material("080810", value="5", description="non-originating apples")],
+            manufacturing_operations=["substantial processing"],
+        )
+    )
+
+    tolerance_check = next(
+        check for check in result.criterion_results if check.criterion_type == PsrCriterionType.TOLERANCE
+    )
+    assert result.status == DeterministicOriginStatus.LIKELY_DOES_NOT_QUALIFY
+    assert tolerance_check.reason_code == "agricultural_tolerance_same_heading_only"
+
+
+def test_explicit_agricultural_tolerance_without_agreement_requires_review() -> None:
+    result = evaluate_origin_deterministically(
+        DeterministicOriginEvaluationRequest(
+            hs_code="200190",
+            rule_text="Manufacture from fresh vegetables. Tolerance 10%.",
+            product_value=Decimal("100"),
+            materials=[_material("200110", value="5", description="non-originating prepared vegetables")],
+            manufacturing_operations=["substantial processing"],
+        )
+    )
+
+    tolerance_check = next(
+        check for check in result.criterion_results if check.criterion_type == PsrCriterionType.TOLERANCE
+    )
+    assert result.status == DeterministicOriginStatus.REQUIRES_MORE_INFO
+    assert tolerance_check.status == CriterionEvaluationStatus.REQUIRES_MORE_INFO
+    assert tolerance_check.reason_code == "agricultural_tolerance_requires_agreement_rule"
+
+
+def test_origin_result_includes_raw_rule_text_and_boundary_warning() -> None:
+    result = evaluate_origin_deterministically(
+        DeterministicOriginEvaluationRequest(
+            hs_code="850110",
+            rule_text="CTH; or MaxNOM 40 % (EXW).",
+            product_value=Decimal("100"),
+            materials=[_material("850120", value="40")],
+            manufacturing_operations=["substantial production"],
+        )
+    )
+
+    max_nom_check = next(
+        check
+        for check in result.criterion_results
+        if check.criterion_type == PsrCriterionType.MAX_NOM
+    )
+    assert result.rule_text == "CTH; or MaxNOM 40 % (EXW)."
+    assert max_nom_check.rule_text == "MaxNOM 40 % (EXW)"
+    assert max_nom_check.reason_code == "threshold_boundary_manual_review"
+    assert "threshold_boundary_manual_review" in result.warnings
 
 
 def test_valid_cumulation_treats_material_as_originating() -> None:

@@ -44,21 +44,22 @@ class TestGSPSchemesExist:
 
 
 # ============================================================================
-# Tolerance Tests (All GSP schemes have 15% tolerance)
+# Tolerance Tests (GSP schemes have 15% non-textile tolerance)
 # ============================================================================
 
 class TestGSPSchemesTolerance:
-    """Verify all GSP schemes have 15% tolerance per Reg. 2015/2446 Art. 44"""
+    """Verify GSP schemes have explicit non-textile tolerance per Reg. 2015/2446 Art. 44."""
 
     @pytest.mark.parametrize("scheme", ["gsp_standard", "gsp_plus", "gsp_eba"])
-    def test_gsp_scheme_has_15_percent_tolerance(self, scheme):
+    def test_gsp_scheme_has_15_percent_non_textile_tolerance(self, scheme):
         rules = get_agreement_rules(scheme)
-        # Test across different chapters
-        for chapter in [10, 55, 85]:  # Agriculture, Textile, Electronics
+        # Agriculture and electronics are explicit; textiles require textile-specific review.
+        for chapter in [10, 85]:
             rule = rules.tolerance.get_rule_for_chapter(chapter)
             assert rule is not None, f"{scheme}: No tolerance rule for chapter {chapter}"
             assert rule.value == 15.0, f"{scheme}: Expected 15% tolerance for chapter {chapter}, got {rule.value}%"
             assert rule.type == "value_exw", f"{scheme}: Expected value-based tolerance for chapter {chapter}"
+        assert rules.tolerance.get_rule_for_chapter(55) is None
 
     @pytest.mark.parametrize("scheme", ["gsp_standard", "gsp_plus", "gsp_eba"])
     def test_tolerance_notes_reference_regulation(self, scheme):
