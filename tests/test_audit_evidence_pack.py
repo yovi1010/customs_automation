@@ -34,6 +34,7 @@ from customs_assistant.core.audit_evidence import (
 from customs_assistant.core.models import (
     Alternative,
     ClassificationResult,
+    ClassificationWarning,
     ConfidenceLevel,
     OriginResult,
     TaricMeasureRisk,
@@ -66,6 +67,8 @@ def _source_excerpt() -> AuditSourceExcerpt:
         title="Commercial invoice line 1",
         citation="invoice.pdf p.1 line 8",
         excerpt="Industrial AC/DC power supply, FOB Ho Chi Minh City.",
+        corpus_version="ocr-fixture-2026.05",
+        retrieved_at=DECIDED_AT,
         provenance=(
             AuditEvidenceProvenance(
                 provenance_id="prov-invoice-1",
@@ -246,6 +249,9 @@ def test_audit_evidence_pack_contains_reusable_customs_sections() -> None:
     assert payload["valuation"]["method_code"] == "A"
     assert payload["taric_measures"][0]["additional_code"] == "C999"
     assert payload["reviewer_decisions"][0]["actor_role"] == "classification_reviewer"
+    assert payload["source_excerpts"][0]["legal_weight"] == "document_evidence"
+    assert payload["source_excerpts"][0]["corpus_version"] == "ocr-fixture-2026.05"
+    assert payload["source_excerpts"][0]["retrieved_at"] == "2026-05-22T09:30:00Z"
     assert pack.decision_ids() == (
         "cls-8504409090",
         "orig-vn-evfta",
@@ -332,6 +338,13 @@ def test_audit_section_adapters_preserve_existing_result_lineage() -> None:
         confidence=ConfidenceLevel.HIGH,
         reasoning="Applied GIR 1 and 6.",
         legal_notes_used=["GIR 1", "GIR 6"],
+        classification_warnings=[
+            ClassificationWarning(
+                warning_type="conflicting_bti",
+                message="Conflicting persuasive BTI evidence remains unresolved.",
+                affected_codes=["8504409090", "8537100000"],
+            )
+        ],
         alternatives=[
             Alternative(
                 code="853710",
@@ -354,6 +367,7 @@ def test_audit_section_adapters_preserve_existing_result_lineage() -> None:
         analysis_steps={"psr_check": "CTH met by manufacturing records."},
         confidence=ConfidenceLevel.HIGH,
         explanation="The PSR appears satisfied.",
+        warnings=["Supplier declaration should be retained in the audit file."],
         model_provider="anthropic",
         model_id="claude-sonnet-4",
         prompt_sha="def456abc123",
@@ -390,6 +404,7 @@ def test_audit_section_adapters_preserve_existing_result_lineage() -> None:
         taric_version="2026-01-01",
         decided_at=DECIDED_AT,
         correlation_id="session-1",
+        notes=["DDP deduction evidence needs reviewer confirmation."],
     )
     measure = AuditTaricMeasureEvidence.from_risk(
         TaricMeasureRisk(
@@ -417,3 +432,6 @@ def test_audit_section_adapters_preserve_existing_result_lineage() -> None:
     assert classification_lineage.lineage_id == "cls-adapter"
     assert origin_lineage.content_version == "EVFTA-2026-01"
     assert valuation_lineage.model_id == "gemini-2.0-flash"
+    assert classification.unresolved_warnings == ("Conflicting persuasive BTI evidence remains unresolved.",)
+    assert origin.unresolved_warnings == ("Supplier declaration should be retained in the audit file.",)
+    assert valuation.unresolved_warnings == ("DDP deduction evidence needs reviewer confirmation.",)

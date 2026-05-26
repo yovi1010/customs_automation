@@ -1,0 +1,299 @@
+{
+  "suite_id": "p0-p1-global-regression-suite",
+  "schema_version": "1.0",
+  "required_before_closing": ["P0", "P1"],
+  "default_command": "pytest -m global_regression",
+  "categories": [
+    {
+      "category_id": "multilingual_document_corpus",
+      "cases": [
+        {
+          "case_id": "doc-invoice-bg",
+          "domain": "batch",
+          "fixture_ref": "inline:commercial-invoice:bg",
+          "scenario": "Bulgarian commercial invoice is detected as a primary goods invoice.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_multilingual_document_corpus_executes"],
+          "required_assertions": ["document_type=commercial_invoice", "detected_languages includes bg"]
+        },
+        {
+          "case_id": "doc-invoice-en",
+          "domain": "batch",
+          "fixture_ref": "inline:commercial-invoice:en",
+          "scenario": "English commercial invoice is detected as a primary goods invoice.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_multilingual_document_corpus_executes"],
+          "required_assertions": ["document_type=commercial_invoice", "missing_signals empty"]
+        },
+        {
+          "case_id": "doc-invoice-de",
+          "domain": "batch",
+          "fixture_ref": "inline:commercial-invoice:de",
+          "scenario": "German commercial invoice is detected without falling back to unknown.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_multilingual_document_corpus_executes"],
+          "required_assertions": ["document_type=commercial_invoice", "document_type not unknown"]
+        },
+        {
+          "case_id": "doc-invoice-fr",
+          "domain": "batch",
+          "fixture_ref": "inline:commercial-invoice:fr",
+          "scenario": "French commercial invoice is detected without falling back to unknown.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_multilingual_document_corpus_executes"],
+          "required_assertions": ["document_type=commercial_invoice", "document_type not unknown"]
+        },
+        {
+          "case_id": "doc-invoice-it",
+          "domain": "batch",
+          "fixture_ref": "inline:commercial-invoice:it",
+          "scenario": "Italian commercial invoice is detected without falling back to unknown.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_multilingual_document_corpus_executes"],
+          "required_assertions": ["document_type=commercial_invoice", "document_type not unknown"]
+        },
+        {
+          "case_id": "doc-invoice-ro",
+          "domain": "batch",
+          "fixture_ref": "inline:commercial-invoice:ro",
+          "scenario": "Romanian commercial invoice is detected without falling back to unknown.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_multilingual_document_corpus_executes"],
+          "required_assertions": ["document_type=commercial_invoice", "document_type not unknown"]
+        },
+        {
+          "case_id": "doc-cmr-bg",
+          "domain": "batch",
+          "fixture_ref": "inline:transport-cmr:bg",
+          "scenario": "Bulgarian CMR or transport document is routed to supporting transport.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_multilingual_document_corpus_executes"],
+          "required_assertions": ["role=supporting_transport", "document_type in transport family"]
+        },
+        {
+          "case_id": "doc-cmr-en",
+          "domain": "batch",
+          "fixture_ref": "inline:transport-cmr:en",
+          "scenario": "English CMR or transport document is routed to supporting transport.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_multilingual_document_corpus_executes"],
+          "required_assertions": ["role=supporting_transport", "document_type in transport family"]
+        },
+        {
+          "case_id": "doc-packing-list",
+          "domain": "batch",
+          "fixture_ref": "inline:packing-list:en",
+          "scenario": "Packing list is recognized as supporting packing evidence.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_multilingual_document_corpus_executes"],
+          "required_assertions": ["document_type=packing_list", "package facts extracted"]
+        },
+        {
+          "case_id": "doc-proof-origin",
+          "domain": "origin",
+          "fixture_ref": "inline:proof-origin:eur1",
+          "scenario": "Proof-of-origin document is recognized and converted to origin context.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_multilingual_document_corpus_executes"],
+          "required_assertions": ["document_type=proof_of_origin", "proof_type=EUR.1"]
+        }
+      ]
+    },
+    {
+      "category_id": "classification_golden_set",
+      "cases": [
+        {
+          "case_id": "cls-gir-3b-composite",
+          "domain": "classification",
+          "fixture_ref": "hash:classification:gir-3b-composite-goods",
+          "scenario": "Composite goods require GIR 3(b) essential-character factor analysis.",
+          "pytest_nodeids": ["tests/test_ca_p1_classification_correctness.py::test_composite_golden_response_carries_gir_3b_factor_analysis"],
+          "required_assertions": ["gir_rule_applied=GIR 3(b)", "essential_character_factors present"]
+        },
+        {
+          "case_id": "cls-conflicting-btis",
+          "domain": "classification",
+          "fixture_ref": "hash:classification:conflicting-bti-precedents",
+          "scenario": "Conflicting persuasive BTIs create review warnings and prevent silent high confidence.",
+          "pytest_nodeids": ["tests/test_ca_p0_004_005_precedents.py::test_conflicting_persuasive_btis_create_review_warning_and_downgrade"],
+          "required_assertions": ["warning_type=conflicting_bti", "confidence capped below high"]
+        },
+        {
+          "case_id": "cls-cn-multiple-taric-children",
+          "domain": "classification",
+          "fixture_ref": "hash:classification:cn-code-with-multiple-taric-children",
+          "scenario": "An 8-digit CN or invalid 10-digit response with multiple 10-digit children is refined, not padded.",
+          "pytest_nodeids": ["tests/test_ca_p1_classification_correctness.py::test_wrong_non_zero_suffix_checks_children_when_ambiguous"],
+          "required_assertions": ["selected code is valid child", "alternatives retain other child"]
+        },
+        {
+          "case_id": "cls-residual-90-tempting-wrong",
+          "domain": "classification",
+          "fixture_ref": "hash:classification:residual-90-specificity",
+          "scenario": "Specific child descriptions outrank tempting residual .90 descriptions.",
+          "pytest_nodeids": ["tests/test_ca_p1_classification_correctness.py::test_score_specificity_ranks_specific_description_above_other"],
+          "required_assertions": ["specificity score favors specific code", "generic residual penalized"]
+        }
+      ]
+    },
+    {
+      "category_id": "origin_golden_set",
+      "cases": [
+        {
+          "case_id": "orig-textile-annex-22-01-nonpref-guard",
+          "domain": "origin",
+          "fixture_ref": "inline:origin:textile-annex-22-01",
+          "scenario": "Textile chapters 50-63 trigger Annex 22-01 non-preferential manual-review guard.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_origin_golden_set_executes"],
+          "required_assertions": ["annex_22_01_check=applicable_list_rule_required", "confidence not high"]
+        },
+        {
+          "case_id": "orig-maxnom-boundary",
+          "domain": "origin",
+          "fixture_ref": "inline:origin:maxnom-boundary",
+          "scenario": "Exact MaxNOM threshold boundary requires manual review.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_origin_golden_set_executes"],
+          "required_assertions": ["status=requires_more_info", "warning=threshold_boundary_manual_review"]
+        },
+        {
+          "case_id": "orig-textile-weight-vs-value-tolerance",
+          "domain": "origin",
+          "fixture_ref": "inline:origin:textile-weight-vs-value",
+          "scenario": "Textile tolerance uses weight evidence and blocks value-only tolerance.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_origin_golden_set_executes"],
+          "required_assertions": ["reason_code=textile_chapter_requires_weight_tolerance", "weight tolerance can pass"]
+        },
+        {
+          "case_id": "orig-agricultural-tolerance-exception",
+          "domain": "origin",
+          "fixture_ref": "inline:origin:agricultural-tolerance-same-heading",
+          "scenario": "Agricultural tolerance exception enforces configured same-heading restrictions.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_origin_golden_set_executes"],
+          "required_assertions": ["reason_code=agricultural_tolerance_same_heading_only", "result does not qualify"]
+        },
+        {
+          "case_id": "orig-cumulation-missing-supplier-declaration",
+          "domain": "origin",
+          "fixture_ref": "inline:origin:cumulation-missing-supplier-declaration",
+          "scenario": "Cumulation cannot pass when supplier declarations are missing.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_origin_golden_set_executes"],
+          "required_assertions": ["status=requires_more_info", "missing_information includes supplier declarations"]
+        }
+      ]
+    },
+    {
+      "category_id": "valuation_golden_set",
+      "cases": [
+        {
+          "case_id": "val-ddp-reverse",
+          "domain": "valuation",
+          "fixture_ref": "hash:valuation:ddp-reverse-duty-vat",
+          "scenario": "DDP reverse calculation removes duty and VAT when facts support it.",
+          "pytest_nodeids": ["tests/test_valuation_orchestrator.py::test_ddp_reverse_formula_deducts_duty_and_vat"],
+          "required_assertions": ["customs_value=892.86", "method=DDP reverse calculation"]
+        },
+        {
+          "case_id": "val-missing-country-blocks-method-b-c",
+          "domain": "valuation",
+          "fixture_ref": "hash:valuation:missing-country-blocks-method-b-c",
+          "scenario": "Missing country of origin blocks Method B/C comparator searches.",
+          "pytest_nodeids": ["tests/test_valuation_orchestrator.py::test_missing_country_blocks_method_b_c_lookup"],
+          "required_assertions": ["find_identical not called", "find_similar not called"]
+        },
+        {
+          "case_id": "val-method-d-greatest-aggregate-quantity",
+          "domain": "valuation",
+          "fixture_ref": "inline:valuation:method-d-greatest-aggregate-quantity",
+          "scenario": "Method D selects the EU resale price at the greatest aggregate quantity.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_valuation_golden_set_executes"],
+          "required_assertions": ["selected_unit_price=100", "related buyer rows excluded"]
+        },
+        {
+          "case_id": "val-multiline-apportionment-cent-reconciliation",
+          "domain": "valuation",
+          "fixture_ref": "inline:valuation:apportionment-largest-remainder",
+          "scenario": "Multi-line apportionment reconciles exactly to the cent.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_valuation_golden_set_executes"],
+          "required_assertions": ["sum allocations equals rounded total", "largest remainder deterministic"]
+        }
+      ]
+    },
+    {
+      "category_id": "batch_bundle_golden_set",
+      "cases": [
+        {
+          "case_id": "batch-ci-packing-cmr-origin-proof",
+          "domain": "batch",
+          "fixture_ref": "inline:batch:invoice-packing-cmr-origin-proof",
+          "scenario": "Commercial invoice, packing list, CMR, and proof of origin merge into one stable bundle.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_batch_bundle_golden_set_executes"],
+          "required_assertions": ["primary_goods_document=commercial_invoice.pdf", "proof-of-origin selected for origin"]
+        },
+        {
+          "case_id": "batch-conflicting-origin-invoice-vs-proof",
+          "domain": "batch",
+          "fixture_ref": "inline:batch:conflicting-origin-invoice-proof",
+          "scenario": "Origin country conflict between invoice and proof is retained for review.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_batch_bundle_golden_set_executes"],
+          "required_assertions": ["selected origin from proof", "conflict contains invoice origin"]
+        },
+        {
+          "case_id": "batch-multiple-invoice-numbers-proforma-final",
+          "domain": "batch",
+          "fixture_ref": "hash:batch:proforma-final-invoice-reference-selection",
+          "scenario": "Multiple invoice numbers including proforma and final invoice require stable final-invoice selection.",
+          "pytest_nodeids": ["tests/test_document_reconciliation_v2.py::test_reconcile_documents_uses_source_priority_across_bundle"],
+          "required_assertions": ["primary source priority deterministic", "alternatives retained for review"]
+        },
+        {
+          "case_id": "batch-upload-order-randomized-stable",
+          "domain": "batch",
+          "fixture_ref": "inline:batch:upload-order-randomized-stable",
+          "scenario": "Randomized upload order produces a stable merged declaration result.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_batch_bundle_golden_set_executes"],
+          "required_assertions": ["same selected facts across shuffled uploads", "supporting documents linked"]
+        }
+      ]
+    },
+    {
+      "category_id": "ocr_chunking_golden_set",
+      "cases": [
+        {
+          "case_id": "ocr-large-50-line-invoice",
+          "domain": "batch",
+          "fixture_ref": "inline:ocr:large-50-line-invoice",
+          "scenario": "Large 50-line invoice preserves page/chunk coverage.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_ocr_chunking_golden_set_executes"],
+          "required_assertions": ["50 pages represented", "chunks cover every page"]
+        },
+        {
+          "case_id": "ocr-mistral-failure-pypdf-fallback",
+          "domain": "batch",
+          "fixture_ref": "hash:ocr:mistral-failure-pypdf-fallback",
+          "scenario": "Mistral failure falls back to pypdf extraction without crashing the session.",
+          "pytest_nodeids": ["tests/test_batch_ocr_verification.py::test_extract_items_not_ocr_verified_injects_context"],
+          "required_assertions": ["pypdf source used", "LLM prompt receives extracted PDF text"]
+        },
+        {
+          "case_id": "ocr-low-confidence-page-warning",
+          "domain": "batch",
+          "fixture_ref": "hash:ocr:low-confidence-page-warning",
+          "scenario": "Low-confidence OCR page creates a reviewer-visible warning.",
+          "pytest_nodeids": ["tests/test_batch_ocr_state_transitions.py", "tests/test_batch_ocr_verification.py"],
+          "required_assertions": ["warning surfaced", "review required"]
+        },
+        {
+          "case_id": "ocr-oversized-page-chunk-warning",
+          "domain": "batch",
+          "fixture_ref": "inline:ocr:oversized-page-chunk-warning",
+          "scenario": "Oversized page chunk emits a safe low-cardinality warning metric.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_ocr_chunking_golden_set_executes"],
+          "required_assertions": ["chunker.warning_count incremented", "no document text logged"]
+        }
+      ]
+    },
+    {
+      "category_id": "audit_pack_regression",
+      "cases": [
+        {
+          "case_id": "audit-final-decision-lineage-source-warning-pack",
+          "domain": "audit",
+          "fixture_ref": "inline:audit:final-decision-metadata",
+          "scenario": "Every final decision includes source, legal weight, corpus version, retrieved timestamp, model/prompt lineage, and unresolved warnings.",
+          "pytest_nodeids": ["tests/test_global_regression_suite.py::test_global_audit_pack_regression_executes", "tests/test_audit_evidence_pack.py::test_audit_section_adapters_preserve_existing_result_lineage"],
+          "required_assertions": ["source metadata complete", "lineage metadata complete", "unresolved warnings retained"]
+        }
+      ]
+    }
+  ]
+}

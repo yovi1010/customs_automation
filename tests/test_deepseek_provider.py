@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from types import SimpleNamespace
 
@@ -40,6 +41,7 @@ class _FakeAsyncOpenAI:
 def fake_openai(monkeypatch):
     """Replace the OpenAI SDK with a local fake client."""
 
+    asyncio.run(shutdown())
     _FakeAsyncOpenAI.init_calls = []
     _FakeAsyncOpenAI.last_chat_kwargs = None
     monkeypatch.delenv("CUSTOMS_USE_MOCK_LLM", raising=False)
@@ -48,6 +50,8 @@ def fake_openai(monkeypatch):
         "openai",
         SimpleNamespace(AsyncOpenAI=_FakeAsyncOpenAI),
     )
+    yield
+    asyncio.run(shutdown())
 
 
 @pytest.mark.asyncio

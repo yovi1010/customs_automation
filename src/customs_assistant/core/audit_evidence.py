@@ -53,6 +53,14 @@ AuditLineageDomain: TypeAlias = Literal[
     "batch",
     "other",
 ]
+AuditLegalWeight: TypeAlias = Literal[
+    "binding_law",
+    "binding_user_bti",
+    "persuasive_precedent",
+    "document_evidence",
+    "llm_inferred",
+    "unknown",
+]
 AuditFactValue: TypeAlias = str | int | float | Decimal | bool | None
 AuditConfidence: TypeAlias = Literal["high", "medium", "low"]
 AuditOriginCheckStatus: TypeAlias = Literal[
@@ -126,6 +134,9 @@ class AuditSourceExcerpt(_AuditModel):
         excerpt: Short source text used to support a fact or decision.
         url_or_path: Official URL or immutable storage pointer when available.
         effective_date: Effective date or validity range text when available.
+        legal_weight: Authority band for the source excerpt.
+        corpus_version: Version of the corpus or source bundle used for retrieval.
+        retrieved_at: UTC timestamp when the excerpt was retrieved or captured.
         provenance: Precise source locations for the excerpt.
         supports: Fact, decision, measure, or lineage IDs supported by this excerpt.
         confidence: Retrieval or extraction confidence from 0.0 to 1.0.
@@ -144,9 +155,28 @@ class AuditSourceExcerpt(_AuditModel):
     excerpt: str
     url_or_path: str | None = None
     effective_date: str | None = None
+    legal_weight: AuditLegalWeight = "unknown"
+    corpus_version: str | None = None
+    retrieved_at: datetime | None = None
     provenance: tuple[AuditEvidenceProvenance, ...] = Field(default_factory=tuple)
     supports: tuple[str, ...] = Field(default_factory=tuple)
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _derive_legal_weight(cls, data: object) -> object:
+        """Derive a legal-weight band from source type when omitted."""
+
+        if not isinstance(data, dict):
+            return data
+        if data.get("legal_weight") not in {None, "", "unknown"}:
+            return data
+        source_type = data.get("source_type")
+        if not isinstance(source_type, str):
+            return data
+        updated = dict(data)
+        updated["legal_weight"] = _legal_weight_for_source_type(source_type)
+        return updated
 
     @field_validator("excerpt_id", "title", "excerpt")
     @classmethod
@@ -249,6 +279,7 @@ class AuditClassificationReasoning(_AuditModel):
         legal_basis: Legal notes, GIRs, BTI, or ECJ references used.
         alternatives: Alternative classifications considered and rejected.
         source_excerpt_ids: Source excerpts supporting the classification.
+        unresolved_warnings: Warnings still open when the decision was produced.
 
     Returns:
         A validated classification reasoning section.
@@ -265,6 +296,7 @@ class AuditClassificationReasoning(_AuditModel):
     legal_basis: tuple[str, ...] = Field(default_factory=tuple)
     alternatives: tuple[AuditAlternativeClassification, ...] = Field(default_factory=tuple)
     source_excerpt_ids: tuple[str, ...] = Field(default_factory=tuple)
+    unresolved_warnings: tuple[str, ...] = Field(default_factory=tuple)
 
     @classmethod
     def from_result(
@@ -305,6 +337,7 @@ class AuditClassificationReasoning(_AuditModel):
                 for alternative in result.alternatives
             ),
             source_excerpt_ids=tuple(source_excerpt_ids),
+            unresolved_warnings=tuple(_classification_unresolved_warnings(result)),
         )
 
     @field_validator("decision_id", "description", "reasoning")
@@ -315,7 +348,7 @@ class AuditClassificationReasoning(_AuditModel):
             raise ValueError("classification audit fields must not be blank")
         return stripped
 
-    @field_validator("legal_basis", "source_excerpt_ids")
+    @field_validator("legal_basis", "source_excerpt_ids", "unresolved_warnings")
     @classmethod
     def _normalise_text_tuple(cls, values: tuple[str, ...]) -> tuple[str, ...]:
         return _deduplicate_text(values)
@@ -377,6 +410,7 @@ class AuditOriginQualification(_AuditModel):
         missing_information: Missing data needed before reliance.
         proof_references: Proof-of-origin or supplier declaration references.
         source_excerpt_ids: Source excerpts supporting the conclusion.
+        unresolved_warnings: Warnings still open when the decision was produced.
 
     Returns:
         A validated origin qualification section.
@@ -404,6 +438,7 @@ class AuditOriginQualification(_AuditModel):
     missing_information: tuple[str, ...] = Field(default_factory=tuple)
     proof_references: tuple[str, ...] = Field(default_factory=tuple)
     source_excerpt_ids: tuple[str, ...] = Field(default_factory=tuple)
+    unresolved_warnings: tuple[str, ...] = Field(default_factory=tuple)
 
     @classmethod
     def from_result(
@@ -459,6 +494,7 @@ class AuditOriginQualification(_AuditModel):
             missing_information=tuple(result.missing_information),
             proof_references=tuple(proof_references),
             source_excerpt_ids=tuple(source_excerpt_ids),
+            unresolved_warnings=tuple(result.warnings),
         )
 
     @field_validator("decision_id", "agreement", "explanation")
@@ -469,7 +505,7 @@ class AuditOriginQualification(_AuditModel):
             raise ValueError("origin audit fields must not be blank")
         return stripped
 
-    @field_validator("missing_information", "proof_references", "source_excerpt_ids")
+    @field_validator("missing_information", "proof_references", "source_excerpt_ids", "unresolved_warnings")
     @classmethod
     def _normalise_text_tuple(cls, values: tuple[str, ...]) -> tuple[str, ...]:
         return _deduplicate_text(values)
@@ -535,6 +571,7 @@ class AuditValuationMethod(_AuditModel):
         duty_amount: Duty amount calculated when available.
         adjustments: Valuation calculation steps and adjustments.
         source_excerpt_ids: Source excerpts supporting the valuation.
+        unresolved_warnings: Warnings still open when the decision was produced.
 
     Returns:
         A validated valuation method section.
@@ -556,6 +593,7 @@ class AuditValuationMethod(_AuditModel):
     duty_amount: Decimal | None = None
     adjustments: tuple[AuditValuationAdjustment, ...] = Field(default_factory=tuple)
     source_excerpt_ids: tuple[str, ...] = Field(default_factory=tuple)
+    unresolved_warnings: tuple[str, ...] = Field(default_factory=tuple)
 
     @classmethod
     def from_result(
@@ -594,6 +632,7 @@ class AuditValuationMethod(_AuditModel):
             duty_amount=result.duty_amount,
             adjustments=_valuation_adjustments_from_result(result, source_excerpt_ids),
             source_excerpt_ids=tuple(source_excerpt_ids),
+            unresolved_warnings=tuple(_valuation_unresolved_warnings(result)),
         )
 
     @field_validator("decision_id", "method_name", "currency", "article")
@@ -604,7 +643,7 @@ class AuditValuationMethod(_AuditModel):
             raise ValueError("valuation audit fields must not be blank")
         return stripped
 
-    @field_validator("source_excerpt_ids")
+    @field_validator("source_excerpt_ids", "unresolved_warnings")
     @classmethod
     def _normalise_source_ids(cls, values: tuple[str, ...]) -> tuple[str, ...]:
         return _deduplicate_text(values)
@@ -1326,6 +1365,52 @@ def _ensure_references_exist(
 def _ensure_lineage_present(domain: str, decision_id: str, lineage_ids: set[str]) -> None:
     if decision_id not in lineage_ids:
         raise ValueError(f"{domain} decision {decision_id} is missing lineage reference")
+
+
+def _legal_weight_for_source_type(source_type: str) -> AuditLegalWeight:
+    normalized = source_type.strip().lower().replace("-", "_")
+    if normalized in {"ucc", "taric", "agreement", "ecj"}:
+        return "binding_law"
+    if normalized == "bti":
+        return "persuasive_precedent"
+    if normalized in {"user_document", "ocr", "review_note", "product_master"}:
+        return "document_evidence"
+    if normalized in {"model_output", "system"}:
+        return "llm_inferred"
+    return "unknown"
+
+
+def _classification_unresolved_warnings(result: ClassificationResult) -> tuple[str, ...]:
+    warnings: list[str] = []
+    warnings.extend(warning.message for warning in result.classification_warnings)
+    warnings.extend(
+        f"{warning.severity}: {warning.label}"
+        for warning in result.regulatory_warnings
+    )
+    warnings.extend(
+        f"{risk.severity}: {risk.label}"
+        for risk in result.measure_risks
+        if risk.severity != "info"
+    )
+    if result.requires_final_confirmation:
+        warnings.append(result.final_confirmation_reason or "Final classification confirmation required.")
+    return _deduplicate_text(warnings)
+
+
+def _valuation_unresolved_warnings(result: ValuationResult) -> tuple[str, ...]:
+    warnings: list[str] = list(result.notes)
+    warnings.extend(
+        f"{warning.severity}: {warning.label}"
+        for warning in result.regulatory_warnings
+    )
+    warnings.extend(
+        f"{risk.severity}: {risk.label}"
+        for risk in result.measure_risks
+        if risk.severity != "info"
+    )
+    if result.fallback_reason:
+        warnings.append(result.fallback_reason)
+    return _deduplicate_text(warnings)
 
 
 def _origin_status_to_check_status(status: str) -> AuditOriginCheckStatus:
