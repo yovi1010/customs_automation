@@ -10,6 +10,10 @@ import hashlib
 import re
 from collections.abc import Sequence
 
+from customs_assistant.batch.document_intelligence.conflicts import (
+    is_missing_value,
+    normalize_conflict_value,
+)
 from customs_assistant.batch.document_intelligence.merging import (
     merge_declaration_fact_candidates,
 )
@@ -71,9 +75,7 @@ def _currency_alias_pattern(alias: str) -> str:
 class DocumentReconciler:
     """Reconcile OCR text into a typed document evidence bundle."""
 
-    _AMOUNT_PATTERN = (
-        r"\d{1,3}(?:[,\.\s]\d{3})*(?:[.,]\d{2})?|\d+(?:[.,]\d{2})?"
-    )
+    _AMOUNT_PATTERN = r"\d{1,3}(?:[,\.\s]\d{3})*(?:[.,]\d{2})?|\d+(?:[.,]\d{2})?"
     _ISO_CURRENCY_CODES = (
         "AED",
         "AFN",
@@ -258,7 +260,7 @@ class DocumentReconciler:
         "CN¥": "CNY",
         "JP¥": "JPY",
         "₽": "RUB",
-        "руб": "RUB",  # noqa: RUF001 - currency aliases intentionally include Cyrillic text.
+        "руб": "RUB",
         "ruble": "RUB",
         "rouble": "RUB",
         "₹": "INR",
@@ -321,11 +323,7 @@ class DocumentReconciler:
         "TOP",
         "TRY",
     }
-    _CURRENCY_CODE_PATTERN = (
-        r"(?<![A-Za-z])(?:"
-        + "|".join(map(re.escape, _ISO_CURRENCY_CODES))
-        + r")(?![A-Za-z])"
-    )
+    _CURRENCY_CODE_PATTERN = r"(?<![A-Za-z])(?:" + "|".join(map(re.escape, _ISO_CURRENCY_CODES)) + r")(?![A-Za-z])"
     _CURRENCY_ALIAS_PATTERN = (
         r"(?:"
         + "|".join(
@@ -336,25 +334,18 @@ class DocumentReconciler:
         )
         + r")"
     )
-    _CURRENCY_TOKEN_PATTERN = (
-        rf"(?:{_CURRENCY_CODE_PATTERN}|(?i:{_CURRENCY_ALIAS_PATTERN}))"
-    )
-    _CURRENCY_RE = re.compile(
-        rf"(?P<amount>{_AMOUNT_PATTERN})\s*(?P<currency>{_CURRENCY_TOKEN_PATTERN})"
-    )
-    _CURRENCY_PREFIX_RE = re.compile(
-        rf"(?P<currency>{_CURRENCY_TOKEN_PATTERN})\s*(?P<amount>{_AMOUNT_PATTERN})"
-    )
-    _CURRENCY_CODE_RE = re.compile(
-        rf"(?P<currency>{_CURRENCY_TOKEN_PATTERN})"
-    )
+    _CURRENCY_TOKEN_PATTERN = rf"(?:{_CURRENCY_CODE_PATTERN}|(?i:{_CURRENCY_ALIAS_PATTERN}))"
+    _CURRENCY_RE = re.compile(rf"(?P<amount>{_AMOUNT_PATTERN})\s*(?P<currency>{_CURRENCY_TOKEN_PATTERN})")
+    _CURRENCY_PREFIX_RE = re.compile(rf"(?P<currency>{_CURRENCY_TOKEN_PATTERN})\s*(?P<amount>{_AMOUNT_PATTERN})")
+    _CURRENCY_CODE_RE = re.compile(rf"(?P<currency>{_CURRENCY_TOKEN_PATTERN})")
     _PRODUCT_LABEL_RE = re.compile(
         r"\b(?:produkt|product|goods\s+description|description|item)\b",
         re.IGNORECASE,
     )
     _HS_CODE_RE = re.compile(r"\b(?:HS|CN|TARIC)\s*(?:code)?\s*[:#-]?\s*(\d{4}(?:[.\s]?\d{2}){0,3})\b", re.IGNORECASE)
     _INVOICE_NUMBER_RE = re.compile(
-        r"\b(?:invoice|rechnung)\s*(?:no\.?|number|nr\.?|#)?\s*[:#-]\s*"
+        r"\b(?:(?:pro\s*forma|proforma)\s*(?:invoice)?|invoice|rechnung)\s*"
+        r"(?:no\.?|number|nr\.?|#)?\s*[:#-]\s*"
         r"(?P<value>[A-Z0-9][A-Z0-9./-]{2,})",
         re.IGNORECASE,
     )
@@ -406,7 +397,11 @@ class DocumentReconciler:
         r"\b(?:description|goods|product|item|make)\b.*\b(?:amount|value|unit\s+price|vin|quantity|qty)\b",
         re.IGNORECASE,
     )
-    _VIN_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{11,17}\b", re.IGNORECASE)
+    _VIN_RE = re.compile(
+        r"\b(?=[A-HJ-NPR-Z0-9]{17}\b)(?=[A-HJ-NPR-Z0-9]*\d)"
+        r"[A-HJ-NPR-Z0-9]{17}\b",
+        re.IGNORECASE,
+    )
     _VEHICLE_LINE_RE = re.compile(
         rf"^\s*\d+\s+"
         r"(?P<make>[A-Za-z][A-Za-z0-9-]*)\s+"
@@ -533,17 +528,12 @@ class DocumentReconciler:
             self._attach_missing_source_warnings(
                 declaration_facts,
                 document_records=[document_record],
-                primary_record=document_record
-                if document_record.role == DocumentRole.PRIMARY_GOODS_INVOICE
-                else None,
+                primary_record=document_record if document_record.role == DocumentRole.PRIMARY_GOODS_INVOICE else None,
             )
         missing_information: list[str] = []
         confirmations: list[ConfirmationRequest] = []
 
-        if (
-            document_record.role != DocumentRole.PRIMARY_GOODS_INVOICE
-            and goods_candidates
-        ):
+        if document_record.role != DocumentRole.PRIMARY_GOODS_INVOICE and goods_candidates:
             missing_information.append("commercial_invoice_value")
             valuation_evidence.missing_fields.append("commercial_invoice_value")
             goods_fact = EvidenceFact(
@@ -566,8 +556,7 @@ class DocumentReconciler:
                         "supporting transport document is classifiable goods."
                     ),
                     reason=(
-                        "The uploaded document appears to be a freight/transport "
-                        "document, not the commercial invoice."
+                        "The uploaded document appears to be a freight/transport document, not the commercial invoice."
                     ),
                     evidence=[goods_fact],
                     required=False,
@@ -610,18 +599,14 @@ class DocumentReconciler:
         if not child_bundles:
             return DocumentBundle(bundle_id=self._bundle_id([]))
 
-        document_records = [
-            record for bundle in child_bundles for record in bundle.documents
-        ]
+        document_records = [record for bundle in child_bundles for record in bundle.documents]
         primary_record = self._select_primary_document(document_records, documents)
         supporting_documents = [
             record.filename
             for record in document_records
             if primary_record is None or record.filename != primary_record.filename
         ]
-        all_goods = [
-            candidate for bundle in child_bundles for candidate in bundle.goods_candidates
-        ]
+        all_goods = [candidate for bundle in child_bundles for candidate in bundle.goods_candidates]
         merged_goods = self._merge_goods_candidates(all_goods)
         valuation_evidence = self._merge_valuation_evidence(child_bundles)
         origin_evidence = self._merge_origin_evidence(child_bundles)
@@ -644,9 +629,7 @@ class DocumentReconciler:
             primary_record=primary_record,
         )
         valuation_evidence.missing_fields = [
-            field
-            for field in valuation_evidence.missing_fields
-            if field in missing_information
+            field for field in valuation_evidence.missing_fields if field in missing_information
         ]
         conflicts = self._detect_document_conflicts(
             document_records,
@@ -682,9 +665,7 @@ class DocumentReconciler:
             missing_information=missing_information,
             conflicts=conflicts,
             confirmation_requests=[
-                confirmation
-                for bundle in child_bundles
-                for confirmation in bundle.confirmation_requests
+                confirmation for bundle in child_bundles for confirmation in bundle.confirmation_requests
             ],
         )
 
@@ -714,17 +695,11 @@ class DocumentReconciler:
     ) -> DocumentRecord | None:
         """Select the best primary commercial goods document."""
 
-        commercial = [
-            record
-            for record in records
-            if record.role == DocumentRole.PRIMARY_GOODS_INVOICE
-        ]
+        commercial = [record for record in records if record.role == DocumentRole.PRIMARY_GOODS_INVOICE]
         if len(commercial) == 1:
             return commercial[0]
         if len(commercial) > 1:
-            primary_names = {
-                document.filename for document in inputs if document.is_primary
-            }
+            primary_names = {document.filename for document in inputs if document.is_primary}
             for record in commercial:
                 if record.filename in primary_names:
                     return record
@@ -757,9 +732,11 @@ class DocumentReconciler:
                 merged[key] = candidate.model_copy(deep=True)
             else:
                 merged[key].provenance.extend(candidate.provenance)
+                missing_seen = set(merged[key].missing_information)
                 for missing in candidate.missing_information:
-                    if missing not in merged[key].missing_information:
+                    if missing not in missing_seen:
                         merged[key].missing_information.append(missing)
+                        missing_seen.add(missing)
         return list(merged.values())
 
     def _merge_valuation_evidence(
@@ -769,6 +746,7 @@ class DocumentReconciler:
         """Merge valuation evidence from document-level bundles."""
 
         evidence = ValuationEvidence()
+        missing_seen: set[str] = set()
         for bundle in bundles:
             if evidence.goods_value is None and bundle.valuation_evidence.goods_value:
                 evidence.goods_value = bundle.valuation_evidence.goods_value
@@ -777,8 +755,9 @@ class DocumentReconciler:
             evidence.freight_amounts.extend(bundle.valuation_evidence.freight_amounts)
             evidence.insurance_amounts.extend(bundle.valuation_evidence.insurance_amounts)
             for missing in bundle.valuation_evidence.missing_fields:
-                if missing not in evidence.missing_fields:
+                if missing not in missing_seen:
                     evidence.missing_fields.append(missing)
+                    missing_seen.add(missing)
         return evidence
 
     def _merge_origin_evidence(
@@ -788,6 +767,7 @@ class DocumentReconciler:
         """Merge origin evidence from document-level bundles."""
 
         evidence = DocumentOriginEvidence()
+        missing_seen: set[str] = set()
         for bundle in bundles:
             origin = bundle.origin_evidence
             if evidence.claimed_origin is None and origin.claimed_origin:
@@ -800,8 +780,9 @@ class DocumentReconciler:
                 evidence.supplier_declaration = origin.supplier_declaration
             evidence.bom_facts.extend(origin.bom_facts)
             for missing in origin.missing_fields:
-                if missing not in evidence.missing_fields:
+                if missing not in missing_seen:
                     evidence.missing_fields.append(missing)
+                    missing_seen.add(missing)
         return evidence
 
     def _merge_transport_evidence(
@@ -842,29 +823,17 @@ class DocumentReconciler:
         """
 
         if declaration_facts.invoice.goods_value is not None:
-            valuation_evidence.goods_value = (
-                declaration_facts.invoice.goods_value.to_evidence_fact()
-            )
+            valuation_evidence.goods_value = declaration_facts.invoice.goods_value.to_evidence_fact()
         if declaration_facts.incoterms.incoterm is not None:
-            valuation_evidence.incoterm = (
-                declaration_facts.incoterms.incoterm.to_evidence_fact()
-            )
+            valuation_evidence.incoterm = declaration_facts.incoterms.incoterm.to_evidence_fact()
         if declaration_facts.countries.origin_country is not None:
-            origin_evidence.claimed_origin = (
-                declaration_facts.countries.origin_country.to_evidence_fact()
-            )
+            origin_evidence.claimed_origin = declaration_facts.countries.origin_country.to_evidence_fact()
         if declaration_facts.countries.dispatch_country is not None:
-            origin_evidence.dispatch_country = (
-                declaration_facts.countries.dispatch_country.to_evidence_fact()
-            )
+            origin_evidence.dispatch_country = declaration_facts.countries.dispatch_country.to_evidence_fact()
         if declaration_facts.transport.route_from is not None:
-            transport_evidence.route_from = (
-                declaration_facts.transport.route_from.to_evidence_fact()
-            )
+            transport_evidence.route_from = declaration_facts.transport.route_from.to_evidence_fact()
         if declaration_facts.transport.route_to is not None:
-            transport_evidence.route_to = (
-                declaration_facts.transport.route_to.to_evidence_fact()
-            )
+            transport_evidence.route_to = declaration_facts.transport.route_to.to_evidence_fact()
 
     def _extract_declaration_facts(
         self,
@@ -916,9 +885,7 @@ class DocumentReconciler:
             transport_evidence=transport_evidence,
             valuation_evidence=valuation_evidence,
         )
-        bundle.goods.lines.extend(
-            self._goods_declaration_lines_from_candidates(goods_candidates)
-        )
+        bundle.goods.lines.extend(self._goods_declaration_lines_from_candidates(goods_candidates))
         return bundle
 
     def _extract_line_declaration_facts(
@@ -935,8 +902,8 @@ class DocumentReconciler:
 
         lowered = line.lower()
         invoice_number_value = self._invoice_number_from_line(line, language_codes)
-        if invoice_number_value and bundle.invoice.invoice_number is None:
-            bundle.invoice.invoice_number = self._make_declaration_fact(
+        if invoice_number_value:
+            invoice_number_fact = self._make_declaration_fact(
                 key="invoice.invoice_number",
                 category=DeclarationFactCategory.INVOICE,
                 value=invoice_number_value,
@@ -948,7 +915,14 @@ class DocumentReconciler:
                 confidence=0.86,
                 material=True,
             )
-            if bundle.reference_numbers.invoice_number is None:
+            if bundle.invoice.invoice_number is None:
+                bundle.invoice.invoice_number = invoice_number_fact
+            else:
+                self._retain_invoice_number_alternative(
+                    bundle,
+                    invoice_number_fact,
+                )
+            if bundle.reference_numbers.invoice_number is None and bundle.invoice.invoice_number is invoice_number_fact:
                 bundle.reference_numbers.invoice_number = self._copy_fact_for_group(
                     bundle.invoice.invoice_number,
                     key="reference.invoice_number",
@@ -964,11 +938,7 @@ class DocumentReconciler:
             line,
             group_aliases(language_codes, "invoice_date_label"),
         ) or ("invoice" in lowered and "date" in lowered)
-        if (
-            has_trade_date
-            and bundle.invoice.invoice_date is None
-            and has_invoice_date_label
-        ):
+        if has_trade_date and bundle.invoice.invoice_date is None and has_invoice_date_label:
             bundle.invoice.invoice_date = self._make_declaration_fact(
                 key="invoice.invoice_date",
                 category=DeclarationFactCategory.INVOICE,
@@ -1065,6 +1035,71 @@ class DocumentReconciler:
             source_type=source_type,
             line_number=line_number,
         )
+
+    def _retain_invoice_number_alternative(
+        self,
+        bundle: DeclarationFactBundle,
+        invoice_number_fact: DeclarationFact,
+    ) -> None:
+        """Retain additional invoice or proforma numbers for review.
+
+        Args:
+            bundle: Declaration fact bundle being populated.
+            invoice_number_fact: Additional invoice-number fact from the source.
+
+        Returns:
+            None.
+        """
+
+        selected = bundle.invoice.invoice_number
+        if selected is None:
+            bundle.invoice.invoice_number = invoice_number_fact
+            return
+
+        selected_value = normalize_conflict_value(selected.key, selected.value)
+        incoming_value = normalize_conflict_value(
+            invoice_number_fact.key,
+            invoice_number_fact.value,
+        )
+        if selected_value == incoming_value:
+            existing_anchors = {
+                (
+                    anchor.source_document,
+                    anchor.source_type,
+                    anchor.field_path,
+                    anchor.line_number,
+                    anchor.row_number,
+                    anchor.excerpt,
+                )
+                for anchor in selected.anchors
+            }
+            for anchor in invoice_number_fact.anchors:
+                key = (
+                    anchor.source_document,
+                    anchor.source_type,
+                    anchor.field_path,
+                    anchor.line_number,
+                    anchor.row_number,
+                    anchor.excerpt,
+                )
+                if key not in existing_anchors:
+                    selected.anchors.append(anchor.model_copy(deep=True))
+                    existing_anchors.add(key)
+            return
+
+        invoice_number_fact.requires_confirmation = True
+        selected.requires_confirmation = True
+        selected.notes = self._append_fact_note(
+            selected.notes,
+            "Multiple invoice or proforma numbers were detected in the source document.",
+        )
+        alternative_keys = {
+            normalize_conflict_value(fact.key, fact.value).key
+            for fact in bundle.alternatives
+            if fact.key == invoice_number_fact.key
+        }
+        if incoming_value.key not in alternative_keys:
+            bundle.alternatives.append(invoice_number_fact)
 
     def _extract_party_declaration_facts(
         self,
@@ -1202,10 +1237,15 @@ class DocumentReconciler:
         """Extract package and weight facts from one line."""
 
         package_match = self._PACKAGE_RE.search(line)
-        if package_match and package_match.group("type").lower() in {
-            "pcs",
-            "pieces",
-        } and any(marker in line.lower() for marker in ("product", "quantity")):
+        if (
+            package_match
+            and package_match.group("type").lower()
+            in {
+                "pcs",
+                "pieces",
+            }
+            and any(marker in line.lower() for marker in ("product", "quantity"))
+        ):
             package_match = None
         if package_match and bundle.packages.package_count is None:
             bundle.packages.package_count = self._make_declaration_fact(
@@ -1718,9 +1758,7 @@ class DocumentReconciler:
 
         merged = DeclarationFactBundle()
         source_types_by_document = {
-            record.filename: record.document_type
-            for bundle in bundles
-            for record in bundle.documents
+            record.filename: record.document_type for bundle in bundles for record in bundle.documents
         }
         declarations = [bundle.declaration_facts for bundle in bundles]
         for target_name in (
@@ -1743,15 +1781,26 @@ class DocumentReconciler:
 
         for bundle in bundles:
             declaration = bundle.declaration_facts
-            merged.goods.lines.extend(
-                line.model_copy(deep=True) for line in declaration.goods.lines
-            )
-            merged.conflicts.extend(
-                conflict.model_copy(deep=True) for conflict in declaration.conflicts
-            )
+            merged.goods.lines.extend(line.model_copy(deep=True) for line in declaration.goods.lines)
+            existing_alternative_keys = {self._declaration_fact_dedup_key(fact) for fact in merged.alternatives}
+            for fact in declaration.alternatives:
+                key = self._declaration_fact_dedup_key(fact)
+                if key in existing_alternative_keys:
+                    continue
+                merged.alternatives.append(fact.model_copy(deep=True))
+                existing_alternative_keys.add(key)
+            merged.conflicts.extend(conflict.model_copy(deep=True) for conflict in declaration.conflicts)
 
         self._attach_declaration_conflicts(merged, merged.conflicts)
         return merged
+
+    @staticmethod
+    def _declaration_fact_dedup_key(fact: DeclarationFact) -> tuple[str, str, str]:
+        """Return a set-backed deduplication key for declaration alternatives."""
+
+        normalized = normalize_conflict_value(fact.key, fact.value)
+        source = fact.anchors[0].source_document if fact.anchors else ""
+        return fact.key, f"{normalized.kind}:{normalized.key}", source
 
     def _merge_fact_group_with_policy(
         self,
@@ -1763,11 +1812,7 @@ class DocumentReconciler:
         """Merge one declaration fact group with source-priority policy."""
 
         for field_name in type(target).model_fields:
-            candidates = [
-                incoming
-                for source in sources
-                if (incoming := getattr(source, field_name)) is not None
-            ]
+            candidates = [incoming for source in sources if (incoming := getattr(source, field_name)) is not None]
             if not candidates:
                 continue
             field_key = candidates[0].key
@@ -1778,9 +1823,7 @@ class DocumentReconciler:
             )
             if result.selected_fact is not None:
                 setattr(target, field_name, result.selected_fact)
-            declaration_bundle.alternatives.extend(
-                fact.model_copy(deep=True) for fact in result.rejected_alternatives
-            )
+            declaration_bundle.alternatives.extend(fact.model_copy(deep=True) for fact in result.rejected_alternatives)
             if result.conflict is not None:
                 declaration_bundle.conflicts.append(result.conflict)
 
@@ -1806,27 +1849,57 @@ class DocumentReconciler:
         conflicts: list[EvidenceConflict] = []
         for key, key_facts in by_key.items():
             values: dict[str, list[DeclarationFact]] = {}
+            missing_facts: list[DeclarationFact] = []
             for fact in key_facts:
-                normalized = str(fact.value).strip().casefold()
-                if normalized:
-                    values.setdefault(normalized, []).append(fact)
-            if len(values) <= 1:
+                normalized = normalize_conflict_value(key, fact.value)
+                if normalized.is_missing:
+                    missing_facts.append(fact)
+                    continue
+                values.setdefault(f"{normalized.kind}:{normalized.key}", []).append(fact)
+            has_missing_disagreement = bool(missing_facts) and bool(values) and any(fact.material for fact in key_facts)
+            if len(values) <= 1 and not has_missing_disagreement:
                 continue
-            display_values = [str(group[0].value) for group in values.values()]
-            provenance = [
-                anchor.to_provenance()
-                for fact in key_facts
-                for anchor in fact.anchors
-            ]
+            display_values = []
+            seen_display_values: set[str] = set()
+            if has_missing_disagreement:
+                display_values.append("<missing>")
+                seen_display_values.add("<missing>")
+            for group in values.values():
+                value = str(group[0].value)
+                if value in seen_display_values:
+                    continue
+                display_values.append(value)
+                seen_display_values.add(value)
+            provenance = [anchor.to_provenance() for fact in key_facts for anchor in fact.anchors]
+            source_values = self._source_value_summary_for_facts(key_facts)
+            conflict_kind = "missing_data_disagreement" if has_missing_disagreement else "value_disagreement"
             conflicts.append(
                 EvidenceConflict(
                     field_key=key,
                     values=display_values,
-                    explanation=f"Conflicting declaration values were extracted for {key}.",
+                    explanation=(
+                        f"{conflict_kind}: conflicting declaration values were extracted for {key}: {source_values}."
+                    ),
                     provenance=provenance,
                 )
             )
         return conflicts
+
+    @staticmethod
+    def _source_value_summary_for_facts(facts: list[DeclarationFact]) -> str:
+        """Return source filenames paired with declaration fact values."""
+
+        parts: list[str] = []
+        seen: set[tuple[str, str]] = set()
+        for fact in facts:
+            source = fact.anchors[0].source_document if fact.anchors else "unknown source"
+            value = "<missing>" if is_missing_value(fact.value) else str(fact.value)
+            key = (source, value)
+            if key in seen:
+                continue
+            seen.add(key)
+            parts.append(f"{source}: {value}")
+        return "; ".join(parts)
 
     def _attach_declaration_conflicts(
         self,
@@ -1894,11 +1967,7 @@ class DocumentReconciler:
             )
         records = document_records or ([document_record] if document_record else [])
         effective_primary = primary_record or next(
-            (
-                record
-                for record in records
-                if record.role == DocumentRole.PRIMARY_GOODS_INVOICE
-            ),
+            (record for record in records if record.role == DocumentRole.PRIMARY_GOODS_INVOICE),
             None,
         )
         if effective_primary is None:
@@ -1917,9 +1986,7 @@ class DocumentReconciler:
         for line in bundle.goods.lines:
             for fact in line.facts():
                 if fact.material:
-                    fact.missing_source_warnings.extend(
-                        warning.model_copy(deep=True) for warning in warnings
-                    )
+                    fact.missing_source_warnings.extend(warning.model_copy(deep=True) for warning in warnings)
 
     def _make_declaration_fact(
         self,
@@ -1976,11 +2043,7 @@ class DocumentReconciler:
 
         return {
             "raw_date": parse_result.raw_text,
-            "parsed_date": (
-                parse_result.parsed_date.isoformat()
-                if parse_result.parsed_date is not None
-                else None
-            ),
+            "parsed_date": (parse_result.parsed_date.isoformat() if parse_result.parsed_date is not None else None),
             "status": parse_result.status.value,
             "requires_confirmation": parse_result.requires_confirmation,
         }
@@ -2028,6 +2091,24 @@ class DocumentReconciler:
             requires_confirmation=fact.requires_confirmation,
             notes=fact.notes,
         )
+
+    @staticmethod
+    def _append_fact_note(existing: str, note: str) -> str:
+        """Append a reviewer note if it is not already present.
+
+        Args:
+            existing: Existing notes text.
+            note: Note to append.
+
+        Returns:
+            Combined notes text.
+        """
+
+        if not existing:
+            return note
+        if note in existing:
+            return existing
+        return f"{existing} {note}"
 
     def _candidate_fact(
         self,
@@ -2149,11 +2230,7 @@ class DocumentReconciler:
         weight_match = self._WEIGHT_RE.search(line)
         if weight_match:
             label = weight_match.group("label").casefold()
-            key = (
-                "gross_weight"
-                if any(term in label for term in ("gross", "brutto", "bruto"))
-                else "net_weight"
-            )
+            key = "gross_weight" if any(term in label for term in ("gross", "brutto", "bruto")) else "net_weight"
             return key, weight_match.group("amount"), weight_match.group("unit")
 
         if not self._line_has_any_label(
@@ -2205,10 +2282,7 @@ class DocumentReconciler:
         if candidate.value is not None:
             return f"{candidate.value} {candidate.currency}"
         excerpt = candidate.provenance[0].excerpt if candidate.provenance else ""
-        if any(
-            marker in excerpt.lower()
-            for marker in ("freight", "fracht", "transport", "превоз", "транспорт")
-        ):
+        if any(marker in excerpt.lower() for marker in ("freight", "fracht", "transport", "превоз", "транспорт")):
             return None
         return self._amount_text_from_line(excerpt)
 
@@ -2229,11 +2303,7 @@ class DocumentReconciler:
         if prefix_match:
             return self._normalize_currency_token(prefix_match.group("currency"))
         code_match = self._CURRENCY_CODE_RE.search(value)
-        return (
-            self._normalize_unpaired_currency_token(code_match.group("currency"))
-            if code_match
-            else None
-        )
+        return self._normalize_unpaired_currency_token(code_match.group("currency")) if code_match else None
 
     def _normalize_currency_token(self, token: str) -> str:
         """Normalize a currency code, symbol, or name to an ISO-like code."""
@@ -2285,10 +2355,12 @@ class DocumentReconciler:
         """Merge missing-information keys preserving first-seen order."""
 
         missing: list[str] = []
+        seen: set[str] = set()
         for bundle in bundles:
             for item in bundle.missing_information:
-                if item not in missing:
+                if item not in seen:
                     missing.append(item)
+                    seen.add(item)
         return missing
 
     def _detect_document_conflicts(
@@ -2301,11 +2373,7 @@ class DocumentReconciler:
         """Detect shipment-level document contradictions or review risks."""
 
         conflicts: list[EvidenceConflict] = []
-        commercial_records = [
-            record
-            for record in records
-            if record.role == DocumentRole.PRIMARY_GOODS_INVOICE
-        ]
+        commercial_records = [record for record in records if record.role == DocumentRole.PRIMARY_GOODS_INVOICE]
         if len(commercial_records) > 1:
             conflicts.append(
                 EvidenceConflict(
@@ -2315,9 +2383,7 @@ class DocumentReconciler:
                 )
             )
         support_goods = [
-            candidate
-            for candidate in all_goods
-            if candidate.source_document_type != DocumentType.COMMERCIAL_INVOICE
+            candidate for candidate in all_goods if candidate.source_document_type != DocumentType.COMMERCIAL_INVOICE
         ]
         commercial_goods = {
             candidate.description.casefold()
@@ -2334,10 +2400,7 @@ class DocumentReconciler:
                 EvidenceConflict(
                     field_key="goods.description",
                     values=unmatched_support_goods,
-                    explanation=(
-                        "Supporting documents mention goods not matched to the "
-                        "commercial invoice."
-                    ),
+                    explanation=("Supporting documents mention goods not matched to the commercial invoice."),
                 )
             )
         if not primary_record and merged_goods:
@@ -2345,9 +2408,7 @@ class DocumentReconciler:
                 EvidenceConflict(
                     field_key="document.primary_goods_document",
                     values=[candidate.description for candidate in merged_goods],
-                    explanation=(
-                        "Goods were detected, but no commercial goods invoice was identified."
-                    ),
+                    explanation=("Goods were detected, but no commercial goods invoice was identified."),
                 )
             )
         return conflicts
@@ -2485,7 +2546,7 @@ class DocumentReconciler:
                 header_aliases,
             ):
                 return stripped[:240]
-            if self._VEHICLE_LINE_RE.match(stripped):
+            if self._vehicle_goods_candidate_from_line(stripped) is not None:
                 return stripped[:240]
             if self._VIN_RE.search(stripped) and self._amount_text_from_line(stripped):
                 return stripped[:240]
@@ -2508,10 +2569,7 @@ class DocumentReconciler:
             group_aliases(language_codes, "freight_signals"),
         )
         has_freight = freight_match is not None
-        has_route = (
-            match_any_signal(normalized_text, group_aliases(language_codes, "route_signals"))
-            is not None
-        )
+        has_route = match_any_signal(normalized_text, group_aliases(language_codes, "route_signals")) is not None
         has_vehicle = (
             match_any_signal(
                 normalized_text,
@@ -2519,9 +2577,7 @@ class DocumentReconciler:
             )
             is not None
         )
-        commercial_score, commercial_evidence = (
-            self._commercial_invoice_signal_summary(normalized_text, language_codes)
-        )
+        commercial_score, commercial_evidence = self._commercial_invoice_signal_summary(normalized_text, language_codes)
         invoice_heading_match = match_any_signal(
             normalized_text,
             group_aliases(language_codes, "invoice_heading"),
@@ -2533,12 +2589,8 @@ class DocumentReconciler:
         has_product = self._line_has_any_label(
             normalized_text,
             line_item_aliases(language_codes, "description"),
-        ) or (
-            self._has_line_item_table_signal(normalized_text, language_codes)
-        )
-        has_commercial_invoice = commercial_score >= 5 or (
-            commercial_score >= 4 and has_product
-        )
+        ) or (self._has_line_item_table_signal(normalized_text, language_codes))
+        has_commercial_invoice = commercial_score >= 5 or (commercial_score >= 4 and has_product)
         bill_match = match_trade_token(
             normalized_text,
             group_aliases(language_codes, "bill_of_lading_signals"),
@@ -2585,18 +2637,14 @@ class DocumentReconciler:
             confidence = 0.82
             title = "Supplier declaration"
             matched_alias = supplier_match.alias if supplier_match else None
-            matched_span = (
-                (supplier_match.start, supplier_match.end) if supplier_match else None
-            )
+            matched_span = (supplier_match.start, supplier_match.end) if supplier_match else None
         elif has_origin_proof:
             document_type = DocumentType.PROOF_OF_ORIGIN
             role = DocumentRole.SUPPORTING_ORIGIN
             confidence = 0.82
             title = "Proof of origin"
             matched_alias = origin_match.alias if origin_match else None
-            matched_span = (
-                (origin_match.start, origin_match.end) if origin_match else None
-            )
+            matched_span = (origin_match.start, origin_match.end) if origin_match else None
         elif has_bill_of_lading:
             document_type = DocumentType.BILL_OF_LADING
             role = DocumentRole.SUPPORTING_TRANSPORT
@@ -2618,10 +2666,7 @@ class DocumentReconciler:
             title = "Air waybill"
             matched_alias = awb_match.alias if awb_match else None
             matched_span = (awb_match.start, awb_match.end) if awb_match else None
-        elif packing_match and (
-            invoice_heading_match is None
-            or packing_match.start < invoice_heading_match.start
-        ):
+        elif packing_match and (invoice_heading_match is None or packing_match.start < invoice_heading_match.start):
             document_type = DocumentType.PACKING_LIST
             role = DocumentRole.SUPPORTING_PACKING
             confidence = 0.82
@@ -2629,19 +2674,14 @@ class DocumentReconciler:
             matched_alias = packing_match.alias
             matched_span = (packing_match.start, packing_match.end)
         elif has_freight and (
-            has_route
-            or has_vehicle
-            or "transport invoice" in lower_text
-            or "freight invoice" in lower_text
+            has_route or has_vehicle or "transport invoice" in lower_text or "freight invoice" in lower_text
         ):
             document_type = DocumentType.FREIGHT_INVOICE
             role = DocumentRole.SUPPORTING_TRANSPORT
             confidence = 0.9 if has_product else 0.82
             title = "Freight invoice"
             matched_alias = freight_match.alias if freight_match else None
-            matched_span = (
-                (freight_match.start, freight_match.end) if freight_match else None
-            )
+            matched_span = (freight_match.start, freight_match.end) if freight_match else None
         elif has_commercial_invoice:
             document_type = DocumentType.COMMERCIAL_INVOICE
             role = DocumentRole.PRIMARY_GOODS_INVOICE
@@ -2738,9 +2778,7 @@ class DocumentReconciler:
             title=title,
             warnings=warnings,
             provenance=provenance,
-            detected_languages=[
-                language.language for language in language_context.detected_languages
-            ],
+            detected_languages=[language.language for language in language_context.detected_languages],
             language_confidence=language_context.language_confidence,
             applied_language_packs=list(language_codes),
             matched_alias=matched_alias,
@@ -2765,10 +2803,7 @@ class DocumentReconciler:
             if not self._line_has_any_label(line, freight_aliases):
                 continue
             for match in self._CURRENCY_RE.finditer(line):
-                amount = (
-                    f"{match.group('amount')} "
-                    f"{self._normalize_currency_token(match.group('currency'))}"
-                )
+                amount = f"{match.group('amount')} {self._normalize_currency_token(match.group('currency'))}"
                 if amount in seen:
                     continue
                 seen.add(amount)
@@ -2867,6 +2902,8 @@ class DocumentReconciler:
                 line_item_aliases(applied_language_codes, "description"),
             )
             if product_tail is not None:
+                if self._is_line_item_header_tail(product_tail, applied_language_codes):
+                    continue
                 description = self._clean_product_description(product_tail)
                 if description is not None:
                     append_candidate(
@@ -2885,11 +2922,37 @@ class DocumentReconciler:
                 value=value,
                 excerpt=line,
                 line_number=line_number,
-                confidence=0.84
-                if document_type == DocumentType.COMMERCIAL_INVOICE
-                else 0.72,
+                confidence=0.84 if document_type == DocumentType.COMMERCIAL_INVOICE else 0.72,
             )
         return candidates
+
+    def _is_line_item_header_tail(
+        self,
+        text: str,
+        language_codes: list[str],
+    ) -> bool:
+        """Return whether a product-label tail is only table header text."""
+
+        lowered = text.casefold()
+        header_terms = {
+            "vin",
+            "vehicle identification number",
+            "year",
+            "make",
+            "model",
+            "amount",
+            "година",
+            "марка",
+            "модел",
+            "сума",
+            "рама",
+            "шаси",
+        }
+        for header_name in ("quantity", "unit_price", "total_price"):
+            header_terms.update(alias.casefold() for alias in line_item_aliases(language_codes, header_name))
+        matches = sum(1 for term in header_terms if term and term in lowered)
+        has_value = self._amount_text_from_line(text) is not None
+        return matches >= 2 and not has_value
 
     def _extract_origin_evidence(
         self,
@@ -3119,21 +3182,96 @@ class DocumentReconciler:
     ) -> tuple[str, float | None] | None:
         """Extract a vehicle goods candidate from an invoice table row."""
 
-        match = self._VEHICLE_LINE_RE.match(line.strip())
-        if not match:
+        stripped = re.sub(r"\s+", " ", line).strip()
+        vin_match = self._VIN_RE.search(stripped)
+        if not vin_match:
             return None
 
-        details = re.sub(r"\s+", " ", match.group("details")).strip(" ,.;:-")
-        description_parts = [
-            match.group("make"),
-            match.group("model"),
-            match.group("year"),
-        ]
-        if details:
-            description_parts.append(details)
-        description = " ".join(description_parts)
-        value = self._parse_decimal_amount(match.group("amount"))
+        year_match = self._vehicle_year_match(stripped, vin_match.span())
+        amount_match = self._vehicle_amount_match(
+            stripped,
+            ignored_spans=[
+                vin_match.span(),
+                year_match.span() if year_match else None,
+            ],
+        )
+        working = stripped
+        removal_spans = [vin_match.span()]
+        if year_match is not None:
+            removal_spans.append(year_match.span())
+        if amount_match is not None:
+            removal_spans.append(amount_match.span())
+        for start, end in sorted(removal_spans, reverse=True):
+            working = f"{working[:start]} {working[end:]}"
+        working = re.sub(r"^\s*\d+\s+", " ", working)
+        working = self._CURRENCY_CODE_RE.sub(" ", working)
+        working = re.sub(
+            r"\b(?:vin|vehicle\s+identification\s+number|year|make|model|"
+            r"details?|amount|сума|година|марка|модел|вин|рама|шаси)\b",
+            " ",
+            working,
+            flags=re.IGNORECASE,
+        )
+        description_tail = re.sub(r"\s+", " ", working).strip(" ,.;:-")
+        description_tail = self._clean_product_description(description_tail)
+        if description_tail is None:
+            return None
+
+        year = year_match.group(0) if year_match else None
+        if year:
+            tokens = description_tail.split()
+            if year not in tokens:
+                if len(tokens) >= 2:
+                    description = " ".join([tokens[0], tokens[1], year, *tokens[2:]])
+                else:
+                    description = f"{description_tail} {year}"
+            else:
+                description = description_tail
+        else:
+            description = description_tail
+        value = self._parse_decimal_amount(amount_match.group(0)) if amount_match is not None else None
         return description, value
+
+    def _vehicle_year_match(
+        self,
+        line: str,
+        vin_span: tuple[int, int],
+    ) -> re.Match[str] | None:
+        """Return a model year match that is outside the VIN span."""
+
+        for match in re.finditer(r"\b(?:19|20)\d{2}\b", line):
+            if self._spans_overlap(match.span(), vin_span):
+                continue
+            return match
+        return None
+
+    def _vehicle_amount_match(
+        self,
+        line: str,
+        *,
+        ignored_spans: list[tuple[int, int] | None],
+    ) -> re.Match[str] | None:
+        """Return the rightmost vehicle amount outside VIN/year spans."""
+
+        ignored = [span for span in ignored_spans if span is not None]
+        candidates: list[re.Match[str]] = []
+        for match in re.finditer(self._AMOUNT_PATTERN, line):
+            span = match.span()
+            if span[0] == 0 and re.fullmatch(r"\d+", match.group(0)):
+                continue
+            if any(self._spans_overlap(span, ignored_span) for ignored_span in ignored):
+                continue
+            parsed = self._parse_decimal_amount(match.group(0))
+            if parsed is None:
+                continue
+            candidates.append(match)
+        return candidates[-1] if candidates else None
+
+    @staticmethod
+    def _spans_overlap(left: tuple[int, int], right: tuple[int, int]) -> bool:
+        """Return whether two string spans overlap."""
+
+        return left[0] < right[1] and right[0] < left[1]
 
     def _clean_product_description(self, raw_description: str) -> str | None:
         """Remove package/count/freight tails from a product row."""
@@ -3188,17 +3326,11 @@ class DocumentReconciler:
 
         suffix_match = self._CURRENCY_RE.search(line)
         if suffix_match:
-            return (
-                f"{suffix_match.group('amount')} "
-                f"{self._normalize_currency_token(suffix_match.group('currency'))}"
-            )
+            return f"{suffix_match.group('amount')} {self._normalize_currency_token(suffix_match.group('currency'))}"
 
         prefix_match = self._CURRENCY_PREFIX_RE.search(line)
         if prefix_match:
-            return (
-                f"{prefix_match.group('amount')} "
-                f"{self._normalize_currency_token(prefix_match.group('currency'))}"
-            )
+            return f"{prefix_match.group('amount')} {self._normalize_currency_token(prefix_match.group('currency'))}"
         return None
 
     def _parse_decimal_amount(self, value: str) -> float | None:
@@ -3212,11 +3344,7 @@ class DocumentReconciler:
                 normalized = normalized.replace(",", "")
         elif "," in normalized:
             decimal_part = normalized.rsplit(",", 1)[-1]
-            normalized = (
-                normalized.replace(",", ".")
-                if len(decimal_part) == 2
-                else normalized.replace(",", "")
-            )
+            normalized = normalized.replace(",", ".") if len(decimal_part) == 2 else normalized.replace(",", "")
         elif normalized.count(".") > 1:
             normalized = normalized.replace(".", "")
 
@@ -3335,11 +3463,7 @@ class DocumentReconciler:
         )
         wanted = from_aliases if direction == "from" else to_aliases
         wanted_keys = {value.casefold() for value in wanted}
-        aliases = [
-            alias
-            for alias in group_aliases(language_codes, "route_signals")
-            if alias.casefold() in wanted_keys
-        ]
+        aliases = [alias for alias in group_aliases(language_codes, "route_signals") if alias.casefold() in wanted_keys]
         aliases.extend(wanted)
         return list(dict.fromkeys(aliases))
 
@@ -3366,8 +3490,7 @@ class DocumentReconciler:
         value_match = self._CURRENCY_RE.search(full_line)
         if value_match:
             component["value"] = (
-                f"{value_match.group('amount')} "
-                f"{self._normalize_currency_token(value_match.group('currency'))}"
+                f"{value_match.group('amount')} {self._normalize_currency_token(value_match.group('currency'))}"
             )
         else:
             percent_match = re.search(r"\b\d+(?:[.,]\d+)?\s*%", full_line)

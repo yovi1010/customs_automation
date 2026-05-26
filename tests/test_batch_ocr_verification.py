@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from customs_assistant.batch.models import SupportingDocContext, UploadedInvoice
-from customs_assistant.batch.ocr import DocumentExtractor
+from customs_assistant.batch.ocr import DocumentExtractor, OcrResult
 from customs_assistant.batch.processor import merge_supporting_context
 from customs_assistant.core.config import get_settings
 
@@ -12,15 +12,18 @@ from customs_assistant.core.config import get_settings
 @pytest.fixture
 def mock_llm_provider():
     mock = MagicMock()
-    mock.generate = AsyncMock(return_value=json.dumps({
-        "invoice_date": "01-01-2023",
-        "items": [{"description": "Item 1", "value": 100, "currency": "EUR"}]
-    }))
-    mock.generate_with_image = AsyncMock(return_value=json.dumps({
-        "invoice_date": "01-01-2023",
-        "items": [{"description": "Item 1", "value": 100, "currency": "EUR"}]
-    }))
+    mock.generate = AsyncMock(
+        return_value=json.dumps(
+            {"invoice_date": "01-01-2023", "items": [{"description": "Item 1", "value": 100, "currency": "EUR"}]}
+        )
+    )
+    mock.generate_with_image = AsyncMock(
+        return_value=json.dumps(
+            {"invoice_date": "01-01-2023", "items": [{"description": "Item 1", "value": 100, "currency": "EUR"}]}
+        )
+    )
     return mock
+
 
 @pytest.mark.asyncio
 async def test_extract_items_ocr_verified_skips_extraction(mock_llm_provider):
@@ -32,25 +35,27 @@ async def test_extract_items_ocr_verified_skips_extraction(mock_llm_provider):
         file_type="pdf",
         raw_content=b"pdf content",
         additional_context="VERIFIED OCR TEXT",
-        ocr_verified=True
+        ocr_verified=True,
     )
 
-    with patch("customs_assistant.batch.ocr.get_llm_provider", return_value=mock_llm_provider), \
-         patch("customs_assistant.batch.ocr.get_valuation_config"):
-
-        items, invoice_date = await extractor.extract_items(invoice)
+    with (
+        patch("customs_assistant.batch.ocr.get_llm_provider", return_value=mock_llm_provider),
+        patch("customs_assistant.batch.ocr.get_valuation_config"),
+    ):
+        items, _invoice_date = await extractor.extract_items(invoice)
 
         assert len(items) == 1
         assert items[0]["description"] == "Item 1"
 
         # Verify provider.generate was called with the VERIFIED OCR TEXT
         mock_llm_provider.generate.assert_called_once()
-        args, kwargs = mock_llm_provider.generate.call_args
+        args, _kwargs = mock_llm_provider.generate.call_args
         prompt_sent = args[0]
         assert "VERIFIED OCR TEXT" in prompt_sent
         assert "Invoice Content:" in prompt_sent
         # It should NOT be injected as "Additional context from user" in this path
         assert "Additional context from user:" not in prompt_sent
+
 
 @pytest.mark.asyncio
 async def test_extract_items_not_ocr_verified_injects_context(mock_llm_provider):
@@ -62,28 +67,42 @@ async def test_extract_items_not_ocr_verified_injects_context(mock_llm_provider)
         file_type="pdf",
         raw_content=b"pdf content",
         additional_context="USER INSTRUCTIONS",
-        ocr_verified=False
+        ocr_verified=False,
     )
 
-    with patch("customs_assistant.batch.ocr.get_llm_provider", return_value=mock_llm_provider), \
-         patch("customs_assistant.batch.ocr.get_valuation_config"), \
-         patch.object(extractor, "_extract_pdf_text", return_value="EXTRACTED PDF TEXT") as mock_extract:
+    with (
+        patch(
+            "customs_assistant.batch.ocr.get_llm_provider",
+            return_value=mock_llm_provider,
+        ),
+        patch("customs_assistant.batch.ocr.get_valuation_config"),
+        patch.object(
+            extractor,
+            "_extract_pdf_text_result",
+            return_value=OcrResult(
+                text="EXTRACTED PDF TEXT",
+                source="pypdf",
+                provider="pypdf",
+                success=True,
+                attempts=1,
+            ),
+        ) as mock_extract,
+        patch("customs_assistant.batch.ocr.get_settings") as mock_settings,
+    ):
+        real_settings = get_settings()
+        mock_settings.return_value = real_settings
+        mock_settings.return_value.mistral_api_key = None
 
-        # Ensure Mistral OCR is not used for this test
-        with patch("customs_assistant.batch.ocr.get_settings") as mock_settings:
-            real_settings = get_settings()
-            mock_settings.return_value = real_settings
-            mock_settings.return_value.mistral_api_key = None
+        _items, _invoice_date = await extractor.extract_items(invoice)
 
-            items, invoice_date = await extractor.extract_items(invoice)
+        mock_extract.assert_called_once()
+        mock_llm_provider.generate.assert_called_once()
+        args, _kwargs = mock_llm_provider.generate.call_args
+        prompt_sent = args[0]
+        assert "EXTRACTED PDF TEXT" in prompt_sent
+        assert "USER INSTRUCTIONS" in prompt_sent
+        assert "Additional context from user:" in prompt_sent
 
-            mock_extract.assert_called_once()
-            mock_llm_provider.generate.assert_called_once()
-            args, kwargs = mock_llm_provider.generate.call_args
-            prompt_sent = args[0]
-            assert "EXTRACTED PDF TEXT" in prompt_sent
-            assert "USER INSTRUCTIONS" in prompt_sent
-            assert "Additional context from user:" in prompt_sent
 
 @pytest.mark.asyncio
 async def test_extract_items_image_not_ocr_verified_injects_context(mock_llm_provider):
@@ -95,16 +114,17 @@ async def test_extract_items_image_not_ocr_verified_injects_context(mock_llm_pro
         file_type="png",
         raw_content=b"image content",
         additional_context="USER INSTRUCTIONS",
-        ocr_verified=False
+        ocr_verified=False,
     )
 
-    with patch("customs_assistant.batch.ocr.get_llm_provider", return_value=mock_llm_provider), \
-         patch("customs_assistant.batch.ocr.get_valuation_config"):
-
-        items, invoice_date = await extractor.extract_items(invoice)
+    with (
+        patch("customs_assistant.batch.ocr.get_llm_provider", return_value=mock_llm_provider),
+        patch("customs_assistant.batch.ocr.get_valuation_config"),
+    ):
+        _items, _invoice_date = await extractor.extract_items(invoice)
 
         mock_llm_provider.generate_with_image.assert_called_once()
-        args, kwargs = mock_llm_provider.generate_with_image.call_args
+        args, _kwargs = mock_llm_provider.generate_with_image.call_args
         prompt_sent = args[0]
         assert "USER INSTRUCTIONS" in prompt_sent
         assert "Additional context from user:" in prompt_sent
@@ -115,10 +135,14 @@ async def test_transport_invoice_goods_descriptor_fallback():
     """Transport invoices can still provide classifiable goods descriptors."""
 
     provider = MagicMock()
-    provider.generate = AsyncMock(return_value=json.dumps({
-        "invoice_date": "12-03-2019",
-        "items": [],
-    }))
+    provider.generate = AsyncMock(
+        return_value=json.dumps(
+            {
+                "invoice_date": "12-03-2019",
+                "items": [],
+            }
+        )
+    )
     extractor = DocumentExtractor()
     transport_invoice_text = """
     <table>
@@ -137,8 +161,10 @@ async def test_transport_invoice_goods_descriptor_fallback():
         ocr_verified=True,
     )
 
-    with patch("customs_assistant.batch.ocr.get_llm_provider", return_value=provider), \
-         patch("customs_assistant.batch.ocr.get_valuation_config"):
+    with (
+        patch("customs_assistant.batch.ocr.get_llm_provider", return_value=provider),
+        patch("customs_assistant.batch.ocr.get_valuation_config"),
+    ):
         items, invoice_date = await extractor.extract_items(invoice)
 
     assert invoice_date.isoformat() == "2019-03-12"
@@ -155,10 +181,14 @@ async def test_rejected_transport_goods_candidate_is_not_reintroduced():
     """Reviewer-ignored support-doc goods candidates are excluded from fallback extraction."""
 
     provider = MagicMock()
-    provider.generate = AsyncMock(return_value=json.dumps({
-        "invoice_date": "12-03-2019",
-        "items": [],
-    }))
+    provider.generate = AsyncMock(
+        return_value=json.dumps(
+            {
+                "invoice_date": "12-03-2019",
+                "items": [],
+            }
+        )
+    )
     extractor = DocumentExtractor()
     verified_text = """
     === Verified Docs ===
@@ -180,8 +210,10 @@ async def test_rejected_transport_goods_candidate_is_not_reintroduced():
         ocr_verified=True,
     )
 
-    with patch("customs_assistant.batch.ocr.get_llm_provider", return_value=provider), \
-         patch("customs_assistant.batch.ocr.get_valuation_config"):
+    with (
+        patch("customs_assistant.batch.ocr.get_llm_provider", return_value=provider),
+        patch("customs_assistant.batch.ocr.get_valuation_config"),
+    ):
         items, _invoice_date = await extractor.extract_items(invoice)
 
     assert items == []
@@ -206,9 +238,7 @@ def test_deterministic_supporting_context_is_merged_with_llm_context():
         claimed_origin_country="Norway",
         country_of_dispatch="Norway",
         direct_transport_hint=True,
-        direct_transport_evidence=[
-            "Goods transported directly under a single transport document."
-        ],
+        direct_transport_evidence=["Goods transported directly under a single transport document."],
         raw_summary="Deterministic summary",
     )
 
@@ -219,7 +249,5 @@ def test_deterministic_supporting_context_is_merged_with_llm_context():
     assert merged.claimed_origin_country == "Norway"
     assert merged.country_of_dispatch == "Norway"
     assert merged.direct_transport_hint is True
-    assert merged.direct_transport_evidence == [
-        "Goods transported directly under a single transport document."
-    ]
+    assert merged.direct_transport_evidence == ["Goods transported directly under a single transport document."]
     assert merged.raw_summary.startswith("Deterministic summary")
