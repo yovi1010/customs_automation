@@ -19,6 +19,7 @@ from customs_assistant.core.models import (
     ValuationCascadeReview,
 )
 from customs_assistant.valuation.declaration_worksheet import DeclarationValuationLineWorksheet
+from customs_assistant.valuation.models import ProvisionalValuation
 
 
 class JobStatus(StrEnum):
@@ -416,6 +417,11 @@ class ProcessedLineItem(BaseModel):
     alternatives: list[Alternative] = Field(default_factory=list)
     ecj_rulings: list[ECJRuling] = Field(default_factory=list)  # AUDIT-008: Relevant ECJ court rulings
     classification_decision_id: str | None = None
+    classification_candidate_confirmed: bool = False
+    classification_confirmation_notes: str | None = None
+    reviewer_candidate_code: str | None = None
+    reviewer_candidate_description: str | None = None
+    reviewer_candidate_reasoning: str | None = None
     classification_model_provider: str | None = None
     classification_model_id: str | None = None
     classification_prompt_sha: str | None = None
@@ -487,6 +493,7 @@ class ProcessedLineItem(BaseModel):
     valuation_correlation_id: str | None = None
     valuation_cascade_review: ValuationCascadeReview | None = None
     declaration_valuation_worksheet: DeclarationValuationLineWorksheet | None = None
+    provisional_valuation: ProvisionalValuation | None = None
 
     # Declaration evidence lineage captured during document intake
     declaration_evidence_ids: list[str] = Field(default_factory=list)
@@ -545,6 +552,37 @@ class ProcessedLineItem(BaseModel):
         ) and RegulatoryReviewField.REVIEW_COMMENT not in fields:
             fields.append(RegulatoryReviewField.REVIEW_COMMENT)
         return _ordered_fields(fields)
+
+    def classification_confirmation_required(self) -> bool:
+        """Return whether candidate confirmation is required before approval.
+
+        Returns:
+            True when alternatives, low confidence, or clarification require a
+            reviewer to confirm the final candidate.
+        """
+
+        return bool(self.taric_code)
+
+    def classification_confirmation_complete(self) -> bool:
+        """Return whether the selected classification candidate is confirmed.
+
+        Returns:
+            True when no confirmation is required or a reviewer confirmed the
+            selected candidate.
+        """
+
+        if not self.classification_confirmation_required():
+            return True
+        return self.classification_candidate_confirmed
+
+    def missing_classification_confirmation(self) -> bool:
+        """Return whether classification confirmation blocks approval.
+
+        Returns:
+            True when candidate confirmation is required and missing.
+        """
+
+        return not self.classification_confirmation_complete()
 
     def regulatory_review_required(self) -> bool:
         """Return whether this item needs TARIC regulatory review before approval.

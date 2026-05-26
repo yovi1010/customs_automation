@@ -36,6 +36,7 @@ import base64
 import datetime
 import json
 import uuid
+from decimal import Decimal, InvalidOperation
 
 from fasthtml.common import *
 from starlette.datastructures import UploadFile
@@ -108,12 +109,18 @@ from customs_assistant.batch.document_intelligence import (
     DocumentTriageResult,
 )
 from customs_assistant.batch.models import (
+    BatchJob,
     REGULATORY_FIELD_LABELS,
     ItemStatus,
     JobStatus,
     ProcessedLineItem,
     SupportingDocContext,
     UploadedInvoice,
+)
+from customs_assistant.audit_pack import build_batch_audit_pack_export
+from customs_assistant.declaration.compliance import (
+    DeclarationComplianceProfile,
+    build_compliance_profile_from_taric_risks,
 )
 from customs_assistant.core.declaration_intake import (
     DeclarationEvidenceLineage,
@@ -122,7 +129,17 @@ from customs_assistant.core.declaration_intake import (
     declaration_upload_actor,
 )
 from customs_assistant.core.logging_config import setup_logging
-from customs_assistant.observability import build_operations_snapshot
+from customs_assistant.core.startup_diagnostics import build_startup_diagnostics_sync
+from customs_assistant.observability import (
+    BrokerWorkflowEvent,
+    BrokerWorkflowEventName,
+    BrokerWorkflowStep,
+    build_batch_review_feedback_event,
+    build_broker_workflow_event,
+    build_operations_snapshot,
+    emit_broker_workflow_event,
+)
+from customs_assistant.valuation.models import ProvisionalValuation
 
 
 # -- Session ID Initialization Hook --
@@ -144,6 +161,22 @@ async def set_lang_hook(session):
 log_file = setup_logging()
 logger = logging.getLogger(__name__)
 logger.info(f"Customs Assistant FastHTML starting - logs: {log_file}")
+
+
+def _log_startup_diagnostics() -> None:
+    """Emit startup diagnostics for optional declaration-readiness assets."""
+
+    try:
+        report = build_startup_diagnostics_sync()
+    except Exception as exc:
+        logger.warning("Startup diagnostics unavailable: %s", exc)
+        return
+    for message in report.messages():
+        log = logger.info if ": available" in message else logger.warning
+        log("Startup diagnostic: %s", message)
+
+
+_log_startup_diagnostics()
 
 # -- Header and Styling --
 # Include standard Bootstrap 5, Icons, and our custom styles
@@ -718,6 +751,17 @@ async def post(request, lang: str, session):
 @rt("/session/clear")
 async def post(session):
     session_id = session.get("session_id") or ""
+    queued_files = list(get_session_batch_files(session_id))
+    if queued_files:
+        _emit_broker_event(
+            build_broker_workflow_event(
+                event_name=BrokerWorkflowEventName.STEP_ABANDONED,
+                session_id=session_id,
+                upload_count=len(queued_files),
+                document_types=_batch_document_types(queued_files),
+                abandoned_step=BrokerWorkflowStep.UPLOAD,
+            )
+        )
     safe_delete(messages, session_id)
     import datetime
 
@@ -1668,6 +1712,243 @@ def _batch_file_is_ocr_supported(row: object) -> bool:
     return _batch_file_extension(row) in {"pdf", "png", "jpg", "jpeg"}
 
 
+def _emit_broker_event(event: BrokerWorkflowEvent) -> None:
+    """Emit broker workflow analytics without interrupting the UI path.
+
+    Args:
+        event: PII-safe analytics event.
+
+    Returns:
+        None.
+    """
+
+    try:
+        emit_broker_workflow_event(event)
+    except Exception as exc:
+        logger.warning("Broker workflow analytics event failed: %s", exc)
+
+
+def _batch_document_type(row: object) -> str:
+    """Return a PII-safe document type label for an uploaded file.
+
+    Args:
+        row: Batch file row.
+
+    Returns:
+        Normalized document type label.
+    """
+
+    source_type = str(_batch_row_value(row, "source_type", "") or "").strip()
+    if source_type:
+        return source_type
+    mime_type = _batch_file_mime_type(row).split("/", 1)[-1]
+    extension = _batch_file_extension(row)
+    return extension or mime_type or "unknown"
+
+
+def _batch_document_types(rows: list[object]) -> tuple[str, ...]:
+    """Return normalized document type labels for uploaded files.
+
+    Args:
+        rows: Batch file rows.
+
+    Returns:
+        Deduplicated document type labels.
+    """
+
+    values: list[str] = []
+    for row in rows:
+        value = _batch_document_type(row).strip().lower().replace(" ", "_")
+        if value and value not in values:
+            values.append(value)
+    return tuple(values)
+
+
+def _emit_upload_analytics(
+    *,
+    session_id: str,
+    files: list[object],
+    upload_count: int,
+    job_id: str | None = None,
+) -> None:
+    """Emit upload count and document-type events for broker discovery.
+
+    Args:
+        session_id: Current session identifier.
+        files: Current uploaded file rows.
+        upload_count: Number of files added or processed.
+        job_id: Optional batch job identifier.
+
+    Returns:
+        None.
+    """
+
+    if upload_count <= 0:
+        return
+    document_types = _batch_document_types(files)
+    _emit_broker_event(
+        build_broker_workflow_event(
+            event_name=BrokerWorkflowEventName.UPLOAD_COMPLETED,
+            job_id=job_id,
+            session_id=session_id,
+            upload_count=upload_count,
+            document_types=document_types,
+        )
+    )
+    if document_types:
+        _emit_broker_event(
+            build_broker_workflow_event(
+                event_name=BrokerWorkflowEventName.DOCUMENT_TYPES_DETECTED,
+                job_id=job_id,
+                session_id=session_id,
+                upload_count=len(files),
+                document_types=document_types,
+            )
+        )
+
+
+def _missing_fields_for_item(item: ProcessedLineItem) -> list[str]:
+    """Return PII-safe missing field keys for a processed batch item.
+
+    Args:
+        item: Batch line item.
+
+    Returns:
+        Missing field keys only, never values.
+    """
+
+    missing: list[str] = []
+    if not item.description:
+        missing.append("goods.description")
+    if not item.taric_code:
+        missing.append("classification.taric_code")
+    if item.missing_classification_confirmation():
+        missing.append("classification.confirmation")
+    if item.origin_country is None:
+        missing.append("origin.country")
+    if item.invoice_value is None:
+        missing.append("valuation.invoice_value")
+    if item.customs_value is None:
+        missing.append("valuation.customs_value")
+    missing.extend(f"regulatory.{field.value}" for field in item.missing_regulatory_review_fields())
+    return missing
+
+
+def _missing_fields_for_job(job: BatchJob) -> tuple[str, ...]:
+    """Return deduplicated missing declaration/review fields for a job.
+
+    Args:
+        job: Batch job to inspect.
+
+    Returns:
+        Missing field keys for analytics.
+    """
+
+    values: list[str] = []
+    for item in job.items:
+        values.extend(_missing_fields_for_item(item))
+    for profile in _compliance_profiles_for_job(job):
+        if profile.procedure_code is None or not profile.procedure_code.confirmed:
+            values.append("procedure.code")
+        values.extend(
+            f"screening.{screening.area.value}"
+            for screening in profile.screenings
+            if screening.blocks_filing
+        )
+        values.extend(
+            f"document_code.{code.code.lower()}"
+            for code in profile.document_codes
+            if code.required and not code.confirmed
+        )
+        values.extend(
+            f"box44.{entry.code.lower()}"
+            for entry in profile.additional_information
+            if entry.required and not entry.confirmed
+        )
+        if profile.vat_excise.blocks_filing:
+            values.append("vat_excise.review")
+    return tuple(dict.fromkeys(values))
+
+
+def _emit_first_draft_analytics(job: BatchJob, session_id: str | None) -> None:
+    """Emit first-draft timing and missing-field analytics.
+
+    Args:
+        job: Batch job reaching the review surface.
+        session_id: Current session identifier.
+
+    Returns:
+        None.
+    """
+
+    uploaded_at = job.upload_timestamp
+    now = datetime.datetime.now(uploaded_at.tzinfo) if uploaded_at.tzinfo else datetime.datetime.now()
+    elapsed_seconds = max((now - uploaded_at).total_seconds(), 0.0)
+    _emit_broker_event(
+        build_broker_workflow_event(
+            event_name=BrokerWorkflowEventName.FIRST_DRAFT_READY,
+            job_id=job.job_id,
+            session_id=session_id,
+            time_to_first_draft_seconds=elapsed_seconds,
+            metadata={"item_count": len(job.items), "job_status": job.status.value},
+        )
+    )
+    missing_fields = _missing_fields_for_job(job)
+    if missing_fields:
+        _emit_broker_event(
+            build_broker_workflow_event(
+                event_name=BrokerWorkflowEventName.MISSING_FIELD_OBSERVED,
+                job_id=job.job_id,
+                session_id=session_id,
+                missing_fields=missing_fields,
+            )
+        )
+
+
+def _emit_manual_correction_analytics(
+    *,
+    job_id: str,
+    fields: tuple[str, ...],
+    session_id: str | None = None,
+) -> None:
+    """Emit a manual correction event for broker workflow discovery.
+
+    Args:
+        job_id: Batch job identifier.
+        fields: PII-safe corrected field keys.
+        session_id: Optional session identifier.
+
+    Returns:
+        None.
+    """
+
+    _emit_broker_event(
+        build_broker_workflow_event(
+            event_name=BrokerWorkflowEventName.MANUAL_CORRECTION,
+            job_id=job_id,
+            session_id=session_id,
+            manual_correction_fields=fields,
+        )
+    )
+
+
+def _session_id_from_mapping(session: object | None) -> str | None:
+    """Return a session ID from a FastHTML session mapping.
+
+    Args:
+        session: Optional session mapping.
+
+    Returns:
+        Session identifier when available.
+    """
+
+    getter = getattr(session, "get", None)
+    if callable(getter):
+        value = getter("session_id")
+        return str(value) if value else None
+    return None
+
+
 async def _triage_ocr_text_for_file(
     row: object,
     text_data: str,
@@ -1782,6 +2063,7 @@ async def post(files: list[UploadFile], session):
         current_session_bytes = sum(len(f.get("content", b"")) for f in existing)
 
         upload_sequence = len(existing)
+        uploaded_count = 0
         for f in files:
             if f.filename:
                 upload_sequence += 1
@@ -1818,6 +2100,13 @@ async def post(files: list[UploadFile], session):
                     immutable_lineage_json=intake_record.lineage_json(),
                 )
                 existing.append({"filename": validated.filename, "content": validated.content})
+                uploaded_count += 1
+        if uploaded_count:
+            _emit_upload_analytics(
+                session_id=session_id,
+                files=list(get_session_batch_files(session_id)),
+                upload_count=uploaded_count,
+            )
         return FileQueueList(session_id=session_id)
     except Exception as e:
         user_msg, cid = friendly_error(e, extra_context="/batch/upload")
@@ -1834,6 +2123,15 @@ def delete(id: int, session):
     remaining = list(get_session_batch_files(session_id))
     if remaining and not any(f["is_primary"] for f in remaining):
         batch_files.update({"is_primary": True}, remaining[0]["id"])
+    if not remaining:
+        _emit_broker_event(
+            build_broker_workflow_event(
+                event_name=BrokerWorkflowEventName.STEP_ABANDONED,
+                session_id=session_id,
+                abandoned_step=BrokerWorkflowStep.UPLOAD,
+                metadata={"deleted_last_file": True},
+            )
+        )
     return FileQueueList(session_id=session_id)
 
 
@@ -1873,6 +2171,12 @@ async def post(request, session):
             invoice,
             origin_config=_batch_origin_config_from_form(form),
             language=get_lang(),
+        )
+        _emit_upload_analytics(
+            session_id=session_id,
+            files=files,
+            upload_count=len(files),
+            job_id=job_id,
         )
 
         # Replace the batch view content with the progress container
@@ -1972,6 +2276,12 @@ async def post(request, session):
     job_id = batch_processor.submit_job(
         invoice, origin_config=origin_config, language=get_lang()
     )
+    _emit_upload_analytics(
+        session_id=session_id,
+        files=files,
+        upload_count=len(files),
+        job_id=job_id,
+    )
     return UploadProgressContainer(job_id), Template(WorkflowHeader("review"))
 
 
@@ -2047,7 +2357,7 @@ def get(id: int, session):
 
 
 @rt("/batch/status/{job_id}")
-def get(job_id: str):
+def get(job_id: str, session=None):
     job = batch_processor.get_job(job_id)
     if not job:
         return UploadProgressContainer(
@@ -2058,6 +2368,7 @@ def get(job_id: str):
         )
 
     if job.status == JobStatus.COMPLETE:
+        _emit_first_draft_analytics(job, _session_id_from_mapping(session))
         return ProgressiveReviewTable(job_id, job)
     elif job.status == JobStatus.ERROR:
         return UploadProgressContainer(
@@ -2076,14 +2387,38 @@ def get(job_id: str):
 
 
 @rt("/batch/review/{job_id}")
-def get(job_id: str):
+def get(job_id: str, session=None):
     """Return the ReviewTable fragment for the job - now with progressive loading."""
 
     job = batch_processor.get_job(job_id)
     if not job:
         return ""
+    if job.status == JobStatus.COMPLETE:
+        _emit_first_draft_analytics(job, _session_id_from_mapping(session))
     # Use progressive loading which works for both processing and complete states
     return ProgressiveReviewTable(job_id, job)
+
+
+@rt("/batch/review/{job_id}/feedback")
+def post(
+    job_id: str,
+    session,
+    correction_note: str = "",
+    would_save_time: str = "unsure",
+):
+    """Capture optional broker workflow feedback after batch review."""
+
+    event = build_batch_review_feedback_event(
+        job_id=job_id,
+        correction_note=correction_note,
+        would_save_time=would_save_time if would_save_time in {"yes", "no", "unsure"} else "unsure",
+        session_id=session.get("session_id"),
+    )
+    _emit_broker_event(event)
+    return Div(
+        "Thanks. Feedback recorded for the broker workflow backlog.",
+        cls="alert alert-success py-2 px-3 mt-2 small",
+    )
 
 
 @rt("/batch/progress/{job_id}")
@@ -2256,12 +2591,52 @@ def _parse_review_bool(value: str | None) -> bool | None:
     return None
 
 
+def _parse_optional_decimal(value: str | None) -> Decimal | None:
+    """Normalize optional decimal form values."""
+
+    cleaned = _clean_optional_text(value)
+    if cleaned is None:
+        return None
+    try:
+        return Decimal(cleaned)
+    except InvalidOperation:
+        return None
+
+
+def _parse_optional_date(value: str | None) -> datetime.date | None:
+    """Normalize optional ISO date form values."""
+
+    cleaned = _clean_optional_text(value)
+    if cleaned is None:
+        return None
+    try:
+        return datetime.date.fromisoformat(cleaned)
+    except ValueError:
+        return None
+
+
+def _mark_classification_confirmed(item: ProcessedLineItem, note: str) -> None:
+    """Record explicit reviewer confirmation of the selected candidate."""
+
+    item.classification_candidate_confirmed = True
+    item.classification_confirmation_notes = note
+
+
 def _missing_regulatory_labels(item: ProcessedLineItem) -> str:
     """Render missing regulatory review fields for approval guards."""
     return ", ".join(
         REGULATORY_FIELD_LABELS[field]
         for field in item.missing_regulatory_review_fields()
     )
+
+
+def _approval_blocker_labels(item: ProcessedLineItem) -> str:
+    """Render all item approval blocker labels."""
+
+    labels = [_missing_regulatory_labels(item)] if item.missing_regulatory_review_fields() else []
+    if item.missing_classification_confirmation():
+        labels.append("Classification candidate confirmation")
+    return "; ".join(label for label in labels if label)
 
 
 @rt("/batch/item/{job_id}/approve-selected")
@@ -2285,12 +2660,12 @@ def post(job_id: str, approve_idx: list[str] | str | None = None):
     for i in indices:
         if 0 <= i < len(job.items):
             item = job.items[i]
-            if item.missing_regulatory_review_fields():
+            if item.missing_regulatory_review_fields() or item.missing_classification_confirmation():
                 logger.info(
-                    "Blocked batch bulk approval for job=%s idx=%s missing=%s",
+                    "Blocked batch bulk approval for job=%s idx=%s blockers=%s",
                     job_id,
                     i,
-                    _missing_regulatory_labels(item),
+                    _approval_blocker_labels(item),
                 )
                 continue
             item.approved = True
@@ -2312,12 +2687,12 @@ def post(job_id: str, idx: int):
 
     item = job.items[idx]
     missing_regulatory_fields = item.missing_regulatory_review_fields()
-    if missing_regulatory_fields:
+    if missing_regulatory_fields or item.missing_classification_confirmation():
         logger.info(
-            "Blocked batch item approval for job=%s idx=%s missing=%s",
+            "Blocked batch item approval for job=%s idx=%s blockers=%s",
             job_id,
             idx,
-            _missing_regulatory_labels(item),
+            _approval_blocker_labels(item),
         )
         return Div(
             ItemDetailPanel(
@@ -2346,7 +2721,7 @@ def post(job_id: str, idx: int):
 
 
 @rt("/batch/item/{job_id}/{idx}/regulatory-review")
-async def post(request, job_id: str, idx: int):
+async def post(request, job_id: str, idx: int, session=None):
     """Save TARIC regulatory reviewer fields for a batch item."""
     from fasthtml.common import Div, Tbody
 
@@ -2403,6 +2778,68 @@ async def post(request, job_id: str, idx: int):
         idx,
         item.regulatory_review_complete(),
     )
+    _emit_manual_correction_analytics(
+        job_id=job_id,
+        session_id=_session_id_from_mapping(session),
+        fields=(
+            "regulatory.manufacturer",
+            "regulatory.additional_taric_code",
+            "regulatory.proof_or_licence",
+            "regulatory.quota",
+            "regulatory.manual_signoff",
+        ),
+    )
+
+    return Div(
+        ItemDetailPanel(job_id, idx, item),
+        Tbody(
+            *_build_review_rows(job_id, job.items, active_idx=idx),
+            id="review-table-body",
+            hx_swap_oob="outerHTML:#review-table-body",
+        ),
+    )
+
+
+@rt("/batch/item/{job_id}/{idx}/provisional-valuation")
+async def post(request, job_id: str, idx: int, session=None):
+    """Save provisional customs valuation review fields for a batch item."""
+    from fasthtml.common import Div, Tbody
+
+    job = batch_processor.get_job(job_id)
+    if not job or idx < 0 or idx >= len(job.items):
+        return ""
+
+    form = await request.form()
+    item = job.items[idx]
+    reason = _clean_optional_text(_form_text(form, "provisional_reason"))
+    if reason:
+        item.provisional_valuation = ProvisionalValuation(
+            reason=reason,
+            expected_adjustment_type=(
+                _clean_optional_text(_form_text(form, "expected_adjustment_type"))
+                or "unknown"
+            ),
+            estimated_value_min=_parse_optional_decimal(_form_text(form, "estimated_value_min")),
+            estimated_value_max=_parse_optional_decimal(_form_text(form, "estimated_value_max")),
+            currency=(_clean_optional_text(_form_text(form, "provisional_currency")) or item.currency or "EUR").upper(),
+            follow_up_date=_parse_optional_date(_form_text(form, "follow_up_date")),
+            guarantee_required=_parse_review_bool(_form_text(form, "guarantee_required")) is True,
+            guarantee_amount=_parse_optional_decimal(_form_text(form, "guarantee_amount")),
+            supporting_evidence=[
+                value
+                for value in (
+                    _clean_optional_text(_form_text(form, "supporting_evidence")),
+                )
+                if value
+            ],
+            reviewer_confirmed=True,
+        )
+        logger.info("Marked valuation provisional for job=%s idx=%s", job_id, idx)
+        _emit_manual_correction_analytics(
+            job_id=job_id,
+            session_id=_session_id_from_mapping(session),
+            fields=("valuation.provisional",),
+        )
 
     return Div(
         ItemDetailPanel(job_id, idx, item),
@@ -2445,6 +2882,11 @@ def post(job_id: str, idx: int):
     item = job.items[idx]
     item.status = ItemStatus.REVIEWED
     item.reviewed_at = datetime.datetime.now()
+    _mark_classification_confirmed(item, "Reviewer marked the classification candidate reviewed.")
+    _emit_manual_correction_analytics(
+        job_id=job_id,
+        fields=("classification.confirmation",),
+    )
 
     return ItemDetailPanel(job_id, idx, item)
 
@@ -2462,6 +2904,11 @@ def post(job_id: str, idx: int):
     item.status = ItemStatus.REVIEWED
     item.reviewed_at = datetime.datetime.now()
     item.resolution_status = "resolved"
+    _mark_classification_confirmed(item, "Reviewer accepted the selected classification candidate as-is.")
+    _emit_manual_correction_analytics(
+        job_id=job_id,
+        fields=("classification.confirmation",),
+    )
 
     # Return detail panel + OOB table body update to sync resolved state
     return Div(
@@ -2487,7 +2934,14 @@ def post(job_id: str, idx: int):
 
 
 @rt("/batch/item/{job_id}/{idx}/submit-details")
-def post(job_id: str, idx: int, additional_details: str = ""):
+def post(
+    job_id: str,
+    idx: int,
+    additional_details: str = "",
+    reviewer_candidate_code: str = "",
+    reviewer_candidate_description: str = "",
+    reviewer_candidate_reasoning: str = "",
+):
     """Submit additional details and mark as resolved."""
     from fasthtml.common import Div, Tbody
 
@@ -2499,8 +2953,19 @@ def post(job_id: str, idx: int, additional_details: str = ""):
     item.status = ItemStatus.REVIEWED
     item.reviewed_at = datetime.datetime.now()
     item.resolution_status = "resolved"
+    _mark_classification_confirmed(item, "Reviewer supplied details and confirmed the selected classification candidate.")
     if additional_details:
         item.additional_details = additional_details
+    item.reviewer_candidate_code = _clean_optional_text(reviewer_candidate_code)
+    item.reviewer_candidate_description = _clean_optional_text(reviewer_candidate_description)
+    item.reviewer_candidate_reasoning = _clean_optional_text(reviewer_candidate_reasoning)
+    fields = ["classification.confirmation", "classification.additional_details"]
+    if item.reviewer_candidate_code:
+        fields.append("classification.reviewer_candidate")
+    _emit_manual_correction_analytics(
+        job_id=job_id,
+        fields=tuple(fields),
+    )
 
     # Return detail panel + OOB table body update to sync resolved state
     return Div(
@@ -2531,6 +2996,61 @@ def get(job_id: str):
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={
             "Content-Disposition": f'attachment; filename="results_{job_id}.xlsx"'
+        },
+    )
+
+
+def _compliance_profiles_for_job(job: BatchJob) -> list[DeclarationComplianceProfile]:
+    """Build declaration compliance profiles for a batch job."""
+
+    return [
+        build_compliance_profile_from_taric_risks(
+            line_id=f"decl-line-{item.line_number:03d}",
+            taric_code=item.taric_code or "",
+            risks=item.measure_risks,
+        )
+        for item in job.items
+    ]
+
+
+@rt("/batch/export/{job_id}/audit-pack")
+def get(job_id: str):
+    """PDF audit-pack export for one batch."""
+
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return PlainTextResponse("Job not found", status_code=404)
+
+    export = build_batch_audit_pack_export(
+        batch=job,
+        compliance_profiles=_compliance_profiles_for_job(job),
+    )
+    return Response(
+        content=export.pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="audit_pack_{job_id}.pdf"'
+        },
+    )
+
+
+@rt("/batch/export/{job_id}/audit-pack.json")
+def get(job_id: str):
+    """Structured JSON audit-pack export for one batch."""
+
+    job = batch_processor.get_job(job_id)
+    if not job:
+        return PlainTextResponse("Job not found", status_code=404)
+
+    export = build_batch_audit_pack_export(
+        batch=job,
+        compliance_profiles=_compliance_profiles_for_job(job),
+    )
+    return Response(
+        content=export.json_text,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="audit_pack_{job_id}.json"'
         },
     )
 

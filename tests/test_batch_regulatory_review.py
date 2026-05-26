@@ -176,6 +176,7 @@ def test_detail_panel_shows_only_required_regulatory_fields():
 
 def test_review_rows_guard_approval_checkbox_until_required_fields_are_complete():
     item = _quota_item()
+    item.classification_candidate_confirmed = True
     rows = _build_review_rows("job-rows", [item])
     row_html = to_xml(rows[0])
 
@@ -205,6 +206,7 @@ def test_approval_endpoint_blocks_until_regulatory_review_complete():
 
         batch_processor.clear_jobs()
         item = _quota_item()
+        item.classification_candidate_confirmed = True
         job = BatchJob(
             job_id="reg-review-guard",
             status=JobStatus.COMPLETE,

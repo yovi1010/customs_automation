@@ -39,6 +39,7 @@ from customs_assistant.batch.review_queue import (
     review_queue_issue_label,
     unassigned_owner_filter_value,
 )
+from customs_assistant.core.confidence import build_confidence_explanation
 from customs_assistant.core.config import get_config
 from customs_assistant.core.models import TaricAdditionalCode, TaricMeasureRisk
 
@@ -1285,6 +1286,10 @@ def _classification_workbench_data(item_data: dict[str, object]) -> dict[str, ob
         {
             "rank": 1,
             "taric_code": taric_code,
+            "duty_rate": item_data.get("duty_rate"),
+            "regulatory_exposure": _candidate_regulatory_exposure_text(item_data),
+            "bti_references": _string_list(item_data.get("bti_references")),
+            "ecj_references": _ecj_references_from_item_data(item_data),
             "additional_codes": _additional_codes_from_data(
                 item_data.get("additional_codes"),
                 item_data=item_data,
@@ -1312,6 +1317,32 @@ def _classification_workbench_data(item_data: dict[str, object]) -> dict[str, ob
                     "selected": False,
                 }
             )
+    reviewer_candidate_code = _text_value(item_data, "reviewer_candidate_code")
+    reviewer_candidate_description = _text_value(item_data, "reviewer_candidate_description")
+    reviewer_candidate_reasoning = _text_value(item_data, "reviewer_candidate_reasoning")
+    if reviewer_candidate_code:
+        candidates.append(
+            {
+                "rank": len(candidates) + 1,
+                "taric_code": reviewer_candidate_code,
+                "description": reviewer_candidate_description or "Reviewer-supplied classification candidate.",
+                "source": "reviewer_supplied",
+                "reasoning": reviewer_candidate_reasoning,
+                "selected": False,
+            }
+        )
+    elif len(candidates) > 1:
+        candidates.append(
+            {
+                "rank": len(candidates) + 1,
+                "taric_code": "",
+                "display_code": "Reviewer candidate pending",
+                "description": "Capture a reviewer-supplied candidate when the selected code or alternatives are not sufficient.",
+                "source": "reviewer_input",
+                "reasoning": "No reviewer-supplied candidate has been recorded yet.",
+                "selected": False,
+            }
+        )
 
     confidence = item_data.get("classification_confidence") or "medium"
     if hasattr(confidence, "value"):
@@ -1335,12 +1366,65 @@ def _classification_workbench_data(item_data: dict[str, object]) -> dict[str, ob
         "candidates": candidates,
         "confidence": str(confidence).lower(),
         "confidence_reasoning": _text_value(item_data, "confidence_reasoning"),
+        "confidence_explanation": build_confidence_explanation(
+            domain="classification",
+            label=str(confidence).lower(),
+            explanation=_text_value(item_data, "confidence_reasoning"),
+            downgrade_reasons=_string_list(item_data.get("missing_information")),
+            source="mixed",
+        ).model_dump(),
         "gir_reasoning": _text_value(item_data, "classification_reasoning"),
         "legal_notes": _string_list(item_data.get("legal_notes")),
         "ecj_references": _ecj_references_from_item_data(item_data),
         "review_actions": review_actions,
-        "can_advance_to_taric_enrichment": not review_actions,
+        "can_advance_to_taric_enrichment": not review_actions and not _classification_confirmation_missing_for_data(item_data),
     }
+
+
+def _candidate_regulatory_exposure_text(item_data: dict[str, object]) -> str:
+    """Return compact regulatory exposure text for a candidate."""
+
+    risks = _measure_risks_from_data(item_data.get("measure_risks"))
+    warnings = _string_list(item_data.get("regulatory_warnings"))
+    if risks:
+        categories = _dedupe_strings([str(risk.risk_category).replace("_", "/") for risk in risks])
+        return f"{len(risks)} exposure(s): {', '.join(categories)}"
+    if warnings:
+        return "; ".join(warnings[:2])
+    return "No regulatory exposure surfaced."
+
+
+def _classification_confirmation_missing_for_data(item_data: dict[str, object]) -> bool:
+    """Return whether candidate confirmation blocks item approval."""
+
+    confirmed = bool(item_data.get("classification_candidate_confirmed"))
+    if confirmed:
+        return False
+
+    raw_workbench = item_data.get("classification_workbench")
+    workbench = _item_to_dict(raw_workbench) if raw_workbench is not None else {}
+    if workbench:
+        confirmation = _item_to_dict(workbench.get("confirmation"))
+        if str(confirmation.get("status") or "").lower() == "confirmed":
+            return False
+
+    requires_confirmation = bool(item_data.get("taric_code"))
+    return requires_confirmation and not confirmed
+
+
+def _classification_confirmation_blocker_text(item_data: dict[str, object]) -> str:
+    """Return approval blocker text for missing classification confirmation."""
+
+    return "Classification candidate confirmation is required before declaration approval."
+
+
+def _dedupe_strings(values: list[str]) -> list[str]:
+    results: list[str] = []
+    for value in values:
+        text = value.strip()
+        if text and text not in results:
+            results.append(text)
+    return results
 
 
 def _ecj_references_from_item_data(item_data: dict[str, object]) -> list[str]:
@@ -1374,12 +1458,17 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
         for raw_candidate in candidates[:5]:
             candidate = _item_to_dict(raw_candidate)
             code = _text_value(candidate, "taric_code")
-            if not code:
+            display_code = code or _text_value(candidate, "display_code")
+            if not display_code:
                 continue
             selected = bool(candidate.get("selected"))
             candidate_additional_codes = _additional_codes_from_data(
                 candidate.get("additional_codes")
             )
+            duty_rate = _text_value(candidate, "duty_rate")
+            regulatory_exposure = _text_value(candidate, "regulatory_exposure")
+            bti_refs = _string_list(candidate.get("bti_references"))
+            ecj_refs = _string_list(candidate.get("ecj_references"))
             candidate_cards.append(
                 Div(
                     Div(
@@ -1388,7 +1477,7 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
                             style="font-size:12px; font-weight:600; color:#64748B;",
                         ),
                         Span(
-                            code,
+                            display_code,
                             style=(
                                 "font-family:'JetBrains Mono', monospace; font-size:13px; "
                                 "font-weight:600; color:#0F172A;"
@@ -1431,6 +1520,23 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
                     )
                     if _text_value(candidate, "reasoning")
                     else None,
+                    Div(
+                        Span("Duty", style="font-size:12px; font-weight:600; color:#64748B;"),
+                        Span(f"{duty_rate}%" if duty_rate else "Not surfaced", style="font-size:12px; color:#334155;"),
+                        style="display:flex; justify-content:space-between; gap:8px; margin-top:8px;",
+                    ),
+                    Div(
+                        Span("Regulatory exposure", style="font-size:12px; font-weight:600; color:#64748B;"),
+                        Span(regulatory_exposure or "No regulatory exposure surfaced.", style="font-size:12px; color:#334155; text-align:right;"),
+                        style="display:flex; justify-content:space-between; gap:8px; margin-top:4px;",
+                    ),
+                    Div(
+                        "BTI/ECJ evidence: "
+                        + "; ".join([*[f"BTI {ref}" for ref in bti_refs[:2]], *[f"ECJ {ref}" for ref in ecj_refs[:2]]]),
+                        style="font-size:12px; color:#64748B; margin-top:4px;",
+                    )
+                    if bti_refs or ecj_refs
+                    else None,
                     style="border:1px solid #E2E8F0; border-radius:8px; padding:12px; margin-bottom:8px;",
                 )
             )
@@ -1453,7 +1559,9 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
             )
 
     ready = bool(workbench.get("can_advance_to_taric_enrichment"))
+    confidence_explanation = _item_to_dict(workbench.get("confidence_explanation"))
     return Div(
+        Span("Classification Workbench", cls="visually-hidden"),
         Div(
             Span(
                 f"{str(workbench.get('confidence') or 'unknown').upper()} confidence",
@@ -1469,6 +1577,7 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
             ),
             style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;",
         ),
+        _confidence_explanation_panel(confidence_explanation),
         Div(*candidate_cards) if candidate_cards else P("No candidate codes available.", style="font-size:13px; color:#64748B;"),
         Div(
             Div("GIR reasoning", style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase;"),
@@ -1488,6 +1597,32 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
     )
 
 
+def _confidence_explanation_panel(explanation: dict[str, object]) -> object | None:
+    """Render standardized confidence meaning."""
+
+    if not explanation:
+        return None
+    downgrade_reasons = _string_list(explanation.get("downgrade_reasons"))
+    return Div(
+        Div(
+            Span("Confidence meaning", style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase;"),
+            Span(str(explanation.get("source") or "mixed").replace("_", " ").title(), style="font-size:12px; color:#334155;"),
+            style="display:flex; justify-content:space-between; gap:8px;",
+        ),
+        P(str(explanation.get("calibrated_meaning") or ""), style="font-size:13px; color:#334155; margin:4px 0;"),
+        P(str(explanation.get("explanation") or ""), style="font-size:12px; color:#64748B; margin:0 0 4px;")
+        if explanation.get("explanation")
+        else None,
+        Ul(
+            *[Li(reason, style="font-size:12px; color:#854D0E;") for reason in downgrade_reasons],
+            style="margin:4px 0 0; padding-left:18px;",
+        )
+        if downgrade_reasons
+        else None,
+        style="border:1px solid #E2E8F0; border-radius:8px; padding:12px; margin-bottom:12px;",
+    )
+
+
 def _classification_context_section(title: str, rows: list[str]) -> object:
     """Render a compact classification context list."""
 
@@ -1499,6 +1634,111 @@ def _classification_context_section(title: str, rows: list[str]) -> object:
         )
         if rows
         else P("No context surfaced.", style="font-size:13px; color:#64748B; margin:4px 0 0;"),
+        style="border-top:1px solid #F1F5F9; padding-top:12px; margin-top:12px;",
+    )
+
+
+def ProvisionalValuationPanel(
+    job_id: str,
+    idx: int,
+    item_data: dict[str, object],
+) -> object:
+    """Render provisional valuation status and reviewer controls."""
+
+    provisional = _item_to_dict(item_data.get("provisional_valuation"))
+    if provisional:
+        return Div(
+            Div("Provisional valuation", style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase;"),
+            P(str(provisional.get("reason") or ""), style="font-size:13px; color:#334155; margin:4px 0;"),
+            Div(
+                Span(f"Adjustment: {provisional.get('expected_adjustment_type') or 'unknown'}", style="font-size:12px; color:#475569;"),
+                Span(f"Follow-up: {provisional.get('follow_up_date') or 'not set'}", style="font-size:12px; color:#475569;"),
+                Span(f"Guarantee required: {provisional.get('guarantee_required')}", style="font-size:12px; color:#475569;"),
+                style="display:flex; flex-direction:column; gap:4px;",
+            ),
+            style="border-top:1px solid #F1F5F9; padding-top:12px; margin-top:12px;",
+        )
+
+    return Form(
+        Div("Provisional valuation", style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase;"),
+        Textarea(
+            name="provisional_reason",
+            rows="2",
+            placeholder="Reason, e.g. royalty true-up or transfer-pricing adjustment",
+            cls="form-control form-control-sm mt-2",
+            style="font-size:13px;",
+        ),
+        Div(
+            Select(
+                Option("Unknown adjustment", value="unknown"),
+                Option("Royalty", value="royalty"),
+                Option("True-up", value="true_up"),
+                Option("Post-import adjustment", value="post_import_adjustment"),
+                Option("Transfer pricing", value="transfer_pricing"),
+                name="expected_adjustment_type",
+                cls="form-select form-select-sm",
+                style="font-size:13px;",
+            ),
+            Input(
+                type="date",
+                name="follow_up_date",
+                cls="form-control form-control-sm",
+                style="font-size:13px;",
+            ),
+            style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;",
+        ),
+        Div(
+            Input(
+                name="estimated_value_min",
+                placeholder="Min value",
+                cls="form-control form-control-sm",
+                style="font-size:13px;",
+            ),
+            Input(
+                name="estimated_value_max",
+                placeholder="Max value",
+                cls="form-control form-control-sm",
+                style="font-size:13px;",
+            ),
+            Input(
+                name="provisional_currency",
+                placeholder="Currency",
+                value=str(item_data.get("currency") or "EUR"),
+                cls="form-control form-control-sm",
+                style="font-size:13px;",
+            ),
+            style="display:grid; grid-template-columns:1fr 1fr 0.7fr; gap:8px; margin-top:8px;",
+        ),
+        Div(
+            _boolean_review_select(
+                "guarantee_required",
+                f"guarantee-required-{job_id}-{idx}",
+                None,
+                "Guarantee required",
+                "No guarantee",
+            ),
+            Input(
+                name="guarantee_amount",
+                placeholder="Guarantee amount",
+                cls="form-control form-control-sm",
+                style="font-size:13px;",
+            ),
+            style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;",
+        ),
+        Input(
+            name="supporting_evidence",
+            placeholder="Evidence reference",
+            cls="form-control form-control-sm mt-2",
+            style="font-size:13px;",
+        ),
+        Button(
+            I(cls="bi bi-flag me-1"),
+            "Mark provisional",
+            type="submit",
+            cls="vibe-batch-action-btn vibe-batch-action-outline mt-2",
+        ),
+        hx_post=f"/batch/item/{job_id}/{idx}/provisional-valuation",
+        hx_target="#detail-panel-container",
         style="border-top:1px solid #F1F5F9; padding-top:12px; margin-top:12px;",
     )
 
@@ -1787,7 +2027,8 @@ def ItemDetailPanel(
     is_resolved = d.get("resolution_status") == "resolved"
     is_approved = d.get("approved", False)
     missing_regulatory_fields = _missing_regulatory_review_fields_for_data(d)
-    approval_blocked = bool(missing_regulatory_fields)
+    classification_confirmation_missing = _classification_confirmation_missing_for_data(d)
+    approval_blocked = bool(missing_regulatory_fields) or classification_confirmation_missing
     queue_row = build_review_queue_rows([d])[0]
     workflow_key, workflow_label = _workflow_state(d, queue_row)
     review_reasons = _review_reason_labels(d, queue_row)
@@ -1809,7 +2050,9 @@ def ItemDetailPanel(
     )
     approval_title = (
         f"{t('batch.complete_review_before_approval')}: {_field_labels(missing_regulatory_fields)}"
-        if approval_blocked
+        if missing_regulatory_fields
+        else _classification_confirmation_blocker_text(d)
+        if classification_confirmation_missing
         else ""
     )
 
@@ -1886,6 +2129,7 @@ def ItemDetailPanel(
             style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0;"
         ),
         valuation_cascade_review,
+        ProvisionalValuationPanel(job_id, idx, d),
         Div(
             Div(t("batch.regulatory_measures"), style="font-size:12px; font-weight:500; color:#64748B; text-transform:uppercase; margin-bottom:0.5rem;"),
             _regulatory_measure_risk_cards(measure_risks),
@@ -2054,6 +2298,8 @@ def ItemDetailPanel(
                             Span(
                                 _field_labels(missing_regulatory_fields)
                                 if missing_regulatory_fields
+                                else _classification_confirmation_blocker_text(d)
+                                if classification_confirmation_missing
                                 else t("batch.none_pending"),
                                 cls="vibe-detail-summary-value",
                             ),
@@ -2114,6 +2360,25 @@ def ItemDetailPanel(
                             placeholder=t("panel.add_details_placeholder"),
                             cls="vibe-batch-details-textarea",
                             rows="4",
+                        ),
+                        Input(
+                            name="reviewer_candidate_code",
+                            placeholder="Reviewer candidate TARIC code",
+                            cls="form-control form-control-sm mt-2",
+                            style="font-size:13px;",
+                        ),
+                        Input(
+                            name="reviewer_candidate_description",
+                            placeholder="Reviewer candidate description",
+                            cls="form-control form-control-sm mt-2",
+                            style="font-size:13px;",
+                        ),
+                        Textarea(
+                            name="reviewer_candidate_reasoning",
+                            placeholder="Why this reviewer candidate should be considered",
+                            cls="form-control form-control-sm mt-2",
+                            rows="2",
+                            style="font-size:13px;",
                         ),
                         Div(
                             Button(
@@ -2309,10 +2574,13 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
             is_approved = d.get("approved", False)
             missing_regulatory_fields = _missing_regulatory_review_fields_for_data(d)
             regulatory_status = _regulatory_review_status(d)
-            approval_blocked = bool(missing_regulatory_fields)
+            classification_confirmation_missing = _classification_confirmation_missing_for_data(d)
+            approval_blocked = bool(missing_regulatory_fields) or classification_confirmation_missing
             approval_guard_title = (
                 f"Approval blocked until completed: {_field_labels(missing_regulatory_fields)}"
-                if approval_blocked
+                if missing_regulatory_fields
+                else _classification_confirmation_blocker_text(d)
+                if classification_confirmation_missing
                 else ""
             )
 
@@ -2521,8 +2789,16 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
         else:
             conf = str(conf_value or "medium").lower()
         missing_regulatory_fields = _missing_regulatory_review_fields_for_data(d)
+        classification_confirmation_missing = _classification_confirmation_missing_for_data(d)
         workflow_key, workflow_label = _workflow_state(d, queue_row)
         reason_labels = _review_reason_labels(d, queue_row)
+        approval_missing = _field_labels(missing_regulatory_fields)
+        if classification_confirmation_missing:
+            approval_missing = (
+                f"{approval_missing}; {_classification_confirmation_blocker_text(d)}"
+                if approval_missing
+                else _classification_confirmation_blocker_text(d)
+            )
         row_data.append(
             {
                 "select": False,
@@ -2533,8 +2809,8 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
                 else (d.get("clarification") or d.get("clarification_needed") or ""),
                 "classification_confidence": conf,
                 "regulatory_review": _regulatory_review_status(d),
-                "approval_blocked": bool(missing_regulatory_fields),
-                "approval_missing": _field_labels(missing_regulatory_fields),
+                "approval_blocked": bool(missing_regulatory_fields) or classification_confirmation_missing,
+                "approval_missing": approval_missing,
                 "review_issue_keys": [issue.value for issue in queue_row.issue_keys],
                 "review_issue_labels": ", ".join(reason_labels),
                 "review_reason_labels": reason_labels,
@@ -3050,6 +3326,20 @@ def ReviewTable(
                                 t("batch.excel"),
                                 cls="vibe-batch-export-btn",
                                 href=f"/batch/export/{job_id}/excel",
+                                download=True,
+                            ),
+                            A(
+                                I(cls="bi bi-file-earmark-pdf me-1"),
+                                "Audit pack",
+                                cls="vibe-batch-export-btn",
+                                href=f"/batch/export/{job_id}/audit-pack",
+                                download=True,
+                            ),
+                            A(
+                                I(cls="bi bi-braces me-1"),
+                                "Audit JSON",
+                                cls="vibe-batch-export-btn",
+                                href=f"/batch/export/{job_id}/audit-pack.json",
                                 download=True,
                             ),
                             *(
@@ -4801,6 +5091,10 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         }};
     }}
 
+    function classificationConfirmationMissing(item) {{
+        return Boolean(item.taric_code) && !item.classification_candidate_confirmed;
+    }}
+
     function reviewQueueState(item, regulatoryState) {{
         const issues = [];
         const labels = [];
@@ -4812,6 +5106,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         }}
         const confidence = String(item.classification_confidence || '').toLowerCase();
         if (confidence === 'low') addIssue('low_confidence', sseI18n.issue_low_confidence);
+        if (classificationConfirmationMissing(item)) addIssue('classification_confirmation', 'Classification candidate confirmation');
         if (regulatoryState.blocked) addIssue('blocked_regulatory_risk', sseI18n.issue_regulatory_blocked);
         const missingText = (item.missing_information || []).join(' ').toLowerCase();
         if (
@@ -4884,6 +5179,8 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                 const rowNode = window.reviewGridApi.getRowNode(index.toString());
                 if (rowNode) {{
                     const regulatoryState = regulatoryReviewState(item);
+                    const classificationBlocked = classificationConfirmationMissing(item);
+                    const approvalMissing = [regulatoryState.missing, classificationBlocked ? 'Classification candidate confirmation' : ''].filter(Boolean).join('; ');
                     const queueState = reviewQueueState(item, regulatoryState);
                     const workflowStateValue = workflowState(item, queueState);
                     const reviewReasons = reviewReasonLabels(item, queueState);
@@ -4895,8 +5192,8 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                         clarification: item.resolution_status === 'resolved' ? 'Resolved' : (item.clarification || item.clarification_needed || ''),
                         classification_confidence: (item.classification_confidence || 'medium').toLowerCase(),
                         regulatory_review: regulatoryState.status,
-                        approval_blocked: regulatoryState.blocked,
-                        approval_missing: regulatoryState.missing,
+                        approval_blocked: regulatoryState.blocked || classificationBlocked,
+                        approval_missing: approvalMissing,
                         review_issue_keys: queueState.issueKeys,
                         review_issue_labels: queueState.issueLabels,
                         review_reason_labels: reviewReasons,
@@ -5013,6 +5310,20 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                             hx_swap="outerHTML",
                             hx_include="[name='approve_idx']",
                         ) if not is_processing else None,
+                        A(
+                            I(cls="bi bi-file-earmark-pdf me-1"),
+                            "Audit pack",
+                            cls="vibe-batch-export-btn",
+                            href=f"/batch/export/{job_id}/audit-pack",
+                            download=True,
+                        ) if not is_processing else None,
+                        A(
+                            I(cls="bi bi-braces me-1"),
+                            "Audit JSON",
+                            cls="vibe-batch-export-btn",
+                            href=f"/batch/export/{job_id}/audit-pack.json",
+                            download=True,
+                        ) if not is_processing else None,
                         cls="summary-bar-right",
                     ),
                     cls="summary-bar",
@@ -5029,6 +5340,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             Div(id="detail-panel-container", style="display:none;"),
             cls="vibe-batch-review-layout",
         ),
+        BrokerFeedbackPrompt(job_id) if not is_processing and items else None,
         Script("""
             document.body.addEventListener('htmx:afterSwap', function(e) {
                 if (e.detail.target && e.detail.target.id === 'detail-panel-container') {
@@ -5041,6 +5353,42 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         sse_script if sse_script else None,
         cls="review-table-card animate-in workflow-content",
         id="review-table-container",
+    )
+
+
+def BrokerFeedbackPrompt(job_id: str) -> object:
+    """Render optional post-review broker feedback controls."""
+
+    return Form(
+        Div(
+            Div("Broker workflow feedback", cls="small fw-bold text-slate-700"),
+            Textarea(
+                name="correction_note",
+                rows="2",
+                placeholder="What did you need to correct?",
+                cls="form-control form-control-sm",
+                style="font-size:13px;",
+            ),
+            Select(
+                Option("Would this save time?", value="unsure"),
+                Option("Yes", value="yes"),
+                Option("No", value="no"),
+                name="would_save_time",
+                cls="form-select form-select-sm",
+                style="font-size:13px; max-width:220px;",
+            ),
+            Button(
+                I(cls="bi bi-send me-1"),
+                "Send feedback",
+                type="submit",
+                cls="vibe-batch-action-btn vibe-batch-action-outline",
+            ),
+            Div(id=f"broker-feedback-result-{job_id}"),
+            cls="d-flex flex-column gap-2 p-3 border-top bg-white",
+        ),
+        hx_post=f"/batch/review/{job_id}/feedback",
+        hx_target=f"#broker-feedback-result-{job_id}",
+        hx_swap="innerHTML",
     )
 
 
