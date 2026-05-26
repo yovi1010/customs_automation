@@ -18,6 +18,7 @@ from customs_assistant.core.models import (
 )
 from customs_assistant.origin.engine import OriginEngine
 from customs_assistant.origin.non_preferential_lite import (
+    ANNEX_22_01_CHAPTERS,
     _parse_non_pref_response,
     determine_non_preferential_origin,
 )
@@ -27,16 +28,18 @@ def _make_engine() -> OriginEngine:
     """Create an OriginEngine with LLM calls mocked."""
     mock_llm = AsyncMock()
     mock_llm.generate = AsyncMock(return_value="{}")
-    with patch("customs_assistant.origin.engine.get_llm_provider", return_value=mock_llm):
-        with patch("customs_assistant.origin.engine.get_origin_config") as mock_get_config:
-            mock_config = MagicMock()
-            mock_config.provider = MagicMock()
-            mock_config.provider.value = "mock"
-            mock_config.model = "mock-model"
-            mock_get_config.return_value = mock_config
-            with patch("customs_assistant.origin.engine.get_config") as mock_app_config:
-                mock_app_config.return_value.taric_version = "2026-01-01"
-                return OriginEngine()
+    with (
+        patch("customs_assistant.origin.engine.get_llm_provider", return_value=mock_llm),
+        patch("customs_assistant.origin.engine.get_origin_config") as mock_get_config,
+        patch("customs_assistant.origin.engine.get_config") as mock_app_config,
+    ):
+        mock_config = MagicMock()
+        mock_config.provider = MagicMock()
+        mock_config.provider.value = "mock"
+        mock_config.model = "mock-model"
+        mock_get_config.return_value = mock_config
+        mock_app_config.return_value.taric_version = "2026-01-01"
+        return OriginEngine()
 
 
 def _run(coro):
@@ -46,6 +49,22 @@ def _run(coro):
 
 class TestNonPreferentialOriginLite:
     """Test the non-preferential origin LLM assessment."""
+
+    def _covered_chapter_llm(self) -> AsyncMock:
+        """Return an LLM mock that attempts a high-confidence Art. 60 result."""
+        mock_llm = AsyncMock()
+        mock_llm.generate = AsyncMock(return_value="""{
+            "origin_country": "DE",
+            "origin_country_name": "Germany",
+            "rule_applied": "Art. 60 — last substantial processing",
+            "processing_assessment": "The final processing is substantial.",
+            "is_substantial": true,
+            "confidence": "high",
+            "confidence_reasoning": "The supplied manufacturing details are complete.",
+            "explanation": "Germany is the non-preferential origin.",
+            "art_61_check": "No minimal operation identified."
+        }""")
+        return mock_llm
 
     @pytest.mark.asyncio
     async def test_assembly_in_eu_of_chinese_components_returns_eu_or_china_with_explanation(
@@ -108,6 +127,95 @@ class TestNonPreferentialOriginLite:
         assert result.origin_country == "undetermined"
         assert result.confidence == "low"
         assert not result.is_substantial
+
+    @pytest.mark.asyncio
+    async def test_textile_chapter_62_requires_annex_list_rule_review(self) -> None:
+        """Textile chapters 50-63 require Annex 22-01 list-rule review."""
+        mock_llm = self._covered_chapter_llm()
+
+        with patch("customs_assistant.origin.non_preferential_lite.get_llm_provider", return_value=mock_llm):
+            result = await determine_non_preferential_origin(
+                product_description="Men's cotton trousers",
+                hs_code="6203420000",
+                manufacturing_description="Cutting and sewing in Germany from Chinese fabric.",
+                source_country="CN",
+            )
+
+        assert 62 in ANNEX_22_01_CHAPTERS
+        assert result.annex_22_01_check == "applicable_list_rule_required"
+        assert result.annex_22_01_warning is not None
+        assert result.manual_review_required is True
+        assert result.confidence == "medium"
+
+    @pytest.mark.asyncio
+    async def test_chapter_84_machinery_requires_annex_manual_review(self) -> None:
+        """Covered machinery chapters require manual review until rules are encoded."""
+        mock_llm = self._covered_chapter_llm()
+
+        with patch("customs_assistant.origin.non_preferential_lite.get_llm_provider", return_value=mock_llm):
+            result = await determine_non_preferential_origin(
+                product_description="Laptop computer",
+                hs_code="8471300000",
+                manufacturing_description="Final assembly and programming in Germany.",
+                source_country="CN",
+            )
+
+        assert result.annex_22_01_check == "applicable_list_rule_required"
+        assert result.manual_review_required is True
+        assert result.confidence != "high"
+
+    @pytest.mark.asyncio
+    async def test_chapter_95_toy_is_not_annex_22_01_covered(self) -> None:
+        """Non-covered chapters keep the previous Art. 60 behavior."""
+        mock_llm = self._covered_chapter_llm()
+
+        with patch("customs_assistant.origin.non_preferential_lite.get_llm_provider", return_value=mock_llm):
+            result = await determine_non_preferential_origin(
+                product_description="Plastic toy figure",
+                hs_code="9503000000",
+                manufacturing_description="Moulding and painting in Germany.",
+                source_country="CN",
+            )
+
+        assert result.annex_22_01_check == "not_applicable"
+        assert result.annex_22_01_warning is None
+        assert result.manual_review_required is False
+        assert result.confidence == "high"
+
+    @pytest.mark.asyncio
+    async def test_covered_chapter_high_confidence_allowed_after_manual_confirmation(self) -> None:
+        """Manual list-rule confirmation allows a checked Annex result."""
+        mock_llm = self._covered_chapter_llm()
+
+        with patch("customs_assistant.origin.non_preferential_lite.get_llm_provider", return_value=mock_llm):
+            result = await determine_non_preferential_origin(
+                product_description="Knitted garment",
+                hs_code="6109100000",
+                manufacturing_description="Knitting and sewing in Germany.",
+                source_country="CN",
+                annex_22_01_list_rule_checked=True,
+            )
+
+        assert result.annex_22_01_check == "applicable_list_rule_checked"
+        assert result.manual_review_required is False
+        assert result.confidence == "high"
+
+    @pytest.mark.asyncio
+    async def test_annex_warning_is_prepended_to_prompt_for_covered_chapter(self) -> None:
+        """Prompt snapshot: covered chapters prepend the Annex guardrail."""
+        mock_llm = self._covered_chapter_llm()
+
+        with patch("customs_assistant.origin.non_preferential_lite.get_llm_provider", return_value=mock_llm):
+            await determine_non_preferential_origin(
+                product_description="Women's jacket",
+                hs_code="6204330000",
+                manufacturing_description="Sewing in Germany.",
+                source_country="CN",
+            )
+
+        prompt = mock_llm.generate.await_args.kwargs["prompt"]
+        assert prompt.startswith("ANNEX 22-01 LIST-RULE GUARDRAIL")
+        assert "Annex 22-01 list rules apply to HS/CN chapter 62" in prompt
 
     @pytest.mark.asyncio
     async def test_llm_failure_returns_undetermined(self) -> None:
@@ -218,14 +326,52 @@ class TestNonPreferentialAlwaysRuns:
             proof_of_origin_available=True,
             direct_transport=True,
         )
-        with patch("customs_assistant.origin.engine.determine_non_preferential_origin", mock_np):
-            with patch.object(engine, "_resolve_agreement", return_value=("eu_korea", [])):
-                result = await engine._import_flow(request)
+        with (
+            patch("customs_assistant.origin.engine.determine_non_preferential_origin", mock_np),
+            patch.object(engine, "_resolve_agreement", return_value=("eu_korea", [])),
+        ):
+            result = await engine._import_flow(request)
 
         assert result.status == "preferential", f"Expected preferential, got {result.status}"
         assert result.non_preferential_result is not None
         assert result.non_preferential_result.origin_country == "DE"
         mock_np.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_preferential_status_is_independent_from_annex_warning(self) -> None:
+        """Preferential origin status is not downgraded by companion non-pref warning."""
+        engine = _make_engine()
+        mock_np = AsyncMock(return_value=NonPreferentialResult(
+            origin_country="DE",
+            origin_country_name="Germany",
+            rule_applied="Art. 60 — last substantial processing",
+            processing_assessment="Assembly in Germany qualifies as substantial.",
+            is_substantial=True,
+            confidence="medium",
+            confidence_reasoning="Annex 22-01 list rule must be checked.",
+            explanation="Non-preferential origin is preliminary pending Annex 22-01 review.",
+            art_61_check="Simple assembly not applicable.",
+            annex_22_01_check="applicable_list_rule_required",
+            annex_22_01_warning="Annex 22-01 list rules apply to HS/CN chapter 84.",
+            manual_review_required=True,
+        ))
+
+        request = OriginRequest(
+            trade_direction="import",
+            hs_code="8471300000",
+            partner_country="KR",
+            proof_of_origin_available=True,
+            direct_transport=True,
+        )
+        with (
+            patch("customs_assistant.origin.engine.determine_non_preferential_origin", mock_np),
+            patch.object(engine, "_resolve_agreement", return_value=("eu_korea", [])),
+        ):
+            result = await engine._import_flow(request)
+
+        assert result.status == "preferential"
+        assert result.non_preferential_result is not None
+        assert result.non_preferential_result.manual_review_required is True
 
     @pytest.mark.asyncio
     async def test_import_flow_preferential_indirect_transport_includes_np(self) -> None:
@@ -241,9 +387,11 @@ class TestNonPreferentialAlwaysRuns:
             proof_of_origin_available=True,
             direct_transport=False,
         )
-        with patch("customs_assistant.origin.engine.determine_non_preferential_origin", mock_np):
-            with patch.object(engine, "_resolve_agreement", return_value=("eu_korea", [])):
-                result = await engine._import_flow(request)
+        with (
+            patch("customs_assistant.origin.engine.determine_non_preferential_origin", mock_np),
+            patch.object(engine, "_resolve_agreement", return_value=("eu_korea", [])),
+        ):
+            result = await engine._import_flow(request)
 
         assert result.status == "preferential"
         assert result.non_preferential_result is not None
@@ -273,10 +421,17 @@ class TestNonPreferentialAlwaysRuns:
             consult_if_no_proof=True,
             manufacturing_description="Assembly in Korea",
         )
-        with patch("customs_assistant.origin.engine.determine_non_preferential_origin", mock_np):
-            with patch.object(engine, "_resolve_agreement", return_value=("eu_korea", [])):
-                with patch.object(engine, "query", new_callable=AsyncMock, return_value=mock_origin_result):
-                    result = await engine._import_flow(request)
+        with (
+            patch("customs_assistant.origin.engine.determine_non_preferential_origin", mock_np),
+            patch.object(engine, "_resolve_agreement", return_value=("eu_korea", [])),
+            patch.object(
+                engine,
+                "query",
+                new_callable=AsyncMock,
+                return_value=mock_origin_result,
+            ),
+        ):
+            result = await engine._import_flow(request)
 
         assert result.status == "preferential"
         assert result.non_preferential_result is not None
@@ -304,10 +459,17 @@ class TestNonPreferentialAlwaysRuns:
             proof_of_origin_available=True,
             manufacturing_description="Manufactured in EU",
         )
-        with patch("customs_assistant.origin.engine.determine_non_preferential_origin", mock_np):
-            with patch.object(engine, "_resolve_agreement", return_value=("eu_korea", [])):
-                with patch.object(engine, "query", new_callable=AsyncMock, return_value=mock_origin_result):
-                    result = await engine._export_flow(request)
+        with (
+            patch("customs_assistant.origin.engine.determine_non_preferential_origin", mock_np),
+            patch.object(engine, "_resolve_agreement", return_value=("eu_korea", [])),
+            patch.object(
+                engine,
+                "query",
+                new_callable=AsyncMock,
+                return_value=mock_origin_result,
+            ),
+        ):
+            result = await engine._export_flow(request)
 
         assert result.status == "preferential"
         assert result.non_preferential_result is not None

@@ -13,6 +13,7 @@ from customs_assistant.core.models import (
     BTIDecision,
     Citation,
     ClassificationResult,
+    ClassificationWarning,
     ConfidenceLevel,
     ECJRuling,
     ReviewFieldKey,
@@ -275,6 +276,7 @@ class ClassificationCandidateWorkbench(BaseModel):
     clarification_question: str | None = None
     legal_notes: list[str] = Field(default_factory=list)
     cn_notes: list[str] = Field(default_factory=list)
+    warnings: list[ClassificationWarning] = Field(default_factory=list)
     confirmation: CandidateConfirmation = Field(default_factory=CandidateConfirmation)
     requires_final_confirmation: bool = True
 
@@ -386,6 +388,8 @@ def build_candidate_workbench(
         clarification_question=result.clarification_question,
         legal_notes=list(result.legal_notes_used),
         cn_notes=_unique_note_set(candidate.cn_notes for candidate in comparisons),
+        warnings=list(result.classification_warnings),
+        requires_final_confirmation=True,
     )
 
 

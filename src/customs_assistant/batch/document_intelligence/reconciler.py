@@ -1,3 +1,4 @@
+# ruff: noqa: RUF001
 """Deterministic document reconciliation for batch ingestion.
 
 This module is the first constrained "document investigator" layer. It does not
@@ -29,6 +30,20 @@ from customs_assistant.batch.document_intelligence.models import (
     GoodsLineCandidate,
     TransportEvidence,
     ValuationEvidence,
+)
+from customs_assistant.batch.document_intelligence.signal_dictionaries import (
+    PartyRoleName,
+    combined_aliases,
+    group_aliases,
+    line_item_aliases,
+    match_any_signal,
+    match_trade_token,
+    normalize_language_codes,
+    party_aliases,
+)
+from customs_assistant.batch.language_detection import (
+    DocumentLanguageContext,
+    detect_document_languages,
 )
 from customs_assistant.batch.text_normalization import normalize_ocr_text
 from customs_assistant.batch.trade_dates import (
@@ -422,6 +437,12 @@ class DocumentReconciler:
         "auftragsnr",
         "von:",
         "nach:",
+        "транспорт",
+        "превоз",
+        "тегло",
+        "сума",
+        "от:",
+        "до:",
     )
     _PROOF_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ("EUR.1", re.compile(r"\bEUR\.?\s*1\b|movement certificate", re.IGNORECASE)),
@@ -461,32 +482,39 @@ class DocumentReconciler:
         """
 
         normalized_text = self.normalize_text(text_content)
+        language_context = detect_document_languages(normalized_text)
+        language_codes = language_context.applied_language_packs
         document_record = self._classify_document(
             normalized_text,
             filename=filename,
             source_type=source_type,
+            language_context=language_context,
         )
         freight_facts = self._extract_freight_amounts(
             normalized_text,
             filename=filename,
             source_type=source_type,
+            language_codes=language_codes,
         )
         goods_candidates = self._extract_goods_candidates(
             normalized_text,
             document_type=document_record.document_type,
             filename=filename,
             source_type=source_type,
+            language_codes=language_codes,
         )
         origin_evidence = self._extract_origin_evidence(
             normalized_text,
             filename=filename,
             source_type=source_type,
+            language_codes=language_codes,
         )
         transport_evidence = self._extract_transport_evidence(
             normalized_text,
             filename=filename,
             source_type=source_type,
             freight_facts=freight_facts,
+            language_codes=language_codes,
         )
 
         valuation_evidence = ValuationEvidence(freight_amounts=freight_facts)
@@ -499,6 +527,7 @@ class DocumentReconciler:
             valuation_evidence=valuation_evidence,
             origin_evidence=origin_evidence,
             transport_evidence=transport_evidence,
+            language_codes=language_codes,
         )
         if attach_missing_source_warnings:
             self._attach_missing_source_warnings(
@@ -848,6 +877,7 @@ class DocumentReconciler:
         valuation_evidence: ValuationEvidence,
         origin_evidence: DocumentOriginEvidence,
         transport_evidence: TransportEvidence,
+        language_codes: list[str] | None = None,
     ) -> DeclarationFactBundle:
         """Extract typed declaration facts from one normalized document.
 
@@ -866,6 +896,7 @@ class DocumentReconciler:
         """
 
         bundle = DeclarationFactBundle()
+        applied_language_codes = normalize_language_codes(language_codes or ["en"])
         for line_number, line in enumerate(normalized_text.splitlines(), 1):
             stripped = line.strip()
             if not stripped:
@@ -876,6 +907,7 @@ class DocumentReconciler:
                 filename=filename,
                 source_type=source_type,
                 line_number=line_number,
+                language_codes=applied_language_codes,
             )
 
         self._add_evidence_backed_declaration_facts(
@@ -897,16 +929,17 @@ class DocumentReconciler:
         filename: str,
         source_type: str,
         line_number: int,
+        language_codes: list[str],
     ) -> None:
         """Populate declaration facts from one OCR line."""
 
         lowered = line.lower()
-        invoice_number = self._INVOICE_NUMBER_RE.search(line)
-        if invoice_number and bundle.invoice.invoice_number is None:
+        invoice_number_value = self._invoice_number_from_line(line, language_codes)
+        if invoice_number_value and bundle.invoice.invoice_number is None:
             bundle.invoice.invoice_number = self._make_declaration_fact(
                 key="invoice.invoice_number",
                 category=DeclarationFactCategory.INVOICE,
-                value=invoice_number.group("value"),
+                value=invoice_number_value,
                 label="Invoice number",
                 filename=filename,
                 source_type=source_type,
@@ -927,10 +960,14 @@ class DocumentReconciler:
             TradeDocumentDateStatus.PARSED,
             TradeDocumentDateStatus.AMBIGUOUS,
         }
+        has_invoice_date_label = self._line_has_any_label(
+            line,
+            group_aliases(language_codes, "invoice_date_label"),
+        ) or ("invoice" in lowered and "date" in lowered)
         if (
             has_trade_date
             and bundle.invoice.invoice_date is None
-            and "invoice" in lowered
+            and has_invoice_date_label
         ):
             bundle.invoice.invoice_date = self._make_declaration_fact(
                 key="invoice.invoice_date",
@@ -980,6 +1017,7 @@ class DocumentReconciler:
             filename=filename,
             source_type=source_type,
             line_number=line_number,
+            language_codes=language_codes,
         )
         self._extract_country_declaration_facts(
             bundle,
@@ -987,6 +1025,7 @@ class DocumentReconciler:
             filename=filename,
             source_type=source_type,
             line_number=line_number,
+            language_codes=language_codes,
         )
         self._extract_package_declaration_facts(
             bundle,
@@ -994,6 +1033,7 @@ class DocumentReconciler:
             filename=filename,
             source_type=source_type,
             line_number=line_number,
+            language_codes=language_codes,
         )
         self._extract_transport_declaration_facts(
             bundle,
@@ -1001,6 +1041,7 @@ class DocumentReconciler:
             filename=filename,
             source_type=source_type,
             line_number=line_number,
+            language_codes=language_codes,
         )
         self._extract_invoice_amount_facts(
             bundle,
@@ -1008,6 +1049,7 @@ class DocumentReconciler:
             filename=filename,
             source_type=source_type,
             line_number=line_number,
+            language_codes=language_codes,
         )
         self._extract_incoterm_facts(
             bundle,
@@ -1032,21 +1074,23 @@ class DocumentReconciler:
         filename: str,
         source_type: str,
         line_number: int,
+        language_codes: list[str],
     ) -> None:
         """Extract party facts from labelled lines."""
 
-        party_labels: tuple[tuple[str, tuple[str, ...], str], ...] = (
-            ("seller", ("seller", "sold by", "supplier"), "Seller"),
-            ("buyer", ("buyer", "sold to"), "Buyer"),
-            ("exporter", ("exporter",), "Exporter"),
-            ("importer", ("importer",), "Importer"),
-            ("consignee", ("consignee",), "Consignee"),
-            ("shipper", ("shipper",), "Shipper"),
-            ("carrier", ("carrier", "forwarder"), "Carrier"),
+        party_labels: tuple[tuple[PartyRoleName, str], ...] = (
+            ("seller", "Seller"),
+            ("buyer", "Buyer"),
+            ("exporter", "Exporter"),
+            ("importer", "Importer"),
+            ("consignee", "Consignee"),
+            ("shipper", "Shipper"),
+            ("carrier", "Carrier"),
         )
-        for attr, labels, display_label in party_labels:
+        for attr, display_label in party_labels:
             if getattr(bundle.parties, attr) is not None:
                 continue
+            labels = party_aliases(language_codes, attr)
             value = self._extract_label_value(line, labels)
             if not value:
                 continue
@@ -1076,6 +1120,7 @@ class DocumentReconciler:
         filename: str,
         source_type: str,
         line_number: int,
+        language_codes: list[str],
     ) -> None:
         """Extract country facts from labelled lines."""
 
@@ -1088,6 +1133,8 @@ class DocumentReconciler:
                     "claimed origin",
                     "preferential origin",
                     "origin country",
+                    "държава на произход",
+                    "страна на произход",
                 ),
                 "Origin country",
             ),
@@ -1099,12 +1146,20 @@ class DocumentReconciler:
                     "dispatch from",
                     "shipped from",
                     "exported from",
+                    "държава на изпращане",
+                    "страна на изпращане",
                 ),
                 "Dispatch country",
             ),
             (
                 "destination_country",
-                ("destination country", "destination", "ship to country"),
+                (
+                    "destination country",
+                    "destination",
+                    "ship to country",
+                    "държава на местоназначение",
+                    "дестинация",
+                ),
                 "Destination country",
             ),
             ("seller_country", ("seller country",), "Seller country"),
@@ -1142,6 +1197,7 @@ class DocumentReconciler:
         filename: str,
         source_type: str,
         line_number: int,
+        language_codes: list[str],
     ) -> None:
         """Extract package and weight facts from one line."""
 
@@ -1179,10 +1235,10 @@ class DocumentReconciler:
                 requires_confirmation=True,
             )
 
-        weight_match = self._WEIGHT_RE.search(line)
-        if not weight_match:
+        weight_value = self._weight_value_from_line(line, language_codes)
+        if weight_value is None:
             return
-        key = "gross_weight" if "gross" in weight_match.group("label").lower() else "net_weight"
+        key, amount, unit = weight_value
         if getattr(bundle.packages, key) is not None:
             return
         setattr(
@@ -1191,7 +1247,7 @@ class DocumentReconciler:
             self._make_declaration_fact(
                 key=f"package.{key}",
                 category=DeclarationFactCategory.PACKAGE,
-                value=f"{weight_match.group('amount')} {weight_match.group('unit').upper()}",
+                value=f"{amount} {unit.upper()}",
                 label="Gross weight" if key == "gross_weight" else "Net weight",
                 filename=filename,
                 source_type=source_type,
@@ -1211,10 +1267,14 @@ class DocumentReconciler:
         filename: str,
         source_type: str,
         line_number: int,
+        language_codes: list[str],
     ) -> None:
         """Extract transport facts from one line."""
 
-        route_from = self._route_line_value(line, ("von", "from"))
+        route_from = self._route_line_value(
+            line,
+            tuple(self._route_aliases_for_direction(language_codes, "from")),
+        )
         if route_from and bundle.transport.route_from is None:
             bundle.transport.route_from = self._make_declaration_fact(
                 key="transport.route_from",
@@ -1228,7 +1288,10 @@ class DocumentReconciler:
                 confidence=0.76,
                 material=True,
             )
-        route_to = self._route_line_value(line, ("nach", "to"))
+        route_to = self._route_line_value(
+            line,
+            tuple(self._route_aliases_for_direction(language_codes, "to")),
+        )
         if route_to and bundle.transport.route_to is None:
             bundle.transport.route_to = self._make_declaration_fact(
                 key="transport.route_to",
@@ -1242,7 +1305,7 @@ class DocumentReconciler:
                 confidence=0.76,
                 material=True,
             )
-        carrier = self._extract_label_value(line, ("carrier", "forwarder", "transporteur"))
+        carrier = self._extract_label_value(line, party_aliases(language_codes, "carrier"))
         if carrier and bundle.transport.carrier is None:
             bundle.transport.carrier = self._make_declaration_fact(
                 key="transport.carrier",
@@ -1308,11 +1371,11 @@ class DocumentReconciler:
         filename: str,
         source_type: str,
         line_number: int,
+        language_codes: list[str],
     ) -> None:
         """Extract invoice amount and currency facts."""
 
-        lowered = line.lower()
-        if any(marker in lowered for marker in ("freight", "fracht", "transport")):
+        if self._line_has_any_label(line, group_aliases(language_codes, "freight_signals")):
             return
         amount_text = self._amount_text_from_line(line)
         if not amount_text:
@@ -1320,17 +1383,18 @@ class DocumentReconciler:
         currency = self._currency_from_text(amount_text)
         if currency is None:
             return
-        is_goods_value = any(
-            marker in lowered
-            for marker in (
-                "goods value",
-                "line value",
-                "unit price",
-                "invoice value",
-                "amount",
-            )
+        is_goods_value = self._line_has_any_label(
+            line,
+            [
+                *group_aliases(language_codes, "goods_value_labels"),
+                *line_item_aliases(language_codes, "unit_price"),
+                *line_item_aliases(language_codes, "total_price"),
+            ],
         )
-        is_total = any(marker in lowered for marker in ("total", "invoice total", "amount due"))
+        is_total = self._line_has_any_label(
+            line,
+            group_aliases(language_codes, "total_labels"),
+        )
         if is_goods_value and bundle.invoice.goods_value is None:
             bundle.invoice.goods_value = self._make_declaration_fact(
                 key="invoice.goods_value",
@@ -2009,20 +2073,112 @@ class DocumentReconciler:
             confidence=provenance.confidence,
         )
 
-    def _extract_label_value(self, line: str, labels: tuple[str, ...]) -> str | None:
+    def _extract_label_value(self, line: str, labels: Sequence[str]) -> str | None:
         """Extract a value after one of several textual labels."""
 
-        for label in labels:
+        value = self._label_tail_from_line(line, labels)
+        return value[:160] if value else None
+
+    def _label_tail_from_line(self, line: str, labels: Sequence[str]) -> str | None:
+        """Extract text after a dictionary-backed label.
+
+        Args:
+            line: Source OCR line.
+            labels: Candidate labels.
+
+        Returns:
+            Cleaned text after the matched label, or None.
+        """
+
+        for label in sorted(labels, key=len, reverse=True):
             pattern = re.compile(
-                rf"\b{re.escape(label)}\b\s*(?:no\.?|number|nr\.?)?\s*[:#-]\s*(?P<value>.+)$",
+                rf"(?<![\w-]){re.escape(label)}(?![\w-])"
+                rf"\s*(?:no\.?|number|nr\.?|№|#)?\s*[:#№-]?\s*(?P<value>.+)$",
                 re.IGNORECASE,
             )
             match = pattern.search(line)
             if not match:
                 continue
             value = re.sub(r"\s+", " ", match.group("value")).strip(" ,.;:-")
-            return value[:160] if value else None
+            return value or None
         return None
+
+    def _line_has_any_label(self, line: str, labels: Sequence[str]) -> bool:
+        """Return whether a line contains any dictionary-backed label."""
+
+        return match_any_signal(line, labels) is not None
+
+    def _invoice_number_from_line(
+        self,
+        line: str,
+        language_codes: list[str],
+    ) -> str | None:
+        """Extract invoice number from multilingual invoice labels."""
+
+        invoice_number = self._INVOICE_NUMBER_RE.search(line)
+        if invoice_number:
+            return invoice_number.group("value")
+        value = self._label_tail_from_line(
+            line,
+            group_aliases(language_codes, "invoice_number_label"),
+        )
+        if not value:
+            return None
+        value = re.split(
+            r"(?<![\w-])"
+            r"(?:invoice|date|дата|datum|facture|fattura|factura|faktura)"
+            r"(?![\w-])",
+            value,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0]
+        match = re.search(
+            r"[A-Z\u0410-\u042F0-9][A-Z\u0410-\u042F0-9./-]{1,}",
+            value,
+            re.IGNORECASE,
+        )
+        return match.group(0).strip(" ,.;:-") if match else value[:80]
+
+    def _weight_value_from_line(
+        self,
+        line: str,
+        language_codes: list[str],
+    ) -> tuple[str, str, str] | None:
+        """Extract package weight key, amount, and unit from one line."""
+
+        weight_match = self._WEIGHT_RE.search(line)
+        if weight_match:
+            label = weight_match.group("label").casefold()
+            key = (
+                "gross_weight"
+                if any(term in label for term in ("gross", "brutto", "bruto"))
+                else "net_weight"
+            )
+            return key, weight_match.group("amount"), weight_match.group("unit")
+
+        if not self._line_has_any_label(
+            line,
+            group_aliases(language_codes, "weight_labels"),
+        ):
+            return None
+        amount_match = re.search(
+            r"(?P<amount>\d+(?:[.,]\d+)?)\s*"
+            r"(?P<unit>kg|kgs|kilograms?|t|tonnes?)\b",
+            line,
+            re.IGNORECASE,
+        )
+        if not amount_match:
+            return None
+        lower = line.casefold()
+        gross_aliases = line_item_aliases(language_codes, "gross_weight")
+        net_aliases = line_item_aliases(language_codes, "net_weight")
+        if any(alias.casefold() in lower for alias in gross_aliases):
+            key = "gross_weight"
+        elif any(alias.casefold() in lower for alias in net_aliases):
+            key = "net_weight"
+        else:
+            key = "gross_weight"
+        return key, amount_match.group("amount"), amount_match.group("unit")
 
     def _quantity_from_candidate(
         self,
@@ -2049,7 +2205,10 @@ class DocumentReconciler:
         if candidate.value is not None:
             return f"{candidate.value} {candidate.currency}"
         excerpt = candidate.provenance[0].excerpt if candidate.provenance else ""
-        if any(marker in excerpt.lower() for marker in ("freight", "fracht", "transport")):
+        if any(
+            marker in excerpt.lower()
+            for marker in ("freight", "fracht", "transport", "превоз", "транспорт")
+        ):
             return None
         return self._amount_text_from_line(excerpt)
 
@@ -2220,6 +2379,7 @@ class DocumentReconciler:
     def _commercial_invoice_signal_summary(
         self,
         normalized_text: str,
+        language_codes: list[str],
     ) -> tuple[int, list[str]]:
         """Score commercial invoice signals without relying on one exact phrase."""
 
@@ -2233,23 +2393,23 @@ class DocumentReconciler:
             if excerpt and excerpt not in evidence:
                 evidence.append(excerpt[:240])
 
-        heading = self._first_matching_pattern_line(
+        heading = self._first_matching_alias_line(
             normalized_text,
-            self._INVOICE_HEADING_RE,
+            group_aliases(language_codes, "invoice_heading"),
         )
         if heading:
             add(2, heading)
 
-        invoice_reference = self._first_matching_pattern_line(
+        invoice_reference = self._first_matching_invoice_number_line(
             normalized_text,
-            self._INVOICE_NUMBER_RE,
+            language_codes,
         )
         if invoice_reference:
             add(1, invoice_reference)
 
-        invoice_date = self._first_line_containing(
+        invoice_date = self._first_matching_alias_line(
             normalized_text,
-            ("invoice date", "date of invoice", "rechnung datum", "rechnungsdatum"),
+            group_aliases(language_codes, "invoice_date_label"),
         )
         if invoice_date:
             add(1, invoice_date)
@@ -2257,22 +2417,28 @@ class DocumentReconciler:
         party_line_count = sum(
             1
             for line in normalized_text.splitlines()
-            if self._INVOICE_PARTY_RE.search(line)
+            if any(
+                self._line_has_any_label(line, party_aliases(language_codes, role))
+                for role in ("seller", "buyer", "exporter", "importer", "consignee")
+            )
         )
         if party_line_count:
             add(
                 1 if party_line_count < 2 else 2,
-                self._first_matching_pattern_line(normalized_text, self._INVOICE_PARTY_RE),
+                self._first_matching_party_line(normalized_text, language_codes),
             )
 
-        total_line = self._first_matching_pattern_line(
+        total_line = self._first_matching_alias_line(
             normalized_text,
-            self._INVOICE_TOTAL_RE,
+            [
+                *group_aliases(language_codes, "total_labels"),
+                *group_aliases(language_codes, "goods_value_labels"),
+            ],
         )
         if total_line:
             add(2, total_line)
 
-        item_line = self._first_line_item_signal(normalized_text)
+        item_line = self._first_line_item_signal(normalized_text, language_codes)
         if item_line:
             add(2, item_line)
 
@@ -2282,19 +2448,42 @@ class DocumentReconciler:
 
         return score, evidence
 
-    def _has_line_item_table_signal(self, normalized_text: str) -> bool:
+    def _has_line_item_table_signal(
+        self,
+        normalized_text: str,
+        language_codes: list[str] | None = None,
+    ) -> bool:
         """Return whether OCR text contains goods/item table structure."""
 
-        return self._first_line_item_signal(normalized_text) is not None
+        return (
+            self._first_line_item_signal(
+                normalized_text,
+                normalize_language_codes(language_codes or ["en"]),
+            )
+            is not None
+        )
 
-    def _first_line_item_signal(self, normalized_text: str) -> str | None:
+    def _first_line_item_signal(
+        self,
+        normalized_text: str,
+        language_codes: list[str],
+    ) -> str | None:
         """Return the first line that looks like a goods table or row."""
 
+        header_aliases = [
+            *line_item_aliases(language_codes, "description"),
+            *line_item_aliases(language_codes, "quantity"),
+            *line_item_aliases(language_codes, "unit_price"),
+            *line_item_aliases(language_codes, "total_price"),
+        ]
         for line in normalized_text.splitlines():
             stripped = line.strip()
             if not stripped:
                 continue
-            if self._LINE_ITEM_HEADER_RE.search(stripped):
+            if self._LINE_ITEM_HEADER_RE.search(stripped) or self._line_has_any_label(
+                stripped,
+                header_aliases,
+            ):
                 return stripped[:240]
             if self._VEHICLE_LINE_RE.match(stripped):
                 return stripped[:240]
@@ -2308,82 +2497,78 @@ class DocumentReconciler:
         *,
         filename: str,
         source_type: str,
+        language_context: DocumentLanguageContext,
     ) -> DocumentRecord:
         """Classify document type and role with deterministic signals."""
 
         lower_text = normalized_text.lower()
-        has_freight = any(
-            signal in lower_text
-            for signal in ("fracht", "freight", "transport invoice", "shipping invoice")
+        language_codes = language_context.applied_language_packs
+        freight_match = match_any_signal(
+            normalized_text,
+            group_aliases(language_codes, "freight_signals"),
         )
-        has_route = any(signal in lower_text for signal in ("von:", "nach:", "from:", "to:"))
-        has_vehicle = any(signal in lower_text for signal in ("lkw", "truck", "cmr"))
+        has_freight = freight_match is not None
+        has_route = (
+            match_any_signal(normalized_text, group_aliases(language_codes, "route_signals"))
+            is not None
+        )
+        has_vehicle = (
+            match_any_signal(
+                normalized_text,
+                group_aliases(language_codes, "vehicle_signals"),
+            )
+            is not None
+        )
         commercial_score, commercial_evidence = (
-            self._commercial_invoice_signal_summary(normalized_text)
+            self._commercial_invoice_signal_summary(normalized_text, language_codes)
         )
-        has_product = bool(self._PRODUCT_LABEL_RE.search(normalized_text)) or (
-            self._has_line_item_table_signal(normalized_text)
+        invoice_heading_match = match_any_signal(
+            normalized_text,
+            group_aliases(language_codes, "invoice_heading"),
+        )
+        packing_match = match_any_signal(
+            "\n".join(normalized_text.splitlines()[:6]),
+            group_aliases(language_codes, "packing_list_signals"),
+        )
+        has_product = self._line_has_any_label(
+            normalized_text,
+            line_item_aliases(language_codes, "description"),
+        ) or (
+            self._has_line_item_table_signal(normalized_text, language_codes)
         )
         has_commercial_invoice = commercial_score >= 5 or (
             commercial_score >= 4 and has_product
         )
-        has_bill_of_lading = any(
-            signal in lower_text
-            for signal in (
-                "bill of lading",
-                "ocean bill of lading",
-                " b/l ",
-                "port of loading",
-                "port of discharge",
-            )
+        bill_match = match_trade_token(
+            normalized_text,
+            group_aliases(language_codes, "bill_of_lading_signals"),
         )
-        has_cmr = any(
-            signal in lower_text
-            for signal in (
-                "cmr",
-                "internationaler frachtbrief",
-                "lettre de voiture",
-                "road consignment note",
-            )
+        has_bill_of_lading = bill_match is not None
+        cmr_match = match_trade_token(
+            normalized_text,
+            group_aliases(language_codes, "cmr_signals"),
         )
-        has_air_waybill = any(
-            signal in lower_text
-            for signal in ("air waybill", "airwaybill", " awb", "iata", "airport of departure")
+        has_cmr = cmr_match is not None
+        awb_match = match_trade_token(
+            normalized_text,
+            group_aliases(language_codes, "awb_signals"),
         )
-        has_packing_list = "packing list" in lower_text or any(
-            signal in filename.lower()
-            for signal in ("packing_list", "packing-list", "packinglist")
+        has_air_waybill = awb_match is not None
+        bom_match = match_trade_token(
+            normalized_text,
+            group_aliases(language_codes, "bom_signals"),
         )
-        has_bom = any(
-            signal in lower_text
-            for signal in (
-                "bill of materials",
-                "bom",
-                "component:",
-                "input material",
-            )
+        has_bom = bom_match is not None
+        supplier_match = match_any_signal(
+            normalized_text,
+            group_aliases(language_codes, "supplier_declaration_signals"),
         )
-        has_supplier_declaration = any(
-            signal in lower_text
-            for signal in (
-                "supplier declaration",
-                "supplier's declaration",
-                "long-term supplier",
-                "ltsd",
-            )
+        has_supplier_declaration = supplier_match is not None
+        origin_match = match_any_signal(
+            normalized_text,
+            group_aliases(language_codes, "proof_of_origin_signals"),
         )
-        has_origin_proof = any(
-            signal in lower_text
-            for signal in (
-                "eur.1",
-                "eur 1",
-                "eur-med",
-                "rex",
-                "statement on origin",
-                "certificate of origin",
-                "movement certificate",
-            )
-        )
+        has_origin_proof = origin_match is not None
         has_technical_sheet = any(
             signal in lower_text
             for signal in (
@@ -2399,26 +2584,50 @@ class DocumentReconciler:
             role = DocumentRole.SUPPORTING_ORIGIN
             confidence = 0.82
             title = "Supplier declaration"
+            matched_alias = supplier_match.alias if supplier_match else None
+            matched_span = (
+                (supplier_match.start, supplier_match.end) if supplier_match else None
+            )
         elif has_origin_proof:
             document_type = DocumentType.PROOF_OF_ORIGIN
             role = DocumentRole.SUPPORTING_ORIGIN
             confidence = 0.82
             title = "Proof of origin"
+            matched_alias = origin_match.alias if origin_match else None
+            matched_span = (
+                (origin_match.start, origin_match.end) if origin_match else None
+            )
         elif has_bill_of_lading:
             document_type = DocumentType.BILL_OF_LADING
             role = DocumentRole.SUPPORTING_TRANSPORT
             confidence = 0.86
             title = "Bill of lading"
+            matched_alias = bill_match.alias if bill_match else None
+            matched_span = (bill_match.start, bill_match.end) if bill_match else None
         elif has_cmr:
             document_type = DocumentType.CMR
             role = DocumentRole.SUPPORTING_TRANSPORT
             confidence = 0.86
             title = "CMR"
+            matched_alias = cmr_match.alias if cmr_match else None
+            matched_span = (cmr_match.start, cmr_match.end) if cmr_match else None
         elif has_air_waybill:
             document_type = DocumentType.AIR_WAYBILL
             role = DocumentRole.SUPPORTING_TRANSPORT
             confidence = 0.84
             title = "Air waybill"
+            matched_alias = awb_match.alias if awb_match else None
+            matched_span = (awb_match.start, awb_match.end) if awb_match else None
+        elif packing_match and (
+            invoice_heading_match is None
+            or packing_match.start < invoice_heading_match.start
+        ):
+            document_type = DocumentType.PACKING_LIST
+            role = DocumentRole.SUPPORTING_PACKING
+            confidence = 0.82
+            title = "Packing list"
+            matched_alias = packing_match.alias
+            matched_span = (packing_match.start, packing_match.end)
         elif has_freight and (
             has_route
             or has_vehicle
@@ -2429,36 +2638,52 @@ class DocumentReconciler:
             role = DocumentRole.SUPPORTING_TRANSPORT
             confidence = 0.9 if has_product else 0.82
             title = "Freight invoice"
-        elif has_packing_list:
-            document_type = DocumentType.PACKING_LIST
-            role = DocumentRole.SUPPORTING_PACKING
-            confidence = 0.82
-            title = "Packing list"
+            matched_alias = freight_match.alias if freight_match else None
+            matched_span = (
+                (freight_match.start, freight_match.end) if freight_match else None
+            )
         elif has_commercial_invoice:
             document_type = DocumentType.COMMERCIAL_INVOICE
             role = DocumentRole.PRIMARY_GOODS_INVOICE
             confidence = min(0.92, 0.68 + (commercial_score * 0.03))
             title = "Commercial invoice"
+            matched_alias = "commercial invoice signals"
+            matched_span = None
+        elif packing_match:
+            document_type = DocumentType.PACKING_LIST
+            role = DocumentRole.SUPPORTING_PACKING
+            confidence = 0.8
+            title = "Packing list"
+            matched_alias = packing_match.alias
+            matched_span = (packing_match.start, packing_match.end)
         elif has_bom:
             document_type = DocumentType.BILL_OF_MATERIALS
             role = DocumentRole.SUPPORTING_GOODS_DETAIL
             confidence = 0.8
             title = "Bill of materials"
+            matched_alias = bom_match.alias if bom_match else None
+            matched_span = (bom_match.start, bom_match.end) if bom_match else None
         elif has_technical_sheet:
             document_type = DocumentType.TECHNICAL_SHEET
             role = DocumentRole.SUPPORTING_GOODS_DETAIL
             confidence = 0.74
             title = "Technical sheet"
+            matched_alias = "technical sheet"
+            matched_span = None
         elif "certificate" in lower_text:
             document_type = DocumentType.CERTIFICATE
             role = DocumentRole.UNKNOWN
             confidence = 0.64
             title = "Certificate"
+            matched_alias = "certificate"
+            matched_span = None
         else:
             document_type = DocumentType.UNKNOWN
             role = DocumentRole.UNKNOWN
             confidence = 0.45
             title = "Unknown document"
+            matched_alias = None
+            matched_span = None
 
         if document_type == DocumentType.COMMERCIAL_INVOICE and commercial_evidence:
             excerpt = commercial_evidence[0]
@@ -2466,19 +2691,18 @@ class DocumentReconciler:
             excerpt = self._first_matching_line(
                 normalized_text,
                 (
-                    "rechnung",
-                    "invoice",
-                    "fracht",
-                    "freight",
-                    "packing",
-                    "bill of lading",
-                    "port of loading",
-                    "cmr",
-                    "air waybill",
-                    "bom",
-                    "component",
-                    "supplier declaration",
-                    "eur.1",
+                    *combined_aliases(
+                        language_codes,
+                        "invoice_heading",
+                        "freight_signals",
+                        "packing_list_signals",
+                        "bill_of_lading_signals",
+                        "cmr_signals",
+                        "awb_signals",
+                        "bom_signals",
+                        "supplier_declaration_signals",
+                        "proof_of_origin_signals",
+                    ),
                     "certificate",
                     "technical",
                 ),
@@ -2514,6 +2738,13 @@ class DocumentReconciler:
             title=title,
             warnings=warnings,
             provenance=provenance,
+            detected_languages=[
+                language.language for language in language_context.detected_languages
+            ],
+            language_confidence=language_context.language_confidence,
+            applied_language_packs=list(language_codes),
+            matched_alias=matched_alias,
+            matched_alias_span=matched_span,
         )
 
     def _extract_freight_amounts(
@@ -2522,17 +2753,16 @@ class DocumentReconciler:
         *,
         filename: str,
         source_type: str,
+        language_codes: list[str] | None = None,
     ) -> list[EvidenceFact]:
         """Extract currency amounts as freight facts from freight-like lines."""
 
         facts: list[EvidenceFact] = []
         seen: set[str] = set()
+        applied_language_codes = normalize_language_codes(language_codes or ["en"])
+        freight_aliases = group_aliases(applied_language_codes, "freight_signals")
         for line_number, line in enumerate(normalized_text.splitlines(), 1):
-            lower_line = line.lower()
-            if not any(
-                marker in lower_line
-                for marker in ("fracht", "freight", "transport", "netto")
-            ):
+            if not self._line_has_any_label(line, freight_aliases):
                 continue
             for match in self._CURRENCY_RE.finditer(line):
                 amount = (
@@ -2572,12 +2802,14 @@ class DocumentReconciler:
         document_type: DocumentType,
         filename: str,
         source_type: str,
+        language_codes: list[str] | None = None,
     ) -> list[GoodsLineCandidate]:
         """Extract candidate goods descriptions from product-labelled rows."""
 
         candidates: list[GoodsLineCandidate] = []
         seen: set[str] = set()
         currency = self._first_currency(normalized_text)
+        applied_language_codes = normalize_language_codes(language_codes or ["en"])
 
         def append_candidate(
             *,
@@ -2630,9 +2862,12 @@ class DocumentReconciler:
             )
 
         for line_number, line in enumerate(normalized_text.splitlines(), 1):
-            match = self._PRODUCT_TAIL_RE.search(line)
-            if match:
-                description = self._clean_product_description(match.group("description"))
+            product_tail = self._label_tail_from_line(
+                line,
+                line_item_aliases(applied_language_codes, "description"),
+            )
+            if product_tail is not None:
+                description = self._clean_product_description(product_tail)
                 if description is not None:
                     append_candidate(
                         description=description,
@@ -2662,15 +2897,21 @@ class DocumentReconciler:
         *,
         filename: str,
         source_type: str,
+        language_codes: list[str] | None = None,
     ) -> DocumentOriginEvidence:
         """Extract origin proof, country, supplier, and BOM evidence."""
 
         evidence = DocumentOriginEvidence()
+        applied_language_codes = normalize_language_codes(language_codes or ["en"])
         for line_number, line in enumerate(normalized_text.splitlines(), 1):
             stripped = line.strip()
             if not stripped:
                 continue
             if evidence.proof_type is None:
+                origin_match = match_any_signal(
+                    stripped,
+                    group_aliases(applied_language_codes, "proof_of_origin_signals"),
+                )
                 for proof_type, pattern in self._PROOF_PATTERNS:
                     if pattern.search(stripped):
                         evidence.proof_type = self._make_fact(
@@ -2687,13 +2928,24 @@ class DocumentReconciler:
                             notes="Proof type detected from OCR text.",
                         )
                         break
+                if evidence.proof_type is None and origin_match is not None:
+                    evidence.proof_type = self._make_fact(
+                        key="origin.proof_type",
+                        value=origin_match.alias,
+                        label="Proof of origin",
+                        filename=filename,
+                        source_type=source_type,
+                        line=stripped,
+                        line_number=line_number,
+                        confidence=0.78,
+                        material=True,
+                        requires_confirmation=True,
+                        notes="Proof type detected from multilingual OCR text.",
+                    )
 
-            lowered = stripped.lower()
-            if evidence.supplier_declaration is None and (
-                "supplier declaration" in lowered
-                or "supplier's declaration" in lowered
-                or "long-term supplier" in lowered
-                or "ltsd" in lowered
+            if evidence.supplier_declaration is None and self._line_has_any_label(
+                stripped,
+                group_aliases(applied_language_codes, "supplier_declaration_signals"),
             ):
                 evidence.supplier_declaration = self._make_fact(
                     key="origin.supplier_declaration",
@@ -2718,6 +2970,8 @@ class DocumentReconciler:
                         "claimed origin",
                         "preferential origin",
                         "origin country",
+                        "държава на произход",
+                        "страна на произход",
                     ),
                 )
                 if origin_value:
@@ -2744,6 +2998,8 @@ class DocumentReconciler:
                         "dispatch from",
                         "shipped from",
                         "exported from",
+                        "държава на изпращане",
+                        "страна на изпращане",
                     ),
                 )
                 if dispatch_value:
@@ -2762,8 +3018,13 @@ class DocumentReconciler:
                     )
 
             bom_match = self._BOM_LINE_RE.search(stripped)
-            if bom_match:
-                component = self._parse_bom_component(bom_match.group("text"), stripped)
+            bom_tail = self._label_tail_from_line(
+                stripped,
+                group_aliases(applied_language_codes, "bom_signals"),
+            )
+            if bom_match or bom_tail:
+                component_text = bom_match.group("text") if bom_match else bom_tail or ""
+                component = self._parse_bom_component(component_text, stripped)
                 if component:
                     evidence.bom_facts.append(
                         self._make_fact(
@@ -2790,15 +3051,20 @@ class DocumentReconciler:
         filename: str,
         source_type: str,
         freight_facts: list[EvidenceFact],
+        language_codes: list[str] | None = None,
     ) -> TransportEvidence:
         """Extract route and direct-transport evidence from OCR text."""
 
         evidence = TransportEvidence(freight_amounts=list(freight_facts))
+        applied_language_codes = normalize_language_codes(language_codes or ["en"])
         for line_number, line in enumerate(normalized_text.splitlines(), 1):
             stripped = line.strip()
             if not stripped:
                 continue
-            route_from = self._route_line_value(stripped, ("von", "from"))
+            route_from = self._route_line_value(
+                stripped,
+                tuple(self._route_aliases_for_direction(applied_language_codes, "from")),
+            )
             if route_from and evidence.route_from is None:
                 evidence.route_from = self._make_fact(
                     key="transport.route_from",
@@ -2812,7 +3078,10 @@ class DocumentReconciler:
                     material=False,
                     notes="Route origin found in OCR text.",
                 )
-            route_to = self._route_line_value(stripped, ("nach", "to"))
+            route_to = self._route_line_value(
+                stripped,
+                tuple(self._route_aliases_for_direction(applied_language_codes, "to")),
+            )
             if route_to and evidence.route_to is None:
                 evidence.route_to = self._make_fact(
                     key="transport.route_to",
@@ -2871,7 +3140,8 @@ class DocumentReconciler:
 
         description = re.sub(r"\s+", " ", raw_description).strip(" :-")
         description = re.sub(
-            r"\b(?:gewicht|weight|fracht|freight|betrag|amount|netto)\b.*$",
+            r"\b(?:gewicht|weight|fracht|freight|betrag|amount|netto)\b.*$|"
+            r"(?:тегло|транспорт|превоз|сума).*$",
             "",
             description,
             flags=re.IGNORECASE,
@@ -2907,7 +3177,7 @@ class DocumentReconciler:
             flags=re.IGNORECASE,
         ).strip(" :-")
 
-        if len(description) < 3 or not re.search(r"[A-Za-zÀ-ž]", description):
+        if len(description) < 3 or not any(char.isalpha() for char in description):
             return None
         if any(term in description.lower() for term in self._STOP_TERMS):
             return None
@@ -2995,7 +3265,7 @@ class DocumentReconciler:
     def _extract_country_line_value(
         self,
         line: str,
-        labels: tuple[str, ...],
+        labels: Sequence[str],
     ) -> str | None:
         """Extract a country-like value following one of the labels."""
 
@@ -3024,7 +3294,7 @@ class DocumentReconciler:
 
         for label in labels:
             pattern = re.compile(
-                rf"^\s*{re.escape(label)}\s*:\s*(?P<value>.+)$",
+                rf"^\s*{re.escape(label)}\s*[:#-]\s*(?P<value>.+)$",
                 re.IGNORECASE,
             )
             match = pattern.search(line)
@@ -3032,6 +3302,46 @@ class DocumentReconciler:
                 value = re.sub(r"\s+", " ", match.group("value")).strip(" ,.;:-")
                 return value[:160] if value else None
         return None
+
+    def _route_aliases_for_direction(
+        self,
+        language_codes: list[str],
+        direction: str,
+    ) -> list[str]:
+        """Return dictionary-backed route labels for origin or destination."""
+
+        from_aliases = (
+            "from",
+            "von",
+            "от",
+            "de",
+            "da",
+            "desde",
+            "de la",
+            "od",
+            "tól",
+            "από",
+        )
+        to_aliases = (
+            "to",
+            "nach",
+            "до",
+            "à",
+            "a",
+            "către",
+            "do",
+            "ig",
+            "προς",
+        )
+        wanted = from_aliases if direction == "from" else to_aliases
+        wanted_keys = {value.casefold() for value in wanted}
+        aliases = [
+            alias
+            for alias in group_aliases(language_codes, "route_signals")
+            if alias.casefold() in wanted_keys
+        ]
+        aliases.extend(wanted)
+        return list(dict.fromkeys(aliases))
 
     def _parse_bom_component(
         self,
@@ -3091,13 +3401,53 @@ class DocumentReconciler:
 
         return self._currency_from_text(normalized_text) or "EUR"
 
-    def _first_matching_line(self, normalized_text: str, needles: tuple[str, ...]) -> str:
+    def _first_matching_line(self, normalized_text: str, needles: Sequence[str]) -> str:
         """Return the first line containing any needle."""
 
         for line in normalized_text.splitlines():
-            if any(needle in line.lower() for needle in needles):
+            lowered = line.casefold()
+            if any(needle.casefold() in lowered for needle in needles):
                 return line.strip()[:240]
         return normalized_text[:240]
+
+    def _first_matching_alias_line(
+        self,
+        normalized_text: str,
+        aliases: Sequence[str],
+    ) -> str | None:
+        """Return the first line matching dictionary-backed aliases."""
+
+        for line in normalized_text.splitlines():
+            if self._line_has_any_label(line, aliases):
+                return line.strip()[:240]
+        return None
+
+    def _first_matching_invoice_number_line(
+        self,
+        normalized_text: str,
+        language_codes: list[str],
+    ) -> str | None:
+        """Return the first line containing a multilingual invoice number."""
+
+        for line in normalized_text.splitlines():
+            if self._invoice_number_from_line(line, language_codes):
+                return line.strip()[:240]
+        return None
+
+    def _first_matching_party_line(
+        self,
+        normalized_text: str,
+        language_codes: list[str],
+    ) -> str | None:
+        """Return the first line containing a core party label."""
+
+        for line in normalized_text.splitlines():
+            if any(
+                self._line_has_any_label(line, party_aliases(language_codes, role))
+                for role in ("seller", "buyer", "exporter", "importer", "consignee")
+            ):
+                return line.strip()[:240]
+        return None
 
     def _first_matching_pattern_line(
         self,

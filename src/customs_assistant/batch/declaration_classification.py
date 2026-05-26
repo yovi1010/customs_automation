@@ -458,6 +458,15 @@ def _review_actions(
                 reason=result.confidence_reasoning or "Classifier confidence is low.",
             )
         )
+    for warning in result.classification_warnings:
+        actions.append(
+            DeclarationClassificationReviewAction(
+                action_id=f"classification_warning_{warning.warning_type}",
+                label="Review classification warning",
+                reason=warning.message,
+                blocking=warning.severity in {"review_required", "blocked"},
+            )
+        )
     if line.hs_code and selected_code and not _codes_share_prefix(line.hs_code, selected_code):
         actions.append(
             DeclarationClassificationReviewAction(
@@ -510,6 +519,8 @@ def _bti_references(result: ClassificationResult) -> list[str]:
         label = decision.bti_reference
         if decision.issuing_country:
             label = f"{label} ({decision.issuing_country})"
+        if decision.binding_status:
+            label = f"{label} - {decision.binding_status.replace('_', ' ')}"
         references.append(label)
     return references
 

@@ -106,6 +106,28 @@ class DocumentTriageDecision(BaseModel):
     needs_human_review: bool = True
     rationale: str = ""
     source: str = "deterministic"
+    detected_languages: list[str] = Field(default_factory=list)
+    language_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    applied_language_packs: list[str] = Field(default_factory=list)
+    signal_explanation: "TriageSignalExplanation" = Field(
+        default_factory=lambda: TriageSignalExplanation()
+    )
+
+
+class TriageSignalExplanation(BaseModel):
+    """Deterministic document-family scoring explanation.
+
+    Args:
+        family_scores: Weighted score by document family.
+        primary_signals: High-confidence header/title/table signals.
+        secondary_signals: Lower-weight body signals.
+        escalation_reason: Reason LLM fallback is allowed, when present.
+    """
+
+    family_scores: dict[str, float] = Field(default_factory=dict)
+    primary_signals: list[str] = Field(default_factory=list)
+    secondary_signals: list[str] = Field(default_factory=list)
+    escalation_reason: str = ""
 
 
 class DocumentTriageGroup(BaseModel):
@@ -136,6 +158,10 @@ class DocumentTriageGroup(BaseModel):
     needs_human_review: bool = True
     rationale: str = ""
     source: str = "deterministic"
+    detected_languages: list[str] = Field(default_factory=list)
+    language_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    applied_language_packs: list[str] = Field(default_factory=list)
+    signal_explanation: TriageSignalExplanation = Field(default_factory=TriageSignalExplanation)
 
 
 class DocumentTriageResult(BaseModel):
@@ -196,6 +222,11 @@ class DocumentRecord(BaseModel):
     facts: list[EvidenceFact] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    detected_languages: list[str] = Field(default_factory=list)
+    language_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    applied_language_packs: list[str] = Field(default_factory=list)
+    matched_alias: str | None = None
+    matched_alias_span: tuple[int, int] | None = None
 
 
 class GoodsLineCandidate(BaseModel):

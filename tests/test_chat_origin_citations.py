@@ -75,6 +75,37 @@ def test_origin_state_renders_citations_and_non_preferential_result() -> None:
     assert "art. 60" in html
 
 
+def test_origin_state_renders_annex_22_01_warning_prominently() -> None:
+    """OriginState shows Annex 22-01 manual-review warning in the non-pref panel."""
+    html = to_xml(
+        OriginState(
+            {
+                "origin": {
+                    "hs_code": "620342",
+                    "agreement": "No agreement",
+                    "status": "likely_does_not_qualify",
+                    "confidence": "medium",
+                    "explanation": "Non-preferential origin applies.",
+                    "non_preferential_result": {
+                        "origin_country": "DE",
+                        "origin_country_name": "Germany",
+                        "rule_applied": "Art. 60 - last substantial processing",
+                        "confidence": "medium",
+                        "explanation": "Final processing takes place in Germany.",
+                        "annex_22_01_check": "applicable_list_rule_required",
+                        "annex_22_01_warning": "Annex 22-01 list rules apply to HS/CN chapter 62.",
+                        "manual_review_required": True,
+                    },
+                }
+            }
+        )
+    ).lower()
+
+    assert "annex 22-01 list-rule review required" in html
+    assert "annex 22-01 list rules apply" in html
+    assert "medium" in html
+
+
 def test_origin_state_renders_proof_transport_missing_and_coverage_banners() -> None:
     """OriginState shows optional origin workflow banners when data is present."""
     html = to_xml(

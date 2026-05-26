@@ -1,0 +1,963 @@
+# ruff: noqa: RUF001
+"""Shared multilingual customs-document signal dictionaries.
+
+The dictionaries in this module are intentionally deterministic and small.
+They provide launch-critical document labels and trade-document aliases for
+triage, reconciliation, and OCR fallback extraction without asking every
+language pack to scan every document.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Sequence  # noqa: TC003
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+SupportedLanguageCode = Literal[
+    "bg",
+    "en",
+    "de",
+    "fr",
+    "it",
+    "es",
+    "ro",
+    "pl",
+    "hr",
+    "cs",
+    "hu",
+    "el",
+]
+PartyRoleName = Literal[
+    "seller",
+    "buyer",
+    "exporter",
+    "importer",
+    "consignee",
+    "shipper",
+    "carrier",
+]
+LineItemHeaderName = Literal[
+    "description",
+    "quantity",
+    "unit_price",
+    "total_price",
+    "net_weight",
+    "gross_weight",
+]
+TopLevelSignalGroup = Literal[
+    "invoice_heading",
+    "invoice_number_label",
+    "invoice_date_label",
+    "total_labels",
+    "goods_value_labels",
+    "weight_labels",
+    "freight_signals",
+    "route_signals",
+    "vehicle_signals",
+    "cmr_signals",
+    "awb_signals",
+    "bill_of_lading_signals",
+    "packing_list_signals",
+    "proof_of_origin_signals",
+    "supplier_declaration_signals",
+    "bom_signals",
+]
+
+REQUIRED_LANGUAGE_CODES: tuple[SupportedLanguageCode, ...] = (
+    "bg",
+    "en",
+    "de",
+    "fr",
+    "it",
+    "es",
+    "ro",
+    "pl",
+    "hr",
+    "cs",
+    "hu",
+    "el",
+)
+REQUIRED_PARTY_ROLES: tuple[PartyRoleName, ...] = (
+    "seller",
+    "buyer",
+    "exporter",
+    "importer",
+    "consignee",
+    "shipper",
+    "carrier",
+)
+REQUIRED_LINE_ITEM_HEADERS: tuple[LineItemHeaderName, ...] = (
+    "description",
+    "quantity",
+    "unit_price",
+    "total_price",
+    "net_weight",
+    "gross_weight",
+)
+REQUIRED_TOP_LEVEL_GROUPS: tuple[TopLevelSignalGroup, ...] = (
+    "invoice_heading",
+    "invoice_number_label",
+    "invoice_date_label",
+    "total_labels",
+    "goods_value_labels",
+    "weight_labels",
+    "freight_signals",
+    "route_signals",
+    "vehicle_signals",
+    "cmr_signals",
+    "awb_signals",
+    "bill_of_lading_signals",
+    "packing_list_signals",
+    "proof_of_origin_signals",
+    "supplier_declaration_signals",
+    "bom_signals",
+)
+SHORT_TRADE_TOKENS = frozenset({"awb", "bl", "bom", "cmr"})
+
+
+class PartySignalLabels(BaseModel):
+    """Party-label aliases grouped by declaration role."""
+
+    model_config = ConfigDict(frozen=True)
+
+    seller: tuple[str, ...]
+    buyer: tuple[str, ...]
+    exporter: tuple[str, ...]
+    importer: tuple[str, ...]
+    consignee: tuple[str, ...]
+    shipper: tuple[str, ...]
+    carrier: tuple[str, ...]
+
+
+class LineItemHeaderSignals(BaseModel):
+    """Line-item header aliases grouped by logical field."""
+
+    model_config = ConfigDict(frozen=True)
+
+    description: tuple[str, ...]
+    quantity: tuple[str, ...]
+    unit_price: tuple[str, ...]
+    total_price: tuple[str, ...]
+    net_weight: tuple[str, ...]
+    gross_weight: tuple[str, ...]
+
+
+class SignalLanguagePack(BaseModel):
+    """A complete language pack of document-intelligence signals."""
+
+    model_config = ConfigDict(frozen=True)
+
+    language: SupportedLanguageCode
+    invoice_heading: tuple[str, ...]
+    invoice_number_label: tuple[str, ...]
+    invoice_date_label: tuple[str, ...]
+    party_labels: PartySignalLabels
+    total_labels: tuple[str, ...]
+    goods_value_labels: tuple[str, ...]
+    line_item_headers: LineItemHeaderSignals
+    weight_labels: tuple[str, ...]
+    freight_signals: tuple[str, ...]
+    route_signals: tuple[str, ...]
+    vehicle_signals: tuple[str, ...]
+    cmr_signals: tuple[str, ...]
+    awb_signals: tuple[str, ...]
+    bill_of_lading_signals: tuple[str, ...]
+    packing_list_signals: tuple[str, ...]
+    proof_of_origin_signals: tuple[str, ...]
+    supplier_declaration_signals: tuple[str, ...]
+    bom_signals: tuple[str, ...]
+
+
+class TradeTokenMatch(BaseModel):
+    """A deterministic alias match with telemetry-friendly span data."""
+
+    alias: str
+    start: int
+    end: int
+
+
+def _party(
+    *,
+    seller: Sequence[str],
+    buyer: Sequence[str],
+    exporter: Sequence[str],
+    importer: Sequence[str],
+    consignee: Sequence[str],
+    shipper: Sequence[str],
+    carrier: Sequence[str],
+) -> PartySignalLabels:
+    """Build immutable party-label groups."""
+
+    return PartySignalLabels(
+        seller=tuple(seller),
+        buyer=tuple(buyer),
+        exporter=tuple(exporter),
+        importer=tuple(importer),
+        consignee=tuple(consignee),
+        shipper=tuple(shipper),
+        carrier=tuple(carrier),
+    )
+
+
+def _line_headers(
+    *,
+    description: Sequence[str],
+    quantity: Sequence[str],
+    unit_price: Sequence[str],
+    total_price: Sequence[str],
+    net_weight: Sequence[str],
+    gross_weight: Sequence[str],
+) -> LineItemHeaderSignals:
+    """Build immutable line-item header groups."""
+
+    return LineItemHeaderSignals(
+        description=tuple(description),
+        quantity=tuple(quantity),
+        unit_price=tuple(unit_price),
+        total_price=tuple(total_price),
+        net_weight=tuple(net_weight),
+        gross_weight=tuple(gross_weight),
+    )
+
+
+def _pack(
+    language: SupportedLanguageCode,
+    *,
+    invoice_heading: Sequence[str],
+    invoice_number_label: Sequence[str],
+    invoice_date_label: Sequence[str],
+    party_labels: PartySignalLabels,
+    total_labels: Sequence[str],
+    goods_value_labels: Sequence[str],
+    line_item_headers: LineItemHeaderSignals,
+    weight_labels: Sequence[str],
+    freight_signals: Sequence[str],
+    route_signals: Sequence[str],
+    vehicle_signals: Sequence[str],
+    cmr_signals: Sequence[str],
+    awb_signals: Sequence[str],
+    bill_of_lading_signals: Sequence[str],
+    packing_list_signals: Sequence[str],
+    proof_of_origin_signals: Sequence[str],
+    supplier_declaration_signals: Sequence[str],
+    bom_signals: Sequence[str],
+) -> SignalLanguagePack:
+    """Build one complete language pack."""
+
+    return SignalLanguagePack(
+        language=language,
+        invoice_heading=tuple(invoice_heading),
+        invoice_number_label=tuple(invoice_number_label),
+        invoice_date_label=tuple(invoice_date_label),
+        party_labels=party_labels,
+        total_labels=tuple(total_labels),
+        goods_value_labels=tuple(goods_value_labels),
+        line_item_headers=line_item_headers,
+        weight_labels=tuple(weight_labels),
+        freight_signals=tuple(freight_signals),
+        route_signals=tuple(route_signals),
+        vehicle_signals=tuple(vehicle_signals),
+        cmr_signals=tuple(cmr_signals),
+        awb_signals=tuple(awb_signals),
+        bill_of_lading_signals=tuple(bill_of_lading_signals),
+        packing_list_signals=tuple(packing_list_signals),
+        proof_of_origin_signals=tuple(proof_of_origin_signals),
+        supplier_declaration_signals=tuple(supplier_declaration_signals),
+        bom_signals=tuple(bom_signals),
+    )
+
+
+SIGNAL_DICTIONARIES: dict[SupportedLanguageCode, SignalLanguagePack] = {
+    "bg": _pack(
+        "bg",
+        invoice_heading=("фактура", "търговска фактура", "данъчна фактура"),
+        invoice_number_label=("номер на фактура", "фактура №", "фактура No", "фактура номер"),
+        invoice_date_label=("дата на фактура", "дата"),
+        party_labels=_party(
+            seller=("продавач", "доставчик", "издател"),
+            buyer=("купувач", "получател", "клиент"),
+            exporter=("износител",),
+            importer=("вносител",),
+            consignee=("получател", "консигнатор"),
+            shipper=("изпращач", "товародател"),
+            carrier=("превозвач", "спедитор"),
+        ),
+        total_labels=("обща сума", "общо", "сума за плащане", "крайна сума"),
+        goods_value_labels=("стойност на стоките", "стойност", "единична цена", "сума"),
+        line_item_headers=_line_headers(
+            description=("описание", "описание на стоката", "стока", "продукт"),
+            quantity=("количество", "брой"),
+            unit_price=("единична цена", "цена за единица"),
+            total_price=("обща цена", "сума", "стойност"),
+            net_weight=("нето тегло", "нетно тегло"),
+            gross_weight=("бруто тегло", "общо тегло"),
+        ),
+        weight_labels=("тегло", "нето тегло", "нетно тегло", "бруто тегло"),
+        freight_signals=("навло", "транспорт", "превоз", "транспортна фактура"),
+        route_signals=("от", "до", "пристанище", "място на товарене", "място на разтоварване"),
+        vehicle_signals=("камион", "превозно средство", "ремарке", "лкв"),
+        cmr_signals=("cmr", "c.m.r.", "товарителница", "международна товарителница"),
+        awb_signals=("awb", "a.w.b.", "въздушна товарителница", "air waybill"),
+        bill_of_lading_signals=("bill of lading", "коносамент", "b/l", "bl"),
+        packing_list_signals=("опаковъчен лист", "packing list"),
+        proof_of_origin_signals=("сертификат за произход", "декларация за произход", "eur.1", "rex"),
+        supplier_declaration_signals=("декларация на доставчика", "дългосрочна декларация на доставчика"),
+        bom_signals=("bom", "b.o.m.", "спецификация на материалите", "компонент", "входящ материал"),
+    ),
+    "en": _pack(
+        "en",
+        invoice_heading=("commercial invoice", "invoice", "tax invoice", "original invoice"),
+        invoice_number_label=("invoice no", "invoice number", "invoice #", "invoice ref"),
+        invoice_date_label=("invoice date", "date of invoice"),
+        party_labels=_party(
+            seller=("seller", "sold by", "supplier", "vendor"),
+            buyer=("buyer", "sold to", "bill to", "customer", "invoice to"),
+            exporter=("exporter",),
+            importer=("importer",),
+            consignee=("consignee",),
+            shipper=("shipper",),
+            carrier=("carrier", "forwarder", "transporteur"),
+        ),
+        total_labels=("invoice total", "grand total", "amount due", "total"),
+        goods_value_labels=("goods value", "invoice value", "line value", "unit price", "amount"),
+        line_item_headers=_line_headers(
+            description=("description", "goods description", "product", "item", "commodity"),
+            quantity=("quantity", "qty"),
+            unit_price=("unit price", "price"),
+            total_price=("total price", "amount", "line total"),
+            net_weight=("net weight",),
+            gross_weight=("gross weight",),
+        ),
+        weight_labels=("weight", "net weight", "gross weight"),
+        freight_signals=("freight", "shipping", "transport invoice", "freight invoice"),
+        route_signals=("from", "to", "port", "port of loading", "port of discharge", "place of loading", "place of discharge"),
+        vehicle_signals=("truck", "vehicle", "lkw", "trailer", "vessel"),
+        cmr_signals=("cmr", "c.m.r.", "road consignment note"),
+        awb_signals=("awb", "a.w.b.", "air waybill", "airwaybill", "iata"),
+        bill_of_lading_signals=("bill of lading", "ocean bill of lading", "b/l", "bl"),
+        packing_list_signals=("packing list", "packing slip"),
+        proof_of_origin_signals=("proof of origin", "certificate of origin", "statement on origin", "movement certificate", "eur.1", "eur-med", "rex"),
+        supplier_declaration_signals=("supplier declaration", "supplier's declaration", "long-term supplier declaration", "ltsd"),
+        bom_signals=("bill of materials", "bom", "b.o.m.", "component", "input material"),
+    ),
+    "de": _pack(
+        "de",
+        invoice_heading=("rechnung", "handelsrechnung", "commercial invoice"),
+        invoice_number_label=("rechnungsnummer", "rechnung nr", "rechnung no", "belegnummer"),
+        invoice_date_label=("rechnungsdatum", "rechnung datum", "datum"),
+        party_labels=_party(
+            seller=("verkäufer", "lieferant"),
+            buyer=("käufer", "kunde", "rechnungsempfänger"),
+            exporter=("exporteur", "ausführer"),
+            importer=("importeur", "einführer"),
+            consignee=("empfänger", "warenempfänger"),
+            shipper=("versender", "absender"),
+            carrier=("frachtführer", "spediteur", "transporteur"),
+        ),
+        total_labels=("gesamtbetrag", "rechnungssumme", "summe", "netto"),
+        goods_value_labels=("warenwert", "einzelpreis", "betrag", "wert"),
+        line_item_headers=_line_headers(
+            description=("beschreibung", "warenbeschreibung", "produkt", "artikel"),
+            quantity=("menge", "anzahl"),
+            unit_price=("einzelpreis", "stückpreis"),
+            total_price=("gesamtpreis", "betrag", "wert"),
+            net_weight=("nettogewicht", "netto gewicht"),
+            gross_weight=("bruttogewicht", "brutto gewicht"),
+        ),
+        weight_labels=("gewicht", "nettogewicht", "bruttogewicht"),
+        freight_signals=("fracht", "transport", "transportrechnung", "frachtrechnung"),
+        route_signals=("von", "nach", "hafen", "ladeort", "entladeort"),
+        vehicle_signals=("lkw", "fahrzeug", "auflieger", "anhänger"),
+        cmr_signals=("cmr", "c.m.r.", "internationaler frachtbrief"),
+        awb_signals=("awb", "a.w.b.", "luftfrachtbrief", "air waybill"),
+        bill_of_lading_signals=("bill of lading", "konnossement", "b/l", "bl"),
+        packing_list_signals=("packliste", "packing list"),
+        proof_of_origin_signals=("ursprungszeugnis", "ursprungserklärung", "eur.1", "rex"),
+        supplier_declaration_signals=("lieferantenerklärung", "langzeit-lieferantenerklärung"),
+        bom_signals=("stückliste", "bom", "b.o.m.", "komponente", "einsatzmaterial"),
+    ),
+    "fr": _pack(
+        "fr",
+        invoice_heading=("facture commerciale", "facture"),
+        invoice_number_label=("numéro de facture", "n° facture", "facture no"),
+        invoice_date_label=("date de facture", "date facture"),
+        party_labels=_party(
+            seller=("vendeur", "fournisseur"),
+            buyer=("acheteur", "client"),
+            exporter=("exportateur",),
+            importer=("importateur",),
+            consignee=("destinataire", "consignataire"),
+            shipper=("expéditeur",),
+            carrier=("transporteur", "transitaire"),
+        ),
+        total_labels=("total facture", "montant total", "total"),
+        goods_value_labels=("valeur des marchandises", "prix unitaire", "montant"),
+        line_item_headers=_line_headers(
+            description=("description", "désignation", "marchandise", "produit"),
+            quantity=("quantité", "qté"),
+            unit_price=("prix unitaire",),
+            total_price=("prix total", "montant"),
+            net_weight=("poids net",),
+            gross_weight=("poids brut",),
+        ),
+        weight_labels=("poids", "poids net", "poids brut"),
+        freight_signals=("fret", "transport", "facture de transport"),
+        route_signals=("de", "à", "port", "lieu de chargement", "lieu de déchargement"),
+        vehicle_signals=("camion", "véhicule", "remorque"),
+        cmr_signals=("cmr", "c.m.r.", "lettre de voiture"),
+        awb_signals=("awb", "a.w.b.", "lettre de transport aérien", "air waybill"),
+        bill_of_lading_signals=("connaissement", "bill of lading", "b/l", "bl"),
+        packing_list_signals=("liste de colisage", "packing list"),
+        proof_of_origin_signals=("certificat d'origine", "déclaration d'origine", "eur.1", "rex"),
+        supplier_declaration_signals=("déclaration du fournisseur", "déclaration à long terme du fournisseur"),
+        bom_signals=("nomenclature", "bom", "b.o.m.", "composant", "matière"),
+    ),
+    "it": _pack(
+        "it",
+        invoice_heading=("fattura commerciale", "fattura"),
+        invoice_number_label=("numero fattura", "n. fattura", "fattura no"),
+        invoice_date_label=("data fattura", "data della fattura"),
+        party_labels=_party(
+            seller=("venditore", "fornitore"),
+            buyer=("acquirente", "cliente"),
+            exporter=("esportatore",),
+            importer=("importatore",),
+            consignee=("destinatario", "consegnatario"),
+            shipper=("mittente", "speditore"),
+            carrier=("vettore", "trasportatore", "spedizioniere"),
+        ),
+        total_labels=("totale fattura", "importo totale", "totale"),
+        goods_value_labels=("valore merci", "prezzo unitario", "importo"),
+        line_item_headers=_line_headers(
+            description=("descrizione", "merce", "prodotto", "articolo"),
+            quantity=("quantità", "qta"),
+            unit_price=("prezzo unitario",),
+            total_price=("prezzo totale", "importo"),
+            net_weight=("peso netto",),
+            gross_weight=("peso lordo",),
+        ),
+        weight_labels=("peso", "peso netto", "peso lordo"),
+        freight_signals=("nolo", "trasporto", "fattura trasporto"),
+        route_signals=("da", "a", "porto", "luogo di carico", "luogo di scarico"),
+        vehicle_signals=("camion", "veicolo", "rimorchio"),
+        cmr_signals=("cmr", "c.m.r.", "lettera di vettura"),
+        awb_signals=("awb", "a.w.b.", "lettera di vettura aerea", "air waybill"),
+        bill_of_lading_signals=("polizza di carico", "bill of lading", "b/l", "bl"),
+        packing_list_signals=("lista imballaggio", "packing list"),
+        proof_of_origin_signals=("certificato di origine", "dichiarazione di origine", "eur.1", "rex"),
+        supplier_declaration_signals=("dichiarazione del fornitore", "dichiarazione a lungo termine del fornitore"),
+        bom_signals=("distinta base", "bom", "b.o.m.", "componente", "materiale"),
+    ),
+    "es": _pack(
+        "es",
+        invoice_heading=("factura comercial", "factura"),
+        invoice_number_label=("número de factura", "no factura", "factura no"),
+        invoice_date_label=("fecha de factura", "fecha factura"),
+        party_labels=_party(
+            seller=("vendedor", "proveedor"),
+            buyer=("comprador", "cliente"),
+            exporter=("exportador",),
+            importer=("importador",),
+            consignee=("consignatario", "destinatario"),
+            shipper=("expedidor", "remitente"),
+            carrier=("transportista", "transitario"),
+        ),
+        total_labels=("total factura", "importe total", "total"),
+        goods_value_labels=("valor mercancías", "precio unitario", "importe"),
+        line_item_headers=_line_headers(
+            description=("descripción", "mercancía", "producto", "artículo"),
+            quantity=("cantidad", "cant"),
+            unit_price=("precio unitario",),
+            total_price=("precio total", "importe"),
+            net_weight=("peso neto",),
+            gross_weight=("peso bruto",),
+        ),
+        weight_labels=("peso", "peso neto", "peso bruto"),
+        freight_signals=("flete", "transporte", "factura de transporte"),
+        route_signals=("desde", "a", "puerto", "lugar de carga", "lugar de descarga"),
+        vehicle_signals=("camión", "vehículo", "remolque"),
+        cmr_signals=("cmr", "c.m.r.", "carta de porte"),
+        awb_signals=("awb", "a.w.b.", "guía aérea", "air waybill"),
+        bill_of_lading_signals=("conocimiento de embarque", "bill of lading", "b/l", "bl"),
+        packing_list_signals=("lista de empaque", "packing list"),
+        proof_of_origin_signals=("certificado de origen", "declaración de origen", "eur.1", "rex"),
+        supplier_declaration_signals=("declaración del proveedor", "declaración a largo plazo del proveedor"),
+        bom_signals=("lista de materiales", "bom", "b.o.m.", "componente", "material"),
+    ),
+    "ro": _pack(
+        "ro",
+        invoice_heading=("factură comercială", "factura", "factură"),
+        invoice_number_label=("număr factură", "nr factură", "factura nr"),
+        invoice_date_label=("data facturii", "data factură"),
+        party_labels=_party(
+            seller=("vânzător", "furnizor"),
+            buyer=("cumpărător", "client"),
+            exporter=("exportator",),
+            importer=("importator",),
+            consignee=("destinatar", "consignatar"),
+            shipper=("expeditor",),
+            carrier=("transportator", "cărăuș"),
+        ),
+        total_labels=("total factură", "sumă totală", "total"),
+        goods_value_labels=("valoare mărfuri", "preț unitar", "valoare"),
+        line_item_headers=_line_headers(
+            description=("descriere", "marfă", "produs", "articol"),
+            quantity=("cantitate", "cant"),
+            unit_price=("preț unitar",),
+            total_price=("preț total", "valoare"),
+            net_weight=("greutate netă",),
+            gross_weight=("greutate brută",),
+        ),
+        weight_labels=("greutate", "greutate netă", "greutate brută"),
+        freight_signals=("transport", "navlu", "factură transport"),
+        route_signals=("de la", "către", "port", "loc încărcare", "loc descărcare"),
+        vehicle_signals=("camion", "vehicul", "remorcă"),
+        cmr_signals=("cmr", "c.m.r.", "scrisoare de trăsură"),
+        awb_signals=("awb", "a.w.b.", "scrisoare de transport aerian", "air waybill"),
+        bill_of_lading_signals=("conosament", "bill of lading", "b/l", "bl"),
+        packing_list_signals=("listă de ambalare", "packing list"),
+        proof_of_origin_signals=("certificat de origine", "declarație de origine", "eur.1", "rex"),
+        supplier_declaration_signals=("declarația furnizorului", "declarație pe termen lung a furnizorului"),
+        bom_signals=("listă materiale", "bom", "b.o.m.", "componentă", "material"),
+    ),
+    "pl": _pack(
+        "pl",
+        invoice_heading=("faktura handlowa", "faktura"),
+        invoice_number_label=("numer faktury", "nr faktury", "faktura nr"),
+        invoice_date_label=("data faktury",),
+        party_labels=_party(
+            seller=("sprzedawca", "dostawca"),
+            buyer=("kupujący", "nabywca", "klient"),
+            exporter=("eksporter",),
+            importer=("importer",),
+            consignee=("odbiorca", "konsygnatariusz"),
+            shipper=("nadawca", "wysyłający"),
+            carrier=("przewoźnik", "spedytor"),
+        ),
+        total_labels=("suma faktury", "kwota całkowita", "razem"),
+        goods_value_labels=("wartość towarów", "cena jednostkowa", "kwota"),
+        line_item_headers=_line_headers(
+            description=("opis", "towar", "produkt", "artykuł"),
+            quantity=("ilość", "liczba"),
+            unit_price=("cena jednostkowa",),
+            total_price=("cena całkowita", "kwota"),
+            net_weight=("waga netto",),
+            gross_weight=("waga brutto",),
+        ),
+        weight_labels=("waga", "waga netto", "waga brutto"),
+        freight_signals=("fracht", "transport", "faktura transportowa"),
+        route_signals=("od", "do", "port", "miejsce załadunku", "miejsce rozładunku"),
+        vehicle_signals=("ciężarówka", "pojazd", "naczepa"),
+        cmr_signals=("cmr", "c.m.r.", "list przewozowy"),
+        awb_signals=("awb", "a.w.b.", "lotniczy list przewozowy", "air waybill"),
+        bill_of_lading_signals=("konosament", "bill of lading", "b/l", "bl"),
+        packing_list_signals=("lista pakunkowa", "packing list"),
+        proof_of_origin_signals=("świadectwo pochodzenia", "deklaracja pochodzenia", "eur.1", "rex"),
+        supplier_declaration_signals=("deklaracja dostawcy", "długoterminowa deklaracja dostawcy"),
+        bom_signals=("zestawienie materiałów", "bom", "b.o.m.", "komponent", "materiał"),
+    ),
+    "hr": _pack(
+        "hr",
+        invoice_heading=("komercijalna faktura", "račun", "faktura"),
+        invoice_number_label=("broj računa", "br fakture", "faktura br"),
+        invoice_date_label=("datum računa", "datum fakture"),
+        party_labels=_party(
+            seller=("prodavatelj", "dobavljač"),
+            buyer=("kupac", "klijent"),
+            exporter=("izvoznik",),
+            importer=("uvoznik",),
+            consignee=("primatelj",),
+            shipper=("pošiljatelj",),
+            carrier=("prijevoznik", "špediter"),
+        ),
+        total_labels=("ukupno", "ukupan iznos", "ukupno račun"),
+        goods_value_labels=("vrijednost robe", "jedinična cijena", "iznos"),
+        line_item_headers=_line_headers(
+            description=("opis", "roba", "proizvod", "artikl"),
+            quantity=("količina",),
+            unit_price=("jedinična cijena",),
+            total_price=("ukupna cijena", "iznos"),
+            net_weight=("neto težina",),
+            gross_weight=("bruto težina",),
+        ),
+        weight_labels=("težina", "neto težina", "bruto težina"),
+        freight_signals=("vozarina", "transport", "račun za prijevoz"),
+        route_signals=("od", "do", "luka", "mjesto utovara", "mjesto istovara"),
+        vehicle_signals=("kamion", "vozilo", "prikolica"),
+        cmr_signals=("cmr", "c.m.r.", "teretni list"),
+        awb_signals=("awb", "a.w.b.", "zračni tovarni list", "air waybill"),
+        bill_of_lading_signals=("teretnica", "bill of lading", "b/l", "bl"),
+        packing_list_signals=("pakirna lista", "packing list"),
+        proof_of_origin_signals=("potvrda o podrijetlu", "izjava o podrijetlu", "eur.1", "rex"),
+        supplier_declaration_signals=("izjava dobavljača", "dugoročna izjava dobavljača"),
+        bom_signals=("sastavnica", "bom", "b.o.m.", "komponenta", "materijal"),
+    ),
+    "cs": _pack(
+        "cs",
+        invoice_heading=("obchodní faktura", "faktura"),
+        invoice_number_label=("číslo faktury", "faktura č", "faktura nr"),
+        invoice_date_label=("datum faktury",),
+        party_labels=_party(
+            seller=("prodávající", "dodavatel"),
+            buyer=("kupující", "odběratel", "zákazník"),
+            exporter=("vývozce",),
+            importer=("dovozce",),
+            consignee=("příjemce",),
+            shipper=("odesílatel",),
+            carrier=("dopravce", "speditér"),
+        ),
+        total_labels=("celkem", "celková částka", "součet faktury"),
+        goods_value_labels=("hodnota zboží", "jednotková cena", "částka"),
+        line_item_headers=_line_headers(
+            description=("popis", "zboží", "produkt", "položka"),
+            quantity=("množství", "počet"),
+            unit_price=("jednotková cena",),
+            total_price=("celková cena", "částka"),
+            net_weight=("čistá hmotnost", "netto hmotnost"),
+            gross_weight=("hrubá hmotnost", "brutto hmotnost"),
+        ),
+        weight_labels=("hmotnost", "čistá hmotnost", "hrubá hmotnost"),
+        freight_signals=("přeprava", "dopravné", "faktura za přepravu"),
+        route_signals=("od", "do", "přístav", "místo nakládky", "místo vykládky"),
+        vehicle_signals=("kamion", "vozidlo", "návěs"),
+        cmr_signals=("cmr", "c.m.r.", "nákladní list"),
+        awb_signals=("awb", "a.w.b.", "letecký nákladní list", "air waybill"),
+        bill_of_lading_signals=("konosament", "bill of lading", "b/l", "bl"),
+        packing_list_signals=("balicí list", "packing list"),
+        proof_of_origin_signals=("osvědčení o původu", "prohlášení o původu", "eur.1", "rex"),
+        supplier_declaration_signals=("prohlášení dodavatele", "dlouhodobé prohlášení dodavatele"),
+        bom_signals=("kusovník", "bom", "b.o.m.", "komponenta", "materiál"),
+    ),
+    "hu": _pack(
+        "hu",
+        invoice_heading=("kereskedelmi számla", "számla"),
+        invoice_number_label=("számlaszám", "számla szám", "számla no"),
+        invoice_date_label=("számla dátuma",),
+        party_labels=_party(
+            seller=("eladó", "szállító"),
+            buyer=("vevő", "ügyfél"),
+            exporter=("exportőr",),
+            importer=("importőr",),
+            consignee=("címzett",),
+            shipper=("feladó",),
+            carrier=("fuvarozó", "szállítmányozó"),
+        ),
+        total_labels=("összesen", "teljes összeg", "számla összege"),
+        goods_value_labels=("áruérték", "egységár", "összeg"),
+        line_item_headers=_line_headers(
+            description=("leírás", "áru", "termék", "tétel"),
+            quantity=("mennyiség", "db"),
+            unit_price=("egységár",),
+            total_price=("teljes ár", "összeg"),
+            net_weight=("nettó tömeg", "nettó súly"),
+            gross_weight=("bruttó tömeg", "bruttó súly"),
+        ),
+        weight_labels=("tömeg", "súly", "nettó tömeg", "bruttó tömeg"),
+        freight_signals=("fuvardíj", "szállítás", "fuvarszámla"),
+        route_signals=("tól", "ig", "kikötő", "rakodási hely", "kirakodási hely"),
+        vehicle_signals=("teherautó", "jármű", "pótkocsi"),
+        cmr_signals=("cmr", "c.m.r.", "fuvarlevél"),
+        awb_signals=("awb", "a.w.b.", "légi fuvarlevél", "air waybill"),
+        bill_of_lading_signals=("hajóraklevél", "bill of lading", "b/l", "bl"),
+        packing_list_signals=("csomagolási lista", "packing list"),
+        proof_of_origin_signals=("származási bizonyítvány", "származási nyilatkozat", "eur.1", "rex"),
+        supplier_declaration_signals=("beszállítói nyilatkozat", "hosszú távú beszállítói nyilatkozat"),
+        bom_signals=("anyagjegyzék", "bom", "b.o.m.", "komponens", "anyag"),
+    ),
+    "el": _pack(
+        "el",
+        invoice_heading=("εμπορικό τιμολόγιο", "τιμολόγιο"),
+        invoice_number_label=("αριθμός τιμολογίου", "αρ τιμολογίου", "τιμολόγιο no"),
+        invoice_date_label=("ημερομηνία τιμολογίου",),
+        party_labels=_party(
+            seller=("πωλητής", "προμηθευτής"),
+            buyer=("αγοραστής", "πελάτης"),
+            exporter=("εξαγωγέας",),
+            importer=("εισαγωγέας",),
+            consignee=("παραλήπτης",),
+            shipper=("αποστολέας",),
+            carrier=("μεταφορέας", "διαμεταφορέας"),
+        ),
+        total_labels=("σύνολο", "συνολικό ποσό", "σύνολο τιμολογίου"),
+        goods_value_labels=("αξία εμπορευμάτων", "τιμή μονάδας", "ποσό"),
+        line_item_headers=_line_headers(
+            description=("περιγραφή", "εμπόρευμα", "προϊόν", "είδος"),
+            quantity=("ποσότητα",),
+            unit_price=("τιμή μονάδας",),
+            total_price=("συνολική τιμή", "ποσό"),
+            net_weight=("καθαρό βάρος",),
+            gross_weight=("μικτό βάρος",),
+        ),
+        weight_labels=("βάρος", "καθαρό βάρος", "μικτό βάρος"),
+        freight_signals=("ναύλος", "μεταφορά", "τιμολόγιο μεταφοράς"),
+        route_signals=("από", "προς", "λιμάνι", "τόπος φόρτωσης", "τόπος εκφόρτωσης"),
+        vehicle_signals=("φορτηγό", "όχημα", "ρυμουλκούμενο"),
+        cmr_signals=("cmr", "c.m.r.", "φορτωτική"),
+        awb_signals=("awb", "a.w.b.", "αεροπορική φορτωτική", "air waybill"),
+        bill_of_lading_signals=("θαλάσσια φορτωτική", "φορτωτική πλοίου", "bill of lading", "b/l", "bl"),
+        packing_list_signals=("λίστα συσκευασίας", "packing list"),
+        proof_of_origin_signals=("πιστοποιητικό καταγωγής", "δήλωση καταγωγής", "eur.1", "rex"),
+        supplier_declaration_signals=("δήλωση προμηθευτή", "μακροπρόθεσμη δήλωση προμηθευτή"),
+        bom_signals=("κατάλογος υλικών", "bom", "b.o.m.", "εξάρτημα", "υλικό"),
+    ),
+}
+
+
+def get_language_pack(language_code: str) -> SignalLanguagePack:
+    """Return a supported language pack.
+
+    Args:
+        language_code: ISO 639-1 language code.
+
+    Returns:
+        Signal pack for the requested language, defaulting to English.
+    """
+
+    return SIGNAL_DICTIONARIES.get(language_code.casefold(), SIGNAL_DICTIONARIES["en"])
+
+
+def normalize_language_codes(language_codes: Iterable[str]) -> list[SupportedLanguageCode]:
+    """Return supported language codes preserving order and adding English.
+
+    Args:
+        language_codes: Detected or configured language codes.
+
+    Returns:
+        Deduplicated supported language codes with English fallback included.
+    """
+
+    normalized: list[SupportedLanguageCode] = []
+    for code in language_codes:
+        key = code.casefold()
+        if key not in SIGNAL_DICTIONARIES:
+            continue
+        typed = key  # type: ignore[assignment]
+        if typed not in normalized:
+            normalized.append(typed)
+    if "en" not in normalized:
+        normalized.append("en")
+    return normalized or ["en"]
+
+
+def group_aliases(
+    language_codes: Iterable[str],
+    group_name: TopLevelSignalGroup,
+) -> list[str]:
+    """Return aliases for a top-level logical signal group.
+
+    Args:
+        language_codes: Language packs to apply.
+        group_name: Logical signal group name.
+
+    Returns:
+        Deduplicated aliases across requested packs.
+    """
+
+    aliases: list[str] = []
+    for code in normalize_language_codes(language_codes):
+        values = getattr(SIGNAL_DICTIONARIES[code], group_name)
+        aliases.extend(values)
+    return _dedupe_aliases(aliases)
+
+
+def party_aliases(language_codes: Iterable[str], role: PartyRoleName) -> list[str]:
+    """Return aliases for one party role across language packs.
+
+    Args:
+        language_codes: Language packs to apply.
+        role: Logical party role.
+
+    Returns:
+        Deduplicated party aliases.
+    """
+
+    aliases: list[str] = []
+    for code in normalize_language_codes(language_codes):
+        aliases.extend(getattr(SIGNAL_DICTIONARIES[code].party_labels, role))
+    return _dedupe_aliases(aliases)
+
+
+def line_item_aliases(
+    language_codes: Iterable[str],
+    header_name: LineItemHeaderName,
+) -> list[str]:
+    """Return aliases for one line-item header field.
+
+    Args:
+        language_codes: Language packs to apply.
+        header_name: Logical line-item header.
+
+    Returns:
+        Deduplicated header aliases.
+    """
+
+    aliases: list[str] = []
+    for code in normalize_language_codes(language_codes):
+        aliases.extend(getattr(SIGNAL_DICTIONARIES[code].line_item_headers, header_name))
+    return _dedupe_aliases(aliases)
+
+
+def combined_aliases(
+    language_codes: Iterable[str],
+    *group_names: TopLevelSignalGroup,
+) -> list[str]:
+    """Return aliases across multiple top-level groups.
+
+    Args:
+        language_codes: Language packs to apply.
+        group_names: Logical signal groups to merge.
+
+    Returns:
+        Deduplicated aliases.
+    """
+
+    aliases: list[str] = []
+    for group_name in group_names:
+        aliases.extend(group_aliases(language_codes, group_name))
+    return _dedupe_aliases(aliases)
+
+
+def compile_alias_pattern(aliases: Iterable[str]) -> re.Pattern[str]:
+    """Compile aliases into a safe case-insensitive regex.
+
+    Args:
+        aliases: Aliases to match using punctuation-aware boundaries.
+
+    Returns:
+        Compiled regular expression.
+    """
+
+    patterns = [_alias_pattern(alias) for alias in _sort_aliases(aliases)]
+    if not patterns:
+        return re.compile(r"(?!x)x")
+    return re.compile("|".join(f"(?:{pattern})" for pattern in patterns), re.IGNORECASE)
+
+
+def match_any_signal(text: str, aliases: Iterable[str]) -> TradeTokenMatch | None:
+    """Return the first safe alias match in text.
+
+    Args:
+        text: Text to scan.
+        aliases: Aliases to match.
+
+    Returns:
+        Matched alias and span, or None.
+    """
+
+    return match_trade_token(text, aliases)
+
+
+def match_trade_token(text: str, aliases: Iterable[str]) -> TradeTokenMatch | None:
+    """Match a trade-document alias using longest-alias and boundary rules.
+
+    Args:
+        text: Text to scan.
+        aliases: Candidate aliases.
+
+    Returns:
+        Match metadata, or None when no alias matches safely.
+    """
+
+    for alias in _sort_aliases(aliases):
+        pattern = re.compile(_alias_pattern(alias), re.IGNORECASE)
+        match = pattern.search(text)
+        if match:
+            return TradeTokenMatch(alias=alias, start=match.start(), end=match.end())
+    return None
+
+
+def contains_signal(text: str, language_codes: Iterable[str], group_name: TopLevelSignalGroup) -> bool:
+    """Return whether text contains any signal from a logical group.
+
+    Args:
+        text: Text to scan.
+        language_codes: Language packs to apply.
+        group_name: Logical signal group.
+
+    Returns:
+        True when a safe alias matches.
+    """
+
+    return match_any_signal(text, group_aliases(language_codes, group_name)) is not None
+
+
+def _sort_aliases(aliases: Iterable[str]) -> list[str]:
+    """Sort aliases by normalized length and phrase richness."""
+
+    return sorted(
+        _dedupe_aliases(aliases),
+        key=lambda alias: (
+            len(_normalized_alias_key(alias)),
+            1 if _is_phrase_alias(alias) else 0,
+            len(alias),
+        ),
+        reverse=True,
+    )
+
+
+def _dedupe_aliases(aliases: Iterable[str]) -> list[str]:
+    """Deduplicate aliases preserving first occurrence."""
+
+    seen: set[str] = set()
+    result: list[str] = []
+    for alias in aliases:
+        cleaned = re.sub(r"\s+", " ", alias).strip()
+        if not cleaned:
+            continue
+        key = cleaned.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(cleaned)
+    return result
+
+
+def _is_phrase_alias(alias: str) -> bool:
+    """Return whether an alias has more than one meaningful token."""
+
+    tokens = [token for token in re.split(r"[\W_]+", alias, flags=re.UNICODE) if token]
+    return len(tokens) > 1
+
+
+def _normalized_alias_key(alias: str) -> str:
+    """Return lowercase alias text without punctuation for ranking."""
+
+    return re.sub(r"[\W_]+", "", alias.casefold(), flags=re.UNICODE)
+
+
+def _alias_pattern(alias: str) -> str:
+    """Return a safe regex fragment for a single alias."""
+
+    stripped = alias.strip()
+    token_key = _normalized_alias_key(stripped)
+    if token_key in SHORT_TRADE_TOKENS:
+        return _short_trade_token_pattern(token_key)
+
+    escaped = re.escape(stripped)
+    escaped = re.sub(r"(?:\\\s|\\ )+", r"\\s+", escaped)
+    escaped = escaped.replace(r"\-", r"[-\\s]?")
+    escaped = escaped.replace(r"\.", r"\\.?")
+    if stripped[0].isalnum():
+        escaped = rf"(?<![\w-]){escaped}"
+    if stripped[-1].isalnum():
+        escaped = rf"{escaped}(?![\w-])"
+    return escaped
+
+
+def _short_trade_token_pattern(token_key: str) -> str:
+    """Return strict punctuation-aware matching for short trade tokens."""
+
+    if token_key == "cmr":
+        return r"(?<![\w-])c\s*\.?\s*m\s*\.?\s*r\.?(?![\w-])"
+    if token_key == "awb":
+        return r"(?<![\w-])a\s*\.?\s*w\s*\.?\s*b\.?(?![\w-])"
+    if token_key == "bom":
+        return r"(?<![\w-])b\s*\.?\s*o\s*\.?\s*m\.?(?![\w-])"
+    if token_key == "bl":
+        return (
+            r"(?<![\w-])(?:b\s*(?:/|\.)\s*l\.?|"
+            r"bl\.?(?=\s*(?:no\.?|number|nr\.?|#|:|\d)))(?![\w-])"
+        )
+    return rf"(?<![\w-]){re.escape(token_key)}(?![\w-])"

@@ -27,6 +27,8 @@ class SourceCitationCard(BaseModel):
         official_url_or_path: Official URL or local source path.
         coverage_status: Corpus/source coverage status, such as complete,
             partial, missing, or review required.
+        legal_status: Legal/binding status for precedent sources.
+        legal_disclaimer: User-facing limitation for persuasive or expired sources.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -39,6 +41,8 @@ class SourceCitationCard(BaseModel):
     confidence: float | str | None = None
     official_url_or_path: str | None = None
     coverage_status: str | None = None
+    legal_status: str | None = None
+    legal_disclaimer: str | None = None
 
 
 def coerce_source_citation(
@@ -178,6 +182,17 @@ def source_citation_from_mapping(
             _first_text(mapping, "coverage_status", "coverage", "status")
             or coverage_status
         ),
+        legal_status=_first_text(
+            mapping,
+            "legal_status",
+            "binding_status",
+            "legal_weight",
+        ),
+        legal_disclaimer=_first_text(
+            mapping,
+            "legal_disclaimer",
+            "disclaimer",
+        ),
     )
 
 
@@ -257,6 +272,8 @@ def render_source_citation_card(
         _meta_row("Citation anchor", citation.citation_anchor),
         _meta_row("Effective date", citation.effective_date),
         _meta_row("Coverage", citation.coverage_status),
+        _meta_row("Legal status", citation.legal_status),
+        _meta_row("Legal disclaimer", citation.legal_disclaimer),
         _meta_row("Confidence", confidence_text),
         _meta_row("Official source", citation.official_url_or_path, link=True),
     ]
