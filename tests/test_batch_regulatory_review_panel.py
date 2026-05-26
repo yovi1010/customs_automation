@@ -51,3 +51,24 @@ def test_item_detail_panel_renders_origin_diagnostics() -> None:
     assert "origin corpus status: partial" in html
     assert "origin vector retrieval disabled" in html
     assert "origin treaty | annex orig-2" in html
+
+
+def test_item_detail_panel_renders_annex_22_01_origin_warning() -> None:
+    """Batch detail panel elevates Annex 22-01 list-rule warnings."""
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Cotton trousers",
+        taric_code="6203420000",
+        origin_flow_status="no_agreement",
+        origin_review_required=True,
+        missing_information=["annex_22_01_list_rule"],
+        origin_evidence=[
+            "Annex 22-01 list rules apply to HS/CN chapter 62.",
+            "Origin diagnostic: Annex 22-01 list-rule review is required before finalising non-preferential origin.",
+        ],
+    )
+
+    html = to_xml(ItemDetailPanel("job-1", 0, item)).lower()
+
+    assert "annex 22-01 list-rule review required" in html
+    assert "annex 22-01 list rules apply" in html

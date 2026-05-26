@@ -9,9 +9,9 @@ origin based on the manufacturing description and BOM.  It is
 intentionally conservative — it marks confidence honestly and refuses
 to determine origin when information is too thin.
 
-MVP scope (MVP-206):
+MVP scope (MVP-206, CA-P0-006):
 - Single LLM call with Art. 60 prompt.
-- No Annex 22-01 list rules (deferred).
+- Annex 22-01 covered chapters are guarded and require manual list-rule review.
 - Runs alongside preferential determination.
 """
 
@@ -24,6 +24,44 @@ from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.models import NonPreferentialResult
 
 logger = logging.getLogger(__name__)
+
+ANNEX_22_01_CHAPTERS: set[int] = {
+    2,
+    14,
+    15,
+    20,
+    22,
+    32,
+    33,
+    34,
+    35,
+    38,
+    39,
+    42,
+    43,
+    *range(50, 64),
+    64,
+    70,
+    71,
+    82,
+    84,
+    85,
+    90,
+    91,
+    94,
+}
+
+# TODO(CA-P0-006): Replace this guard with encoded Annex 22-01 list-rule
+# evaluation by chapter/CN subdivision. Until then, covered chapters must remain
+# manual-review only for non-preferential origin finalisation.
+ANNEX_22_01_RULES_ENCODED = False
+
+ANNEX_22_01_WARNING_TEMPLATE = (
+    "Annex 22-01 list rules apply to HS/CN chapter {chapter:02d}. "
+    "The simplified UCC Article 60 assessment is advisory only until the "
+    "applicable list rule is checked or manually confirmed; do not treat this "
+    "as a high-confidence final non-preferential origin determination."
+)
 
 NON_PREF_ORIGIN_PROMPT = """\
 You are a customs origin expert applying EU non-preferential origin rules
@@ -93,6 +131,95 @@ def _extract_fenced_json(raw: str) -> str | None:
     return match.group(1).strip() if match else None
 
 
+def _extract_hs_chapter(hs_code: str) -> int | None:
+    """Extract the two-digit HS/CN/TARIC chapter from a goods code.
+
+    Args:
+        hs_code: HS, CN, or TARIC code in formatted or unformatted form.
+
+    Returns:
+        Integer chapter when the code starts with two digits, otherwise ``None``.
+    """
+    digits = re.sub(r"\D", "", hs_code or "")
+    if len(digits) < 2:
+        return None
+    try:
+        return int(digits[:2])
+    except ValueError:
+        return None
+
+
+def _annex_22_01_warning(chapter: int | None) -> str | None:
+    """Return the Annex 22-01 manual-review warning for covered chapters.
+
+    Args:
+        chapter: Parsed HS/CN/TARIC chapter.
+
+    Returns:
+        Warning text when Annex 22-01 may apply, otherwise ``None``.
+    """
+    if chapter not in ANNEX_22_01_CHAPTERS:
+        return None
+    return ANNEX_22_01_WARNING_TEMPLATE.format(chapter=chapter)
+
+
+def _apply_annex_22_01_guardrail(
+    result: NonPreferentialResult,
+    annex_warning: str | None,
+    *,
+    list_rule_checked: bool = False,
+) -> NonPreferentialResult:
+    """Apply Annex 22-01 confidence and manual-review fields.
+
+    Args:
+        result: Parsed non-preferential result.
+        annex_warning: Warning text for covered chapters, if applicable.
+        list_rule_checked: Whether the applicable Annex 22-01 list rule was
+            checked or manually confirmed outside this lite evaluator.
+
+    Returns:
+        Result with Annex 22-01 typed fields and capped confidence where needed.
+    """
+    if annex_warning is None:
+        return result.model_copy(
+            update={
+                "annex_22_01_check": "not_applicable",
+                "annex_22_01_warning": None,
+                "manual_review_required": False,
+            }
+        )
+
+    if list_rule_checked or ANNEX_22_01_RULES_ENCODED:
+        return result.model_copy(
+            update={
+                "annex_22_01_check": "applicable_list_rule_checked",
+                "annex_22_01_warning": None,
+                "manual_review_required": False,
+            }
+        )
+
+    confidence = str(result.confidence or "low").lower()
+    confidence_reasoning = result.confidence_reasoning or ""
+    if confidence == "high":
+        confidence = "medium"
+        confidence_reasoning = f"{confidence_reasoning} {annex_warning}".strip()
+
+    explanation = result.explanation or ""
+    if annex_warning.lower() not in explanation.lower():
+        explanation = f"{annex_warning} {explanation}".strip()
+
+    return result.model_copy(
+        update={
+            "confidence": confidence,
+            "confidence_reasoning": confidence_reasoning,
+            "explanation": explanation,
+            "annex_22_01_check": "applicable_list_rule_required",
+            "annex_22_01_warning": annex_warning,
+            "manual_review_required": True,
+        }
+    )
+
+
 def _parse_non_pref_response(raw: str) -> NonPreferentialResult:
     """Parse the LLM JSON response into a NonPreferentialResult.
 
@@ -146,6 +273,7 @@ async def determine_non_preferential_origin(
     manufacturing_description: str = "",
     bom: str | None = None,
     source_country: str | None = None,
+    annex_22_01_list_rule_checked: bool = False,
 ) -> NonPreferentialResult:
     """Determine non-preferential origin via UCC Art. 60 (LLM assessment).
 
@@ -160,10 +288,14 @@ async def determine_non_preferential_origin(
         manufacturing_description: What processes were applied and where.
         bom: Optional bill of materials description.
         source_country: Country of raw materials / components.
+        annex_22_01_list_rule_checked: Whether the applicable Annex 22-01 list
+            rule was checked or manually confirmed outside this lite evaluator.
 
     Returns:
         NonPreferentialResult with the origin assessment.
     """
+    chapter = _extract_hs_chapter(hs_code)
+    annex_warning = _annex_22_01_warning(chapter)
     config = get_origin_config()
 
     bom_section = f"**Bill of Materials:** {bom}" if bom else ""
@@ -178,10 +310,15 @@ async def determine_non_preferential_origin(
         bom_section=bom_section,
         source_country_section=source_country_section,
     )
+    if annex_warning and not (
+        annex_22_01_list_rule_checked or ANNEX_22_01_RULES_ENCODED
+    ):
+        prompt = f"ANNEX 22-01 LIST-RULE GUARDRAIL:\n{annex_warning}\n\n{prompt}"
 
     logger.info(
-        "Non-pref origin assessment: hs_code=%s, product=%s",
+        "Non-pref origin assessment: hs_code=%s, annex_22_01=%s, product=%s",
         hs_code,
+        "required" if annex_warning else "not_applicable",
         product_description[:80],
     )
 
@@ -194,16 +331,22 @@ async def determine_non_preferential_origin(
             json_mode=True,
         )
         result = _parse_non_pref_response(response)
+        result = _apply_annex_22_01_guardrail(
+            result,
+            annex_warning,
+            list_rule_checked=annex_22_01_list_rule_checked,
+        )
         logger.info(
-            "Non-pref origin result: country=%s, confidence=%s, substantial=%s",
+            "Non-pref origin result: country=%s, confidence=%s, substantial=%s, manual_review=%s",
             result.origin_country,
             result.confidence,
             result.is_substantial,
+            result.manual_review_required,
         )
         return result
     except Exception as e:
         logger.error("Non-pref origin LLM call failed: %s", e)
-        return NonPreferentialResult(
+        result = NonPreferentialResult(
             origin_country="undetermined",
             origin_country_name="Undetermined",
             rule_applied="Art. 60 — assessment failed",
@@ -213,4 +356,9 @@ async def determine_non_preferential_origin(
             confidence_reasoning=f"LLM call failed: {e}",
             explanation="Non-preferential origin could not be determined due to a technical error.",
             art_61_check="",
+        )
+        return _apply_annex_22_01_guardrail(
+            result,
+            annex_warning,
+            list_rule_checked=annex_22_01_list_rule_checked,
         )

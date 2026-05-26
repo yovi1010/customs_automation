@@ -1091,6 +1091,12 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
     origin_flow_status = item_data.get("origin_flow_status")
     origin_reasoning = item_data.get("origin_reasoning")
     origin_evidence = _string_list(item_data.get("origin_evidence"))
+    annex_warnings = [
+        item for item in origin_evidence if "annex 22-01" in item.lower()
+    ]
+    origin_diagnostics = [
+        item for item in origin_evidence if item not in annex_warnings
+    ]
     origin_citation_cards = _render_batch_source_cards(
         item_data.get("origin_citations"),
         default_source_family="origin_treaty",
@@ -1121,6 +1127,25 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
     value_style = "font-size:0.875rem; color:#334155; font-weight:400;"
 
     accordion_content = Div(
+        Div(
+            I(cls="bi bi-exclamation-triangle-fill", style="font-size:0.875rem; margin-top:2px;"),
+            Div(
+                Div(
+                    "Annex 22-01 list-rule review required",
+                    style="font-size:0.875rem; font-weight:600; color:#854D0E; margin-bottom:0.25rem;",
+                ),
+                Ul(
+                    *[
+                        Li(warning, style="font-size:0.8125rem; color:#854D0E;")
+                        for warning in annex_warnings
+                    ],
+                    style="padding-left:1rem; margin-bottom:0;",
+                ),
+            ),
+            style="display:flex; gap:8px; background:#FEF9C3; color:#854D0E; border:1px solid #FDE68A; border-radius:8px; padding:12px; margin-bottom:1rem;",
+        )
+        if annex_warnings
+        else None,
         Div(
             Div("Dispatching Country", style=label_style),
             Div(dispatching_country, style=value_style),
@@ -1157,11 +1182,11 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
         Div(
             Div("Origin Evidence & Diagnostics", style=label_style),
             Ul(
-                *[Li(item, style=value_style) for item in origin_evidence],
+                *[Li(item, style=value_style) for item in origin_diagnostics],
                 style="padding-left:1rem; margin-bottom:0;",
             ),
             style="margin-bottom:1rem;",
-        ) if origin_evidence else None,
+        ) if origin_diagnostics else None,
         Div(
             Div("Origin Citations", style=label_style),
             origin_citation_cards,

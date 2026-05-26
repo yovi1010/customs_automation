@@ -1102,6 +1102,13 @@ class NonPreferentialResult(BaseModel):
     confidence_reasoning: str = ""
     explanation: str = ""
     art_61_check: str = ""
+    annex_22_01_check: Literal[
+        "not_applicable",
+        "applicable_list_rule_required",
+        "applicable_list_rule_checked",
+    ] = "not_applicable"
+    annex_22_01_warning: str | None = None
+    manual_review_required: bool = False
 
 
 

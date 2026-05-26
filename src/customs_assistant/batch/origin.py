@@ -345,6 +345,17 @@ def _attach_flow_diagnostics_to_ocr_fields(
     _append_unique_text(ocr_fields.evidence, _coverage_status_text(flow_result))
     for warning in flow_result.warnings:
         _append_unique_text(ocr_fields.evidence, f"Origin diagnostic: {warning}")
+    non_pref_result = flow_result.non_preferential_result
+    if non_pref_result is not None and non_pref_result.annex_22_01_warning:
+        _append_unique_text(
+            ocr_fields.evidence,
+            f"Origin diagnostic: {non_pref_result.annex_22_01_warning}",
+        )
+        if non_pref_result.manual_review_required:
+            _append_unique_text(
+                ocr_fields.evidence,
+                "Origin diagnostic: Annex 22-01 list-rule review is required before finalising non-preferential origin.",
+            )
     if flow_result.origin_result and flow_result.origin_result.is_preliminary:
         _append_unique_text(
             ocr_fields.evidence,
@@ -368,6 +379,21 @@ def _attach_flow_diagnostics_to_ocr_fields(
             ocr_fields.citations,
             " | ".join(part for part in parts if part),
         )
+
+
+def _annex_22_01_missing_information(flow_result: OriginFlowResult) -> list[str]:
+    """Return batch missing-info markers for Annex 22-01 manual review.
+
+    Args:
+        flow_result: Result returned by the origin engine.
+
+    Returns:
+        Missing-information keys required for downstream review surfaces.
+    """
+    non_pref_result = flow_result.non_preferential_result
+    if non_pref_result is None or not non_pref_result.manual_review_required:
+        return []
+    return ["annex_22_01_list_rule"]
 
 
 def map_ocr_to_origin_request(
@@ -600,6 +626,7 @@ class OriginBatchProcessor:
             ):
                 _attach_evidence_to_origin_result(flow_result, request.evidence)
                 _attach_flow_diagnostics_to_ocr_fields(flow_result, ocr_fields)
+                annex_missing = _annex_22_01_missing_information(flow_result)
                 # AUDIT-005: Flag if no proof in OCR but a preference agreement exists
                 proof_ocr_uncertainty = (
                     flow_result.status == "non_preferential"
@@ -609,8 +636,8 @@ class OriginBatchProcessor:
                 return OriginBatchItemResult(
                     flow_result=flow_result,
                     ocr_fields_used=ocr_fields,
-                    auto_resolved=True,
-                    missing_information=[],
+                    auto_resolved=not annex_missing,
+                    missing_information=annex_missing,
                     iterations=iterations,
                     proof_ocr_uncertainty=proof_ocr_uncertainty,
                 )
@@ -703,6 +730,10 @@ class OriginBatchProcessor:
         )
         _attach_evidence_to_origin_result(flow_result, request.evidence)
         _attach_flow_diagnostics_to_ocr_fields(flow_result, ocr_fields)
+        for missing_key in _annex_22_01_missing_information(flow_result):
+            if missing_key not in missing_information:
+                missing_information.append(missing_key)
+        auto_resolved = auto_resolved and not missing_information
 
         return OriginBatchItemResult(
             flow_result=flow_result,
