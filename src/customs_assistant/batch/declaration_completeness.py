@@ -15,6 +15,10 @@ from customs_assistant.batch.declaration_origin import (
     DeclarationOriginPreferenceStatus,
 )
 from customs_assistant.core.approval import ApprovalRecord, ApprovalState, ReviewerRole
+from customs_assistant.declaration.compliance import (
+    DeclarationComplianceProfile,
+    ScreeningStatus,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -168,6 +172,7 @@ def build_declaration_completeness_resolution(
     taric_enrichments: list[DeclarationTaricEnrichment] | None = None,
     origin_preferences: list[DeclarationOriginPreferenceResult] | None = None,
     valuation_worksheet: DeclarationValuationWorksheet | None = None,
+    compliance_profiles: list[DeclarationComplianceProfile] | None = None,
     approval_records: list[ApprovalRecord] | None = None,
     waivers: list[DeclarationCompletenessWaiver] | None = None,
 ) -> DeclarationCompletenessResolution:
@@ -180,6 +185,7 @@ def build_declaration_completeness_resolution(
         taric_enrichments: TARIC measure enrichment results keyed by line ID.
         origin_preferences: Origin preference results keyed by line ID.
         valuation_worksheet: Optional shipment valuation worksheet.
+        compliance_profiles: Declaration compliance coverage profiles.
         approval_records: Existing approval records to fold into readiness.
         waivers: Reviewer waivers that explicitly clear blockers.
 
@@ -191,6 +197,7 @@ def build_declaration_completeness_resolution(
     classification_by_line = {item.line_id: item for item in classifications or []}
     taric_by_line = {item.line_id: item for item in taric_enrichments or []}
     origin_by_line = {item.line_id: item for item in origin_preferences or []}
+    compliance_by_line = {item.line_id: item for item in compliance_profiles or []}
     valuation_by_line = {
         item.line_id: item for item in (valuation_worksheet.lines if valuation_worksheet else [])
     }
@@ -203,6 +210,7 @@ def build_declaration_completeness_resolution(
             taric=taric_by_line.get(line.line_id),
             origin=origin_by_line.get(line.line_id),
             valuation=valuation_by_line.get(line.line_id),
+            compliance=compliance_by_line.get(line.line_id),
             approval=approval_by_target.get(line.line_id),
             waiver_index=waiver_index,
         )
@@ -246,6 +254,7 @@ def _line_result(
     taric: DeclarationTaricEnrichment | None,
     origin: DeclarationOriginPreferenceResult | None,
     valuation: object | None,
+    compliance: DeclarationComplianceProfile | None,
     approval: ApprovalRecord | None,
     waiver_index: dict[tuple[str | None, str], DeclarationCompletenessWaiver],
 ) -> DeclarationCompletenessLineResult:
@@ -257,6 +266,7 @@ def _line_result(
     fields.extend(_taric_fields(line, taric, waiver_index))
     fields.extend(_origin_fields(line, origin, waiver_index))
     fields.extend(_valuation_fields(line, valuation, waiver_index))
+    fields.extend(_compliance_fields(line, compliance, waiver_index))
     fields.extend(_approval_fields(line.line_id, approval, waiver_index, scope=DeclarationCompletenessScope.LINE))
     blockers = [field for field in fields if field.blocking]
     return DeclarationCompletenessLineResult(
@@ -599,6 +609,102 @@ def _valuation_fields(
                 waiver_index=waiver_index,
             )
         )
+    return fields
+
+
+def _compliance_fields(
+    line: NormalizedDeclarationLine,
+    compliance: DeclarationComplianceProfile | None,
+    waiver_index: dict[tuple[str | None, str], DeclarationCompletenessWaiver],
+) -> list[DeclarationCompletenessField]:
+    if compliance is None:
+        return []
+
+    fields: list[DeclarationCompletenessField] = []
+    fields.append(
+        _field(
+            field_key="procedure.code",
+            label="Procedure code",
+            scope=DeclarationCompletenessScope.LINE,
+            role=ReviewerRole.PREPARER,
+            line_id=line.line_id,
+            complete=compliance.procedure_code is not None
+            and compliance.procedure_code.procedure_code is not None
+            and compliance.procedure_code.confirmed,
+            missing_reason="Procedure code and additional procedure code selections must be confirmed.",
+            question=f"Which procedure and additional procedure codes apply to line {line.line_id}?",
+            source="declaration_compliance",
+            waiver_index=waiver_index,
+        )
+    )
+    for document_code in compliance.document_codes:
+        if not document_code.required:
+            continue
+        fields.append(
+            _field(
+                field_key=f"document_code.{document_code.code}",
+                label=f"Document code {document_code.code}",
+                scope=DeclarationCompletenessScope.LINE,
+                role=ReviewerRole.REGULATORY_REVIEWER,
+                line_id=line.line_id,
+                complete=document_code.confirmed,
+                missing_reason=f"Required {document_code.series.value}-series document code {document_code.code} must be confirmed.",
+                question=f"Confirm document code {document_code.code} evidence for line {line.line_id}.",
+                source="declaration_compliance",
+                evidence_refs=list(document_code.evidence_refs),
+                waiver_index=waiver_index,
+            )
+        )
+    for entry in compliance.additional_information:
+        if not entry.required:
+            continue
+        fields.append(
+            _field(
+                field_key=f"box44.{entry.code}",
+                label=f"Box 44 additional information {entry.code}",
+                scope=DeclarationCompletenessScope.LINE,
+                role=ReviewerRole.REGULATORY_REVIEWER,
+                line_id=line.line_id,
+                complete=entry.confirmed,
+                missing_reason=f"Required Box 44 / D.E. additional information code {entry.code} must be confirmed.",
+                question=f"Confirm Box 44 additional information {entry.code} for line {line.line_id}.",
+                source="declaration_compliance",
+                evidence_refs=list(entry.source_refs),
+                waiver_index=waiver_index,
+            )
+        )
+    for screening in compliance.screenings:
+        if screening.status in {ScreeningStatus.CLEAR, ScreeningStatus.NOT_APPLICABLE}:
+            continue
+        fields.append(
+            _field(
+                field_key=f"screening.{screening.area.value}",
+                label=f"{screening.area.value.replace('_', ' ').title()} screening",
+                scope=DeclarationCompletenessScope.LINE,
+                role=ReviewerRole.REGULATORY_REVIEWER,
+                line_id=line.line_id,
+                complete=screening.confirmed and screening.status is not ScreeningStatus.BLOCKED,
+                missing_reason=screening.reason or "Screening result must be confirmed.",
+                question=f"Confirm {screening.area.value.replace('_', ' ')} screening for line {line.line_id}.",
+                source="declaration_compliance",
+                evidence_refs=list(screening.evidence_refs),
+                waiver_index=waiver_index,
+            )
+        )
+    fields.append(
+        _field(
+            field_key="vat_excise.review",
+            label="VAT/excise review",
+            scope=DeclarationCompletenessScope.LINE,
+            role=ReviewerRole.REGULATORY_REVIEWER,
+            line_id=line.line_id,
+            complete=not compliance.vat_excise.blocks_filing,
+            missing_reason=compliance.vat_excise.reason,
+            question=f"Confirm VAT and excise treatment for line {line.line_id}.",
+            source="declaration_compliance",
+            waiver_index=waiver_index,
+        )
+    )
     return fields
 
 

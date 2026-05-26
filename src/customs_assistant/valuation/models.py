@@ -1,8 +1,8 @@
 from datetime import date
 from decimal import Decimal
-from typing import Optional
+from typing import Literal, Optional, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from customs_assistant.core.models import (  # noqa: F401  re-export
     DutyExpressionParsingReport,
@@ -83,6 +83,53 @@ class Deductions(BaseModel):
     eu_duties_taxes: Decimal = Field(default=Decimal(0), ge=0)
 
 
+class ProvisionalValuation(BaseModel):
+    """UCC Article 73 provisional customs valuation marker.
+
+    Args:
+        reason: Why the customs value is provisional.
+        expected_adjustment_type: Expected future adjustment category.
+        estimated_value_min: Lower bound for expected final customs value.
+        estimated_value_max: Upper bound for expected final customs value.
+        currency: Currency for the estimated range.
+        follow_up_date: Deadline or expected follow-up date in ISO form.
+        guarantee_required: Whether a guarantee/security is expected.
+        guarantee_amount: Estimated guarantee/security amount.
+        supporting_evidence: Evidence references supporting the provisional mark.
+        reviewer_confirmed: Whether a reviewer confirmed provisional treatment.
+
+    Raises:
+        ValueError: If the estimated max is below the min.
+    """
+
+    reason: str
+    expected_adjustment_type: Literal[
+        "royalty",
+        "true_up",
+        "post_import_adjustment",
+        "transfer_pricing",
+        "unknown",
+    ] = "unknown"
+    estimated_value_min: Decimal | None = Field(default=None, ge=0)
+    estimated_value_max: Decimal | None = Field(default=None, ge=0)
+    currency: str = "EUR"
+    follow_up_date: date | None = None
+    guarantee_required: bool = False
+    guarantee_amount: Decimal | None = Field(default=None, ge=0)
+    supporting_evidence: list[str] = Field(default_factory=list)
+    reviewer_confirmed: bool = False
+
+    @model_validator(mode="after")
+    def _validate_range(self) -> Self:
+        if (
+            self.estimated_value_min is not None
+            and self.estimated_value_max is not None
+            and self.estimated_value_max < self.estimated_value_min
+        ):
+            raise ValueError("estimated_value_max cannot be below estimated_value_min")
+        return self
+
+
 class ValuationInput(BaseModel):
     """
     Input data for customs valuation calculation (Article 70 UCC).
@@ -95,6 +142,8 @@ class ValuationInput(BaseModel):
     invoice_date: date
     incoterm: str | None = None
     incoterm_named_place: str | None = None
+    incoterms_version: Literal["2010", "2020"] | None = None
+    incoterms_version_review_required: bool = False
     quantity: Decimal | None = None
     unit: str | None = None
     freight_to_eu_border: Decimal | None = None
@@ -108,6 +157,7 @@ class ValuationInput(BaseModel):
     relationship_justified: bool = False
     manual_customs_value: Decimal | None = None
     manual_method_details: str | None = None
+    provisional_valuation: ProvisionalValuation | None = None
     reverse_d_e: bool = Field(default=False, description="If True, apply Method E before Method D per UCC Art. 74(1)")
     ddp_deduction_pending: bool = Field(
         default=False, description="True if DDP incoterm detected and eu_duties_taxes deduction is missing (Art. 72(e))"

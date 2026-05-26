@@ -581,6 +581,28 @@ class ProductMasterRecord(BaseModel):
             seen.add(value)
 
 
+class ProductDecisionReuseCandidate(BaseModel):
+    """Reusable product-master decisions for a repeat shipment.
+
+    Args:
+        product: Matched product master record.
+        classification: Current classification decision, when active.
+        origin: Current origin determination, when active.
+        valuation_note: Current valuation note, when active.
+        match_reasons: Why this record matched the input.
+        score: Deterministic reuse score from 0 to 1.
+        importer_match: Whether importer-specific metadata matched.
+    """
+
+    product: ProductMasterRecord
+    classification: ProductClassificationDecision | None = None
+    origin: ProductOriginDetermination | None = None
+    valuation_note: ProductValuationNote | None = None
+    match_reasons: tuple[str, ...] = Field(default_factory=tuple)
+    score: float = Field(ge=0, le=1)
+    importer_match: bool = False
+
+
 class ProductMasterRepository:
     """Async SQLite repository for product master records and decision history.
 
@@ -726,6 +748,49 @@ class ProductMasterRepository:
             taric_code,
             reference_date,
         )
+
+    async def find_reuse_candidates(
+        self,
+        *,
+        description: str,
+        sku: str | None = None,
+        importer_id: str | None = None,
+        reference_date: date | None = None,
+        limit: int = 5,
+    ) -> list[ProductDecisionReuseCandidate]:
+        """Return safe product-master reuse candidates.
+
+        Args:
+            description: Repeat product description from a shipment or draft.
+            sku: Optional SKU or item master key.
+            importer_id: Optional importer key used only for matching metadata.
+            reference_date: Date for active decision validity.
+            limit: Maximum number of candidates.
+
+        Returns:
+            Candidate records with current classification, origin, and valuation
+            decisions ready for reviewer reuse.
+
+        Raises:
+            sqlite3.Error: If SQLite cannot query product records.
+        """
+
+        products = await self.list_products(status="active")
+        candidates = [
+            candidate
+            for candidate in (
+                _reuse_candidate_for_product(
+                    product,
+                    description=description,
+                    sku=sku,
+                    importer_id=importer_id,
+                    reference_date=reference_date,
+                )
+                for product in products
+            )
+            if candidate is not None
+        ]
+        return sorted(candidates, key=lambda item: item.score, reverse=True)[:limit]
 
     async def add_classification_decision(
         self,
@@ -1347,6 +1412,73 @@ def _merge_change_history(
         merged.append(change)
         seen.add(change.change_id)
     return merged
+
+
+def _reuse_candidate_for_product(
+    product: ProductMasterRecord,
+    *,
+    description: str,
+    sku: str | None,
+    importer_id: str | None,
+    reference_date: date | None,
+) -> ProductDecisionReuseCandidate | None:
+    reasons: list[str] = []
+    score = 0.0
+    if sku and product.sku and _normalize_reuse_text(sku) == _normalize_reuse_text(product.sku):
+        reasons.append("sku_exact")
+        score += 0.65
+
+    input_description = _normalize_reuse_text(description)
+    product_description = _normalize_reuse_text(product.description)
+    if input_description and product_description:
+        if input_description == product_description:
+            reasons.append("description_exact")
+            score += 0.5
+        else:
+            overlap = _token_overlap(input_description, product_description)
+            if overlap >= 0.45:
+                reasons.append("description_overlap")
+                score += min(overlap * 0.35, 0.35)
+
+    product_importer = str(product.metadata.get("importer_id") or "").strip()
+    importer_match = False
+    if product_importer:
+        if not importer_id:
+            return None
+        importer_match = _normalize_reuse_text(product_importer) == _normalize_reuse_text(importer_id)
+        if not importer_match:
+            return None
+        reasons.append("importer_match")
+        score += 0.2
+
+    classification = product.current_classification(reference_date)
+    origin = product.current_origin(reference_date)
+    valuation_note = product.current_valuation_note(reference_date)
+    if classification is None and origin is None and valuation_note is None:
+        return None
+    if score < 0.25:
+        return None
+    return ProductDecisionReuseCandidate(
+        product=product,
+        classification=classification,
+        origin=origin,
+        valuation_note=valuation_note,
+        match_reasons=tuple(reasons),
+        score=min(score, 1.0),
+        importer_match=importer_match,
+    )
+
+
+def _normalize_reuse_text(value: str) -> str:
+    return " ".join(value.casefold().split())
+
+
+def _token_overlap(left: str, right: str) -> float:
+    left_tokens = {token for token in left.split() if len(token) > 2}
+    right_tokens = {token for token in right.split() if len(token) > 2}
+    if not left_tokens or not right_tokens:
+        return 0.0
+    return len(left_tokens & right_tokens) / len(left_tokens | right_tokens)
 
 
 def _business_checksum(record: ProductMasterRecord) -> str:

@@ -40,6 +40,7 @@ class IncotermPreprocessor:
             return input_data
 
         incoterm = input_data.incoterm.upper()
+        self._handle_incoterms_version(input_data, incoterm)
 
         if incoterm in ["EXW", "FOB", "FCA", "FAS"]:
             # Add freight to EU border if provided
@@ -98,6 +99,44 @@ class IncotermPreprocessor:
             input_data.deductions.transport_internal_eu += input_data.freight_internal_eu
 
         return input_data
+
+    def _handle_incoterms_version(self, input_data: ValuationInput, incoterm: str) -> None:
+        """Record Incoterms version review requirements.
+
+        Args:
+            input_data: Valuation input to update.
+            incoterm: Normalized Incoterm code.
+
+        Returns:
+            None.
+        """
+
+        version = input_data.incoterms_version
+        if version is None:
+            if incoterm in {"CIP", "DPU", "DAT"}:
+                input_data.incoterms_version_review_required = True
+                input_data.requires_human_review = True
+                input_data.warnings.append(
+                    f"Incoterms version is missing for {incoterm}. Confirm 2010 vs 2020 treatment before filing."
+                )
+            return
+
+        if incoterm == "DPU" and version == "2010":
+            input_data.incoterms_version_review_required = True
+            input_data.requires_human_review = True
+            input_data.warnings.append(
+                "DPU is an Incoterms 2020 term. A 2010 contract may have intended DAT; confirm named-place treatment."
+            )
+        if incoterm == "DAT" and version == "2020":
+            input_data.incoterms_version_review_required = True
+            input_data.requires_human_review = True
+            input_data.warnings.append(
+                "DAT was replaced by DPU in Incoterms 2020. Confirm whether the contract uses legacy 2010 wording."
+            )
+        if incoterm == "CIP" and version == "2020":
+            input_data.warnings.append(
+                "CIP under Incoterms 2020 carries higher default insurance cover than 2010; verify actual premium evidence."
+            )
 
     def _handle_insurance(self, input_data: ValuationInput):
         """Handle insurance addition or estimation."""
