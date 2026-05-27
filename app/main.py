@@ -1117,7 +1117,7 @@ async def get(msg_id: int, session):
                 # routed to the correct handler.
                 Script(
                     NotStr(
-                        f"window._vibeClassificationReady = true; var _at = document.getElementById('active-tab'); if(_at) _at.value = '{effective_tab}'; if(window.vibeUpdateMobileResultsTrigger) window.vibeUpdateMobileResultsTrigger(); if(window.vibeRevealResultsPanel) window.vibeRevealResultsPanel('{effective_tab}');"
+                        f"window._vibeClassificationReady = true; var _at = document.getElementById('active-tab'); if(_at) _at.value = '{effective_tab}'; var _ui = document.getElementById('user-input'); if(_ui && window._vibeTabPlaceholders) _ui.placeholder = window._vibeTabPlaceholders['{effective_tab}'] || _ui.placeholder; if(window.vibeUpdateMobileResultsTrigger) window.vibeUpdateMobileResultsTrigger(); if(window.vibeRevealResultsPanel) window.vibeRevealResultsPanel('{effective_tab}');"
                     )
                 ),
                 id="results-panel",
@@ -1308,84 +1308,7 @@ def get(session=None):
             if data.get("origin"):
                 return _build_panel_inner(OriginState(data), "origin")
 
-    # Check if we have a classification to offer reuse
-    has_classification = False
-    taric_code = None
-    taric_desc = None
-    for m in reversed(all_msgs):
-        if m.get("data") and m["role"] == "assistant":
-            data = json.loads(m["data"])
-            if data.get("classification"):
-                has_classification = True
-                taric_code = data["classification"].get("taric_code_formatted") or data[
-                    "classification"
-                ].get("taric_code")
-                taric_desc = data["classification"].get("description", "")
-                break
-
-    # Standalone Origin tab — prompt to start fresh or reuse classification
-    prompt_content = []
-    prompt_content.append(
-        Div(
-            P(
-                "Let's determine the preferential origin for your product to see if it qualifies for reduced duties.",
-                cls="text-slate-600 mb-4",
-            ),
-            style="max-width: 600px;",
-        )
-    )
-
-    if has_classification:
-        prompt_content.append(
-            Div(
-                P("Use current product data:", cls="text-sm text-slate-500 mb-2"),
-                Div(
-                    Span(taric_code, cls="font-monospace fw-bold text-blue-600 me-2"),
-                    Span(taric_desc, cls="text-sm text-slate-600"),
-                    cls="mb-3 vibe-context-card",
-                ),
-                Div(
-                    Button(
-                        "Use this TARIC code for Origin check",
-                        cls="btn btn-sm vibe-btn-primary me-2",
-                        hx_post=f"/chat/message?content=Check preferential origin for TARIC code {taric_code}&active_tab=origin",
-                        hx_target="#chat-area",
-                        hx_swap="beforeend",
-                        onclick="vibeShowSkeleton(); document.getElementById('active-tab').value='origin'; document.getElementById('user-input').placeholder='Describe the product or provide a TARIC code to check its origin...';",
-                    ),
-                    Button(
-                        "Start fresh Origin analysis",
-                        cls="btn btn-sm btn-outline-secondary",
-                        hx_post="/chat/message?content=I want to check preferential origin for a new product&active_tab=origin",
-                        hx_target="#chat-area",
-                        hx_swap="beforeend",
-                        onclick="vibeShowSkeleton(); document.getElementById('active-tab').value='origin'; document.getElementById('user-input').placeholder='Describe the product or provide a TARIC code to check its origin...';",
-                    ),
-                    cls="d-flex flex-wrap gap-2",
-                ),
-                cls="mb-4",
-            )
-        )
-    else:
-        prompt_content.append(
-            P(
-                "Use the chat on the left to describe your product. The origin eligibility results will appear here.",
-                cls="text-sm",
-                style="color: #64748B; max-width: 600px;",
-            )
-        )
-
-    origin_content = Div(
-        P("Preferential Origin Assessment", cls="vibe-section-header"),
-        Div(
-            *prompt_content,
-            cls="animate-in slide-in-from-right-4",
-            style="padding: 1.5rem;",
-        ),
-        id="result-content",
-        cls="vibe-panel-content",
-    )
-    return _build_panel_inner(origin_content, "origin")
+    return _build_panel_inner(OriginState({}), "origin")
 
 
 @rt("/chat/tabs/valuation")
@@ -1401,84 +1324,7 @@ def get(session=None):
             if data.get("valuation"):
                 return _build_panel_inner(ValuationState(data), "valuation")
 
-    # Check if we have a classification to offer reuse
-    has_classification = False
-    taric_code = None
-    taric_desc = None
-    for m in reversed(all_msgs):
-        if m.get("data") and m["role"] == "assistant":
-            data = json.loads(m["data"])
-            if data.get("classification"):
-                has_classification = True
-                taric_code = data["classification"].get("taric_code_formatted") or data[
-                    "classification"
-                ].get("taric_code")
-                taric_desc = data["classification"].get("description", "")
-                break
-
-    # Standalone Valuation tab
-    prompt_content = []
-    prompt_content.append(
-        Div(
-            P(
-                "Let's calculate the customs value and duty amount for your shipment.",
-                cls="text-slate-600 mb-4",
-            ),
-            style="max-width: 600px;",
-        )
-    )
-
-    if has_classification:
-        prompt_content.append(
-            Div(
-                P("Use current product data:", cls="text-sm text-slate-500 mb-2"),
-                Div(
-                    Span(taric_code, cls="font-monospace fw-bold text-blue-600 me-2"),
-                    Span(taric_desc, cls="text-sm text-slate-600"),
-                    cls="mb-3 vibe-context-card",
-                ),
-                Div(
-                    Button(
-                        "Use this TARIC code for Valuation",
-                        cls="btn btn-sm vibe-btn-primary me-2",
-                        hx_post=f"/chat/message?content=Calculate customs value for TARIC code {taric_code}&active_tab=valuation",
-                        hx_target="#chat-area",
-                        hx_swap="beforeend",
-                        onclick="vibeShowSkeleton(); document.getElementById('active-tab').value='valuation'; document.getElementById('user-input').placeholder='Describe the product or provide an invoice value to calculate duties...';",
-                    ),
-                    Button(
-                        "Start fresh Valuation",
-                        cls="btn btn-sm btn-outline-secondary",
-                        hx_post="/chat/message?content=I want to calculate customs value for a new shipment&active_tab=valuation",
-                        hx_target="#chat-area",
-                        hx_swap="beforeend",
-                        onclick="vibeShowSkeleton(); document.getElementById('active-tab').value='valuation'; document.getElementById('user-input').placeholder='Describe the product or provide an invoice value to calculate duties...';",
-                    ),
-                    cls="d-flex flex-wrap gap-2",
-                ),
-                cls="mb-4",
-            )
-        )
-    else:
-        prompt_content.append(
-            P(
-                "Use the chat on the left to describe your product. The customs value results will appear here.",
-                cls="text-sm",
-                style="color: #64748B; max-width: 600px;",
-            )
-        )
-
-    valuation_content = Div(
-        P("Customs Value Assessment", cls="vibe-section-header"),
-        Div(
-            *prompt_content,
-            cls="animate-in slide-in-from-right-4",
-            style="padding: 1.5rem;",
-        ),
-        id="result-content",
-        cls="vibe-panel-content",
-    )
-    return _build_panel_inner(valuation_content, "valuation")
+    return _build_panel_inner(ValuationState({}), "valuation")
 
 
 @rt("/chat/export")

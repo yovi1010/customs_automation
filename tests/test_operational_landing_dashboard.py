@@ -22,7 +22,7 @@ def test_landing_renders_two_primary_workflow_cards() -> None:
     html = _render_landing_html()
 
     assert "Choose your workflow" in html
-    assert "Chat investigation" in html
+    assert "Guided Classification" in html
     assert "Batch document review" in html
     assert "Start in chat" in html
     assert "Open batch review" in html

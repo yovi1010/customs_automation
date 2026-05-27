@@ -81,7 +81,6 @@ def render_landing() -> object:
         Div(
             _hero_section(),
             Div(*[_workflow_card(card) for card in workflow_cards], cls="start-work-grid"),
-            _limitations_notice(),
             cls="start-work-shell",
         ),
         cls="start-work-page",
@@ -94,6 +93,7 @@ def _hero_section() -> object:
 
     return Section(
         H1(t("landing.choose_title"), cls="start-work-title"),
+        _limitations_notice(),
         cls="start-work-hero",
     )
 
@@ -109,11 +109,10 @@ def _workflow_card(card: WorkflowCard) -> object:
                 cls="start-work-card-head",
             ),
             P(card.description, cls="start-work-card-description"),
-            Div(
+            Ul(
                 *[
-                    Div(
-                        Span("", cls="start-work-bullet", aria_hidden="true"),
-                        Span(item),
+                    Li(
+                        item,
                         cls="start-work-highlight-item",
                     )
                     for item in card.highlights
@@ -136,18 +135,8 @@ def _limitations_notice() -> object:
     """Render the import-scope limitations notice."""
 
     return Div(
-        Div(
-            I(
-                cls="bi bi-info-circle",
-                style="color:#64748B;font-size:16px;margin-right:8px;flex-shrink:0;",
-            ),
-            Span(
-                t("landing.system_limitations_note"),
-                style="font-size:14px;color:#64748B;line-height:1.5;",
-            ),
-            cls="d-flex align-items-center justify-content-center",
-        ),
-        cls="start-work-limitations",
+        t("landing.system_limitations_note"),
+        cls="start-work-note-pill",
     )
 
 
@@ -178,7 +167,7 @@ _LANDING_CSS = """
     box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
 }
 .start-work-hero {
-    margin: 0 auto 40px auto;
+    margin: 0 auto 32px auto;
     max-width: 880px;
     padding: 16px 0 0 0;
     text-align: center;
@@ -200,6 +189,7 @@ _LANDING_CSS = """
 }
 .start-work-card {
     min-height: 100%;
+    height: 100%;
     transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
 }
 .start-work-card:hover {
@@ -210,12 +200,13 @@ _LANDING_CSS = """
 .start-work-card-body {
     display: flex;
     flex-direction: column;
-    gap: 24px;
+    gap: 0;
+    height: 100%;
     min-height: 100%;
     padding: 24px;
 }
 .start-work-card-head {
-    align-items: center;
+    align-items: flex-start;
     display: flex;
     gap: 8px;
 }
@@ -244,39 +235,24 @@ _LANDING_CSS = """
     font-weight: 700;
     letter-spacing: -0.01em;
     line-height: 1.2;
-    margin: 0;
+    margin: 0 0 16px 0;
 }
 .start-work-card-description {
     color: #334155;
     font-size: 14px;
     line-height: 1.5;
-    margin: 0;
+    margin: 0 0 24px 0;
 }
 .start-work-highlights {
     color: #334155;
     display: grid;
     gap: 16px;
-    margin: 0;
-    padding: 0;
+    margin: 0 0 32px 0;
+    padding-left: 24px;
 }
 .start-work-highlight-item {
-    align-items: center;
-    display: flex;
-    gap: 12px;
     font-size: 14px;
     line-height: 1.5;
-    padding-left: 0;
-    position: relative;
-}
-.start-work-bullet {
-    background: #64748B;
-    border-radius: 999px;
-    display: inline-flex;
-    flex-shrink: 0;
-    height: 6px;
-    margin-left: -18px;
-    opacity: 0.75;
-    width: 6px;
 }
 .start-work-cta {
     align-items: center;
@@ -288,8 +264,8 @@ _LANDING_CSS = """
     font-size: 14px;
     font-weight: 700;
     gap: 8px;
-    min-height: 44px;
-    padding: 10px 20px;
+    min-height: 40px;
+    padding: 8px 16px;
     text-decoration: none;
     transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
@@ -310,12 +286,16 @@ _LANDING_CSS = """
     border-color: #1D4ED8;
     color: #FFFFFF;
 }
-.start-work-limitations {
-    background: transparent;
-    border: none;
-    box-shadow: none;
-    margin-top: 16px;
-    padding: 0;
+.start-work-note-pill {
+    border: 1px solid #E2E8F0;
+    border-radius: 16px;
+    color: #64748B;
+    display: inline-flex;
+    font-size: 14px;
+    justify-content: center;
+    line-height: 1.5;
+    margin: 16px auto 0 auto;
+    padding: 8px 16px;
     text-align: center;
 }
 @media (max-width: 992px) {

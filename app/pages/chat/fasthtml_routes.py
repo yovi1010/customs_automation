@@ -26,6 +26,7 @@ def _render_markdown(text):
     html = text
     html = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", html)
     html = re.sub(r"\*(.+?)\*", r"<em>\1</em>", html)
+    html = re.sub(r"(?<!\w)_(.+?)_(?!\w)", r"<em>\1</em>", html)
     html = re.sub(r"^- (.+)$", r"<li>\1</li>", html, flags=re.MULTILINE)
     html = re.sub(r"(<li>.*?</li>(\s*<li>.*?</li>)*)", r"<ul>\1</ul>", html, flags=re.DOTALL)
     html = re.sub(r"\n{2,}", "</p><p>", html)
@@ -352,23 +353,130 @@ _TAB_WELCOME_COPY = {
 }
 
 
+def _tab_label(tab: str) -> str:
+    """Return the display label for a chat result tab."""
+
+    labels = {
+        "classification": t("tabs.classification"),
+        "origin": t("tabs.origin"),
+        "valuation": t("tabs.valuation"),
+    }
+    return labels.get(tab, t("tabs.classification"))
+
+
+def PanelHeader(tab: str) -> object:
+    """Render a consistent right-panel section header.
+
+    Args:
+        tab: Result tab key.
+
+    Returns:
+        FastHTML heading element for the tab.
+
+    Raises:
+        None.
+    """
+
+    return H2(_tab_label(tab), cls="vibe-section-header")
+
+
+def EmptyState(tab: str) -> object:
+    """Render the reusable right-panel empty state.
+
+    Args:
+        tab: Result tab key used to select the display label.
+
+    Returns:
+        FastHTML empty-state element for the panel body.
+
+    Raises:
+        None.
+    """
+
+    tab_name = _tab_label(tab)
+    message = t("panel.awaiting_results").format(tab_name=tab_name)
+    return Div(
+        P(
+            message,
+            cls="vibe-empty-state-text",
+        ),
+        cls="vibe-empty-state animate-in fade-in",
+    )
+
+
+def EmptyPanelContent(tab: str) -> object:
+    """Render a headed right-panel empty content area.
+
+    Args:
+        tab: Result tab key.
+
+    Returns:
+        FastHTML result-content element with a standard header and empty state.
+
+    Raises:
+        None.
+    """
+
+    return Div(
+        PanelHeader(tab),
+        EmptyState(tab),
+        cls="vibe-panel-content vibe-panel-empty-content",
+        id="result-content",
+    )
+
+
+def ExamplePrompts(tab: str = "classification") -> object | None:
+    """Render example prompt pills in the chat bubble.
+
+    Args:
+        tab: Active chat tab key.
+
+    Returns:
+        FastHTML element with prompt buttons, or None for tabs without examples.
+
+    Raises:
+        None.
+    """
+
+    if tab != "classification":
+        return None
+    examples = (
+        ("Wooden Pallets", "Дървени палети за транспорт, плоски"),
+        ("T-shirt", "Cotton T-shirt"),
+        ("Battery", "Lithium-ion battery for laptop"),
+    )
+    return Div(
+        *[
+            Button(
+                label,
+                I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"),
+                cls="vibe-example-btn",
+                type="button",
+                onclick=f"vibeSubmitSuggestion({json.dumps(prompt)});",
+            )
+            for label, prompt in examples
+        ],
+        cls="vibe-example-list",
+    )
+
+
 def WelcomeCard(tab: str = "classification", oob: bool = False):
     """Tab-aware welcome message rendered in the left chat panel."""
-    title, _body, prompt = _TAB_WELCOME_COPY.get(tab, _TAB_WELCOME_COPY["classification"])
+    title, body, prompt = _TAB_WELCOME_COPY.get(tab, _TAB_WELCOME_COPY["classification"])
+    markdown = "\n\n".join(
+        (
+            f"👋 **{title}**",
+            body,
+            f"**{prompt}**",
+            t("chat.ask_describe"),
+        )
+    )
 
     card = Div(
         Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
         Div(
-            P(f"👋 {title}", cls="font-semibold text-slate-900 mb-2"),
-            P(
-                t("chat.describe_product"),
-                cls="text-slate-600 mb-3",
-            ),
-            P(prompt, cls="font-medium text-slate-900"),
-            P(
-                t("chat.ask_describe"),
-                cls="text-xs text-slate-500 mt-1 italic",
-            ),
+            Div(NotStr(_render_markdown(markdown)), cls="vibe-welcome-content"),
+            ExamplePrompts(tab),
             cls="vibe-welcome-card",
         ),
         cls="vibe-msg animate-in",
@@ -510,11 +618,17 @@ def ChatLoading(msg_id):
     return bubble, oob_panel
 
 
-_TAB_PLACEHOLDERS = {
-    "classification": "Describe the product to classify or drop a file...",
-    "origin": "Describe the product or provide a TARIC code to check its origin...",
-    "valuation": "Describe the product or provide an invoice value to calculate duties...",
+_TAB_PLACEHOLDER_KEYS = {
+    "classification": "chat.placeholder",
+    "origin": "chat.placeholder_origin",
+    "valuation": "chat.placeholder_valuation",
 }
+
+
+def _tab_placeholder(tab: str) -> str:
+    """Return localized input placeholder text for a chat tab."""
+
+    return t(_TAB_PLACEHOLDER_KEYS.get(tab, "chat.placeholder"))
 
 
 def TabButton(label, icon_cls, active=False, url=None, target=None, swap=None):
@@ -528,11 +642,12 @@ def TabButton(label, icon_cls, active=False, url=None, target=None, swap=None):
         cls += " active"
     # Derive tab key from url (e.g. "/chat/tabs/classification" → "classification")
     tab_key = url.split("/")[-1] if url else "classification"
+    placeholder = json.dumps(_tab_placeholder(tab_key))
     return Button(
         I(cls=f"bi {icon_cls}"),
         label,
         cls=cls,
-        onclick=f"vibeTabClick(event, this, '{tab_key}', '{url}', '{target}', '{swap}', '{t('chat.placeholder')}')",
+        onclick=f"vibeTabClick(event, this, '{tab_key}', '{url}', '{target}', '{swap}', {placeholder})",
     )
 
 
@@ -2411,6 +2526,7 @@ def ClassificationState(data):
         )
 
     return Div(
+        PanelHeader("classification"),
         Div(
             # TARIC code card
             Div(
@@ -2475,10 +2591,7 @@ def ClassificationState(data):
 def OriginState(data):
     o = data.get("origin")
     if not o:
-        return Div(
-            P("Origin analysis not yet performed.", cls="text-muted p-8"),
-            id="result-content",
-        )
+        return EmptyPanelContent("origin")
 
     model_id = o.get("model_id", "") or ""
     taric_version = o.get("taric_version", "") or ""
@@ -2519,43 +2632,41 @@ def OriginState(data):
             qual_text, qual_cls = t("status.unknown_insufficient"), "vibe-origin-unknown"
 
     return Div(
+        PanelHeader("origin"),
         Div(
-            P(t("panel.origin_pref_analysis"), cls="vibe-section-header"),
-            Div(
-                Div(Div(qual_text, cls=f"vibe-origin-badge {qual_cls}"), cls="mb-4"),
-                P(
-                    o.get("explanation", "No explanation provided."),
-                    cls="text-slate-700 mb-4",
-                ),
-                *banners,
-                Div(
-                    H6(t("results.applicable_rules"), cls="font-semibold text-sm mb-2"),
-                    *[
-                        Div(
-                            P(
-                                f"Agreement: {r.get('agreement')}",
-                                cls="small fw-bold mb-1",
-                            ),
-                            P(r.get("rule_text"), cls="small text-muted"),
-                            cls="vibe-origin-agreement-card",
-                        )
-                        for r in applicable_rules
-                    ],
-                    cls="mb-4",
-                )
-                if applicable_rules
-                else None,
-                non_pref_panel,
-                evidence_checklist,
-                citations,
-                LineageDetails(o, "Decision Lineage", "sec-origin-lineage"),
-                FeedbackWidget(
-                    decision_id=decision_id,
-                    decision_type="origin",
-                ),
-                MetadataFooter(model_id, taric_version, decided_at),
-                cls="vibe-result-inner animate-in",
+            Div(Div(qual_text, cls=f"vibe-origin-badge {qual_cls}"), cls="mb-4"),
+            P(
+                o.get("explanation", "No explanation provided."),
+                cls="text-slate-700 mb-4",
             ),
+            *banners,
+            Div(
+                H6(t("results.applicable_rules"), cls="font-semibold text-sm mb-2"),
+                *[
+                    Div(
+                        P(
+                            f"Agreement: {r.get('agreement')}",
+                            cls="small fw-bold mb-1",
+                        ),
+                        P(r.get("rule_text"), cls="small text-muted"),
+                        cls="vibe-origin-agreement-card",
+                    )
+                    for r in applicable_rules
+                ],
+                cls="mb-4",
+            )
+            if applicable_rules
+            else None,
+            non_pref_panel,
+            evidence_checklist,
+            citations,
+            LineageDetails(o, "Decision Lineage", "sec-origin-lineage"),
+            FeedbackWidget(
+                decision_id=decision_id,
+                decision_type="origin",
+            ),
+            MetadataFooter(model_id, taric_version, decided_at),
+            cls="vibe-result-inner animate-in",
         ),
         id="result-content",
         cls="vibe-panel-content",
@@ -2565,10 +2676,7 @@ def OriginState(data):
 def ValuationState(data):
     v = data.get("valuation")
     if not v:
-        return Div(
-            P("Valuation result not yet available.", cls="text-muted p-8"),
-            id="result-content",
-        )
+        return EmptyPanelContent("valuation")
 
     model_id = v.get("model_id", "") or ""
     taric_version = v.get("taric_version", "") or ""
@@ -2583,98 +2691,96 @@ def ValuationState(data):
     cascade_review = _render_valuation_cascade_review(v)
 
     return Div(
+        PanelHeader("valuation"),
         Div(
-            P(t("panel.customs_value_assessment"), cls="vibe-section-header"),
             Div(
                 Div(
-                    Div(
-                        Div(t("panel.valuation_method_label"), cls="vibe-valuation-label"),
-                        Div(v.get("valuation_method", "N/A"), cls="vibe-valuation-value"),
-                        cls="vibe-valuation-card",
-                    ),
-                    Div(
-                        Div(t("panel.final_customs_value"), cls="vibe-valuation-label"),
-                        Div(
-                            f"€{v.get('customs_value', 0):,.2f}",
-                            cls="vibe-valuation-value text-blue-600",
-                        ),
-                        cls="vibe-valuation-card",
-                    ),
-                    cls="vibe-valuation-grid",
+                    Div(t("panel.valuation_method_label"), cls="vibe-valuation-label"),
+                    Div(v.get("valuation_method", "N/A"), cls="vibe-valuation-value"),
+                    cls="vibe-valuation-card",
                 ),
-                Hr(),
-                cascade_review,
-                H6(
-                    t("panel.audit_trail"),
-                    cls="font-semibold text-slate-800 mb-3",
-                ),
-                Table(
-                    Thead(
-                        Tr(
-                            Th(t("lbl.description")),
-                            Th(t("table.status")),
-                            Th("Amount (EUR)", cls="text-end"),
-                            cls="text-slate-500 small uppercase",
-                        )
-                    ),
-                    Tbody(
-                        *[
-                            Tr(
-                                Td(s.get("label"), cls="small"),
-                                Td(
-                                    Span(
-                                        s.get("category"),
-                                        cls=f"badge bg-{'blue-100 text-blue-700' if s.get('category') == 'addition' else 'slate-100 text-slate-700'}",
-                                    )
-                                ),
-                                Td(
-                                    f"€{s.get('eur_amount', 0):,.2f}",
-                                    cls="text-end font-monospace",
-                                ),
-                            )
-                            for s in steps
-                        ]
-                    ),
-                    cls="table table-sm vibe-valuation-table",
-                )
-                if steps
-                else P("No calculation steps recorded.", cls="text-muted small italic"),
-                source_panel,
-                regulatory_summary,
                 Div(
+                    Div(t("panel.final_customs_value"), cls="vibe-valuation-label"),
                     Div(
-                        (
-                            f"Duty Rate: {v.get('duty_rate'):.2f}%"
-                            if v.get("duty_rate") is not None
-                            else "⚠️ Duty Rate: Pending — Duty Rate Unavailable"
-                        ),
-                        cls="text-sm font-semibold text-slate-700",
+                        f"€{v.get('customs_value', 0):,.2f}",
+                        cls="vibe-valuation-value text-blue-600",
                     ),
-                    Div(
-                        (
-                            f"Estimated Duty: €{v.get('duty_amount'):,.2f}"
-                            if v.get("duty_amount") is not None
-                            else "⚠️ Duty Amount: Pending — Duty Rate Unavailable"
-                        ),
-                        cls="text-sm font-bold text-green-800"
-                        if v.get("duty_amount") is not None
-                        else "text-sm font-bold text-amber-700",
-                    ),
-                    cls=(
-                        "mt-6 p-4 bg-green-50 border border-green-200 rounded-lg flex justify-between items-center"
-                        if v.get("duty_rate") is not None
-                        else "mt-6 p-4 bg-amber-50 border border-amber-200 rounded-lg flex justify-between items-center"
-                    ),
+                    cls="vibe-valuation-card",
                 ),
-                regulatory_section,
-                LineageDetails(v, "Decision Lineage", "sec-valuation-lineage"),
-                FeedbackWidget(
-                    decision_id=decision_id,
-                    decision_type="valuation",
-                ),
-                MetadataFooter(model_id, taric_version, decided_at),
-                cls="vibe-result-inner animate-in",
+                cls="vibe-valuation-grid",
             ),
+            Hr(),
+            cascade_review,
+            H6(
+                t("panel.audit_trail"),
+                cls="font-semibold text-slate-800 mb-3",
+            ),
+            Table(
+                Thead(
+                    Tr(
+                        Th(t("lbl.description")),
+                        Th(t("table.status")),
+                        Th("Amount (EUR)", cls="text-end"),
+                        cls="text-slate-500 small uppercase",
+                    )
+                ),
+                Tbody(
+                    *[
+                        Tr(
+                            Td(s.get("label"), cls="small"),
+                            Td(
+                                Span(
+                                    s.get("category"),
+                                    cls=f"badge bg-{'blue-100 text-blue-700' if s.get('category') == 'addition' else 'slate-100 text-slate-700'}",
+                                )
+                            ),
+                            Td(
+                                f"€{s.get('eur_amount', 0):,.2f}",
+                                cls="text-end font-monospace",
+                            ),
+                        )
+                        for s in steps
+                    ]
+                ),
+                cls="table table-sm vibe-valuation-table",
+            )
+            if steps
+            else P("No calculation steps recorded.", cls="text-muted small italic"),
+            source_panel,
+            regulatory_summary,
+            Div(
+                Div(
+                    (
+                        f"Duty Rate: {v.get('duty_rate'):.2f}%"
+                        if v.get("duty_rate") is not None
+                        else "⚠️ Duty Rate: Pending — Duty Rate Unavailable"
+                    ),
+                    cls="text-sm font-semibold text-slate-700",
+                ),
+                Div(
+                    (
+                        f"Estimated Duty: €{v.get('duty_amount'):,.2f}"
+                        if v.get("duty_amount") is not None
+                        else "⚠️ Duty Amount: Pending — Duty Rate Unavailable"
+                    ),
+                    cls="text-sm font-bold text-green-800"
+                    if v.get("duty_amount") is not None
+                    else "text-sm font-bold text-amber-700",
+                ),
+                cls=(
+                    "mt-6 p-4 bg-green-50 border border-green-200 rounded-lg flex justify-between items-center"
+                    if v.get("duty_rate") is not None
+                    else "mt-6 p-4 bg-amber-50 border border-amber-200 rounded-lg flex justify-between items-center"
+                ),
+            ),
+            regulatory_section,
+            LineageDetails(v, "Decision Lineage", "sec-valuation-lineage"),
+            FeedbackWidget(
+                decision_id=decision_id,
+                decision_type="valuation",
+            ),
+            MetadataFooter(model_id, taric_version, decided_at),
+            cls="vibe-result-inner animate-in",
         ),
         id="result-content",
         cls="vibe-panel-content",
@@ -2683,43 +2789,7 @@ def ValuationState(data):
 
 def ClassificationContent():
     """Default content for Classification tab."""
-    return Div(
-        # Empty state by default
-        Div(
-            P(
-                "Use the chat on the left to describe your product. The classification results will appear here.",
-                cls="text-slate-600 mb-4",
-            ),
-            P("Click an example to try:", cls="text-sm text-slate-500 mb-3"),
-            Div(
-                A(
-                    "Wooden Pallets",
-                    I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"),
-                    cls="vibe-example-btn",
-                    href="#",
-                    onclick="event.preventDefault(); vibeSubmitSuggestion('Дървени палети за транспорт, плоски');",
-                ),
-                A(
-                    "T-shirt",
-                    I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"),
-                    cls="vibe-example-btn",
-                    href="#",
-                    onclick="event.preventDefault(); vibeSubmitSuggestion('Cotton T-shirt');",
-                ),
-                A(
-                    "Battery",
-                    I(cls="bi bi-arrow-up-right", style="font-size:0.7rem;"),
-                    cls="vibe-example-btn",
-                    href="#",
-                    onclick="event.preventDefault(); vibeSubmitSuggestion('Lithium-ion battery for laptop');",
-                ),
-                cls="vibe-example-list",
-            ),
-            cls="vibe-empty-state animate-in fade-in",
-        ),
-        cls="vibe-panel-content",
-        id="result-content",
-    )
+    return EmptyPanelContent("classification")
 
 
 def render_chat_page(session_id: str = ""):
@@ -2799,13 +2869,15 @@ def render_chat_page(session_id: str = ""):
                             value="classification",
                         ),
                         # Text Input
-                        Input(
+                        Textarea(
+                            "",
                             id="user-input",
                             name="content",
-                            placeholder=t("chat.placeholder"),
+                            placeholder=_tab_placeholder("classification"),
                             cls="vibe-input",
+                            rows=1,
                             data_awaiting_msg=t("chat.awaiting_selection"),
-                            hx_on_keydown="if(event.key=='Enter'){ document.getElementById('send-trigger').click(); event.preventDefault(); }",
+                            hx_on_keydown="if(event.key=='Enter' && !event.shiftKey){ document.getElementById('send-trigger').click(); event.preventDefault(); }",
                         ),
                         # Send Button — JS handles multipart submission
                         Button(
@@ -2907,9 +2979,9 @@ def render_chat_page(session_id: str = ""):
         Script(
             NotStr(
                 f"window._vibeTabPlaceholders = {{"
-                f"classification: {t('chat.placeholder')!r},"
-                f"origin: {t('chat.placeholder_origin')!r},"
-                f"valuation: {t('chat.placeholder_valuation')!r}"
+                f"classification: {_tab_placeholder('classification')!r},"
+                f"origin: {_tab_placeholder('origin')!r},"
+                f"valuation: {_tab_placeholder('valuation')!r}"
                 f"}};"
             )
         ),
@@ -2974,6 +3046,17 @@ def render_chat_page(session_id: str = ""):
                 });
             }
 
+            function vibeAutosizeInput() {
+                var input = document.getElementById('user-input');
+                if (!input) return;
+                input.style.height = 'auto';
+                input.style.height = Math.min(input.scrollHeight, 120) + 'px';
+            }
+
+            document.addEventListener('input', function(evt) {
+                if (evt.target && evt.target.id === 'user-input') vibeAutosizeInput();
+            });
+
             function vibeSendMessage() {
                 var input = document.getElementById('user-input');
                 var activeTab = document.getElementById('active-tab');
@@ -2991,6 +3074,7 @@ def render_chat_page(session_id: str = ""):
 
                 // Clear input and attachments immediately
                 if (input) input.value = '';
+                vibeAutosizeInput();
                 window._vibeAttachments = [];
                 vibeRenderAttachments();
 
@@ -3066,6 +3150,7 @@ def render_chat_page(session_id: str = ""):
                 var chatArea = document.getElementById('chat-area');
                 if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;
                 vibeUpdateMobileResultsTrigger();
+                vibeAutosizeInput();
             })();
 
             function vibeHasGeneratedResults() {

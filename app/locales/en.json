@@ -123,6 +123,7 @@
         "origin_assessment": "Origin Assessment",
         "origin_pref_analysis": "Preferential Origin Analysis",
         "customs_value_assessment": "Customs Value Assessment",
+        "awaiting_results": "Awaiting details. Start chatting to generate {tab_name} results.",
         "valuation_method_label": "Valuation Method",
         "final_customs_value": "Final Customs Value (EUR)",
         "audit_trail": "Audit Trail: Calculation Steps"
@@ -188,7 +189,7 @@
         "choose_title": "Choose your workflow",
         "choose_subtitle": "Begin a single investigation in chat or move straight into document-based batch review.",
         "chat_label": "Chat",
-        "chat_title": "Chat investigation",
+        "chat_title": "Guided Classification",
         "chat_description": "Best for one complex item, advisory reasoning, and step-by-step customs analysis.",
         "chat_highlight_1": "One case at a time",
         "chat_highlight_2": "Classification, origin, valuation, BTI, and ECJ reasoning",
@@ -270,8 +271,8 @@
         "clear_image": "Clear",
         "back": "Back",
         "awaiting_selection": "Awaiting selection...",
-        "placeholder_origin": "Describe the product or provide a TARIC code to check its origin...",
-        "placeholder_valuation": "Describe the product or provide an invoice value to calculate duties..."
+        "placeholder_origin": "Describe product materials and manufacturing location...",
+        "placeholder_valuation": "Provide value details or invoice amount..."
     },
     "ocr": {
         "complete": "OCR Complete",
