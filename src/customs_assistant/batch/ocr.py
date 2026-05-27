@@ -22,7 +22,7 @@ try:
 except ImportError:
     HAS_MISTRAL = False
 
-from customs_assistant.batch.document_intelligence import DocumentReconciler
+from customs_assistant.batch.document_intelligence import DocumentBundle, DocumentReconciler
 from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     line_item_aliases,
     normalize_language_codes,
@@ -414,6 +414,56 @@ class DocumentExtractor:
             filtered.append(item)
         return filtered
 
+    def _deterministic_goods_are_reliable(self, bundle: DocumentBundle) -> bool:
+        """Return whether deterministic goods rows are good enough to skip LLM extraction.
+
+        Args:
+            bundle: Reconciled document bundle built from OCR text.
+
+        Returns:
+            True when at least one goods candidate has table/line extraction
+            confidence above the deterministic floor.
+
+        Raises:
+            None.
+        """
+
+        if not bundle.goods_candidates:
+            return False
+        return max(candidate.confidence for candidate in bundle.goods_candidates) >= 0.7
+
+    def _mark_llm_fallback_items_for_review(
+        self,
+        items: list[dict],
+    ) -> list[dict]:
+        """Mark LLM fallback goods rows for reviewer confirmation.
+
+        Args:
+            items: LLM-extracted item dictionaries.
+
+        Returns:
+            Item dictionaries with manual review metadata attached.
+
+        Raises:
+            None.
+        """
+
+        review_note = (
+            "Deterministic OCR table extraction could not verify this goods row; "
+            "review the LLM-extracted item against the source document."
+        )
+        marked_items: list[dict] = []
+        for item in items:
+            item["manual_signoff_required"] = True
+            missing_information = item.get("missing_information")
+            if isinstance(missing_information, list):
+                if review_note not in missing_information:
+                    missing_information.append(review_note)
+            else:
+                item["missing_information"] = [review_note]
+            marked_items.append(item)
+        return marked_items
+
     def _parse_llm_json_response(self, response: str) -> dict[str, object]:
         """Parse an LLM extraction response without greedy JSON slicing.
 
@@ -735,6 +785,40 @@ class DocumentExtractor:
 
             record_metric_tag("ocr.source_used", source or "unknown")
 
+            deterministic_bundle: DocumentBundle | None = None
+            deterministic_items: list[dict[str, object]] = []
+            if not is_image and text_content:
+                deterministic_bundle = DocumentReconciler().reconcile_text(
+                    text_content,
+                    filename=invoice.filename,
+                    source_type=source or "ocr",
+                )
+                deterministic_items = deterministic_bundle.extraction_items()
+                if deterministic_items and self._deterministic_goods_are_reliable(deterministic_bundle):
+                    date_parse = parse_trade_document_date(text_content)
+                    invoice_date = None
+                    if date_parse.is_reliable:
+                        invoice_date = date_parse.parsed_date
+                        logger.info(
+                            "Extracted invoice date from deterministic OCR text: %s",
+                            invoice_date.isoformat() if invoice_date else None,
+                        )
+                    elif date_parse.status != TradeDocumentDateStatus.MISSING:
+                        logger.warning(
+                            "Invoice date requires review: raw=%r status=%s",
+                            date_parse.raw_text,
+                            date_parse.status.value,
+                        )
+                    deterministic_items = self._filter_rejected_goods_items(
+                        deterministic_items,
+                        text_content,
+                    )
+                    items = self._annotate_invoice_date_parse_result(
+                        deterministic_items,
+                        date_parse,
+                    )
+                    return items, invoice_date
+
             # NEW: chunking gate
             if not is_image and settings.chunking_enabled:
                 from customs_assistant.batch.chunked_extractor import ChunkedExtractor
@@ -767,6 +851,17 @@ class DocumentExtractor:
                 response = await retry_async(provider.generate, full_prompt, json_mode=True, max_tokens=8192)
 
             data = self._parse_llm_json_response(response)
+            raw_llm_items = data.get("items")
+            if (
+                not is_image
+                and deterministic_bundle is not None
+                and not self._deterministic_goods_are_reliable(deterministic_bundle)
+                and isinstance(raw_llm_items, list)
+                and raw_llm_items
+            ):
+                data["items"] = self._mark_llm_fallback_items_for_review(
+                    [item for item in raw_llm_items if isinstance(item, dict)]
+                )
             invoice_date = None
             raw_date = data.get("invoice_date")
             date_source = str(raw_date) if raw_date else text_content
@@ -785,7 +880,7 @@ class DocumentExtractor:
                 )
 
             if not data.get("items") and text_content:
-                document_bundle = DocumentReconciler().reconcile_text(
+                document_bundle = deterministic_bundle or DocumentReconciler().reconcile_text(
                     text_content,
                     filename=invoice.filename,
                     source_type=source or "ocr",

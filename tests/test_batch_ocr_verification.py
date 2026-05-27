@@ -145,7 +145,13 @@ async def test_transport_invoice_goods_descriptor_fallback():
     )
     extractor = DocumentExtractor()
     transport_invoice_text = """
+    GARTNER
+    THE WORLD OF TRANSPORT
+    # RECHNUNG
+    Rechnungsdatum: 12.03.2019
     <table>
+    <tr><td>von:</td><td>Despak Tarim Ürünleri Paketleme</td></tr>
+    <tr><td>nach:</td><td>BG - Grenze</td></tr>
     <tr><td>Produkt</td><td>0 EWP Zitrusfrüchte</td><td>Gewicht 0 / 0</td></tr>
     <tr><td>Fracht</td><td></td><td>1.850,00 EUR o</td></tr>
     </table>

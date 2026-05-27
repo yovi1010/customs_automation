@@ -272,6 +272,52 @@ class GoodsLineCandidate(BaseModel):
     requires_confirmation: bool = False
 
 
+class OcrTableRow(BaseModel):
+    """One normalized OCR table row used for deterministic line extraction.
+
+    Args:
+        cells: Row cells after OCR cleanup.
+        source_format: Source shape, such as html, markdown, or plain.
+        excerpt: Reviewer-facing raw row excerpt.
+        line_number: One-based source line number when known.
+        row_number: One-based row number within the extracted table.
+    """
+
+    cells: list[str] = Field(default_factory=list)
+    source_format: str = "plain"
+    excerpt: str = ""
+    line_number: int | None = None
+    row_number: int | None = None
+
+
+class OcrTable(BaseModel):
+    """Normalized OCR table candidate for deterministic goods extraction.
+
+    Args:
+        table_id: Stable local table identifier.
+        source_format: Source shape, such as html, markdown, or plain.
+        rows: OCR table rows in source order.
+    """
+
+    table_id: str
+    source_format: str
+    rows: list[OcrTableRow] = Field(default_factory=list)
+
+
+class InvoiceLineExtractionResult(BaseModel):
+    """Deterministic invoice-line extraction result.
+
+    Args:
+        candidates: Goods candidates recovered from structured invoice rows.
+        tables: Parsed OCR tables considered during extraction.
+        warnings: Non-fatal extraction notes for debugging and calibration.
+    """
+
+    candidates: list[GoodsLineCandidate] = Field(default_factory=list)
+    tables: list[OcrTable] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
 class DeclarationFactCategory(StrEnum):
     """Declaration fact families extracted from shipment documents."""
 

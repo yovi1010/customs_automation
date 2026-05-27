@@ -2585,14 +2585,14 @@ def ClassificationState(data):
                 Span(taric, cls="vibe-taric-code-text"),
                 Div(
                     A(
-                        I(cls="bi bi-box-arrow-up-right"),
+                        I(cls="bi bi-box-arrow-up-right vibe-taric-action-icon"),
                         href=taric_url,
                         target="_blank",
                         cls="vibe-taric-ext-link",
                         title="View on EU TARIC database",
                     ),
                     Button(
-                        I(cls="bi bi-clipboard"),
+                        I(cls="bi bi-clipboard vibe-taric-action-icon"),
                         type="button",
                         cls="vibe-taric-copy-btn",
                         title="Copy TARIC code",

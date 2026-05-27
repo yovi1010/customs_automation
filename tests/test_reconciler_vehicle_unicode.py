@@ -47,6 +47,37 @@ def test_bulgarian_vehicle_invoice_labels_do_not_block_extraction() -> None:
     assert bundle.documents[0].document_type.value == "commercial_invoice"
 
 
+def test_ocr_ambiguous_vin_character_does_not_drop_vehicle_line() -> None:
+    """OCR-confused VIN characters should not hide itemized vehicle rows."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        Commercial Invoice
+        Invoice Number: RA-E19061103
+        N Make Model Year VIN Details Amount CAD
+        1 Ford Fusion 2017 3FA6POLU4HR371331 Accidented Vehicle for Export 2,100.00
+        2 Chevrolet Volt 2016 1G1RA6S53GU124758 Accidented Vehicle for Export 2,600.00
+        3 Can-Am Maverick 2017 3JBPVAP22HJ000513 Accidented Vehicle for Export 1,900.00
+        4 Jeep Wrangler 2015 1C4AJWAG9FL758474 Accidented Vehicle for Export 2,500.00
+        Invoice Total, CAD 9,100.00
+        """,
+        filename="vehicle_ocr_vin.pdf",
+    )
+
+    assert [candidate.description for candidate in bundle.goods_candidates] == [
+        "Ford Fusion 2017 Accidented Vehicle for Export",
+        "Chevrolet Volt 2016 Accidented Vehicle for Export",
+        "Can-Am Maverick 2017 Accidented Vehicle for Export",
+        "Jeep Wrangler 2015 Accidented Vehicle for Export",
+    ]
+    assert [candidate.value for candidate in bundle.goods_candidates] == [
+        2100.0,
+        2600.0,
+        1900.0,
+        2500.0,
+    ]
+
+
 def test_invisible_unicode_no_longer_blocks_label_matching() -> None:
     """Zero-width and non-breaking characters are normalized before matching."""
 

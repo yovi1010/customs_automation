@@ -46,6 +46,11 @@ N Make Model Year VIN Details Amount CAD
 Subtotal 9,100.00 GST# 829358043 QST# 1219713246 Discount 0.00 Invoice Total, CAD 9,100.00
 """
 
+VEHICLE_ORIGINAL_INVOICE_OCR_AMBIGUOUS_VIN_TEXT = VEHICLE_ORIGINAL_INVOICE_TEXT.replace(
+    "3FA6P0LU4HR371331",
+    "3FA6POLU4HR371331",
+)
+
 BG_INVOICE_TEXT = """
 Фактура
 Номер на фактура: BG-1001
@@ -391,6 +396,24 @@ def test_document_evidence_panel_renders_original_invoice_as_invoice():
     assert "ford fusion 2017 accidented vehicle for export" in html
     assert "2100.0 cad" in html
     assert "unknown document" not in html
+
+
+def test_document_evidence_panel_keeps_vehicle_row_with_ocr_ambiguous_vin():
+    """The OCR review cards should not drop rows with 0/O VIN ambiguity."""
+
+    from app.pages.batch.fasthtml_routes import DocumentEvidencePanel
+
+    set_lang("en")
+    html = to_xml(
+        DocumentEvidencePanel(
+            VEHICLE_ORIGINAL_INVOICE_OCR_AMBIGUOUS_VIN_TEXT,
+            filename="inv_1.pdf",
+        )
+    ).lower()
+
+    assert html.count("vibe-doc-candidate-card selected") == 4
+    assert "ford fusion 2017 accidented vehicle for export" in html
+    assert "2100.0 cad" in html
 
 
 def test_ocr_text_panel_refreshes_document_evidence_after_edits():

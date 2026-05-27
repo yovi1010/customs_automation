@@ -410,6 +410,10 @@ class DocumentReconciler(
         r"[A-HJ-NPR-Z0-9]{17}\b",
         re.IGNORECASE,
     )
+    _OCR_VIN_RE = re.compile(
+        r"\b(?=[A-Z0-9]{17}\b)(?=[A-Z0-9]*\d)[A-Z0-9]{17}\b",
+        re.IGNORECASE,
+    )
     _VEHICLE_LINE_RE = re.compile(
         rf"^\s*\d+\s+"
         r"(?P<make>[A-Za-z][A-Za-z0-9-]*)\s+"
@@ -522,6 +526,7 @@ class DocumentReconciler(
             filename=filename,
             source_type=source_type,
             language_codes=language_codes,
+            raw_text=text_content,
         )
         origin_evidence = self._extract_origin_evidence(
             normalized_text,

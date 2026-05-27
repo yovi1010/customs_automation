@@ -8,6 +8,7 @@ import logging
 import re
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from html.parser import HTMLParser
 
 from customs_assistant.batch.document_intelligence.reconciler.calibration import reconciler_confidence
 from customs_assistant.batch.document_intelligence.merging import (
@@ -28,6 +29,9 @@ from customs_assistant.batch.document_intelligence.models import (
     DocumentRole,
     DocumentType,
     GoodsLineCandidate,
+    InvoiceLineExtractionResult,
+    OcrTable,
+    OcrTableRow,
     TransportEvidence,
     ValuationEvidence,
 )
@@ -62,6 +66,117 @@ from customs_assistant.core.models import (
 logger = logging.getLogger(__name__)
 
 
+class _OcrHtmlTableParser(HTMLParser):
+    """Collect simple table rows from OCR HTML without adding dependencies."""
+
+    def __init__(self) -> None:
+        """Initialize an HTML table row collector.
+
+        Args:
+            None.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+
+        super().__init__(convert_charrefs=True)
+        self.tables: list[OcrTable] = []
+        self._current_rows: list[OcrTableRow] | None = None
+        self._current_cells: list[str] | None = None
+        self._current_cell_parts: list[str] | None = None
+        self._current_line_number: int | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Record table, row, and cell boundaries.
+
+        Args:
+            tag: HTML tag name.
+            attrs: HTML attributes.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+
+        lowered = tag.lower()
+        if lowered == "table":
+            self._current_rows = []
+            return
+        if lowered == "tr" and self._current_rows is not None:
+            self._current_cells = []
+            self._current_line_number = self.getpos()[0]
+            return
+        if lowered in {"td", "th"} and self._current_cells is not None:
+            self._current_cell_parts = []
+
+    def handle_data(self, data: str) -> None:
+        """Collect text for the current cell.
+
+        Args:
+            data: Cell text fragment.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+
+        if self._current_cell_parts is not None:
+            self._current_cell_parts.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        """Finalize cells, rows, and tables.
+
+        Args:
+            tag: HTML tag name.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+
+        lowered = tag.lower()
+        if lowered in {"td", "th"} and self._current_cells is not None:
+            text = " ".join(" ".join(self._current_cell_parts or []).split())
+            self._current_cells.append(text)
+            self._current_cell_parts = None
+            return
+        if lowered == "tr" and self._current_rows is not None and self._current_cells is not None:
+            if any(cell.strip() for cell in self._current_cells):
+                row_number = len(self._current_rows) + 1
+                excerpt = " | ".join(cell for cell in self._current_cells if cell)
+                self._current_rows.append(
+                    OcrTableRow(
+                        cells=list(self._current_cells),
+                        source_format="html",
+                        excerpt=excerpt,
+                        line_number=self._current_line_number,
+                        row_number=row_number,
+                    )
+                )
+            self._current_cells = None
+            return
+        if lowered == "table" and self._current_rows is not None:
+            if self._current_rows:
+                table_id = f"html-table-{len(self.tables) + 1}"
+                self.tables.append(
+                    OcrTable(
+                        table_id=table_id,
+                        source_format="html",
+                        rows=list(self._current_rows),
+                    )
+                )
+            self._current_rows = None
+
+
 class GoodsExtractorMixin:
     """Mixin for goods-line extraction helpers."""
 
@@ -73,13 +188,23 @@ class GoodsExtractorMixin:
         filename: str,
         source_type: str,
         language_codes: list[str] | None = None,
+        raw_text: str | None = None,
     ) -> list[GoodsLineCandidate]:
         """Extract candidate goods descriptions from product-labelled rows."""
 
-        candidates: list[GoodsLineCandidate] = []
-        seen: set[str] = set()
         currency = self._first_currency(normalized_text)
         applied_language_codes = normalize_language_codes(language_codes or ["en"])
+        structured = self._extract_structured_invoice_line_candidates(
+            raw_text or normalized_text,
+            normalized_text=normalized_text,
+            document_type=document_type,
+            filename=filename,
+            source_type=source_type,
+            currency=currency,
+            language_codes=applied_language_codes,
+        )
+        candidates: list[GoodsLineCandidate] = list(structured.candidates)
+        seen: set[str] = {self._goods_candidate_key(candidate) for candidate in candidates}
 
         def append_candidate(
             *,
@@ -89,45 +214,29 @@ class GoodsExtractorMixin:
             value: float | None = None,
             confidence: float | None = None,
         ) -> None:
-            key = description.casefold()
+            key = self._goods_candidate_key_values(
+                description=description,
+                value=value,
+                quantity=None,
+                unit=None,
+            )
             if key in seen:
                 return
             seen.add(key)
 
-            missing = []
-            requires_confirmation = False
-            if document_type != DocumentType.COMMERCIAL_INVOICE:
-                missing = [
-                    "Commercial invoice value missing; product detected from transport/freight document.",
-                    "Review commercial invoice, quantity, and goods value before valuation.",
-                ]
-                requires_confirmation = True
-
             candidates.append(
-                GoodsLineCandidate(
+                self._build_goods_candidate(
                     description=description,
                     value=value,
+                    quantity=None,
+                    unit=None,
                     currency=currency,
-                    source_document_type=document_type,
-                    confidence=confidence
-                    if confidence is not None
-                    else 0.82
-                    if document_type == DocumentType.COMMERCIAL_INVOICE
-                    else 0.78
-                    if document_type == DocumentType.FREIGHT_INVOICE
-                    else 0.72,
-                    provenance=[
-                        EvidenceProvenance(
-                            source_document=filename,
-                            source_type=source_type,
-                            field_path="goods.description",
-                            excerpt=excerpt.strip(),
-                            line_number=line_number,
-                            confidence=confidence or 0.78,
-                        )
-                    ],
-                    missing_information=missing,
-                    requires_confirmation=requires_confirmation,
+                    document_type=document_type,
+                    filename=filename,
+                    source_type=source_type,
+                    excerpt=excerpt,
+                    line_number=line_number,
+                    confidence=confidence,
                 )
             )
 
@@ -193,6 +302,773 @@ class GoodsExtractorMixin:
         has_value = self._amount_text_from_line(text) is not None
         return matches >= 2 and not has_value
 
+    def _extract_structured_invoice_line_candidates(
+        self,
+        raw_text: str,
+        *,
+        normalized_text: str,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        currency: str,
+        language_codes: list[str],
+    ) -> InvoiceLineExtractionResult:
+        """Extract line-item candidates from OCR tables and aligned text rows."""
+
+        tables = self._ocr_tables_from_text(raw_text, normalized_text, language_codes)
+        candidates: list[GoodsLineCandidate] = []
+        seen: set[str] = set()
+        warnings: list[str] = []
+        for table in tables:
+            table_candidates = self._goods_candidates_from_ocr_table(
+                table,
+                document_type=document_type,
+                filename=filename,
+                source_type=source_type,
+                currency=currency,
+                language_codes=language_codes,
+            )
+            if not table_candidates:
+                warnings.append(f"no_goods_rows:{table.table_id}")
+            for candidate in table_candidates:
+                key = self._goods_candidate_key(candidate)
+                if key in seen:
+                    continue
+                seen.add(key)
+                candidates.append(candidate)
+        return InvoiceLineExtractionResult(candidates=candidates, tables=tables, warnings=warnings)
+
+    def _ocr_tables_from_text(
+        self,
+        raw_text: str,
+        normalized_text: str,
+        language_codes: list[str],
+    ) -> list[OcrTable]:
+        """Return structured OCR tables from HTML, markdown, and plain text."""
+
+        tables: list[OcrTable] = []
+        tables.extend(self._html_ocr_tables(raw_text))
+        tables.extend(self._markdown_ocr_tables(raw_text))
+        tables.extend(self._plain_ocr_tables(normalized_text, language_codes, offset=len(tables)))
+        return tables
+
+    def _html_ocr_tables(self, raw_text: str) -> list[OcrTable]:
+        """Extract HTML table rows from OCR text."""
+
+        if "<table" not in raw_text.lower():
+            return []
+        parser = _OcrHtmlTableParser()
+        try:
+            parser.feed(raw_text)
+        except Exception as exc:
+            logger.warning("HTML OCR table parsing failed: %s", exc)
+            return []
+        return parser.tables
+
+    def _markdown_ocr_tables(self, raw_text: str) -> list[OcrTable]:
+        """Extract markdown pipe tables from OCR text."""
+
+        tables: list[OcrTable] = []
+        current_rows: list[OcrTableRow] = []
+        for line_number, raw_line in enumerate(raw_text.splitlines(), 1):
+            line = raw_line.strip()
+            if "|" not in line:
+                if current_rows:
+                    tables.append(
+                        OcrTable(
+                            table_id=f"markdown-table-{len(tables) + 1}",
+                            source_format="markdown",
+                            rows=current_rows,
+                        )
+                    )
+                    current_rows = []
+                continue
+            cells = [cell.strip() for cell in line.strip("|").split("|")]
+            if len(cells) < 2:
+                continue
+            if all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells if cell):
+                continue
+            current_rows.append(
+                OcrTableRow(
+                    cells=cells,
+                    source_format="markdown",
+                    excerpt=line,
+                    line_number=line_number,
+                    row_number=len(current_rows) + 1,
+                )
+            )
+        if current_rows:
+            tables.append(
+                OcrTable(
+                    table_id=f"markdown-table-{len(tables) + 1}",
+                    source_format="markdown",
+                    rows=current_rows,
+                )
+            )
+        return tables
+
+    def _plain_ocr_tables(
+        self,
+        normalized_text: str,
+        language_codes: list[str],
+        *,
+        offset: int = 0,
+    ) -> list[OcrTable]:
+        """Extract plain OCR table blocks after recognizable line-item headers."""
+
+        tables: list[OcrTable] = []
+        lines = normalized_text.splitlines()
+        index = 0
+        while index < len(lines):
+            line = lines[index].strip()
+            if not line or "|" in line or not self._plain_line_item_header(line, language_codes):
+                index += 1
+                continue
+            rows = [
+                OcrTableRow(
+                    cells=[line],
+                    source_format="plain",
+                    excerpt=line,
+                    line_number=index + 1,
+                    row_number=1,
+                )
+            ]
+            index += 1
+            while index < len(lines):
+                row_text = lines[index].strip()
+                if not row_text:
+                    break
+                if "|" in row_text:
+                    break
+                if self._plain_line_item_header(row_text, language_codes):
+                    break
+                if self._plain_table_block_boundary(row_text):
+                    rows.append(
+                        OcrTableRow(
+                            cells=[row_text],
+                            source_format="plain",
+                            excerpt=row_text,
+                            line_number=index + 1,
+                            row_number=len(rows) + 1,
+                        )
+                    )
+                    index += 1
+                    continue
+                rows.append(
+                    OcrTableRow(
+                        cells=[row_text],
+                        source_format="plain",
+                        excerpt=row_text,
+                        line_number=index + 1,
+                        row_number=len(rows) + 1,
+                    )
+                )
+                index += 1
+            if len(rows) > 1:
+                tables.append(
+                    OcrTable(
+                        table_id=f"plain-table-{offset + len(tables) + 1}",
+                        source_format="plain",
+                        rows=rows,
+                    )
+                )
+            index += 1
+        return tables
+
+    def _plain_line_item_header(self, line: str, language_codes: list[str]) -> bool:
+        """Return whether a plain OCR line looks like a line-item table header."""
+
+        if self._amount_text_from_line(line):
+            return False
+        lowered = line.casefold()
+        description_terms = {
+            "description",
+            "goods description",
+            "goods",
+            "product",
+            "item",
+            "commodity",
+            "name",
+            "details",
+            "описание",
+            "стока",
+            "продукт",
+        }
+        for alias in line_item_aliases(language_codes, "description"):
+            description_terms.add(alias.casefold())
+        value_terms = {
+            "amount",
+            "total",
+            "value",
+            "price",
+            "unit price",
+            "сума",
+            "стойност",
+            "цена",
+        }
+        for header_name in ("quantity", "unit_price", "total_price"):
+            value_terms.update(alias.casefold() for alias in line_item_aliases(language_codes, header_name))
+        return any(term in lowered for term in description_terms) and any(
+            term in lowered for term in value_terms
+        )
+
+    def _plain_table_block_boundary(self, row_text: str) -> bool:
+        """Return whether a row is a likely footer within a plain OCR table block."""
+
+        lowered = row_text.casefold()
+        return any(
+            token in lowered
+            for token in (
+                "subtotal",
+                "invoice total",
+                "grand total",
+                "vat",
+                "gst",
+                "qst",
+                "discount",
+                "payment terms",
+                "bank",
+            )
+        )
+
+    def _goods_candidates_from_ocr_table(
+        self,
+        table: OcrTable,
+        *,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        currency: str,
+        language_codes: list[str],
+    ) -> list[GoodsLineCandidate]:
+        """Extract goods candidates from one normalized OCR table."""
+
+        if table.source_format == "plain":
+            return self._goods_candidates_from_plain_table(
+                table,
+                document_type=document_type,
+                filename=filename,
+                source_type=source_type,
+                currency=currency,
+                language_codes=language_codes,
+            )
+
+        header_index, roles = self._table_header_roles(table, language_codes)
+        if header_index is None:
+            return []
+
+        candidates: list[GoodsLineCandidate] = []
+        for row in table.rows[header_index + 1 :]:
+            if candidates and self._row_is_description_continuation(row, roles):
+                self._append_candidate_continuation(candidates[-1], row)
+                continue
+            candidate = self._candidate_from_structured_row(
+                row,
+                roles,
+                document_type=document_type,
+                filename=filename,
+                source_type=source_type,
+                currency=currency,
+                table_id=table.table_id,
+            )
+            if candidate is not None:
+                candidates.append(candidate)
+                continue
+        return candidates
+
+    def _table_header_roles(
+        self,
+        table: OcrTable,
+        language_codes: list[str],
+    ) -> tuple[int | None, dict[str, list[int]]]:
+        """Return the header row index and semantic column roles."""
+
+        for index, row in enumerate(table.rows[:5]):
+            roles: dict[str, list[int]] = {}
+            for cell_index, cell in enumerate(row.cells):
+                role = self._column_role(cell, language_codes)
+                if role is None:
+                    continue
+                roles.setdefault(role, []).append(cell_index)
+            has_description = bool(roles.get("description") or roles.get("description_component"))
+            has_value = bool(roles.get("line_value") or roles.get("unit_price"))
+            has_quantity = bool(roles.get("quantity"))
+            if has_description and (has_value or has_quantity):
+                return index, roles
+        return None, {}
+
+    def _column_role(self, header: str, language_codes: list[str]) -> str | None:
+        """Classify one OCR table header cell."""
+
+        text = re.sub(r"[^a-zа-я0-9]+", " ", header.casefold()).strip()
+        if not text:
+            return None
+        if text in {"n", "no", "nr", "line", "#", "item no", "номер"}:
+            return "index"
+        description_aliases = {
+            "description",
+            "goods description",
+            "goods",
+            "product",
+            "item",
+            "commodity",
+            "name",
+            "details",
+            "designation",
+            "title",
+            "описание",
+            "стока",
+            "продукт",
+        }
+        description_aliases.update(alias.casefold() for alias in line_item_aliases(language_codes, "description"))
+        if text in description_aliases or "description" in text or "описание" in text:
+            return "description"
+        if text in {"make", "brand", "model", "year", "марка", "модел", "година"}:
+            return "description_component"
+        if any(token in text for token in ("hs", "cn", "taric", "commodity code")):
+            return "hs_code"
+        if any(token in text for token in ("origin", "country of origin", "произход")):
+            return "origin"
+        if any(token in text for token in ("qty", "quantity", "количество")):
+            return "quantity"
+        if text in {"unit", "uom", "measure", "единица"}:
+            return "unit"
+        if "unit price" in text or text in {"price", "цена"}:
+            return "unit_price"
+        if any(token in text for token in ("amount", "line total", "total", "value", "сума", "стойност")):
+            return "line_value"
+        if any(token in text for token in ("sku", "isbn", "part", "article", "catalog")):
+            return "description_component"
+        if any(token in text for token in ("vin", "imei", "serial")):
+            return "identifier"
+        return None
+
+    def _candidate_from_structured_row(
+        self,
+        row: OcrTableRow,
+        roles: dict[str, list[int]],
+        *,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        currency: str,
+        table_id: str,
+    ) -> GoodsLineCandidate | None:
+        """Build one candidate from a cell-based table row."""
+
+        description = self._description_from_cells(row, roles)
+        if description is None:
+            return None
+        if self._non_goods_description(description):
+            return None
+
+        row_currency = self._currency_from_text(" ".join(row.cells)) or currency
+        value = self._value_from_structured_cells(row, roles)
+        quantity, unit = self._quantity_unit_from_structured_cells(row, roles)
+        if value is None and quantity is None:
+            return None
+        confidence = 0.86 if document_type == DocumentType.COMMERCIAL_INVOICE else 0.74
+        return self._build_goods_candidate(
+            description=description,
+            value=value,
+            quantity=quantity,
+            unit=unit,
+            currency=row_currency,
+            document_type=document_type,
+            filename=filename,
+            source_type=source_type,
+            excerpt=row.excerpt or " | ".join(row.cells),
+            line_number=row.line_number or row.row_number or 1,
+            confidence=confidence,
+            table_id=table_id,
+        )
+
+    def _description_from_cells(
+        self,
+        row: OcrTableRow,
+        roles: dict[str, list[int]],
+    ) -> str | None:
+        """Return a cleaned goods description from semantic row cells."""
+
+        description_indexes = roles.get("description") or []
+        component_indexes = roles.get("description_component") or []
+        indexes = description_indexes + component_indexes
+        if not indexes:
+            return None
+        parts = [row.cells[index].strip() for index in indexes if index < len(row.cells) and row.cells[index].strip()]
+        description = self._clean_product_description(" ".join(parts))
+        return description
+
+    def _value_from_structured_cells(
+        self,
+        row: OcrTableRow,
+        roles: dict[str, list[int]],
+    ) -> float | None:
+        """Return the line value from semantic amount cells."""
+
+        for role in ("line_value", "unit_price"):
+            for index in reversed(roles.get(role, [])):
+                if index >= len(row.cells):
+                    continue
+                value = self._numeric_amount_from_text(row.cells[index])
+                if value is not None:
+                    if role == "unit_price":
+                        quantity, _unit = self._quantity_unit_from_structured_cells(row, roles)
+                        return value * quantity if quantity is not None else value
+                    return value
+        return None
+
+    def _quantity_unit_from_structured_cells(
+        self,
+        row: OcrTableRow,
+        roles: dict[str, list[int]],
+    ) -> tuple[float | None, str | None]:
+        """Return quantity and unit from semantic quantity cells."""
+
+        quantity: float | None = None
+        unit: str | None = None
+        for index in roles.get("quantity", []):
+            if index < len(row.cells):
+                quantity, parsed_unit = self._quantity_unit_from_text(row.cells[index])
+                if quantity is None and re.fullmatch(r"\d+(?:[.,]\d+)?", row.cells[index].strip()):
+                    quantity = self._parse_decimal_amount(row.cells[index])
+                unit = unit or parsed_unit
+                if quantity is not None:
+                    break
+        for index in roles.get("unit", []):
+            if index < len(row.cells) and row.cells[index].strip():
+                unit = row.cells[index].strip()
+                break
+        return quantity, unit
+
+    def _goods_candidates_from_plain_table(
+        self,
+        table: OcrTable,
+        *,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        currency: str,
+        language_codes: list[str],
+    ) -> list[GoodsLineCandidate]:
+        """Extract goods candidates from a plain OCR line-item block."""
+
+        if not table.rows:
+            return []
+        header = table.rows[0].excerpt
+        has_unit_price = "unit price" in header.casefold() or any(
+            alias.casefold() in header.casefold()
+            for alias in line_item_aliases(language_codes, "unit_price")
+        )
+        candidates: list[GoodsLineCandidate] = []
+        for row in table.rows[1:]:
+            candidate = self._candidate_from_plain_row(
+                row,
+                document_type=document_type,
+                filename=filename,
+                source_type=source_type,
+                currency=currency,
+                has_unit_price=has_unit_price,
+                table_id=table.table_id,
+            )
+            if candidate is not None:
+                candidates.append(candidate)
+                continue
+            if candidates and self._plain_row_is_continuation(row.excerpt):
+                self._append_candidate_continuation(candidates[-1], row)
+        return candidates
+
+    def _candidate_from_plain_row(
+        self,
+        row: OcrTableRow,
+        *,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        currency: str,
+        has_unit_price: bool,
+        table_id: str,
+    ) -> GoodsLineCandidate | None:
+        """Build one goods candidate from a plain OCR table row."""
+
+        text = row.excerpt.strip()
+        if not text or self._non_goods_description(text):
+            return None
+        vehicle = self._vehicle_goods_candidate_from_line(text)
+        if vehicle is not None:
+            description, value = vehicle
+            return self._build_goods_candidate(
+                description=description,
+                value=value,
+                quantity=None,
+                unit=None,
+                currency=self._currency_from_text(text) or currency,
+                document_type=document_type,
+                filename=filename,
+                source_type=source_type,
+                excerpt=row.excerpt,
+                line_number=row.line_number or row.row_number or 1,
+                confidence=(
+                    reconciler_confidence("goods_candidate_commercial_invoice")
+                    if document_type == DocumentType.COMMERCIAL_INVOICE
+                    else reconciler_confidence("goods_candidate_supporting_document")
+                ),
+                table_id=table_id,
+            )
+        working = re.sub(r"^\s*\d+\s+", "", text)
+        amount_match = self._rightmost_amount_match(working)
+        if amount_match is None:
+            return None
+        value = self._numeric_amount_from_text(amount_match.group(0))
+        row_currency = self._currency_from_text(working) or currency
+        working = f"{working[:amount_match.start()]} {working[amount_match.end():]}".strip()
+        if has_unit_price:
+            unit_price_match = self._rightmost_amount_match(working)
+            if unit_price_match is not None:
+                working = f"{working[:unit_price_match.start()]} {working[unit_price_match.end():]}".strip()
+        quantity, unit = self._quantity_unit_from_text(working)
+        if quantity is not None:
+            quantity_match = self._rightmost_quantity_unit_match(working)
+            if quantity_match is not None:
+                working = f"{working[:quantity_match.start()]} {working[quantity_match.end():]}".strip()
+        description = self._clean_product_description(working)
+        if description is None or self._non_goods_description(description):
+            return None
+        return self._build_goods_candidate(
+            description=description,
+            value=value,
+            quantity=quantity,
+            unit=unit,
+            currency=row_currency,
+            document_type=document_type,
+            filename=filename,
+            source_type=source_type,
+            excerpt=row.excerpt,
+            line_number=row.line_number or row.row_number or 1,
+            confidence=0.78 if document_type == DocumentType.COMMERCIAL_INVOICE else 0.72,
+            table_id=table_id,
+        )
+
+    def _row_is_description_continuation(
+        self,
+        row: OcrTableRow,
+        roles: dict[str, list[int]],
+    ) -> bool:
+        """Return whether a cell row should extend the previous description."""
+
+        description = self._description_from_cells(row, roles)
+        if description is None or self._non_goods_description(description):
+            return False
+        return self._value_from_structured_cells(row, roles) is None
+
+    def _plain_row_is_continuation(self, text: str) -> bool:
+        """Return whether a plain text row should extend the previous line."""
+
+        cleaned = text.strip()
+        if not cleaned or self._non_goods_description(cleaned):
+            return False
+        if self._rightmost_amount_match(cleaned) is not None:
+            return False
+        return any(char.isalpha() for char in cleaned)
+
+    def _append_candidate_continuation(
+        self,
+        candidate: GoodsLineCandidate,
+        row: OcrTableRow,
+    ) -> None:
+        """Append a wrapped OCR description row to an existing candidate."""
+
+        continuation = " ".join(cell for cell in row.cells if cell).strip() or row.excerpt.strip()
+        continuation = self._clean_product_description(continuation) or continuation
+        if not continuation:
+            return
+        if continuation.casefold() not in candidate.description.casefold():
+            candidate.description = f"{candidate.description} {continuation}".strip()
+        if candidate.provenance:
+            candidate.provenance[0].excerpt = f"{candidate.provenance[0].excerpt} {row.excerpt}".strip()
+
+    def _build_goods_candidate(
+        self,
+        *,
+        description: str,
+        value: float | None,
+        quantity: float | None,
+        unit: str | None,
+        currency: str,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        excerpt: str,
+        line_number: int,
+        confidence: float | None,
+        table_id: str | None = None,
+    ) -> GoodsLineCandidate:
+        """Build a typed goods candidate with provenance and review flags."""
+
+        missing: list[str] = []
+        requires_confirmation = False
+        if document_type != DocumentType.COMMERCIAL_INVOICE:
+            missing = [
+                "Commercial invoice value missing; product detected from transport/freight document.",
+                "Review commercial invoice, quantity, and goods value before valuation.",
+            ]
+            requires_confirmation = True
+        calibrated_confidence = (
+            confidence
+            if confidence is not None
+            else 0.82
+            if document_type == DocumentType.COMMERCIAL_INVOICE
+            else 0.78
+            if document_type == DocumentType.FREIGHT_INVOICE
+            else 0.72
+        )
+        return GoodsLineCandidate(
+            description=description,
+            value=value,
+            currency=currency,
+            quantity=quantity,
+            unit=unit,
+            source_document_type=document_type,
+            confidence=calibrated_confidence,
+            provenance=[
+                EvidenceProvenance(
+                    source_document=filename,
+                    source_type=source_type,
+                    field_path="goods.description",
+                    excerpt=excerpt.strip(),
+                    line_number=line_number,
+                    table_id=table_id,
+                    confidence=calibrated_confidence,
+                )
+            ],
+            missing_information=missing,
+            requires_confirmation=requires_confirmation,
+        )
+
+    def _goods_candidate_key(self, candidate: GoodsLineCandidate) -> str:
+        """Return a stable de-duplication key for extracted goods."""
+
+        return self._goods_candidate_key_values(
+            description=candidate.description,
+            value=candidate.value,
+            quantity=candidate.quantity,
+            unit=candidate.unit,
+        )
+
+    @staticmethod
+    def _goods_candidate_key_values(
+        *,
+        description: str,
+        value: float | None,
+        quantity: float | None,
+        unit: str | None,
+    ) -> str:
+        """Return a stable de-duplication key from candidate fields."""
+
+        return "|".join(
+            [
+                description.casefold().strip(),
+                "" if value is None else f"{value:.6g}",
+                "" if quantity is None else f"{quantity:.6g}",
+                (unit or "").casefold().strip(),
+            ]
+        )
+
+    def _rightmost_amount_match(self, text: str) -> re.Match[str] | None:
+        """Return the rightmost amount-like token in text."""
+
+        matches = list(self._CURRENCY_RE.finditer(text)) + list(self._CURRENCY_PREFIX_RE.finditer(text))
+        if matches:
+            return sorted(matches, key=lambda match: match.start())[-1]
+        bare_matches = list(
+            re.finditer(
+                r"(?<![A-Za-z0-9])(?:\d{1,3}(?:[,\.\s]\d{3})+(?:[.,]\d{2})?|\d+(?:[.,]\d{2})?)(?![A-Za-z0-9])",
+                text,
+            )
+        )
+        return bare_matches[-1] if bare_matches else None
+
+    def _numeric_amount_from_text(self, text: str) -> float | None:
+        """Parse a numeric amount from a cell or row fragment."""
+
+        stripped = text.strip()
+        if re.fullmatch(r"\d{1,3}(?:[,\.\s]\d{3})+(?:[.,]\d{2})?|\d+(?:[.,]\d{2})?", stripped):
+            return self._parse_decimal_amount(stripped)
+        suffix_match = self._CURRENCY_RE.search(text)
+        if suffix_match:
+            return self._parse_decimal_amount(suffix_match.group("amount"))
+        prefix_match = self._CURRENCY_PREFIX_RE.search(text)
+        if prefix_match:
+            return self._parse_decimal_amount(prefix_match.group("amount"))
+        matches = list(
+            re.finditer(
+                r"(?<![A-Za-z0-9])(?:\d{1,3}(?:[,\.\s]\d{3})+(?:[.,]\d{2})?|\d+(?:[.,]\d{2})?)(?![A-Za-z0-9])",
+                text,
+            )
+        )
+        if not matches:
+            return None
+        return self._parse_decimal_amount(matches[-1].group(0))
+
+    def _quantity_unit_from_text(self, text: str) -> tuple[float | None, str | None]:
+        """Extract the rightmost quantity and unit from text."""
+
+        match = self._rightmost_quantity_unit_match(text)
+        if not match:
+            return None, None
+        quantity = self._parse_decimal_amount(match.group("qty"))
+        return quantity, match.group("unit")
+
+    @staticmethod
+    def _rightmost_quantity_unit_match(text: str) -> re.Match[str] | None:
+        """Return the rightmost quantity/unit pair from text."""
+
+        unit_pattern = (
+            r"pcs?|pieces?|units?|kg|kgs|g|grammes?|grams?|l|litres?|liters?|"
+            r"mt|tonnes?|tons?|boxes|cartons?|sets?|pairs?|dozen|m2|m3"
+        )
+        matches = list(
+            re.finditer(
+                rf"\b(?P<qty>\d+(?:[.,]\d+)?)\s*(?P<unit>{unit_pattern})\b",
+                text,
+                re.IGNORECASE,
+            )
+        )
+        return matches[-1] if matches else None
+
+    def _non_goods_description(self, description: str) -> bool:
+        """Return whether text is a charge, footer, party, or payment row."""
+
+        lowered = description.casefold().strip()
+        if not lowered:
+            return True
+        if not any(char.isalpha() for char in lowered):
+            return True
+        blocked_terms = (
+            "subtotal",
+            "invoice total",
+            "grand total",
+            "total amount",
+            "vat",
+            "gst",
+            "qst",
+            "discount",
+            "freight",
+            "shipping",
+            "transport",
+            "insurance",
+            "bank",
+            "payment",
+            "seller",
+            "buyer",
+            "bill to",
+            "ship to",
+            "terms",
+            "container",
+            "tax",
+        )
+        return any(term in lowered for term in blocked_terms)
+
     def _vehicle_goods_candidate_from_line(
         self,
         line: str,
@@ -200,7 +1076,7 @@ class GoodsExtractorMixin:
         """Extract a vehicle goods candidate from an invoice table row."""
 
         stripped = re.sub(r"\s+", " ", line).strip()
-        vin_match = self._VIN_RE.search(stripped)
+        vin_match = self._vehicle_vin_match(stripped)
         if not vin_match:
             return None
 
@@ -248,6 +1124,11 @@ class GoodsExtractorMixin:
             description = description_tail
         value = self._parse_decimal_amount(amount_match.group(0)) if amount_match is not None else None
         return description, value
+
+    def _vehicle_vin_match(self, line: str) -> re.Match[str] | None:
+        """Return a VIN-like token, allowing common OCR character confusion."""
+
+        return self._VIN_RE.search(line) or self._OCR_VIN_RE.search(line)
 
     def _vehicle_year_match(
         self,
