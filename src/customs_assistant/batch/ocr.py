@@ -23,6 +23,7 @@ except ImportError:
     HAS_MISTRAL = False
 
 from customs_assistant.batch.document_intelligence import DocumentBundle, DocumentReconciler
+from customs_assistant.batch.document_intelligence.conflicts import normalize_currency_code
 from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     line_item_aliases,
     normalize_language_codes,
@@ -414,6 +415,115 @@ class DocumentExtractor:
             filtered.append(item)
         return filtered
 
+    def _parse_reviewer_goods_value(self, value_text: str) -> tuple[float | None, str]:
+        """Parse reviewer-entered goods value text.
+
+        Args:
+            value_text: Free-form value field such as ``"2600.0 CAD"``.
+
+        Returns:
+            Tuple of numeric value, when present, and ISO currency code.
+        """
+
+        currency = normalize_currency_code(value_text) or "EUR"
+        match = re.search(r"[-+]?\d[\d\s.,]*", value_text or "")
+        if not match:
+            return None, currency
+        raw_number = match.group(0).replace(" ", "")
+        if "," in raw_number and "." in raw_number:
+            raw_number = raw_number.replace(".", "").replace(",", ".")
+        elif "," in raw_number:
+            raw_number = raw_number.replace(",", ".")
+        try:
+            return float(raw_number), currency
+        except ValueError:
+            return None, currency
+
+    def _reviewer_goods_candidate_items(
+        self,
+        text_content: str,
+    ) -> tuple[list[dict[str, object]], bool]:
+        """Return reviewer-confirmed goods candidates from verified context.
+
+        Args:
+            text_content: Verified OCR context including field_* summary lines.
+
+        Returns:
+            Tuple of accepted item dictionaries and whether reviewer candidate
+            lines were present at all.
+        """
+
+        candidates: dict[str, str] = {}
+        values: dict[str, str] = {}
+        decisions: dict[str, str] = {}
+        removed_all_candidates = False
+        for line in text_content.splitlines():
+            removed_all_match = re.match(
+                r"\s*GOODS CANDIDATES REMOVED ALL\s*:\s*(?P<value>.*?)\s*$",
+                line,
+                flags=re.IGNORECASE,
+            )
+            if removed_all_match:
+                removed_all_candidates = removed_all_match.group("value").strip().lower() in {
+                    "1",
+                    "true",
+                    "yes",
+                }
+                continue
+            value_match = re.match(
+                r"\s*GOODS CANDIDATE (?P<idx>\d+) VALUE\s*:\s*(?P<value>.*?)\s*$",
+                line,
+                flags=re.IGNORECASE,
+            )
+            if value_match:
+                values[value_match.group("idx")] = value_match.group("value").strip()
+                continue
+            decision_match = re.match(
+                r"\s*GOODS CANDIDATE (?P<idx>\d+) DECISION\s*:\s*(?P<value>.*?)\s*$",
+                line,
+                flags=re.IGNORECASE,
+            )
+            if decision_match:
+                decisions[decision_match.group("idx")] = decision_match.group("value").strip().lower()
+                continue
+            candidate_match = re.match(
+                r"\s*GOODS CANDIDATE (?P<idx>\d+)\s*:\s*(?P<value>.+?)\s*$",
+                line,
+                flags=re.IGNORECASE,
+            )
+            if candidate_match:
+                candidates[candidate_match.group("idx")] = candidate_match.group("value").strip()
+
+        if removed_all_candidates:
+            return [], True
+        if not candidates:
+            return [], removed_all_candidates
+
+        items: list[dict[str, object]] = []
+        for idx in sorted(candidates, key=lambda value: int(value)):
+            decision = decisions.get(idx, "use")
+            if decision in {"ignore", "reject", "rejected", "no"}:
+                continue
+            description = candidates[idx].strip()
+            if not description:
+                continue
+            parsed_value, currency = self._parse_reviewer_goods_value(values.get(idx, ""))
+            missing_information = []
+            if parsed_value is None:
+                missing_information.append("Reviewer did not provide goods value.")
+            items.append(
+                {
+                    "description": description,
+                    "value": parsed_value,
+                    "currency": currency,
+                    "incoterm": None,
+                    "origin_country": None,
+                    "missing_information": missing_information,
+                    "manual_signoff_required": bool(missing_information),
+                }
+            )
+        return items, True
+
     def _deterministic_goods_are_reliable(self, bundle: DocumentBundle) -> bool:
         """Return whether deterministic goods rows are good enough to skip LLM extraction.
 
@@ -788,6 +898,17 @@ class DocumentExtractor:
             deterministic_bundle: DocumentBundle | None = None
             deterministic_items: list[dict[str, object]] = []
             if not is_image and text_content:
+                reviewer_items, has_reviewer_candidates = self._reviewer_goods_candidate_items(
+                    text_content
+                )
+                if has_reviewer_candidates:
+                    date_parse = parse_trade_document_date(text_content)
+                    invoice_date = date_parse.parsed_date if date_parse.is_reliable else None
+                    return self._annotate_invoice_date_parse_result(
+                        reviewer_items,
+                        date_parse,
+                    ), invoice_date
+
                 deterministic_bundle = DocumentReconciler().reconcile_text(
                     text_content,
                     filename=invoice.filename,

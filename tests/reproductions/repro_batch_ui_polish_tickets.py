@@ -234,7 +234,9 @@ def _ocr_document_selector_contract() -> None:
     assert "verify-context-strip" not in html
     assert "vibe-verify-prev-next" in html
     assert "vibe-verify-sticky-header" in html
-    assert "vibe-doc-evidence-origin-settings" in html
+    assert "vibe-doc-evidence-origin-settings" not in html
+    assert "batch-origin-controls" not in html
+    assert "verification-review-panels" in html
 
 
 def _ocr_fallback_and_warning_contract() -> None:
@@ -261,21 +263,23 @@ def _ocr_goods_candidate_cards_contract() -> None:
     css = CUSTOM_CSS.read_text(encoding="utf-8")
 
     assert 'type="radio"' not in html
-    assert "vibe-doc-candidate-card selected" in html
-    assert "vibe-doc-candidate-price" in html
-    assert "vibe-doc-candidate-selected-badge" in html
-    assert "vibe-doc-mono-token" in html
+    assert "vibe-doc-candidate-card editable" in html
+    assert 'name="field_goods_candidate_1"' in html
+    assert 'name="field_goods_candidate_1_value"' in html
+    assert 'name="field_document_type"' in html
+    assert 'name="field_document_role"' in html
     assert "field_goods_candidate_1_decision" in html
-    assert 'role="checkbox"' in html
-    assert 'aria-checked="true"' in html
-    card_start = html.index("vibe-doc-candidate-card selected")
-    decision_start = html.index("field_goods_candidate_1_decision")
-    description_start = html.index('name="field_goods_candidate_1"')
-    assert card_start < decision_start < description_start
-    assert ".vibe-doc-candidate-card.selected" in css
-    assert "border: 2px solid #2563EB !important;" in css
-    assert ".vibe-doc-candidate-price" in css
-    assert "margin-left: auto !important;" in css
+    assert "field_goods_candidates_removed_all" in html
+    assert "field_goods_candidates_reviewed" in html
+    assert "data-remove-goods-candidate" in html
+    assert "vibe-doc-remove-line-item" in html
+    assert 'role="checkbox"' not in html
+    assert 'aria-checked="true"' not in html
+    assert "+ Add Line Item" in html
+    assert ".vibe-doc-candidate-input" in css
+    assert ".vibe-doc-add-line-item" in css
+    assert ".vibe-doc-remove-line-item" in css
+    assert "color: #2563EB !important;" in css
 
 
 def _ocr_verify_css_contract() -> None:
@@ -297,7 +301,8 @@ def _ocr_verify_css_contract() -> None:
     assert "font-weight: 500 !important;" in css
     assert ".ocr-markdown-preview" in css
     assert "font-size: 12px !important;" in css
-    assert ".vibe-doc-evidence-kv.active-field" in css
+    assert ".verification-review-panels.text-only .verification-text-only-panel" in css
+    assert ".vibe-doc-evidence-select:focus" in css
 
 
 def _ocr_verify_interaction_contract() -> None:
@@ -318,10 +323,13 @@ def _ocr_verify_interaction_contract() -> None:
     )
 
     assert "vibe-doc-evidence-origin-settings" not in html
-    assert "vibe-doc-evidence-origin-settings" in panel_html
+    assert "vibe-doc-evidence-origin-settings" not in panel_html
+    assert "verification-review-panels" in panel_html
+    assert "verification-text-only-panel" in panel_html
     assert "document.getElementById('vibe-verify-prev-btn')" in main_source
     assert "prevBtn.setAttribute('data-target-id', prevOption.value)" in main_source
     assert "nextBtn.setAttribute('data-target-id', nextOption.value)" in main_source
+    assert "target: '#verification-review-panels'" in main_source
 
 
 def _review_detail_contract() -> None:

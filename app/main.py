@@ -270,6 +270,7 @@ window.switchVerifyTab = function(fileId, idx, total) {
 
 window.switchVerifyDocumentSelect = function(select) {
     if (!select) return;
+    if (window.cacheBatchReviewFields) window.cacheBatchReviewFields();
     var option = select.options[select.selectedIndex];
     if (!option) return;
     var fileId = parseInt(option.value, 10);
@@ -277,9 +278,13 @@ window.switchVerifyDocumentSelect = function(select) {
     var total = parseInt(option.getAttribute('data-total') || String(select.options.length), 10);
     window.switchVerifyTab(fileId, idx, total);
     if (window.htmx) {
-        var swap = htmx.ajax('GET', '/batch/verify/' + fileId, { target: '#verification-right', swap: 'outerHTML' });
+        var swap = htmx.ajax('GET', '/batch/verify/' + fileId, { target: '#verification-review-panels', swap: 'outerHTML' });
         if (swap && typeof swap.then === 'function') {
-            swap.then(function() { window.switchVerifyTab(fileId, idx, total); });
+            swap.then(function() {
+                window.switchVerifyTab(fileId, idx, total);
+                if (window.restoreBatchReviewFields) window.restoreBatchReviewFields(fileId);
+                if (window.applyBatchVerifyMode) window.applyBatchVerifyMode(window.__batchVerifyMode || 'side-by-side');
+            });
         }
     }
 };
@@ -291,6 +296,7 @@ window.switchVerifyDocumentSelect = function(select) {
 _ocr_cache: dict[int, str] = {}
 _triage_cache: dict[int, DocumentTriageResult] = {}
 _session_file_map: dict[int, str] = {}
+_BATCH_ORIGIN_CONFIG_SESSION_KEY = "batch_origin_config"
 
 
 def _clear_session_ocr_cache(session_id: str):
@@ -313,8 +319,28 @@ def _form_text(form, key: str) -> str | None:
     return text or None
 
 
-def _batch_origin_config_from_form(form) -> dict[str, object]:
+def _batch_origin_config_from_form(
+    form,
+    fallback: dict[str, object] | None = None,
+) -> dict[str, object]:
     """Build batch origin configuration from upload/verification form data."""
+    if "check_origin" not in form and fallback is not None:
+        return {
+            "check_origin": bool(fallback.get("check_origin")),
+            "trade_direction": fallback.get("trade_direction")
+            if fallback.get("trade_direction") in {"import", "export"}
+            else "import",
+            "target_market": fallback.get("target_market")
+            if isinstance(fallback.get("target_market"), str)
+            else None,
+            "trade_agreement": fallback.get("trade_agreement")
+            if isinstance(fallback.get("trade_agreement"), str)
+            else None,
+            "manufacturing_location": fallback.get("manufacturing_location")
+            if isinstance(fallback.get("manufacturing_location"), str)
+            else None,
+        }
+
     check_origin = str(form.get("check_origin", "")).lower() in {"1", "true", "on", "yes"}
     trade_direction = _form_text(form, "trade_direction")
     if trade_direction not in {"import", "export"}:
@@ -334,12 +360,64 @@ def _form_summary_lines(form) -> list[str]:
     summary_parts: list[str] = []
     for key in sorted(form.keys()):
         value = form[key]
-        if key == "field_origin_context":
+        if key in {
+            "field_origin_context",
+            "field_review_state_json",
+            "field_goods_candidates_reviewed",
+        }:
             continue
         if key.startswith("field_") and value:
             label = key[6:].replace("_", " ").upper()
             summary_parts.append(f"{label}: {value}")
     return summary_parts
+
+
+def _field_summary_lines_from_mapping(fields: dict[str, object]) -> list[str]:
+    """Return reviewer evidence summary lines from a cached field mapping."""
+
+    summary_parts: list[str] = []
+    for key in sorted(fields.keys()):
+        value = fields[key]
+        if key in {
+            "field_origin_context",
+            "field_review_state_json",
+            "field_goods_candidates_reviewed",
+        }:
+            continue
+        if key.startswith("field_") and value not in (None, ""):
+            label = key[6:].replace("_", " ").upper()
+            summary_parts.append(f"{label}: {value}")
+    return summary_parts
+
+
+def _review_state_from_form(form) -> dict[int, dict[str, object]]:
+    """Return document-scoped structured review fields posted by the UI."""
+
+    raw_state = _form_text(form, "field_review_state_json")
+    if raw_state is None:
+        return {}
+    try:
+        parsed = json.loads(raw_state)
+    except json.JSONDecodeError:
+        logger.warning("Ignoring malformed batch OCR review state JSON")
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+
+    state: dict[int, dict[str, object]] = {}
+    for raw_file_id, raw_fields in parsed.items():
+        try:
+            file_id = int(raw_file_id)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(raw_fields, dict):
+            continue
+        state[file_id] = {
+            str(key): value
+            for key, value in raw_fields.items()
+            if isinstance(key, str) and isinstance(value, (str, int, float, bool))
+        }
+    return state
 
 
 def _document_summary_from_reconciler(filename: str, text: str) -> list[str]:
@@ -543,6 +621,7 @@ def _build_verified_documents_context(
             None,
         )
     submitted_summary = _form_summary_lines(form)
+    review_state = _review_state_from_form(form)
     document_inputs = _document_inputs_from_verified_context(
         files,
         active_file_id,
@@ -581,14 +660,18 @@ def _build_verified_documents_context(
             )
             continue
 
-        summary_lines = (
-            submitted_summary
-            if file_id == active_file_id and submitted_summary
-            else _document_summary_from_reconciler(
+        cached_summary = _field_summary_lines_from_mapping(
+            review_state.get(file_id, {})
+        )
+        if cached_summary:
+            summary_lines = cached_summary
+        elif file_id == active_file_id and submitted_summary:
+            summary_lines = submitted_summary
+        else:
+            summary_lines = _document_summary_from_reconciler(
                 filename,
                 normalize_ocr_review_text(text),
             )
-        )
         triage_lines = _document_triage_summary_lines(
             (triage_cache or {}).get(file_id)
         )
@@ -2008,6 +2091,8 @@ async def post(request, session):
 
         ext = primary_file["filename"].split(".")[-1].lower()
         needs_ocr = _batch_file_is_ocr_supported(primary_file)
+        origin_config = _batch_origin_config_from_form(form)
+        session[_BATCH_ORIGIN_CONFIG_SESSION_KEY] = origin_config
         if needs_ocr:
             # Show elegant pulsing loading container which auto triggers /batch/ocr/run
             return OcrLoadingContainer()
@@ -2022,7 +2107,7 @@ async def post(request, session):
 
         job_id = batch_processor.submit_job(
             invoice,
-            origin_config=_batch_origin_config_from_form(form),
+            origin_config=origin_config,
             language=get_lang(),
         )
         _emit_upload_analytics(
@@ -2077,7 +2162,11 @@ async def post(request, session):
     # After user hits "Confirm & Process" on OCR screen
     form = await request.form()
     ocr_text = normalize_ocr_review_text(str(form.get("ocr_text", "")))
-    origin_config = _batch_origin_config_from_form(form)
+    stored_origin_config = session.get(_BATCH_ORIGIN_CONFIG_SESSION_KEY)
+    origin_config = _batch_origin_config_from_form(
+        form,
+        fallback=stored_origin_config if isinstance(stored_origin_config, dict) else None,
+    )
 
     files = list(get_session_batch_files(session_id))
     primary_file = next((f for f in files if f["is_primary"]), files[0])

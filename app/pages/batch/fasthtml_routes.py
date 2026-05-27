@@ -3397,16 +3397,358 @@ def ReviewTable(
 
 
 def OcrTextPanel(ocr_text: str, filename: str = "", file_id: int | None = None) -> object:
-    """Right-panel OCR text content.
+    """Render structured OCR review plus the Text Only raw editor.
 
-    Returned standalone by the tab-switch route so only this panel is swapped
-    (no full-page blink).  Also used inline by OcrVerificationPanel on initial render.
+    Returned standalone by the document-switch route so the review/editor
+    wrapper swaps without re-rendering the PDF panes.
     """
+
     normalized_text = normalize_ocr_review_text(ocr_text or "")
     raw_text = ocr_text or ""
+    text_editor_script = f"""
+(function() {{
+    var preview = document.getElementById('ocr-markdown-preview');
+    var hidden = document.getElementById('ocr-text-hidden');
+    var rawTextarea = document.getElementById('ocr-text-raw');
+    var filenameInput = document.getElementById('document-filename');
+    var fileIdInput = document.getElementById('document-file-id');
+    var evidenceTimer = null;
+    var draftTimer = null;
+    window.__batchReviewFieldCache = window.__batchReviewFieldCache || {{}};
+    window.__batchVerifyMode = window.__batchVerifyMode || 'side-by-side';
+    window.__batchOcrReviewEditorLabels = {{
+        description: {json.dumps(t("batch.goods_description"))},
+        value: {json.dumps(t("batch.goods_value"))},
+        descriptionPlaceholder: {json.dumps(t("batch.goods_description_placeholder"))},
+        valuePlaceholder: {json.dumps(t("batch.goods_value_placeholder"))},
+        remove: {json.dumps(t("batch.remove_line_item"))}
+    }};
+
+    function currentFileId() {{
+        return fileIdInput && fileIdInput.value ? fileIdInput.value : '';
+    }}
+
+    function reviewStateInput() {{
+        return document.getElementById('field-review-state-json');
+    }}
+
+    function syncHiddenText(text) {{
+        if (hidden) hidden.value = text || '';
+        if (rawTextarea && rawTextarea.value !== (text || '')) rawTextarea.value = text || '';
+    }}
+
+    function refreshEvidencePanel(text) {{
+        clearTimeout(evidenceTimer);
+        evidenceTimer = setTimeout(function() {{
+            var panel = document.getElementById('document-evidence-panel');
+            if (!panel) return;
+            window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+            var payload = new URLSearchParams();
+            payload.set('ocr_text', text || '');
+            payload.set('document_filename', filenameInput ? filenameInput.value : '');
+            fetch('/batch/document-evidence/preview', {{
+                method: 'POST',
+                headers: {{'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'}},
+                body: payload.toString()
+            }}).then(function(resp) {{
+                if (!resp.ok) throw new Error('Evidence preview failed');
+                return resp.text();
+            }}).then(function(html) {{
+                var current = document.getElementById('document-evidence-panel');
+                if (current) current.outerHTML = html;
+                window.restoreBatchReviewFields && window.restoreBatchReviewFields(currentFileId());
+            }}).catch(function() {{}});
+        }}, 350);
+    }}
+
+    function persistDraft(text) {{
+        clearTimeout(draftTimer);
+        draftTimer = setTimeout(function() {{
+            if (!fileIdInput || !fileIdInput.value) return;
+            var payload = new URLSearchParams();
+            payload.set('document_file_id', fileIdInput.value);
+            payload.set('ocr_text', text || '');
+            fetch('/batch/ocr/draft', {{
+                method: 'POST',
+                headers: {{'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'}},
+                body: payload.toString()
+            }}).catch(function() {{}});
+        }}, 250);
+    }}
+    window.refreshBatchDocumentEvidence = refreshEvidencePanel;
+    window.syncBatchHiddenText = syncHiddenText;
+
+    function renderMd(source) {{
+        if (!preview) return;
+        if (typeof marked !== 'undefined') {{
+            preview.innerHTML = marked.parse(source || '');
+        }} else {{
+            preview.style.whiteSpace = 'pre-wrap';
+            preview.textContent = source || '';
+        }}
+    }}
+    window.renderBatchOcrMarkdown = renderMd;
+    window.persistBatchOcrDraft = persistDraft;
+
+    window.syncBatchGoodsSummary = function() {{
+        var panel = document.getElementById('document-evidence-panel');
+        if (!panel) return;
+        var summary = panel.querySelector('[name="field_goods_candidates"]');
+        if (!summary) return;
+        var descriptions = Array.prototype.slice.call(
+            panel.querySelectorAll('[data-goods-candidate-input="description"]')
+        ).map(function(input) {{
+            return (input.value || '').trim();
+        }}).filter(Boolean);
+        summary.value = descriptions.join('; ');
+        if (panel.querySelectorAll('.vibe-doc-candidate-card').length > 0) {{
+            window.setBatchGoodsRemovedAll && window.setBatchGoodsRemovedAll(false);
+        }}
+    }};
+
+    window.setBatchGoodsRemovedAll = function(value) {{
+        var panel = document.getElementById('document-evidence-panel');
+        if (!panel) return;
+        var marker = panel.querySelector('[name="field_goods_candidates_removed_all"]');
+        if (marker) marker.value = value ? 'true' : '';
+    }};
+
+    window.setBatchGoodsReviewed = function(value) {{
+        var panel = document.getElementById('document-evidence-panel');
+        if (!panel) return;
+        var marker = panel.querySelector('[name="field_goods_candidates_reviewed"]');
+        if (marker) marker.value = value ? 'true' : '';
+    }};
+
+    window.renumberBatchOcrGoodsCandidates = function() {{
+        var panel = document.getElementById('document-evidence-panel');
+        if (!panel) return;
+        Array.prototype.slice.call(panel.querySelectorAll('.vibe-doc-candidate-card')).forEach(function(card, index) {{
+            var next = index + 1;
+            var key = 'field_goods_candidate_' + next;
+            var badge = card.querySelector('.vibe-doc-evidence-index');
+            var description = card.querySelector('[data-goods-candidate-input="description"]');
+            var value = card.querySelector('[data-goods-candidate-input="value"]');
+            var decision = card.querySelector('[data-goods-candidate-decision]');
+            if (badge) badge.textContent = String(next);
+            if (description) description.name = key;
+            if (value) value.name = key + '_value';
+            if (decision) decision.name = key + '_decision';
+        }});
+        window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
+    }};
+
+    window.flushBatchReviewState = function() {{
+        var input = reviewStateInput();
+        if (input) input.value = JSON.stringify(window.__batchReviewFieldCache || {{}});
+    }};
+
+    window.cacheBatchReviewFields = function() {{
+        var fileId = currentFileId();
+        var panel = document.getElementById('document-evidence-panel');
+        if (!fileId || !panel) return;
+        window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
+        var fields = {{}};
+        panel.querySelectorAll('[name^="field_"]').forEach(function(input) {{
+            if (!input.name || input.name === 'field_review_state_json') return;
+            fields[input.name] = input.value || '';
+        }});
+        window.__batchReviewFieldCache[fileId] = fields;
+        window.flushBatchReviewState();
+    }};
+
+    function buildInput(labelText, name, placeholder, kind) {{
+        var group = document.createElement('div');
+        group.className = 'vibe-doc-candidate-field';
+        var label = document.createElement('label');
+        label.className = 'vibe-doc-candidate-label';
+        label.textContent = labelText;
+        var input = document.createElement('input');
+        input.className = 'form-control vibe-doc-candidate-input';
+        input.name = name;
+        input.placeholder = placeholder;
+        input.type = 'text';
+        input.setAttribute('data-goods-candidate-input', kind);
+        group.appendChild(label);
+        group.appendChild(input);
+        return group;
+    }}
+
+    function buildRemoveButton() {{
+        var labels = window.__batchOcrReviewEditorLabels || {{}};
+        var button = document.createElement('button');
+        button.className = 'vibe-doc-remove-line-item';
+        button.type = 'button';
+        button.setAttribute('data-remove-goods-candidate', 'true');
+        button.setAttribute('aria-label', labels.remove || 'Remove line item');
+        button.setAttribute('title', labels.remove || 'Remove line item');
+        button.innerHTML = '<i class="bi bi-x-lg" aria-hidden="true"></i>';
+        return button;
+    }}
+
+    window.addBatchOcrGoodsCandidate = function(button) {{
+        var panel = document.getElementById('document-evidence-panel');
+        if (!panel) return null;
+        var list = panel.querySelector('[data-goods-candidate-list]');
+        if (!list) return null;
+        var addRow = button ? button.closest('.vibe-doc-add-line-row') : list.querySelector('.vibe-doc-add-line-row');
+        if (!addRow) return null;
+        var next = list.querySelectorAll('.vibe-doc-candidate-card').length + 1;
+        var key = 'field_goods_candidate_' + next;
+        var labels = window.__batchOcrReviewEditorLabels || {{}};
+        var row = document.createElement('div');
+        row.className = 'vibe-doc-evidence-row';
+        var card = document.createElement('div');
+        card.className = 'vibe-doc-candidate-card editable manual';
+        var index = document.createElement('span');
+        index.className = 'vibe-doc-evidence-index';
+        index.textContent = String(next);
+        var fields = document.createElement('div');
+        fields.className = 'vibe-doc-candidate-fields';
+        fields.appendChild(buildInput(labels.description || 'Description', key, labels.descriptionPlaceholder || '', 'description'));
+        fields.appendChild(buildInput(labels.value || 'Value', key + '_value', labels.valuePlaceholder || '', 'value'));
+        var decision = document.createElement('input');
+        decision.type = 'hidden';
+        decision.name = key + '_decision';
+        decision.value = 'use';
+        decision.setAttribute('data-goods-candidate-decision', 'true');
+        card.appendChild(index);
+        card.appendChild(fields);
+        card.appendChild(buildRemoveButton());
+        card.appendChild(decision);
+        row.appendChild(card);
+        list.insertBefore(row, addRow);
+        window.setBatchGoodsReviewed && window.setBatchGoodsReviewed(true);
+        window.setBatchGoodsRemovedAll && window.setBatchGoodsRemovedAll(false);
+        window.renumberBatchOcrGoodsCandidates && window.renumberBatchOcrGoodsCandidates();
+        return row;
+    }};
+
+    window.removeBatchOcrGoodsCandidate = function(button) {{
+        var row = button && button.closest('.vibe-doc-evidence-row');
+        if (!row) return;
+        var focusTarget = (
+            row.nextElementSibling && row.nextElementSibling.querySelector('[data-remove-goods-candidate]')
+        ) || (
+            row.previousElementSibling && row.previousElementSibling.querySelector('[data-remove-goods-candidate]')
+        ) || document.querySelector('[data-add-goods-candidate]');
+        row.remove();
+        var panel = document.getElementById('document-evidence-panel');
+        var remaining = panel ? panel.querySelectorAll('.vibe-doc-candidate-card').length : 0;
+        window.setBatchGoodsReviewed && window.setBatchGoodsReviewed(true);
+        window.setBatchGoodsRemovedAll && window.setBatchGoodsRemovedAll(remaining === 0);
+        window.renumberBatchOcrGoodsCandidates && window.renumberBatchOcrGoodsCandidates();
+        window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+        if (focusTarget) setTimeout(function() {{ focusTarget.focus(); }}, 0);
+    }};
+
+    window.restoreBatchReviewFields = function(fileId) {{
+        var id = fileId ? String(fileId) : currentFileId();
+        var panel = document.getElementById('document-evidence-panel');
+        var fields = id ? window.__batchReviewFieldCache[id] : null;
+        if (!panel || !fields) {{
+            window.flushBatchReviewState();
+            return;
+        }}
+        var candidateNames = Object.keys(fields).filter(function(name) {{
+            return /^field_goods_candidate_\\d+$/.test(name);
+        }}).sort(function(left, right) {{
+            return Number(left.match(/\\d+$/)[0]) - Number(right.match(/\\d+$/)[0]);
+        }});
+        var reviewedCandidates = fields.field_goods_candidates_reviewed === 'true' ||
+            fields.field_goods_candidates_removed_all === 'true';
+        if (reviewedCandidates) {{
+            Array.prototype.slice.call(panel.querySelectorAll('.vibe-doc-candidate-card')).forEach(function(card) {{
+                var row = card.closest('.vibe-doc-evidence-row');
+                if (row) row.remove();
+            }});
+        }}
+        candidateNames.forEach(function(name) {{
+            if (/^field_goods_candidate_\\d+$/.test(name)) {{
+                while (!panel.querySelector('[name="' + name + '"]')) {{
+                    if (!window.addBatchOcrGoodsCandidate()) break;
+                }}
+            }}
+        }});
+        Object.keys(fields).forEach(function(name) {{
+            var input = panel.querySelector('[name="' + name + '"]');
+            if (input) input.value = fields[name] || '';
+        }});
+        window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
+        window.flushBatchReviewState();
+    }};
+
+    window.applyBatchVerifyMode = function(mode) {{
+        window.__batchVerifyMode = mode || 'side-by-side';
+        var left = document.getElementById('verification-left');
+        var panels = document.getElementById('verification-review-panels');
+        if (!left || !panels) return;
+        if (window.__batchVerifyMode === 'doc-only') {{
+            left.style.removeProperty('display');
+            panels.classList.remove('text-only');
+            panels.style.setProperty('display', 'none', 'important');
+            return;
+        }}
+        if (window.__batchVerifyMode === 'text-only') {{
+            left.style.setProperty('display', 'none', 'important');
+            panels.style.removeProperty('display');
+            panels.classList.add('text-only');
+            return;
+        }}
+        left.style.removeProperty('display');
+        panels.style.removeProperty('display');
+        panels.classList.remove('text-only');
+    }};
+
+    renderMd(hidden ? hidden.value : '');
+    window.restoreBatchReviewFields(currentFileId());
+    window.applyBatchVerifyMode(window.__batchVerifyMode);
+
+    if (preview) {{
+        preview.addEventListener('input', function() {{
+            syncHiddenText(preview.innerText);
+            refreshEvidencePanel(preview.innerText);
+            persistDraft(preview.innerText);
+        }});
+    }}
+
+    if (!window.__batchOcrReviewEditorBound) {{
+        window.__batchOcrReviewEditorBound = true;
+        document.addEventListener('input', function(e) {{
+            if (e.target && e.target.id === 'ocr-text-raw') {{
+                window.syncBatchHiddenText && window.syncBatchHiddenText(e.target.value);
+                window.renderBatchOcrMarkdown && window.renderBatchOcrMarkdown(e.target.value);
+                window.refreshBatchDocumentEvidence && window.refreshBatchDocumentEvidence(e.target.value);
+                window.persistBatchOcrDraft && window.persistBatchOcrDraft(e.target.value);
+            }}
+            if (e.target && e.target.closest('#document-evidence-panel') && e.target.hasAttribute('data-goods-candidate-input')) {{
+                window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
+                window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+            }}
+            if (e.target && e.target.closest('#document-evidence-panel') && e.target.name && e.target.name.indexOf('field_') === 0) {{
+                window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+            }}
+        }});
+
+        document.addEventListener('click', function(e) {{
+            var removeButton = e.target && e.target.closest('[data-remove-goods-candidate]');
+            if (removeButton) {{
+                e.preventDefault();
+                window.removeBatchOcrGoodsCandidate && window.removeBatchOcrGoodsCandidate(removeButton);
+                return;
+            }}
+            var button = e.target && e.target.closest('[data-add-goods-candidate]');
+            if (!button) return;
+            e.preventDefault();
+            var row = window.addBatchOcrGoodsCandidate && window.addBatchOcrGoodsCandidate(button);
+            window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+            var firstInput = row && row.querySelector('input[type="text"]');
+            if (firstInput) firstInput.focus();
+        }});
+    }}
+}})();
+"""
     return Div(
-        Div(BatchOriginControls(), cls="vibe-doc-evidence-origin-settings"),
-        DocumentEvidencePanel(ocr_text, filename=filename),
         Input(
             type="hidden",
             name="document_filename",
@@ -3419,224 +3761,92 @@ def OcrTextPanel(ocr_text: str, filename: str = "", file_id: int | None = None) 
             id="document-file-id",
             value="" if file_id is None else str(file_id),
         ),
+        Textarea(
+            normalized_text,
+            name="ocr_text",
+            id="ocr-text-hidden",
+            style="display:none;",
+            aria_hidden="true",
+        ),
+        Textarea(
+            "",
+            name="field_review_state_json",
+            id="field-review-state-json",
+            style="display:none;",
+            aria_hidden="true",
+        ),
+        Div(
+            DocumentEvidencePanel(ocr_text, filename=filename),
+            cls="verification-right",
+            id="verification-right",
+        ),
         Div(
             Div(
                 Div(
-                    I(cls="bi bi-file-text me-2"),
-                    Span(t("ocr.extracted_text").upper(), cls="fw-bold small text-slate-500"),
+                    Div(
+                        I(cls="bi bi-file-text me-2"),
+                        Span(t("ocr.extracted_text").upper(), cls="fw-bold small text-slate-500"),
+                        cls="d-flex align-items-center",
+                    ),
+                    Div(t("ocr.edit_tip"), cls="small text-slate-500"),
+                    cls="d-flex flex-column",
+                ),
+                Div(
+                    Div(
+                        Button(
+                            t("ocr.formatted_view"),
+                            cls="seg-btn active",
+                            onclick="(function(btn){document.getElementById('structured-view').style.display='';document.getElementById('raw-view').style.display='none';btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active')})(this)",
+                        ),
+                        Button(
+                            t("ocr.raw_view"),
+                            cls="seg-btn",
+                            onclick="(function(btn){document.getElementById('structured-view').style.display='none';document.getElementById('raw-view').style.display='';btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active')})(this)",
+                        ),
+                        cls="segmented-control",
+                    ),
+                    Div(
+                        I(cls="bi bi-pencil-square", style="color: #64748B; cursor: pointer;", onclick="document.getElementById('ocr-markdown-preview').focus()"),
+                        cls="d-flex align-items-center ms-3",
+                    ),
                     cls="d-flex align-items-center",
                 ),
-                Div(t("ocr.edit_tip"), cls="small text-slate-500"),
-                cls="d-flex flex-column",
+                cls="extracted-text-header",
             ),
             Div(
                 Div(
-                    Button(
-                        t("ocr.formatted_view"),
-                        cls="seg-btn active",
-                        onclick="(function(btn){document.getElementById('structured-view').style.display='';document.getElementById('raw-view').style.display='none';btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
+                    Div(
+                        id="ocr-markdown-preview",
+                        cls="ocr-markdown-preview",
+                        contenteditable="true",
+                        spellcheck="false",
                     ),
-                    Button(
-                        t("ocr.raw_view"),
-                        cls="seg-btn",
-                        onclick="(function(btn){document.getElementById('structured-view').style.display='none';document.getElementById('raw-view').style.display='';btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active'));btn.classList.add('active')})(this)",
+                    cls="ocr-text-content",
+                ),
+                cls="ocr-text-container",
+                id="structured-view",
+                style="display: flex; flex-direction: column; flex: 1;",
+            ),
+            Div(
+                Div(
+                    Textarea(
+                        raw_text or t("ocr.loading_text"),
+                        id="ocr-text-raw",
+                        name="ocr_text_raw",
+                        cls="extracted-text-area",
                     ),
-                    cls="segmented-control",
+                    cls="ocr-text-content",
                 ),
-                Div(
-                    I(cls="bi bi-pencil-square", style="color: #64748B; cursor: pointer;", onclick="document.getElementById('ocr-markdown-preview').focus()"),
-                    cls="d-flex align-items-center ms-3",
-                ),
-                cls="d-flex align-items-center",
+                cls="ocr-text-container",
+                id="raw-view",
+                style="display: none; flex-direction: column; flex: 1;",
             ),
-            cls="extracted-text-header",
+            Script(text_editor_script),
+            cls="verification-text-only-panel",
+            id="verification-text-only-panel",
         ),
-        # Formatted Markdown View — rendered but contenteditable
-        Div(
-            # Content area with markdown preview
-            Div(
-                Div(
-                    id="ocr-markdown-preview",
-                    cls="ocr-markdown-preview",
-                    contenteditable="true",
-                    spellcheck="false",
-                ),
-                # Hidden textarea carries the canonical text for form submission
-                Textarea(
-                    normalized_text,
-                    name="ocr_text",
-                    id="ocr-text-hidden",
-                    style="display:none;",
-                    aria_hidden="true",
-                ),
-                cls="ocr-text-content",
-            ),
-            cls="ocr-text-container",
-            id="structured-view",
-            style="display: flex; flex-direction: column; flex: 1;",
-        ),
-        Script("""
-(function() {
-    var preview = document.getElementById('ocr-markdown-preview');
-    var hidden  = document.getElementById('ocr-text-hidden');
-    var container = document.getElementById('structured-view');
-    var filenameInput = document.getElementById('document-filename');
-    var fileIdInput = document.getElementById('document-file-id');
-    var evidenceTimer = null;
-    var draftTimer = null;
-
-    function syncHiddenText(text) {
-        var primary = document.getElementById('ocr-text-hidden');
-        var raw = document.getElementById('ocr-text-hidden-raw');
-        var rawEditor = document.getElementById('ocr-text-raw');
-        if (primary) primary.value = text || '';
-        if (raw) raw.value = text || '';
-        if (rawEditor && rawEditor.value !== (text || '')) rawEditor.value = text || '';
-    }
-
-    function refreshEvidencePanel(text) {
-        clearTimeout(evidenceTimer);
-        evidenceTimer = setTimeout(function() {
-            var panel = document.getElementById('document-evidence-panel');
-            if (!panel) return;
-            var payload = new URLSearchParams();
-            payload.set('ocr_text', text || '');
-            payload.set('document_filename', filenameInput ? filenameInput.value : '');
-            fetch('/batch/document-evidence/preview', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'},
-                body: payload.toString()
-            }).then(function(resp) {
-                if (!resp.ok) throw new Error('Evidence preview failed');
-                return resp.text();
-            }).then(function(html) {
-                var current = document.getElementById('document-evidence-panel');
-                if (current) current.outerHTML = html;
-            }).catch(function() {});
-        }, 350);
-    }
-
-    function persistDraft(text) {
-        clearTimeout(draftTimer);
-        draftTimer = setTimeout(function() {
-            if (!fileIdInput || !fileIdInput.value) return;
-            var payload = new URLSearchParams();
-            payload.set('document_file_id', fileIdInput.value);
-            payload.set('ocr_text', text || '');
-            fetch('/batch/ocr/draft', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'},
-                body: payload.toString()
-            }).catch(function() {});
-        }, 250);
-    }
-    window.refreshBatchDocumentEvidence = refreshEvidencePanel;
-
-    function renderMd(source) {
-        if (!preview) return;
-        if (typeof marked !== 'undefined') {
-            preview.innerHTML = marked.parse(source || '');
-        } else {
-            preview.style.whiteSpace = 'pre-wrap';
-            preview.textContent = source || '';
-        }
-    }
-
-    function init() {
-        if (typeof marked !== 'undefined') {
-            renderMd(hidden ? hidden.value : '');
-        } else {
-            window.addEventListener('load', function() { renderMd(hidden ? hidden.value : ''); });
-        }
-    }
-    init();
-
-    function showFocusState() {
-        if (container) container.classList.add('focused');
-    }
-
-    function hideFocusState() {
-        if (container) container.classList.remove('focused');
-    }
-
-    if (preview) {
-        preview.addEventListener('focus', showFocusState);
-        preview.addEventListener('input', function() {
-            syncHiddenText(preview.innerText);
-            refreshEvidencePanel(preview.innerText);
-            persistDraft(preview.innerText);
-        });
-        preview.addEventListener('blur', hideFocusState);
-    }
-
-    document.addEventListener('input', function(e) {
-        if (e.target && e.target.id === 'ocr-text-raw') {
-            syncHiddenText(e.target.value);
-            renderMd(e.target.value);
-            refreshEvidencePanel(e.target.value);
-            persistDraft(e.target.value);
-        }
-    });
-})();
-"""),
-        # Raw View (editable textarea — full markdown source)
-        Div(
-            # Content area with textarea
-            Div(
-                Textarea(
-                    raw_text or t("ocr.loading_text"),
-                    id="ocr-text-raw",
-                    name="ocr_text_raw",
-                    cls="extracted-text-area",
-                ),
-                # Hidden textarea for form submission
-                Textarea(
-                    normalized_text,
-                    name="ocr_text",
-                    id="ocr-text-hidden-raw",
-                    style="display:none;",
-                    aria_hidden="true",
-                ),
-                cls="ocr-text-content",
-            ),
-            cls="ocr-text-container",
-            id="raw-view",
-            style="display: none; flex-direction: column; flex: 1;",
-        ),
-        Script("""
-(function() {
-    var rawTextarea = document.getElementById('ocr-text-raw');
-    var container = document.getElementById('raw-view');
-    var hidden = document.getElementById('ocr-text-hidden-raw');
-    var hiddenPrimary = document.getElementById('ocr-text-hidden');
-    var preview = document.getElementById('ocr-markdown-preview');
-
-    function showFocusState() {
-        if (container) container.classList.add('focused');
-    }
-
-    function hideFocusState() {
-        if (container) container.classList.remove('focused');
-    }
-
-    if (rawTextarea) {
-        rawTextarea.addEventListener('focus', showFocusState);
-        rawTextarea.addEventListener('input', function() {
-            if (hidden) hidden.value = rawTextarea.value;
-            if (hiddenPrimary) hiddenPrimary.value = rawTextarea.value;
-            if (preview && typeof marked !== 'undefined') {
-                preview.innerHTML = marked.parse(rawTextarea.value);
-            }
-            if (window.refreshBatchDocumentEvidence) {
-                window.refreshBatchDocumentEvidence(rawTextarea.value);
-            }
-        });
-        rawTextarea.addEventListener('blur', hideFocusState);
-    }
-})();
-"""),
-        cls="verification-right",
-        id="verification-right",
+        cls="verification-review-panels",
+        id="verification-review-panels",
     )
 
 
@@ -3676,6 +3886,34 @@ def _document_type_label(document_type: DocumentType) -> str:
         DocumentType.UNKNOWN: t("batch.doc_type_unknown"),
     }
     return labels.get(document_type, document_type.value.replace("_", " ").title())
+
+
+def _document_type_options(selected: DocumentType | None) -> list[object]:
+    """Return document type select options."""
+
+    return [
+        Option(
+            _document_type_label(document_type),
+            value=_document_type_label(document_type),
+            selected=document_type == selected,
+        )
+        for document_type in DocumentType
+        if document_type is not DocumentType.UNKNOWN or selected is DocumentType.UNKNOWN
+    ]
+
+
+def _document_role_options(selected: DocumentRole | None) -> list[object]:
+    """Return document role select options."""
+
+    return [
+        Option(
+            _document_role_label(document_role),
+            value=_document_role_label(document_role),
+            selected=document_role == selected,
+        )
+        for document_role in DocumentRole
+        if document_role is not DocumentRole.UNKNOWN or selected is DocumentRole.UNKNOWN
+    ]
 
 
 def _evidence_excerpt(text: str, max_len: int = 140) -> str:
@@ -3840,27 +4078,54 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
         value_label = (
             f"{candidate.value} {candidate.currency}"
             if candidate.value is not None
-            else t("batch.value_missing")
-        )
-        value_cls = (
-            "vibe-doc-candidate-price warning"
-            if candidate.value is None
-            else "vibe-doc-candidate-price"
+            else ""
         )
         goods_rows.append(
             Div(
                 Div(
+                    Span(str(idx), cls="vibe-doc-evidence-index"),
                     Div(
                         Div(
-                            Span(str(idx), cls="vibe-doc-evidence-index"),
-                            Div(
-                                *_candidate_description_nodes(candidate.description),
-                                cls="vibe-doc-evidence-main",
+                            Label(
+                                t("batch.goods_description"),
+                                cls="vibe-doc-candidate-label",
                             ),
-                            cls="vibe-doc-candidate-title",
+                            Input(
+                                type="text",
+                                name=candidate_key,
+                                value=candidate.description,
+                                cls="form-control vibe-doc-candidate-input",
+                                data_goods_candidate_input="description",
+                            ),
+                            cls="vibe-doc-candidate-field",
                         ),
-                        Span(value_label, cls=value_cls),
-                        cls="vibe-doc-candidate-head",
+                        Div(
+                            Label(
+                                t("batch.goods_value"),
+                                cls="vibe-doc-candidate-label",
+                            ),
+                            Input(
+                                type="text",
+                                name=f"{candidate_key}_value",
+                                value=value_label,
+                                placeholder=t("batch.goods_value_placeholder"),
+                                cls=(
+                                    "form-control vibe-doc-candidate-input "
+                                    "vibe-doc-candidate-value"
+                                ),
+                                data_goods_candidate_input="value",
+                            ),
+                            cls="vibe-doc-candidate-field value",
+                        ),
+                        cls="vibe-doc-candidate-fields",
+                    ),
+                    Button(
+                        I(cls="bi bi-x-lg", aria_hidden="true"),
+                        type="button",
+                        cls="vibe-doc-remove-line-item",
+                        data_remove_goods_candidate="true",
+                        aria_label=t("batch.remove_line_item"),
+                        title=t("batch.remove_line_item"),
                     ),
                     Div(_evidence_excerpt(excerpt), cls="vibe-doc-evidence-excerpt"),
                     *[
@@ -3871,28 +4136,14 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
                         )
                         for missing in candidate.missing_information
                     ],
-                    Span(
-                        I(cls="bi bi-check2 me-1"),
-                        t("batch.selected"),
-                        cls="vibe-doc-candidate-selected-badge",
+                    Input(
+                        type="hidden",
+                        name=f"{candidate_key}_decision",
+                        value="use",
+                        data_goods_candidate_decision="true",
                     ),
-                    Input(type="hidden", name=f"{candidate_key}_decision", value="use"),
-                    cls="vibe-doc-candidate-card selected",
-                    role="checkbox",
-                    aria_checked="true",
-                    tabindex="0",
-                    onclick=(
-                        "var card=this;"
-                        "var input=card.querySelector('input[type=hidden][name$=\"_decision\"]');"
-                        "var badge=card.querySelector('.vibe-doc-candidate-selected-badge');"
-                        "var selected=card.classList.toggle('selected');"
-                        "card.setAttribute('aria-checked',selected?'true':'false');"
-                        "if(input){input.value=selected?'use':'ignore';}"
-                        f"if(badge){{badge.innerHTML=selected?'<i class=\"bi bi-check2 me-1\"></i>{t('batch.selected')}':'{t('batch.ignored')}';}}"
-                    ),
-                    onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}",
+                    cls="vibe-doc-candidate-card editable",
                 ),
-                Input(type="hidden", name=candidate_key, value=candidate.description),
                 cls="vibe-doc-evidence-row",
             )
         )
@@ -3990,22 +4241,18 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
     hidden_fields = [
         Input(
             type="hidden",
-            name="field_document_type",
-            value=_document_type_label(document.document_type)
-            if document
-            else t("batch.doc_type_unknown"),
-        ),
-        Input(
-            type="hidden",
-            name="field_document_role",
-            value=_document_role_label(document.role)
-            if document
-            else t("batch.doc_role_unknown"),
-        ),
-        Input(
-            type="hidden",
             name="field_goods_candidates",
             value="; ".join(candidate.description for candidate in bundle.goods_candidates),
+        ),
+        Input(
+            type="hidden",
+            name="field_goods_candidates_removed_all",
+            value="",
+        ),
+        Input(
+            type="hidden",
+            name="field_goods_candidates_reviewed",
+            value="",
         ),
         Input(
             type="hidden",
@@ -4035,47 +4282,53 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
             Div(
                 Div(
                     Span(t("batch.evidence_type"), cls="vibe-doc-evidence-label"),
-                    Span(
-                        _document_type_label(document.document_type)
-                        if document
-                        else t("batch.doc_type_unknown"),
-                        cls="vibe-doc-evidence-value",
+                    Select(
+                        *_document_type_options(document.document_type if document else DocumentType.UNKNOWN),
+                        name="field_document_type",
+                        cls="form-select vibe-doc-evidence-select",
                     ),
                     cls="vibe-doc-evidence-kv",
-                    tabindex="0",
-                    onclick="document.querySelectorAll('.vibe-doc-evidence-kv.active-field').forEach(function(el){el.classList.remove('active-field')});this.classList.add('active-field');",
                 ),
                 Div(
                     Span(t("batch.evidence_role"), cls="vibe-doc-evidence-label"),
-                    Span(
-                        _document_role_label(document.role)
-                        if document
-                        else t("batch.doc_role_unknown"),
-                        cls="vibe-doc-evidence-value",
+                    Select(
+                        *_document_role_options(document.role if document else DocumentRole.UNKNOWN),
+                        name="field_document_role",
+                        cls="form-select vibe-doc-evidence-select",
                     ),
                     cls="vibe-doc-evidence-kv",
-                    tabindex="0",
-                    onclick="document.querySelectorAll('.vibe-doc-evidence-kv.active-field').forEach(function(el){el.classList.remove('active-field')});this.classList.add('active-field');",
                 ),
                 cls="vibe-doc-evidence-summary",
             ),
             Div(
                 Div(t("batch.goods_candidates"), cls="vibe-doc-evidence-section-title"),
-                *(
-                    goods_rows
-                    or [
-                        Div(
-                            t("batch.raw_text_unstructured")
-                            if raw_text_has_content
-                            else t("batch.no_goods_candidates"),
-                            cls=(
-                                "vibe-doc-evidence-empty "
-                                "vibe-doc-evidence-empty-actionable"
+                Div(
+                    *(
+                        goods_rows
+                        or [
+                            Div(
+                                t("batch.raw_text_unstructured")
                                 if raw_text_has_content
-                                else "vibe-doc-evidence-empty"
-                            ),
-                        )
-                    ]
+                                else t("batch.no_goods_candidates"),
+                                cls=(
+                                    "vibe-doc-evidence-empty "
+                                    "vibe-doc-evidence-empty-actionable"
+                                    if raw_text_has_content
+                                    else "vibe-doc-evidence-empty"
+                                ),
+                            )
+                        ]
+                    ),
+                    Div(
+                        Button(
+                            t("batch.add_line_item"),
+                            type="button",
+                            cls="vibe-doc-add-line-item",
+                            data_add_goods_candidate="true",
+                        ),
+                        cls="vibe-doc-add-line-row",
+                    ),
+                    data_goods_candidate_list="true",
                 ),
                 cls="vibe-doc-evidence-section",
             ),
@@ -4424,17 +4677,17 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                             Button(
                                 t("ocr.side_by_side"),
                                 cls="seg-btn active",
-                                onclick="(function(btn){btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.removeProperty('display');r.style.removeProperty('display')})(this)",
+                                onclick="(function(btn){window.cacheBatchReviewFields&&window.cacheBatchReviewFields();window.__batchVerifyMode='side-by-side';btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');window.applyBatchVerifyMode&&window.applyBatchVerifyMode('side-by-side');})(this)",
                             ),
                             Button(
                                 t("ocr.doc_only"),
                                 cls="seg-btn",
-                                onclick="(function(btn){btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.removeProperty('display');r.style.setProperty('display','none','important')})(this)",
+                                onclick="(function(btn){window.cacheBatchReviewFields&&window.cacheBatchReviewFields();window.__batchVerifyMode='doc-only';btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');window.applyBatchVerifyMode&&window.applyBatchVerifyMode('doc-only');})(this)",
                             ),
                             Button(
                                 t("ocr.text_only"),
                                 cls="seg-btn",
-                                onclick="(function(btn){btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');var l=document.getElementById('verification-left'),r=document.getElementById('verification-right');l.style.setProperty('display','none','important');r.style.removeProperty('display')})(this)",
+                                onclick="(function(btn){window.cacheBatchReviewFields&&window.cacheBatchReviewFields();window.__batchVerifyMode='text-only';btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');window.applyBatchVerifyMode&&window.applyBatchVerifyMode('text-only');setTimeout(function(){var editor=document.getElementById('ocr-text-raw');if(editor)editor.focus();},0);})(this)",
                             ),
                             cls="segmented-control",
                         ),
@@ -4446,7 +4699,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                         hx_post="/batch/process/confirmed",
                         hx_target="#batch-view",
                         hx_swap="innerHTML",
-                        hx_include="[name='ocr_text'], [name='ocr_text_raw'], #document-file-id, #document-filename, [name^='field_'], #batch-origin-controls input, #batch-origin-controls select",
+                        hx_include="[name='ocr_text'], [name='ocr_text_raw'], #document-file-id, #document-filename, [name^='field_']",
                         cls="vibe-btn-action fw-semibold",
                     ),
                     cls="vibe-verify-sticky-header",
@@ -4463,6 +4716,7 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                     file_id=active_file["id"],
                 ),
                 cls="verification-split",
+                id="verification-split",
             ),
             cls="verification-container animate-in workflow-content",
             id="verification-container",
@@ -4736,38 +4990,43 @@ def BatchOriginControls() -> object:
         Input(type="hidden", name="check_origin", value="true"),
         Div(
             Div(
-                Input(
-                    type="checkbox",
-                    id="batch-origin-auto-detect",
-                    checked=True,
-                    cls="form-check-input",
-                    onchange=(
-                        "var fields=document.getElementById('batch-origin-manual-fields');"
-                        "var copy=document.getElementById('batch-origin-auto-copy');"
-                        "var label=document.getElementById('batch-origin-status-label');"
-                        "var box=document.getElementById('batch-origin-mode-box');"
-                        "if(fields){fields.style.display=this.checked?'none':'';}"
-                        f"if(copy){{copy.textContent=this.checked?{json.dumps(t('batch.origin_auto_copy'))}:{json.dumps(t('batch.origin_manual_copy'))};}}"
-                        f"if(label){{label.textContent=this.checked?{json.dumps(t('batch.origin_auto_label'))}:{json.dumps(t('batch.origin_manual_label'))};}}"
-                        "if(box){box.setAttribute('style',this.checked?'background:#DCFCE7; border:1px solid #BBF7D0; border-radius:8px; padding:16px;':'background:#FEF9C3; border:1px solid #FDE68A; border-radius:8px; padding:16px;');}"
+                Div(
+                    Span(
+                        t("batch.origin_auto_label"),
+                        id="batch-origin-status-label",
+                        cls="fw-semibold text-slate-900",
                     ),
+                    P(
+                        t("batch.origin_auto_copy"),
+                        id="batch-origin-auto-copy",
+                        cls="small text-slate-500 mb-0",
+                    ),
+                    cls="vibe-batch-origin-toggle-copy",
                 ),
-                I(cls="bi bi-check-circle-fill", style="color:#166534; font-size:1rem;"),
-                Span(
-                    t("batch.origin_auto_label"),
-                    id="batch-origin-status-label",
-                    cls="fw-semibold text-slate-900",
+                Label(
+                    Input(
+                        type="checkbox",
+                        id="batch-origin-auto-detect",
+                        checked=True,
+                        role="switch",
+                        cls="vibe-origin-switch-input",
+                        onchange=(
+                            "var fields=document.getElementById('batch-origin-manual-fields');"
+                            "var copy=document.getElementById('batch-origin-auto-copy');"
+                            "var label=document.getElementById('batch-origin-status-label');"
+                            "if(fields){fields.style.display=this.checked?'none':'';}"
+                            f"if(copy){{copy.textContent=this.checked?{json.dumps(t('batch.origin_auto_copy'))}:{json.dumps(t('batch.origin_manual_copy'))};}}"
+                            f"if(label){{label.textContent=this.checked?{json.dumps(t('batch.origin_auto_label'))}:{json.dumps(t('batch.origin_manual_label'))};}}"
+                        ),
+                    ),
+                    Span(cls="vibe-origin-switch-track"),
+                    cls="vibe-origin-switch",
+                    title=t("batch.origin_auto_label"),
                 ),
-                cls="d-flex align-items-center gap-2 mb-1",
+                cls="vibe-batch-origin-toggle-row",
             ),
-            P(
-                t("batch.origin_auto_copy"),
-                id="batch-origin-auto-copy",
-                cls="small text-slate-500 mb-0",
-            ),
-            cls="mb-3",
+            cls="vibe-batch-origin-toggle-card mb-3",
             id="batch-origin-mode-box",
-            style="background:#DCFCE7; border:1px solid #BBF7D0; border-radius:8px; padding:16px;",
         ),
         P(
             t("batch.origin_inference_copy"),

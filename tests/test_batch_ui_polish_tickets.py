@@ -224,7 +224,9 @@ def test_ocr_verification_uses_scalable_document_select(monkeypatch) -> None:
     assert "verify-context-strip" not in html
     assert "vibe-verify-prev-next" in html
     assert "vibe-verify-sticky-header" in html
-    assert "vibe-doc-evidence-origin-settings" in html
+    assert "vibe-doc-evidence-origin-settings" not in html
+    assert "batch-origin-controls" not in html
+    assert "verification-review-panels" in html
 
 
 def test_ocr_empty_goods_state_explains_unstructured_raw_text() -> None:
@@ -252,10 +254,15 @@ def test_ocr_empty_goods_state_explains_unstructured_raw_text() -> None:
     assert "vibe-ocr-warning-accordion" in warning_html
 
 
-def test_ocr_goods_candidates_use_selectable_cards() -> None:
-    """Goods candidates should use compact selectable cards, not visible radios."""
+def test_ocr_goods_candidates_use_editable_fields(monkeypatch) -> None:
+    """Goods candidates should use editable fields, not read-only selectable cards."""
 
     set_lang("en")
+    monkeypatch.setattr(
+        batch_routes,
+        "get_session_batch_files",
+        lambda _session_id: [{"id": 1, "filename": "inv_1.pdf", "is_primary": True}],
+    )
     html = to_xml(
         DocumentEvidencePanel(
             "COMMERCIAL INVOICE\n"
@@ -267,21 +274,37 @@ def test_ocr_goods_candidates_use_selectable_cards() -> None:
     css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
 
     assert 'type="radio"' not in html
-    assert "vibe-doc-candidate-card selected" in html
-    assert "vibe-doc-candidate-price" in html
-    assert "vibe-doc-candidate-selected-badge" in html
-    assert "vibe-doc-mono-token" in html
+    assert "vibe-doc-candidate-card editable" in html
+    assert 'name="field_goods_candidate_1"' in html
+    assert 'name="field_goods_candidate_1_value"' in html
+    assert 'name="field_document_type"' in html
+    assert 'name="field_document_role"' in html
     assert "field_goods_candidate_1_decision" in html
-    assert 'role="checkbox"' in html
-    assert 'aria-checked="true"' in html
-    card_start = html.index("vibe-doc-candidate-card selected")
-    decision_start = html.index("field_goods_candidate_1_decision")
-    description_start = html.index('name="field_goods_candidate_1"')
-    assert card_start < decision_start < description_start
-    assert ".vibe-doc-candidate-card.selected" in css
-    assert "border: 2px solid #2563EB !important;" in css
-    assert ".vibe-doc-candidate-price" in css
-    assert "margin-left: auto !important;" in css
+    assert "field_goods_candidates_removed_all" in html
+    assert "field_goods_candidates_reviewed" in html
+    assert "data-remove-goods-candidate" in html
+    assert "vibe-doc-remove-line-item" in html
+    assert 'role="checkbox"' not in html
+    assert 'aria-checked="true"' not in html
+    assert "+ Add Line Item" in html
+    assert "removeBatchOcrGoodsCandidate" in to_xml(
+        OcrVerificationPanel(
+            active_file_id=1,
+            extracted_text="COMMERCIAL INVOICE\nItem: widgets\nValue: 100.00 EUR",
+            session_id="remove-line-item-test",
+        )
+    )
+    assert "reviewedCandidates" in to_xml(
+        OcrVerificationPanel(
+            active_file_id=1,
+            extracted_text="COMMERCIAL INVOICE\nItem: widgets\nValue: 100.00 EUR",
+            session_id="remove-line-item-test",
+        )
+    )
+    assert ".vibe-doc-candidate-input" in css
+    assert ".vibe-doc-add-line-item" in css
+    assert ".vibe-doc-remove-line-item" in css
+    assert "color: #2563EB !important;" in css
 
 
 def test_ocr_verify_css_enforces_workspace_compression() -> None:
@@ -305,7 +328,8 @@ def test_ocr_verify_css_enforces_workspace_compression() -> None:
     assert "font-weight: 500 !important;" in css
     assert ".ocr-markdown-preview" in css
     assert "font-size: 12px !important;" in css
-    assert ".vibe-doc-evidence-kv.active-field" in css
+    assert ".verification-review-panels.text-only .verification-text-only-panel" in css
+    assert ".vibe-doc-evidence-select:focus" in css
 
 
 def test_ocr_verify_interactions_preserve_state() -> None:
@@ -329,10 +353,13 @@ def test_ocr_verify_interactions_preserve_state() -> None:
     main_source = (ROOT_DIR / "app" / "main.py").read_text(encoding="utf-8")
 
     assert "vibe-doc-evidence-origin-settings" not in evidence_html
-    assert "vibe-doc-evidence-origin-settings" in panel_html
+    assert "vibe-doc-evidence-origin-settings" not in panel_html
+    assert "verification-review-panels" in panel_html
+    assert "verification-text-only-panel" in panel_html
     assert "document.getElementById('vibe-verify-prev-btn')" in main_source
     assert "prevBtn.setAttribute('data-target-id', prevOption.value)" in main_source
     assert "nextBtn.setAttribute('data-target-id', nextOption.value)" in main_source
+    assert "target: '#verification-review-panels'" in main_source
 
 
 def test_review_filters_and_detail_actions_have_visible_states() -> None:

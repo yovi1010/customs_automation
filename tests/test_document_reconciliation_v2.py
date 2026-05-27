@@ -380,7 +380,7 @@ def test_document_evidence_panel_renders_review_contract():
     assert "field_goods_candidate_1" in html
     assert "field_goods_candidate_1_decision" in html
     assert "vibe-doc-candidate-card" in html
-    assert "selected" in html
+    assert "editable" in html
 
 
 def test_document_evidence_panel_renders_original_invoice_as_invoice():
@@ -411,7 +411,7 @@ def test_document_evidence_panel_keeps_vehicle_row_with_ocr_ambiguous_vin():
         )
     ).lower()
 
-    assert html.count("vibe-doc-candidate-card selected") == 4
+    assert html.count("vibe-doc-candidate-card editable") == 4
     assert "ford fusion 2017 accidented vehicle for export" in html
     assert "2100.0 cad" in html
 
@@ -458,6 +458,13 @@ def test_confirmed_batch_context_includes_all_available_ocr_documents():
         "field_goods_candidate_1": "Zitrusfrüchte",
         "field_goods_candidate_1_decision": "ignore",
         "field_origin_context": '{"origin_certificates": [{"cert_type": "EUR.1"}]}',
+        "field_review_state_json": (
+            '{"1":{"field_document_type":"Commercial invoice",'
+            '"field_document_role":"Primary goods invoice",'
+            '"field_goods_candidate_1":"Fresh oranges corrected",'
+            '"field_goods_candidate_1_value":"1300.0 EUR",'
+            '"field_goods_candidate_1_decision":"use"}}'
+        ),
     }
     primary_ocr = """
     <table>
@@ -478,7 +485,8 @@ def test_confirmed_batch_context_includes_all_available_ocr_documents():
     assert "--- freight_invoice.pdf ---" in context
     assert "=== Shipment Evidence Bundle ===" in context
     assert "PRIMARY GOODS DOCUMENT: commercial_invoice.pdf" in context
-    assert "Fresh oranges" in context
+    assert "Fresh oranges corrected" in context
+    assert "GOODS CANDIDATE 1 VALUE: 1300.0 EUR" in context
     assert "<table>" not in context
     assert "GOODS CANDIDATE 1: Zitrusfrüchte" in context
     assert "GOODS CANDIDATE 1 DECISION: ignore" in context

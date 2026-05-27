@@ -225,6 +225,100 @@ async def test_rejected_transport_goods_candidate_is_not_reintroduced():
     assert items == []
 
 
+@pytest.mark.asyncio
+async def test_removed_all_goods_candidates_are_not_reintroduced():
+    """Removing every structured goods row should suppress raw OCR fallback items."""
+
+    provider = MagicMock()
+    provider.generate = AsyncMock(
+        return_value=json.dumps(
+            {
+                "invoice_date": "12-03-2019",
+                "items": [
+                    {
+                        "description": "Ford Fusion 2017 accidented vehicle",
+                        "value": 2100.0,
+                        "currency": "CAD",
+                    }
+                ],
+            }
+        )
+    )
+    extractor = DocumentExtractor()
+    verified_text = """
+    === Verified Docs ===
+    VERIFIED SUMMARY:
+    GOODS CANDIDATES REMOVED ALL: true
+    GOODS CANDIDATE 1: Ford Fusion 2017 accidented vehicle
+    GOODS CANDIDATE 1 VALUE: 2100.0 CAD
+    GOODS CANDIDATE 1 DECISION: use
+
+    LINE ITEMS / RAW CONTENT:
+    Item: Ford Fusion 2017 accidented vehicle
+    Value: 2100.0 CAD
+    """
+    invoice = UploadedInvoice(
+        filename="vehicle_invoice.pdf",
+        file_type="pdf",
+        raw_content=b"unused",
+        additional_context=verified_text,
+        ocr_verified=True,
+    )
+
+    with (
+        patch("customs_assistant.batch.ocr.get_llm_provider", return_value=provider),
+        patch("customs_assistant.batch.ocr.get_valuation_config"),
+    ):
+        items, _invoice_date = await extractor.extract_items(invoice)
+
+    assert items == []
+    provider.generate.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_reviewer_added_goods_candidate_overrides_deterministic_items():
+    """Reviewer-added structured goods lines should become extracted batch items."""
+
+    provider = MagicMock()
+    provider.generate = AsyncMock(return_value=json.dumps({"invoice_date": "", "items": []}))
+    extractor = DocumentExtractor()
+    verified_text = """
+    === Verified Docs ===
+    VERIFIED SUMMARY:
+    GOODS CANDIDATE 1: Chevrolet Volt 2016 accidented vehicle
+    GOODS CANDIDATE 1 VALUE: 2600.0 CAD
+    GOODS CANDIDATE 1 DECISION: use
+    GOODS CANDIDATE 2: Ford Fusion 2017 accidented vehicle
+    GOODS CANDIDATE 2 VALUE: 2100.0 CAD
+    GOODS CANDIDATE 2 DECISION: use
+
+    LINE ITEMS / RAW CONTENT:
+    Item: Chevrolet Volt 2016 accidented vehicle
+    Value: 2600.0 CAD
+    """
+    invoice = UploadedInvoice(
+        filename="vehicle_invoice.pdf",
+        file_type="pdf",
+        raw_content=b"unused",
+        additional_context=verified_text,
+        ocr_verified=True,
+    )
+
+    with (
+        patch("customs_assistant.batch.ocr.get_llm_provider", return_value=provider),
+        patch("customs_assistant.batch.ocr.get_valuation_config"),
+    ):
+        items, _invoice_date = await extractor.extract_items(invoice)
+
+    assert [item["description"] for item in items] == [
+        "Chevrolet Volt 2016 accidented vehicle",
+        "Ford Fusion 2017 accidented vehicle",
+    ]
+    assert items[1]["value"] == 2100.0
+    assert items[1]["currency"] == "CAD"
+    provider.generate.assert_not_awaited()
+
+
 def test_deterministic_supporting_context_is_merged_with_llm_context():
     """Document reconciliation facts survive sparse LLM context extraction."""
 
