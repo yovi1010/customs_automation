@@ -438,8 +438,18 @@ def ChatMessage(msg):
             id=f"msg-{msg['id']}",
         )
 
-    # Bot Message - Check if it's a classification result
-    if data and data.get("classification"):
+    message_module = str(msg.get("module") or (data or {}).get("stage") or "").lower()
+
+    # Bot Message - render a compact classification card only for actual
+    # classification turns. Origin/valuation responses often carry the
+    # classification as context and should remain conversational.
+    if (
+        data
+        and data.get("classification")
+        and message_module in {"", "classification"}
+        and not data.get("origin")
+        and not data.get("valuation")
+    ):
         c = data["classification"]
         taric = c.get("taric_code_formatted") or c.get("taric_code")
         desc = c.get("description")
@@ -1034,32 +1044,38 @@ def _classification_warning_messages(classification):
     return messages
 
 
-def _render_low_confidence_alert(classification):
-    """Render the single critical alert for low-confidence classification results."""
-    messages = _classification_warning_messages(classification)
-    required_body = "Similar BTI precedents point to different candidate codes. Manual review is required."
-    detail_messages = [
-        message
-        for message in messages
-        if message and required_body.lower() not in message.lower()
-    ]
-    if not detail_messages and messages:
-        required_body = messages[0]
+def _render_confidence_alert(classification, confidence_label):
+    """Render the single consolidated confidence alert for review states."""
+    if confidence_label not in {"MEDIUM", "LOW"}:
+        return None
 
-    body_rows = [P(required_body, cls="vibe-low-confidence-body")]
-    body_rows.extend(
-        P(message, cls="vibe-low-confidence-body vibe-low-confidence-detail")
-        for message in detail_messages
+    messages = _classification_warning_messages(classification)
+    default_body = (
+        "Similar BTI precedents point to different candidate codes. "
+        "Manual review is recommended."
     )
+    body_messages = [default_body]
+    for message in messages:
+        if message and message not in body_messages:
+            body_messages.append(message)
+
+    title = "Medium Confidence" if confidence_label == "MEDIUM" else "Low Confidence"
+    extra_cls = "vibe-low-confidence-alert" if confidence_label == "LOW" else ""
     return Div(
         Div(
             I(cls="bi bi-exclamation-triangle-fill"),
-            Span("Warning: Low Confidence", cls="vibe-low-confidence-title"),
-            cls="vibe-low-confidence-heading",
+            Span(title, cls="vibe-confidence-alert-title"),
+            cls="vibe-confidence-alert-heading",
         ),
-        *body_rows,
-        cls="vibe-low-confidence-alert",
+        *[P(message, cls="vibe-confidence-alert-body") for message in body_messages],
+        cls=f"vibe-confidence-alert {extra_cls}".strip(),
+        aria_label=f"Warning: {title}",
     )
+
+
+def _render_low_confidence_alert(classification):
+    """Render the single critical alert for low-confidence classification results."""
+    return _render_confidence_alert(classification, "LOW")
 
 
 def _origin_get(data, origin, key, default=None):
@@ -2393,8 +2409,12 @@ def ClassificationState(data):
         "sec-classification-regulatory",
         section_title="Regulatory exposure details",
     )
-    low_confidence_alert = _render_low_confidence_alert(c) if confidence_label == "LOW" else None
-    classification_warning_panel = None if confidence_label == "LOW" else _render_classification_warning_panel(c)
+    confidence_alert = _render_confidence_alert(c, confidence_label)
+    classification_warning_panel = (
+        None
+        if confidence_label in {"MEDIUM", "LOW"}
+        else _render_classification_warning_panel(c)
+    )
     source_panel = _render_classification_sources(data, c, taric_url)
 
     # Accordions (ECJ + BTI)
@@ -2542,27 +2562,8 @@ def ClassificationState(data):
         ]
     )
 
-    # Show provisional banner for medium/refinement states; low confidence uses
-    # one consolidated critical alert instead.
-    provisional_banner = None
-    if confidence_label not in {"HIGH", "LOW"}:
-        needs_clarification = c.get("needs_clarification", False)
-        if needs_clarification:
-            banner_suffix = t("msg.refine_classification")
-        else:
-            banner_suffix = t("msg.low_confidence")
-        provisional_banner = Div(
-            I(cls="bi bi-exclamation-triangle-fill me-2"),
-            Span(t("results.provisional_match"), cls="vibe-provisional-banner-title"),
-            Span(
-                banner_suffix,
-                cls="vibe-provisional-banner-text",
-            ),
-            cls="vibe-provisional-banner",
-        )
-
     confidence_pill = None
-    if confidence_label != "LOW":
+    if confidence_label == "HIGH":
         confidence_pill = Div(
             I(cls=f"bi {conf_icon}"),
             f"{confidence_label} CONFIDENCE",
@@ -2594,9 +2595,7 @@ def ClassificationState(data):
                 ),
                 cls="vibe-taric-card",
             ),
-            # Provisional banner — positioned below TARIC code, above description
-            provisional_banner,
-            low_confidence_alert,
+            confidence_alert,
             regulatory_summary,
             # Description text — Ticket 9: own block, aligns to container left edge
             P(desc, cls="vibe-taric-description"),

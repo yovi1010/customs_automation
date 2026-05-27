@@ -1,13 +1,9 @@
 import re
-from datetime import UTC, date, datetime
+from datetime import date
 from decimal import Decimal
 
-from customs_assistant.core.config import get_config, get_origin_config, get_valuation_config
-from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.models import (
     AssistantResponse,
-    ConfidenceLevel,
-    HSRuleSource,
     Item,
     OriginEvidence,
     OriginEvidenceBundle,
@@ -18,224 +14,12 @@ from customs_assistant.core.models import (
     ProofOfOriginInfo,
     SessionStage,
     SessionState,
-    ValuationBreakdown,
     ValuationResult,
-    ValuationStep,
     ValuationSubStage,
 )
-from customs_assistant.core.utils import compute_prompt_sha
 from customs_assistant.valuation.cascade_review import attach_valuation_cascade_review
 from customs_assistant.valuation.models import TransferPricingRequiredError, ValuationInput
 from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E
-
-
-def _provider_value(provider: object) -> str:
-    """Return a serializable provider value from a config enum or string.
-
-    Args:
-        provider: Provider enum or raw string.
-
-    Returns:
-        Provider value suitable for lineage fields.
-    """
-    return str(getattr(provider, "value", provider) or "")
-
-
-def _build_mock_origin_final(session: SessionState) -> AssistantResponse:
-    """Return a complete, showcase OriginResult for demo / mock mode."""
-    config = get_origin_config()
-    app_config = get_config()
-    decided_at = datetime.now(UTC)
-    prompt_sha = compute_prompt_sha("mock-origin-demo-final")
-    model_provider = _provider_value(config.provider)
-    model_id = config.model
-    taric_version = app_config.taric_version
-    agreement_version = "mock-demo"
-
-    mock_origin = OriginResult(
-        hs_code="8471.30",
-        agreement="EU-Japan Economic Partnership Agreement",
-        status="likely_qualifies",
-        confidence=ConfidenceLevel.HIGH,
-        explanation=(
-            "Under the EU-Japan EPA (2019), goods of HS Chapter 84 must satisfy a "
-            "Change of Chapter (CC) product-specific rule. Assembly of laptop computers "
-            "from imported electronic components (typically HS Chapters 85 and 90) into a "
-            "finished product under Chapter 84 constitutes sufficient transformation. "
-            "The product qualifies for a 0% preferential duty rate on import into the EU."
-        ),
-        applicable_rules=[
-            HSRuleSource(
-                agreement="EU-Japan Economic Partnership Agreement",
-                hs_range="8471.30",
-                rule_text=(
-                    "CC (Change of Chapter): Production from materials of any other chapter, "
-                    "except from sub-heading 8471.30."
-                ),
-                article_ref="Annex 3-B Product-Specific Rules",
-            )
-        ],
-        proof_of_origin=ProofOfOriginInfo(
-            accepted_proofs=[
-                "Statement on Origin (shipments ≤ €6,000 — any exporter)",
-                "Statement on Origin by REX registered exporter (shipments > €6,000)",
-            ],
-            recommended_proof="Statement on Origin by REX registered exporter",
-            requires_approved_exporter=True,
-            threshold_eur=6000,
-            notes="REX (Registered Exporter) registration required for consignments exceeding €6,000.",
-        ),
-        analysis_steps={
-            "wholly_obtained_check": "Not applicable — product is manufactured from multiple sourced components.",
-            "insufficient_operations_check": (
-                "Assembly from electronic subassemblies constitutes more than simple assembly "
-                "per Art. 3.5 of the EU-Japan EPA."
-            ),
-            "psr_check": (
-                "PSR satisfied: CC rule met — inputs originate from Chapters 85/90, "
-                "output classified under Chapter 84."
-            ),
-            "tolerance_check": "Not required — primary CC rule fully satisfied.",
-        },
-        warnings=[],
-        is_preliminary=False,
-        decision_id=compute_decision_id(
-            domain="origin",
-            input_fields={
-                "session_id": session.session_id,
-                "hs_code": "8471.30",
-                "agreement": "EU-Japan Economic Partnership Agreement",
-            },
-            result_fields={
-                "status": "likely_qualifies",
-                "agreement": "EU-Japan Economic Partnership Agreement",
-            },
-            model_id=model_id,
-            prompt_sha=prompt_sha,
-            content_version=agreement_version,
-            decided_at=decided_at,
-        ),
-        model_provider=model_provider,
-        model_id=model_id,
-        prompt_sha=prompt_sha,
-        taric_version=taric_version,
-        agreement_version=agreement_version,
-        decided_at=decided_at,
-        correlation_id=session.session_id,
-    )
-    session.origin = mock_origin
-    session.stage = SessionStage.VALUATION
-
-    return AssistantResponse(
-        stage=SessionStage.ORIGIN,
-        message=(
-            "✅ **Preferential origin confirmed** under the EU-Japan Economic Partnership Agreement (EPA).\n\n"
-            "The product (HS 8471.30) satisfies the **Change of Chapter (CC)** product-specific rule in "
-            "Annex 3-B. Assembly from imported electronic components (Chapters 85/90) into a finished "
-            "computer (Chapter 84) constitutes sufficient transformation.\n\n"
-            "📄 **Proof required:** Statement on Origin from a REX-registered exporter (for shipments "
-            "over €6,000). Preferential duty rate: **0%** on import into the EU."
-        ),
-        classification=session.classification,
-        ecj_rulings=session.ecj_rulings,
-        origin=mock_origin,
-    )
-
-
-def _build_mock_valuation_final(session: SessionState) -> AssistantResponse:
-    """Return a complete, showcase ValuationResult for demo / mock mode."""
-    config = get_valuation_config()
-    app_config = get_config()
-    decided_at = datetime.now(UTC)
-    prompt_sha = compute_prompt_sha("mock-valuation-demo-final")
-    model_provider = _provider_value(config.provider)
-    model_id = config.model
-    taric_version = app_config.taric_version
-
-    mock_valuation = ValuationResult(
-        transaction_value=Decimal("8500.00"),
-        currency="EUR",
-        customs_value=Decimal("8925.00"),
-        valuation_method="Transaction Value (Article 70 UCC)",
-        confidence=ConfidenceLevel.HIGH,
-        duty_rate=Decimal("0.0"),
-        duty_amount=Decimal("0.0"),
-        total_landed_cost=Decimal("8925.00"),
-        breakdown=ValuationBreakdown(
-            base_eur=Decimal("8500.00"),
-            additions_eur=Decimal("425.00"),
-            deductions_eur=Decimal("0.00"),
-            total_eur=Decimal("8925.00"),
-            steps=[
-                ValuationStep(
-                    label="Invoice price (FOB Tokyo)",
-                    category="base",
-                    eur_amount=Decimal("8500.00"),
-                    running_total=Decimal("8500.00"),
-                ),
-                ValuationStep(
-                    label="Ocean freight (Tokyo → Rotterdam)",
-                    category="addition",
-                    eur_amount=Decimal("350.00"),
-                    running_total=Decimal("8850.00"),
-                ),
-                ValuationStep(
-                    label="Marine insurance",
-                    category="addition",
-                    eur_amount=Decimal("75.00"),
-                    running_total=Decimal("8925.00"),
-                ),
-            ],
-        ),
-        decision_id=compute_decision_id(
-            domain="valuation",
-            input_fields={
-                "session_id": session.session_id,
-                "taric_code": getattr(session.classification, "taric_code", ""),
-                "currency": "EUR",
-                "transaction_value": Decimal("8500.00"),
-            },
-            result_fields={
-                "customs_value": Decimal("8925.00"),
-                "valuation_method": "Transaction Value (Article 70 UCC)",
-                "duty_rate": Decimal("0.0"),
-            },
-            model_id=model_id,
-            prompt_sha=prompt_sha,
-            content_version=taric_version,
-            decided_at=decided_at,
-        ),
-        model_provider=model_provider,
-        model_id=model_id,
-        prompt_sha=prompt_sha,
-        taric_version=taric_version,
-        decided_at=decided_at,
-        correlation_id=session.session_id,
-    )
-    session.valuation = mock_valuation
-    session.stage = SessionStage.COMPLETE
-
-    return AssistantResponse(
-        stage=SessionStage.VALUATION,
-        message=(
-            "✅ **Customs value calculated** using the **Transaction Value method (Article 70 UCC)**.\n\n"
-            "| Component | Amount |\n"
-            "|-----------|--------|\n"
-            "| Invoice price (FOB Tokyo) | €8,500.00 |\n"
-            "| + Ocean freight (Tokyo → Rotterdam) | €350.00 |\n"
-            "| + Marine insurance | €75.00 |\n"
-            "| **Customs value (CIF Rotterdam)** | **€8,925.00** |\n\n"
-            "💶 **Duty calculation:**\n"
-            "- Applicable duty rate: **0%** (EU-Japan EPA preferential rate)\n"
-            "- Estimated import duty: **€0.00**\n"
-            "- Total landed cost: **€8,925.00**\n\n"
-            "⚠️ *VAT and other import charges are not included in this estimate.*"
-        ),
-        classification=session.classification,
-        ecj_rulings=session.ecj_rulings,
-        origin=session.origin,
-        valuation=mock_valuation,
-    )
 
 
 class OriginConversationHandler:
@@ -809,6 +593,7 @@ class OriginConversationHandler:
             origin=session.origin,
             needs_input=True,
             input_prompt=prompt,
+            has_new_result=True,
         )
 
 
@@ -939,6 +724,7 @@ class ConversationHandler:
             ecj_rulings=ecj_rulings,
             needs_input=True,
             input_prompt=None,  # No forced prompt bubble - stay in conversation
+            has_new_result=True,
         )
 
     async def handle_origin(
@@ -946,9 +732,6 @@ class ConversationHandler:
         session: SessionState,
         message: str,
     ) -> AssistantResponse:
-        if self._use_mock_demo():
-            return _build_mock_origin_final(session)
-
         if message.strip().lower() in {
             "skip",
             "skip origin",
@@ -982,14 +765,31 @@ class ConversationHandler:
         ):
             # Reset origin context for fresh start
             session.origin_substage = OriginSubStage.ASK_TARGET_MARKET
+            taric_match = re.search(
+                r"\b(?P<code>\d{4}(?:[.\s]?\d{2}){1,3})\b",
+                message,
+            )
+            taric_code = taric_match.group("code") if taric_match else ""
             if session.language == "bg":
+                taric_ack = (
+                    f"TARIC code {taric_code} will be used for this origin assessment.\n\n"
+                    if taric_code
+                    else ""
+                )
                 prompt = (
+                    f"{taric_ack}"
                     "Нека определим преференциалния произход на вашия продукт.\n\n"
                     "**Каква е посоката на търговията и коя е държавата?**\n\n"
                     "_Например: 'внос от Япония' или 'износ за Канада'_"
                 )
             else:
+                taric_ack = (
+                    f"Understood. I can use TARIC code {taric_code} for the origin assessment.\n\n"
+                    if taric_code
+                    else ""
+                )
                 prompt = (
+                    f"{taric_ack}"
                     "Let's determine the preferential origin for your product.\n\n"
                     "**What is the trade direction and which country?**\n\n"
                     "_For example: 'import from Japan' or 'export to Canada'_"
@@ -1537,9 +1337,6 @@ class ConversationHandler:
         session: SessionState,
         message: str,
     ) -> AssistantResponse:
-        if self._use_mock_demo():
-            return _build_mock_valuation_final(session)
-
         # --- Handle Method D/E substage data collection ---
         current_substage = session.valuation_substage
 
@@ -1617,6 +1414,16 @@ class ConversationHandler:
                 needs_input=True,
                 input_prompt=str(e),
             )
+        except ValueError as e:
+            return AssistantResponse(
+                stage=SessionStage.VALUATION,
+                message=str(e),
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=str(e),
+            )
 
         if not session.item.country_of_origin:
             return self._ask_for_origin(session)
@@ -1631,7 +1438,45 @@ class ConversationHandler:
                 raw_price = session.invoice_analysis.base_price
                 # VAL-106: Block if base price is missing or zero
                 if raw_price is None or float(raw_price) <= 0:
-                    msg = "BLOCKED: Invoice base price could not be determined from the document. Please provide the total invoice value manually."
+                    msg = (
+                        "BLOCKED: Invoice base price could not be determined from the document. "
+                        "Please provide the total invoice value manually."
+                    )
+                    return AssistantResponse(
+                        stage=SessionStage.VALUATION,
+                        message=msg,
+                        classification=session.classification,
+                        ecj_rulings=session.ecj_rulings,
+                        origin=session.origin,
+                        needs_input=True,
+                        input_prompt=msg,
+                    )
+                if not session.invoice_analysis.currency:
+                    msg = (
+                        "BLOCKED: Invoice currency could not be determined from the document. "
+                        "Please provide the invoice currency."
+                    )
+                    return AssistantResponse(
+                        stage=SessionStage.VALUATION,
+                        message=msg,
+                        classification=session.classification,
+                        ecj_rulings=session.ecj_rulings,
+                        origin=session.origin,
+                        needs_input=True,
+                        input_prompt=msg,
+                    )
+                invoice_date = (
+                    self.valuation_orchestrator._try_parse_date(
+                        str(session.invoice_analysis.invoice_date)
+                    )
+                    if session.invoice_analysis.invoice_date
+                    else None
+                )
+                if invoice_date is None:
+                    msg = (
+                        "BLOCKED: Invoice date could not be determined from the document. "
+                        "Please provide the invoice date (YYYY-MM-DD)."
+                    )
                     return AssistantResponse(
                         stage=SessionStage.VALUATION,
                         message=msg,
@@ -1643,13 +1488,16 @@ class ConversationHandler:
                     )
                 val_input = ValuationInput(
                     base_price=raw_price,
-                    currency=session.invoice_analysis.currency or "EUR",
-                    invoice_date=date.today(),
-                    incoterm=session.invoice_analysis.incoterm or "CIF",
+                    currency=session.invoice_analysis.currency,
+                    invoice_date=invoice_date,
+                    incoterm=session.invoice_analysis.incoterm,
                 )
             else:
                 # No analysis at all — ask for the invoice value
-                msg = "BLOCKED: Invoice base price could not be determined from the document. Please provide the total invoice value manually."
+                msg = (
+                    "BLOCKED: Invoice base price could not be determined from the document. "
+                    "Please provide the total invoice value manually."
+                )
                 return AssistantResponse(
                     stage=SessionStage.VALUATION,
                     message=msg,
@@ -1675,9 +1523,22 @@ class ConversationHandler:
         if session.conversation_context.method_d_e_reversal_requested:
             val_input.reverse_d_e = True
 
-        val_result = await self.valuation_orchestrator.calculate(
-            val_input, session.item
-        )
+        try:
+            val_result = await self.valuation_orchestrator.calculate(
+                val_input,
+                session.item,
+                strict_missing_data=True,
+            )
+        except ValueError as e:
+            return AssistantResponse(
+                stage=SessionStage.VALUATION,
+                message=str(e),
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=str(e),
+            )
         val_result.correlation_id = session.session_id
 
         # MVP-207: Populate valuation condition audit trail from conversation context

@@ -1874,15 +1874,17 @@ a.navbar-brand-custom {
     border: 1px solid var(--vibe-error-border) !important;
 }
 
+.vibe-confidence-alert,
 .vibe-low-confidence-alert {
-    background: #FEE2E2 !important;
+    background: #FEF9C3 !important;
     border: 1px solid #E2E8F0 !important;
     border-radius: 8px !important;
-    color: #991B1B !important;
+    color: #854D0E !important;
     margin-bottom: 16px !important;
     padding: 16px !important;
 }
 
+.vibe-confidence-alert-heading,
 .vibe-low-confidence-heading {
     align-items: center !important;
     display: flex !important;
@@ -1890,20 +1892,24 @@ a.navbar-brand-custom {
     margin-bottom: 8px !important;
 }
 
+.vibe-confidence-alert-title,
 .vibe-low-confidence-title {
-    color: #991B1B !important;
+    color: #854D0E !important;
     font-size: 14px !important;
     font-weight: 700 !important;
     line-height: 1.5 !important;
 }
 
+.vibe-confidence-alert-body,
 .vibe-low-confidence-body {
-    color: #991B1B !important;
+    color: #854D0E !important;
     font-size: 14px !important;
+    font-weight: 400 !important;
     line-height: 1.5 !important;
     margin: 0 !important;
 }
 
+.vibe-confidence-alert-body + .vibe-confidence-alert-body,
 .vibe-low-confidence-detail {
     margin-top: 8px !important;
 }
@@ -2243,8 +2249,19 @@ a.navbar-brand-custom {
 .vibe-valuation-table tbody td {
     color: #334155 !important;
     font-size: 14px !important;
+    font-weight: 400 !important;
+    line-height: 1.5 !important;
     padding: 0 16px !important;
     vertical-align: middle !important;
+}
+
+.vibe-valuation-table tbody .badge {
+    background: transparent !important;
+    color: #334155 !important;
+    font-size: 14px !important;
+    font-weight: 400 !important;
+    line-height: 1.5 !important;
+    padding: 0 !important;
 }
 
 .vibe-section-header {

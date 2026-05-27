@@ -1040,18 +1040,16 @@ async def get(msg_id: int, session):
 
         # Swap the right panel to the module that produced the newest structured
         # result, even if the user was viewing another tab when they asked.
-        has_new_result = False
+        has_new_result = bool(getattr(response, "has_new_result", False))
         effective_tab = active_tab
 
-        if response.valuation:
-            has_new_result = True
-            effective_tab = "valuation"
-        elif response.origin:
-            has_new_result = True
-            effective_tab = "origin"
-        elif response.classification:
-            has_new_result = True
-            effective_tab = "classification"
+        if has_new_result:
+            if response.valuation:
+                effective_tab = "valuation"
+            elif response.origin:
+                effective_tab = "origin"
+            elif response.classification:
+                effective_tab = "classification"
 
         if has_new_result:
             # Refresh the entire results panel to ensure tabs and content are in sync
@@ -1123,6 +1121,16 @@ async def get(msg_id: int, session):
                 hx_swap_oob="true",
             )
             updates.append(results_panel_oob)
+        elif active_tab in {"origin", "valuation"}:
+            panel_content = OriginState({}) if active_tab == "origin" else ValuationState({})
+            updates.append(
+                Div(
+                    _build_panel_inner(panel_content, active_tab),
+                    id="results-panel",
+                    cls="vibe-panel vibe-results-panel",
+                    hx_swap_oob="true",
+                )
+            )
 
         return tuple(updates)
     except Exception as e:

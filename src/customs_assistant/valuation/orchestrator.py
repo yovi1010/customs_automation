@@ -35,6 +35,7 @@ from customs_assistant.core.models import (
 )
 from customs_assistant.observability import record_metric_tag
 from customs_assistant.valuation.audit import CascadeReviewer, LandedCostConfidenceBuilder
+from customs_assistant.valuation.eu_locations import is_eu_location
 from customs_assistant.valuation.calculator import ValuationCalculator
 from customs_assistant.valuation.cascade_review import attach_valuation_cascade_review
 from customs_assistant.valuation.historical_goods import HistoricalGoodsRepository
@@ -116,6 +117,32 @@ def _normalize_country_of_origin(value: object) -> str | None:
     if not normalized or normalized.lower() in {"unknown", "none", "null", "n/a", "na"}:
         return None
     return normalized.upper() if len(normalized) == 2 else normalized
+
+
+def _clean_numeric_map(raw_values: object) -> dict[str, float]:
+    """Return numeric mapping entries without preserving null placeholders."""
+
+    if not isinstance(raw_values, dict):
+        return {}
+
+    cleaned: dict[str, float] = {}
+    for raw_key, raw_value in raw_values.items():
+        if not isinstance(raw_key, str) or raw_value is None:
+            continue
+        try:
+            cleaned[raw_key] = float(raw_value)
+        except (TypeError, ValueError):
+            logger.warning("Ignoring non-numeric valuation field %s from LLM extraction.", raw_key)
+    return cleaned
+
+
+def _join_missing_fields(fields: list[str]) -> str:
+    """Format missing valuation fields for a user-facing prompt."""
+    if len(fields) == 1:
+        return fields[0]
+    if len(fields) == 2:
+        return f"{fields[0]} and {fields[1]}"
+    return ", ".join(fields[:-1]) + f", and {fields[-1]}"
 
 
 def _money(value: Decimal) -> Decimal:
@@ -240,6 +267,22 @@ class ValuationOrchestrator:
             # Normalize and validate JSON
             missing_fields = response_json.get("missing_fields", [])
             is_related = response_json.get("is_related_party", False)
+            base_price = response_json.get("base_price")
+            currency = response_json.get("currency")
+            detected_additions = _clean_numeric_map(response_json.get("detected_additions", {}))
+            detected_deductions = _clean_numeric_map(response_json.get("detected_deductions", {}))
+
+            try:
+                base_price_missing = base_price is None or float(base_price) <= 0
+            except (TypeError, ValueError):
+                base_price = None
+                base_price_missing = True
+
+            if base_price_missing and "Total Invoice Value" not in missing_fields:
+                missing_fields.append("Total Invoice Value")
+
+            if not currency and "Currency" not in missing_fields:
+                missing_fields.append("Currency")
 
             if is_related and "Relationship Justification" not in str(missing_fields):
                 missing_fields.append("Relationship Justification (e.g. transfer pricing study, arm's length evidence)")
@@ -258,13 +301,13 @@ class ValuationOrchestrator:
                     invoice_date_raw = None
 
             return InvoiceAnalysis(
-                base_price=response_json.get("base_price"),
-                currency=response_json.get("currency"),
+                base_price=base_price,
+                currency=currency,
                 invoice_date=invoice_date_raw,
                 incoterm=response_json.get("incoterm"),
                 incoterm_named_place=response_json.get("incoterm_named_place"),
-                detected_additions=response_json.get("detected_additions", {}),
-                detected_deductions=response_json.get("detected_deductions", {}),
+                detected_additions=detected_additions,
+                detected_deductions=detected_deductions,
                 is_related_party=is_related,
                 quantity=response_json.get("quantity"),
                 unit=response_json.get("unit"),
@@ -409,7 +452,8 @@ class ValuationOrchestrator:
 
             if val_input.base_price <= 0:
                 raise ValueError(
-                    "BLOCKED: Invoice base price could not be determined from the document. Please provide the total invoice value manually."
+                    "BLOCKED: Invoice base price could not be determined from the document. "
+                    "Please provide the total invoice value manually."
                 )
 
             return val_input
@@ -463,6 +507,7 @@ class ValuationOrchestrator:
         reconciliation_result: "ReconciliationResult",  # noqa: F821
         analysis: InvoiceAnalysis,
         item_info: "Item",
+        strict_missing_data: bool = False,
     ) -> ValuationResult:
         """
         Full pipeline entry point when documents have been processed via
@@ -492,7 +537,36 @@ class ValuationOrchestrator:
                 logger.warning("Failed to merge transport data: %s — proceeding without it.", e)
                 val_input.warnings.append(f"Transport invoice data could not be applied: {e}")
 
-        return await self.calculate(val_input, item_info)
+        return await self.calculate(
+            val_input,
+            item_info,
+            strict_missing_data=strict_missing_data,
+        )
+
+    @staticmethod
+    def _missing_explicit_costs(val_input: ValuationInput) -> list[str]:
+        """Return valuation cost inputs that must be provided explicitly."""
+        if not val_input.incoterm:
+            return []
+
+        incoterm = val_input.incoterm.upper()
+        missing: list[str] = []
+
+        if incoterm in {"EXW", "FOB", "FCA", "FAS"} and val_input.freight_to_eu_border is None:
+            missing.append("freight cost to the EU border")
+
+        if incoterm in {"EXW", "FOB", "FCA", "FAS", "CFR", "CPT"} and val_input.insurance_cost is None:
+            missing.append("insurance cost")
+
+        if incoterm in {"CIF", "CIP"}:
+            named_place = val_input.incoterm_named_place
+            if named_place and not is_eu_location(named_place):
+                if val_input.freight_to_eu_border is None:
+                    missing.append("freight cost to the EU border")
+                if val_input.insurance_cost is None:
+                    missing.append("insurance cost")
+
+        return missing
 
     def _create_valuation_input(self, analysis: InvoiceAnalysis) -> ValuationInput:
         """Construct ValuationInput from InvoiceAnalysis."""
@@ -514,17 +588,27 @@ class ValuationOrchestrator:
         # Map additions
         # We start with empty Additions and populate based on detected dict
         additions = Additions()
+        freight_to_eu_border: Decimal | None = None
+        insurance_cost: Decimal | None = None
         if analysis.detected_additions:
             for key, val in analysis.detected_additions.items():
+                if val is None:
+                    continue
                 # Simple mapping: normalized key to attribute
                 norm_key = key.lower().replace(" ", "_").replace("-", "_")
-                if hasattr(additions, norm_key):
+                if norm_key in {"transport_to_border", "freight_to_eu_border"}:
+                    freight_to_eu_border = Decimal(str(val))
+                elif norm_key == "insurance":
+                    insurance_cost = Decimal(str(val))
+                elif hasattr(additions, norm_key):
                     setattr(additions, norm_key, Decimal(str(val)))
 
         # Map deductions
         deductions = Deductions()
         if analysis.detected_deductions:
             for key, val in analysis.detected_deductions.items():
+                if val is None:
+                    continue
                 norm_key = key.lower().replace(" ", "_").replace("-", "_")
                 if hasattr(deductions, norm_key):
                     setattr(deductions, norm_key, Decimal(str(val)))
@@ -539,14 +623,22 @@ class ValuationOrchestrator:
                 "Please provide the total invoice value manually."
             )
 
+        if not analysis.currency:
+            raise ValueError(
+                "BLOCKED: Invoice currency could not be determined from the document. "
+                "Please provide the invoice currency."
+            )
+
         return ValuationInput(
             base_price=Decimal(str(raw_price)),
-            currency=analysis.currency or "EUR",
+            currency=analysis.currency,
             invoice_date=inv_date,
             incoterm=analysis.incoterm,
             incoterm_named_place=analysis.incoterm_named_place,
+            freight_to_eu_border=freight_to_eu_border,
             quantity=Decimal(str(analysis.quantity)) if analysis.quantity else None,
             unit=analysis.unit,
+            insurance_cost=insurance_cost,
             additions=additions,
             deductions=deductions,
             buyer_seller_related=analysis.is_related_party or False,
@@ -555,7 +647,12 @@ class ValuationOrchestrator:
             manual_method_details=analysis.manual_method_details,
         )
 
-    async def calculate(self, input_data: ValuationInput | InvoiceAnalysis, item_info: Item) -> ValuationResult:
+    async def calculate(
+        self,
+        input_data: ValuationInput | InvoiceAnalysis,
+        item_info: Item,
+        strict_missing_data: bool = False,
+    ) -> ValuationResult:
         """
         Execute the valuation method hierarchy (Method A -> B -> C).
         """
@@ -592,6 +689,15 @@ class ValuationOrchestrator:
             )
             self._stamp_result(result, val_input, item_info)
             return result
+
+        if strict_missing_data:
+            missing_details = self._missing_explicit_costs(val_input)
+            if missing_details:
+                raise ValueError(
+                    "BLOCKED: The valuation flow still needs explicit "
+                    f"{_join_missing_fields(missing_details)}. "
+                    "Please provide these details before we calculate the customs value."
+                )
 
         # Enrich with Incoterm Preprocessor (adds freight/insurance based on Incoterm)
         val_input = self.incoterm_preprocessor.enrich(val_input)

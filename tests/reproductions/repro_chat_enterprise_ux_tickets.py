@@ -100,7 +100,7 @@ def test_low_confidence_always_keeps_manual_review_guidance() -> None:
     )
 
     assert "Similar BTI precedents point to different candidate codes." in html
-    assert "Manual review is required." in html
+    assert "Manual review is recommended." in html
     assert "Specificity score is below the review threshold." in html
     assert html.count("vibe-low-confidence-alert") == 1
 

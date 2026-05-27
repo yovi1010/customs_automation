@@ -105,6 +105,7 @@ _Start a new session to analyze another product._
             ecj_rulings=session.ecj_rulings,
             origin=session.origin,
             valuation=session.valuation,
+            has_new_result=bool(session.valuation),
         )
 
     def format_classification_result(

@@ -34,7 +34,8 @@ def test_context_listener_switches_to_classification_for_new_classification_resu
     """A classification result must activate the classification tab regardless of current tab."""
     source = _source(MAIN_APP)
 
-    assert "elif response.classification:" in source
+    assert 'has_new_result = bool(getattr(response, "has_new_result", False))' in source
+    assert 'elif response.classification and str(response.stage) in {"classification", "SessionStage.CLASSIFICATION"}:' not in source
     assert "vibeRevealResultsPanel" in source
     assert 'placeholder_msg.get("module")' in source
 

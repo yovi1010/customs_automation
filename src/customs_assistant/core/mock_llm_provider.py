@@ -328,28 +328,28 @@ class MockLLMProvider(BaseLLMProvider):
 
     # --- Invoice Analysis (ValuationOrchestrator.analyze_invoice) ---
     INVOICE_ANALYSIS_RESPONSE = {
-        "base_price": 5000.00,
-        "currency": "EUR",
-        "invoice_date": "2024-01-15",
-        "incoterm": "FOB",
-        "quantity": 100,
-        "unit": "pcs",
+        "base_price": None,
+        "currency": None,
+        "invoice_date": None,
+        "incoterm": None,
+        "quantity": None,
+        "unit": None,
         "detected_additions": {
-            "transport_to_border": 250.0,
-            "insurance": 50.0,
-            "commissions": 0,
-            "royalties": 0,
-            "packaging": 0,
+            "transport_to_border": None,
+            "insurance": None,
+            "commissions": None,
+            "royalties": None,
+            "packaging": None,
         },
         "detected_deductions": {
-            "transport_internal_eu": 0,
-            "installation_costs": 0,
-            "buying_commissions": 0,
-            "eu_duties_taxes": 0,
+            "transport_internal_eu": None,
+            "installation_costs": None,
+            "buying_commissions": None,
+            "eu_duties_taxes": None,
         },
-        "is_related_party": False,
-        "relationship_type": "none",
-        "missing_fields": [],
+        "is_related_party": None,
+        "relationship_type": None,
+        "missing_fields": ["Total Invoice Value", "Currency", "Invoice Date"],
     }
 
     # --- Relationship Assessment ---
@@ -369,18 +369,18 @@ class MockLLMProvider(BaseLLMProvider):
         "quantity": None,
         "unit": None,
         "detected_additions": {
-            "transport_to_border": 0,
-            "insurance": 0,
-            "commissions": 0,
-            "royalties": 0,
-            "packaging": 0,
-            "assists": 0,
+            "transport_to_border": None,
+            "insurance": None,
+            "commissions": None,
+            "royalties": None,
+            "packaging": None,
+            "assists": None,
         },
         "detected_deductions": {
-            "transport_internal_eu": 0,
-            "installation_costs": 0,
-            "buying_commissions": 0,
-            "eu_duties_taxes": 0,
+            "transport_internal_eu": None,
+            "installation_costs": None,
+            "buying_commissions": None,
+            "eu_duties_taxes": None,
         },
         "is_related_party": None,
         "manual_customs_value": None,
@@ -389,68 +389,29 @@ class MockLLMProvider(BaseLLMProvider):
 
     # --- Supporting Document Context (BatchValuator.extract_supporting_context) ---
     SUPPORTING_DOC_CONTEXT_RESPONSE = {
-        "origin_certificates": [
-            {"country": "JP", "cert_type": "Statement on Origin (REX)", "details": "REX number JP-REX-2025-00142, covers all goods on invoice"},
-        ],
-        "supplier_declarations": [
-            "Exporter declares goods originate in Japan under EU-Japan EPA (Annex 3-B)."
-        ],
-        "shipping_route": "Osaka, Japan → Rotterdam, Netherlands (ocean freight via MSC)",
-        "material_specs": [
-            {"product": "Laptop Computer", "material": "Aluminium chassis, lithium-ion battery, OLED display panel"},
-            {"product": "Cotton T-shirts", "material": "100% organic cotton, ring-spun"},
-        ],
-        "technical_details": [
-            "Laptops: Intel Core i5-1335U, 16 GB LPDDR5, 512 GB NVMe SSD, 15.6\" 1920×1080 IPS",
-            "Power adapters: Input 100-240 V~, Output 20 V/3.25 A, USB-C PD 65 W",
-        ],
-        "intended_use_notes": ["Commercial resale to EU retailers"],
-        "incoterm_mentioned": "FOB",
-        "freight_to_eu_border": "420.00",
+        "origin_certificates": [],
+        "supplier_declarations": [],
+        "shipping_route": None,
+        "material_specs": [],
+        "technical_details": [],
+        "intended_use_notes": [],
+        "incoterm_mentioned": None,
+        "freight_to_eu_border": None,
         "freight_internal_eu": None,
-        "freight_total": "420.00",
+        "freight_total": None,
         "freight_split_detected": False,
-        "insurance_cost": "85.00",
-        "buyer_seller_related": False,
+        "insurance_cost": None,
+        "buyer_seller_related": None,
         "royalties_or_license_fees": None,
         "assists_or_tooling": None,
     }
 
     # --- OCR / Line Item Extraction ---
     # NOTE: key is "items" (not "line_items") — matches data.get("items", []) in extract_items().
-    # invoice_date must be DD-MM-YYYY for the parser in extract_items().
+    # When present, invoice_date must be DD-MM-YYYY for the parser in extract_items().
     OCR_EXTRACTION_RESPONSE = {
-        "invoice_date": "15-01-2025",
-        "items": [
-            {
-                "description": "Laptop Computer 15.6\" — Intel Core i5, 16 GB RAM, 512 GB SSD",
-                "value": 8500.00,
-                "currency": "EUR",
-                "incoterm": "FOB",
-                "origin_country": "JP",
-            },
-            {
-                "description": "Frozen Boneless Beef Cuts, vacuum-packed, retail grade",
-                "value": 6200.00,
-                "currency": "EUR",
-                "incoterm": "CIF",
-                "origin_country": "AU",
-            },
-            {
-                "description": "AC Power Adapter 65 W — laptop replacement part",
-                "value": 500.00,
-                "currency": "EUR",
-                "incoterm": "EXW",
-                "origin_country": "CN",
-            },
-            {
-                "description": "Men's plain-woven cotton T-shirts, assorted colours",
-                "value": 2400.00,
-                "currency": "EUR",
-                "incoterm": "FOB",
-                "origin_country": "BD",
-            },
-        ],
+        "invoice_date": None,
+        "items": [],
     }
 
     # --- Context extraction (ContextEngine) ---
@@ -464,6 +425,148 @@ class MockLLMProvider(BaseLLMProvider):
     def __init__(self, model: str = "mock"):
         self.model = model
         self.call_count = 0
+
+    @staticmethod
+    def _extract_prompt_section(prompt: str, marker: str) -> str:
+        """Return the user-supplied part of a valuation extraction prompt."""
+        match = re.search(
+            rf"{re.escape(marker)}\s*(?P<section>.*)",
+            prompt,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        if not match:
+            return prompt
+        section = match.group("section").strip()
+        for delimiter in ("\n\nReturn", "\nReturn"):
+            if delimiter in section:
+                section = section.split(delimiter, 1)[0].strip()
+        return section.strip().strip('"')
+
+    @staticmethod
+    def _extract_money_value(text: str) -> float | None:
+        """Extract an explicit money amount only when a currency signal is present."""
+        money_match = re.search(
+            r"(?:€|\$|£)\s*(?P<symbol_amount>\d[\d,]*(?:\.\d+)?)"
+            r"|(?P<code_amount>\d[\d,]*(?:\.\d+)?)\s*"
+            r"(?P<currency>EUR|USD|GBP|JPY|BGN|CHF)\b",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if not money_match:
+            return None
+        amount = money_match.group("symbol_amount") or money_match.group("code_amount")
+        return float(amount.replace(",", ""))
+
+    @staticmethod
+    def _extract_currency(text: str) -> str | None:
+        """Extract an explicit ISO currency or currency-symbol equivalent."""
+        code_match = re.search(r"\b(EUR|USD|GBP|JPY|BGN|CHF)\b", text, flags=re.IGNORECASE)
+        if code_match:
+            return code_match.group(1).upper()
+        if "€" in text:
+            return "EUR"
+        if "$" in text:
+            return "USD"
+        if "£" in text:
+            return "GBP"
+        return None
+
+    @staticmethod
+    def _extract_date(text: str) -> str | None:
+        """Extract a simple ISO or European-style invoice date."""
+        iso_match = re.search(r"\b\d{4}-\d{2}-\d{2}\b", text)
+        if iso_match:
+            return iso_match.group(0)
+        eu_match = re.search(r"\b\d{2}[/-]\d{2}[/-]\d{4}\b", text)
+        if eu_match:
+            return eu_match.group(0)
+        return None
+
+    @staticmethod
+    def _extract_incoterm(text: str) -> str | None:
+        """Extract an explicitly mentioned Incoterm."""
+        match = re.search(r"\b(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b", text, flags=re.IGNORECASE)
+        return match.group(1).upper() if match else None
+
+    @staticmethod
+    def _extract_named_cost(text: str, label: str) -> float | None:
+        """Extract a named valuation cost only when the label and amount appear together."""
+        match = re.search(
+            rf"\b{label}\b[^€$£\d]*(?:€|\$|£)?\s*(?P<amount>\d[\d,]*(?:\.\d+)?)",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if not match:
+            return None
+        return float(match.group("amount").replace(",", ""))
+
+    def _invoice_analysis_from_prompt(self, prompt: str) -> dict:
+        """Build invoice analysis without inventing missing financial facts."""
+        text = self._extract_prompt_section(prompt, "Invoice Text:")
+        base_price = self._extract_money_value(text)
+        currency = self._extract_currency(text)
+        invoice_date = self._extract_date(text)
+        incoterm = self._extract_incoterm(text)
+        freight = self._extract_named_cost(text, "freight")
+        insurance = self._extract_named_cost(text, "insurance")
+
+        missing_fields: list[str] = []
+        if base_price is None:
+            missing_fields.append("Total Invoice Value")
+        if currency is None:
+            missing_fields.append("Currency")
+        if invoice_date is None:
+            missing_fields.append("Invoice Date")
+        if incoterm is None:
+            missing_fields.append("Incoterm")
+        if incoterm in {"EXW", "FCA", "FAS", "FOB"} and freight is None:
+            missing_fields.append("Freight Cost")
+        if incoterm in {"EXW", "FCA", "FAS", "FOB", "CFR", "CPT", "DAP", "DPU"} and insurance is None:
+            missing_fields.append("Insurance Cost")
+
+        response = dict(self.INVOICE_ANALYSIS_RESPONSE)
+        response.update(
+            {
+                "base_price": base_price,
+                "currency": currency,
+                "invoice_date": invoice_date,
+                "incoterm": incoterm,
+                "detected_additions": {
+                    "transport_to_border": freight,
+                    "insurance": insurance,
+                    "commissions": None,
+                    "royalties": None,
+                    "packaging": None,
+                },
+                "missing_fields": missing_fields,
+            }
+        )
+        return response
+
+    def _missing_data_from_prompt(self, prompt: str) -> dict:
+        """Extract user-provided missing valuation data conservatively."""
+        text = self._extract_prompt_section(prompt, "User Response:")
+        base_price = self._extract_money_value(text)
+        freight = self._extract_named_cost(text, "freight")
+        insurance = self._extract_named_cost(text, "insurance")
+        response = dict(self.MISSING_DATA_EXTRACTION_RESPONSE)
+        response.update(
+            {
+                "base_price": base_price,
+                "currency": self._extract_currency(text),
+                "invoice_date": self._extract_date(text),
+                "incoterm": self._extract_incoterm(text),
+                "detected_additions": {
+                    "transport_to_border": freight,
+                    "insurance": insurance,
+                    "commissions": None,
+                    "royalties": None,
+                    "packaging": None,
+                    "assists": None,
+                },
+            }
+        )
+        return response
 
     async def generate(
         self,
@@ -490,15 +593,15 @@ class MockLLMProvider(BaseLLMProvider):
 
         # --- Invoice analysis ---
         if "analyze" in p and "invoice" in p and "base_price" in p:
-            return json.dumps(self.INVOICE_ANALYSIS_RESPONSE)
+            return json.dumps(self._invoice_analysis_from_prompt(prompt))
+
+        # --- Missing data extraction ---
+        if "missing" in p and "manual_customs_value" in p:
+            return json.dumps(self._missing_data_from_prompt(prompt))
 
         # --- Relationship assessment ---
         if "related" in p and "is_related" in p:
             return json.dumps(self.RELATIONSHIP_ASSESSMENT_RESPONSE)
-
-        # --- Missing data extraction ---
-        if "missing" in p and "manual_customs_value" in p:
-            return json.dumps(self.MISSING_DATA_EXTRACTION_RESPONSE)
 
         # --- Supporting document context (batch) ---
         if "supporting documents" in p and "origin_certificates" in p:
@@ -526,9 +629,9 @@ class MockLLMProvider(BaseLLMProvider):
         # --- Chat clarification questions (free text, not JSON) ---
         if "clarif" in p or "missing fields" in p:
             return (
-                "To complete the customs valuation, could you please confirm "
-                "the freight cost to the EU border and the insurance amount? "
-                "These are required to calculate the CIF customs value."
+                "To complete the customs valuation, please provide the invoice value, "
+                "currency, invoice date, freight cost to the EU border, and insurance "
+                "amount if they are not already included."
             )
 
         # --- Fallback: return a generic valid JSON so nothing hard-crashes ---

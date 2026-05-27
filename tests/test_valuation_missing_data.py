@@ -90,9 +90,10 @@ async def test_collect_missing_data_merges_additions(orchestrator, mock_llm_prov
     result = await orchestrator.collect_missing_data(initial_analysis, user_response)
 
     assert result.base_price == Decimal("1000")
-    # Both old and new additions should be present
-    assert result.additions.insurance == Decimal("50.0")
-    assert result.additions.transport_to_border == Decimal("100.0")
+    assert result.insurance_cost == Decimal("50.0")
+    assert result.freight_to_eu_border == Decimal("100.0")
+    assert result.additions.insurance == Decimal("0")
+    assert result.additions.transport_to_border == Decimal("0")
 
 @pytest.mark.asyncio
 async def test_collect_missing_data_overwrites_fields(orchestrator, mock_llm_provider):

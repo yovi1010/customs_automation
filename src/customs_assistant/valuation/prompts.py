@@ -5,6 +5,11 @@ Prompts for LLM-based valuation orchestration.
 INVOICE_ANALYSIS_PROMPT = """
 You are an expert customs valuation specialist. Your task is to analyze the following commercial invoice text and extract structured data relevant for customs valuation.
 
+Strict guardrails:
+- If the invoice text does not provide a specific invoice value, return "base_price": null and add "Total Invoice Value" to missing_fields. You MUST NOT invent or use sample invoice values.
+- If the invoice text does not provide freight or insurance costs, return 0 only when the text explicitly confirms the cost is zero or included; otherwise list the missing cost in missing_fields. You MUST NOT invent freight or insurance amounts.
+- If the invoice text does not provide a country of origin or manufacturing location, do not assume one. The assistant must ask the user where the goods were manufactured before duty calculations rely on origin.
+
 Extract the following fields:
 1. **Total Invoice Value** (base_price): The total amount to be paid.
 2. **Currency**: The currency code (e.g., EUR, USD, GBP).
@@ -109,6 +114,10 @@ TRANSFER_PRICING_USER_PROMPT = (
 
 MISSING_DATA_EXTRACTION_PROMPT = """
 You are a customs valuation expert. The user is providing missing information to complete a valuation assessment.
+
+Strict guardrails:
+- If the user's response does not provide a specific invoice value, freight cost, or insurance cost, YOU MUST NOT invent it. Return null for missing scalar fields and empty addition values unless the user explicitly states a zero amount or that the cost is included.
+- If the user's response does not provide a country of origin or manufacturing location, YOU MUST NOT assume one. Leave origin-related context unresolved so the assistant can ask where the goods were manufactured.
 
 Your task is to extract the following fields from the user's response if present:
 - Base Price (Total Invoice Value)

@@ -2392,6 +2392,7 @@ class AssistantResponse(BaseModel):
     valuation: ValuationResult | None = None
     needs_input: bool = False
     input_prompt: str | None = None
+    has_new_result: bool = False
 
 
 # Resolve forward references — DutyExpression is defined in core.duty_expression
