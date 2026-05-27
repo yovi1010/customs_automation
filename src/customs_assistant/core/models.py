@@ -87,6 +87,79 @@ class ValuationSubStage(StrEnum):
     CALCULATE = "calculate"
 
 
+RevisionTurnType: TypeAlias = Literal[
+    "factual_correction",
+    "disagreement_only",
+    "new_information",
+]
+RevisionDomain: TypeAlias = Literal[
+    "classification",
+    "origin",
+    "valuation",
+    "unknown",
+]
+
+
+class RevisionIntent(BaseModel):
+    """Detected intent for a chat turn before domain handling.
+
+    Args:
+        turn_type: Whether the turn corrects facts, challenges a decision, or adds information.
+        domain: Workflow domain selected by the active tab or inferred from the message.
+        corrected_fields: Structured fields that appear to be revised.
+        facts: Concise user-supplied facts extracted from the turn.
+        message: Original user message used for audit and fallback parsing.
+
+    Returns:
+        A validated intent object shared by Classification, Origin, and Valuation.
+
+    Raises:
+        pydantic.ValidationError: If enum values are outside the supported contract.
+    """
+
+    turn_type: RevisionTurnType = "new_information"
+    domain: RevisionDomain = "unknown"
+    corrected_fields: list[str] = Field(default_factory=list)
+    facts: list[str] = Field(default_factory=list)
+    message: str = ""
+
+    @computed_field  # type: ignore[misc]
+    @property
+    def has_authoritative_fact(self) -> bool:
+        """Return whether the turn includes a fact that can override prior inference."""
+        return self.turn_type == "factual_correction" and bool(self.corrected_fields or self.facts)
+
+
+class RevisionOutcome(BaseModel):
+    """Result of applying a revision turn to a workflow decision.
+
+    Args:
+        intent: Original detected revision intent.
+        domain: Domain that handled the revision.
+        changed_fields: Structured fields changed in session state.
+        invalidated_domains: Downstream domains cleared because their assumptions became stale.
+        result_changed: Whether the selected result/code/value changed.
+        recalculated: Whether a domain calculation was rerun.
+        label: Short UI label such as Classification Revised or Needs Review.
+        summary: User-facing explanation of the change.
+
+    Returns:
+        A validated revision outcome attached to assistant responses and session state.
+
+    Raises:
+        pydantic.ValidationError: If enum values are outside the supported contract.
+    """
+
+    intent: RevisionIntent
+    domain: RevisionDomain
+    changed_fields: list[str] = Field(default_factory=list)
+    invalidated_domains: list[RevisionDomain] = Field(default_factory=list)
+    result_changed: bool = False
+    recalculated: bool = False
+    label: str = ""
+    summary: str = ""
+
+
 class Citation(BaseModel):
     """User-visible regulatory source citation.
 
@@ -2374,6 +2447,9 @@ class SessionState(BaseModel):
     updated_at: datetime = Field(default_factory=datetime.now)
     last_accessed: datetime = Field(default_factory=datetime.now)
     pending_transfer_pricing_input: Any | None = None
+    last_revision_intent: RevisionIntent | None = None
+    last_revision_outcome: RevisionOutcome | None = None
+    stale_domains: list[RevisionDomain] = Field(default_factory=list)
 
 
 # ============================================================================
@@ -2393,6 +2469,9 @@ class AssistantResponse(BaseModel):
     needs_input: bool = False
     input_prompt: str | None = None
     has_new_result: bool = False
+    revision_intent: RevisionIntent | None = None
+    revision_outcome: RevisionOutcome | None = None
+    stale_domains: list[RevisionDomain] = Field(default_factory=list)
 
 
 # Resolve forward references — DutyExpression is defined in core.duty_expression

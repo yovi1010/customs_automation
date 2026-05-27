@@ -112,10 +112,11 @@ _Start a new session to analyze another product._
         self,
         result: ClassificationResult,
         ecj_rulings: list[ECJRuling],
+        title: str = "Classification Result",
     ) -> str:
         """Format classification result for display."""
         lines = [
-            "## Classification Result",
+            f"## {title}",
             "",
             f"**TARIC Code:** {result.taric_code_formatted}",
             f"**Description:** {result.description}",

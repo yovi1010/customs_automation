@@ -43,6 +43,7 @@
     "msg": {
         "processing": "Processing...",
         "classification_complete": "Classification Complete",
+        "classification_revised": "Classification Revised",
         "no_file": "No file selected",
         "refine_classification": "— Answer chat questions to refine classification",
         "low_confidence": "Classification confidence is low",

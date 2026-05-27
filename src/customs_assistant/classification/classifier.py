@@ -10,6 +10,7 @@ import logging
 import re
 from contextlib import suppress
 from datetime import UTC, datetime
+from typing import Literal
 
 from customs_assistant.classification.bti_search import BTISearchEngine
 from customs_assistant.classification.context import ContextEngine
@@ -233,6 +234,55 @@ RESIDUAL_REASONING_TERMS = {
     "residual",
     "fallback",
 }
+
+RECORDED_MEDIA_TERMS = (
+    "pre-recorded",
+    "pre recorded",
+    "prerecorded",
+    "recorded music",
+    "recorded with music",
+    "recorded audio",
+    "recorded sound",
+    "with recorded",
+    "contains recorded",
+    "containing recorded",
+    "contains music",
+    "containing music",
+    "has music",
+    "have music",
+    "music on it",
+    "vinyl is recorded",
+    "disc is recorded",
+    "disk is recorded",
+    "record is recorded",
+    "is recorded",
+    "recorded vinyl",
+    "not blank",
+    "not unrecorded",
+    "има музика",
+    "имат музика",
+    "записана",
+    "записани",
+    "записано",
+)
+
+UNRECORDED_MEDIA_TERMS = (
+    "unrecorded",
+    "not recorded",
+    "blank",
+    "empty",
+    "without music",
+    "no music",
+    "no recorded",
+    "for recording",
+    "recordable",
+    "празна",
+    "празни",
+    "незаписана",
+    "незаписани",
+)
+
+RecordingState = Literal["recorded", "unrecorded"]
 
 
 class TARICClassifier:
@@ -1349,6 +1399,32 @@ Respond with JSON:
         if len(children) == 1:
             # Single child → use it
             resolved_code, resolved_desc = children[0]
+            broader_children = await self._broader_recording_state_children(
+                item.description,
+                code_8,
+                resolved_code,
+                resolved_desc,
+            )
+            if broader_children:
+                recording_match = self._select_recording_state_child(
+                    item.description,
+                    broader_children,
+                )
+                if recording_match and recording_match[0] != resolved_code:
+                    resolved_code, resolved_desc = recording_match
+                    self._apply_child_resolution(
+                        result,
+                        item,
+                        resolved_code,
+                        resolved_desc,
+                        broader_children,
+                        fallback_reason="recording_state_candidate_override",
+                        rejected_reason=(
+                            "Rejected because the product's recorded/unrecorded state "
+                            "conflicts with this child description"
+                        ),
+                    )
+                    return result
             logger.info(f"Single child for {code_8}: using {resolved_code}")
             result.taric_code = resolved_code
             result.taric_code_formatted = (
@@ -1356,6 +1432,28 @@ Respond with JSON:
             )
             if resolved_desc and "description extraction failed" not in resolved_desc:
                 result.description = resolved_desc
+            return result
+
+        recording_match = self._select_recording_state_child(item.description, children)
+        if recording_match:
+            resolved_code, resolved_desc = recording_match
+            logger.info(
+                "Deterministically disambiguated %s → %s from recorded/unrecorded product state",
+                code_8,
+                resolved_code,
+            )
+            self._apply_child_resolution(
+                result,
+                item,
+                resolved_code,
+                resolved_desc,
+                children,
+                fallback_reason="recording_state_candidate_override",
+                rejected_reason=(
+                    "Rejected because the product's recorded/unrecorded state "
+                    "conflicts with this child description"
+                ),
+            )
             return result
 
         # Multiple children → disambiguate with LLM
@@ -1466,6 +1564,181 @@ Respond with JSON:
         if resolved_desc and "description extraction failed" not in resolved_desc:
             result.description = resolved_desc
         return result
+
+    async def _broader_recording_state_children(
+        self,
+        product_description: str,
+        code_8: str,
+        selected_code: str,
+        selected_description: str,
+    ) -> list[tuple[str, str]]:
+        """Fetch sibling children when a media child conflicts with recording state.
+
+        Args:
+            product_description: User-provided product description.
+            code_8: Eight-digit prefix currently being resolved.
+            selected_code: Candidate 10-digit code selected from the prefix.
+            selected_description: Official child description for the selected code.
+
+        Returns:
+            Sibling children under the broader eight-digit prefix when a
+            recorded/unrecorded contradiction should be checked, else an empty list.
+        """
+
+        product_state = self._recording_state_from_product(product_description)
+        if product_state is None:
+            return []
+
+        selected_state = self._recording_state_from_candidate(selected_description)
+        should_check_siblings = (
+            (selected_state is not None and selected_state != product_state)
+            or self._is_residual_code(selected_code, selected_description)
+        )
+        if not should_check_siblings:
+            return []
+
+        broader_code_8 = f"{code_8[:6]}00"
+        if broader_code_8 == code_8:
+            return []
+
+        if broader_code_8 in self._children_cache:
+            children = self._children_cache[broader_code_8]
+        else:
+            try:
+                children = await self.duty_service.get_valid_children(broader_code_8, max_results=30)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to fetch broader children for recorded/unrecorded check %s: %s",
+                    broader_code_8,
+                    exc,
+                )
+                return []
+            self._children_cache[broader_code_8] = children
+            logger.info(
+                "SOAP lookup for broader recorded/unrecorded prefix %s: %d children found",
+                broader_code_8,
+                len(children),
+            )
+
+        return children if len(children) > 1 else []
+
+    @classmethod
+    def _select_recording_state_child(
+        cls,
+        product_description: str,
+        children: list[tuple[str, str]],
+    ) -> tuple[str, str] | None:
+        """Select a child when product and candidate recording states are clear."""
+
+        product_state = cls._recording_state_from_product(product_description)
+        if product_state is None:
+            return None
+
+        matching_children = [
+            child for child in children if cls._recording_state_from_candidate(child[1]) == product_state
+        ]
+        if matching_children:
+            return cls._sort_children_by_specificity(product_description, matching_children)[0]
+
+        conflicting_children = [
+            child for child in children if cls._recording_state_conflicts(product_state, child[1])
+        ]
+        non_conflicting_children = [
+            child for child in children if not cls._recording_state_conflicts(product_state, child[1])
+        ]
+        if conflicting_children and len(non_conflicting_children) == 1:
+            return non_conflicting_children[0]
+
+        return None
+
+    @classmethod
+    def _apply_child_resolution(
+        cls,
+        result: ClassificationResult,
+        item: Item,
+        resolved_code: str,
+        resolved_desc: str,
+        children: list[tuple[str, str]],
+        *,
+        fallback_reason: str,
+        rejected_reason: str,
+    ) -> None:
+        """Apply a deterministic child-code override with audit metadata."""
+
+        result.taric_code = resolved_code
+        result.taric_code_formatted = cls._format_code(resolved_code)
+        if resolved_desc and "description extraction failed" not in resolved_desc:
+            result.description = resolved_desc
+
+        result.debug_metadata.update(
+            {
+                "fallback_reason": fallback_reason,
+                "specificity_score": cls._score_candidate_specificity(
+                    resolved_code,
+                    resolved_desc,
+                    item.description,
+                ),
+                "candidate_specificity_scores": cls._candidate_score_metadata(
+                    children,
+                    item.description,
+                ),
+            }
+        )
+        result.reasoning = (
+            "Additional-digit validation corrected the final TARIC child to "
+            f"{result.taric_code_formatted} ({resolved_desc}) after checking official sibling "
+            "descriptions against the product's recorded/unrecorded state.\n\n"
+            f"{result.reasoning}"
+        )
+        cls._append_rejected_candidate_alternatives(
+            result,
+            children,
+            selected_code=resolved_code,
+            product_description=item.description,
+            reason_prefix=rejected_reason,
+        )
+
+    @classmethod
+    def _recording_state_from_product(cls, description: str) -> RecordingState | None:
+        """Infer whether the product text says the medium is recorded or blank."""
+
+        text = cls._normalize_recording_state_text(description)
+        recorded_negations = ("not unrecorded", "not blank", "not empty")
+        if any(negation in text for negation in recorded_negations):
+            return "recorded"
+        if any(cls._normalize_recording_state_text(term) in text for term in UNRECORDED_MEDIA_TERMS):
+            return "unrecorded"
+        if any(cls._normalize_recording_state_text(term) in text for term in RECORDED_MEDIA_TERMS):
+            return "recorded"
+        return None
+
+    @classmethod
+    def _recording_state_from_candidate(cls, description: str) -> RecordingState | None:
+        """Infer recorded/unrecorded state from official candidate wording."""
+
+        text = cls._normalize_recording_state_text(description)
+        if "unrecorded" in text or "blank" in text:
+            return "unrecorded"
+        if "gramophone records" in text or re.search(r"\brecorded\b", text):
+            return "recorded"
+        return None
+
+    @classmethod
+    def _recording_state_conflicts(
+        cls,
+        product_state: RecordingState,
+        candidate_description: str,
+    ) -> bool:
+        """Return whether a candidate explicitly contradicts the product state."""
+
+        candidate_state = cls._recording_state_from_candidate(candidate_description)
+        return candidate_state is not None and candidate_state != product_state
+
+    @staticmethod
+    def _normalize_recording_state_text(value: str) -> str:
+        """Normalize text for recorded/unrecorded phrase matching."""
+
+        return re.sub(r"[-\s]+", " ", (value or "").casefold())
 
     @staticmethod
     def _parse_disambiguation_response(

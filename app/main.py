@@ -1118,6 +1118,8 @@ async def get(msg_id: int, session):
                 ),
                 id="results-panel",
                 cls="vibe-panel vibe-results-panel",
+                data_panel_tab=effective_tab,
+                data_force_panel="true",
                 hx_swap_oob="true",
             )
             updates.append(results_panel_oob)
@@ -1128,6 +1130,7 @@ async def get(msg_id: int, session):
                     _build_panel_inner(panel_content, active_tab),
                     id="results-panel",
                     cls="vibe-panel vibe-results-panel",
+                    data_panel_tab=active_tab,
                     hx_swap_oob="true",
                 )
             )

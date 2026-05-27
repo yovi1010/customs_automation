@@ -7,17 +7,19 @@ import threading
 import uuid
 import warnings
 from datetime import datetime, timedelta
+from typing import cast
 
 from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.classification.ecj_search import ECJSearchEngine
 from customs_assistant.core.context_extractor import ContextExtractor
-from customs_assistant.core.conversation import ConversationHandler
+from customs_assistant.core.conversation import ConversationHandler, detect_revision_intent
 from customs_assistant.core.models import (
     AssistantResponse,
     ClassificationResult,
     ECJRuling,
     Item,
     OriginResult,
+    RevisionDomain,
     SessionStage,
     SessionState,
 )
@@ -98,7 +100,7 @@ class CustomsAssistant:
         message: str,
         image_base64: str | None = None,
         language: str = "en",
-        active_tab: str = "classification",
+        active_tab: str | None = None,
     ) -> AssistantResponse:
         """
         Process a user message and advance the workflow.
@@ -108,7 +110,8 @@ class CustomsAssistant:
             message: User's text message
             image_base64: Optional product image
             language: Language code ('en' or 'bg')
-            active_tab: Which UI tab is active ('classification', 'origin', 'valuation')
+            active_tab: Which UI tab is active ('classification', 'origin', 'valuation').
+                When omitted, the current session stage is preserved for API callers.
 
         Returns:
             AssistantResponse with results and next steps
@@ -140,35 +143,27 @@ class CustomsAssistant:
                 "origin": SessionStage.ORIGIN,
                 "valuation": SessionStage.VALUATION,
             }
-            _stage_order = {
-                SessionStage.GREETING: 0,
-                SessionStage.CLASSIFICATION: 1,
-                SessionStage.ECJ_SEARCH: 1,
-                SessionStage.ORIGIN: 2,
-                SessionStage.VALUATION: 3,
-                SessionStage.COMPLETE: 4,
+            _stage_tab = {
+                SessionStage.CLASSIFICATION: "classification",
+                SessionStage.ECJ_SEARCH: "classification",
+                SessionStage.ORIGIN: "origin",
+                SessionStage.VALUATION: "valuation",
+                SessionStage.COMPLETE: "valuation",
             }
+            if active_tab is None:
+                active_tab = _stage_tab.get(session.stage, "classification")
             tab_stage = _tab_stage.get(active_tab, SessionStage.CLASSIFICATION)
-
-            # Allow the tab to override the session stage when:
-            #  1. Session is still in GREETING (honour the tab directly), OR
-            #  2. The target tab is forward from the current stage (forward
-            #     transition, e.g. classification → origin → valuation), OR
-            #  3. The session is COMPLETE and the user is starting fresh on
-            #     any tab.
-            # This prevents accidental backward jumps (e.g. origin →
-            # classification) that would discard progress, while still
-            # allowing explicit "start fresh" actions to work.
-            current_order = _stage_order.get(session.stage, 0)
-            target_order = _stage_order.get(tab_stage, 0)
-            if (
-                session.stage == SessionStage.GREETING
-                or target_order > current_order
-                or session.stage == SessionStage.COMPLETE
-            ):
-                session.stage = tab_stage
-
-            effective_stage = session.stage
+            domain = cast(
+                "RevisionDomain",
+                active_tab if active_tab in _tab_stage else "classification",
+            )
+            session.last_revision_intent = detect_revision_intent(
+                session,
+                message,
+                domain,
+            )
+            session.stage = tab_stage
+            effective_stage = tab_stage
 
             match effective_stage:
                 case SessionStage.GREETING:

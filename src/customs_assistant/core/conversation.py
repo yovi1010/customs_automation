@@ -4,6 +4,9 @@ from decimal import Decimal
 
 from customs_assistant.core.models import (
     AssistantResponse,
+    ClassificationResult,
+    ConfidenceLevel,
+    InvoiceAnalysis,
     Item,
     OriginEvidence,
     OriginEvidenceBundle,
@@ -12,6 +15,9 @@ from customs_assistant.core.models import (
     OriginResult,
     OriginSubStage,
     ProofOfOriginInfo,
+    RevisionDomain,
+    RevisionIntent,
+    RevisionOutcome,
     SessionStage,
     SessionState,
     ValuationResult,
@@ -20,6 +26,227 @@ from customs_assistant.core.models import (
 from customs_assistant.valuation.cascade_review import attach_valuation_cascade_review
 from customs_assistant.valuation.models import TransferPricingRequiredError, ValuationInput
 from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E
+
+CLASSIFICATION_CORRECTION_MARKERS: tuple[str, ...] = (
+    "actually",
+    "correction",
+    "correcting",
+    "i made a mistake",
+    "i was mistaken",
+    "i got it wrong",
+    "i misspoke",
+    "my mistake",
+    "please re-check",
+    "please recheck",
+    "re-check",
+    "recheck",
+    "reclassify",
+    "re-classify",
+    "instead",
+    "rather",
+    "not blank",
+    "not unrecorded",
+    "pre-recorded",
+    "prerecorded",
+    "recorded with music",
+    "всъщност",
+    "обърках",
+    "грешка",
+    "поправка",
+    "поправям",
+    "преразгледай",
+    "провери пак",
+    "не са празни",  # noqa: RUF001
+    "не е праз",  # noqa: RUF001
+    "имат музика",
+    "има музика",
+    "записани",
+    "записана",
+    "записано",
+)
+
+DISAGREEMENT_ONLY_MARKERS: tuple[str, ...] = (
+    "wrong code",
+    "wrong result",
+    "wrong classification",
+    "this is wrong",
+    "that is wrong",
+    "this is incorrect",
+    "that is incorrect",
+    "incorrect",
+    "not correct",
+    "try again",
+    "recalculate",
+    "re-check",
+    "recheck",
+    "не е вярно",  # noqa: RUF001
+    "грешно",  # noqa: RUF001
+)
+
+VALUATION_FIELD_TERMS: dict[str, tuple[str, ...]] = {
+    "invoice_value": ("invoice", "value", "price", "total", "amount"),
+    "currency": ("currency", "eur", "usd", "gbp", "bgn", "chf", "jpy", "cny", "cad", "aud"),
+    "invoice_date": ("invoice date", "date"),
+    "incoterm": ("incoterm", "exw", "fob", "fca", "fas", "cfr", "cif", "cpt", "cip", "dap", "dpu", "ddp"),
+    "freight": ("freight", "transport", "shipping"),
+    "insurance": ("insurance",),
+    "assists": ("assist", "tooling", "mould", "mold"),
+    "royalties": ("royalty", "royalties", "licence fee", "license fee"),
+    "related_party": ("related", "seller", "buyer", "transfer pricing", "arm's length"),
+}
+
+ORIGIN_FIELD_TERMS: dict[str, tuple[str, ...]] = {
+    "source_country": ("source country", "country of origin", "origin country"),
+    "trade_direction": ("import", "export", "trade direction", "внос", "износ"),
+    "trade_agreement": ("agreement", "tca", "ceta", "epa", "evfta", "gsp"),
+    "proof_of_origin_available": ("proof", "statement on origin", "eur.1", "rex"),
+    "direct_transport": ("direct transport", "non-manipulation", "transit"),
+    "manufacturing": ("manufacturing", "made", "assembled", "processed", "production"),
+    "bom": ("bom", "bill of materials", "component", "materials"),
+    "input_hs_codes": ("hs code", "input hs", "non-originating"),
+}
+
+CURRENCY_CODES: tuple[str, ...] = (
+    "EUR",
+    "USD",
+    "GBP",
+    "BGN",
+    "CHF",
+    "JPY",
+    "CNY",
+    "CAD",
+    "AUD",
+)
+
+INCOTERMS: tuple[str, ...] = (
+    "EXW",
+    "FCA",
+    "FAS",
+    "FOB",
+    "CFR",
+    "CIF",
+    "CPT",
+    "CIP",
+    "DAP",
+    "DPU",
+    "DDP",
+)
+
+
+def _normalize_turn_text(message: str) -> str:
+    """Normalize user text for deterministic revision intent detection."""
+
+    text = message.casefold().strip()
+    text = text.replace("don't", "dont").replace("can't", "cant")
+    text = re.sub(r"\s+", " ", text)
+    return text
+
+
+def _field_terms_present(
+    normalized: str,
+    field_terms: dict[str, tuple[str, ...]],
+) -> list[str]:
+    """Return field keys whose deterministic terms appear in the turn."""
+
+    fields: list[str] = []
+    for field, terms in field_terms.items():
+        if any(term in normalized for term in terms):
+            fields.append(field)
+    return fields
+
+
+def _classification_fact_fields(normalized: str) -> list[str]:
+    """Return classification fields touched by the message."""
+
+    recording_terms = (
+        "empty",
+        "blank",
+        "unrecorded",
+        "not empty",
+        "not blank",
+        "not unrecorded",
+        "recorded",
+        "music",
+        "pre-recorded",
+        "prerecorded",
+        "запис",
+        "праз",
+    )
+    if any(term in normalized for term in recording_terms):
+        return ["product_recording_state"]
+    if any(marker in normalized for marker in CLASSIFICATION_CORRECTION_MARKERS):
+        return ["product_description"]
+    return []
+
+
+def _has_prior_domain_state(
+    session: SessionState,
+    domain: RevisionDomain,
+) -> bool:
+    """Return whether a domain already has a completed decision to revise."""
+
+    if domain == "classification":
+        return session.classification is not None
+    if domain == "origin":
+        return session.origin is not None
+    if domain == "valuation":
+        return session.valuation is not None
+    return False
+
+
+def detect_revision_intent(
+    session: SessionState,
+    message: str,
+    domain: RevisionDomain = "unknown",
+) -> RevisionIntent:
+    """Detect whether a turn is a correction, a bare challenge, or new information."""
+
+    normalized = _normalize_turn_text(message)
+    has_disagreement = any(marker in normalized for marker in DISAGREEMENT_ONLY_MARKERS)
+    has_correction_marker = any(marker in normalized for marker in CLASSIFICATION_CORRECTION_MARKERS)
+
+    corrected_fields: list[str] = []
+    if domain == "classification":
+        corrected_fields = _classification_fact_fields(normalized)
+    elif domain == "origin":
+        corrected_fields = _field_terms_present(normalized, ORIGIN_FIELD_TERMS)
+    elif domain == "valuation":
+        corrected_fields = _field_terms_present(normalized, VALUATION_FIELD_TERMS)
+
+    has_prior = _has_prior_domain_state(session, domain)
+    has_authoritative_fact = bool(corrected_fields)
+    turn_type = "new_information"
+    if has_disagreement and not has_authoritative_fact:
+        turn_type = "disagreement_only"
+    elif (has_prior or has_correction_marker) and has_authoritative_fact:
+        turn_type = "factual_correction"
+    elif has_prior and has_correction_marker and not has_disagreement:
+        corrected_fields = corrected_fields or [f"{domain}_facts"]
+        turn_type = "factual_correction"
+
+    facts = [message.strip()] if turn_type == "factual_correction" else []
+    return RevisionIntent(
+        turn_type=turn_type,
+        domain=domain,
+        corrected_fields=corrected_fields,
+        facts=facts,
+        message=message,
+    )
+
+
+def _current_turn_intent(
+    session: SessionState,
+    message: str,
+    domain: RevisionDomain,
+) -> RevisionIntent:
+    """Return the stored intent when it matches the domain, otherwise detect one."""
+
+    intent = session.last_revision_intent
+    if intent is not None and intent.domain == domain and intent.message == message:
+        return intent
+    intent = detect_revision_intent(session, message, domain)
+    session.last_revision_intent = intent
+    return intent
 
 
 class OriginConversationHandler:
@@ -49,6 +276,45 @@ class OriginConversationHandler:
 
         # First, determine what stage we're at based on the substage
         substage = session.origin_substage or OriginSubStage.ASK_TARGET_MARKET
+
+        intent = _current_turn_intent(session, message, "origin")
+        if intent.turn_type == "disagreement_only" and session.origin is not None:
+            return self._build_origin_disagreement_response(session, intent)
+
+        if intent.turn_type == "factual_correction":
+            changed_fields = self._apply_origin_correction(session, message)
+            if changed_fields:
+                request = self._build_origin_request(session)
+                flow_result: OriginFlowResult = await self.origin_engine.determine_origin(
+                    request
+                )
+                response = self._map_result_to_response(session, flow_result)
+                return self._with_origin_revision_outcome(
+                    session,
+                    response,
+                    intent,
+                    changed_fields,
+                    valuation_invalidated=True,
+                )
+
+        if self._is_origin_help_request(message):
+            prompt = self._build_origin_guidance_prompt(substage, session.language)
+            return AssistantResponse(
+                stage=SessionStage.ORIGIN,
+                message=prompt,
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=prompt,
+            )
+
+        if self._is_no_more_origin_info(message) and substage in {
+            OriginSubStage.ASK_MANUFACTURING,
+            OriginSubStage.ASK_BOM,
+            OriginSubStage.ASK_INPUT_HS_CODES,
+        }:
+            return self._complete_without_more_origin_info(session, substage)
 
         # Map substage to field accumulation
         self._accumulate_answer(ctx, substage, message)
@@ -162,12 +428,401 @@ class OriginConversationHandler:
 
     def _parse_hs_codes(self, message: str) -> list[str]:
         """ORIG-017: Parse comma-separated HS codes, handling 'and' separator."""
-        # Replace 'and' with comma to handle "5208.11 and 9606.21" format
-        normalized = message.replace(" and ", ",").replace(" and", ",").replace("and ", ",")
-        # Split by comma and strip whitespace
-        codes = [code.strip() for code in normalized.split(",")]
-        # Filter out empty strings
-        return [code for code in codes if code]
+        matches = re.findall(r"(?<!\d)\d{4}(?:[.\s]?\d{2}){0,3}(?!\d)", message)
+        codes: list[str] = []
+        seen: set[str] = set()
+        for match in matches:
+            normalized = re.sub(r"\s+", "", match.strip())
+            if normalized not in seen:
+                codes.append(normalized)
+                seen.add(normalized)
+        return codes
+
+    def _apply_origin_correction(
+        self,
+        session: SessionState,
+        message: str,
+    ) -> list[str]:
+        """Apply authoritative origin facts and clear stale valuation results."""
+
+        ctx = session.conversation_context
+        changed_fields: list[str] = []
+        normalized = _normalize_turn_text(message)
+
+        direction = self._parse_trade_direction(message)
+        if direction and direction != ctx.trade_direction:
+            ctx.trade_direction = direction
+            changed_fields.append("trade_direction")
+
+        country = self._parse_origin_country_correction(message)
+        if country and country != ctx.source_country:
+            ctx.source_country = country
+            ctx.target_market = country
+            if session.item is not None:
+                session.item.country_of_origin = country
+            changed_fields.append("source_country")
+
+        proof = self._parse_bool_answer(normalized)
+        if "proof" in normalized and proof is not None and proof != ctx.proof_of_origin_available:
+            ctx.proof_of_origin_available = proof
+            changed_fields.append("proof_of_origin_available")
+
+        if "direct transport" in normalized or "non manipulation" in normalized or "non-manipulation" in normalized:
+            direct_transport = self._parse_bool_answer(normalized)
+            if direct_transport is not None and direct_transport != ctx.direct_transport:
+                ctx.direct_transport = direct_transport
+                changed_fields.append("direct_transport")
+
+        input_hs_codes = self._parse_hs_codes(message)
+        if input_hs_codes and input_hs_codes != ctx.input_hs_codes:
+            ctx.input_hs_codes = input_hs_codes
+            changed_fields.append("input_hs_codes")
+
+        agreement = self._parse_named_field(message, ("agreement", "trade agreement"))
+        if agreement and agreement != ctx.trade_agreement:
+            ctx.trade_agreement = agreement
+            changed_fields.append("trade_agreement")
+
+        manufacturing = self._parse_named_field(
+            message,
+            ("manufacturing", "manufacturing process", "production", "processing"),
+        )
+        if manufacturing and manufacturing != ctx.manufacturing_location:
+            ctx.manufacturing_location = manufacturing
+            changed_fields.append("manufacturing")
+
+        bom = self._parse_named_field(message, ("bom", "bill of materials"))
+        if bom and bom != ctx.bill_of_materials:
+            ctx.bill_of_materials = bom
+            changed_fields.append("bom")
+
+        if not changed_fields:
+            return []
+
+        session.origin = None
+        if session.valuation is not None:
+            session.valuation = None
+        session.valuation_substage = None
+        session.stage = SessionStage.ORIGIN
+        session.origin_substage = self._earliest_origin_substage(changed_fields)
+        return changed_fields
+
+    def _parse_trade_direction(self, message: str) -> str | None:
+        """Parse import/export direction from correction text."""
+
+        normalized = _normalize_turn_text(message)
+        if any(term in normalized for term in ("import", "importing", "внос", "внасям")):
+            return "import"
+        if any(term in normalized for term in ("export", "exporting", "износ", "изнасям")):
+            return "export"
+        return None
+
+    def _parse_origin_country_correction(self, message: str) -> str | None:
+        """Extract a corrected origin or partner country from a revision turn."""
+
+        patterns = (
+            r"\b(?:source country|country of origin|origin country|partner country)\s+(?:is|=|:)\s+(.+)$",
+            r"\b(?:from|от)\s+([A-Za-z][A-Za-z\s.'-]+)$",
+        )
+        for pattern in patterns:
+            match = re.search(pattern, message, flags=re.IGNORECASE)
+            if match:
+                return self._clean_partner_country(match.group(1))
+        return None
+
+    def _parse_named_field(
+        self,
+        message: str,
+        field_names: tuple[str, ...],
+    ) -> str | None:
+        """Extract text following a named origin field."""
+
+        for field_name in field_names:
+            pattern = rf"\b{re.escape(field_name)}\s+(?:is|=|:)\s+(.+)$"
+            match = re.search(pattern, message, flags=re.IGNORECASE)
+            if match:
+                return match.group(1).strip(" \t\r\n'\".,;:")
+        return None
+
+    def _parse_bool_answer(self, normalized: str) -> bool | None:
+        """Parse a yes/no correction from normalized text."""
+
+        if re.search(r"\b(?:yes|y|true|available|hold|have)\b", normalized):
+            return True
+        if re.search(r"\b(?:no|n|false|not available|do not have|dont have|without)\b", normalized):
+            return False
+        return None
+
+    def _earliest_origin_substage(
+        self,
+        changed_fields: list[str],
+    ) -> OriginSubStage:
+        """Return the earliest origin substage affected by changed fields."""
+
+        order: list[tuple[str, OriginSubStage]] = [
+            ("source_country", OriginSubStage.ASK_TARGET_MARKET),
+            ("trade_direction", OriginSubStage.ASK_TRADE_DIRECTION),
+            ("trade_agreement", OriginSubStage.ASK_AGREEMENT),
+            ("proof_of_origin_available", OriginSubStage.ASK_PROOF),
+            ("direct_transport", OriginSubStage.ASK_DIRECT_TRANSPORT),
+            ("manufacturing", OriginSubStage.ASK_MANUFACTURING),
+            ("bom", OriginSubStage.ASK_BOM),
+            ("input_hs_codes", OriginSubStage.ASK_INPUT_HS_CODES),
+        ]
+        changed = set(changed_fields)
+        for field, substage in order:
+            if field in changed:
+                return substage
+        return OriginSubStage.DETERMINE
+
+    def _build_origin_disagreement_response(
+        self,
+        session: SessionState,
+        intent: RevisionIntent,
+    ) -> AssistantResponse:
+        """Ask one targeted question when origin is challenged without facts."""
+
+        ctx = session.conversation_context
+        assumptions = [
+            f"trade direction: {ctx.trade_direction or 'unknown'}",
+            f"country: {ctx.source_country or ctx.target_market or 'unknown'}",
+            f"agreement: {ctx.trade_agreement or (session.origin.agreement if session.origin else 'unknown')}",
+            f"proof held: {ctx.proof_of_origin_available if ctx.proof_of_origin_available is not None else 'unknown'}",
+        ]
+        message = (
+            "## Origin Needs Review\n\n"
+            "I cannot change the origin position from disagreement alone. "
+            f"Current assumptions are {', '.join(assumptions)}.\n\n"
+            "Which origin fact should I correct first: country/trade direction, proof of origin, direct transport, manufacturing, BOM, or input HS codes?"
+        )
+        outcome = RevisionOutcome(
+            intent=intent,
+            domain="origin",
+            label="Origin Needs Review",
+            summary="Disagreement-only origin challenge needs one corrected fact.",
+        )
+        session.last_revision_outcome = outcome
+        return AssistantResponse(
+            stage=SessionStage.ORIGIN,
+            message=message,
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            origin=session.origin,
+            needs_input=True,
+            input_prompt="Which origin fact should I correct first?",
+            revision_intent=intent,
+            revision_outcome=outcome,
+        )
+
+    def _with_origin_revision_outcome(
+        self,
+        session: SessionState,
+        response: AssistantResponse,
+        intent: RevisionIntent,
+        changed_fields: list[str],
+        *,
+        valuation_invalidated: bool,
+    ) -> AssistantResponse:
+        """Attach origin revision metadata and concise user copy."""
+
+        invalidated: list[RevisionDomain] = ["valuation"] if valuation_invalidated else []
+        summary = (
+            "I updated the origin assumptions "
+            f"({', '.join(changed_fields)}) and reran the origin check from the earliest affected step."
+        )
+        outcome = RevisionOutcome(
+            intent=intent,
+            domain="origin",
+            changed_fields=changed_fields,
+            invalidated_domains=invalidated,
+            result_changed=True,
+            recalculated=True,
+            label="Origin Revised",
+            summary=summary,
+        )
+        session.last_revision_outcome = outcome
+        session.stale_domains = invalidated
+        prefix = f"## Origin Revised\n\n{summary}"
+        response.message = f"{prefix}\n\n{response.message}" if response.message else prefix
+        response.revision_intent = intent
+        response.revision_outcome = outcome
+        response.stale_domains = invalidated
+        return response
+
+    def _is_origin_help_request(self, message: str) -> bool:
+        """Return whether the user is asking what evidence is needed."""
+        normalized = self._normalize_origin_intent(message)
+        help_phrases = (
+            "what information do you need",
+            "what info do you need",
+            "what do you need",
+            "which information",
+            "what information",
+            "can you clarify",
+            "please clarify",
+            "give me an example",
+        )
+        return any(phrase in normalized for phrase in help_phrases)
+
+    def _is_no_more_origin_info(self, message: str) -> bool:
+        """Return whether the user says no further origin evidence is available."""
+        normalized = self._normalize_origin_intent(message)
+        no_more_phrases = (
+            "i dont have more",
+            "i do not have more",
+            "i dont have any more",
+            "i do not have any more",
+            "i have no more",
+            "no more information",
+            "no additional information",
+            "nothing else",
+            "not available",
+            "unknown",
+            "i dont know",
+            "i do not know",
+        )
+        return normalized in {"none", "n/a", "na", "skip"} or any(
+            phrase in normalized for phrase in no_more_phrases
+        )
+
+    def _normalize_origin_intent(self, message: str) -> str:
+        """Normalize short conversational intents for guardrail matching."""
+        lowered = message.lower().strip()
+        lowered = lowered.replace("don't", "dont").replace("can't", "cant")
+        lowered = re.sub(r"[^a-z0-9\s]", " ", lowered)
+        return re.sub(r"\s+", " ", lowered).strip()
+
+    def _build_origin_guidance_prompt(
+        self,
+        substage: OriginSubStage,
+        language: str,
+    ) -> str:
+        """Build field-specific guidance when the user asks what is needed."""
+        if language == "bg":
+            return (
+                "Нужна ми е конкретна информация за произхода: търговска посока и "
+                "държава, доказателство за произход, производствени операции, BOM "
+                "с произход/стойност на компонентите и HS кодове на непроизходящите "
+                "материали, когато правилото изисква тарифна промяна. Ако не "
+                "разполагате с това, кажете го и ще маркирам преференцията като "
+                "неподкрепена за момента."
+            )
+
+        guidance_by_substage = {
+            OriginSubStage.ASK_TARGET_MARKET: (
+                "I need the trade direction and partner country, for example "
+                "'import from Canada' or 'export to the UK'."
+            ),
+            OriginSubStage.ASK_TRADE_DIRECTION: (
+                "I need to know whether this is an import into the EU or an "
+                "export from the EU."
+            ),
+            OriginSubStage.ASK_PROOF: (
+                "I need to know whether you hold a valid proof of origin for "
+                "the agreement, such as a statement on origin, origin declaration, "
+                "EUR.1, or importer knowledge where the agreement permits it."
+            ),
+            OriginSubStage.ASK_CONSULT: (
+                "If you want to explore alternatives, I need evidence that can "
+                "support a later preference claim: manufacturing records, supplier "
+                "declarations, input HS codes, BOM origin/value breakdown, or "
+                "retrospective proof. If you do not have that evidence, say so "
+                "and I will treat preference as unsupported for now."
+            ),
+            OriginSubStage.ASK_DIRECT_TRANSPORT: (
+                "I need whether the goods moved directly from the partner country "
+                "to the EU, or whether transit stayed under customs control with "
+                "non-manipulation evidence."
+            ),
+            OriginSubStage.ASK_MANUFACTURING: (
+                "I need the actual manufacturing or processing steps, not just "
+                "the country. For example: assembled from imported components, "
+                "PCB programmed and tested, machining from raw material, or wholly "
+                "manufactured in the partner country."
+            ),
+            OriginSubStage.ASK_BOM: (
+                "For the BOM, I need each component or material, its origin "
+                "country, HS heading/code if known, value or share of EXW price, "
+                "and whether it is originating or non-originating. If you do not "
+                "have this, say 'I do not have more information' and I will mark "
+                "preference as not supportable for now."
+            ),
+            OriginSubStage.ASK_INPUT_HS_CODES: (
+                "For this product-specific rule, I need the HS headings or codes "
+                "of the non-originating inputs, for example '5208.11, 9606.21'. "
+                "Plain descriptions are useful context, but the tariff-shift test "
+                "needs input HS codes."
+            ),
+        }
+        return guidance_by_substage.get(
+            substage,
+            "I need the missing origin evidence requested above. If it is not available, say so and I will mark the preference claim as unsupported for now.",
+        )
+
+    def _complete_without_more_origin_info(
+        self,
+        session: SessionState,
+        substage: OriginSubStage,
+    ) -> AssistantResponse:
+        """Close an origin loop when the user has no more evidence."""
+        missing_information = self._missing_information_for_substage(substage)
+        missing_text = ", ".join(missing_information)
+        partner = (
+            session.conversation_context.source_country
+            or session.conversation_context.target_market
+            or "the partner country"
+        )
+        try:
+            hs_code = self._get_origin_hs_code(session)
+        except ValueError:
+            hs_code = "unknown"
+
+        explanation = (
+            "Preferential origin cannot be determined from the information "
+            f"currently available for {partner}. Missing evidence: {missing_text}. "
+            "Do not claim preferential treatment until the missing production "
+            "and origin evidence is available and reviewed."
+        )
+        session.origin = OriginResult(
+            hs_code=hs_code,
+            agreement=session.conversation_context.trade_agreement
+            or "Applicable preferential agreement",
+            status="requires_more_info",
+            confidence=ConfidenceLevel.LOW,
+            explanation=explanation,
+            missing_information=missing_information,
+            warnings=[
+                "Preference claim is unsupported without the missing origin evidence.",
+                "Use MFN/non-preferential treatment for valuation unless evidence is later supplied.",
+            ],
+            evidence=OriginEvidenceBundle(
+                missing_evidence=missing_information,
+                review_required=True,
+            ),
+            correlation_id=session.session_id,
+        )
+        session.origin_substage = OriginSubStage.DETERMINE
+
+        message = (
+            f"{explanation}\n\n"
+            "I will move on to valuation using this as a review-required origin "
+            "position. Duty calculations should not assume preferential rates."
+        )
+        return self._transition_to_valuation(session, message)
+
+    def _missing_information_for_substage(
+        self,
+        substage: OriginSubStage,
+    ) -> list[str]:
+        """Return reviewer-facing missing origin evidence for the substage."""
+        if substage == OriginSubStage.ASK_MANUFACTURING:
+            return ["manufacturing operations"]
+        if substage == OriginSubStage.ASK_INPUT_HS_CODES:
+            return ["HS codes of non-originating input materials"]
+        return [
+            "bill of materials with component origin and value breakdown",
+            "HS codes of non-originating input materials",
+        ]
 
     def _parse_target_market(self, message: str) -> tuple[str | None, str | None]:
         """Parse direction (import/export) and country from message.
@@ -239,9 +894,7 @@ class OriginConversationHandler:
         """Return whether the session has a usable classification for origin."""
         if session.classification and session.classification.taric_code:
             return True
-        if session.item and session.item.taric_code:
-            return True
-        return False
+        return bool(session.item and session.item.taric_code)
 
     def _get_origin_hs_code(self, session: SessionState) -> str:
         """Return the six-digit HS code for origin requests.
@@ -629,6 +1282,216 @@ class ConversationHandler:
         except Exception:
             return False
 
+    def _is_classification_correction(self, message: str) -> bool:
+        """Return True when the user is revising product facts."""
+        normalized = re.sub(r"\s+", " ", message.casefold()).strip()
+        return any(marker in normalized for marker in CLASSIFICATION_CORRECTION_MARKERS)
+
+    def _replace_classification_item(
+        self,
+        session: SessionState,
+        message: str,
+        image_base64: str | None,
+        intent: RevisionIntent,
+    ) -> Item:
+        """Create an authoritative current item from a correction turn."""
+        previous = session.item
+        description = self._merge_classification_revision_description(previous, message)
+        prior_context = previous.additional_context if previous else None
+        revision_context = (
+            f"Previous product facts: {previous.description if previous else ''}\n"
+            f"Authoritative correction: {message.strip()}\n"
+            "When previous facts conflict with the correction, use the correction."
+        )
+        additional_context = (
+            f"{prior_context}\n{revision_context}" if prior_context else revision_context
+        )
+        return Item(
+            description=description,
+            country_of_origin=previous.country_of_origin if previous else None,
+            importer_eori=previous.importer_eori if previous else None,
+            image_base64=image_base64 or (previous.image_base64 if previous else None),
+            language=session.language,
+            additional_context=additional_context,
+        )
+
+    def _merge_classification_revision_description(
+        self,
+        previous: Item | None,
+        correction: str,
+    ) -> str:
+        """Preserve product identity while making corrected facts authoritative."""
+
+        cleaned_correction = self._clean_correction_phrase(correction)
+        if previous is None or not previous.description:
+            return cleaned_correction
+
+        identity = self._strip_recording_state_terms(previous.description)
+        if not identity:
+            return cleaned_correction
+
+        identity_terms = {
+            token
+            for token in re.findall(r"[a-zA-Z]{4,}", identity.casefold())
+            if token not in {"with", "from", "that", "this", "actually"}
+        }
+        correction_lower = cleaned_correction.casefold()
+        if any(token in correction_lower for token in identity_terms):
+            return cleaned_correction
+        return f"{identity}. {cleaned_correction}"
+
+    def _clean_correction_phrase(self, message: str) -> str:
+        """Remove meta-correction wording without removing the corrected fact."""
+
+        cleaned = message.strip()
+        leading_patterns = (
+            r"^\s*i\s+(?:made a mistake|was mistaken|got it wrong|misspoke)\s*,?\s*",
+            r"^\s*(?:actually|correction|correcting|my mistake)\s*,?\s*",
+            r"^\s*(?:всъщност|поправка|обърках)\s*,?\s*",
+        )
+        for pattern in leading_patterns:
+            cleaned = re.sub(pattern, "", cleaned, flags=re.IGNORECASE)
+        return cleaned.strip() or message.strip()
+
+    def _strip_recording_state_terms(self, description: str) -> str:
+        """Remove old recorded/unrecorded facts from a previous product description."""
+
+        cleaned = description
+        patterns = (
+            r"\bnot\s+(?:empty|blank|unrecorded)\b",
+            r"\b(?:pre-recorded|pre recorded|prerecorded|recorded with music|recorded|unrecorded|blank|empty)\b",
+            r"\b(?:празни|празна|празно|незаписани|незаписана|записани|записана|записано)\b",
+        )
+        for pattern in patterns:
+            cleaned = re.sub(pattern, " ", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip(" \t\r\n.,;:")
+        return cleaned
+
+    def _invalidate_after_classification_revision(self, session: SessionState) -> list[RevisionDomain]:
+        """Clear downstream results made stale by a classification revision."""
+
+        invalidated: list[RevisionDomain] = []
+        if session.origin is not None:
+            session.origin = None
+            invalidated.append("origin")
+        if session.valuation is not None:
+            session.valuation = None
+            invalidated.append("valuation")
+        session.origin_substage = None
+        session.valuation_substage = None
+        if invalidated:
+            session.stale_domains = invalidated
+        return invalidated
+
+    def _build_classification_disagreement_response(
+        self,
+        session: SessionState,
+        intent: RevisionIntent,
+    ) -> AssistantResponse:
+        """Ask for a distinguishing product fact when a challenge has no facts."""
+
+        classification = session.classification
+        alternatives = classification.alternatives if classification else []
+        candidates = ""
+        if alternatives:
+            candidate_lines = [
+                f"- {alt.code}: {alt.description}" for alt in alternatives[:3]
+            ]
+            candidates = "\n\nCandidate alternatives I can compare:\n" + "\n".join(candidate_lines)
+
+        issue = self._classification_consistency_issue(session)
+        if issue:
+            prompt = (
+                "I found an objective consistency issue in the current classification. "
+                f"{issue} Please confirm the corrected product fact I should use."
+            )
+        else:
+            prompt = (
+                "I cannot change the result from disagreement alone. Please correct one distinguishing fact: "
+                "material, function, intended use, dimensions, technical state, or whether the media is recorded/blank."
+            )
+
+        outcome = RevisionOutcome(
+            intent=intent,
+            domain="classification",
+            label="Classification Needs Review",
+            summary="Disagreement-only challenge needs a corrected product fact.",
+        )
+        session.last_revision_outcome = outcome
+        message = f"## Classification Needs Review\n\n{prompt}{candidates}"
+        return AssistantResponse(
+            stage=SessionStage.CLASSIFICATION,
+            message=message,
+            classification=classification,
+            ecj_rulings=session.ecj_rulings,
+            needs_input=True,
+            input_prompt=prompt,
+            has_new_result=False,
+            revision_intent=intent,
+            revision_outcome=outcome,
+        )
+
+    def _classification_consistency_issue(self, session: SessionState) -> str | None:
+        """Return a deterministic classification contradiction if one is visible."""
+
+        if session.item is None or session.classification is None:
+            return None
+        item_state = self._recording_state_from_text(session.item.description)
+        result_state = self._recording_state_from_text(session.classification.description)
+        if item_state and result_state and item_state != result_state:
+            return (
+                f"The product facts say {item_state}, but the selected child description says {result_state}."
+            )
+        return None
+
+    def _recording_state_from_text(self, text: str) -> str | None:
+        """Infer recorded/unrecorded state for lightweight chat consistency checks."""
+
+        normalized = _normalize_turn_text(text)
+        if any(term in normalized for term in ("not empty", "not blank", "not unrecorded")):
+            return "recorded"
+        if any(term in normalized for term in ("empty", "blank", "unrecorded")):
+            return "unrecorded"
+        if any(term in normalized for term in ("recorded", "music", "запис")):
+            return "recorded"
+        return None
+
+    def _classification_revision_summary(
+        self,
+        intent: RevisionIntent,
+        previous_result: ClassificationResult | None,
+        result: ClassificationResult,
+        invalidated: list[RevisionDomain],
+    ) -> tuple[str, RevisionOutcome]:
+        """Build user copy and outcome metadata for a classification revision."""
+
+        previous_code = previous_result.taric_code_formatted if previous_result else None
+        result_changed = previous_result is None or previous_result.taric_code != result.taric_code
+        changed_text = ", ".join(intent.corrected_fields or ["product facts"])
+        invalidated_text = (
+            f" I also cleared stale {', '.join(invalidated)} results."
+            if invalidated
+            else ""
+        )
+        if previous_code and result_changed:
+            summary = (
+                f"I changed {changed_text} and recalculated from {previous_code} "
+                f"to {result.taric_code_formatted}.{invalidated_text}"
+            )
+        else:
+            summary = f"I changed {changed_text} and recalculated the classification.{invalidated_text}"
+        outcome = RevisionOutcome(
+            intent=intent,
+            domain="classification",
+            changed_fields=intent.corrected_fields or ["product_facts"],
+            invalidated_domains=invalidated,
+            result_changed=result_changed,
+            recalculated=True,
+            label="Classification Revised",
+            summary=summary,
+        )
+        return summary, outcome
+
     async def handle_greeting(
         self,
         session: SessionState,
@@ -644,12 +1507,29 @@ class ConversationHandler:
         message: str,
         image_base64: str | None = None,
     ) -> AssistantResponse:
+        intent = _current_turn_intent(session, message, "classification")
+        if intent.turn_type == "disagreement_only" and session.classification is not None:
+            return self._build_classification_disagreement_response(session, intent)
+
+        classification_revision = session.item is not None and intent.turn_type == "factual_correction"
+        previous_result = session.classification
+        invalidated_domains: list[RevisionDomain] = []
         if session.item is None:
             session.item = Item(
                 description=message,
                 image_base64=image_base64,
                 language=session.language,
             )
+        elif classification_revision:
+            invalidated_domains = self._invalidate_after_classification_revision(session)
+            session.item = self._replace_classification_item(
+                session,
+                message,
+                image_base64,
+                intent,
+            )
+            session.classification = None
+            session.ecj_rulings = []
         else:
             session.item.description += f" {message}"
             session.item.language = session.language
@@ -678,7 +1558,24 @@ class ConversationHandler:
             )
         session.ecj_rulings = ecj_rulings
 
-        msg = self.response_formatter.format_classification_result(result, ecj_rulings)
+        title = "Classification Revised" if classification_revision else "Classification Result"
+        msg = self.response_formatter.format_classification_result(
+            result,
+            ecj_rulings,
+            title=title,
+        )
+        if classification_revision:
+            summary, outcome = self._classification_revision_summary(
+                intent,
+                previous_result,
+                result,
+                invalidated_domains,
+            )
+            session.last_revision_outcome = outcome
+            session.stale_domains = invalidated_domains
+            msg = f"{summary}\n\n{msg}"
+        else:
+            outcome = None
 
         # Offer next steps as part of the message (not a forced prompt bubble)
         ctx = session.conversation_context
@@ -725,6 +1622,9 @@ class ConversationHandler:
             needs_input=True,
             input_prompt=None,  # No forced prompt bubble - stay in conversation
             has_new_result=True,
+            revision_intent=intent,
+            revision_outcome=outcome,
+            stale_domains=invalidated_domains,
         )
 
     async def handle_origin(
@@ -1332,11 +2232,263 @@ class ConversationHandler:
             input_prompt=msg,
         )
 
+    def _ensure_valuation_item(self, session: SessionState) -> None:
+        """Ensure valuation has an item object for origin and duty lookups."""
+
+        if session.item is None:
+            session.item = Item(description="Valuation item", language=session.language)
+
+    async def _handle_valuation_revision(
+        self,
+        session: SessionState,
+        message: str,
+        intent: RevisionIntent,
+    ) -> AssistantResponse | None:
+        """Merge valuation corrections and recalculate from updated inputs."""
+
+        if session.invoice_analysis is None:
+            return None
+
+        updated_analysis, changed_fields = self._merge_invoice_analysis_correction(
+            session.invoice_analysis,
+            message,
+        )
+        if not changed_fields:
+            return None
+
+        session.invoice_analysis = updated_analysis
+        session.valuation = None
+        session.valuation_substage = None
+        val_input = self.valuation_orchestrator._create_valuation_input(updated_analysis)
+        response = await self._run_valuation_calculation(session, val_input)
+        changed_text = ", ".join(changed_fields)
+        summary = f"I changed {changed_text} and recalculated the customs value and duty assumptions."
+        outcome = RevisionOutcome(
+            intent=intent,
+            domain="valuation",
+            changed_fields=changed_fields,
+            invalidated_domains=["valuation"],
+            result_changed=True,
+            recalculated=True,
+            label="Valuation Revised",
+            summary=summary,
+        )
+        session.last_revision_outcome = outcome
+        session.stale_domains = []
+        response.message = f"## Valuation Revised\n\n{summary}\n\n{response.message}"
+        response.revision_intent = intent
+        response.revision_outcome = outcome
+        response.stale_domains = []
+        return response
+
+    def _merge_invoice_analysis_correction(
+        self,
+        analysis: InvoiceAnalysis,
+        message: str,
+    ) -> tuple[InvoiceAnalysis, list[str]]:
+        """Return invoice analysis with deterministic correction facts merged."""
+
+        update_data: dict[str, object] = {}
+        changed_fields: list[str] = []
+
+        amount, currency = self._parse_money_and_currency(message)
+        if amount is not None and amount != analysis.base_price:
+            update_data["base_price"] = amount
+            changed_fields.append("invoice_value")
+        if currency is not None and currency != analysis.currency:
+            update_data["currency"] = currency
+            changed_fields.append("currency")
+
+        invoice_date = self._parse_invoice_date(message)
+        if invoice_date is not None and invoice_date != analysis.invoice_date:
+            update_data["invoice_date"] = invoice_date
+            changed_fields.append("invoice_date")
+
+        incoterm = self._parse_incoterm(message)
+        if incoterm is not None and incoterm != analysis.incoterm:
+            update_data["incoterm"] = incoterm
+            changed_fields.append("incoterm")
+
+        additions = dict(analysis.detected_additions)
+        for source_key, target_key in (
+            ("freight", "transport_to_border"),
+            ("insurance", "insurance"),
+            ("assists", "assists"),
+            ("royalties", "royalties"),
+        ):
+            value = self._parse_amount_for_terms(message, VALUATION_FIELD_TERMS[source_key])
+            if value is not None and additions.get(target_key) != value:
+                additions[target_key] = value
+                changed_fields.append(source_key)
+        if additions != analysis.detected_additions:
+            update_data["detected_additions"] = additions
+
+        related_party = self._parse_related_party(message)
+        if related_party is not None and related_party != analysis.is_related_party:
+            update_data["is_related_party"] = related_party
+            changed_fields.append("related_party")
+
+        if changed_fields:
+            missing_fields = self._clear_invoice_missing_fields(
+                analysis.missing_fields,
+                changed_fields,
+            )
+            update_data["missing_fields"] = missing_fields
+
+        if not update_data:
+            return analysis, []
+        return analysis.model_copy(update=update_data), changed_fields
+
+    def _parse_money_and_currency(self, message: str) -> tuple[float | None, str | None]:
+        """Parse invoice amount and currency from a correction turn."""
+
+        upper = message.upper().replace(",", "")
+        currency_pattern = "|".join(CURRENCY_CODES)
+        money_match = re.search(
+            rf"(?P<amount>\d+(?:\.\d+)?)\s*(?P<currency>{currency_pattern})\b",
+            upper,
+        )
+        amount = float(money_match.group("amount")) if money_match else None
+
+        negated = set(re.findall(rf"\bNOT\s+({currency_pattern})\b", upper))
+        currencies = [
+            cur for cur in re.findall(rf"\b({currency_pattern})\b", upper) if cur not in negated
+        ]
+        currency = money_match.group("currency") if money_match else (currencies[0] if currencies else None)
+        return amount, currency
+
+    def _parse_invoice_date(self, message: str) -> str | None:
+        """Parse an invoice date in ISO or slash-separated form."""
+
+        iso = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", message)
+        if iso:
+            return iso.group(1)
+        slash = re.search(r"\b(\d{2})/(\d{2})/(20\d{2})\b", message)
+        if slash:
+            day, month, year = slash.groups()
+            return f"{year}-{month}-{day}"
+        return None
+
+    def _parse_incoterm(self, message: str) -> str | None:
+        """Parse an Incoterm from text."""
+
+        upper = message.upper()
+        for incoterm in INCOTERMS:
+            if re.search(rf"\b{incoterm}\b", upper):
+                return incoterm
+        return None
+
+    def _parse_amount_for_terms(
+        self,
+        message: str,
+        terms: tuple[str, ...],
+    ) -> float | None:
+        """Parse a monetary amount near one of the given valuation terms."""
+
+        normalized = _normalize_turn_text(message)
+        if not any(term in normalized for term in terms):
+            return None
+        for match in re.finditer(r"(\d+(?:[.,]\d+)?)", message):
+            start = max(match.start() - 48, 0)
+            end = min(match.end() + 48, len(message))
+            window = _normalize_turn_text(message[start:end])
+            if any(term in window for term in terms):
+                return float(match.group(1).replace(",", ""))
+        return None
+
+    def _parse_related_party(self, message: str) -> bool | None:
+        """Parse related-party correction facts."""
+
+        normalized = _normalize_turn_text(message)
+        if "not related" in normalized or "unrelated" in normalized:
+            return False
+        if "related" in normalized or "transfer pricing" in normalized:
+            return True
+        return None
+
+    def _clear_invoice_missing_fields(
+        self,
+        missing_fields: list[str],
+        changed_fields: list[str],
+    ) -> list[str]:
+        """Remove missing-field prompts satisfied by corrected valuation facts."""
+
+        clear_terms = {
+            "invoice_value": ("total invoice value", "invoice value", "base price"),
+            "currency": ("currency",),
+            "invoice_date": ("invoice date", "date"),
+            "incoterm": ("incoterm",),
+            "freight": ("freight", "transport"),
+            "insurance": ("insurance",),
+            "related_party": ("relationship", "related"),
+        }
+        active_terms = [
+            term
+            for field in changed_fields
+            for term in clear_terms.get(field, ())
+        ]
+        if not active_terms:
+            return missing_fields
+        return [
+            field
+            for field in missing_fields
+            if not any(term in field.casefold() for term in active_terms)
+        ]
+
+    def _build_valuation_disagreement_response(
+        self,
+        session: SessionState,
+        intent: RevisionIntent,
+    ) -> AssistantResponse:
+        """Ask which valuation input is wrong when a challenge has no facts."""
+
+        analysis = session.invoice_analysis
+        ctx = session.conversation_context
+        current_inputs = [
+            f"invoice value: {analysis.base_price if analysis else ctx.invoice_value} {analysis.currency if analysis and analysis.currency else ctx.currency}",
+            f"invoice date: {analysis.invoice_date if analysis else 'unknown'}",
+            f"Incoterm: {analysis.incoterm if analysis else (ctx.incoterm or 'unknown')}",
+        ]
+        message = (
+            "## Valuation Needs Review\n\n"
+            "I cannot change the calculation from disagreement alone. "
+            f"Current calculation inputs are {', '.join(current_inputs)}.\n\n"
+            "Which valuation fact is wrong: invoice value, currency, date, Incoterm, freight, insurance, assists, royalties, related-party status, or transfer-pricing support?"
+        )
+        outcome = RevisionOutcome(
+            intent=intent,
+            domain="valuation",
+            label="Valuation Needs Review",
+            summary="Disagreement-only valuation challenge needs one corrected calculation input.",
+        )
+        session.last_revision_outcome = outcome
+        return AssistantResponse(
+            stage=SessionStage.VALUATION,
+            message=message,
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            origin=session.origin,
+            valuation=session.valuation,
+            needs_input=True,
+            input_prompt="Which valuation fact is wrong?",
+            revision_intent=intent,
+            revision_outcome=outcome,
+        )
+
     async def handle_valuation(
         self,
         session: SessionState,
         message: str,
     ) -> AssistantResponse:
+        self._ensure_valuation_item(session)
+        intent = _current_turn_intent(session, message, "valuation")
+        if intent.turn_type == "disagreement_only" and session.valuation is not None:
+            return self._build_valuation_disagreement_response(session, intent)
+        if intent.turn_type == "factual_correction":
+            revised_response = await self._handle_valuation_revision(session, message, intent)
+            if revised_response is not None:
+                return revised_response
+
         # --- Handle Method D/E substage data collection ---
         current_substage = session.valuation_substage
 

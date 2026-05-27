@@ -449,17 +449,24 @@ def ChatMessage(msg):
         and message_module in {"", "classification"}
         and not data.get("origin")
         and not data.get("valuation")
+        and data.get("has_new_result", True)
     ):
         c = data["classification"]
         taric = c.get("taric_code_formatted") or c.get("taric_code")
         desc = c.get("description")
+        revision = data.get("revision_outcome") or {}
+        card_label = (
+            t("msg.classification_revised")
+            if revision.get("label") == "Classification Revised"
+            else t("msg.classification_complete")
+        )
 
         # Classification Card - Ticket 5.1: Flattened structure
         card = Div(
             Div(
                 Div(
                     I(cls="bi bi-check-circle-fill text-success me-2"),
-                    Span(t("msg.classification_complete"), cls="font-medium text-slate-900"),
+                    Span(card_label, cls="font-medium text-slate-900"),
                     cls="flex items-center gap-2 mb-2",
                 ),
                 P(
@@ -3191,6 +3198,20 @@ def render_chat_page(session_id: str = ""):
                 vibeAutosizeInput();
             })();
 
+            document.body.addEventListener('htmx:oobBeforeSwap', function(evt) {
+                var detail = evt.detail || {};
+                var target = detail.target;
+                var incoming = detail.elt;
+                if (!target || target.id !== 'results-panel' || !incoming || !incoming.getAttribute) return;
+                var panelTab = incoming.getAttribute('data-panel-tab');
+                var forcePanel = incoming.getAttribute('data-force-panel') === 'true';
+                var activeInput = document.getElementById('active-tab');
+                var activeTab = activeInput ? activeInput.value : '';
+                if (panelTab && activeTab && panelTab !== activeTab && !forcePanel) {
+                    evt.preventDefault();
+                }
+            });
+
             function vibeHasGeneratedResults() {
                 var result = document.getElementById('result-content');
                 if (!result) return false;
@@ -3306,6 +3327,23 @@ def render_chat_page(session_id: str = ""):
                 }, 100);
             }
 
+            function vibePreparePanelForTab(tabKey) {
+                var content = document.getElementById('result-content');
+                if (!content) return;
+                content.removeAttribute('data-taric-code');
+                content.removeAttribute('data-taric-desc');
+                content.setAttribute('data-panel-tab', tabKey);
+                content.innerHTML = '<div class="vibe-skeleton-container">'
+                    + '<div class="vibe-skeleton-bar vibe-skeleton-bar-sm" style="width: 45%; margin-bottom: 0.75rem;"></div>'
+                    + '<div class="vibe-skeleton-bar vibe-skeleton-bar-xs" style="width: 72%; margin-bottom: 1.25rem;"></div>'
+                    + '<div class="vibe-skeleton-pill">'
+                    + '<div class="vibe-skeleton-bar vibe-skeleton-bar-lg" style="width: 38%; margin-bottom: 0.5rem;"></div>'
+                    + '<div class="vibe-skeleton-bar vibe-skeleton-bar-xs" style="width: 58%;"></div>'
+                    + '</div>'
+                    + '</div>';
+                vibeUpdateMobileResultsTrigger();
+            }
+
             function vibeTabClick(event, btn, tabKey, hxGet, hxTarget, hxSwap, placeholder) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -3329,6 +3367,7 @@ def render_chat_page(session_id: str = ""):
 
                 // Prompt whenever the current panel carries a reusable TARIC code.
                 var needsPrompt = taricCode && tabKey !== 'classification';
+                vibePreparePanelForTab(tabKey);
                 if (needsPrompt) {
                     window._vibeCarryoverData = {
                         destinationTab: tabKey,
