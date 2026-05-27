@@ -1107,8 +1107,6 @@ async def get(msg_id: int, session):
                         ),
                         cls="vibe-tabs-bar",
                     ),
-                    # Inline carryover prompt container - must persist across swaps
-                    Div(id="inline-prompt-container"),
                     panel_content,
                     cls="vibe-panel-inner",
                 ),
@@ -1268,8 +1266,6 @@ def _build_panel_inner(tab_content, active_tab="classification"):
             ),
             cls="vibe-tabs-bar",
         ),
-        # Inline carryover prompt container - must persist across swaps
-        Div(id="inline-prompt-container"),
         # Tab content
         tab_content,
         cls="vibe-panel-inner",

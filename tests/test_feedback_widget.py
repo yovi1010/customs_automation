@@ -163,7 +163,8 @@ def test_classification_state_feedback_uses_decision_id():
         "ecj_rulings": [],
     }))
     assert "classification-abc123" in html
-    assert "Decision Lineage" in html
+    assert "Developer Logs" in html
+    assert "Decision Lineage" not in html
 
 
 def test_origin_state_feedback_uses_decision_id_not_hs_code():

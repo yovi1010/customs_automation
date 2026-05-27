@@ -1,3 +1,4 @@
+import ast
 import json
 import re
 from pathlib import Path
@@ -36,145 +37,56 @@ def _render_markdown(text):
 
 
 def _parse_reasoning(reasoning_data):
-    """Parse reasoning data into structured FastHTML elements.
+    """Parse classification reasoning into a user-facing narrative.
 
-    Accepts either:
-    - A dict (full classification data) — preferred, can access confidence_reasoning
-    - A string (legacy JSON string) — backward compatibility
+    Args:
+        reasoning_data: Full classification payload or legacy text.
 
-    Priority:
-    1. Extract confidence_reasoning and render as human-readable body text (Ideal State)
-    2. Fall back to reasoning/reasoning_text/explanation fields
-    3. If data cannot be parsed, display formatted key-value list (Fallback UI)
-       - Keys: Slate-900 Bold (#0F172A, 600 weight)
-       - Values: Slate-700 Regular (#334155, 400 weight)
+    Returns:
+        FastHTML elements containing readable reasoning only.
+
+    Raises:
+        None.
     """
-    # Handle dict input (preferred path)
     if isinstance(reasoning_data, dict):
         data = reasoning_data
-    # Handle string input (legacy — attempt JSON parse)
     elif isinstance(reasoning_data, str):
         if not reasoning_data:
             return P("No reasoning provided.", cls="text-muted fst-italic")
+        stripped = reasoning_data.strip()
         try:
-            data = json.loads(reasoning_data)
+            data = json.loads(stripped)
             if not isinstance(data, dict):
                 raise ValueError("Expected a JSON object")
         except (json.JSONDecodeError, ValueError):
-            # Not JSON — render as styled body text
+            if stripped.startswith(("{", "[")):
+                return P(
+                    "Reasoning details are unavailable in a readable format.",
+                    cls="text-muted fst-italic",
+                )
             return Div(NotStr(_render_markdown(reasoning_data)), cls="vibe-reasoning-text")
     else:
         return P("No reasoning provided.", cls="text-muted fst-italic")
 
-    # At this point, data is a dict
-
-    # Build structured view from known JSON keys
-    elements = []
-
-    # PRIORITY 1: confidence_reasoning → render as primary body text (Ideal State per Ticket 3)
-    confidence_reasoning = data.get("confidence_reasoning")
-    if confidence_reasoning:
-        elements.append(
-            Div(
-                NotStr(_render_markdown(str(confidence_reasoning))),
-                cls="vibe-reasoning-body",
-            ),
+    reasoning_body = (
+        data.get("confidence_reasoning")
+        or data.get("reasoning")
+        or data.get("reasoning_text")
+        or data.get("explanation")
+    )
+    if not reasoning_body:
+        return P(
+            "No reasoning narrative provided.",
+            cls="text-muted fst-italic",
         )
 
-    # PRIORITY 2: Fallback to reasoning/reasoning_text/explanation if no confidence_reasoning
-    if not confidence_reasoning:
-        reasoning_body = data.get("reasoning") or data.get("reasoning_text") or data.get("explanation")
-        if reasoning_body:
-            elements.append(
-                Div(
-                    NotStr(_render_markdown(str(reasoning_body))),
-                    cls="vibe-reasoning-body",
-                )
-            )
-
-    # Secondary fields: taric_code → monospace styled
-    taric_code = data.get("taric_code") or data.get("taric_code_formatted")
-    if taric_code:
-        elements.append(
-            Div(
-                Span(str(taric_code), cls="vibe-reasoning-code"),
-                cls="vibe-reasoning-field",
-            )
-        )
-
-    # description → body text
-    description = data.get("description")
-    if description:
-        elements.append(
-            Div(
-                Span(str(description), cls="vibe-reasoning-body"),
-                cls="vibe-reasoning-field",
-            )
-        )
-
-    # confidence → semantic badge
-    confidence = data.get("confidence")
-    if confidence:
-        conf_val = str(confidence).lower()
-        conf_cls = "vibe-conf-low"
-        if conf_val == "high":
-            conf_cls = "vibe-conf-high"
-        elif conf_val == "medium":
-            conf_cls = "vibe-conf-medium"
-        elements.append(
-            Div(
-                Span(str(confidence).upper(), cls=f"vibe-reasoning-badge {conf_cls}"),
-                cls="vibe-reasoning-field",
-            )
-        )
-
-    # Fallback UI: Any remaining unknown keys → key/value rows
-    # Keys in Slate-900 Bold, Values in Slate-700 Regular
-    # Exclude fields that have their own accordions or are complex structures
-    known_keys = {
-        "taric_code",
-        "taric_code_formatted",
-        "description",
-        "reasoning",
-        "reasoning_text",
-        "explanation",
-        "confidence",
-        "confidence_reasoning",
-        # Fields with their own accordions/sections
-        "alternatives",
-        "bti_references",
-        "ecj_rulings",
-        "pre_classification_evidence",
-        "post_classification_citations",
-        "classification_warnings",
-        "pre_classification_retrieval_query_hash",
-        "pre_classification_retrieval_corpus_version",
-        "requires_final_confirmation",
-        "final_confirmation_reason",
-        "legal_notes_used",  # Has its own accordion
-        # Complex nested structures not suitable for simple key-value display
-        "needs_clarification",
-        "clarification_question",
-        "clarification_reason",
-        "best_guess_code",
-        "best_guess_description",
-    }
-    for key, value in data.items():
-        if key not in known_keys and value:
-            elements.append(
-                Div(
-                    Span(f"{key}: ", cls="vibe-reasoning-fallback-label"),
-                    Span(str(value), cls="vibe-reasoning-fallback-value"),
-                    cls="vibe-reasoning-fallback-row",
-                )
-            )
-
-    if not elements:
-        # No structured content found — render raw data as fallback
-        raw_str = str(reasoning_data)
-        return Div(NotStr(_render_markdown(raw_str)), cls="vibe-reasoning-text")
-
-    return Div(*elements, cls="vibe-reasoning-structured")
+    return Div(
+        Div(
+            NotStr(_render_markdown(str(reasoning_body))),
+            cls="vibe-reasoning-body",
+        ),
+        cls="vibe-reasoning-structured",
+    )
 
 
 # --- Customs Hierarchy JSON Lookup ---
@@ -473,7 +385,6 @@ def WelcomeCard(tab: str = "classification", oob: bool = False):
     )
 
     card = Div(
-        Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
         Div(
             Div(NotStr(_render_markdown(markdown)), cls="vibe-welcome-content"),
             ExamplePrompts(tab),
@@ -523,7 +434,6 @@ def ChatMessage(msg):
     if is_user:
         return Div(
             Div(msg["content"], cls="vibe-bubble vibe-user-bubble animate-in"),
-            Div(I(cls="bi bi-person"), cls="vibe-avatar"),
             cls="vibe-msg vibe-msg-user animate-in slide-in-from-right-4",
             id=f"msg-{msg['id']}",
         )
@@ -536,7 +446,6 @@ def ChatMessage(msg):
 
         # Classification Card - Ticket 5.1: Flattened structure
         card = Div(
-            Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
             Div(
                 Div(
                     I(cls="bi bi-check-circle-fill text-success me-2"),
@@ -566,7 +475,6 @@ def ChatMessage(msg):
         prompt = data.get("input_prompt")
         if prompt:
             prompt_bubble = Div(
-                Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
                 Div(prompt, cls="vibe-bubble vibe-assistant-bubble animate-in"),
                 cls="vibe-msg animate-in slide-in-from-left-4",
             )
@@ -576,7 +484,6 @@ def ChatMessage(msg):
 
     # Default Bot Message — render markdown for rich formatting
     return Div(
-        Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
         Div(
             NotStr(_render_markdown(msg["content"])),
             cls="vibe-bubble vibe-assistant-bubble animate-in",
@@ -590,7 +497,6 @@ def ChatLoading(msg_id):
     """Component to render a loading state for the assistant."""
     # Return tuple: main bubble + OOB panel update (not nested!)
     bubble = Div(
-        Div(I(cls="bi bi-box-seam"), cls="vibe-avatar"),
         Div(
             Span(
                 Span(cls="vibe-analyzing-dot"),
@@ -652,58 +558,50 @@ def TabButton(label, icon_cls, active=False, url=None, target=None, swap=None):
 
 
 def CarryoverInlinePrompt(tab: str, taric: str, desc: str = ""):
-    """Inline prompt shown in the results panel when switching tabs with existing classification data."""
+    """Chat prompt shown when switching tabs with existing classification data.
+
+    Args:
+        tab: Destination workflow tab.
+        taric: Active TARIC code to offer for reuse.
+        desc: Optional product description paired with the TARIC code.
+
+    Returns:
+        FastHTML assistant bubble with quick-reply actions.
+
+    Raises:
+        None.
+    """
     tab_labels = {"origin": t("tabs.origin"), "valuation": t("tabs.valuation")}
     tab_label = tab_labels.get(tab, tab)
 
     return Div(
         Div(
-            Div(
-                Div(
-                    I(
-                        cls="bi bi-arrow-left-right",
-                        style="font-size: 1.25rem; color: var(--vibe-blue-600);",
-                    ),
-                    Div(
-                        P(
-                            t("panel.carryover_title"),
-                            cls="vibe-inline-prompt-title mb-1",
-                        ),
-                        Div(
-                            t("panel.active_classification"),
-                            Span(taric, cls="vibe-inline-taric-pill"),
-                            Span(f" — {desc}" if desc else "", cls="text-slate-500"),
-                            cls="vibe-inline-meta",
-                        ),
-                        P(
-                            t("panel.carryover_body").format(tab_label=tab_label),
-                            cls="vibe-inline-body mb-4",
-                        ),
-                    ),
-                    style="display: flex; gap: 0.75rem; align-items: flex-start;",
-                ),
-                Div(
-                    Button(
-                        t("btn.use_taric"),
-                        cls="vibe-inline-btn vibe-inline-btn-primary",
-                        onclick="vibeInlineUseExisting()",
-                        type="button",
-                    ),
-                    Button(
-                        t("btn.start_fresh"),
-                        cls="vibe-inline-btn vibe-inline-btn-secondary",
-                        onclick="vibeInlineStartFresh()",
-                        type="button",
-                    ),
-                    cls="vibe-inline-actions",
-                ),
-                cls="vibe-inline-prompt",
+            P(
+                "Do you want to use classification ",
+                Span(taric, cls="vibe-carryover-taric"),
+                f" for this {tab_label} assessment?",
+                cls="vibe-carryover-text",
             ),
-            id="carryover-prompt-box",
-            cls="vibe-inline-prompt-box",
+            P(desc, cls="vibe-carryover-desc") if desc else None,
+            Div(
+                Button(
+                    t("btn.use_taric"),
+                    cls="vibe-carryover-btn vibe-carryover-btn-primary",
+                    onclick="vibeInlineUseExisting()",
+                    type="button",
+                ),
+                Button(
+                    t("btn.start_fresh"),
+                    cls="vibe-carryover-btn vibe-carryover-btn-secondary",
+                    onclick="vibeInlineStartFresh()",
+                    type="button",
+                ),
+                cls="vibe-carryover-actions",
+            ),
+            cls="vibe-bubble vibe-assistant-bubble vibe-carryover-bubble animate-in",
         ),
         id="carryover-prompt",
-        cls="vibe-inline-prompt-container",
+        cls="vibe-msg animate-in slide-in-from-left-4",
     )
 
 
@@ -838,15 +736,15 @@ def ErrorState(error_message: str, correlation_id: str = ""):
 
 
 def LineageDetails(lineage: dict, title: str, content_id: str):
-    """Render expandable decision lineage details.
+    """Render decision lineage in a closed developer log.
 
     Args:
         lineage: Serialized result dictionary with lineage fields.
-        title: Section title.
+        title: Section title retained for compatibility.
         content_id: Unique DOM id for the collapsible body.
 
     Returns:
-        FastHTML component containing lineage rows.
+        FastHTML component containing hidden developer rows.
     """
     fields = [
         ("Decision ID", lineage.get("decision_id", "")),
@@ -869,25 +767,36 @@ def LineageDetails(lineage: dict, title: str, content_id: str):
     ]
     if not rows:
         return None
-    return CollapsibleSection(
-        title,
-        content_id,
-        Div(*rows, cls="vibe-lineage-grid"),
-        initially_open=False,
+    return Details(
+        Summary(
+            I(cls="bi bi-gear"),
+            "Developer Logs",
+            cls="vibe-developer-logs-summary",
+        ),
+        Div(*rows, id=content_id, cls="vibe-lineage-grid"),
+        cls="vibe-developer-logs",
     )
 
 
 def MetadataFooter(model_id: str, taric_version: str, decided_at: str):
     """Render bottom-aligned model and timestamp metadata."""
-    if not (model_id or taric_version or decided_at):
+    return None
+
+
+def _parse_structured_string(value):
+    """Parse a stringified JSON/Python list or dict without rendering it raw."""
+    if not isinstance(value, str):
         return None
-    return Div(
-        Span(
-            f"{model_id} · TARIC {taric_version} · {decided_at}",
-            cls="vibe-lineage-footer-text",
-        ),
-        cls="vibe-lineage-footer",
-    )
+    stripped = value.strip()
+    if not stripped.startswith(("{", "[")):
+        return None
+    try:
+        return json.loads(stripped)
+    except json.JSONDecodeError:
+        try:
+            return ast.literal_eval(stripped)
+        except (SyntaxError, ValueError):
+            return None
 
 
 def _as_list(value):
@@ -898,6 +807,11 @@ def _as_list(value):
         return value
     if isinstance(value, tuple):
         return list(value)
+    parsed = _parse_structured_string(value)
+    if isinstance(parsed, list):
+        return parsed
+    if isinstance(parsed, tuple):
+        return list(parsed)
     return [value]
 
 
@@ -905,6 +819,9 @@ def _as_dict(value):
     """Return a dict for serialized models or mapping-like values."""
     if isinstance(value, dict):
         return value
+    parsed = _parse_structured_string(value)
+    if isinstance(parsed, dict):
+        return parsed
 
     model_dump = getattr(value, "model_dump", None)
     if callable(model_dump):
@@ -923,6 +840,18 @@ def _present_text(value):
     if text.lower() in {"none", "null", "n/a"}:
         return ""
     return text
+
+
+def _present_scalar_text(value):
+    """Format scalar text and suppress nested structures."""
+    if isinstance(value, (dict, list, tuple, set)):
+        return ""
+    parsed = _parse_structured_string(value)
+    if isinstance(parsed, (dict, list, tuple)):
+        return ""
+    if isinstance(value, str) and value.strip().startswith(("{", "[")):
+        return ""
+    return _present_text(value)
 
 
 def _unique_texts(values):
@@ -1068,10 +997,7 @@ def _bti_status_style(status):
 
 
 def _render_classification_warning_panel(classification):
-    warnings = [
-        _as_dict(warning) or {} for warning in _as_list((_as_dict(classification) or {}).get("classification_warnings"))
-    ]
-    warnings = [warning for warning in warnings if warning]
+    warnings = _classification_warning_messages(classification)
     if not warnings:
         return None
     return Div(
@@ -1085,14 +1011,54 @@ def _render_classification_warning_panel(classification):
         ),
         *[
             P(
-                _present_text(warning.get("message")),
+                warning,
                 style="font-size:13px; color:#334155; margin:0 0 8px 0;",
             )
             for warning in warnings
-            if _present_text(warning.get("message"))
         ],
         cls="classification-warning-panel",
-        style="background:#FEF9C3; border:1px solid #FDE68A; border-radius:8px; padding:16px; margin-bottom:16px;",
+        style="background:#FEF9C3; border:1px solid #E2E8F0; border-radius:8px; padding:16px; margin-bottom:16px;",
+    )
+
+
+def _classification_warning_messages(classification):
+    """Return readable classification warning messages."""
+    warnings = [
+        _as_dict(warning) or {} for warning in _as_list((_as_dict(classification) or {}).get("classification_warnings"))
+    ]
+    messages = []
+    for warning in warnings:
+        message = _present_text(warning.get("message"))
+        if message:
+            messages.append(message)
+    return messages
+
+
+def _render_low_confidence_alert(classification):
+    """Render the single critical alert for low-confidence classification results."""
+    messages = _classification_warning_messages(classification)
+    required_body = "Similar BTI precedents point to different candidate codes. Manual review is required."
+    detail_messages = [
+        message
+        for message in messages
+        if message and required_body.lower() not in message.lower()
+    ]
+    if not detail_messages and messages:
+        required_body = messages[0]
+
+    body_rows = [P(required_body, cls="vibe-low-confidence-body")]
+    body_rows.extend(
+        P(message, cls="vibe-low-confidence-body vibe-low-confidence-detail")
+        for message in detail_messages
+    )
+    return Div(
+        Div(
+            I(cls="bi bi-exclamation-triangle-fill"),
+            Span("Warning: Low Confidence", cls="vibe-low-confidence-title"),
+            cls="vibe-low-confidence-heading",
+        ),
+        *body_rows,
+        cls="vibe-low-confidence-alert",
     )
 
 
@@ -1537,13 +1503,14 @@ def _warning_measure_type(warning):
 
 def _regulatory_warning_label(warning):
     """Return a human-readable regulatory warning label."""
-    label = _warning_field(warning, "label")
+    label = _present_scalar_text(_warning_field(warning, "label"))
     if label:
-        return str(label)
+        return label
     measure_id = _warning_measure_type(warning)
     if measure_id is not None:
         return f"Measure type {measure_id}"
-    return _present_text(warning) or "Regulatory measure"
+    fallback = _present_scalar_text(warning)
+    return fallback or "Regulatory measure"
 
 
 def _regulatory_exposure_category(warning):
@@ -1562,6 +1529,76 @@ def _regulatory_exposure_category(warning):
     ):
         return "Restriction/licence exposure"
     return "Regulatory exposure"
+
+
+def _warning_flag(warning, *keys):
+    """Return True when any warning field is a truthy flag."""
+    for key in keys:
+        value = _warning_field(warning, key, False)
+        if isinstance(value, str):
+            if value.strip().lower() in {"true", "yes", "1", "required"}:
+                return True
+            continue
+        if bool(value):
+            return True
+    return False
+
+
+def _regulatory_action_text(exposure_labels):
+    """Return the user action for grouped regulatory exposure labels."""
+    exposures = set(exposure_labels)
+    if "Restriction/licence exposure" in exposures:
+        return (
+            "Attention: This product is subject to import restrictions. "
+            "Manual licence verification is required."
+        )
+    if "Quota exposure" in exposures:
+        return "Attention: This product may be subject to quota controls. Verify quota availability before declaration."
+    if "ADD/CVD exposure" in exposures:
+        return "Attention: Trade defence measures may apply. Review additional duty exposure before declaration."
+    return "Attention: Regulatory measures apply. Manual verification is required before declaration."
+
+
+def _short_regulatory_label(category):
+    """Return a compact row label for regulatory exposure details."""
+    return category.replace(" exposure", "")
+
+
+def _regulatory_warning_detail_row(category, label, detail, url=None):
+    """Render one readable regulatory warning row.
+
+    Args:
+        category: Grouped exposure category.
+        label: TARIC measure label.
+        detail: Human-readable summary/action text.
+        url: Optional official source URL.
+
+    Returns:
+        FastHTML row element.
+
+    Raises:
+        None.
+    """
+    source_link = (
+        A(
+            "Official source",
+            href=url,
+            target="_blank",
+            cls="vibe-regulatory-link",
+        )
+        if url
+        else None
+    )
+    return Div(
+        Div(_short_regulatory_label(category), cls="vibe-regulatory-warning-label"),
+        Div(
+            Div(label, cls="vibe-regulatory-warning-title"),
+            P(detail or "Manual regulatory review is required before declaration.", cls="vibe-regulatory-warning-detail"),
+            source_link,
+            cls="vibe-regulatory-warning-copy",
+        ),
+        cls="vibe-regulatory-warning-row",
+    )
 
 
 def _taric_code_from_data(data, result):
@@ -1611,9 +1648,9 @@ def _render_regulatory_warnings_surface(
         oj_ref = _warning_field(warning, "regulation_oj_ref")
         if oj_ref:
             detail_parts.append(f"OJ reference: {oj_ref}")
-        if bool(_warning_field(warning, "manufacturer_required", False)):
+        if _warning_flag(warning, "manufacturer_required"):
             detail_parts.append("Manufacturer-specific review is required before declaration.")
-        additional_code_required = bool(_warning_field(warning, "additional_code_required", False))
+        additional_code_required = _warning_flag(warning, "additional_code_required")
         additional_code = _warning_field(warning, "additional_code")
         if additional_code_required:
             if additional_code:
@@ -1624,8 +1661,10 @@ def _render_regulatory_warnings_surface(
         if quota_order_number:
             detail_parts.append(f"Quota order number: {quota_order_number}.")
         document_description = _warning_field(warning, "document_description")
-        if bool(_warning_field(warning, "licence_required", False)):
+        if _warning_flag(warning, "licence_required"):
             detail_parts.append(f"Check required {document_description or 'licence/proof document'}.")
+        if _warning_flag(warning, "manual_signoff_required", "manual_signoff"):
+            detail_parts.append("Manual signoff required.")
         document_code = _warning_field(warning, "document_code")
         if document_code:
             detail_parts.append(f"Document code: {document_code}.")
@@ -1633,34 +1672,29 @@ def _render_regulatory_warnings_surface(
         if severity == "blocked":
             detail_parts.append("Do not release without manual customs signoff.")
         note = (
-            _warning_field(warning, "note")
-            or _warning_field(warning, "notes")
-            or _warning_field(warning, "description")
+            _present_scalar_text(_warning_field(warning, "summary"))
+            or _present_scalar_text(_warning_field(warning, "manual_action"))
+            or _present_scalar_text(_warning_field(warning, "action"))
+            or _present_scalar_text(_warning_field(warning, "note"))
+            or _present_scalar_text(_warning_field(warning, "notes"))
+            or _present_scalar_text(_warning_field(warning, "description"))
         )
         if note:
-            detail_parts.append(str(note))
+            detail_parts.append(note)
 
         row_url = _warning_field(warning, "url") or _warning_field(warning, "source_url") or taric_url
         warning_rows.append(
-            _compact_source_row(
-                f"{category}: {label}",
+            _regulatory_warning_detail_row(
+                category=category,
+                label=label,
                 detail=" ".join(detail_parts),
                 url=row_url,
-                source_family=_warning_field(warning, "source_family") or "taric_official_measures",
-                citation_anchor=(
-                    _warning_field(warning, "citation_anchor")
-                    or _warning_field(warning, "regulation_oj_ref")
-                    or (f"measure type {measure_id}" if measure_id is not None else taric_code)
-                ),
-                effective_date=(_warning_field(warning, "effective_date") or _warning_field(warning, "valid_from")),
-                confidence=_warning_field(warning, "confidence"),
-                coverage_status=_warning_field(warning, "coverage_status") or severity,
-                icon_cls="bi-exclamation-triangle",
             )
         )
 
     exposure_text = "; ".join(dict.fromkeys(exposure_labels))
     measure_text = "; ".join(dict.fromkeys(warning_labels))
+    action_text = _regulatory_action_text(exposure_labels)
     summary = Div(
         Div(
             I(
@@ -1673,10 +1707,10 @@ def _render_regulatory_warnings_surface(
             ),
             cls="d-flex align-items-center gap-2 mb-2",
         ),
-        P(exposure_text, cls="small fw-semibold mb-1", style="color:#854D0E;") if exposure_text else None,
+        P(action_text, cls="small fw-semibold mb-1", style="color:#854D0E;"),
+        P(exposure_text, cls="small mb-1", style="color:#854D0E;") if exposure_text else None,
         P(measure_text, cls="small mb-0", style="color:#854D0E;") if measure_text else None,
-        cls="mt-4 p-3",
-        style="background:#FEF9C3; border:1px solid #FDE68A; border-radius:8px;",
+        cls="vibe-regulatory-summary",
     )
 
     return summary, _source_section(section_title, content_id, warning_rows)
@@ -2359,7 +2393,8 @@ def ClassificationState(data):
         "sec-classification-regulatory",
         section_title="Regulatory exposure details",
     )
-    classification_warning_panel = _render_classification_warning_panel(c)
+    low_confidence_alert = _render_low_confidence_alert(c) if confidence_label == "LOW" else None
+    classification_warning_panel = None if confidence_label == "LOW" else _render_classification_warning_panel(c)
     source_panel = _render_classification_sources(data, c, taric_url)
 
     # Accordions (ECJ + BTI)
@@ -2507,9 +2542,10 @@ def ClassificationState(data):
         ]
     )
 
-    # Show provisional banner when confidence is not High
+    # Show provisional banner for medium/refinement states; low confidence uses
+    # one consolidated critical alert instead.
     provisional_banner = None
-    if confidence_label != "HIGH":
+    if confidence_label not in {"HIGH", "LOW"}:
         needs_clarification = c.get("needs_clarification", False)
         if needs_clarification:
             banner_suffix = t("msg.refine_classification")
@@ -2523,6 +2559,14 @@ def ClassificationState(data):
                 cls="vibe-provisional-banner-text",
             ),
             cls="vibe-provisional-banner",
+        )
+
+    confidence_pill = None
+    if confidence_label != "LOW":
+        confidence_pill = Div(
+            I(cls=f"bi {conf_icon}"),
+            f"{confidence_label} CONFIDENCE",
+            cls=f"vibe-conf-pill {conf_cls}",
         )
 
     return Div(
@@ -2552,15 +2596,12 @@ def ClassificationState(data):
             ),
             # Provisional banner — positioned below TARIC code, above description
             provisional_banner,
+            low_confidence_alert,
             regulatory_summary,
             # Description text — Ticket 9: own block, aligns to container left edge
             P(desc, cls="vibe-taric-description"),
             # Confidence badge — Ticket 9: own block, 16px below description via CSS
-            Div(
-                I(cls=f"bi {conf_icon}"),
-                f"{confidence_label} CONFIDENCE",
-                cls=f"vibe-conf-pill {conf_cls}",
-            ),
+            confidence_pill,
             classification_warning_panel,
             source_panel,
             regulatory_section,
@@ -2576,8 +2617,8 @@ def ClassificationState(data):
             else None,
             # ECJ / BTI accordions
             Div(*accordions, cls="vibe-accordion") if accordions else None,
-            LineageDetails(c, "Decision Lineage", "sec-classification-lineage"),
             FeedbackWidget(decision_id=decision_id, decision_type="classification"),
+            LineageDetails(c, "Developer Logs", "sec-classification-lineage"),
             MetadataFooter(model_id, taric_version, decided_at),
             cls="vibe-result-inner animate-in",
         ),
@@ -2660,11 +2701,11 @@ def OriginState(data):
             non_pref_panel,
             evidence_checklist,
             citations,
-            LineageDetails(o, "Decision Lineage", "sec-origin-lineage"),
             FeedbackWidget(
                 decision_id=decision_id,
                 decision_type="origin",
             ),
+            LineageDetails(o, "Developer Logs", "sec-origin-lineage"),
             MetadataFooter(model_id, taric_version, decided_at),
             cls="vibe-result-inner animate-in",
         ),
@@ -2774,11 +2815,11 @@ def ValuationState(data):
                 ),
             ),
             regulatory_section,
-            LineageDetails(v, "Decision Lineage", "sec-valuation-lineage"),
             FeedbackWidget(
                 decision_id=decision_id,
                 decision_type="valuation",
             ),
+            LineageDetails(v, "Developer Logs", "sec-valuation-lineage"),
             MetadataFooter(model_id, taric_version, decided_at),
             cls="vibe-result-inner animate-in",
         ),
@@ -2943,8 +2984,6 @@ def render_chat_page(session_id: str = ""):
                         ),
                         cls="vibe-tabs-bar",
                     ),
-                    # Inline carryover prompt (shown when switching tabs with existing classification)
-                    Div(id="inline-prompt-container"),
                     ClassificationContent(),
                     cls="vibe-panel-inner",
                 ),
@@ -3231,13 +3270,46 @@ def render_chat_page(session_id: str = ""):
                 setTimeout(function() { vibeRunPanelFocus('result-content'); }, 50);
             }
 
-            // ---- Inline Carryover Prompt ----
+            // ---- Chat Carryover Prompt ----
+            function vibeReplaceChatHistory(tabKey, afterLoad) {
+                var afterSwap = null;
+                if (afterLoad) {
+                    afterSwap = function(evt) {
+                        if (evt.detail && evt.detail.target && evt.detail.target.id === 'chat-area') {
+                            document.body.removeEventListener('htmx:afterSwap', afterSwap);
+                            var chatArea = document.getElementById('chat-area');
+                            if (chatArea) {
+                                chatArea.scrollTop = chatArea.scrollHeight;
+                                afterLoad(chatArea);
+                            }
+                        }
+                    };
+                    document.body.addEventListener('htmx:afterSwap', afterSwap);
+                }
+                htmx.ajax('GET', '/chat/history?module=' + encodeURIComponent(tabKey), {
+                    target: '#chat-area',
+                    swap: 'outerHTML'
+                });
+            }
+
+            function vibeAppendCarryoverPrompt(tabKey, taricCode, taricDesc) {
+                var existing = document.getElementById('carryover-prompt');
+                if (existing) existing.remove();
+                htmx.ajax('GET', '/chat/carryover-prompt?tab=' + encodeURIComponent(tabKey)
+                    + '&taric=' + encodeURIComponent(taricCode)
+                    + '&desc=' + encodeURIComponent(taricDesc || ''), {
+                    target: '#chat-area',
+                    swap: 'beforeend'
+                });
+                setTimeout(function() {
+                    var chatArea = document.getElementById('chat-area');
+                    if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;
+                }, 100);
+            }
+
             function vibeTabClick(event, btn, tabKey, hxGet, hxTarget, hxSwap, placeholder) {
                 event.preventDefault();
                 event.stopPropagation();
-
-                console.log('[vibeTabClick] tabKey:', tabKey, 'hxGet:', hxGet, 'hxTarget:', hxTarget, 'hxSwap:', hxSwap);
-                console.log('[vibeTabClick] _vibeClassificationReady:', window._vibeClassificationReady);
 
                 // Update active state immediately
                 document.querySelectorAll('.vibe-tab-btn').forEach(function(b) { b.classList.remove('active'); });
@@ -3254,45 +3326,28 @@ def render_chat_page(session_id: str = ""):
                 if (rc) {
                     taricCode = rc.dataset.taricCode || rc.getAttribute('data-taric-code');
                     taricDesc = rc.dataset.taricDesc || rc.getAttribute('data-taric-desc') || '';
-                    console.log('[vibeTabClick] Found TARIC from #result-content:', taricCode, 'desc:', taricDesc);
-                } else {
-                    console.log('[vibeTabClick] No #result-content element found');
                 }
 
-                // Only intercept if a live classification was produced in this page session.
-                var needsPrompt = window._vibeClassificationReady && taricCode && tabKey !== 'classification';
-                console.log('[vibeTabClick] needsPrompt:', needsPrompt);
+                // Prompt whenever the current panel carries a reusable TARIC code.
+                var needsPrompt = taricCode && tabKey !== 'classification';
                 if (needsPrompt) {
-                    // Disable chat input while prompt is active
-                    var chatInput = document.getElementById('user-input');
-                    var sendBtn = document.getElementById('send-trigger');
-                    if (chatInput) {
-                        chatInput.disabled = true;
-                        chatInput.placeholder = chatInput.dataset.awaitingMsg || 'Awaiting selection...';
-                    }
-                    if (sendBtn) sendBtn.disabled = true;
-
-                    // Store data globally for button handlers (HTMX swap will replace container)
                     window._vibeCarryoverData = {
                         destinationTab: tabKey,
                         hxGet: hxGet,
                         hxTarget: hxTarget,
                         hxSwap: hxSwap || 'innerHTML',
-                        taricCode: taricCode
+                        taricCode: taricCode,
+                        taricDesc: taricDesc
                     };
 
-                    // Fetch and show inline prompt via HTMX
-                    htmx.ajax('GET', '/chat/carryover-prompt?tab=' + tabKey + '&taric=' + encodeURIComponent(taricCode) + '&desc=' + encodeURIComponent(taricDesc || ''), {
-                        target: '#inline-prompt-container',
-                        swap: 'innerHTML'
+                    htmx.ajax('GET', hxGet, { target: hxTarget, swap: hxSwap || 'innerHTML' });
+                    vibeReplaceChatHistory(tabKey, function() {
+                        vibeAppendCarryoverPrompt(tabKey, taricCode, taricDesc);
                     });
                 } else {
-                    console.log('[vibeTabClick] Loading tab content via HTMX:', hxGet);
                     htmx.ajax('GET', hxGet, { target: hxTarget, swap: hxSwap || 'innerHTML' });
+                    vibeReplaceChatHistory(tabKey);
                 }
-
-                // Always refresh left chat area with this module's stored history
-                htmx.ajax('GET', '/chat/history?module=' + tabKey, { target: '#chat-area', swap: 'innerHTML' });
             }
 
             function vibeInlineUseExisting() {
@@ -3313,26 +3368,16 @@ def render_chat_page(session_id: str = ""):
                 if (content) {
                     // Show skeleton loader in right panel immediately
                     vibeShowSkeleton();
+                    vibeInlinePromptClose();
 
                     // Post the carry-over message
                     htmx.ajax('POST', '/chat/message?content=' + encodeURIComponent(content) + '&active_tab=' + tabKey, {
                         target: '#chat-area',
                         swap: 'beforeend'
                     });
-                    // Add system context message
-                    var systemMsg = 'System: ' + (tabKey === 'origin' ? 'Origin' : 'Valuation') + ' analysis started for ' + taricCode;
-                    var chatArea = document.getElementById('chat-area');
-                    if (chatArea) {
-                        var msgDiv = document.createElement('div');
-                        msgDiv.className = 'chat-system-message';
-                        msgDiv.textContent = systemMsg;
-                        chatArea.appendChild(msgDiv);
-                        chatArea.scrollTop = chatArea.scrollHeight;
-                    }
                 }
                 // Load the destination tab content into the right panel
                 htmx.ajax('GET', data.hxGet, { target: data.hxTarget, swap: data.hxSwap || 'innerHTML' });
-                vibeInlinePromptClose();
             }
 
             function vibeInlineStartFresh() {
@@ -3340,14 +3385,15 @@ def render_chat_page(session_id: str = ""):
                 if (!data) return;
                 var tabKey = data.destinationTab;
                 // Clear this module's history in DB and refresh left chat area with welcome card
-                htmx.ajax('POST', '/chat/start-fresh?module=' + tabKey, { target: '#chat-area', swap: 'innerHTML' });
+                htmx.ajax('POST', '/chat/start-fresh?module=' + tabKey, { target: '#chat-area', swap: 'outerHTML' });
                 // Load fresh tab content in right panel
                 htmx.ajax('GET', data.hxGet, { target: data.hxTarget, swap: data.hxSwap || 'innerHTML' });
                 vibeInlinePromptClose();
             }
 
             function vibeInlinePromptClose() {
-                document.getElementById('inline-prompt-container').innerHTML = '';
+                var prompt = document.getElementById('carryover-prompt');
+                if (prompt) prompt.remove();
                 var chatInput = document.getElementById('user-input');
                 var sendBtn = document.getElementById('send-trigger');
                 if (chatInput) {

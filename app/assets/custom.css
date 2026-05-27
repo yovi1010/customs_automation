@@ -981,6 +981,63 @@ a.navbar-brand-custom {
     max-width: 75% !important;
 }
 
+.vibe-carryover-bubble {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 16px !important;
+}
+
+.vibe-carryover-text {
+    color: #334155 !important;
+    font-size: 14px !important;
+    line-height: 1.5 !important;
+    margin: 0 !important;
+}
+
+.vibe-carryover-desc {
+    color: #64748B !important;
+    font-size: 14px !important;
+    line-height: 1.5 !important;
+    margin: -8px 0 0 0 !important;
+}
+
+.vibe-carryover-taric {
+    color: #2563EB !important;
+    font-family: "JetBrains Mono", "SF Mono", monospace !important;
+    font-size: 14px !important;
+    font-weight: 700 !important;
+}
+
+.vibe-carryover-actions {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+}
+
+.vibe-carryover-btn {
+    align-items: center !important;
+    border-radius: 6px !important;
+    cursor: pointer !important;
+    display: inline-flex !important;
+    font-size: 14px !important;
+    font-weight: 600 !important;
+    justify-content: center !important;
+    line-height: 1.5 !important;
+    padding: 8px 16px !important;
+}
+
+.vibe-carryover-btn-primary {
+    background: #2563EB !important;
+    border: 1px solid #2563EB !important;
+    color: #FFFFFF !important;
+}
+
+.vibe-carryover-btn-secondary {
+    background: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    color: #334155 !important;
+}
+
 /* Chat Input Container */
 .vibe-input-container {
     padding: 16px !important;
@@ -1817,6 +1874,95 @@ a.navbar-brand-custom {
     border: 1px solid var(--vibe-error-border) !important;
 }
 
+.vibe-low-confidence-alert {
+    background: #FEE2E2 !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    color: #991B1B !important;
+    margin-bottom: 16px !important;
+    padding: 16px !important;
+}
+
+.vibe-low-confidence-heading {
+    align-items: center !important;
+    display: flex !important;
+    gap: 8px !important;
+    margin-bottom: 8px !important;
+}
+
+.vibe-low-confidence-title {
+    color: #991B1B !important;
+    font-size: 14px !important;
+    font-weight: 700 !important;
+    line-height: 1.5 !important;
+}
+
+.vibe-low-confidence-body {
+    color: #991B1B !important;
+    font-size: 14px !important;
+    line-height: 1.5 !important;
+    margin: 0 !important;
+}
+
+.vibe-low-confidence-detail {
+    margin-top: 8px !important;
+}
+
+.vibe-regulatory-summary {
+    background: #FEF9C3 !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    margin-top: 24px !important;
+    padding: 16px !important;
+}
+
+.vibe-regulatory-warning-row {
+    display: grid !important;
+    grid-template-columns: 112px minmax(0, 1fr) !important;
+    gap: 16px !important;
+    padding: 16px 0 !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+}
+
+.vibe-regulatory-warning-row:first-child {
+    padding-top: 0 !important;
+}
+
+.vibe-regulatory-warning-row:last-child {
+    border-bottom: none !important;
+    padding-bottom: 0 !important;
+}
+
+.vibe-regulatory-warning-label {
+    color: #0F172A !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    line-height: 1.5 !important;
+}
+
+.vibe-regulatory-warning-title {
+    color: #0F172A !important;
+    font-size: 14px !important;
+    font-weight: 600 !important;
+    line-height: 1.5 !important;
+    margin-bottom: 8px !important;
+}
+
+.vibe-regulatory-warning-detail {
+    color: #334155 !important;
+    font-size: 14px !important;
+    line-height: 1.5 !important;
+    margin: 0 !important;
+}
+
+.vibe-regulatory-link {
+    color: #2563EB !important;
+    display: inline-flex !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    margin-top: 8px !important;
+}
+
 /* ============================================
    Skeleton Loader (Right Panel)
    ============================================ */
@@ -2478,6 +2624,23 @@ a.navbar-brand-custom {
     overflow-wrap: anywhere !important;
 }
 
+.vibe-developer-logs {
+    border-top: 1px solid #E2E8F0 !important;
+    margin-top: 16px !important;
+    padding-top: 16px !important;
+}
+
+.vibe-developer-logs-summary {
+    align-items: center !important;
+    color: #64748B !important;
+    cursor: pointer !important;
+    display: inline-flex !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    gap: 8px !important;
+    line-height: 1.5 !important;
+}
+
 .vibe-origin-banner {
     background: #FFFFFF !important;
     border: 1px solid #E2E8F0 !important;
@@ -2659,11 +2822,11 @@ a.navbar-brand-custom {
     display: flex !important;
     align-items: center !important;
     gap: 0.5rem !important;
-    background: linear-gradient(135deg, #fffbeb, #fef3c7) !important;
-    border: 1px solid #fde68a !important;
-    border-radius: 0.5rem !important;
-    padding: 0.625rem 1rem !important;
-    margin-bottom: 1rem !important;
+    background: #FEF9C3 !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    padding: 16px !important;
+    margin-bottom: 16px !important;
     font-size: 14px !important;
     color: #854D0E !important;
     line-height: 1.5 !important;

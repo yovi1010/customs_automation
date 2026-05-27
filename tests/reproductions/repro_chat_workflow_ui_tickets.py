@@ -7,8 +7,11 @@ from pathlib import Path
 
 from fasthtml.core import to_xml
 
-from app.pages.chat.fasthtml_routes import ChatMessage, ClassificationState, ValuationState
-
+from app.pages.chat.fasthtml_routes import (
+    ChatMessage,
+    ClassificationState,
+    ValuationState,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 CHAT_ROUTES = ROOT / "app" / "pages" / "chat" / "fasthtml_routes.py"
@@ -57,15 +60,16 @@ def test_view_details_uses_focus_sidebar_action() -> None:
     assert "target === content" in _source(CHAT_ROUTES)
 
 
-def test_user_avatar_is_rendered_after_bubble_without_row_reverse() -> None:
-    """The user avatar should sit to the right of the right-aligned bubble."""
+def test_user_bubble_uses_alignment_without_avatar_or_row_reverse() -> None:
+    """The user bubble should rely on alignment and color, not avatar chrome."""
     html = to_xml(
         ChatMessage({"id": 7, "role": "user", "content": "Cotton shirt", "data": None})
     )
     css = _source(CUSTOM_CSS)
     user_block = _css_block(css, ".vibe-msg-user")
 
-    assert html.index("vibe-user-bubble") < html.index("vibe-avatar")
+    assert "vibe-user-bubble" in html
+    assert "vibe-avatar" not in html
     assert "row-reverse" not in user_block
     assert "gap: 1rem !important;" not in _css_block(css, ".vibe-msg")
     assert "gap: 8px !important;" in _css_block(css, ".vibe-msg")
@@ -85,8 +89,8 @@ def test_input_bar_uses_action_blue_focus_and_slate_attachment_icon() -> None:
     assert "display: inline-flex !important;" in _css_block(css, ".vibe-send-btn")
 
 
-def test_panel_metadata_is_last_in_classification_panel() -> None:
-    """Model/timestamp metadata should be the final panel element."""
+def test_panel_metadata_is_hidden_in_developer_logs_at_panel_bottom() -> None:
+    """Model/timestamp metadata should be hidden behind bottom developer logs."""
     html = to_xml(
         ClassificationState(
             {
@@ -102,8 +106,10 @@ def test_panel_metadata_is_last_in_classification_panel() -> None:
         )
     )
 
-    assert html.rfind("vibe-lineage-footer") > html.rfind("sec-classification-lineage")
-    assert html.rfind("vibe-lineage-footer") > html.rfind("vibe-feedback")
+    assert "vibe-lineage-footer" not in html
+    assert "Developer Logs" in html
+    assert html.rfind("vibe-developer-logs") > html.rfind("vibe-feedback")
+    assert html.rfind("sec-classification-lineage") > html.rfind("vibe-feedback")
 
 
 def test_valuation_amount_column_is_right_aligned_and_decimal_formatted() -> None:
