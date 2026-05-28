@@ -36,6 +36,48 @@ def _render_markdown(text):
     return html
 
 
+def SuggestedActionChips(data):
+    """Render additive suggested chat actions below an assistant bubble.
+
+    Args:
+        data: Serialized AssistantResponse payload.
+
+    Returns:
+        FastHTML action chip row, or ``None`` when no actions are present.
+
+    Raises:
+        None.
+    """
+
+    actions = data.get("suggested_actions") if isinstance(data, dict) else None
+    if not actions:
+        return None
+    chips = []
+    for action in actions[:5]:
+        if not isinstance(action, dict):
+            continue
+        label = action.get("label")
+        message = action.get("message")
+        target_tab = action.get("target_tab", "classification")
+        if not label or not message:
+            continue
+        chips.append(
+            Button(
+                label,
+                type="button",
+                cls="vibe-suggested-action",
+                onclick=(
+                    "vibeSendSuggestedAction("
+                    f"{json.dumps(str(message))}, {json.dumps(str(target_tab))}"
+                    ")"
+                ),
+            )
+        )
+    if not chips:
+        return None
+    return Div(*chips, cls="vibe-suggested-actions")
+
+
 def _parse_reasoning(reasoning_data):
     """Parse classification reasoning into a user-facing narrative.
 
@@ -483,6 +525,7 @@ def ChatMessage(msg):
                     ),
                     cls="vibe-taric-chat-card",
                 ),
+                SuggestedActionChips(data),
             ),
             cls="vibe-msg animate-in slide-in-from-left-4",
             id=f"msg-{msg['id']}",
@@ -505,6 +548,7 @@ def ChatMessage(msg):
             NotStr(_render_markdown(msg["content"])),
             cls="vibe-bubble vibe-assistant-bubble animate-in",
         ),
+        SuggestedActionChips(data),
         cls="vibe-msg animate-in slide-in-from-left-4",
         id=f"msg-{msg['id']}",
     )
@@ -3180,6 +3224,17 @@ def render_chat_page(session_id: str = ""):
             function vibeSubmitSuggestion(content) {
                 var input = document.getElementById('user-input');
                 if (input) input.value = content;
+                vibeSendMessage();
+            }
+
+            function vibeSendSuggestedAction(message, tab) {
+                var input = document.getElementById('user-input');
+                var activeTab = document.getElementById('active-tab');
+                if (activeTab && tab) activeTab.value = tab;
+                if (input) {
+                    input.value = message || '';
+                    vibeAutosizeInput();
+                }
                 vibeSendMessage();
             }
 

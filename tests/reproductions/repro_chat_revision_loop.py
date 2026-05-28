@@ -86,8 +86,8 @@ def test_revision_intent_model_is_available_and_typed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_active_classification_tab_routes_back_and_invalidates_dependents() -> None:
-    """Classification tab input must reach classification after later stages."""
+async def test_active_classification_tab_routes_back_and_confirms_downstream_invalidation() -> None:
+    """Classification tab revisions should pause before clearing downstream state."""
     assistant = CustomsAssistant()
     session_id = assistant.create_session()
     session = assistant.get_session(session_id)
@@ -111,7 +111,26 @@ async def test_active_classification_tab_routes_back_and_invalidates_dependents(
 
     assert response.stage == SessionStage.CLASSIFICATION
     assert response.classification is not None
-    assert response.classification.taric_code == "8523809000"
+    assert response.classification.taric_code == "8523801000"
+    assert response.has_new_result is False
+    assert session.origin is not None
+    assert session.valuation is not None
+    assert session.pending_classification_revision is not None
+    classify.assert_not_awaited()
+
+    with patch.object(assistant.classifier, "classify", new_callable=AsyncMock) as classify:
+        classify.return_value = revised
+        with patch.object(assistant.ecj_search, "search", new_callable=AsyncMock) as ecj:
+            ecj.return_value = []
+            confirmed = await assistant.process_message(
+                session_id,
+                "continue_revision",
+                active_tab="classification",
+            )
+
+    assert confirmed.stage == SessionStage.CLASSIFICATION
+    assert confirmed.classification is not None
+    assert confirmed.classification.taric_code == "8523809000"
     assert session.origin is None
     assert session.valuation is None
     assert classify.await_count == 1

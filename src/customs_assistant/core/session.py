@@ -86,6 +86,50 @@ class CustomsAssistant:
             self._session_locks[session_id] = threading.Lock()
         return session_id
 
+    def ensure_session(self, session_id: str) -> SessionState:
+        """Return a session for an externally owned session ID.
+
+        Args:
+            session_id: HTTP/browser session identifier supplied by the app layer.
+
+        Returns:
+            Existing or newly created session state keyed by ``session_id``.
+
+        Raises:
+            ValueError: If ``session_id`` is empty.
+        """
+
+        if not session_id:
+            raise ValueError("session_id is required")
+        self._cleanup_stale_sessions()
+        with self._lock:
+            session = self.sessions.get(session_id)
+            if session is None:
+                session = SessionState(session_id=session_id)
+                self.sessions[session_id] = session
+                self._session_locks[session_id] = threading.Lock()
+            session.last_accessed = datetime.now()
+            return session
+
+    def clear_session(self, session_id: str) -> None:
+        """Remove one assistant session by ID.
+
+        Args:
+            session_id: HTTP/browser session identifier to clear.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+
+        if not session_id:
+            return
+        with self._lock:
+            self.sessions.pop(session_id, None)
+            self._session_locks.pop(session_id, None)
+
     def get_session(self, session_id: str) -> SessionState | None:
         """Get session by ID."""
         with self._lock:
@@ -116,10 +160,11 @@ class CustomsAssistant:
         Returns:
             AssistantResponse with results and next steps
         """
-        session = self.get_session(session_id)
-        if not session:
+        if not session_id:
             session_id = self.create_session()
             session = self.get_session(session_id)
+        else:
+            session = self.ensure_session(session_id)
 
         with self._lock:
             if session_id not in self._session_locks:

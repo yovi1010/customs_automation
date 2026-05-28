@@ -98,6 +98,62 @@ RevisionDomain: TypeAlias = Literal[
     "valuation",
     "unknown",
 ]
+ClassificationTurnType: TypeAlias = Literal[
+    "product_information",
+    "factual_correction",
+    "disagreement_only",
+    "result_question",
+    "comparison_question",
+    "unsupported_other",
+]
+
+
+class SuggestedAction(BaseModel):
+    """Action chip that can prefill a follow-up chat turn.
+
+    Args:
+        id: Stable action identifier for tests and UI handling.
+        label: User-visible chip label.
+        target_tab: Chat tab the action should route to.
+        message: Prefilled message submitted when the action is selected.
+
+    Returns:
+        A validated action contract for assistant responses.
+
+    Raises:
+        pydantic.ValidationError: If the target tab is outside the supported set.
+    """
+
+    id: str
+    label: str
+    target_tab: Literal["classification", "origin", "valuation"]
+    message: str
+
+
+class ClassificationTurnIntent(BaseModel):
+    """Detected intent for a classification chat turn.
+
+    Args:
+        turn_type: Classification-specific chat behavior to execute.
+        confidence: Intent resolver confidence from 0.0 to 1.0.
+        source: Resolver source used for auditability.
+        referenced_codes: HS/CN/TARIC codes explicitly mentioned by the user.
+        reason: Short resolver explanation safe for developer logs.
+        message: Original message used by the resolver.
+
+    Returns:
+        A validated classification turn intent.
+
+    Raises:
+        pydantic.ValidationError: If enum values are outside the supported contract.
+    """
+
+    turn_type: ClassificationTurnType
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    source: Literal["deterministic", "llm", "fallback"] = "deterministic"
+    referenced_codes: list[str] = Field(default_factory=list)
+    reason: str = ""
+    message: str = ""
 
 
 class RevisionIntent(BaseModel):
@@ -158,6 +214,28 @@ class RevisionOutcome(BaseModel):
     recalculated: bool = False
     label: str = ""
     summary: str = ""
+
+
+class PendingClassificationRevision(BaseModel):
+    """Classification correction waiting for downstream invalidation confirmation.
+
+    Args:
+        message: Correction message to apply after confirmation.
+        image_base64: Optional image supplied with the correction turn.
+        intent: Revision intent captured before pausing.
+        invalidated_domains: Downstream domains that will be cleared on confirmation.
+
+    Returns:
+        A validated pending revision contract stored in session state.
+
+    Raises:
+        pydantic.ValidationError: If nested fields are invalid.
+    """
+
+    message: str
+    image_base64: str | None = None
+    intent: RevisionIntent
+    invalidated_domains: list[RevisionDomain] = Field(default_factory=list)
 
 
 class Citation(BaseModel):
@@ -2450,6 +2528,7 @@ class SessionState(BaseModel):
     last_revision_intent: RevisionIntent | None = None
     last_revision_outcome: RevisionOutcome | None = None
     stale_domains: list[RevisionDomain] = Field(default_factory=list)
+    pending_classification_revision: PendingClassificationRevision | None = None
 
 
 # ============================================================================
@@ -2472,6 +2551,8 @@ class AssistantResponse(BaseModel):
     revision_intent: RevisionIntent | None = None
     revision_outcome: RevisionOutcome | None = None
     stale_domains: list[RevisionDomain] = Field(default_factory=list)
+    classification_turn_intent: ClassificationTurnIntent | None = None
+    suggested_actions: list[SuggestedAction] = Field(default_factory=list)
 
 
 # Resolve forward references — DutyExpression is defined in core.duty_expression
