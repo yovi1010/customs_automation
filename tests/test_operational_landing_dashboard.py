@@ -22,10 +22,14 @@ def test_landing_renders_two_primary_workflow_cards() -> None:
     html = _render_landing_html()
 
     assert "Choose your workflow" in html
+    assert "Import" in html
+    assert "Export" in html
     assert "Guided Classification" in html
     assert "Batch document review" in html
-    assert "Start in chat" in html
-    assert "Open batch review" in html
+    assert "Start Classification" in html
+    assert "Begin Batch Review" in html
+    assert "Import optimized" in html
+    assert "Export mode coming soon" in html
     assert 'href="/chat"' in html
     assert 'href="/batch"' in html
     assert "Operations Dashboard" not in html

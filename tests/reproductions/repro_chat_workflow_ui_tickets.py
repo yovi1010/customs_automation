@@ -155,6 +155,13 @@ def test_navigation_chrome_uses_exact_gap_radius_and_action_blue() -> None:
 
     assert "gap: 8px !important;" in _css_block(css, ".nav-link-custom")
     assert "gap: 8px !important;" in _css_block(css, ".btn-language")
+    assert "height: 34px !important;" in _css_block(css, ".header-actions .nav-item")
+    assert "width: 16px !important;" in _css_block(css, ".header-actions .bi")
+    assert "border-top-color: #64748B !important;" in _css_block(
+        css, ".btn-language.dropdown-toggle::after"
+    )
+    assert "max-width: calc(100vw - 160px) !important;" in css
+    assert ".btn-language span" in css
     new_session = _css_block(css, ".btn-new-session")
     assert "background-color: #2563EB !important;" in new_session
     assert "border-radius: 6px !important;" in new_session
