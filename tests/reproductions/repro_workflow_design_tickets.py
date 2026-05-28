@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fasthtml.core import to_xml
 
@@ -20,6 +20,9 @@ from app.pages.landing.routes import render_landing
 
 ROOT = Path(__file__).resolve().parents[2]
 CUSTOM_CSS = ROOT / "app" / "assets" / "custom.css"
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def _css() -> str:
@@ -46,18 +49,26 @@ def test_landing_note_and_workflow_card_spacing_follow_design() -> None:
 
     assert "Guided Classification" in html
     assert "Chat investigation" not in html
-    assert html.index("Choose your workflow") < html.index(
-        "Note: This algorithm is currently optimized"
-    )
-    assert html.index("Note: This algorithm is currently optimized") < html.index(
-        "Guided Classification"
-    )
+    assert html.index("Choose your workflow") < html.index("Import")
+    assert html.index("Import") < html.index("Guided Classification")
+    assert "Note: This algorithm is currently optimized" not in html
+    assert "Import optimized" in html
+    assert "Export mode coming soon" in html
+    assert 'id="trade-import"' in html
+    assert 'id="trade-export"' in html
     assert "start-work-limitations" not in html
 
     css = html
+    assert "background: #F1F5F9;" in css
+    assert "height: 48px;" in css
+    assert "border-radius: 6px;" in css
+    assert "background: #EFF6FF;" in css
+    assert "color: #2563EB;" in css
+    assert 'content: "";' in css
+    assert ".start-work-session:has(#trade-export:checked)" in css
+    assert "startWorkTradeDirection" in css
     assert "border: 1px solid #E2E8F0;" in css
     assert "padding: 8px 16px;" in css
-    assert "border-radius: 16px;" in css
     assert "color: #64748B;" in css
     assert "margin: 0 0 16px 0;" in css
     assert "margin: 0 0 24px 0;" in css
@@ -123,7 +134,7 @@ def test_right_panel_empty_state_width_and_headers() -> None:
     bg_origin_html = to_xml(OriginState({}))
     set_lang("bg")
     assert "Awaiting details" not in bg_origin_html
-    assert "Очакват се данни" in bg_origin_html
+    assert "Очакват се данни" in bg_origin_html  # noqa: RUF001
 
 
 def test_session_status_dot_uses_design_success_alignment() -> None:

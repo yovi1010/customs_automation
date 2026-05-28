@@ -684,7 +684,20 @@ a.navbar-brand-custom {
 }
 
 .header-actions .nav-item {
+    align-items: center !important;
+    display: flex !important;
+    height: 34px !important;
     margin: 0 !important;
+}
+
+.header-actions .bi {
+    align-items: center !important;
+    display: inline-flex !important;
+    font-size: 16px !important;
+    height: 16px !important;
+    justify-content: center !important;
+    line-height: 1 !important;
+    width: 16px !important;
 }
 
 .header-actions .nav-link-custom,
@@ -721,6 +734,7 @@ a.navbar-brand-custom {
 }
 
 .btn-language.dropdown-toggle::after {
+    border-top-color: #64748B !important;
     margin-left: 0.5rem !important;
     margin-top: 0 !important;
     vertical-align: 0.125em !important;
@@ -745,6 +759,49 @@ a.navbar-brand-custom {
     background-color: var(--vibe-blue-700) !important;
     border-color: var(--vibe-blue-700) !important;
     transform: none !important;
+}
+
+@media (max-width: 767.98px) {
+    header.vibe-header,
+    .navbar-custom,
+    nav.navbar.navbar-custom {
+        padding: 0 16px !important;
+    }
+
+    .navbar-brand-custom,
+    a.navbar-brand-custom {
+        font-size: 1rem !important;
+        max-width: calc(100vw - 160px) !important;
+        white-space: nowrap !important;
+    }
+
+    .header-actions {
+        gap: 8px !important;
+    }
+
+    .header-actions .nav-link-custom,
+    .header-actions .btn-language,
+    .header-actions .btn-new-session {
+        font-size: 0 !important;
+        justify-content: center !important;
+        min-width: 34px !important;
+        padding: 0 !important;
+    }
+
+    .header-actions .nav-link-custom .bi,
+    .header-actions .btn-language .bi,
+    .header-actions .btn-new-session .bi {
+        font-size: 16px !important;
+        margin: 0 !important;
+    }
+
+    .btn-language span {
+        display: none !important;
+    }
+
+    .btn-language.dropdown-toggle::after {
+        margin-left: 4px !important;
+    }
 }
 
 /* ============================================

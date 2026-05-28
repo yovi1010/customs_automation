@@ -79,8 +79,14 @@ def render_landing() -> object:
     return Div(
         Style(_LANDING_CSS),
         Div(
-            _hero_section(),
-            Div(*[_workflow_card(card) for card in workflow_cards], cls="start-work-grid"),
+            Div(
+                _hero_section(),
+                _trade_direction_toggle(),
+                Div(*[_workflow_card(card) for card in workflow_cards], cls="start-work-grid"),
+                cls="start-work-session",
+                id="start-work-session",
+            ),
+            _trade_direction_script(),
             cls="start-work-shell",
         ),
         cls="start-work-page",
@@ -93,8 +99,43 @@ def _hero_section() -> object:
 
     return Section(
         H1(t("landing.choose_title"), cls="start-work-title"),
-        _limitations_notice(),
         cls="start-work-hero",
+    )
+
+
+def _trade_direction_toggle() -> object:
+    """Render the import/export context toggle."""
+
+    return Div(
+        Input(
+            type="radio",
+            id="trade-import",
+            name="trade_direction",
+            value="import",
+            checked=True,
+            cls="start-work-toggle-input",
+        ),
+        Input(
+            type="radio",
+            id="trade-export",
+            name="trade_direction",
+            value="export",
+            cls="start-work-toggle-input",
+        ),
+        Span(cls="start-work-toggle-thumb", aria_hidden="true"),
+        Label(
+            t("landing.trade_import"),
+            fr="trade-import",
+            cls="start-work-toggle-option start-work-toggle-import",
+        ),
+        Label(
+            t("landing.trade_export"),
+            fr="trade-export",
+            cls="start-work-toggle-option start-work-toggle-export",
+        ),
+        role="radiogroup",
+        aria_label=t("landing.trade_direction"),
+        cls="start-work-toggle",
     )
 
 
@@ -119,6 +160,7 @@ def _workflow_card(card: WorkflowCard) -> object:
                 ],
                 cls="start-work-highlights",
             ),
+            _capability_badges(),
             A(
                 Span(card.action),
                 _arrow_icon(),
@@ -131,12 +173,16 @@ def _workflow_card(card: WorkflowCard) -> object:
     )
 
 
-def _limitations_notice() -> object:
-    """Render the import-scope limitations notice."""
+def _capability_badges() -> object:
+    """Render direction-specific capability badges for one workflow card."""
 
     return Div(
-        t("landing.system_limitations_note"),
-        cls="start-work-note-pill",
+        Span(t("landing.import_capability_badge"), cls="start-work-capability-badge start-work-import-badge"),
+        Span(
+            t("landing.export_coming_soon_badge"),
+            cls="start-work-capability-badge start-work-export-badge",
+        ),
+        cls="start-work-capability-row",
     )
 
 
@@ -145,6 +191,54 @@ def _arrow_icon() -> object:
 
     return NotStr(
         """<svg aria-hidden="true" class="start-work-arrow-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></svg>"""
+    )
+
+
+def _trade_direction_script() -> object:
+    """Return the client-side state sync for the context toggle."""
+
+    return Script(
+        """
+(function () {
+    function startWorkTradeDirection() {
+        var session = document.getElementById('start-work-session');
+        if (!session) return;
+
+        var exportToggle = document.getElementById('trade-export');
+        var isExport = Boolean(exportToggle && exportToggle.checked);
+        session.classList.toggle('is-export', isExport);
+
+        session.querySelectorAll('.start-work-cta').forEach(function (cta) {
+            if (isExport) {
+                cta.setAttribute('aria-disabled', 'true');
+                cta.setAttribute('tabindex', '-1');
+            } else {
+                cta.removeAttribute('aria-disabled');
+                cta.removeAttribute('tabindex');
+            }
+        });
+    }
+
+    window.startWorkTradeDirection = startWorkTradeDirection;
+
+    document.addEventListener('change', function (event) {
+        if (event.target && event.target.name === 'trade_direction') {
+            startWorkTradeDirection();
+        }
+    });
+
+    document.addEventListener('click', function (event) {
+        var session = document.getElementById('start-work-session');
+        var target = event.target && event.target.closest ? event.target.closest('.start-work-cta') : null;
+        if (session && target && session.classList.contains('is-export')) {
+            event.preventDefault();
+        }
+    });
+
+    document.addEventListener('DOMContentLoaded', startWorkTradeDirection);
+    startWorkTradeDirection();
+})();
+"""
     )
 
 
@@ -167,7 +261,7 @@ _LANDING_CSS = """
     box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
 }
 .start-work-hero {
-    margin: 0 auto 32px auto;
+    margin: 0 auto 8px auto;
     max-width: 880px;
     padding: 16px 0 0 0;
     text-align: center;
@@ -179,6 +273,60 @@ _LANDING_CSS = """
     letter-spacing: -0.01em;
     line-height: 1.2;
     margin: 0;
+}
+.start-work-toggle {
+    align-items: center;
+    background: #F1F5F9;
+    border: 1px solid #E2E8F0;
+    border-radius: 999px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(104px, 1fr));
+    margin: 8px auto 32px auto;
+    max-width: 280px;
+    padding: 4px;
+    position: relative;
+}
+.start-work-toggle-input {
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+    position: absolute;
+    width: 1px;
+}
+.start-work-toggle-thumb {
+    background: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 999px;
+    bottom: 4px;
+    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+    left: 4px;
+    position: absolute;
+    top: 4px;
+    transition: transform 0.18s ease;
+    width: calc((100% - 8px) / 2);
+}
+#trade-export:checked ~ .start-work-toggle-thumb {
+    transform: translateX(100%);
+}
+.start-work-toggle-input:focus-visible ~ .start-work-toggle-thumb {
+    outline: 2px solid #2563EB;
+    outline-offset: 2px;
+}
+.start-work-toggle-option {
+    color: #64748B;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.2;
+    padding: 8px 16px;
+    position: relative;
+    text-align: center;
+    transition: color 0.15s ease;
+    z-index: 1;
+}
+#trade-import:checked ~ .start-work-toggle-import,
+#trade-export:checked ~ .start-work-toggle-export {
+    color: #0F172A;
 }
 .start-work-grid {
     display: grid;
@@ -192,10 +340,20 @@ _LANDING_CSS = """
     height: 100%;
     transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
 }
+.start-work-session.is-export .start-work-card,
+.start-work-session:has(#trade-export:checked) .start-work-card {
+    opacity: 0.78;
+}
 .start-work-card:hover {
     border-color: #2563EB;
     box-shadow: 0 4px 8px rgba(15, 23, 42, 0.08);
     transform: translateY(-1px);
+}
+.start-work-session.is-export .start-work-card:hover,
+.start-work-session:has(#trade-export:checked) .start-work-card:hover {
+    border-color: #E2E8F0;
+    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+    transform: none;
 }
 .start-work-card-body {
     display: flex;
@@ -212,13 +370,15 @@ _LANDING_CSS = """
 }
 .start-work-icon {
     align-items: center;
+    background: #EFF6FF;
+    border-radius: 6px;
+    color: #2563EB;
     display: inline-flex;
     flex-shrink: 0;
-    font-size: 24px;
-    height: auto;
+    font-size: 22px;
+    height: 48px;
     justify-content: center;
-    width: auto;
-    color: #2563EB;
+    width: 48px;
 }
 .start-work-icon.blue {
     color: #2563EB;
@@ -244,15 +404,59 @@ _LANDING_CSS = """
     margin: 0 0 24px 0;
 }
 .start-work-highlights {
-    color: #334155;
+    color: #64748B;
     display: grid;
     gap: 16px;
     margin: 0 0 32px 0;
-    padding-left: 24px;
+    padding: 0;
+    list-style: none;
 }
 .start-work-highlight-item {
+    align-items: flex-start;
+    display: flex;
     font-size: 14px;
+    gap: 8px;
     line-height: 1.5;
+}
+.start-work-highlight-item::before {
+    border-top: 1px solid #CBD5E1;
+    content: "";
+    flex: 0 0 12px;
+    margin-top: 10px;
+}
+.start-work-capability-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0 0 24px 0;
+}
+.start-work-capability-badge {
+    align-items: center;
+    border-radius: 999px;
+    display: inline-flex;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.2;
+    padding: 4px 8px;
+}
+.start-work-import-badge {
+    background: #EFF6FF;
+    border: 1px solid #BFDBFE;
+    color: #2563EB;
+}
+.start-work-export-badge {
+    background: #FEF9C3;
+    border: 1px solid #FDE68A;
+    color: #854D0E;
+    display: none;
+}
+.start-work-session.is-export .start-work-import-badge,
+.start-work-session:has(#trade-export:checked) .start-work-import-badge {
+    display: none;
+}
+.start-work-session.is-export .start-work-export-badge,
+.start-work-session:has(#trade-export:checked) .start-work-export-badge {
+    display: inline-flex;
 }
 .start-work-cta {
     align-items: center;
@@ -286,17 +490,13 @@ _LANDING_CSS = """
     border-color: #1D4ED8;
     color: #FFFFFF;
 }
-.start-work-note-pill {
-    border: 1px solid #E2E8F0;
-    border-radius: 16px;
-    color: #64748B;
-    display: inline-flex;
-    font-size: 14px;
-    justify-content: center;
-    line-height: 1.5;
-    margin: 16px auto 0 auto;
-    padding: 8px 16px;
-    text-align: center;
+.start-work-session.is-export .start-work-cta,
+.start-work-session:has(#trade-export:checked) .start-work-cta {
+    background: #94A3B8;
+    border-color: #94A3B8;
+    color: #FFFFFF;
+    cursor: not-allowed;
+    pointer-events: none;
 }
 @media (max-width: 992px) {
     .start-work-grid {
@@ -308,7 +508,9 @@ _LANDING_CSS = """
     .start-work-page {
         padding: 24px 16px;
     }
-    .start-work-hero,
+    .start-work-hero {
+        padding: 24px 0 0 0;
+    }
     .start-work-card-body {
         padding: 24px 16px;
     }
@@ -316,7 +518,7 @@ _LANDING_CSS = """
         gap: 8px;
     }
     .start-work-icon {
-        font-size: 24px;
+        font-size: 22px;
     }
 }
 """
