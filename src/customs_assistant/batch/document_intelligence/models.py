@@ -272,6 +272,70 @@ class GoodsLineCandidate(BaseModel):
     requires_confirmation: bool = False
 
 
+class StructuredDocumentLineItem(BaseModel):
+    """LLM-normalized line item extracted from OCR markdown.
+
+    Args:
+        description: Human-readable goods description.
+        quantity: Quantity shown on the document, when present.
+        unit: Quantity unit shown on the document, when present.
+        unit_price: Unit price shown on the document, when present.
+        line_value: Line goods value before document-level tax, when clear.
+        currency: Currency for the line value.
+        origin_country: Origin country explicitly shown for the row.
+        source_excerpt: Short OCR excerpt supporting the row.
+        confidence: Extraction confidence from 0.0 to 1.0.
+    """
+
+    description: str = ""
+    quantity: float | None = None
+    unit: str | None = None
+    unit_price: float | None = None
+    line_value: float | None = None
+    currency: str | None = None
+    origin_country: str | None = None
+    source_excerpt: str = ""
+    confidence: float = Field(default=0.65, ge=0.0, le=1.0)
+
+
+class StructuredDocumentExtraction(BaseModel):
+    """Canonical document fields extracted from OCR markdown by a constrained agent.
+
+    Args:
+        document_type: Customs document family using repository enum values.
+        role: Recommended document role using repository enum values.
+        invoice_number: Invoice or document number.
+        invoice_date: Invoice date as printed or ISO-normalized.
+        seller: Seller/exporter name and address if present.
+        buyer: Buyer/importer/recipient name and address if present.
+        currency: Transaction currency.
+        incoterm: Incoterm code if present.
+        origin_country: Origin country if explicitly stated.
+        goods_value: Net goods/transaction value, including currency when known.
+        invoice_total: Total payable or invoice total, including currency when known.
+        freight_total: Freight/transport amount, including currency when known.
+        line_items: Goods rows found in invoice-like tables.
+        source_notes: Short reviewer-facing notes about ambiguity.
+        confidence: Overall extraction confidence from 0.0 to 1.0.
+    """
+
+    document_type: DocumentType = DocumentType.UNKNOWN
+    role: DocumentRole = DocumentRole.UNKNOWN
+    invoice_number: str | None = None
+    invoice_date: str | None = None
+    seller: str | None = None
+    buyer: str | None = None
+    currency: str | None = None
+    incoterm: str | None = None
+    origin_country: str | None = None
+    goods_value: str | None = None
+    invoice_total: str | None = None
+    freight_total: str | None = None
+    line_items: list[StructuredDocumentLineItem] = Field(default_factory=list)
+    source_notes: list[str] = Field(default_factory=list)
+    confidence: float = Field(default=0.65, ge=0.0, le=1.0)
+
+
 class OcrTableRow(BaseModel):
     """One normalized OCR table row used for deterministic line extraction.
 

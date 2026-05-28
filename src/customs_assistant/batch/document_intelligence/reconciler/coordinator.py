@@ -321,6 +321,10 @@ class DocumentReconciler(
         "renminbi": "CNY",
         "yen": "JPY",
         "indian rupee": "INR",
+        "лв": "BGN",
+        "лв.": "BGN",
+        "лев": "BGN",
+        "лева": "BGN",
     }
     _AMBIGUOUS_UNPAIRED_CURRENCY_CODES = {
         "ALL",

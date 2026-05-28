@@ -273,7 +273,7 @@ SIGNAL_DICTIONARIES: dict[SupportedLanguageCode, SignalLanguagePack] = {
     "bg": _pack(
         "bg",
         invoice_heading=("фактура", "търговска фактура", "данъчна фактура"),
-        invoice_number_label=("номер на фактура", "фактура №", "фактура No", "фактура номер"),
+        invoice_number_label=("номер на фактура", "фактура №", "фактура No", "фактура номер", "№"),
         invoice_date_label=("дата на фактура", "дата"),
         party_labels=_party(
             seller=("продавач", "доставчик", "издател"),
@@ -285,12 +285,12 @@ SIGNAL_DICTIONARIES: dict[SupportedLanguageCode, SignalLanguagePack] = {
             carrier=("превозвач", "спедитор"),
         ),
         total_labels=("обща сума", "общо", "сума за плащане", "крайна сума"),
-        goods_value_labels=("стойност на стоките", "стойност", "единична цена", "сума"),
+        goods_value_labels=("стойност на сделката", "данъчна основа", "стойност на стоките", "стойност"),
         line_item_headers=_line_headers(
-            description=("описание", "описание на стоката", "стока", "продукт"),
-            quantity=("количество", "брой"),
-            unit_price=("единична цена", "цена за единица"),
-            total_price=("обща цена", "сума", "стойност"),
+            description=("описание", "описание на стоката", "наименование", "стока", "продукт"),
+            quantity=("количество", "кол-во", "кол во", "брой"),
+            unit_price=("единична цена", "цена за единица", "цена"),
+            total_price=("обща цена", "обща стойност", "сума", "стойност"),
             net_weight=("нето тегло", "нетно тегло"),
             gross_weight=("бруто тегло", "общо тегло"),
         ),
@@ -323,7 +323,7 @@ SIGNAL_DICTIONARIES: dict[SupportedLanguageCode, SignalLanguagePack] = {
         invoice_date_label=("invoice date", "date of invoice"),
         party_labels=_party(
             seller=("seller", "sold by", "supplier", "vendor"),
-            buyer=("buyer", "sold to", "bill to", "customer", "invoice to"),
+            buyer=("buyer", "sold to", "bill to party", "bill to", "customer", "invoice to"),
             exporter=("exporter",),
             importer=("importer",),
             consignee=("consignee",),
@@ -386,7 +386,7 @@ SIGNAL_DICTIONARIES: dict[SupportedLanguageCode, SignalLanguagePack] = {
         "de",
         invoice_heading=("rechnung", "handelsrechnung", "commercial invoice"),
         invoice_number_label=("rechnungsnummer", "rechnung nr", "rechnung no", "belegnummer"),
-        invoice_date_label=("rechnungsdatum", "rechnung datum", "datum"),
+        invoice_date_label=("rechnungsdatum", "rechnung datum", "belegdatum", "datum"),
         party_labels=_party(
             seller=("verkäufer", "lieferant"),
             buyer=("käufer", "kunde", "rechnungsempfänger"),

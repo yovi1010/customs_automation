@@ -285,13 +285,6 @@ class ReconcilerClassificationMixin:
             title = "Bill of lading"
             matched_alias = bill_match.alias if bill_match else None
             matched_span = (bill_match.start, bill_match.end) if bill_match else None
-        elif has_cmr:
-            document_type = DocumentType.CMR
-            role = DocumentRole.SUPPORTING_TRANSPORT
-            confidence = fixed_document_confidence(document_type)
-            title = "CMR"
-            matched_alias = cmr_match.alias if cmr_match else None
-            matched_span = (cmr_match.start, cmr_match.end) if cmr_match else None
         elif has_air_waybill:
             document_type = DocumentType.AIR_WAYBILL
             role = DocumentRole.SUPPORTING_TRANSPORT
@@ -315,6 +308,13 @@ class ReconcilerClassificationMixin:
             title = "Freight invoice"
             matched_alias = freight_match.alias if freight_match else None
             matched_span = (freight_match.start, freight_match.end) if freight_match else None
+        elif has_cmr:
+            document_type = DocumentType.CMR
+            role = DocumentRole.SUPPORTING_TRANSPORT
+            confidence = fixed_document_confidence(document_type)
+            title = "CMR"
+            matched_alias = cmr_match.alias if cmr_match else None
+            matched_span = (cmr_match.start, cmr_match.end) if cmr_match else None
         elif has_commercial_invoice:
             document_type = DocumentType.COMMERCIAL_INVOICE
             role = DocumentRole.PRIMARY_GOODS_INVOICE

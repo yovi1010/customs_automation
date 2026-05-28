@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -232,7 +233,13 @@ def _ocr_document_selector_contract() -> None:
     assert "Document 1 of 12" in html
     assert "verification-toolbar" not in html
     assert "verify-context-strip" not in html
-    assert "vibe-verify-prev-next" in html
+    assert "vibe-verify-prev-next" not in html
+    assert "Text Only" not in html
+    assert "Confirm Document 1" in html
+    assert all(
+        'type="button"' in button
+        for button in re.findall(r'<button[^>]*class="seg-btn[^"]*"[^>]*>', html)
+    )
     assert "vibe-verify-sticky-header" in html
     assert "vibe-doc-evidence-origin-settings" not in html
     assert "batch-origin-controls" not in html
@@ -249,6 +256,10 @@ def _ocr_fallback_and_warning_contract() -> None:
     assert "vibe-doc-evidence-card warning" in warning_html
     assert "View OCR Warnings" in warning_html
     assert "vibe-ocr-warning-accordion" in warning_html
+    assert "Formatting altered during extraction. Please double-check table values." in warning_html
+    assert "Column alignment may be shifted. Verify that amounts match their descriptions." in warning_html
+    assert "HTML or markup artifacts" not in warning_html
+    assert "Broken closing tags" not in warning_html
 
 
 def _ocr_goods_candidate_cards_contract() -> None:
@@ -263,7 +274,9 @@ def _ocr_goods_candidate_cards_contract() -> None:
     css = CUSTOM_CSS.read_text(encoding="utf-8")
 
     assert 'type="radio"' not in html
-    assert "vibe-doc-candidate-card editable" in html
+    assert "vibe-doc-line-grid" in html
+    assert "vibe-doc-line-grid-row" in html
+    assert "vibe-doc-line-source-detail" in html
     assert 'name="field_goods_candidate_1"' in html
     assert 'name="field_goods_candidate_1_value"' in html
     assert 'name="field_document_type"' in html
@@ -276,7 +289,10 @@ def _ocr_goods_candidate_cards_contract() -> None:
     assert 'role="checkbox"' not in html
     assert 'aria-checked="true"' not in html
     assert "+ Add Line Item" in html
-    assert ".vibe-doc-candidate-input" in css
+    assert ".vibe-doc-line-input" in css
+    assert ".vibe-doc-line-grid" in css
+    assert "flex-shrink: 0 !important;" in css
+    assert "border-left: 3px solid #FACC15" not in css
     assert ".vibe-doc-add-line-item" in css
     assert ".vibe-doc-remove-line-item" in css
     assert "color: #2563EB !important;" in css
@@ -286,6 +302,8 @@ def _ocr_verify_css_contract() -> None:
     css = CUSTOM_CSS.read_text(encoding="utf-8")
 
     assert ".vibe-verify-sticky-header" in css
+    assert ".vibe-verify-sticky-header .vibe-btn-action" in css
+    assert "width: auto !important;" in css
     assert "position: sticky !important;" in css
     assert "border-bottom: 1px solid #E2E8F0 !important;" in css
     assert ".verification-toolbar" in css
@@ -301,7 +319,7 @@ def _ocr_verify_css_contract() -> None:
     assert "font-weight: 500 !important;" in css
     assert ".ocr-markdown-preview" in css
     assert "font-size: 12px !important;" in css
-    assert ".verification-review-panels.text-only .verification-text-only-panel" in css
+    assert ".vibe-ocr-source-drawer" in css
     assert ".vibe-doc-evidence-select:focus" in css
 
 
@@ -325,10 +343,18 @@ def _ocr_verify_interaction_contract() -> None:
     assert "vibe-doc-evidence-origin-settings" not in html
     assert "vibe-doc-evidence-origin-settings" not in panel_html
     assert "verification-review-panels" in panel_html
-    assert "verification-text-only-panel" in panel_html
-    assert "document.getElementById('vibe-verify-prev-btn')" in main_source
-    assert "prevBtn.setAttribute('data-target-id', prevOption.value)" in main_source
-    assert "nextBtn.setAttribute('data-target-id', nextOption.value)" in main_source
+    assert "vibe-ocr-source-drawer" in panel_html
+    assert all(
+        'type="button"' in button
+        for button in re.findall(r'<button[^>]*class="seg-btn[^"]*"[^>]*>', panel_html)
+    )
+    assert "document.getElementById('vibe-verify-prev-btn')" not in main_source
+    assert "prevBtn.setAttribute('data-target-id', prevOption.value)" not in main_source
+    assert "nextBtn.setAttribute('data-target-id', nextOption.value)" not in main_source
+    assert "window.handleBatchOcrReviewSubmit" in main_source
+    assert "window.setBatchOcrConfirmBusy(true)" in main_source
+    assert "window.setBatchOcrConfirmBusy(false)" in main_source
+    assert "button && button.disabled" in main_source
     assert "target: '#verification-review-panels'" in main_source
 
 
@@ -386,7 +412,7 @@ def _css_design_contract() -> None:
     assert "background: #DCFCE7 !important;" in css
     assert "color: #166534 !important;" in css
     assert ".vibe-ocr-warning-accordion" in css
-    assert "background: #FFFBEB !important;" in css
+    assert "background: #FEF9C3 !important;" in css
     assert ".vibe-batch-detail-panel .vibe-accordion-item" in css
     assert ".ag-grid-container .ag-theme-alpine .ag-header-cell-text" in css
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from fasthtml.core import to_xml
@@ -14,6 +15,7 @@ from app.pages.batch.fasthtml_routes import (
     OcrVerificationPanel,
     VerifyContextStrip,
 )
+from customs_assistant.batch.ocr import OcrResult
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 
@@ -44,8 +46,8 @@ def test_ocr_verification_does_not_nest_batch_view_and_submits_active_document(m
     assert 'id="batch-view"' not in html
     assert 'hx-target="#batch-view"' in html
     assert 'hx-swap="innerHTML"' in html
-    assert "#document-file-id" in html
-    assert "[name='ocr_text_raw']" in html
+    assert 'id="document-file-id"' in html
+    assert 'name="ocr_text_raw"' in html
     assert "vibe-doc-evidence-origin-settings" not in html
     assert "batch-origin-controls" not in html
 
@@ -120,7 +122,7 @@ def test_verification_layout_keeps_document_panes_tall_and_page_scrollable() -> 
     assert ".batch-container:has(.verification-container) #batch-view" in css
     assert "overflow: visible !important;" in css
     assert "min-height: clamp(420px, 58dvh, 640px) !important;" in css
-    assert ".verification-review-panels.text-only .verification-text-only-panel" in css
+    assert ".vibe-ocr-source-drawer" in css
     assert ".verification-origin-controls #batch-origin-auto-copy" not in css
     assert ".pdf-viewer-wrapper" in css and "width: 100% !important;" in css
 
@@ -133,3 +135,72 @@ def test_post_confirm_handoff_does_not_render_empty_trampoline() -> None:
     assert 'Template(WorkflowHeader("review"))' in main_source
     assert main_source.count("return ProgressiveReviewTable(job_id, job)") >= 2
     assert 'hx_get=f"/batch/review/{job_id}"' not in main_source
+
+
+def test_verify_ocr_populates_from_batch_extractor(monkeypatch) -> None:
+    """OCR verify should use the batch extractor, not valuation ingestion."""
+
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+    import app.main as app_main
+
+    class ExplodingValuationIngestion:
+        """Old valuation OCR path must not be reached."""
+
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            raise ValueError("MISTRAL_API_KEY required")
+
+    class PreviewExtractor:
+        """Stable OCR preview extractor for route coverage."""
+
+        async def extract_ocr_preview_result(
+            self,
+            content: bytes,
+            file_type: str,
+            mime_type: str | None = None,
+        ) -> OcrResult:
+            assert content == b"%PDF-1.4\nfixture"
+            assert file_type == "pdf"
+            assert mime_type == "application/pdf"
+            return OcrResult(
+                text="COMMERCIAL INVOICE\nInvoice Number: INV-42",
+                source="mistral_ocr",
+                provider="mistral",
+                success=True,
+                attempts=1,
+                pages=1,
+                page_texts=["COMMERCIAL INVOICE\nInvoice Number: INV-42"],
+            )
+
+    row = {
+        "id": 4242,
+        "filename": "invoice.pdf",
+        "content": b"%PDF-1.4\nfixture",
+        "mime_type": "application/pdf",
+    }
+    app_main._ocr_cache.pop(4242, None)
+    app_main._triage_cache.pop(4242, None)
+    app_main._session_file_map.pop(4242, None)
+    triage_calls: list[list[str] | None] = []
+
+    async def fake_triage(
+        _row: object,
+        _text_data: str,
+        per_page_texts: list[str] | None,
+        _session_id: str,
+    ) -> None:
+        triage_calls.append(per_page_texts)
+
+    monkeypatch.setattr(app_main, "DocumentExtractor", PreviewExtractor)
+    monkeypatch.setattr(app_main, "_triage_ocr_text_for_file", fake_triage)
+    monkeypatch.setattr(
+        "customs_assistant.valuation.ingestion.DocumentIngestion",
+        ExplodingValuationIngestion,
+    )
+
+    text = asyncio.run(app_main._ocr_and_triage_batch_file(row, "ocr-state"))
+
+    assert text == "COMMERCIAL INVOICE\nInvoice Number: INV-42"
+    assert app_main._ocr_cache[4242] == text
+    assert triage_calls == [["COMMERCIAL INVOICE\nInvoice Number: INV-42"]]

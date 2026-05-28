@@ -90,6 +90,7 @@ class OcrResult(BaseModel):
         provider: Provider or library that produced the result.
         attempts: Number of OCR attempts made.
         pages: Number of pages represented when known.
+        page_texts: OCR text split per page when the provider exposes it.
     """
 
     text: str = ""
@@ -99,6 +100,7 @@ class OcrResult(BaseModel):
     provider: str = ""
     attempts: int = Field(default=0, ge=0)
     pages: int | None = Field(default=None, ge=0)
+    page_texts: list[str] = Field(default_factory=list)
 
 
 class DocumentExtractor:
@@ -193,6 +195,54 @@ class DocumentExtractor:
                 error=f"pdf_extraction_failed: {type(e).__name__}",
                 attempts=1,
             )
+
+    def _mistral_ocr_document_payload(
+        self,
+        content: bytes,
+        file_type: str,
+        mime_type: str | None = None,
+    ) -> dict[str, object]:
+        """Create a Mistral OCR document payload for a PDF or image."""
+
+        normalized_type = file_type.lower().lstrip(".")
+        b64_content = base64.b64encode(content).decode("utf-8")
+        if normalized_type == "pdf":
+            return {
+                "type": "document_url",
+                "document_url": f"data:application/pdf;base64,{b64_content}",
+            }
+        if normalized_type in {"png", "jpg", "jpeg"}:
+            detected_mime = mime_type or (
+                "image/png" if normalized_type == "png" else "image/jpeg"
+            )
+            return {
+                "type": "image_url",
+                "image_url": {"url": f"data:{detected_mime};base64,{b64_content}"},
+            }
+        raise ValueError(f"Unsupported OCR file type: {file_type}")
+
+    def _page_markdown_with_tables(self, page: object) -> str:
+        """Return page markdown with Mistral table placeholders replaced."""
+
+        header = getattr(page, "header", None) or ""
+        footer = getattr(page, "footer", None) or ""
+        page_md = f"{header}\n\n{page.markdown}" if header else str(page.markdown)
+        if footer:
+            page_md = f"{page_md}\n\n{footer}"
+
+        for table in getattr(page, "tables", []) or []:
+            table_id = str(getattr(table, "id", "") or "")
+            table_content = str(getattr(table, "content", "") or "")
+            if not table_id or not table_content:
+                continue
+            placeholder = f"[{table_id}]({table_id})"
+            replacement = (
+                f"\n\n<!-- TABLE: {table_id} -->\n"
+                f"{table_content}\n"
+                f"<!-- END TABLE -->\n\n"
+            )
+            page_md = page_md.replace(placeholder, replacement)
+        return page_md
 
     def _extract_excel_text(self, content: bytes) -> str:
         """Extract text from Excel bytes as CSV-like format. Reads all sheets."""
@@ -740,12 +790,16 @@ class DocumentExtractor:
         self,
         content: bytes,
         max_retries: int = 3,
+        file_type: str = "pdf",
+        mime_type: str | None = None,
     ) -> OcrResult:
         """Extract text from PDF using Mistral OCR with structured errors.
 
         Args:
-            content: PDF file bytes.
+            content: PDF or image file bytes.
             max_retries: Maximum attempts for transient provider failures.
+            file_type: Lowercase file extension, such as pdf, png, jpg, or jpeg.
+            mime_type: Stored upload MIME type when available.
 
         Returns:
             OCR result with extracted text or a structured error code.
@@ -777,28 +831,25 @@ class DocumentExtractor:
 
         last_exception: Exception | None = None
         client = client_factory(api_key=api_key)
-        b64_content = base64.b64encode(content).decode("utf-8")
+        document = self._mistral_ocr_document_payload(content, file_type, mime_type)
         for attempt in range(max_retries):
             try:
-                # Use data URI for file content
                 response = await client.ocr.process_async(
-                    document={"type": "document_url", "document_url": f"data:application/pdf;base64,{b64_content}"},
+                    document=document,
                     model="mistral-ocr-latest",
+                    table_format="html",
+                    include_image_base64=False,
                     extract_header=True,
                     extract_footer=True,
                 )
 
                 # Combine pages (include header/footer extracted by Mistral)
-                full_text: list[str] = []
-                for page in response.pages:
-                    header = getattr(page, "header", None) or ""
-                    footer = getattr(page, "footer", None) or ""
-                    page_md = f"{header}\n\n{page.markdown}" if header else page.markdown
-                    if footer:
-                        page_md = f"{page_md}\n\n{footer}"
-                    full_text.append(page_md)
+                pages = list(getattr(response, "pages", []) or [])
+                page_texts = [self._page_markdown_with_tables(page) for page in pages]
+                text = "\n\n".join(page_texts)
+                usage = getattr(response, "usage_info", None)
+                pages_processed = getattr(usage, "pages_processed", len(pages))
 
-                text = "\n\n".join(full_text)
                 if not text.strip():
                     return OcrResult(
                         source="mistral_ocr",
@@ -806,7 +857,7 @@ class DocumentExtractor:
                         success=False,
                         error="no_text_extracted",
                         attempts=attempt + 1,
-                        pages=len(response.pages),
+                        pages=pages_processed,
                     )
                 return OcrResult(
                     text=text,
@@ -814,7 +865,8 @@ class DocumentExtractor:
                     provider="mistral",
                     success=True,
                     attempts=attempt + 1,
-                    pages=len(response.pages),
+                    pages=pages_processed,
+                    page_texts=page_texts,
                 )
 
             except Exception as e:
@@ -859,6 +911,67 @@ class DocumentExtractor:
             success=False,
             error="mistral_ocr_failed",
             attempts=max_retries,
+        )
+
+    async def extract_ocr_preview_result(
+        self,
+        content: bytes,
+        file_type: str,
+        mime_type: str | None = None,
+    ) -> OcrResult:
+        """Extract readable OCR markdown for the human verification screen.
+
+        Args:
+            content: Uploaded file bytes.
+            file_type: Lowercase file extension, such as pdf, png, jpg, or jpeg.
+            mime_type: Stored upload MIME type when available.
+
+        Returns:
+            OCR result containing provider markdown, local PDF text fallback, or
+            structured failure metadata for the UI.
+        """
+
+        normalized_type = file_type.lower().lstrip(".")
+        if normalized_type == "pdf":
+            mistral_result = await self._extract_with_mistral_ocr_result(
+                content,
+                file_type=normalized_type,
+                mime_type=mime_type,
+            )
+            if mistral_result.success and mistral_result.text.strip():
+                return mistral_result
+
+            local_result = self._extract_pdf_text_result(content)
+            if local_result.success and local_result.text.strip():
+                return local_result
+
+            return OcrResult(
+                source=mistral_result.source or local_result.source or "ocr_preview",
+                provider=mistral_result.provider or local_result.provider,
+                success=False,
+                error="; ".join(
+                    error
+                    for error in [mistral_result.error, local_result.error]
+                    if error
+                )
+                or "no_text_extracted",
+                attempts=mistral_result.attempts + local_result.attempts,
+                pages=mistral_result.pages or local_result.pages,
+            )
+
+        if normalized_type in {"png", "jpg", "jpeg"}:
+            return await self._extract_with_mistral_ocr_result(
+                content,
+                file_type=normalized_type,
+                mime_type=mime_type,
+            )
+
+        return OcrResult(
+            source="ocr_preview",
+            provider="",
+            success=False,
+            error=f"unsupported_file_type:{normalized_type or 'unknown'}",
+            attempts=0,
         )
 
     async def extract_items(

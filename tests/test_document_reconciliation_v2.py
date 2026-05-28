@@ -51,6 +51,38 @@ VEHICLE_ORIGINAL_INVOICE_OCR_AMBIGUOUS_VIN_TEXT = VEHICLE_ORIGINAL_INVOICE_TEXT.
     "3FA6POLU4HR371331",
 )
 
+VEHICLE_ORIGINAL_INVOICE_MULTILINE_PARTY_TEXT = """
+Bill to Party
+REBEL IMPEX
+1 Belmeken Str, apt. 15
+Contact: Daniel Angelov
+Tel: +359889557908
+BULSTAT: 205472494
+Ship to Party
+REBEL IMPEX
+1 Belmeken Str, apt. 15
+Contact: Daniel Angelov
+Tel: +359889557908
+BULSTAT: 205472494
+SELLER:
+9378-6135 QUEBEC INC
+4880 rue Berthlaume
+Pierrefonds, QC H9J3R9
+Invoice Number : RA-E19061103
+Invoice Date : 11.06.2019
+Container N : GLDU7337000
+Terms of Delivery : CIF Burgas
+Payment Terms : BL+150
+ORIGINAL INVOICE
+N Make Model Year VIN Details Amount CAD
+1 Ford Fusion 2017 3FA6POLU4HR371331 Accidented Vehicle for Export 2,100.00
+2 Chevrolet Volt 2016 1G1RA6S53GU124758 Accidented Vehicle for Export 2,600.00
+3 Can-Am Maverick 2017 3JBPVAP22HJ000513 Accidented Vehicle for Export 1,900.00
+4 Jeep Wrangler 2015 1C4AJWAG9FL758474 Accidented Vehicle for Export 2,500.00
+Subtotal 9,100.00
+Invoice Total, CAD 9,100.00
+"""
+
 BG_INVOICE_TEXT = """
 Фактура
 Номер на фактура: BG-1001
@@ -107,6 +139,36 @@ def test_reconciler_classifies_original_invoice_vehicle_table():
     assert bundle.declaration_facts.invoice.total_amount.value == "9,100.00 CAD"
     assert bundle.declaration_facts.transport.container_number is not None
     assert bundle.declaration_facts.transport.container_number.value == "GLDU7337000"
+    assert bundle.declaration_facts.parties.seller is not None
+    assert bundle.declaration_facts.parties.seller.value.startswith("9378-6135 QUEBEC INC")
+    assert bundle.declaration_facts.parties.buyer is not None
+    assert bundle.declaration_facts.parties.buyer.value.startswith("REBEL IMPEX")
+    assert not str(bundle.declaration_facts.parties.buyer.value).startswith("Party ")
+
+
+def test_reconciler_extracts_multiline_invoice_parties_from_mistral_ocr():
+    """Mistral OCR often emits party labels and party values on separate lines."""
+
+    reconciler = DocumentReconciler()
+
+    bundle = reconciler.reconcile_text(
+        VEHICLE_ORIGINAL_INVOICE_MULTILINE_PARTY_TEXT,
+        filename="inv_1.pdf",
+        source_type="mistral_ocr",
+    )
+
+    assert bundle.declaration_facts.parties.seller is not None
+    assert bundle.declaration_facts.parties.seller.value == (
+        "9378-6135 QUEBEC INC 4880 rue Berthlaume Pierrefonds, QC H9J3R9"
+    )
+    assert bundle.declaration_facts.parties.buyer is not None
+    assert bundle.declaration_facts.parties.buyer.value == (
+        "REBEL IMPEX 1 Belmeken Str, apt. 15 Contact: Daniel Angelov "
+        "Tel: +359889557908 BULSTAT: 205472494"
+    )
+    assert len(bundle.goods_candidates) == 4
+    assert bundle.declaration_facts.invoice.total_amount is not None
+    assert bundle.declaration_facts.invoice.total_amount.value == "9,100.00 CAD"
 
 
 def test_reconciler_extracts_bulgarian_invoice_declaration_facts():
@@ -209,6 +271,74 @@ def test_reconciler_extracts_goods_candidate_without_freight_value():
     assert candidate.requires_confirmation is True
     assert "Commercial invoice value missing" in " ".join(candidate.missing_information)
     assert candidate.provenance[0].excerpt.startswith("Produkt")
+
+
+def test_reconciler_ignores_cmr_footer_when_rechnung_has_freight_signals():
+    """Freight invoices often mention CMR only in legal footer text."""
+
+    reconciler = DocumentReconciler()
+    text = FREIGHT_INVOICE_TEXT + (
+        "\nFür Beförderungsleistungen im internationalen Straßenverkehr die CMR."
+    )
+
+    bundle = reconciler.reconcile_text(text, filename="inv_4.pdf")
+
+    assert bundle.documents[0].document_type == DocumentType.FREIGHT_INVOICE
+    assert bundle.documents[0].role == DocumentRole.SUPPORTING_TRANSPORT
+
+
+def test_reconciler_extracts_invoice_header_table_number_and_date():
+    """Mistral OCR can emit German invoice header labels and values as two rows."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        # RECHNUNG
+        <table><tr><td>Belegnummer</td><td>Kundennummer</td><td>Belegdatum</td></tr>
+        <tr><td>6041962</td><td>2102140</td><td>12.03.2019</td></tr></table>
+        Fracht 1.850,00 EUR
+        """,
+        filename="inv_4.pdf",
+    )
+
+    assert bundle.declaration_facts.invoice.invoice_number is not None
+    assert bundle.declaration_facts.invoice.invoice_number.value == "6041962"
+    assert bundle.declaration_facts.invoice.invoice_date is not None
+    assert bundle.declaration_facts.invoice.invoice_date.value["parsed_date"] == "2019-03-12"
+
+
+def test_reconciler_extracts_bulgarian_factura_table_rows_and_totals():
+    """Bulgarian e-invoice table headers should populate the review grid."""
+
+    bundle = DocumentReconciler().reconcile_text(
+        """
+        # ФАКТУРА
+        № 0000000051
+        от дата: 26/02/2017 г.
+        Получател:
+        Фирма 3
+        Фирма издател:
+        Демо Архив поинт
+        <table><tr><th>№</th><th>Код</th><th>Наименование</th><th>МЕ</th><th>Кол-во</th><th>Цена</th><th>Стойност</th><th>ДДС %</th><th>Стойност ДДС</th><th>Обща стойност</th></tr><tr><td>1</td><td>001</td><td>Артикул 1</td><td>бр</td><td>4.00</td><td>650.00</td><td>2340.00</td><td>20.00</td><td>468.00</td><td>2808.00</td></tr><tr><td>2</td><td>004</td><td>Артикул 4</td><td>бр</td><td>1.00</td><td>120.00</td><td>120.00</td><td>20.00</td><td>24.00</td><td>144.00</td></tr></table>
+        Стойност на сделката: 2460.00
+        Сума за плащане: 2952.00
+        словом: две хиляди деветстотин петдесет и два лева
+        """,
+        filename="faktura.png",
+    )
+
+    assert bundle.declaration_facts.invoice.invoice_number is not None
+    assert bundle.declaration_facts.invoice.invoice_number.value == "0000000051"
+    assert bundle.declaration_facts.currencies.transaction_currency is not None
+    assert bundle.declaration_facts.currencies.transaction_currency.value == "BGN"
+    assert bundle.declaration_facts.invoice.goods_value is not None
+    assert bundle.declaration_facts.invoice.goods_value.value == "2460.00 BGN"
+    assert bundle.declaration_facts.invoice.total_amount is not None
+    assert bundle.declaration_facts.invoice.total_amount.value == "2952.00 BGN"
+    assert len(bundle.goods_candidates) == 2
+    assert bundle.goods_candidates[0].description == "Артикул 1"
+    assert bundle.goods_candidates[0].quantity == 4.0
+    assert bundle.goods_candidates[0].unit == "бр"
+    assert bundle.goods_candidates[0].value == 2340.0
 
 
 def test_reconciler_separates_freight_amounts_from_goods_value():
@@ -367,7 +497,7 @@ def test_document_evidence_panel_renders_review_contract():
         DocumentEvidencePanel(FREIGHT_INVOICE_TEXT, filename="inv_4.pdf")
     ).lower()
 
-    assert "evidence review" in html
+    assert "verify data" in html
     assert "freight invoice" in html
     assert "supporting transport" in html
     assert "zitrusfrüchte" in html
@@ -379,8 +509,8 @@ def test_document_evidence_panel_renders_review_contract():
     assert "commercial invoice value missing" in html
     assert "field_goods_candidate_1" in html
     assert "field_goods_candidate_1_decision" in html
-    assert "vibe-doc-candidate-card" in html
-    assert "editable" in html
+    assert "vibe-doc-line-grid" in html
+    assert "vibe-doc-line-grid-row" in html
 
 
 def test_document_evidence_panel_renders_original_invoice_as_invoice():
@@ -394,7 +524,7 @@ def test_document_evidence_panel_renders_original_invoice_as_invoice():
     assert "commercial invoice" in html
     assert "primary goods invoice" in html
     assert "ford fusion 2017 accidented vehicle for export" in html
-    assert "2100.0 cad" in html
+    assert "2,100.00 cad" in html
     assert "unknown document" not in html
 
 
@@ -411,9 +541,9 @@ def test_document_evidence_panel_keeps_vehicle_row_with_ocr_ambiguous_vin():
         )
     ).lower()
 
-    assert html.count("vibe-doc-candidate-card editable") == 4
+    assert html.count("vibe-doc-line-grid-row") == 4
     assert "ford fusion 2017 accidented vehicle for export" in html
-    assert "2100.0 cad" in html
+    assert "2,100.00 cad" in html
 
 
 def test_ocr_text_panel_refreshes_document_evidence_after_edits():

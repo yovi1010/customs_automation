@@ -97,6 +97,7 @@ class ShipmentFactExtractorMixin:
 
         bundle = DeclarationFactBundle()
         applied_language_codes = normalize_language_codes(language_codes or ["en"])
+        currency_hint = self._currency_from_text(normalized_text)
         for line_number, line in enumerate(normalized_text.splitlines(), 1):
             stripped = line.strip()
             if not stripped:
@@ -108,8 +109,30 @@ class ShipmentFactExtractorMixin:
                 source_type=source_type,
                 line_number=line_number,
                 language_codes=applied_language_codes,
+                currency_hint=currency_hint,
             )
 
+        self._extract_invoice_header_table_facts(
+            bundle,
+            normalized_text,
+            filename=filename,
+            source_type=source_type,
+            language_codes=applied_language_codes,
+        )
+        self._extract_multiline_party_declaration_facts(
+            bundle,
+            normalized_text,
+            filename=filename,
+            source_type=source_type,
+            language_codes=applied_language_codes,
+        )
+        self._extract_unlabelled_header_party_facts(
+            bundle,
+            normalized_text,
+            filename=filename,
+            source_type=source_type,
+            language_codes=applied_language_codes,
+        )
         self._add_evidence_backed_declaration_facts(
             bundle,
             origin_evidence=origin_evidence,
@@ -128,6 +151,7 @@ class ShipmentFactExtractorMixin:
         source_type: str,
         line_number: int,
         language_codes: list[str],
+        currency_hint: str | None,
     ) -> None:
         """Populate declaration facts from one OCR line."""
 
@@ -248,6 +272,7 @@ class ShipmentFactExtractorMixin:
             source_type=source_type,
             line_number=line_number,
             language_codes=language_codes,
+            currency_hint=currency_hint,
         )
         self._extract_incoterm_facts(
             bundle,
@@ -263,6 +288,91 @@ class ShipmentFactExtractorMixin:
             source_type=source_type,
             line_number=line_number,
         )
+
+    def _extract_invoice_header_table_facts(
+        self,
+        bundle: DeclarationFactBundle,
+        normalized_text: str,
+        *,
+        filename: str,
+        source_type: str,
+        language_codes: list[str],
+    ) -> None:
+        """Extract invoice facts from OCR header tables split across two rows."""
+
+        lines = [line.strip() for line in normalized_text.splitlines()]
+        for index, line in enumerate(lines[:-1]):
+            lowered = line.casefold()
+            if (
+                bundle.invoice.invoice_number is not None
+                and bundle.invoice.invoice_date is not None
+            ):
+                return
+            has_number_header = self._line_has_any_label(
+                line,
+                group_aliases(language_codes, "invoice_number_label"),
+            )
+            has_date_header = self._line_has_any_label(
+                line,
+                group_aliases(language_codes, "invoice_date_label"),
+            )
+            if not has_number_header or not has_date_header:
+                continue
+            if not any(token in lowered for token in ("beleg", "invoice", "rechnung", "фактура")):
+                continue
+            value_line = next(
+                (
+                    candidate.strip()
+                    for candidate in lines[index + 1 : index + 4]
+                    if candidate.strip()
+                ),
+                "",
+            )
+            if not value_line:
+                continue
+            values = value_line.split()
+            if values and bundle.invoice.invoice_number is None:
+                invoice_number = values[0].strip(" ,.;:-")
+                if invoice_number:
+                    fact = self._make_declaration_fact(
+                        key="invoice.invoice_number",
+                        category=DeclarationFactCategory.INVOICE,
+                        value=invoice_number,
+                        label="Invoice number",
+                        filename=filename,
+                        source_type=source_type,
+                        line=f"{line} {value_line}",
+                        line_number=index + 2,
+                        confidence=reconciler_confidence("shipment_line_description"),
+                        material=True,
+                    )
+                    bundle.invoice.invoice_number = fact
+                    if bundle.reference_numbers.invoice_number is None:
+                        bundle.reference_numbers.invoice_number = self._copy_fact_for_group(
+                            fact,
+                            key="reference.invoice_number",
+                            category=DeclarationFactCategory.REFERENCE_NUMBER,
+                        )
+            date_parse = parse_trade_document_date(value_line)
+            if (
+                bundle.invoice.invoice_date is None
+                and date_parse.status
+                in {TradeDocumentDateStatus.PARSED, TradeDocumentDateStatus.AMBIGUOUS}
+            ):
+                bundle.invoice.invoice_date = self._make_declaration_fact(
+                    key="invoice.invoice_date",
+                    category=DeclarationFactCategory.INVOICE,
+                    value=self._date_fact_value(date_parse),
+                    label="Invoice date",
+                    filename=filename,
+                    source_type=source_type,
+                    line=f"{line} {value_line}",
+                    line_number=index + 2,
+                    confidence=date_parse.confidence,
+                    material=True,
+                    requires_confirmation=date_parse.requires_confirmation,
+                    notes=date_parse.ambiguity_reason or "",
+                )
 
     def _retain_invoice_number_alternative(
         self,
@@ -892,7 +1002,10 @@ class ShipmentFactExtractorMixin:
             value,
             re.IGNORECASE,
         )
-        return match.group(0).strip(" ,.;:-") if match else value[:80]
+        if not match:
+            return value[:80] if any(char.isdigit() for char in value) else None
+        candidate = match.group(0).strip(" ,.;:-")
+        return candidate if any(char.isdigit() for char in candidate) else None
 
     def _weight_value_from_line(
         self,
