@@ -8,22 +8,56 @@ import logging
 import os
 from difflib import SequenceMatcher
 from enum import Enum
+from typing import Protocol
 
-from mistralai import Mistral
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
-_client = None
 
-def _get_client() -> Mistral:
+class _MistralChatResource(Protocol):
+    """Subset of the Mistral chat client used for reconciliation."""
+
+    def complete(self, *args: object, **kwargs: object) -> object:
+        """Complete a chat request."""
+
+
+class _MistralClient(Protocol):
+    """Mistral client surface required by this module."""
+
+    chat: _MistralChatResource
+
+
+class _MistralClientFactory(Protocol):
+    """Callable that builds a Mistral client."""
+
+    def __call__(self, *, api_key: str) -> _MistralClient:
+        """Create a client from an API key."""
+
+
+Mistral: _MistralClientFactory | None = None
+_client: _MistralClient | None = None
+
+
+def _get_mistral_client_factory() -> _MistralClientFactory:
+    """Import and cache the Mistral client factory on first use."""
+
+    global Mistral
+    if Mistral is None:
+        from mistralai import Mistral as imported_mistral
+
+        Mistral = imported_mistral
+    return Mistral
+
+
+def _get_client() -> _MistralClient:
     """Lazy-initialize Mistral client. Raises if API key is not set."""
     global _client
     if _client is None:
         api_key = os.environ.get("MISTRAL_API_KEY")
         if not api_key:
             raise RuntimeError("MISTRAL_API_KEY environment variable is not set")
-        _client = Mistral(api_key=api_key)
+        _client = _get_mistral_client_factory()(api_key=api_key)
     return _client
 
 

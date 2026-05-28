@@ -4,6 +4,7 @@ import json
 import logging
 import re
 from datetime import date
+from typing import Protocol
 
 import pandas as pd
 from pydantic import BaseModel, Field
@@ -15,12 +16,46 @@ try:
 except ImportError:
     HAS_PYPDF = False
 
-try:
-    from mistralai import Mistral
+HAS_MISTRAL = True
 
-    HAS_MISTRAL = True
-except ImportError:
-    HAS_MISTRAL = False
+
+class _MistralOcrResource(Protocol):
+    """Subset of the Mistral OCR client used by batch extraction."""
+
+    async def process_async(self, *args: object, **kwargs: object) -> object:
+        """Process a document with OCR."""
+
+
+class _MistralClient(Protocol):
+    """Mistral client surface required by this module."""
+
+    ocr: _MistralOcrResource
+
+
+class _MistralClientFactory(Protocol):
+    """Callable that builds a Mistral client."""
+
+    def __call__(self, *, api_key: str) -> _MistralClient:
+        """Create a client from an API key."""
+
+
+Mistral: _MistralClientFactory | None = None
+
+
+def _get_mistral_client_factory() -> _MistralClientFactory | None:
+    """Import and cache the Mistral client factory on first OCR use."""
+
+    global HAS_MISTRAL, Mistral
+    if not HAS_MISTRAL:
+        return None
+    if Mistral is None:
+        try:
+            from mistralai import Mistral as imported_mistral
+        except ImportError:
+            HAS_MISTRAL = False
+            return None
+        Mistral = imported_mistral
+    return Mistral
 
 from customs_assistant.batch.document_intelligence import DocumentBundle, DocumentReconciler
 from customs_assistant.batch.document_intelligence.conflicts import normalize_currency_code
@@ -717,7 +752,18 @@ class DocumentExtractor:
         """
 
         api_key = get_settings().mistral_api_key
-        if not api_key or not HAS_MISTRAL:
+        if not api_key:
+            logger.warning("Mistral OCR requested but not available (key missing or lib missing)")
+            return OcrResult(
+                source="mistral_ocr",
+                provider="mistral",
+                success=False,
+                error="mistral_unavailable",
+                attempts=0,
+            )
+
+        client_factory = _get_mistral_client_factory()
+        if client_factory is None:
             logger.warning("Mistral OCR requested but not available (key missing or lib missing)")
             return OcrResult(
                 source="mistral_ocr",
@@ -730,7 +776,7 @@ class DocumentExtractor:
         import asyncio
 
         last_exception: Exception | None = None
-        client = Mistral(api_key=api_key)
+        client = client_factory(api_key=api_key)
         b64_content = base64.b64encode(content).decode("utf-8")
         for attempt in range(max_retries):
             try:

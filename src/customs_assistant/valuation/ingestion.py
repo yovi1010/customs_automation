@@ -9,15 +9,56 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Protocol
 
-from mistralai import Mistral
 from pydantic import BaseModel, Field
 
 from customs_assistant.valuation.eu_locations import EU_ENTRY_POINTS, EU_PORTS
 from customs_assistant.valuation.models import TransportInvoiceExtraction, TransportLeg
 
 logger = logging.getLogger(__name__)
+
+
+class _MistralOcrResource(Protocol):
+    """Subset of the Mistral OCR client used by document ingestion."""
+
+    def process(self, *args: object, **kwargs: object) -> object:
+        """Process a document with OCR."""
+
+
+class _MistralChatResource(Protocol):
+    """Subset of the Mistral chat client used by document ingestion."""
+
+    def complete(self, *args: object, **kwargs: object) -> object:
+        """Complete a chat request."""
+
+
+class _MistralClient(Protocol):
+    """Mistral client surface required by this module."""
+
+    ocr: _MistralOcrResource
+    chat: _MistralChatResource
+
+
+class _MistralClientFactory(Protocol):
+    """Callable that builds a Mistral client."""
+
+    def __call__(self, *, api_key: str) -> _MistralClient:
+        """Create a client from an API key."""
+
+
+Mistral: _MistralClientFactory | None = None
+
+
+def _get_mistral_client_factory() -> _MistralClientFactory:
+    """Import and cache the Mistral client factory on first OCR use."""
+
+    global Mistral
+    if Mistral is None:
+        from mistralai import Mistral as imported_mistral
+
+        Mistral = imported_mistral
+    return Mistral
 
 
 # ============================================================================
@@ -255,7 +296,7 @@ class DocumentIngestion:
         self.api_key = api_key or os.environ.get("MISTRAL_API_KEY")
         if not self.api_key:
             raise ValueError("MISTRAL_API_KEY required")
-        self.client = Mistral(api_key=self.api_key)
+        self.client = _get_mistral_client_factory()(api_key=self.api_key)
 
     def _get_document_payload(self, file_path: str) -> dict:
         """Create document payload for Mistral OCR based on file type."""

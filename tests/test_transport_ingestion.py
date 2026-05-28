@@ -34,7 +34,8 @@ from customs_assistant.valuation.reconciliation import (
 def ingestion():
     """DocumentIngestion with mocked Mistral client."""
     with patch.dict("os.environ", {"MISTRAL_API_KEY": "test-key"}):
-        ing = DocumentIngestion(api_key="test-key")
+        with patch("customs_assistant.valuation.ingestion.Mistral"):
+            ing = DocumentIngestion(api_key="test-key")
         ing.client = MagicMock()
         return ing
 
