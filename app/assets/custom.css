@@ -981,6 +981,31 @@ a.navbar-brand-custom {
     max-width: 75% !important;
 }
 
+.vibe-suggested-actions {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+    margin-top: 8px !important;
+    max-width: 75% !important;
+}
+
+.vibe-suggested-action {
+    background: #FFFFFF !important;
+    border: 1px solid #CBD5E1 !important;
+    border-radius: 6px !important;
+    color: #2563EB !important;
+    cursor: pointer !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+    line-height: 1.4 !important;
+    padding: 8px 12px !important;
+}
+
+.vibe-suggested-action:hover {
+    background: #EFF6FF !important;
+    border-color: #2563EB !important;
+}
+
 .vibe-carryover-bubble {
     display: flex !important;
     flex-direction: column !important;

@@ -1,3 +1,7 @@
+import asyncio
+import hashlib
+import json
+import logging
 import re
 from datetime import date
 from decimal import Decimal
@@ -5,6 +9,7 @@ from decimal import Decimal
 from customs_assistant.core.models import (
     AssistantResponse,
     ClassificationResult,
+    ClassificationTurnIntent,
     ConfidenceLevel,
     InvoiceAnalysis,
     Item,
@@ -14,18 +19,23 @@ from customs_assistant.core.models import (
     OriginRequest,
     OriginResult,
     OriginSubStage,
+    PendingClassificationRevision,
     ProofOfOriginInfo,
     RevisionDomain,
     RevisionIntent,
     RevisionOutcome,
     SessionStage,
     SessionState,
+    SuggestedAction,
     ValuationResult,
     ValuationSubStage,
 )
+from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.valuation.cascade_review import attach_valuation_cascade_review
 from customs_assistant.valuation.models import TransferPricingRequiredError, ValuationInput
 from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E
+
+logger = logging.getLogger(__name__)
 
 CLASSIFICATION_CORRECTION_MARKERS: tuple[str, ...] = (
     "actually",
@@ -82,6 +92,72 @@ DISAGREEMENT_ONLY_MARKERS: tuple[str, ...] = (
     "не е вярно",  # noqa: RUF001
     "грешно",  # noqa: RUF001
 )
+
+CLASSIFICATION_RESULT_QUESTION_MARKERS: tuple[str, ...] = (
+    "why",
+    "explain",
+    "how did",
+    "how do",
+    "what does",
+    "what is",
+    "what makes",
+    "why did",
+    "why is",
+    "can you walk",
+    "разясни",
+    "обясни",
+    "защо",
+)
+
+CLASSIFICATION_COMPARISON_MARKERS: tuple[str, ...] = (
+    "why not",
+    "compare",
+    "instead of",
+    "rather than",
+    "vs",
+    "versus",
+    "not code",
+    "not heading",
+    "защо не",
+    "сравни",
+)
+
+CLASSIFICATION_PRODUCT_FACT_MARKERS: tuple[str, ...] = (
+    "made of",
+    "material",
+    "composition",
+    "contains",
+    "with",
+    "has",
+    "for use",
+    "used for",
+    "intended",
+    "dimensions",
+    "weight",
+    "size",
+    "it is",
+    "they are",
+    "product is",
+    "made in",
+    "произвед",
+    "материал",
+    "съдържа",
+)
+
+CLASSIFICATION_INTENT_SYSTEM_PROMPT = """You classify the user's chat turn intent for a customs classification workflow.
+Return only JSON with:
+{"turn_type":"product_information|result_question|comparison_question|unsupported_other","confidence":0.0-1.0,"referenced_codes":["..."],"reason":"short"}.
+Use product_information only when the user supplies concrete product facts. Use result_question for explanations, meaning, confidence, or process questions. Use comparison_question when another HS/CN/TARIC code is mentioned for comparison. Use unsupported_other when the request is outside classification."""
+
+CLASSIFICATION_FOLLOWUP_SYSTEM_PROMPT = """You are a customs classification assistant. Answer naturally, but only from the supplied evidence and current structured result. Do not introduce TARIC codes, duty rates, legal articles, BTI IDs, ECJ case numbers, or rule citations that are absent from the evidence. If the evidence is insufficient, say what is missing and ask for one useful fact."""
+
+CLASSIFICATION_CLARIFY_SYSTEM_PROMPT = """Ask one short clarifying question for the classification chat. Do not state legal conclusions, TARIC codes, duty rates, or citations."""
+
+_CLASSIFICATION_CODE_RE = re.compile(r"\b\d{4}(?:[.\s]?\d{2}){0,3}\b")
+_CLASSIFICATION_RATE_RE = re.compile(r"\b\d+(?:\.\d+)?\s?%")
+_CLASSIFICATION_LEGAL_REF_RE = re.compile(r"\b(?:Article|Art\.)\s*\d+[A-Za-z0-9()./-]*", re.IGNORECASE)
+_CLASSIFICATION_ECJ_RE = re.compile(r"\bC-\d+/\d+\b", re.IGNORECASE)
+_CLASSIFICATION_BTI_RE = re.compile(r"\b[A-Z]{2}[A-Z0-9]{8,15}\b")
 
 VALUATION_FIELD_TERMS: dict[str, tuple[str, ...]] = {
     "invoice_value": ("invoice", "value", "price", "total", "amount"),
@@ -140,6 +216,29 @@ def _normalize_turn_text(message: str) -> str:
     text = text.replace("don't", "dont").replace("can't", "cant")
     text = re.sub(r"\s+", " ", text)
     return text
+
+
+def _normalize_classification_code(code: str) -> str:
+    """Return digits-only HS/CN/TARIC code text."""
+
+    return re.sub(r"\D", "", code)
+
+
+def _extract_referenced_classification_codes(message: str) -> list[str]:
+    """Extract user-mentioned HS/CN/TARIC-like codes from a chat turn."""
+
+    codes: list[str] = []
+    for match in _CLASSIFICATION_CODE_RE.finditer(message):
+        normalized = _normalize_classification_code(match.group(0))
+        if len(normalized) in {4, 6, 8, 10} and normalized not in codes:
+            codes.append(normalized)
+    return codes
+
+
+def _message_hash(message: str) -> str:
+    """Return a short audit hash without logging sensitive text at info level."""
+
+    return hashlib.sha256(message.encode("utf-8")).hexdigest()[:12]
 
 
 def _field_terms_present(
@@ -1492,6 +1591,652 @@ class ConversationHandler:
         )
         return summary, outcome
 
+    def _deterministic_classification_turn_intent(
+        self,
+        session: SessionState,
+        message: str,
+        revision_intent: RevisionIntent,
+    ) -> ClassificationTurnIntent | None:
+        """Resolve obvious classification turn intents without an LLM."""
+
+        referenced_codes = _extract_referenced_classification_codes(message)
+        if session.classification is None:
+            return ClassificationTurnIntent(
+                turn_type="product_information",
+                source="deterministic",
+                referenced_codes=referenced_codes,
+                reason="No prior classification exists.",
+                message=message,
+            )
+        if revision_intent.turn_type == "factual_correction":
+            return ClassificationTurnIntent(
+                turn_type="factual_correction",
+                source="deterministic",
+                referenced_codes=referenced_codes,
+                reason="Revision detector found an authoritative correction.",
+                message=message,
+            )
+        if revision_intent.turn_type == "disagreement_only":
+            return ClassificationTurnIntent(
+                turn_type="disagreement_only",
+                source="deterministic",
+                referenced_codes=referenced_codes,
+                reason="Revision detector found a bare disagreement.",
+                message=message,
+            )
+
+        normalized = _normalize_turn_text(message)
+        has_question = message.strip().endswith("?") or any(
+            marker in normalized for marker in CLASSIFICATION_RESULT_QUESTION_MARKERS
+        )
+        has_comparison = any(
+            marker in normalized for marker in CLASSIFICATION_COMPARISON_MARKERS
+        )
+        if referenced_codes and (has_comparison or has_question):
+            return ClassificationTurnIntent(
+                turn_type="comparison_question",
+                source="deterministic",
+                referenced_codes=referenced_codes,
+                reason="Question references another classification code.",
+                message=message,
+            )
+        if has_question:
+            return ClassificationTurnIntent(
+                turn_type="result_question",
+                source="deterministic",
+                referenced_codes=referenced_codes,
+                reason="Question about the existing result.",
+                message=message,
+            )
+        if any(marker in normalized for marker in CLASSIFICATION_PRODUCT_FACT_MARKERS):
+            return ClassificationTurnIntent(
+                turn_type="product_information",
+                source="deterministic",
+                referenced_codes=referenced_codes,
+                reason="Message contains product fact markers.",
+                message=message,
+            )
+        return None
+
+    async def _llm_classification_turn_intent(
+        self,
+        session: SessionState,
+        message: str,
+    ) -> ClassificationTurnIntent:
+        """Classify ambiguous post-result turns with the configured LLM provider."""
+
+        referenced_codes = _extract_referenced_classification_codes(message)
+        prompt = json.dumps(
+            {
+                "user_message": message,
+                "current_taric_code": (
+                    session.classification.taric_code_formatted
+                    if session.classification
+                    else None
+                ),
+                "current_description": (
+                    session.classification.description
+                    if session.classification
+                    else None
+                ),
+                "referenced_codes": referenced_codes,
+            },
+            ensure_ascii=False,
+        )
+        try:
+            provider = get_llm_provider()
+            raw = await provider.generate(
+                prompt=prompt,
+                system=CLASSIFICATION_INTENT_SYSTEM_PROMPT,
+                temperature=0.0,
+                max_tokens=500,
+                json_mode=True,
+            )
+            payload = self._parse_json_object(raw)
+            turn_type = str(payload.get("turn_type") or "result_question")
+            if turn_type not in {
+                "product_information",
+                "result_question",
+                "comparison_question",
+                "unsupported_other",
+            }:
+                turn_type = "result_question"
+            codes = payload.get("referenced_codes")
+            return ClassificationTurnIntent(
+                turn_type=turn_type,  # type: ignore[arg-type]
+                confidence=float(payload.get("confidence") or 0.5),
+                source="llm",
+                referenced_codes=[
+                    _normalize_classification_code(str(code))
+                    for code in (codes if isinstance(codes, list) else referenced_codes)
+                    if _normalize_classification_code(str(code))
+                ],
+                reason=str(payload.get("reason") or "LLM intent resolver."),
+                message=message,
+            )
+        except Exception as exc:
+            logger.warning(
+                "classification intent resolver failed; defaulting to result_question",
+                extra={"session_id": session.session_id, "error": type(exc).__name__},
+            )
+            return ClassificationTurnIntent(
+                turn_type="result_question",
+                confidence=0.0,
+                source="fallback",
+                referenced_codes=referenced_codes,
+                reason="Intent resolver failed; non-mutating default.",
+                message=message,
+            )
+
+    async def _classification_turn_intent(
+        self,
+        session: SessionState,
+        message: str,
+        revision_intent: RevisionIntent,
+    ) -> ClassificationTurnIntent:
+        """Resolve a classification chat turn intent."""
+
+        deterministic = self._deterministic_classification_turn_intent(
+            session,
+            message,
+            revision_intent,
+        )
+        if deterministic is not None:
+            self._log_classification_turn(
+                session,
+                message,
+                deterministic,
+                deterministic_rule=deterministic.turn_type,
+                llm_called=False,
+                classifier_invoked=False,
+                description_changed=False,
+            )
+            return deterministic
+        intent = await self._llm_classification_turn_intent(session, message)
+        self._log_classification_turn(
+            session,
+            message,
+            intent,
+            deterministic_rule=None,
+            llm_called=True,
+            classifier_invoked=False,
+            description_changed=False,
+        )
+        return intent
+
+    def _parse_json_object(self, raw: str) -> dict[str, object]:
+        """Parse a JSON object with a regex fallback for fenced responses."""
+
+        try:
+            payload = json.loads(raw)
+            return payload if isinstance(payload, dict) else {}
+        except json.JSONDecodeError:
+            match = re.search(r"\{.*\}", raw, flags=re.DOTALL)
+            if not match:
+                raise
+            payload = json.loads(match.group(0))
+            return payload if isinstance(payload, dict) else {}
+
+    def _log_classification_turn(
+        self,
+        session: SessionState,
+        message: str,
+        intent: ClassificationTurnIntent,
+        *,
+        deterministic_rule: str | None,
+        llm_called: bool,
+        classifier_invoked: bool,
+        description_changed: bool,
+        stripped_claims: int = 0,
+    ) -> None:
+        """Log sanitized classification turn routing metadata."""
+
+        logger.debug(
+            "classification turn raw message",
+            extra={"session_id": session.session_id, "raw_user_message": message},
+        )
+        logger.info(
+            "classification turn resolved",
+            extra={
+                "session_id": session.session_id,
+                "message_hash": _message_hash(message),
+                "message_length": len(message),
+                "deterministic_rule": deterministic_rule,
+                "llm_called": llm_called,
+                "final_intent": intent.turn_type,
+                "classifier_invoked": classifier_invoked,
+                "description_changed": description_changed,
+                "stripped_claims": stripped_claims,
+            },
+        )
+
+    def _downstream_state_for_classification(self, session: SessionState) -> list[RevisionDomain]:
+        """Return downstream domains with partial or completed state."""
+
+        domains: list[RevisionDomain] = []
+        if session.origin is not None or session.origin_substage is not None:
+            domains.append("origin")
+        if (
+            session.valuation is not None
+            or session.valuation_substage is not None
+            or session.invoice_analysis is not None
+        ):
+            domains.append("valuation")
+        return domains
+
+    def _is_confirm_classification_revision(self, message: str) -> bool:
+        """Return whether the user confirmed a pending classification correction."""
+
+        normalized = _normalize_turn_text(message)
+        return normalized in {
+            "continue_revision",
+            "apply correction",
+            "continue",
+            "yes",
+            "y",
+            "confirm",
+            "потвърди",
+            "да",
+        }
+
+    def _is_cancel_classification_revision(self, message: str) -> bool:
+        """Return whether the user cancelled a pending classification correction."""
+
+        normalized = _normalize_turn_text(message)
+        return normalized in {
+            "cancel_revision",
+            "cancel",
+            "no",
+            "n",
+            "keep existing",
+            "не",
+            "откажи",
+        }
+
+    def _build_classification_revision_confirmation(
+        self,
+        session: SessionState,
+        pending: PendingClassificationRevision,
+    ) -> AssistantResponse:
+        """Ask before clearing downstream Origin or Valuation state."""
+
+        domains = ", ".join(pending.invalidated_domains)
+        if session.language == "bg":
+            msg = (
+                "Промяната в класификацията може да направи текущите резултати "
+                f"за {domains} неактуални. Да приложа ли корекцията и да изчистя "
+                "засегнатите последващи стъпки?"
+            )
+            apply_label = "Приложи корекцията"
+            cancel_label = "Запази текущото"
+        else:
+            msg = (
+                "Revising the classification can make the current "
+                f"{domains} work stale. Apply the correction and clear affected "
+                "downstream results?"
+            )
+            apply_label = "Apply correction"
+            cancel_label = "Keep current state"
+        return AssistantResponse(
+            stage=SessionStage.CLASSIFICATION,
+            message=msg,
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            needs_input=True,
+            has_new_result=False,
+            revision_intent=pending.intent,
+            stale_domains=pending.invalidated_domains,
+            suggested_actions=[
+                SuggestedAction(
+                    id="continue_revision",
+                    label=apply_label,
+                    target_tab="classification",
+                    message="continue_revision",
+                ),
+                SuggestedAction(
+                    id="cancel_revision",
+                    label=cancel_label,
+                    target_tab="classification",
+                    message="cancel_revision",
+                ),
+            ],
+        )
+
+    def _classification_suggested_actions(
+        self,
+        session: SessionState,
+    ) -> list[SuggestedAction]:
+        """Return standard additive actions for a classification response."""
+
+        if session.language == "bg":
+            return [
+                SuggestedAction(id="explain_classification", label="Обясни класификацията", target_tab="classification", message="Защо избра този код?"),
+                SuggestedAction(id="compare_code", label="Сравни друг код", target_tab="classification", message="Защо не "),
+                SuggestedAction(id="check_origin", label="Провери произход", target_tab="origin", message="Провери преференциален произход"),
+                SuggestedAction(id="calculate_valuation", label="Изчисли стойност", target_tab="valuation", message="Изчисли митническа стойност"),
+                SuggestedAction(id="add_product_detail", label="Добави детайл", target_tab="classification", message="Искам да добавя детайл за продукта: "),
+            ]
+        return [
+            SuggestedAction(id="explain_classification", label="Explain this", target_tab="classification", message="Why did you choose this code?"),
+            SuggestedAction(id="compare_code", label="Compare code", target_tab="classification", message="Why not "),
+            SuggestedAction(id="check_origin", label="Check origin", target_tab="origin", message="Check preferential origin"),
+            SuggestedAction(id="calculate_valuation", label="Calculate value", target_tab="valuation", message="Calculate customs value"),
+            SuggestedAction(id="add_product_detail", label="Add detail", target_tab="classification", message="I want to add a product detail: "),
+        ]
+
+    def _classification_close(self, session: SessionState, result_index: int) -> str:
+        """Return compact non-factual close copy for a new classification result."""
+
+        countries = session.conversation_context.detected_countries
+        if session.language == "bg":
+            variants = (
+                "Мога също да обясня избора, да сравня друг код или да използвам класификацията за произход/стойност.",
+                "Ако желаете, следващата стъпка може да е произход, стойност или сравнение с друг код.",
+                "Можете да добавите още факт за продукта или да ме попитате защо този код пасва.",
+            )
+            if countries:
+                variants = (
+                    "Забелязах държава в описанието; можем да продължим с произход или да уточним класификацията.",
+                    *variants,
+                )
+        else:
+            variants = (
+                "I can also explain why this code fits, compare another code, or use it for Origin or Valuation.",
+                "Next, we can check origin, calculate value, compare a code, or refine the product facts.",
+                "You can keep typing naturally: ask why, compare a code, or add a product detail.",
+            )
+            if countries:
+                variants = (
+                    "I noticed a country in the description, so origin is ready when you are.",
+                    *variants,
+                )
+        return "\n\n---\n\n" + variants[result_index % len(variants)]
+
+    async def _lookup_classification_code_evidence(
+        self,
+        codes: list[str],
+    ) -> list[str]:
+        """Return focused nomenclature evidence for comparison codes."""
+
+        if not codes:
+            return []
+
+        def _lookup() -> list[str]:
+            try:
+                from customs_assistant.core.config import get_config
+                from customs_assistant.core.content import (
+                    ContentBundleNotFoundError,
+                    ContentRepository,
+                )
+
+                config = get_config()
+                repo = ContentRepository(
+                    config.regulatory_content_db_path,
+                    config.regulatory_content_manifest_path,
+                )
+            except (ContentBundleNotFoundError, OSError, ValueError):
+                return []
+
+            evidence: list[str] = []
+            for code in codes:
+                context = repo.get_nomenclature_context(code)
+                if context is None:
+                    continue
+                evidence.append(
+                    f"Compared code {context.code}: {context.description} "
+                    f"(level {context.level}, declarable={context.declarable})."
+                )
+                for note in repo.get_explanatory_notes(code)[:2]:
+                    excerpt = note.text[:300]
+                    evidence.append(
+                        f"Note for {note.code_start}: {excerpt} "
+                        f"[{note.citation_anchor}]"
+                    )
+            return evidence
+
+        return await asyncio.to_thread(_lookup)
+
+    def _classification_evidence_text(
+        self,
+        session: SessionState,
+        lookup_evidence: list[str] | None = None,
+    ) -> str:
+        """Build evidence text supplied to the follow-up answer composer."""
+
+        result = session.classification
+        if result is None:
+            return ""
+        lines = [
+            f"Current TARIC code: {result.taric_code_formatted} ({result.taric_code})",
+            f"Current description: {result.description}",
+            f"Confidence: {result.confidence.value}",
+            f"Reasoning: {result.reasoning}",
+        ]
+        if result.legal_notes_used:
+            lines.append("Legal notes used: " + "; ".join(result.legal_notes_used))
+        if result.alternatives:
+            lines.append("Alternatives considered:")
+            for alt in result.alternatives:
+                lines.append(
+                    f"- {alt.code}: {alt.description}; rejected because {alt.reason_rejected}"
+                )
+        for ruling in session.ecj_rulings[:5]:
+            lines.append(
+                f"ECJ {ruling.case_number}: {ruling.title}. {ruling.summary}"
+            )
+        for bti in result.bti_references[:5]:
+            reference = getattr(bti, "bti_reference", "") or getattr(bti, "reference", "")
+            description = getattr(bti, "description_of_goods", "") or getattr(bti, "description", "")
+            nomenclature = getattr(bti, "nomenclature_code", "")
+            lines.append(f"BTI {reference}: {nomenclature} {description}")
+        for citation in result.post_classification_citations[:5]:
+            lines.append(
+                f"{citation.source_type} citation {citation.citation}: "
+                f"{citation.title} {citation.excerpt}"
+            )
+        if lookup_evidence:
+            lines.append("Focused comparison lookup:")
+            lines.extend(lookup_evidence)
+        return "\n".join(line for line in lines if line)
+
+    async def _compose_classification_followup(
+        self,
+        session: SessionState,
+        message: str,
+        turn_intent: ClassificationTurnIntent,
+        lookup_evidence: list[str],
+    ) -> str:
+        """Compose a grounded classification follow-up answer."""
+
+        evidence = self._classification_evidence_text(session, lookup_evidence)
+        if turn_intent.turn_type == "unsupported_other":
+            system = CLASSIFICATION_CLARIFY_SYSTEM_PROMPT
+            prompt = f"User message: {message}\nAsk one short clarifying question."
+        else:
+            system = CLASSIFICATION_FOLLOWUP_SYSTEM_PROMPT
+            prompt = (
+                f"User question: {message}\n\n"
+                f"Evidence:\n{evidence}\n\n"
+                "Answer in 1-3 short paragraphs."
+            )
+        try:
+            provider = get_llm_provider()
+            draft = await provider.generate(
+                prompt=prompt,
+                system=system,
+                temperature=0.2,
+                max_tokens=700,
+                json_mode=False,
+            )
+            if draft.strip().startswith("{"):
+                payload = self._parse_json_object(draft)
+                draft = str(payload.get("message") or payload.get("answer") or "")
+            if not draft.strip():
+                raise ValueError("Empty follow-up draft")
+            return draft.strip()
+        except Exception as exc:
+            logger.warning(
+                "classification follow-up composer failed; using deterministic fallback",
+                extra={"session_id": session.session_id, "error": type(exc).__name__},
+            )
+            return self._deterministic_classification_followup(
+                session,
+                message,
+                turn_intent,
+                lookup_evidence,
+            )
+
+    def _deterministic_classification_followup(
+        self,
+        session: SessionState,
+        message: str,
+        turn_intent: ClassificationTurnIntent,
+        lookup_evidence: list[str],
+    ) -> str:
+        """Return a safe fallback answer from the current result."""
+
+        result = session.classification
+        if result is None:
+            return "I need a classification result before I can explain or compare it."
+        if turn_intent.turn_type == "unsupported_other":
+            return "What product fact or classification question should I focus on?"
+        if turn_intent.turn_type == "comparison_question" and lookup_evidence:
+            compared = "\n".join(f"- {line}" for line in lookup_evidence)
+            return (
+                f"The current result is {result.taric_code_formatted}: "
+                f"{result.description}.\n\nComparison evidence I found:\n{compared}"
+            )
+        if turn_intent.turn_type == "comparison_question":
+            return (
+                "I do not have authoritative evidence for that comparison code in the "
+                "current context. Share the code description or a product distinction "
+                "and I can compare it safely."
+            )
+        return (
+            f"The current result is {result.taric_code_formatted}: {result.description}. "
+            f"The recorded reasoning is: {result.reasoning}"
+        )
+
+    def _allowed_classification_claim_text(
+        self,
+        session: SessionState,
+        lookup_evidence: list[str],
+    ) -> tuple[str, set[str]]:
+        """Return evidence text and normalized code claims allowed in answers."""
+
+        evidence = self._classification_evidence_text(session, lookup_evidence)
+        allowed_codes: set[str] = set()
+        if session.classification:
+            allowed_codes.add(session.classification.taric_code)
+            allowed_codes.add(_normalize_classification_code(session.classification.taric_code_formatted))
+            allowed_codes.update(
+                _normalize_classification_code(alt.code)
+                for alt in session.classification.alternatives
+            )
+        for code in _extract_referenced_classification_codes(evidence):
+            allowed_codes.add(code)
+        return evidence, {code for code in allowed_codes if code}
+
+    def _validate_classification_followup_answer(
+        self,
+        session: SessionState,
+        draft: str,
+        lookup_evidence: list[str],
+    ) -> tuple[str, int]:
+        """Strip unsupported codes, rates, and legal references from a draft."""
+
+        evidence, allowed_codes = self._allowed_classification_claim_text(
+            session,
+            lookup_evidence,
+        )
+        evidence_lower = evidence.casefold()
+        replacement = "I don't have authoritative data for that from the current evidence"
+        stripped = 0
+
+        def replace_if_unsupported(match: re.Match[str]) -> str:
+            nonlocal stripped
+            value = match.group(0)
+            normalized = _normalize_classification_code(value)
+            if normalized in allowed_codes or value.casefold() in evidence_lower:
+                return value
+            stripped += 1
+            return replacement
+
+        answer = _CLASSIFICATION_CODE_RE.sub(replace_if_unsupported, draft)
+
+        def replace_text_claim(match: re.Match[str]) -> str:
+            nonlocal stripped
+            value = match.group(0)
+            if value.casefold() in evidence_lower:
+                return value
+            stripped += 1
+            return replacement
+
+        answer = _CLASSIFICATION_RATE_RE.sub(replace_text_claim, answer)
+        answer = _CLASSIFICATION_LEGAL_REF_RE.sub(replace_text_claim, answer)
+        answer = _CLASSIFICATION_ECJ_RE.sub(replace_text_claim, answer)
+        answer = _CLASSIFICATION_BTI_RE.sub(replace_text_claim, answer)
+        answer = re.sub(rf"(?:{re.escape(replacement)}[\s,.;:]*)+", replacement, answer)
+        return answer.strip(), stripped
+
+    async def _answer_classification_followup(
+        self,
+        session: SessionState,
+        message: str,
+        turn_intent: ClassificationTurnIntent,
+    ) -> AssistantResponse:
+        """Answer a non-mutating classification follow-up."""
+
+        lookup_evidence: list[str] = []
+        if turn_intent.turn_type == "comparison_question":
+            known_codes = {
+                session.classification.taric_code if session.classification else "",
+                *(
+                    _normalize_classification_code(alt.code)
+                    for alt in (session.classification.alternatives if session.classification else [])
+                ),
+            }
+            missing_codes = [
+                code for code in turn_intent.referenced_codes if code not in known_codes
+            ]
+            lookup_evidence = await self._lookup_classification_code_evidence(missing_codes)
+        draft = await self._compose_classification_followup(
+            session,
+            message,
+            turn_intent,
+            lookup_evidence,
+        )
+        answer, stripped = self._validate_classification_followup_answer(
+            session,
+            draft,
+            lookup_evidence,
+        )
+        if stripped:
+            logger.warning(
+                "classification follow-up stripped unsupported claims",
+                extra={"session_id": session.session_id, "stripped_claims": stripped},
+            )
+        self._log_classification_turn(
+            session,
+            message,
+            turn_intent,
+            deterministic_rule=turn_intent.source if turn_intent.source == "deterministic" else None,
+            llm_called=turn_intent.source == "llm",
+            classifier_invoked=False,
+            description_changed=False,
+            stripped_claims=stripped,
+        )
+        return AssistantResponse(
+            stage=SessionStage.CLASSIFICATION,
+            message=answer,
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            needs_input=True,
+            has_new_result=False,
+            classification_turn_intent=turn_intent,
+            suggested_actions=self._classification_suggested_actions(session),
+        )
+
     async def handle_greeting(
         self,
         session: SessionState,
@@ -1507,13 +2252,66 @@ class ConversationHandler:
         message: str,
         image_base64: str | None = None,
     ) -> AssistantResponse:
-        intent = _current_turn_intent(session, message, "classification")
-        if intent.turn_type == "disagreement_only" and session.classification is not None:
-            return self._build_classification_disagreement_response(session, intent)
+        applying_pending_revision = False
+        pending = session.pending_classification_revision
+        if pending is not None:
+            if self._is_cancel_classification_revision(message):
+                session.pending_classification_revision = None
+                return AssistantResponse(
+                    stage=SessionStage.CLASSIFICATION,
+                    message="Kept the current classification and downstream work unchanged.",
+                    classification=session.classification,
+                    ecj_rulings=session.ecj_rulings,
+                    needs_input=True,
+                    has_new_result=False,
+                    suggested_actions=self._classification_suggested_actions(session),
+                )
+            if self._is_confirm_classification_revision(message):
+                message = pending.message
+                image_base64 = pending.image_base64
+                intent = pending.intent
+                applying_pending_revision = True
+                session.pending_classification_revision = None
+            else:
+                return self._build_classification_revision_confirmation(session, pending)
+        else:
+            intent = _current_turn_intent(session, message, "classification")
 
-        classification_revision = session.item is not None and intent.turn_type == "factual_correction"
+        turn_intent = await self._classification_turn_intent(session, message, intent)
+        if turn_intent.turn_type == "disagreement_only" and session.classification is not None:
+            return self._build_classification_disagreement_response(session, intent)
+        if turn_intent.turn_type in {
+            "result_question",
+            "comparison_question",
+            "unsupported_other",
+        } and session.classification is not None:
+            return await self._answer_classification_followup(
+                session,
+                message,
+                turn_intent,
+            )
+
+        classification_revision = (
+            session.item is not None
+            and turn_intent.turn_type == "factual_correction"
+        )
         previous_result = session.classification
         invalidated_domains: list[RevisionDomain] = []
+        if classification_revision and not applying_pending_revision:
+            downstream_domains = self._downstream_state_for_classification(session)
+            if downstream_domains:
+                pending_revision = PendingClassificationRevision(
+                    message=message,
+                    image_base64=image_base64,
+                    intent=intent,
+                    invalidated_domains=downstream_domains,
+                )
+                session.pending_classification_revision = pending_revision
+                return self._build_classification_revision_confirmation(
+                    session,
+                    pending_revision,
+                )
+
         if session.item is None:
             session.item = Item(
                 description=message,
@@ -1539,12 +2337,22 @@ class ConversationHandler:
 
         result = await self.classifier.classify(session.item)
         result.correlation_id = session.session_id
+        self._log_classification_turn(
+            session,
+            message,
+            turn_intent,
+            deterministic_rule=turn_intent.turn_type if turn_intent.source == "deterministic" else None,
+            llm_called=turn_intent.source == "llm",
+            classifier_invoked=True,
+            description_changed=True,
+        )
         if result.needs_clarification:
             return AssistantResponse(
                 stage=SessionStage.CLASSIFICATION,
                 message=result.clarification_question,
                 needs_input=True,
                 input_prompt=result.clarification_question,
+                classification_turn_intent=turn_intent,
             )
 
         session.classification = result
@@ -1577,46 +2385,13 @@ class ConversationHandler:
         else:
             outcome = None
 
-        # Offer next steps as part of the message (not a forced prompt bubble)
-        ctx = session.conversation_context
-        next_steps = ""
-        if session.language == "bg":
-            if ctx.detected_countries:
-                countries_str = ", ".join(ctx.detected_countries).upper()
-                next_steps = (
-                    f"\n\n---\n\n📍 **Следващи стъпки:** Забелязах, че споменахте {countries_str}. "
-                    f"Можете да продължите с:\n"
-                    f'- **Проверка на преференциален произход** → Кажете "провери произхода" или преминете към раздел "Произход"\n'
-                    f'- **Изчисляване на митническа стойност** → Преминете към раздел "Стойност"\n'
-                    f"- **Добавете повече контекст за класификацията** → Просто продължете да описвате продукта"
-                )
-            else:
-                next_steps = (
-                    "\n\n---\n\n📍 **Следващи стъпки:** Сега, когато имаме класификацията, можете да:\n"
-                    '- **Проверите преференциален произход** → Кажете "провери произхода" или преминете към раздел "Произход"\n'
-                    '- **Изчислите митническа стойност** → Преминете към раздел "Стойност"\n'
-                    "- **Добавите повече контекст** → Просто продължете да описвате продукта"
-                )
-        else:
-            if ctx.detected_countries:
-                countries_str = ", ".join(ctx.detected_countries).upper()
-                next_steps = (
-                    f"\n\n---\n\n📍 **Next steps:** I noticed you mentioned {countries_str}. You can:\n"
-                    f'- **Check preferential origin** → Say "check origin" or switch to the Origin tab\n'
-                    f"- **Calculate customs value** → Switch to the Valuation tab\n"
-                    f"- **Add more classification context** → Just keep describing the product"
-                )
-            else:
-                next_steps = (
-                    "\n\n---\n\n📍 **Next steps:** Now that we have the classification, you can:\n"
-                    '- **Check preferential origin** → Say "check origin" or switch to the Origin tab\n'
-                    "- **Calculate customs value** → Switch to the Valuation tab\n"
-                    "- **Add more classification context** → Just keep describing the product"
-                )
+        close = ""
+        if previous_result is None or classification_revision:
+            close = self._classification_close(session, len(session.messages))
 
         return AssistantResponse(
             stage=SessionStage.CLASSIFICATION,  # Stay in classification - don't transition
-            message=msg + next_steps,
+            message=msg + close,
             classification=result,
             ecj_rulings=ecj_rulings,
             needs_input=True,
@@ -1625,6 +2400,8 @@ class ConversationHandler:
             revision_intent=intent,
             revision_outcome=outcome,
             stale_domains=invalidated_domains,
+            classification_turn_intent=turn_intent,
+            suggested_actions=self._classification_suggested_actions(session),
         )
 
     async def handle_origin(

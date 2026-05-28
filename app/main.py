@@ -15,6 +15,7 @@ for p in paths_to_add:
 # --- Session secret guard ---
 _CUSTOMS_ENV = os.getenv("CUSTOMS_ENV", "dev").lower()
 _SESSION_SECRET = os.getenv("SESSION_SECRET")
+_CHAT_TABS = {"classification", "origin", "valuation"}
 
 if _CUSTOMS_ENV in ("prod", "demo") and not _SESSION_SECRET:
     sys.stderr.write(
@@ -147,6 +148,24 @@ async def ensure_session_id(session):
     """Ensure every session has a unique session_id for data isolation."""
     if not session.get("session_id"):
         session["session_id"] = str(uuid.uuid4())
+
+
+def _validated_chat_tab(value: object, default: str = "classification") -> str:
+    """Return a supported chat tab key.
+
+    Args:
+        value: Candidate tab value from request/session state.
+        default: Fallback tab when the candidate is unsupported.
+
+    Returns:
+        One of ``classification``, ``origin``, or ``valuation``.
+
+    Raises:
+        None.
+    """
+
+    tab = str(value or default).strip().lower()
+    return tab if tab in _CHAT_TABS else default
 
 
 # -- Language Detection Hook --
@@ -861,8 +880,7 @@ async def post(session):
 
     batch_processor.clear_jobs()
 
-    if hasattr(app, "chat_session_id"):
-        del app.chat_session_id
+    assistant.clear_session(session_id)
 
     return RedirectResponse(url="/", status_code=303)
 
@@ -996,16 +1014,16 @@ async def post(request, session):
     if "multipart/form-data" in content_type:
         form = await request.form()
         content = form.get("content", "")
-        active_tab = form.get("active_tab", "classification") or "classification"
+        active_tab = _validated_chat_tab(form.get("active_tab", "classification"))
         images = form.getlist("images")
     else:
         # URL-encoded form or query params (used by example buttons & carryover JS)
         form = await request.form()
         content = form.get("content", "") or request.query_params.get("content", "")
-        active_tab = (
+        active_tab = _validated_chat_tab(
             form.get("active_tab", "")
-            or request.query_params.get("active_tab", "classification")
-            or "classification"
+            or request.query_params.get("active_tab", "")
+            or session.get("active_tab", "classification")
         )
         images = []
 
@@ -1014,7 +1032,7 @@ async def post(request, session):
     if not content and not images:
         return ""
 
-    app.active_tab = active_tab
+    session["active_tab"] = active_tab
 
     image_base64_list = []
     for img in images:
@@ -1079,18 +1097,16 @@ async def get(msg_id: int, session):
                 }
             )
 
-        # Ensure a session exists
-        session_id = getattr(app, "chat_session_id", None)
-        if not session_id:
-            session_id = assistant.create_session()
-            app.chat_session_id = session_id
+        session_id = http_session_id
 
         # Process message via Assistant LLM
         active_tab = (
             placeholder_msg.get("module")
             or user_msg.get("module")
-            or "classification"
+            or session.get("active_tab", "classification")
         )
+        active_tab = _validated_chat_tab(active_tab)
+        session["active_tab"] = active_tab
         response = await assistant.process_message(
             session_id=session_id,
             message=user_msg["content"],
@@ -1238,8 +1254,10 @@ async def get(msg_id: int):
 
 
 @rt("/chat/upload")
-async def post(file: UploadFile, session):
+async def post(file: UploadFile, session, active_tab: str = ""):
     session_id = session.get("session_id") or ""
+    upload_module = _validated_chat_tab(active_tab or session.get("active_tab", "classification"))
+    session["active_tab"] = upload_module
     if not file or not file.filename:
         return ""
 
@@ -1256,7 +1274,6 @@ async def post(file: UploadFile, session):
 
     # Create a user message with the file info
     user_text = f"Uploaded file: {filename}"
-    upload_module = getattr(app, "active_tab", "classification")
     user_msg = messages.insert(
         role="user",
         content=user_text,
