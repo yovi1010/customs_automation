@@ -74,15 +74,20 @@ class InvoiceFactExtractorMixin:
         source_type: str,
         line_number: int,
         language_codes: list[str],
+        currency_hint: str | None = None,
     ) -> None:
         """Extract invoice amount and currency facts."""
 
         if self._line_has_any_label(line, group_aliases(language_codes, "freight_signals")):
             return
         amount_text = self._amount_text_from_line(line)
+        if not amount_text and currency_hint:
+            bare_amount = self._rightmost_amount_match(line)
+            if bare_amount:
+                amount_text = f"{bare_amount.group(0)} {currency_hint}"
         if not amount_text:
             return
-        currency = self._currency_from_text(amount_text)
+        currency = self._currency_from_text(amount_text) or currency_hint
         if currency is None:
             return
         is_goods_value = self._line_has_any_label(

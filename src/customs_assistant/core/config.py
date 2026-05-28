@@ -278,6 +278,13 @@ class CustomsConfig(BaseModel):
     reconciler_max_workers: int = Field(
         default=int(os.getenv("CUSTOMS_RECONCILER_MAX_WORKERS", "4"))
     )
+    document_object_agent_enabled: bool = Field(
+        default=os.getenv("CUSTOMS_DOCUMENT_OBJECT_AGENT_ENABLED", "true").lower()
+        == "true"
+    )
+    document_object_agent_max_chars: int = Field(
+        default=int(os.getenv("CUSTOMS_DOCUMENT_OBJECT_AGENT_MAX_CHARS", "12000"))
+    )
 
     # Mistral API Key (for OCR)
     mistral_api_key: str | None = Field(

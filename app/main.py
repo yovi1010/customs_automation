@@ -105,6 +105,7 @@ from app.uploads import UploadValidationError, validate_upload
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
     DocumentInput,
+    DocumentObjectExtractionAgent,
     DocumentReconciler,
     DocumentTriageClassifier,
     DocumentTriageResult,
@@ -118,6 +119,7 @@ from customs_assistant.batch.models import (
     SupportingDocContext,
     UploadedInvoice,
 )
+from customs_assistant.batch.ocr import DocumentExtractor, OcrResult
 from customs_assistant.audit_pack import build_batch_audit_pack_export
 from customs_assistant.declaration.compliance import (
     DeclarationComplianceProfile,
@@ -235,8 +237,30 @@ hdrs = (
     # it is ALWAYS available when an onclick fires, regardless of which HTMX swap
     # path rendered the verification panel.
     Script("""
+window.updateBatchOcrConfirmButton = function(idx, total) {
+    var button = document.getElementById('batch-ocr-confirm-btn');
+    var text = document.getElementById('batch-ocr-confirm-text');
+    if (!button || !text) return;
+    var currentTemplate = button.getAttribute('data-confirm-template') || 'Confirm Document {current}';
+    var completeLabel = button.getAttribute('data-complete-label') || 'Complete Review';
+    var label = idx >= total ? completeLabel : currentTemplate.replace('{current}', String(idx));
+    text.textContent = label;
+    button.setAttribute('aria-label', label);
+};
+
+window.setBatchOcrConfirmBusy = function(isBusy) {
+    var button = document.getElementById('batch-ocr-confirm-btn');
+    if (!button) return;
+    if (isBusy) {
+        button.disabled = true;
+        button.setAttribute('aria-busy', 'true');
+    } else {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+    }
+};
+
 window.switchVerifyTab = function(fileId, idx, total) {
-    console.log('Switching to file:', fileId);
     document.querySelectorAll('.vibe-verify-tab').forEach(function(t) { t.classList.remove('active'); });
     var activeTab = document.querySelector('[data-fid="' + fileId + '"]');
     if (activeTab) activeTab.classList.add('active');
@@ -250,35 +274,13 @@ window.switchVerifyTab = function(fileId, idx, total) {
     
     var pane = document.getElementById('verify-pdf-pane-' + fileId);
     if (pane) {
-        console.log('Showing pane:', pane.id);
         pane.style.setProperty('display', 'flex', 'important');
         void pane.offsetHeight;
     } else {
         console.error('Pane not found for ID:', fileId);
     }
     
-    var counter = document.getElementById('verify-doc-counter');
-    if (counter) counter.textContent = 'Document ' + idx + ' of ' + total;
-    var prevBtn = document.getElementById('vibe-verify-prev-btn');
-    var nextBtn = document.getElementById('vibe-verify-next-btn');
-    if (select && prevBtn && nextBtn) {
-        var prevOption = select.options[idx - 2];
-        var nextOption = select.options[idx];
-        if (prevOption) {
-            prevBtn.disabled = false;
-            prevBtn.setAttribute('data-target-id', prevOption.value);
-        } else {
-            prevBtn.disabled = true;
-            prevBtn.setAttribute('data-target-id', '');
-        }
-        if (nextOption) {
-            nextBtn.disabled = false;
-            nextBtn.setAttribute('data-target-id', nextOption.value);
-        } else {
-            nextBtn.disabled = true;
-            nextBtn.setAttribute('data-target-id', '');
-        }
-    }
+    window.updateBatchOcrConfirmButton(idx, total);
     if (window.__pdfLazyInits && window.__pdfLazyInits[fileId]) {
         window.__pdfLazyInits[fileId]();
         delete window.__pdfLazyInits[fileId];
@@ -297,15 +299,41 @@ window.switchVerifyDocumentSelect = function(select) {
     var total = parseInt(option.getAttribute('data-total') || String(select.options.length), 10);
     window.switchVerifyTab(fileId, idx, total);
     if (window.htmx) {
+        window.setBatchOcrConfirmBusy(true);
         var swap = htmx.ajax('GET', '/batch/verify/' + fileId, { target: '#verification-review-panels', swap: 'outerHTML' });
         if (swap && typeof swap.then === 'function') {
             swap.then(function() {
                 window.switchVerifyTab(fileId, idx, total);
                 if (window.restoreBatchReviewFields) window.restoreBatchReviewFields(fileId);
                 if (window.applyBatchVerifyMode) window.applyBatchVerifyMode(window.__batchVerifyMode || 'side-by-side');
+                window.setBatchOcrConfirmBusy(false);
+            }).catch(function() {
+                window.setBatchOcrConfirmBusy(false);
             });
+        } else {
+            window.setBatchOcrConfirmBusy(false);
         }
     }
+};
+
+window.handleBatchOcrReviewSubmit = function(event) {
+    var select = document.getElementById('vibe-verify-document-select');
+    var button = document.getElementById('batch-ocr-confirm-btn');
+    if (button && button.disabled) {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        return false;
+    }
+    if (window.cacheBatchReviewFields) window.cacheBatchReviewFields();
+    if (!select || select.selectedIndex < 0) return true;
+    var currentIndex = select.selectedIndex;
+    var total = select.options.length;
+    if (currentIndex < total - 1) {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        select.selectedIndex = currentIndex + 1;
+        window.switchVerifyDocumentSelect(select);
+        return false;
+    }
+    return true;
 };
 """),
     Title("Customs Assistant"),
@@ -314,6 +342,7 @@ window.switchVerifyDocumentSelect = function(select) {
 # OCR text cache: file_id → extracted text, cleared on file delete or session reset
 _ocr_cache: dict[int, str] = {}
 _triage_cache: dict[int, DocumentTriageResult] = {}
+_document_bundle_cache: dict[int, DocumentBundle] = {}
 _session_file_map: dict[int, str] = {}
 _BATCH_ORIGIN_CONFIG_SESSION_KEY = "batch_origin_config"
 
@@ -326,6 +355,7 @@ def _clear_session_ocr_cache(session_id: str):
     for fid in file_ids_to_clear:
         _ocr_cache.pop(fid, None)
         _triage_cache.pop(fid, None)
+        _document_bundle_cache.pop(fid, None)
         _session_file_map.pop(fid, None)
 
 
@@ -1933,6 +1963,57 @@ async def _triage_ocr_text_for_file(
         logger.warning("Document triage failed for uploaded file: %s", exc)
 
 
+def _ocr_preview_unavailable_text(result: OcrResult) -> str:
+    """Return actionable review text when OCR cannot extract usable content."""
+
+    error = result.error or "no_text_extracted"
+    if "mistral_unavailable" in error:
+        title = "OCR is not configured for scanned documents."
+        detail = (
+            "Connect Mistral OCR or upload a text-based PDF so the system can "
+            "pre-fill verification fields."
+        )
+    elif "no_text_extracted" in error:
+        title = "No readable text was extracted from this document."
+        detail = "Use the document preview to enter the invoice fields manually."
+    else:
+        title = "OCR did not return readable text for this document."
+        detail = "Use the document preview to enter the invoice fields manually."
+
+    return f"{title}\n\n{detail}\n\nOCR status: {error}"
+
+
+async def _build_review_document_bundle(
+    *,
+    file_id: int,
+    filename: str,
+    text_data: str,
+    source_type: str,
+) -> DocumentBundle:
+    """Build and cache the structured verification bundle for OCR review."""
+
+    base_bundle = DocumentReconciler().reconcile_text(
+        normalize_ocr_review_text(text_data),
+        filename=filename,
+        source_type=source_type,
+    )
+    try:
+        bundle = await DocumentObjectExtractionAgent().enrich_bundle(
+            ocr_text=text_data,
+            base_bundle=base_bundle,
+            filename=filename,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Document object enrichment skipped for file_id=%s: %s",
+            file_id,
+            exc.__class__.__name__,
+        )
+        bundle = base_bundle
+    _document_bundle_cache[file_id] = bundle
+    return bundle
+
+
 async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
     """Run OCR and document triage for one uploaded batch file.
 
@@ -1954,31 +2035,45 @@ async def _ocr_and_triage_batch_file(row: object, session_id: str) -> str:
         text_data = _ocr_cache[file_id]
         if file_id not in _triage_cache:
             await _triage_ocr_text_for_file(row, text_data, None, session_id)
+        if file_id not in _document_bundle_cache:
+            await _build_review_document_bundle(
+                file_id=file_id,
+                filename=filename,
+                text_data=text_data,
+                source_type="ocr_cache",
+            )
         return text_data
-
-    import tempfile
-
-    from customs_assistant.valuation.ingestion import DocumentIngestion
 
     ext = _batch_file_extension(row)
-    tmp_name = ""
-    try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}") as tmp:
-            tmp.write(_batch_file_content(row))
-            tmp_name = tmp.name
+    ocr_result = await DocumentExtractor().extract_ocr_preview_result(
+        _batch_file_content(row),
+        file_type=ext,
+        mime_type=_batch_file_mime_type(row),
+    )
+    text_data = ocr_result.text
+    if not ocr_result.success or not text_data.strip():
+        logger.warning(
+            "OCR verification preview could not extract text for file_id=%s: %s",
+            file_id,
+            ocr_result.error or "no_text_extracted",
+        )
+        return _ocr_preview_unavailable_text(ocr_result)
 
-        ingestion = DocumentIngestion()
-        text_data, _, per_page_texts = await ingestion.ocr_document(tmp_name)
-        _ocr_cache[file_id] = text_data
-        _session_file_map[file_id] = session_id
-        await _triage_ocr_text_for_file(row, text_data, per_page_texts, session_id)
-        return text_data
-    finally:
-        if tmp_name:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                logger.debug("Temporary OCR file was already removed.")
+    _ocr_cache[file_id] = text_data
+    _session_file_map[file_id] = session_id
+    await _triage_ocr_text_for_file(
+        row,
+        text_data,
+        ocr_result.page_texts or None,
+        session_id,
+    )
+    await _build_review_document_bundle(
+        file_id=file_id,
+        filename=filename,
+        text_data=text_data,
+        source_type=ocr_result.source or "ocr",
+    )
+    return text_data
 
 
 def _declaration_lineage_for_files(files: list[object]) -> list[DeclarationEvidenceLineage]:
@@ -2071,6 +2166,7 @@ def delete(id: int, session):
     session_id = session.get("session_id") or ""
     _ocr_cache.pop(id, None)
     _triage_cache.pop(id, None)
+    _document_bundle_cache.pop(id, None)
     _session_file_map.pop(id, None)
     safe_delete(batch_files, session_id, ("id = ?", [id]))
     remaining = list(get_session_batch_files(session_id))
@@ -2170,7 +2266,12 @@ async def get(session):
         user_msg, _ = friendly_error(e, extra_context="/batch/ocr/run")
         text_data = f"{user_msg}\n\n[You may still edit this manually based on the PDF view to the left.]"
 
-    return OcrVerificationPanel(primary_file["id"], extracted_text=text_data, session_id=session_id)
+    return OcrVerificationPanel(
+        primary_file["id"],
+        extracted_text=text_data,
+        session_id=session_id,
+        evidence_bundle=_document_bundle_cache.get(int(primary_file["id"])),
+    )
 
 
 @rt("/batch/process/confirmed")
@@ -2206,6 +2307,7 @@ async def post(request, session):
     active_file_id = _active_document_id_from_form(form)
     if active_file_id is not None:
         _ocr_cache[active_file_id] = ocr_text
+        _document_bundle_cache.pop(active_file_id, None)
         _session_file_map[active_file_id] = session_id
     for file_record in files:
         file_id = int(file_record["id"])
@@ -2278,6 +2380,7 @@ async def post(request, session):
         or ""
     )
     _ocr_cache[file_id] = raw_text
+    _document_bundle_cache.pop(file_id, None)
     _session_file_map[file_id] = session_id
     return Response(status_code=204)
 
@@ -2302,6 +2405,7 @@ async def get(file_id: int, session):
         text_data,
         filename=active_file["filename"],
         file_id=active_file["id"],
+        evidence_bundle=_document_bundle_cache.get(file_id),
     )
 
 

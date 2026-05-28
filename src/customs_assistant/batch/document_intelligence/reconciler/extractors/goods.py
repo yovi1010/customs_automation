@@ -347,9 +347,12 @@ class GoodsExtractorMixin:
         """Return structured OCR tables from HTML, markdown, and plain text."""
 
         tables: list[OcrTable] = []
-        tables.extend(self._html_ocr_tables(raw_text))
-        tables.extend(self._markdown_ocr_tables(raw_text))
-        tables.extend(self._plain_ocr_tables(normalized_text, language_codes, offset=len(tables)))
+        html_tables = self._html_ocr_tables(raw_text)
+        markdown_tables = self._markdown_ocr_tables(raw_text)
+        tables.extend(html_tables)
+        tables.extend(markdown_tables)
+        if not html_tables and not markdown_tables:
+            tables.extend(self._plain_ocr_tables(normalized_text, language_codes, offset=len(tables)))
         return tables
 
     def _html_ocr_tables(self, raw_text: str) -> list[OcrTable]:
@@ -617,6 +620,7 @@ class GoodsExtractorMixin:
             "designation",
             "title",
             "описание",
+            "наименование",
             "стока",
             "продукт",
         }
@@ -629,12 +633,16 @@ class GoodsExtractorMixin:
             return "hs_code"
         if any(token in text for token in ("origin", "country of origin", "произход")):
             return "origin"
-        if any(token in text for token in ("qty", "quantity", "количество")):
+        if any(token in text for token in ("qty", "quantity", "количество", "кол во")):
             return "quantity"
-        if text in {"unit", "uom", "measure", "единица"}:
+        if text in {"unit", "uom", "measure", "единица", "ме"}:
             return "unit"
         if "unit price" in text or text in {"price", "цена"}:
             return "unit_price"
+        if text in {"стойност ддс", "ддс стойност"}:
+            return "tax_value"
+        if text in {"обща стойност"}:
+            return "gross_line_value"
         if any(token in text for token in ("amount", "line total", "total", "value", "сума", "стойност")):
             return "line_value"
         if any(token in text for token in ("sku", "isbn", "part", "article", "catalog")):
@@ -706,7 +714,7 @@ class GoodsExtractorMixin:
     ) -> float | None:
         """Return the line value from semantic amount cells."""
 
-        for role in ("line_value", "unit_price"):
+        for role in ("line_value", "gross_line_value", "unit_price"):
             for index in reversed(roles.get(role, [])):
                 if index >= len(row.cells):
                     continue

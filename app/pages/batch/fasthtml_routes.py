@@ -1,5 +1,6 @@
 import json
 import re
+from decimal import Decimal, InvalidOperation
 from typing import cast
 
 from fasthtml.common import *
@@ -16,10 +17,13 @@ from app.pages.shared.design_system import (
     render_risk_badge,
 )
 from customs_assistant.batch.document_intelligence import (
+    DeclarationFact,
     DocumentBundle,
     DocumentReconciler,
     DocumentRole,
+    DocumentRecord,
     DocumentType,
+    GoodsLineCandidate,
 )
 from customs_assistant.batch.models import (
     REGULATORY_FIELD_LABELS,
@@ -950,6 +954,7 @@ def _ocr_review_flags(ocr_text: str) -> list[str]:
         warnings.append("markup_artifacts")
     if _OCR_ORPHAN_MARKUP_RE.search(ocr_text or ""):
         warnings.append("orphan_markup")
+    header_cells: list[str] = []
     for raw_line in (ocr_text or "").splitlines():
         line = raw_line.strip()
         if "|" not in line:
@@ -957,9 +962,36 @@ def _ocr_review_flags(ocr_text: str) -> list[str]:
         cells = [cell.strip() for cell in line.split("|")[1:-1]]
         if len(cells) < 6:
             continue
-        hs_code = cells[2] if len(cells) > 2 else ""
-        quantity = cells[3] if len(cells) > 3 else ""
-        description = cells[1] if len(cells) > 1 else ""
+        lowered_cells = [cell.casefold() for cell in cells]
+        if any("description" in cell for cell in lowered_cells) and (
+            any("hs" in cell or "taric" in cell or "commodity" in cell for cell in lowered_cells)
+            or any("qty" in cell or "quantity" in cell for cell in lowered_cells)
+        ):
+            header_cells = lowered_cells
+            continue
+        if not header_cells:
+            continue
+
+        def column_index(*needles: str) -> int | None:
+            for index, header in enumerate(header_cells):
+                if any(needle in header for needle in needles):
+                    return index
+            return None
+
+        hs_index = column_index("hs", "taric", "commodity")
+        quantity_index = column_index("qty", "quantity")
+        description_index = column_index("description")
+        hs_code = cells[hs_index] if hs_index is not None and len(cells) > hs_index else ""
+        quantity = (
+            cells[quantity_index]
+            if quantity_index is not None and len(cells) > quantity_index
+            else ""
+        )
+        description = (
+            cells[description_index]
+            if description_index is not None and len(cells) > description_index
+            else ""
+        )
         if re.search(r"[A-Za-z]{2,}", hs_code) or (
             re.fullmatch(r"(?:19|20)\d{2}", quantity) and "vintage" in description.lower()
         ):
@@ -3396,8 +3428,13 @@ def ReviewTable(
     )
 
 
-def OcrTextPanel(ocr_text: str, filename: str = "", file_id: int | None = None) -> object:
-    """Render structured OCR review plus the Text Only raw editor.
+def OcrTextPanel(
+    ocr_text: str,
+    filename: str = "",
+    file_id: int | None = None,
+    evidence_bundle: DocumentBundle | None = None,
+) -> object:
+    """Render structured OCR review plus the secondary OCR source drawer.
 
     Returned standalone by the document-switch route so the review/editor
     wrapper swaps without re-rendering the PDF panes.
@@ -3419,9 +3456,14 @@ def OcrTextPanel(ocr_text: str, filename: str = "", file_id: int | None = None) 
     window.__batchOcrReviewEditorLabels = {{
         description: {json.dumps(t("batch.goods_description"))},
         value: {json.dumps(t("batch.goods_value"))},
+        quantity: {json.dumps(t("batch.quantity"))},
+        unit: {json.dumps(t("batch.unit"))},
+        origin: {json.dumps(t("batch.origin_country_label"))},
         descriptionPlaceholder: {json.dumps(t("batch.goods_description_placeholder"))},
         valuePlaceholder: {json.dumps(t("batch.goods_value_placeholder"))},
-        remove: {json.dumps(t("batch.remove_line_item"))}
+        notDetected: {json.dumps(t("batch.not_detected"))},
+        remove: {json.dumps(t("batch.remove_line_item"))},
+        manualLine: {json.dumps(t("batch.manual_line_item"))}
     }};
 
     function currentFileId() {{
@@ -3501,7 +3543,7 @@ def OcrTextPanel(ocr_text: str, filename: str = "", file_id: int | None = None) 
             return (input.value || '').trim();
         }}).filter(Boolean);
         summary.value = descriptions.join('; ');
-        if (panel.querySelectorAll('.vibe-doc-candidate-card').length > 0) {{
+        if (panel.querySelectorAll('[data-goods-candidate-row]').length > 0) {{
             window.setBatchGoodsRemovedAll && window.setBatchGoodsRemovedAll(false);
         }}
     }};
@@ -3523,16 +3565,22 @@ def OcrTextPanel(ocr_text: str, filename: str = "", file_id: int | None = None) 
     window.renumberBatchOcrGoodsCandidates = function() {{
         var panel = document.getElementById('document-evidence-panel');
         if (!panel) return;
-        Array.prototype.slice.call(panel.querySelectorAll('.vibe-doc-candidate-card')).forEach(function(card, index) {{
+        Array.prototype.slice.call(panel.querySelectorAll('[data-goods-candidate-row]')).forEach(function(row, index) {{
             var next = index + 1;
             var key = 'field_goods_candidate_' + next;
-            var badge = card.querySelector('.vibe-doc-evidence-index');
-            var description = card.querySelector('[data-goods-candidate-input="description"]');
-            var value = card.querySelector('[data-goods-candidate-input="value"]');
-            var decision = card.querySelector('[data-goods-candidate-decision]');
+            var badge = row.querySelector('.vibe-doc-evidence-index');
+            var description = row.querySelector('[data-goods-candidate-input="description"]');
+            var value = row.querySelector('[data-goods-candidate-input="value"]');
+            var quantity = row.querySelector('[data-goods-candidate-input="quantity"]');
+            var unit = row.querySelector('[data-goods-candidate-input="unit"]');
+            var origin = row.querySelector('[data-goods-candidate-input="origin"]');
+            var decision = row.querySelector('[data-goods-candidate-decision]');
             if (badge) badge.textContent = String(next);
             if (description) description.name = key;
             if (value) value.name = key + '_value';
+            if (quantity) quantity.name = key + '_quantity';
+            if (unit) unit.name = key + '_unit';
+            if (origin) origin.name = key + '_origin_country';
             if (decision) decision.name = key + '_decision';
         }});
         window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
@@ -3557,19 +3605,20 @@ def OcrTextPanel(ocr_text: str, filename: str = "", file_id: int | None = None) 
         window.flushBatchReviewState();
     }};
 
-    function buildInput(labelText, name, placeholder, kind) {{
-        var group = document.createElement('div');
-        group.className = 'vibe-doc-candidate-field';
-        var label = document.createElement('label');
-        label.className = 'vibe-doc-candidate-label';
-        label.textContent = labelText;
+    function buildLineInput(name, placeholder, kind, extraClass) {{
         var input = document.createElement('input');
-        input.className = 'form-control vibe-doc-candidate-input';
+        input.className = 'form-control vibe-doc-line-input' + (extraClass ? ' ' + extraClass : '');
         input.name = name;
-        input.placeholder = placeholder;
+        input.placeholder = placeholder || '';
         input.type = 'text';
         input.setAttribute('data-goods-candidate-input', kind);
-        group.appendChild(label);
+        return input;
+    }}
+
+    function buildLineCell(name, placeholder, kind, extraClass) {{
+        var group = document.createElement('div');
+        group.className = 'vibe-doc-line-cell' + (kind === 'description' ? ' description' : '') + (kind === 'value' ? ' amount' : '');
+        var input = buildLineInput(name, placeholder, kind, extraClass);
         group.appendChild(input);
         return group;
     }}
@@ -3593,48 +3642,67 @@ def OcrTextPanel(ocr_text: str, filename: str = "", file_id: int | None = None) 
         if (!list) return null;
         var addRow = button ? button.closest('.vibe-doc-add-line-row') : list.querySelector('.vibe-doc-add-line-row');
         if (!addRow) return null;
-        var next = list.querySelectorAll('.vibe-doc-candidate-card').length + 1;
+        var next = list.querySelectorAll('[data-goods-candidate-row]').length + 1;
         var key = 'field_goods_candidate_' + next;
         var labels = window.__batchOcrReviewEditorLabels || {{}};
+        var item = document.createElement('div');
+        item.className = 'vibe-doc-line-grid-item manual';
+        item.setAttribute('data-goods-candidate-item', 'true');
         var row = document.createElement('div');
-        row.className = 'vibe-doc-evidence-row';
-        var card = document.createElement('div');
-        card.className = 'vibe-doc-candidate-card editable manual';
+        row.className = 'vibe-doc-line-grid-row manual';
+        row.setAttribute('data-goods-candidate-row', 'true');
+        var indexCell = document.createElement('div');
+        indexCell.className = 'vibe-doc-line-cell index';
         var index = document.createElement('span');
         index.className = 'vibe-doc-evidence-index';
         index.textContent = String(next);
-        var fields = document.createElement('div');
-        fields.className = 'vibe-doc-candidate-fields';
-        fields.appendChild(buildInput(labels.description || 'Description', key, labels.descriptionPlaceholder || '', 'description'));
-        fields.appendChild(buildInput(labels.value || 'Value', key + '_value', labels.valuePlaceholder || '', 'value'));
+        indexCell.appendChild(index);
+        var actionCell = document.createElement('div');
+        actionCell.className = 'vibe-doc-line-cell action';
         var decision = document.createElement('input');
         decision.type = 'hidden';
         decision.name = key + '_decision';
         decision.value = 'use';
         decision.setAttribute('data-goods-candidate-decision', 'true');
-        card.appendChild(index);
-        card.appendChild(fields);
-        card.appendChild(buildRemoveButton());
-        card.appendChild(decision);
-        row.appendChild(card);
-        list.insertBefore(row, addRow);
+        actionCell.appendChild(buildRemoveButton());
+        row.appendChild(indexCell);
+        row.appendChild(buildLineCell(key, labels.descriptionPlaceholder || '', 'description', ''));
+        row.appendChild(buildLineCell(key + '_quantity', labels.notDetected || '', 'quantity', 'mono'));
+        row.appendChild(buildLineCell(key + '_unit', labels.notDetected || '', 'unit', ''));
+        row.appendChild(buildLineCell(key + '_origin_country', labels.notDetected || '', 'origin', ''));
+        row.appendChild(buildLineCell(key + '_value', labels.valuePlaceholder || '', 'value', 'mono amount'));
+        row.appendChild(actionCell);
+        row.appendChild(decision);
+        var detail = document.createElement('details');
+        detail.className = 'vibe-doc-line-source-detail';
+        var summary = document.createElement('summary');
+        summary.className = 'vibe-doc-line-source-summary';
+        summary.innerHTML = '<i class="bi bi-chevron-right"></i><span>' + (labels.manualLine || 'Manual line item') + '</span>';
+        var source = document.createElement('div');
+        source.className = 'vibe-doc-line-source-text';
+        source.textContent = labels.manualLine || 'Manual line item';
+        detail.appendChild(summary);
+        detail.appendChild(source);
+        item.appendChild(row);
+        item.appendChild(detail);
+        list.insertBefore(item, addRow);
         window.setBatchGoodsReviewed && window.setBatchGoodsReviewed(true);
         window.setBatchGoodsRemovedAll && window.setBatchGoodsRemovedAll(false);
         window.renumberBatchOcrGoodsCandidates && window.renumberBatchOcrGoodsCandidates();
-        return row;
+        return item;
     }};
 
     window.removeBatchOcrGoodsCandidate = function(button) {{
-        var row = button && button.closest('.vibe-doc-evidence-row');
-        if (!row) return;
+        var item = button && button.closest('[data-goods-candidate-item]');
+        if (!item) return;
         var focusTarget = (
-            row.nextElementSibling && row.nextElementSibling.querySelector('[data-remove-goods-candidate]')
+            item.nextElementSibling && item.nextElementSibling.querySelector('[data-remove-goods-candidate]')
         ) || (
-            row.previousElementSibling && row.previousElementSibling.querySelector('[data-remove-goods-candidate]')
+            item.previousElementSibling && item.previousElementSibling.querySelector('[data-remove-goods-candidate]')
         ) || document.querySelector('[data-add-goods-candidate]');
-        row.remove();
+        item.remove();
         var panel = document.getElementById('document-evidence-panel');
-        var remaining = panel ? panel.querySelectorAll('.vibe-doc-candidate-card').length : 0;
+        var remaining = panel ? panel.querySelectorAll('[data-goods-candidate-row]').length : 0;
         window.setBatchGoodsReviewed && window.setBatchGoodsReviewed(true);
         window.setBatchGoodsRemovedAll && window.setBatchGoodsRemovedAll(remaining === 0);
         window.renumberBatchOcrGoodsCandidates && window.renumberBatchOcrGoodsCandidates();
@@ -3658,9 +3726,8 @@ def OcrTextPanel(ocr_text: str, filename: str = "", file_id: int | None = None) 
         var reviewedCandidates = fields.field_goods_candidates_reviewed === 'true' ||
             fields.field_goods_candidates_removed_all === 'true';
         if (reviewedCandidates) {{
-            Array.prototype.slice.call(panel.querySelectorAll('.vibe-doc-candidate-card')).forEach(function(card) {{
-                var row = card.closest('.vibe-doc-evidence-row');
-                if (row) row.remove();
+            Array.prototype.slice.call(panel.querySelectorAll('[data-goods-candidate-item]')).forEach(function(item) {{
+                if (item) item.remove();
             }});
         }}
         candidateNames.forEach(function(name) {{
@@ -3679,20 +3746,13 @@ def OcrTextPanel(ocr_text: str, filename: str = "", file_id: int | None = None) 
     }};
 
     window.applyBatchVerifyMode = function(mode) {{
-        window.__batchVerifyMode = mode || 'side-by-side';
+        window.__batchVerifyMode = mode === 'doc-only' ? 'doc-only' : 'side-by-side';
         var left = document.getElementById('verification-left');
         var panels = document.getElementById('verification-review-panels');
         if (!left || !panels) return;
         if (window.__batchVerifyMode === 'doc-only') {{
             left.style.removeProperty('display');
-            panels.classList.remove('text-only');
             panels.style.setProperty('display', 'none', 'important');
-            return;
-        }}
-        if (window.__batchVerifyMode === 'text-only') {{
-            left.style.setProperty('display', 'none', 'important');
-            panels.style.removeProperty('display');
-            panels.classList.add('text-only');
             return;
         }}
         left.style.removeProperty('display');
@@ -3776,74 +3836,83 @@ def OcrTextPanel(ocr_text: str, filename: str = "", file_id: int | None = None) 
             aria_hidden="true",
         ),
         Div(
-            DocumentEvidencePanel(ocr_text, filename=filename),
-            cls="verification-right",
-            id="verification-right",
-        ),
-        Div(
-            Div(
-                Div(
+            DocumentEvidencePanel(
+                ocr_text,
+                filename=filename,
+                evidence_bundle=evidence_bundle,
+            ),
+            Details(
+                Summary(
                     Div(
-                        I(cls="bi bi-file-text me-2"),
-                        Span(t("ocr.extracted_text").upper(), cls="fw-bold small text-slate-500"),
-                        cls="d-flex align-items-center",
+                        I(cls="bi bi-braces"),
+                        Span(t("ocr.view_source")),
+                        cls="vibe-ocr-source-summary-main",
                     ),
-                    Div(t("ocr.edit_tip"), cls="small text-slate-500"),
-                    cls="d-flex flex-column",
+                    Span(t("ocr.source_hint"), cls="vibe-ocr-source-hint"),
+                    cls="vibe-ocr-source-summary",
                 ),
                 Div(
                     Div(
-                        Button(
-                            t("ocr.formatted_view"),
-                            cls="seg-btn active",
-                            onclick="(function(btn){document.getElementById('structured-view').style.display='';document.getElementById('raw-view').style.display='none';btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active')})(this)",
+                        Div(
+                            Button(
+                                t("ocr.formatted_view"),
+                                type="button",
+                                cls="seg-btn active",
+                                onclick="(function(btn){document.getElementById('structured-view').style.display='';document.getElementById('raw-view').style.display='none';btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active')})(this)",
+                            ),
+                            Button(
+                                t("ocr.raw_view"),
+                                type="button",
+                                cls="seg-btn",
+                                onclick="(function(btn){document.getElementById('structured-view').style.display='none';document.getElementById('raw-view').style.display='';btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active')})(this)",
+                            ),
+                            cls="segmented-control",
                         ),
                         Button(
-                            t("ocr.raw_view"),
-                            cls="seg-btn",
-                            onclick="(function(btn){document.getElementById('structured-view').style.display='none';document.getElementById('raw-view').style.display='';btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active')})(this)",
+                            I(cls="bi bi-pencil-square"),
+                            type="button",
+                            cls="vibe-ocr-source-edit-btn",
+                            aria_label=t("ocr.edit_source"),
+                            title=t("ocr.edit_source"),
+                            onclick="document.getElementById('ocr-markdown-preview').focus()",
                         ),
-                        cls="segmented-control",
+                        cls="vibe-ocr-source-actions",
                     ),
                     Div(
-                        I(cls="bi bi-pencil-square", style="color: #64748B; cursor: pointer;", onclick="document.getElementById('ocr-markdown-preview').focus()"),
-                        cls="d-flex align-items-center ms-3",
+                        Div(
+                            Div(
+                                id="ocr-markdown-preview",
+                                cls="ocr-markdown-preview",
+                                contenteditable="true",
+                                spellcheck="false",
+                            ),
+                            cls="ocr-text-content",
+                        ),
+                        cls="ocr-text-container",
+                        id="structured-view",
+                        style="display: flex; flex-direction: column;",
                     ),
-                    cls="d-flex align-items-center",
-                ),
-                cls="extracted-text-header",
-            ),
-            Div(
-                Div(
                     Div(
-                        id="ocr-markdown-preview",
-                        cls="ocr-markdown-preview",
-                        contenteditable="true",
-                        spellcheck="false",
+                        Div(
+                            Textarea(
+                                raw_text or t("ocr.loading_text"),
+                                id="ocr-text-raw",
+                                name="ocr_text_raw",
+                                cls="extracted-text-area",
+                            ),
+                            cls="ocr-text-content",
+                        ),
+                        cls="ocr-text-container",
+                        id="raw-view",
+                        style="display: none; flex-direction: column;",
                     ),
-                    cls="ocr-text-content",
+                    cls="vibe-ocr-source-content",
                 ),
-                cls="ocr-text-container",
-                id="structured-view",
-                style="display: flex; flex-direction: column; flex: 1;",
-            ),
-            Div(
-                Div(
-                    Textarea(
-                        raw_text or t("ocr.loading_text"),
-                        id="ocr-text-raw",
-                        name="ocr_text_raw",
-                        cls="extracted-text-area",
-                    ),
-                    cls="ocr-text-content",
-                ),
-                cls="ocr-text-container",
-                id="raw-view",
-                style="display: none; flex-direction: column; flex: 1;",
+                cls="vibe-ocr-source-drawer",
             ),
             Script(text_editor_script),
-            cls="verification-text-only-panel",
-            id="verification-text-only-panel",
+            cls="verification-right",
+            id="verification-right",
         ),
         cls="verification-review-panels",
         id="verification-review-panels",
@@ -3958,6 +4027,510 @@ def _candidate_description_nodes(text: str) -> list[object]:
     return nodes or [text]
 
 
+_AMOUNT_TOKEN_RE = re.compile(r"-?\d[\d\s.,]*")
+
+
+def _fact_text(fact: DeclarationFact | None) -> str:
+    """Return reviewer-facing text for a declaration fact."""
+
+    if fact is None or fact.value in (None, ""):
+        return ""
+    if isinstance(fact.value, dict):
+        for key in (
+            "parsed_date",
+            "raw_date",
+            "name",
+            "party",
+            "amount",
+            "value",
+            "country",
+            "code",
+        ):
+            value = fact.value.get(key)
+            if value not in (None, ""):
+                return str(value)
+        return ""
+    if isinstance(fact.value, list):
+        return "; ".join(str(value) for value in fact.value if value not in (None, ""))
+    return str(fact.value)
+
+
+def _fact_excerpt(fact: DeclarationFact | None) -> str:
+    """Return compact source evidence for a declaration fact."""
+
+    if fact is None or not fact.anchors:
+        return ""
+    return _evidence_excerpt(fact.anchors[0].excerpt)
+
+
+def _normalize_amount_token(token: str) -> str:
+    """Normalize a localized OCR amount token to decimal-compatible text."""
+
+    compact = re.sub(r"\s+", "", token or "")
+    if "," in compact and "." in compact:
+        if compact.rfind(",") > compact.rfind("."):
+            return compact.replace(".", "").replace(",", ".")
+        return compact.replace(",", "")
+    if "," in compact:
+        fraction = compact.rsplit(",", 1)[-1]
+        if len(fraction) == 2:
+            return compact.replace(".", "").replace(",", ".")
+        return compact.replace(",", "")
+    return compact
+
+
+def _decimal_from_text(value: object) -> Decimal | None:
+    """Return a Decimal parsed from OCR text or numeric values."""
+
+    if value in (None, ""):
+        return None
+    if isinstance(value, Decimal):
+        return value
+    if isinstance(value, int | float):
+        return Decimal(str(value))
+    match = _AMOUNT_TOKEN_RE.search(str(value))
+    if not match:
+        return None
+    try:
+        return Decimal(_normalize_amount_token(match.group(0)))
+    except InvalidOperation:
+        return None
+
+
+def _money_text(amount: Decimal | None, currency: str = "") -> str:
+    """Return a compact monospace-friendly amount label."""
+
+    if amount is None:
+        return ""
+    rounded = amount.quantize(Decimal("0.01"))
+    suffix = f" {currency}" if currency else ""
+    return f"{rounded:,.2f}{suffix}"
+
+
+def _candidate_value_text(candidate: GoodsLineCandidate) -> str:
+    """Return the legacy combined amount/currency value field text."""
+
+    amount = _decimal_from_text(candidate.value)
+    if amount is None:
+        return ""
+    return _money_text(amount, candidate.currency)
+
+
+def _candidate_token_fingerprint(candidate: GoodsLineCandidate) -> set[str]:
+    """Return comparable content tokens for a goods candidate."""
+
+    text = re.sub(r"[|,.;:/\\()\[\]{}_-]+", " ", candidate.description.casefold())
+    return {
+        token
+        for token in re.findall(r"[a-z0-9]{3,}", text)
+        if token not in {"cad", "eur", "usd", "amount", "total", "description"}
+    }
+
+
+def _display_goods_candidates(bundle: DocumentBundle) -> list[GoodsLineCandidate]:
+    """Return goods candidates de-duplicated for human verification."""
+
+    display_candidates: list[GoodsLineCandidate] = []
+    fingerprints: list[tuple[Decimal | None, str, set[str]]] = []
+    for candidate in bundle.goods_candidates:
+        amount = _decimal_from_text(candidate.value)
+        currency = candidate.currency
+        tokens = _candidate_token_fingerprint(candidate)
+        is_duplicate = False
+        for seen_amount, seen_currency, seen_tokens in fingerprints:
+            if amount != seen_amount or currency != seen_currency:
+                continue
+            if not tokens or not seen_tokens:
+                continue
+            overlap = len(tokens & seen_tokens) / max(len(tokens), len(seen_tokens))
+            if overlap >= 0.5:
+                is_duplicate = True
+                break
+        if is_duplicate:
+            continue
+        display_candidates.append(candidate)
+        fingerprints.append((amount, currency, tokens))
+    return display_candidates
+
+
+def _invoice_currency(bundle: DocumentBundle) -> str:
+    """Return the best transaction currency detected for the document."""
+
+    currency = _fact_text(bundle.declaration_facts.currencies.transaction_currency)
+    if currency:
+        return currency
+    if bundle.goods_candidates:
+        return bundle.goods_candidates[0].currency
+    return ""
+
+
+def _summary_field(
+    label: str,
+    name: str,
+    value: str,
+    *,
+    placeholder: str = "",
+    source: str = "",
+    mono: bool = False,
+) -> object:
+    """Render one compact editable document summary field."""
+
+    return Div(
+        Label(label, cls="vibe-doc-summary-label"),
+        Input(
+            type="text",
+            name=name,
+            value=value,
+            placeholder=placeholder or t("batch.not_detected"),
+            cls=(
+                "form-control vibe-doc-summary-input"
+                + (" mono" if mono else "")
+            ),
+            data_ocr_evidence=source,
+        ),
+        cls="vibe-doc-summary-field",
+    )
+
+
+def _invoice_summary_grid(
+    bundle: DocumentBundle,
+    document: DocumentRecord | None,
+) -> object:
+    """Render editable high-level fields for the active document."""
+
+    facts = bundle.declaration_facts
+    return Div(
+        Div(t("batch.invoice_summary"), cls="vibe-doc-evidence-section-title"),
+        Div(
+            Div(
+                Span(t("batch.evidence_type"), cls="vibe-doc-summary-label"),
+                Select(
+                    *_document_type_options(
+                        document.document_type if document else DocumentType.UNKNOWN
+                    ),
+                    name="field_document_type",
+                    cls="form-select vibe-doc-summary-select",
+                ),
+                cls="vibe-doc-summary-field",
+            ),
+            Div(
+                Span(t("batch.evidence_role"), cls="vibe-doc-summary-label"),
+                Select(
+                    *_document_role_options(
+                        document.role if document else DocumentRole.UNKNOWN
+                    ),
+                    name="field_document_role",
+                    cls="form-select vibe-doc-summary-select",
+                ),
+                cls="vibe-doc-summary-field",
+            ),
+            _summary_field(
+                t("batch.invoice_number"),
+                "field_invoice_number",
+                _fact_text(facts.invoice.invoice_number),
+                source=_fact_excerpt(facts.invoice.invoice_number),
+                mono=True,
+            ),
+            _summary_field(
+                t("batch.invoice_date"),
+                "field_invoice_date",
+                _fact_text(facts.invoice.invoice_date),
+                source=_fact_excerpt(facts.invoice.invoice_date),
+            ),
+            _summary_field(
+                t("batch.seller"),
+                "field_seller",
+                _fact_text(facts.parties.seller),
+                source=_fact_excerpt(facts.parties.seller),
+            ),
+            _summary_field(
+                t("batch.buyer"),
+                "field_buyer",
+                _fact_text(facts.parties.buyer),
+                source=_fact_excerpt(facts.parties.buyer),
+            ),
+            _summary_field(
+                t("batch.currency"),
+                "field_transaction_currency",
+                _invoice_currency(bundle),
+                mono=True,
+            ),
+            _summary_field(
+                t("batch.incoterm"),
+                "field_incoterm",
+                _fact_text(facts.incoterms.incoterm),
+                source=_fact_excerpt(facts.incoterms.incoterm),
+                mono=True,
+            ),
+            _summary_field(
+                t("batch.origin_country_label"),
+                "field_origin_country",
+                _fact_text(facts.countries.origin_country),
+                source=_fact_excerpt(facts.countries.origin_country),
+            ),
+            _summary_field(
+                t("batch.invoice_total"),
+                "field_invoice_total",
+                _fact_text(facts.invoice.total_amount),
+                source=_fact_excerpt(facts.invoice.total_amount),
+                mono=True,
+            ),
+            cls="vibe-doc-summary-grid",
+        ),
+        cls="vibe-doc-summary-section",
+    )
+
+
+def _line_warning_nodes(candidate: GoodsLineCandidate) -> list[object]:
+    """Return compact row-level warnings for one goods line."""
+
+    warnings: list[object] = []
+    for missing in candidate.missing_information:
+        warnings.append(
+            Span(
+                I(cls="bi bi-exclamation-triangle-fill"),
+                missing.replace("_", " "),
+                cls="vibe-doc-line-warning",
+            )
+        )
+    if candidate.requires_confirmation:
+        warnings.append(
+            Span(
+                I(cls="bi bi-exclamation-triangle-fill"),
+                t("batch.review_required"),
+                cls="vibe-doc-line-warning",
+            )
+        )
+    return warnings
+
+
+def _line_item_grid_item(index: int, candidate: GoodsLineCandidate) -> object:
+    """Render one editable invoice line with expandable OCR evidence."""
+
+    candidate_key = _candidate_field_key(index)
+    excerpt = (
+        candidate.provenance[0].excerpt if candidate.provenance else candidate.description
+    )
+    value_label = _candidate_value_text(candidate)
+    return Div(
+        Div(
+            Div(Span(str(index), cls="vibe-doc-evidence-index"), cls="vibe-doc-line-cell index"),
+            Div(
+                Input(
+                    type="text",
+                    name=candidate_key,
+                    value=candidate.description,
+                    placeholder=t("batch.goods_description_placeholder"),
+                    cls="form-control vibe-doc-line-input",
+                    data_goods_candidate_input="description",
+                    data_ocr_evidence=_evidence_excerpt(excerpt),
+                ),
+                *_line_warning_nodes(candidate),
+                cls="vibe-doc-line-cell description",
+            ),
+            Div(
+                Input(
+                    type="text",
+                    name=f"{candidate_key}_quantity",
+                    value="" if candidate.quantity is None else str(candidate.quantity),
+                    placeholder=t("batch.not_detected"),
+                    cls="form-control vibe-doc-line-input mono",
+                    data_goods_candidate_input="quantity",
+                ),
+                cls="vibe-doc-line-cell",
+            ),
+            Div(
+                Input(
+                    type="text",
+                    name=f"{candidate_key}_unit",
+                    value=candidate.unit or "",
+                    placeholder=t("batch.not_detected"),
+                    cls="form-control vibe-doc-line-input",
+                    data_goods_candidate_input="unit",
+                ),
+                cls="vibe-doc-line-cell",
+            ),
+            Div(
+                Input(
+                    type="text",
+                    name=f"{candidate_key}_origin_country",
+                    value=candidate.origin_country or "",
+                    placeholder=t("batch.not_detected"),
+                    cls="form-control vibe-doc-line-input",
+                    data_goods_candidate_input="origin",
+                ),
+                cls="vibe-doc-line-cell",
+            ),
+            Div(
+                Input(
+                    type="text",
+                    name=f"{candidate_key}_value",
+                    value=value_label,
+                    placeholder=t("batch.goods_value_placeholder"),
+                    cls="form-control vibe-doc-line-input mono amount",
+                    data_goods_candidate_input="value",
+                ),
+                cls="vibe-doc-line-cell amount",
+            ),
+            Div(
+                Button(
+                    I(cls="bi bi-x-lg", aria_hidden="true"),
+                    type="button",
+                    cls="vibe-doc-remove-line-item",
+                    data_remove_goods_candidate="true",
+                    aria_label=t("batch.remove_line_item"),
+                    title=t("batch.remove_line_item"),
+                ),
+                cls="vibe-doc-line-cell action",
+            ),
+            Input(
+                type="hidden",
+                name=f"{candidate_key}_decision",
+                value="use",
+                data_goods_candidate_decision="true",
+            ),
+            cls="vibe-doc-line-grid-row",
+            data_goods_candidate_row="true",
+        ),
+        Details(
+            Summary(
+                I(cls="bi bi-chevron-right"),
+                Span(t("batch.source_row")),
+                cls="vibe-doc-line-source-summary",
+            ),
+            Div(
+                *_candidate_description_nodes(_evidence_excerpt(excerpt, 220)),
+                cls="vibe-doc-line-source-text",
+            ),
+            cls="vibe-doc-line-source-detail",
+        ),
+        cls="vibe-doc-line-grid-item",
+        data_goods_candidate_item="true",
+    )
+
+
+def _line_items_grid(goods_rows: list[object], raw_text_has_content: bool) -> object:
+    """Render the compact editable line-item grid."""
+
+    empty_node = Div(
+        t("batch.raw_text_unstructured") if raw_text_has_content else t("batch.no_goods_candidates"),
+        cls=(
+            "vibe-doc-evidence-empty vibe-doc-evidence-empty-actionable"
+            if raw_text_has_content
+            else "vibe-doc-evidence-empty"
+        ),
+    )
+    return Div(
+        Div(t("batch.line_items"), cls="vibe-doc-evidence-section-title"),
+        Div(
+            Div(
+                Div(t("batch.line_no"), cls="vibe-doc-line-header-cell index"),
+                Div(t("batch.goods_description"), cls="vibe-doc-line-header-cell"),
+                Div(t("batch.quantity"), cls="vibe-doc-line-header-cell"),
+                Div(t("batch.unit"), cls="vibe-doc-line-header-cell"),
+                Div(t("batch.origin_country_label"), cls="vibe-doc-line-header-cell"),
+                Div(t("batch.goods_value"), cls="vibe-doc-line-header-cell amount"),
+                Div("", cls="vibe-doc-line-header-cell action"),
+                cls="vibe-doc-line-grid-header",
+            ),
+            Div(
+                *(goods_rows or [empty_node]),
+                Div(
+                    Button(
+                        t("batch.add_line_item"),
+                        type="button",
+                        cls="vibe-doc-add-line-item",
+                        data_add_goods_candidate="true",
+                    ),
+                    cls="vibe-doc-add-line-row",
+                ),
+                data_goods_candidate_list="true",
+                cls="vibe-doc-line-grid-body",
+            ),
+            cls="vibe-doc-line-grid ag-theme-alpine",
+        ),
+        cls="vibe-doc-evidence-section",
+    )
+
+
+def _totals_reconciliation(bundle: DocumentBundle) -> object:
+    """Render invoice totals and deterministic line-sum reconciliation."""
+
+    currency = _invoice_currency(bundle)
+    display_candidates = _display_goods_candidates(bundle)
+    line_total = sum(
+        (
+            _decimal_from_text(candidate.value) or Decimal("0")
+            for candidate in display_candidates
+        ),
+        Decimal("0"),
+    )
+    invoice_total = _decimal_from_text(bundle.declaration_facts.invoice.total_amount.value) if bundle.declaration_facts.invoice.total_amount else None
+    goods_value = _decimal_from_text(bundle.declaration_facts.invoice.goods_value.value) if bundle.declaration_facts.invoice.goods_value else None
+    freight_total = (
+        sum(
+            (
+                _decimal_from_text(fact.value) or Decimal("0")
+                for fact in bundle.valuation_evidence.freight_amounts
+            ),
+            Decimal("0"),
+        )
+        if bundle.valuation_evidence.freight_amounts
+        else None
+    )
+    insurance_total = (
+        sum(
+            (
+                _decimal_from_text(fact.value) or Decimal("0")
+                for fact in bundle.valuation_evidence.insurance_amounts
+            ),
+            Decimal("0"),
+        )
+        if bundle.valuation_evidence.insurance_amounts
+        else None
+    )
+    comparison_total = invoice_total if invoice_total is not None else goods_value
+    difference = (
+        comparison_total - line_total
+        if comparison_total is not None
+        else None
+    )
+    matches = difference is not None and difference.quantize(Decimal("0.01")) == Decimal("0.00")
+    status_cls = "success" if matches else ("error" if difference is not None else "warning")
+    status_label = (
+        t("batch.math_matches")
+        if matches
+        else t("batch.math_difference") if difference is not None else t("batch.total_not_detected")
+    )
+    rows = [
+        (t("batch.line_total"), _money_text(line_total, currency)),
+        (t("batch.subtotal"), _money_text(goods_value, currency) if goods_value is not None else t("batch.not_detected")),
+        (t("batch.freight"), _money_text(freight_total, currency) if freight_total is not None else t("batch.not_detected")),
+        (t("batch.insurance"), _money_text(insurance_total, currency) if insurance_total is not None else t("batch.not_detected")),
+        (t("batch.invoice_total"), _money_text(invoice_total, currency) if invoice_total is not None else t("batch.not_detected")),
+        (t("batch.difference"), _money_text(difference, currency) if difference is not None else t("batch.not_detected")),
+    ]
+    return Div(
+        Div(
+            Div(t("batch.totals_reconciliation"), cls="vibe-doc-evidence-section-title"),
+            Span(status_label, cls=f"vibe-doc-totals-badge {status_cls}"),
+            cls="vibe-doc-totals-header",
+        ),
+        Div(
+            *[
+                Div(
+                    Span(label, cls="vibe-doc-totals-label"),
+                    Span(value, cls="vibe-doc-totals-value"),
+                    cls="vibe-doc-totals-row",
+                )
+                for label, value in rows
+            ],
+            cls="vibe-doc-totals-list",
+        ),
+        cls=f"vibe-doc-totals-reconciliation {status_cls}",
+    )
+
+
 def _ocr_warning_banner(ocr_text: str) -> object | None:
     """Render compact OCR warnings in an accordion when anomalies are detected."""
 
@@ -4053,11 +4626,15 @@ def _evidence_review_status(bundle: DocumentBundle) -> tuple[str, str, str]:
     return t("batch.evidence_status_no_goods"), "secondary", "bi-info-circle-fill"
 
 
-def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
+def DocumentEvidencePanel(
+    ocr_text: str,
+    filename: str = "",
+    evidence_bundle: DocumentBundle | None = None,
+) -> object:
     """Render compact document-intelligence review before batch processing."""
 
     normalized_text = normalize_ocr_review_text(ocr_text or "")
-    bundle = DocumentReconciler().reconcile_text(
+    bundle = evidence_bundle or DocumentReconciler().reconcile_text(
         normalized_text,
         filename=filename,
         source_type="ocr_verified",
@@ -4069,84 +4646,11 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
         status_class = "warning"
         status_icon = "bi-exclamation-triangle-fill"
     raw_text_has_content = bool(normalized_text.strip())
-    goods_rows = []
-    for idx, candidate in enumerate(bundle.goods_candidates, 1):
-        candidate_key = _candidate_field_key(idx)
-        excerpt = (
-            candidate.provenance[0].excerpt if candidate.provenance else candidate.description
-        )
-        value_label = (
-            f"{candidate.value} {candidate.currency}"
-            if candidate.value is not None
-            else ""
-        )
-        goods_rows.append(
-            Div(
-                Div(
-                    Span(str(idx), cls="vibe-doc-evidence-index"),
-                    Div(
-                        Div(
-                            Label(
-                                t("batch.goods_description"),
-                                cls="vibe-doc-candidate-label",
-                            ),
-                            Input(
-                                type="text",
-                                name=candidate_key,
-                                value=candidate.description,
-                                cls="form-control vibe-doc-candidate-input",
-                                data_goods_candidate_input="description",
-                            ),
-                            cls="vibe-doc-candidate-field",
-                        ),
-                        Div(
-                            Label(
-                                t("batch.goods_value"),
-                                cls="vibe-doc-candidate-label",
-                            ),
-                            Input(
-                                type="text",
-                                name=f"{candidate_key}_value",
-                                value=value_label,
-                                placeholder=t("batch.goods_value_placeholder"),
-                                cls=(
-                                    "form-control vibe-doc-candidate-input "
-                                    "vibe-doc-candidate-value"
-                                ),
-                                data_goods_candidate_input="value",
-                            ),
-                            cls="vibe-doc-candidate-field value",
-                        ),
-                        cls="vibe-doc-candidate-fields",
-                    ),
-                    Button(
-                        I(cls="bi bi-x-lg", aria_hidden="true"),
-                        type="button",
-                        cls="vibe-doc-remove-line-item",
-                        data_remove_goods_candidate="true",
-                        aria_label=t("batch.remove_line_item"),
-                        title=t("batch.remove_line_item"),
-                    ),
-                    Div(_evidence_excerpt(excerpt), cls="vibe-doc-evidence-excerpt"),
-                    *[
-                        Div(
-                            I(cls="bi bi-exclamation-triangle-fill me-1"),
-                            missing,
-                            cls="vibe-doc-evidence-issue",
-                        )
-                        for missing in candidate.missing_information
-                    ],
-                    Input(
-                        type="hidden",
-                        name=f"{candidate_key}_decision",
-                        value="use",
-                        data_goods_candidate_decision="true",
-                    ),
-                    cls="vibe-doc-candidate-card editable",
-                ),
-                cls="vibe-doc-evidence-row",
-            )
-        )
+    display_candidates = _display_goods_candidates(bundle)
+    goods_rows = [
+        _line_item_grid_item(idx, candidate)
+        for idx, candidate in enumerate(display_candidates, 1)
+    ]
 
     freight_rows = []
     for fact in bundle.valuation_evidence.freight_amounts[:3]:
@@ -4242,7 +4746,7 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
         Input(
             type="hidden",
             name="field_goods_candidates",
-            value="; ".join(candidate.description for candidate in bundle.goods_candidates),
+            value="; ".join(candidate.description for candidate in display_candidates),
         ),
         Input(
             type="hidden",
@@ -4279,59 +4783,9 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
                 cls="d-flex align-items-center justify-content-between",
             ),
             _ocr_warning_banner(ocr_text),
-            Div(
-                Div(
-                    Span(t("batch.evidence_type"), cls="vibe-doc-evidence-label"),
-                    Select(
-                        *_document_type_options(document.document_type if document else DocumentType.UNKNOWN),
-                        name="field_document_type",
-                        cls="form-select vibe-doc-evidence-select",
-                    ),
-                    cls="vibe-doc-evidence-kv",
-                ),
-                Div(
-                    Span(t("batch.evidence_role"), cls="vibe-doc-evidence-label"),
-                    Select(
-                        *_document_role_options(document.role if document else DocumentRole.UNKNOWN),
-                        name="field_document_role",
-                        cls="form-select vibe-doc-evidence-select",
-                    ),
-                    cls="vibe-doc-evidence-kv",
-                ),
-                cls="vibe-doc-evidence-summary",
-            ),
-            Div(
-                Div(t("batch.goods_candidates"), cls="vibe-doc-evidence-section-title"),
-                Div(
-                    *(
-                        goods_rows
-                        or [
-                            Div(
-                                t("batch.raw_text_unstructured")
-                                if raw_text_has_content
-                                else t("batch.no_goods_candidates"),
-                                cls=(
-                                    "vibe-doc-evidence-empty "
-                                    "vibe-doc-evidence-empty-actionable"
-                                    if raw_text_has_content
-                                    else "vibe-doc-evidence-empty"
-                                ),
-                            )
-                        ]
-                    ),
-                    Div(
-                        Button(
-                            t("batch.add_line_item"),
-                            type="button",
-                            cls="vibe-doc-add-line-item",
-                            data_add_goods_candidate="true",
-                        ),
-                        cls="vibe-doc-add-line-row",
-                    ),
-                    data_goods_candidate_list="true",
-                ),
-                cls="vibe-doc-evidence-section",
-            ),
+            _invoice_summary_grid(bundle, document),
+            _line_items_grid(goods_rows, raw_text_has_content),
+            _totals_reconciliation(bundle),
             Div(
                 Div(t("batch.freight_evidence"), cls="vibe-doc-evidence-section-title"),
                 *(freight_rows or [Div(t("batch.no_freight_values"), cls="vibe-doc-evidence-empty")]),
@@ -4354,7 +4808,12 @@ def DocumentEvidencePanel(ocr_text: str, filename: str = "") -> object:
     )
 
 
-def OcrVerificationPanel(active_file_id: int, extracted_text: str = "", session_id: str = "") -> object:
+def OcrVerificationPanel(
+    active_file_id: int,
+    extracted_text: str = "",
+    session_id: str = "",
+    evidence_bundle: DocumentBundle | None = None,
+) -> object:
     """Side-by-side verification panel with file tabs.
 
     PDF viewers for ALL files are pre-rendered (hidden) so tab switches are
@@ -4369,8 +4828,6 @@ def OcrVerificationPanel(active_file_id: int, extracted_text: str = "", session_
     # Get the active file
     active_file = next((f for f in files if f["id"] == active_file_id), files[0])
     active_index = files.index(active_file)
-    previous_file = files[active_index - 1] if active_index > 0 else None
-    next_file = files[active_index + 1] if active_index < len(files) - 1 else None
 
     # Build one PDF pane per file.  All are rendered into the DOM; non-active panes
     # are hidden via display:none and their PDF.js viewer is lazily initialised on
@@ -4603,54 +5060,18 @@ if (!window.__pdfDragHandlers[{fid}]) {{
         pdf_panes.append(pane)
 
     ocr_text = extracted_text or ""
+    confirm_label = (
+        t("ocr.complete_review")
+        if active_index == len(files) - 1
+        else t("ocr.confirm_document").format(current=active_index + 1)
+    )
 
     return Div(
-        Div(
+        Form(
             Div(
                 Div(
                     Div(
                         H3(t("ocr.verify_docs"), cls="h6 font-semibold mb-0"),
-                        Span(
-                            t("ocr.context_counter").format(
-                                current=active_index + 1,
-                                total=len(files),
-                            ),
-                            cls="vibe-verify-doc-counter",
-                            id="verify-doc-counter",
-                        ),
-                        Div(
-                            Button(
-                                I(cls="bi bi-chevron-left"),
-                                id="vibe-verify-prev-btn",
-                                cls="vibe-verify-nav-btn",
-                                type="button",
-                                disabled=previous_file is None,
-                                data_target_id=str(previous_file["id"] if previous_file else ""),
-                                title=t("ocr.previous_document"),
-                                onclick=(
-                                    "var select=document.getElementById('vibe-verify-document-select');"
-                                    "var target=this.getAttribute('data-target-id');"
-                                    "if(select&&target){select.value=target;"
-                                    "window.switchVerifyDocumentSelect&&window.switchVerifyDocumentSelect(select);}}"
-                                ),
-                            ),
-                            Button(
-                                I(cls="bi bi-chevron-right"),
-                                id="vibe-verify-next-btn",
-                                cls="vibe-verify-nav-btn",
-                                type="button",
-                                disabled=next_file is None,
-                                data_target_id=str(next_file["id"] if next_file else ""),
-                                title=t("ocr.next_document"),
-                                onclick=(
-                                    "var select=document.getElementById('vibe-verify-document-select');"
-                                    "var target=this.getAttribute('data-target-id');"
-                                    "if(select&&target){select.value=target;"
-                                    "window.switchVerifyDocumentSelect&&window.switchVerifyDocumentSelect(select);}}"
-                                ),
-                            ),
-                            cls="vibe-verify-prev-next",
-                        ),
                         cls="vibe-verify-title-group",
                     ),
                     Div(
@@ -4676,18 +5097,15 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                         Div(
                             Button(
                                 t("ocr.side_by_side"),
+                                type="button",
                                 cls="seg-btn active",
                                 onclick="(function(btn){window.cacheBatchReviewFields&&window.cacheBatchReviewFields();window.__batchVerifyMode='side-by-side';btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');window.applyBatchVerifyMode&&window.applyBatchVerifyMode('side-by-side');})(this)",
                             ),
                             Button(
                                 t("ocr.doc_only"),
+                                type="button",
                                 cls="seg-btn",
                                 onclick="(function(btn){window.cacheBatchReviewFields&&window.cacheBatchReviewFields();window.__batchVerifyMode='doc-only';btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');window.applyBatchVerifyMode&&window.applyBatchVerifyMode('doc-only');})(this)",
-                            ),
-                            Button(
-                                t("ocr.text_only"),
-                                cls="seg-btn",
-                                onclick="(function(btn){window.cacheBatchReviewFields&&window.cacheBatchReviewFields();window.__batchVerifyMode='text-only';btn.closest('.segmented-control').querySelectorAll('.seg-btn').forEach(function(b){b.classList.remove('active')});btn.classList.add('active');window.applyBatchVerifyMode&&window.applyBatchVerifyMode('text-only');setTimeout(function(){var editor=document.getElementById('ocr-text-raw');if(editor)editor.focus();},0);})(this)",
                             ),
                             cls="segmented-control",
                         ),
@@ -4695,11 +5113,11 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                     ),
                     Button(
                         I(cls="bi bi-check-circle me-2"),
-                        t("ocr.confirm_scope").format(count=len(files)),
-                        hx_post="/batch/process/confirmed",
-                        hx_target="#batch-view",
-                        hx_swap="innerHTML",
-                        hx_include="[name='ocr_text'], [name='ocr_text_raw'], #document-file-id, #document-filename, [name^='field_']",
+                        Span(confirm_label, id="batch-ocr-confirm-text"),
+                        id="batch-ocr-confirm-btn",
+                        type="submit",
+                        data_confirm_template=t("ocr.confirm_document"),
+                        data_complete_label=t("ocr.complete_review"),
                         cls="vibe-btn-action fw-semibold",
                     ),
                     cls="vibe-verify-sticky-header",
@@ -4714,10 +5132,15 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                     ocr_text,
                     filename=active_file["filename"],
                     file_id=active_file["id"],
+                    evidence_bundle=evidence_bundle,
                 ),
                 cls="verification-split",
                 id="verification-split",
             ),
+            hx_post="/batch/process/confirmed",
+            hx_target="#batch-view",
+            hx_swap="innerHTML",
+            onsubmit="return window.handleBatchOcrReviewSubmit ? window.handleBatchOcrReviewSubmit(event) : true",
             cls="verification-container animate-in workflow-content",
             id="verification-container",
         ),

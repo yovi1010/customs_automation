@@ -31,12 +31,17 @@ from customs_assistant.batch.document_intelligence.models import (
     PartyDeclarationFacts,
     ReferenceNumberDeclarationFacts,
     ShipmentDeclarationFacts,
+    StructuredDocumentExtraction,
+    StructuredDocumentLineItem,
     TransportDeclarationFacts,
     TransportEvidence,
     TriageSignalExplanation,
     ValuationEvidence,
 )
 from customs_assistant.batch.document_intelligence.reconciler import DocumentReconciler
+from customs_assistant.batch.document_intelligence.structured_extraction import (
+    DocumentObjectExtractionAgent,
+)
 from customs_assistant.batch.document_intelligence.triage import DocumentTriageClassifier
 
 __all__ = [
@@ -51,6 +56,7 @@ __all__ = [
     "DocumentBundle",
     "DocumentInput",
     "DocumentLink",
+    "DocumentObjectExtractionAgent",
     "DocumentOriginEvidence",
     "DocumentReconciler",
     "DocumentRecord",
@@ -72,6 +78,8 @@ __all__ = [
     "PartyDeclarationFacts",
     "ReferenceNumberDeclarationFacts",
     "ShipmentDeclarationFacts",
+    "StructuredDocumentExtraction",
+    "StructuredDocumentLineItem",
     "TransportDeclarationFacts",
     "TransportEvidence",
     "TriageSignalExplanation",

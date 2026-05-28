@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from fasthtml.core import to_xml
@@ -222,7 +223,13 @@ def test_ocr_verification_uses_scalable_document_select(monkeypatch) -> None:
     assert "Document 1 of 12" in html
     assert "verification-toolbar" not in html
     assert "verify-context-strip" not in html
-    assert "vibe-verify-prev-next" in html
+    assert "vibe-verify-prev-next" not in html
+    assert "Text Only" not in html
+    assert "Confirm Document 1" in html
+    assert all(
+        'type="button"' in button
+        for button in re.findall(r'<button[^>]*class="seg-btn[^"]*"[^>]*>', html)
+    )
     assert "vibe-verify-sticky-header" in html
     assert "vibe-doc-evidence-origin-settings" not in html
     assert "batch-origin-controls" not in html
@@ -252,6 +259,10 @@ def test_ocr_empty_goods_state_explains_unstructured_raw_text() -> None:
     assert "vibe-doc-evidence-card warning" in warning_html
     assert "View OCR Warnings" in warning_html
     assert "vibe-ocr-warning-accordion" in warning_html
+    assert "Formatting altered during extraction. Please double-check table values." in warning_html
+    assert "Column alignment may be shifted. Verify that amounts match their descriptions." in warning_html
+    assert "HTML or markup artifacts" not in warning_html
+    assert "Broken closing tags" not in warning_html
 
 
 def test_ocr_goods_candidates_use_editable_fields(monkeypatch) -> None:
@@ -274,7 +285,9 @@ def test_ocr_goods_candidates_use_editable_fields(monkeypatch) -> None:
     css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
 
     assert 'type="radio"' not in html
-    assert "vibe-doc-candidate-card editable" in html
+    assert "vibe-doc-line-grid" in html
+    assert "vibe-doc-line-grid-row" in html
+    assert "vibe-doc-line-source-detail" in html
     assert 'name="field_goods_candidate_1"' in html
     assert 'name="field_goods_candidate_1_value"' in html
     assert 'name="field_document_type"' in html
@@ -301,10 +314,48 @@ def test_ocr_goods_candidates_use_editable_fields(monkeypatch) -> None:
             session_id="remove-line-item-test",
         )
     )
-    assert ".vibe-doc-candidate-input" in css
+    assert ".vibe-doc-line-input" in css
+    assert ".vibe-doc-line-grid" in css
+    assert "flex-shrink: 0 !important;" in css
+    assert "border-left: 3px solid #FACC15" not in css
     assert ".vibe-doc-add-line-item" in css
     assert ".vibe-doc-remove-line-item" in css
     assert "color: #2563EB !important;" in css
+
+
+def test_ocr_invoice_workspace_uses_summary_grid_and_totals() -> None:
+    """Commercial invoice verification should be structured around business fields."""
+
+    set_lang("en")
+    html = to_xml(
+        DocumentEvidencePanel(
+            "COMMERCIAL INVOICE\n"
+            "Seller: 9378-6135 QUEBEC INC\n"
+            "Bill to Party: REBEL IMPEX\n"
+            "Invoice Number: RA-E19061103\n"
+            "Invoice Date: 11.06.2019\n"
+            "Terms of Delivery: CIF Burgas\n\n"
+            "| N | Make | Model | Year | VIN | Details | Amount, CAD |\n"
+            "| 1 | Ford | Fusion | 2017 | 3FA6P0LU4HR371331 | Accidented Vehicle for Export | 2,100.00 |\n"
+            "| 2 | Chevrolet | Volt | 2016 | 1G1RA6S53GU124758 | Accidented Vehicle for Export | 2,600.00 |\n\n"
+            "Subtotal 4,700.00\n"
+            "Invoice Total, CAD 4,700.00\n",
+            filename="inv_1.pdf",
+        )
+    )
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert "vibe-doc-summary-grid" in html
+    assert "Invoice number" in html
+    assert "RA-E19061103" in html
+    assert "vibe-doc-line-grid" in html
+    assert "vibe-doc-line-source-detail" in html
+    assert 'name="field_goods_candidate_1_quantity"' in html
+    assert 'name="field_goods_candidate_1_origin_country"' in html
+    assert "vibe-doc-totals-reconciliation success" in html
+    assert "Math matches" in html
+    assert ".vibe-doc-summary-grid" in css
+    assert ".vibe-doc-totals-reconciliation" in css
 
 
 def test_ocr_verify_css_enforces_workspace_compression() -> None:
@@ -313,6 +364,8 @@ def test_ocr_verify_css_enforces_workspace_compression() -> None:
     css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
 
     assert ".vibe-verify-sticky-header" in css
+    assert ".vibe-verify-sticky-header .vibe-btn-action" in css
+    assert "width: auto !important;" in css
     assert "position: sticky !important;" in css
     assert "border-bottom: 1px solid #E2E8F0 !important;" in css
     assert ".verification-toolbar" in css
@@ -328,7 +381,7 @@ def test_ocr_verify_css_enforces_workspace_compression() -> None:
     assert "font-weight: 500 !important;" in css
     assert ".ocr-markdown-preview" in css
     assert "font-size: 12px !important;" in css
-    assert ".verification-review-panels.text-only .verification-text-only-panel" in css
+    assert ".vibe-ocr-source-drawer" in css
     assert ".vibe-doc-evidence-select:focus" in css
 
 
@@ -355,10 +408,18 @@ def test_ocr_verify_interactions_preserve_state() -> None:
     assert "vibe-doc-evidence-origin-settings" not in evidence_html
     assert "vibe-doc-evidence-origin-settings" not in panel_html
     assert "verification-review-panels" in panel_html
-    assert "verification-text-only-panel" in panel_html
-    assert "document.getElementById('vibe-verify-prev-btn')" in main_source
-    assert "prevBtn.setAttribute('data-target-id', prevOption.value)" in main_source
-    assert "nextBtn.setAttribute('data-target-id', nextOption.value)" in main_source
+    assert "vibe-ocr-source-drawer" in panel_html
+    assert all(
+        'type="button"' in button
+        for button in re.findall(r'<button[^>]*class="seg-btn[^"]*"[^>]*>', panel_html)
+    )
+    assert "document.getElementById('vibe-verify-prev-btn')" not in main_source
+    assert "prevBtn.setAttribute('data-target-id', prevOption.value)" not in main_source
+    assert "nextBtn.setAttribute('data-target-id', nextOption.value)" not in main_source
+    assert "window.handleBatchOcrReviewSubmit" in main_source
+    assert "window.setBatchOcrConfirmBusy(true)" in main_source
+    assert "window.setBatchOcrConfirmBusy(false)" in main_source
+    assert "button && button.disabled" in main_source
     assert "target: '#verification-review-panels'" in main_source
 
 
@@ -415,7 +476,7 @@ def test_batch_css_enforces_design_system_tokens() -> None:
     assert ".batch-review-filter-chip" in css and "border-radius: 6px;" in css
     assert ".vibe-batch-action-btn" in css and "border-radius: 6px !important;" in css
     assert ".vibe-batch-reviewed-badge" in css and "background: #DCFCE7 !important;" in css
-    assert ".vibe-ocr-warning-accordion" in css and "background: #FFFBEB !important;" in css
+    assert ".vibe-ocr-warning-accordion" in css and "background: #FEF9C3 !important;" in css
     assert ".vibe-batch-detail-panel .vibe-accordion-item" in css
     assert ".ag-grid-container .ag-theme-alpine .ag-header-cell-text" in css
     assert "color: #64748B !important;" in css
