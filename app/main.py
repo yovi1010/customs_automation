@@ -109,6 +109,7 @@ from customs_assistant.batch.document_intelligence import (
     DocumentReconciler,
     DocumentTriageClassifier,
     DocumentTriageResult,
+    DocumentType,
 )
 from customs_assistant.batch.models import (
     BatchJob,
@@ -636,6 +637,50 @@ def _active_document_id_from_form(form) -> int | None:
         return int(value)
     except ValueError:
         return None
+
+
+def _document_type_from_review_value(value: str | None) -> DocumentType | None:
+    """Return a document type from a Verify Data select value.
+
+    Args:
+        value: Posted select value, either enum value or localized label.
+
+    Returns:
+        Matching document type, or None when not recognized.
+    """
+
+    if not value:
+        return None
+    normalized = " ".join(value.split()).casefold()
+    for document_type in DocumentType:
+        labels = {
+            document_type.value.casefold(),
+            document_type.value.replace("_", " ").casefold(),
+        }
+        match document_type:
+            case DocumentType.COMMERCIAL_INVOICE:
+                labels.add(t("batch.doc_type_commercial_invoice").casefold())
+            case DocumentType.FREIGHT_INVOICE:
+                labels.add(t("batch.doc_type_freight_invoice").casefold())
+            case DocumentType.TRANSPORT_DOCUMENT:
+                labels.add(t("batch.doc_type_transport_document").casefold())
+            case DocumentType.BILL_OF_LADING:
+                labels.add(t("batch.doc_type_bill_of_lading").casefold())
+            case DocumentType.CMR:
+                labels.add("cmr")
+            case DocumentType.AIR_WAYBILL:
+                labels.add(t("batch.doc_type_air_waybill").casefold())
+            case DocumentType.PACKING_LIST:
+                labels.add(t("batch.doc_type_packing_list").casefold())
+            case DocumentType.PROOF_OF_ORIGIN:
+                labels.add(t("batch.doc_type_proof_of_origin").casefold())
+            case DocumentType.SUPPLIER_DECLARATION:
+                labels.add(t("batch.doc_type_supplier_declaration").casefold())
+            case _:
+                labels.add(document_type.value.replace("_", " ").title().casefold())
+        if normalized in labels:
+            return document_type
+    return None
 
 
 def _build_verified_documents_context(
@@ -1989,6 +2034,8 @@ async def _build_review_document_bundle(
     filename: str,
     text_data: str,
     source_type: str,
+    document_type_override: DocumentType | None = None,
+    cache: bool = True,
 ) -> DocumentBundle:
     """Build and cache the structured verification bundle for OCR review."""
 
@@ -2002,6 +2049,7 @@ async def _build_review_document_bundle(
             ocr_text=text_data,
             base_bundle=base_bundle,
             filename=filename,
+            document_type_override=document_type_override,
         )
     except Exception as exc:
         logger.warning(
@@ -2010,7 +2058,8 @@ async def _build_review_document_bundle(
             exc.__class__.__name__,
         )
         bundle = base_bundle
-    _document_bundle_cache[file_id] = bundle
+    if cache:
+        _document_bundle_cache[file_id] = bundle
     return bundle
 
 
@@ -2347,7 +2396,7 @@ async def post(request, session):
 
 
 @rt("/batch/document-evidence/preview")
-async def post(request):
+async def post(request, session):
     """Return refreshed document evidence for edited OCR text."""
 
     form = await request.form()
@@ -2359,7 +2408,34 @@ async def post(request):
         )
     )
     filename = _form_text(form, "document_filename") or ""
-    return DocumentEvidencePanel(ocr_text, filename=filename)
+    file_id = _active_document_id_from_form(form)
+    document_type_override = _document_type_from_review_value(
+        _form_text(form, "field_document_type")
+    )
+    try:
+        bundle = await _build_review_document_bundle(
+            file_id=file_id or 0,
+            filename=filename,
+            text_data=ocr_text,
+            source_type="ocr_verified_preview",
+            document_type_override=document_type_override,
+            cache=file_id is not None,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Schema-aware evidence preview skipped for file_id=%s: %s",
+            file_id,
+            exc.__class__.__name__,
+        )
+        bundle = DocumentReconciler().reconcile_text(
+            ocr_text,
+            filename=filename,
+            source_type="ocr_verified_preview",
+        )
+    if file_id is not None:
+        _ocr_cache[file_id] = ocr_text
+        _session_file_map[file_id] = session.get("session_id") or ""
+    return DocumentEvidencePanel(ocr_text, filename=filename, evidence_bundle=bundle)
 
 
 @rt("/batch/ocr/draft")

@@ -30,6 +30,17 @@ from customs_assistant.batch.document_intelligence.models import (
     PackageDeclarationFacts,
     PartyDeclarationFacts,
     ReferenceNumberDeclarationFacts,
+    DocumentReviewSchema,
+    ReviewFieldSpec,
+    ReviewFieldType,
+    ReviewLineItemColumnSpec,
+    ReviewTotalsMode,
+    ReviewTotalsPolicy,
+    ReviewUiSection,
+    SchemaExtractionResult,
+    SchemaFieldValue,
+    SchemaLineItem,
+    SchemaValidationIssue,
     ShipmentDeclarationFacts,
     StructuredDocumentExtraction,
     StructuredDocumentLineItem,
@@ -39,6 +50,10 @@ from customs_assistant.batch.document_intelligence.models import (
     ValuationEvidence,
 )
 from customs_assistant.batch.document_intelligence.reconciler import DocumentReconciler
+from customs_assistant.batch.document_intelligence.review_schemas import (
+    get_review_schema,
+    supported_review_document_types,
+)
 from customs_assistant.batch.document_intelligence.structured_extraction import (
     DocumentObjectExtractionAgent,
 )
@@ -60,6 +75,7 @@ __all__ = [
     "DocumentOriginEvidence",
     "DocumentReconciler",
     "DocumentRecord",
+    "DocumentReviewSchema",
     "DocumentRole",
     "DocumentTriageClassifier",
     "DocumentTriageDecision",
@@ -77,6 +93,16 @@ __all__ = [
     "PackageDeclarationFacts",
     "PartyDeclarationFacts",
     "ReferenceNumberDeclarationFacts",
+    "ReviewFieldSpec",
+    "ReviewFieldType",
+    "ReviewLineItemColumnSpec",
+    "ReviewTotalsMode",
+    "ReviewTotalsPolicy",
+    "ReviewUiSection",
+    "SchemaExtractionResult",
+    "SchemaFieldValue",
+    "SchemaLineItem",
+    "SchemaValidationIssue",
     "ShipmentDeclarationFacts",
     "StructuredDocumentExtraction",
     "StructuredDocumentLineItem",
@@ -84,4 +110,6 @@ __all__ = [
     "TransportEvidence",
     "TriageSignalExplanation",
     "ValuationEvidence",
+    "get_review_schema",
+    "supported_review_document_types",
 ]
