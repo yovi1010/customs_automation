@@ -285,6 +285,17 @@ class CustomsConfig(BaseModel):
     document_object_agent_max_chars: int = Field(
         default=int(os.getenv("CUSTOMS_DOCUMENT_OBJECT_AGENT_MAX_CHARS", "12000"))
     )
+    schema_extraction_enabled: bool = Field(
+        default=os.getenv("CUSTOMS_SCHEMA_EXTRACTION_ENABLED", "true").lower()
+        == "true"
+    )
+    schema_agent_repair_enabled: bool = Field(
+        default=os.getenv("CUSTOMS_SCHEMA_AGENT_REPAIR_ENABLED", "true").lower()
+        == "true"
+    )
+    schema_agent_max_chars: int = Field(
+        default=int(os.getenv("CUSTOMS_SCHEMA_AGENT_MAX_CHARS", "12000"))
+    )
 
     # Mistral API Key (for OCR)
     mistral_api_key: str | None = Field(

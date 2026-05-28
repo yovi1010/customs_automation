@@ -20,6 +20,11 @@ from app.pages.batch.fasthtml_routes import (
     WorkflowHeader,
     render_batch_page,
 )
+from customs_assistant.batch.document_intelligence import (
+    DocumentReconciler,
+    DocumentRole,
+    DocumentType,
+)
 from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -480,3 +485,44 @@ def test_batch_css_enforces_design_system_tokens() -> None:
     assert ".vibe-batch-detail-panel .vibe-accordion-item" in css
     assert ".ag-grid-container .ag-theme-alpine .ag-header-cell-text" in css
     assert "color: #64748B !important;" in css
+
+
+def test_schema_adaptive_panel_hides_invoice_only_fields_for_freight_docs() -> None:
+    """Supporting transport documents should not show the full invoice workspace."""
+
+    set_lang("en")
+    bundle = DocumentReconciler().reconcile_text(
+        "Freight invoice F-100\nFreight 1850.00 EUR",
+        filename="freight.pdf",
+    )
+    bundle.documents[0].document_type = DocumentType.FREIGHT_INVOICE
+    bundle.documents[0].role = DocumentRole.SUPPORTING_TRANSPORT
+
+    html = to_xml(
+        DocumentEvidencePanel(
+            "Freight invoice F-100\nFreight 1850.00 EUR",
+            filename="freight.pdf",
+            evidence_bundle=bundle,
+        )
+    )
+
+    assert 'name="field_freight_amount"' in html
+    assert 'name="field_goods_value"' not in html
+    assert "vibe-doc-line-grid" not in html
+    assert "vibe-doc-totals-reconciliation" not in html
+
+
+def test_schema_adaptive_panel_keeps_invoice_fields_for_commercial_invoice() -> None:
+    """Commercial invoices should keep the invoice line and totals workspace."""
+
+    set_lang("en")
+    html = to_xml(
+        DocumentEvidencePanel(
+            "Invoice INV-1\nProduct Fresh oranges 1200.00 EUR\nInvoice total 1200.00 EUR",
+            filename="invoice.pdf",
+        )
+    )
+
+    assert 'name="field_goods_value"' in html
+    assert "vibe-doc-line-grid" in html
+    assert "vibe-doc-totals-reconciliation" in html

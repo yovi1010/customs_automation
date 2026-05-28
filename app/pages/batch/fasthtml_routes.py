@@ -20,10 +20,13 @@ from customs_assistant.batch.document_intelligence import (
     DeclarationFact,
     DocumentBundle,
     DocumentReconciler,
+    DocumentReviewSchema,
     DocumentRole,
     DocumentRecord,
     DocumentType,
     GoodsLineCandidate,
+    ReviewFieldSpec,
+    get_review_schema,
 )
 from customs_assistant.batch.models import (
     REGULATORY_FIELD_LABELS,
@@ -3488,6 +3491,11 @@ def OcrTextPanel(
             var payload = new URLSearchParams();
             payload.set('ocr_text', text || '');
             payload.set('document_filename', filenameInput ? filenameInput.value : '');
+            if (fileIdInput && fileIdInput.value) payload.set('document_file_id', fileIdInput.value);
+            var typeSelect = panel.querySelector('[name="field_document_type"]');
+            var roleSelect = panel.querySelector('[name="field_document_role"]');
+            if (typeSelect) payload.set('field_document_type', typeSelect.value || '');
+            if (roleSelect) payload.set('field_document_role', roleSelect.value || '');
             fetch('/batch/document-evidence/preview', {{
                 method: 'POST',
                 headers: {{'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'}},
@@ -3787,6 +3795,9 @@ def OcrTextPanel(
             }}
             if (e.target && e.target.closest('#document-evidence-panel') && e.target.name && e.target.name.indexOf('field_') === 0) {{
                 window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+                if (e.target.name === 'field_document_type') {{
+                    window.refreshBatchDocumentEvidence && window.refreshBatchDocumentEvidence(hidden ? hidden.value : '');
+                }}
             }}
         }});
 
@@ -3963,7 +3974,7 @@ def _document_type_options(selected: DocumentType | None) -> list[object]:
     return [
         Option(
             _document_type_label(document_type),
-            value=_document_type_label(document_type),
+            value=document_type.value,
             selected=document_type == selected,
         )
         for document_type in DocumentType
@@ -3977,7 +3988,7 @@ def _document_role_options(selected: DocumentRole | None) -> list[object]:
     return [
         Option(
             _document_role_label(document_role),
-            value=_document_role_label(document_role),
+            value=document_role.value,
             selected=document_role == selected,
         )
         for document_role in DocumentRole
@@ -4164,6 +4175,109 @@ def _invoice_currency(bundle: DocumentBundle) -> str:
     return ""
 
 
+def _schema_field_label(spec: ReviewFieldSpec) -> str:
+    """Return localized label for a schema field when available."""
+
+    labels = {
+        "invoice.invoice_number": t("batch.invoice_number"),
+        "invoice.invoice_date": t("batch.invoice_date"),
+        "party.seller": t("batch.seller"),
+        "party.buyer": t("batch.buyer"),
+        "currency.transaction_currency": t("batch.currency"),
+        "currency.freight_currency": t("batch.currency"),
+        "incoterm.code": t("batch.incoterm"),
+        "country.origin_country": t("batch.origin_country_label"),
+        "invoice.goods_value": t("batch.goods_value"),
+        "invoice.tax_amount": "Tax / VAT",
+        "invoice.discount_amount": "Discount",
+        "invoice.total_amount": t("batch.invoice_total"),
+        "valuation.freight_amount": t("batch.freight"),
+        "valuation.insurance_amount": t("batch.insurance"),
+        "origin.proof_type": t("batch.proof_label"),
+    }
+    return labels.get(spec.key, spec.label)
+
+
+def _schema_field_fact(bundle: DocumentBundle, key: str) -> DeclarationFact | None:
+    """Return the declaration fact backing a schema field."""
+
+    facts = bundle.declaration_facts
+    match key:
+        case "invoice.invoice_number":
+            return facts.invoice.invoice_number
+        case "invoice.invoice_date":
+            return facts.invoice.invoice_date
+        case "party.seller":
+            return facts.parties.seller
+        case "party.buyer":
+            return facts.parties.buyer
+        case "currency.transaction_currency":
+            return facts.currencies.transaction_currency
+        case "currency.freight_currency":
+            return facts.currencies.freight_currency
+        case "incoterm.code":
+            return facts.incoterms.incoterm
+        case "country.origin_country":
+            return facts.countries.origin_country
+        case "country.dispatch_country":
+            return facts.countries.dispatch_country
+        case "invoice.goods_value":
+            return facts.invoice.goods_value
+        case "invoice.total_amount":
+            return facts.invoice.total_amount
+        case "reference.transport_reference":
+            return facts.reference_numbers.transport_reference
+        case "transport.container_number":
+            return facts.transport.container_number
+        case "transport.route_from":
+            return facts.transport.route_from
+        case "transport.route_to":
+            return facts.transport.route_to
+        case "transport.carrier":
+            return facts.transport.carrier
+        case "transport.vessel_or_vehicle":
+            return facts.transport.vessel_or_vehicle
+        case "package.package_count":
+            return facts.packages.package_count
+        case "package.gross_weight":
+            return facts.packages.gross_weight
+        case "package.net_weight":
+            return facts.packages.net_weight
+        case _:
+            return None
+
+
+def _schema_field_value(bundle: DocumentBundle, key: str) -> tuple[str, str]:
+    """Return display value and source excerpt for a schema field."""
+
+    fact = _schema_field_fact(bundle, key)
+    if fact is not None:
+        return _fact_text(fact), _fact_excerpt(fact)
+    alternative = next(
+        (candidate for candidate in bundle.declaration_facts.alternatives if candidate.key == key),
+        None,
+    )
+    if alternative is not None:
+        return _fact_text(alternative), _fact_excerpt(alternative)
+    match key:
+        case "valuation.freight_amount":
+            if bundle.valuation_evidence.freight_amounts:
+                fact = bundle.valuation_evidence.freight_amounts[0]
+                excerpt = fact.provenance[0].excerpt if fact.provenance else ""
+                return str(fact.value or ""), _evidence_excerpt(excerpt)
+        case "valuation.insurance_amount":
+            if bundle.valuation_evidence.insurance_amounts:
+                fact = bundle.valuation_evidence.insurance_amounts[0]
+                excerpt = fact.provenance[0].excerpt if fact.provenance else ""
+                return str(fact.value or ""), _evidence_excerpt(excerpt)
+        case "origin.proof_type":
+            if bundle.origin_evidence.proof_type is not None:
+                fact = bundle.origin_evidence.proof_type
+                excerpt = fact.provenance[0].excerpt if fact.provenance else ""
+                return str(fact.value or ""), _evidence_excerpt(excerpt)
+    return "", ""
+
+
 def _summary_field(
     label: str,
     name: str,
@@ -4192,91 +4306,71 @@ def _summary_field(
     )
 
 
-def _invoice_summary_grid(
+def _schema_summary_grid(
     bundle: DocumentBundle,
     document: DocumentRecord | None,
+    schema: DocumentReviewSchema,
 ) -> object:
-    """Render editable high-level fields for the active document."""
+    """Render schema-aware editable high-level fields for the active document."""
 
-    facts = bundle.declaration_facts
+    required_or_populated: list[object] = [
+        Div(
+            Span(t("batch.evidence_type"), cls="vibe-doc-summary-label"),
+            Select(
+                *_document_type_options(
+                    document.document_type if document else DocumentType.UNKNOWN
+                ),
+                name="field_document_type",
+                cls="form-select vibe-doc-summary-select",
+            ),
+            cls="vibe-doc-summary-field",
+        ),
+        Div(
+            Span(t("batch.evidence_role"), cls="vibe-doc-summary-label"),
+            Select(
+                *_document_role_options(
+                    document.role if document else DocumentRole.UNKNOWN
+                ),
+                name="field_document_role",
+                cls="form-select vibe-doc-summary-select",
+            ),
+            cls="vibe-doc-summary-field",
+        ),
+    ]
+    optional_missing: list[object] = []
+    for spec in schema.fields:
+        value, source = _schema_field_value(bundle, spec.key)
+        if spec.key == "currency.transaction_currency" and not value:
+            value = _invoice_currency(bundle)
+        node = _summary_field(
+            _schema_field_label(spec),
+            spec.form_field,
+            value,
+            source=source,
+            mono=spec.field_type.value
+            in {"money", "currency", "incoterm", "number", "quantity"},
+        )
+        if spec.required or value:
+            required_or_populated.append(node)
+        else:
+            optional_missing.append(node)
+
+    optional_drawer = (
+        Details(
+            Summary(
+                Span(f"{len(optional_missing)} optional fields"),
+                cls="vibe-doc-line-source-summary",
+            ),
+            Div(*optional_missing, cls="vibe-doc-summary-grid"),
+            cls="vibe-doc-line-source-detail",
+        )
+        if optional_missing
+        else None
+    )
     return Div(
         Div(t("batch.invoice_summary"), cls="vibe-doc-evidence-section-title"),
-        Div(
-            Div(
-                Span(t("batch.evidence_type"), cls="vibe-doc-summary-label"),
-                Select(
-                    *_document_type_options(
-                        document.document_type if document else DocumentType.UNKNOWN
-                    ),
-                    name="field_document_type",
-                    cls="form-select vibe-doc-summary-select",
-                ),
-                cls="vibe-doc-summary-field",
-            ),
-            Div(
-                Span(t("batch.evidence_role"), cls="vibe-doc-summary-label"),
-                Select(
-                    *_document_role_options(
-                        document.role if document else DocumentRole.UNKNOWN
-                    ),
-                    name="field_document_role",
-                    cls="form-select vibe-doc-summary-select",
-                ),
-                cls="vibe-doc-summary-field",
-            ),
-            _summary_field(
-                t("batch.invoice_number"),
-                "field_invoice_number",
-                _fact_text(facts.invoice.invoice_number),
-                source=_fact_excerpt(facts.invoice.invoice_number),
-                mono=True,
-            ),
-            _summary_field(
-                t("batch.invoice_date"),
-                "field_invoice_date",
-                _fact_text(facts.invoice.invoice_date),
-                source=_fact_excerpt(facts.invoice.invoice_date),
-            ),
-            _summary_field(
-                t("batch.seller"),
-                "field_seller",
-                _fact_text(facts.parties.seller),
-                source=_fact_excerpt(facts.parties.seller),
-            ),
-            _summary_field(
-                t("batch.buyer"),
-                "field_buyer",
-                _fact_text(facts.parties.buyer),
-                source=_fact_excerpt(facts.parties.buyer),
-            ),
-            _summary_field(
-                t("batch.currency"),
-                "field_transaction_currency",
-                _invoice_currency(bundle),
-                mono=True,
-            ),
-            _summary_field(
-                t("batch.incoterm"),
-                "field_incoterm",
-                _fact_text(facts.incoterms.incoterm),
-                source=_fact_excerpt(facts.incoterms.incoterm),
-                mono=True,
-            ),
-            _summary_field(
-                t("batch.origin_country_label"),
-                "field_origin_country",
-                _fact_text(facts.countries.origin_country),
-                source=_fact_excerpt(facts.countries.origin_country),
-            ),
-            _summary_field(
-                t("batch.invoice_total"),
-                "field_invoice_total",
-                _fact_text(facts.invoice.total_amount),
-                source=_fact_excerpt(facts.invoice.total_amount),
-                mono=True,
-            ),
-            cls="vibe-doc-summary-grid",
-        ),
+        Div(*required_or_populated, cls="vibe-doc-summary-grid"),
+        optional_drawer,
         cls="vibe-doc-summary-section",
     )
 
@@ -4478,6 +4572,10 @@ def _totals_reconciliation(bundle: DocumentBundle) -> object:
         if bundle.valuation_evidence.freight_amounts
         else None
     )
+    tax_total = _decimal_from_text(_schema_field_value(bundle, "invoice.tax_amount")[0])
+    discount_total = _decimal_from_text(
+        _schema_field_value(bundle, "invoice.discount_amount")[0]
+    )
     insurance_total = (
         sum(
             (
@@ -4489,12 +4587,25 @@ def _totals_reconciliation(bundle: DocumentBundle) -> object:
         if bundle.valuation_evidence.insurance_amounts
         else None
     )
-    comparison_total = invoice_total if invoice_total is not None else goods_value
-    difference = (
-        comparison_total - line_total
-        if comparison_total is not None
-        else None
-    )
+    if goods_value is not None:
+        difference = goods_value - line_total
+    elif invoice_total is not None:
+        has_adjustments = any(
+            value is not None
+            for value in (tax_total, freight_total, insurance_total, discount_total)
+        )
+        expected_total = line_total
+        if has_adjustments:
+            expected_total = (
+                line_total
+                + (tax_total or Decimal("0"))
+                + (freight_total or Decimal("0"))
+                + (insurance_total or Decimal("0"))
+                - (discount_total or Decimal("0"))
+            )
+        difference = invoice_total - expected_total
+    else:
+        difference = None
     matches = difference is not None and difference.quantize(Decimal("0.01")) == Decimal("0.00")
     status_cls = "success" if matches else ("error" if difference is not None else "warning")
     status_label = (
@@ -4507,6 +4618,8 @@ def _totals_reconciliation(bundle: DocumentBundle) -> object:
         (t("batch.subtotal"), _money_text(goods_value, currency) if goods_value is not None else t("batch.not_detected")),
         (t("batch.freight"), _money_text(freight_total, currency) if freight_total is not None else t("batch.not_detected")),
         (t("batch.insurance"), _money_text(insurance_total, currency) if insurance_total is not None else t("batch.not_detected")),
+        ("Tax / VAT", _money_text(tax_total, currency) if tax_total is not None else t("batch.not_detected")),
+        ("Discount", _money_text(discount_total, currency) if discount_total is not None else t("batch.not_detected")),
         (t("batch.invoice_total"), _money_text(invoice_total, currency) if invoice_total is not None else t("batch.not_detected")),
         (t("batch.difference"), _money_text(difference, currency) if difference is not None else t("batch.not_detected")),
     ]
@@ -4623,6 +4736,8 @@ def _evidence_review_status(bundle: DocumentBundle) -> tuple[str, str, str]:
         return t("batch.evidence_status_review_required"), "warning", "bi-exclamation-triangle-fill"
     if bundle.goods_candidates:
         return t("batch.evidence_status_ready"), "success", "bi-check-circle-fill"
+    if bundle.valuation_evidence.freight_amounts or bundle.declaration_facts.all_facts():
+        return t("batch.evidence_status_ready"), "success", "bi-check-circle-fill"
     return t("batch.evidence_status_no_goods"), "secondary", "bi-info-circle-fill"
 
 
@@ -4640,6 +4755,7 @@ def DocumentEvidencePanel(
         source_type="ocr_verified",
     )
     document = bundle.documents[0] if bundle.documents else None
+    schema = get_review_schema(document.document_type if document else DocumentType.UNKNOWN)
     status_label, status_class, status_icon = _evidence_review_status(bundle)
     if _ocr_review_flags(ocr_text):
         status_label = t("batch.extraction_needs_review")
@@ -4651,6 +4767,8 @@ def DocumentEvidencePanel(
         _line_item_grid_item(idx, candidate)
         for idx, candidate in enumerate(display_candidates, 1)
     ]
+    show_line_items = bool(schema.line_item_columns or goods_rows)
+    show_totals = schema.document_type == DocumentType.COMMERCIAL_INVOICE
 
     freight_rows = []
     for fact in bundle.valuation_evidence.freight_amounts[:3]:
@@ -4783,9 +4901,9 @@ def DocumentEvidencePanel(
                 cls="d-flex align-items-center justify-content-between",
             ),
             _ocr_warning_banner(ocr_text),
-            _invoice_summary_grid(bundle, document),
-            _line_items_grid(goods_rows, raw_text_has_content),
-            _totals_reconciliation(bundle),
+            _schema_summary_grid(bundle, document, schema),
+            _line_items_grid(goods_rows, raw_text_has_content) if show_line_items else None,
+            _totals_reconciliation(bundle) if show_totals else None,
             Div(
                 Div(t("batch.freight_evidence"), cls="vibe-doc-evidence-section-title"),
                 *(freight_rows or [Div(t("batch.no_freight_values"), cls="vibe-doc-evidence-empty")]),

@@ -336,6 +336,221 @@ class StructuredDocumentExtraction(BaseModel):
     confidence: float = Field(default=0.65, ge=0.0, le=1.0)
 
 
+class ReviewFieldType(StrEnum):
+    """Primitive value types used by schema-aware OCR review fields."""
+
+    TEXT = "text"
+    DATE = "date"
+    MONEY = "money"
+    CURRENCY = "currency"
+    COUNTRY = "country"
+    INCOTERM = "incoterm"
+    QUANTITY = "quantity"
+    NUMBER = "number"
+
+
+class ReviewUiSection(StrEnum):
+    """UI section where a schema field should be reviewed."""
+
+    SUMMARY = "summary"
+    PARTIES = "parties"
+    TOTALS = "totals"
+    TRANSPORT = "transport"
+    PACKING = "packing"
+    ORIGIN = "origin"
+    GOODS = "goods"
+
+
+class ReviewTotalsMode(StrEnum):
+    """Arithmetic validation behavior for a review schema."""
+
+    NONE = "none"
+    COMMERCIAL_INVOICE = "commercial_invoice"
+    FREIGHT = "freight"
+
+
+class ReviewFieldSpec(BaseModel):
+    """One schema-aware field shown or extracted in OCR review.
+
+    Args:
+        key: Stable declaration field key, such as invoice.invoice_number.
+        label: Human-readable fallback label.
+        field_type: Primitive validation type.
+        required: Whether missing values should stay visible in compact review.
+        material: Whether the value can affect customs processing.
+        ui_section: Review section where the field belongs.
+        source_priority: Preferred document types for this field.
+        agent_fill_allowed: Whether the schema agent may populate the field.
+        form_field: Stable FastHTML form field name.
+    """
+
+    key: str
+    label: str
+    field_type: ReviewFieldType = ReviewFieldType.TEXT
+    required: bool = False
+    material: bool = False
+    ui_section: ReviewUiSection = ReviewUiSection.SUMMARY
+    source_priority: list[DocumentType] = Field(default_factory=list)
+    agent_fill_allowed: bool = True
+    form_field: str = ""
+
+
+class ReviewLineItemColumnSpec(BaseModel):
+    """One editable line-item column in schema-aware OCR review.
+
+    Args:
+        key: Stable column key.
+        label: Human-readable fallback label.
+        field_type: Primitive validation type.
+        required: Whether the column is expected for every row.
+        form_suffix: Existing FastHTML goods-candidate form suffix.
+        agent_fill_allowed: Whether the schema agent may populate the column.
+    """
+
+    key: str
+    label: str
+    field_type: ReviewFieldType = ReviewFieldType.TEXT
+    required: bool = False
+    form_suffix: str = ""
+    agent_fill_allowed: bool = True
+
+
+class ReviewTotalsPolicy(BaseModel):
+    """Document-type arithmetic policy for OCR review.
+
+    Args:
+        mode: Totals validation mode.
+        compare_field_keys: Candidate document total fields to compare to rows.
+        allow_freight_total: Whether freight can explain invoice-total deltas.
+        allow_tax_total: Whether tax can explain invoice-total deltas.
+        require_balanced: Whether arithmetic mismatch should require review.
+    """
+
+    mode: ReviewTotalsMode = ReviewTotalsMode.NONE
+    compare_field_keys: list[str] = Field(default_factory=list)
+    allow_freight_total: bool = False
+    allow_tax_total: bool = False
+    require_balanced: bool = False
+
+
+class DocumentReviewSchema(BaseModel):
+    """Schema-aware OCR review contract for one document type.
+
+    Args:
+        document_type: Document type this schema applies to.
+        role: Default downstream document role.
+        title: Human-readable schema title.
+        fields: Summary/supporting fields expected for this document.
+        line_item_columns: Editable line item columns for goods-bearing docs.
+        totals_policy: Arithmetic reconciliation policy.
+    """
+
+    document_type: DocumentType
+    role: DocumentRole = DocumentRole.UNKNOWN
+    title: str = ""
+    fields: list[ReviewFieldSpec] = Field(default_factory=list)
+    line_item_columns: list[ReviewLineItemColumnSpec] = Field(default_factory=list)
+    totals_policy: ReviewTotalsPolicy = Field(default_factory=ReviewTotalsPolicy)
+
+    def field_by_key(self, key: str) -> ReviewFieldSpec | None:
+        """Return a field spec by stable key.
+
+        Args:
+            key: Stable field key to find.
+
+        Returns:
+            Matching field spec, or None.
+        """
+
+        return next((field for field in self.fields if field.key == key), None)
+
+
+class SchemaFieldValue(BaseModel):
+    """One value produced by the schema-aware extraction agent.
+
+    Args:
+        key: Stable review field key.
+        value: Extracted JSON-compatible value.
+        source_excerpt: Short OCR text supporting this value.
+        confidence: Extraction confidence.
+    """
+
+    key: str
+    value: CustomsMetadataValue = None
+    source_excerpt: str = ""
+    confidence: float = Field(default=0.65, ge=0.0, le=1.0)
+
+
+class SchemaLineItem(BaseModel):
+    """One line item produced by the schema-aware extraction agent.
+
+    Args:
+        description: Goods description.
+        quantity: Quantity shown for the row.
+        unit: Unit shown for the row.
+        unit_price: Unit price shown for the row.
+        line_value: Net line value.
+        currency: ISO currency code.
+        origin_country: Explicit row-level origin country.
+        source_excerpt: Short OCR row supporting the item.
+        confidence: Extraction confidence.
+    """
+
+    description: str = ""
+    quantity: float | None = None
+    unit: str | None = None
+    unit_price: float | None = None
+    line_value: float | None = None
+    currency: str | None = None
+    origin_country: str | None = None
+    source_excerpt: str = ""
+    confidence: float = Field(default=0.65, ge=0.0, le=1.0)
+
+
+class SchemaValidationIssue(BaseModel):
+    """Validation issue emitted before merging agent values.
+
+    Args:
+        field_key: Stable field or line-item key.
+        message: Reviewer-facing validation message.
+        severity: Review severity.
+        source_excerpt: Source excerpt related to the issue.
+        line_index: One-based line index when issue belongs to a row.
+    """
+
+    field_key: str
+    message: str
+    severity: ReviewSeverity = "warning"
+    source_excerpt: str = ""
+    line_index: int | None = None
+
+
+class SchemaExtractionResult(BaseModel):
+    """Schema-aware JSON payload returned by the constrained OCR agent.
+
+    Args:
+        document_type: Document type used for schema extraction.
+        role: Recommended role used for schema extraction.
+        fields: Selected field values.
+        line_items: Selected line items.
+        totals: Selected total values, kept separate in the prompt for clarity.
+        alternatives: Non-selected candidates retained for review.
+        source_notes: Short reviewer-facing ambiguity notes.
+        validation_issues: Issues found while validating the extraction.
+        confidence: Overall extraction confidence.
+    """
+
+    document_type: DocumentType = DocumentType.UNKNOWN
+    role: DocumentRole = DocumentRole.UNKNOWN
+    fields: list[SchemaFieldValue] = Field(default_factory=list)
+    line_items: list[SchemaLineItem] = Field(default_factory=list)
+    totals: list[SchemaFieldValue] = Field(default_factory=list)
+    alternatives: list[SchemaFieldValue] = Field(default_factory=list)
+    source_notes: list[str] = Field(default_factory=list)
+    validation_issues: list[SchemaValidationIssue] = Field(default_factory=list)
+    confidence: float = Field(default=0.65, ge=0.0, le=1.0)
+
+
 class OcrTableRow(BaseModel):
     """One normalized OCR table row used for deterministic line extraction.
 

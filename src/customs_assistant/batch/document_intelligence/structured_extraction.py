@@ -1,4 +1,4 @@
-"""Constrained LLM extraction for sparse OCR verification objects."""
+"""Schema-aware constrained LLM extraction for OCR verification objects."""
 
 from __future__ import annotations
 
@@ -14,33 +14,56 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationSourceAnchor,
     DocumentBundle,
     DocumentRecord,
+    DocumentReviewSchema,
     DocumentRole,
     DocumentType,
     GoodsLineCandidate,
+    ReviewFieldSpec,
+    ReviewFieldType,
+    ReviewTotalsMode,
+    SchemaExtractionResult,
+    SchemaFieldValue,
+    SchemaLineItem,
+    SchemaValidationIssue,
     StructuredDocumentExtraction,
-    StructuredDocumentLineItem,
 )
+from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 from customs_assistant.core.config import get_config
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
-from customs_assistant.core.models import EvidenceFact, EvidenceProvenance
+from customs_assistant.core.models import (
+    ConfirmationRequest,
+    CustomsMetadataValue,
+    EvidenceFact,
+    EvidenceProvenance,
+)
 
 logger = logging.getLogger(__name__)
 
 DOCUMENT_OBJECT_EXTRACTION_SYSTEM = """
-You extract structured customs-document review fields from OCR markdown.
+You extract schema-specific customs-document review fields from OCR markdown.
 Return only JSON. Do not classify goods into tariff codes.
 Use only values visible in the OCR text. If a field is absent or ambiguous, use null.
-Prefer net goods/transaction values for line_items[].line_value when both tax-exclusive
-and tax-inclusive amounts are present. Preserve short source excerpts from the OCR.
+Every selected material field and line item must include a short source_excerpt copied
+from the OCR. Prefer net goods/transaction values when both tax-exclusive and
+tax-inclusive amounts are present.
 """
+
+_ISO_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
+_INCOTERM_RE = re.compile(
+    r"^(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DAT|DDP)$",
+    flags=re.IGNORECASE,
+)
+_COUNTRY_HINT_RE = re.compile(r"^[\w\s.,'()/&-]{2,80}$", flags=re.UNICODE)
+_AMOUNT_TOKEN_RE = re.compile(r"-?\d[\d\s.,]*")
 
 
 class DocumentObjectExtractionAgent:
-    """Fill sparse document review objects from OCR markdown using a constrained LLM.
+    """Fill sparse schema-aware review objects from OCR markdown.
 
     Args:
         llm_provider: Optional provider override for tests.
         enabled: Optional feature override. Defaults to configuration.
+        repair_enabled: Optional bounded repair override. Defaults to configuration.
     """
 
     def __init__(
@@ -48,12 +71,14 @@ class DocumentObjectExtractionAgent:
         *,
         llm_provider: BaseLLMProvider | None = None,
         enabled: bool | None = None,
+        repair_enabled: bool | None = None,
     ) -> None:
         """Initialize the extraction agent.
 
         Args:
             llm_provider: Optional provider override for tests.
             enabled: Optional feature override. Defaults to configuration.
+            repair_enabled: Optional repair override.
 
         Returns:
             None.
@@ -63,8 +88,13 @@ class DocumentObjectExtractionAgent:
         """
 
         config = get_config()
-        self.enabled = config.document_object_agent_enabled if enabled is None else enabled
-        self.max_chars = config.document_object_agent_max_chars
+        self.enabled = config.schema_extraction_enabled if enabled is None else enabled
+        self.repair_enabled = (
+            config.schema_agent_repair_enabled
+            if repair_enabled is None
+            else repair_enabled
+        )
+        self.max_chars = config.schema_agent_max_chars
         self._llm_provider = llm_provider
 
     async def enrich_bundle(
@@ -74,35 +104,56 @@ class DocumentObjectExtractionAgent:
         base_bundle: DocumentBundle,
         filename: str,
         source_type: str = "llm_inferred",
+        document_type_override: DocumentType | None = None,
     ) -> DocumentBundle:
-        """Return a bundle enriched with LLM-normalized fields when sparse.
+        """Return a bundle enriched with validated schema-normalized fields.
 
         Args:
             ocr_text: OCR markdown/plain text for one document.
             base_bundle: Deterministic reconciliation output.
             filename: Source filename for provenance.
             source_type: Provenance source type for inferred fields.
+            document_type_override: Reviewer-selected document type, if any.
 
         Returns:
             Original or enriched document bundle.
 
         Raises:
-            None. LLM failures are swallowed by callers through safe fallback.
+            None. Provider failures are expected to be handled by callers.
         """
 
         if not self.enabled or not ocr_text.strip():
-            return base_bundle
-        if not self._bundle_needs_agent(base_bundle):
-            return base_bundle
+            return self._apply_schema_record(
+                base_bundle,
+                get_review_schema(document_type_override or self._bundle_document_type(base_bundle)),
+                document_type_override=document_type_override,
+            )
 
-        extraction = await self.extract(ocr_text=ocr_text, filename=filename)
+        document_type = document_type_override or self._bundle_document_type(base_bundle)
+        schema = get_review_schema(document_type)
+        schema_base = self._apply_schema_record(
+            base_bundle,
+            schema,
+            document_type_override=document_type_override,
+        )
+        if not self._bundle_needs_agent(schema_base, schema):
+            return schema_base
+
+        extraction = await self.extract(
+            ocr_text=ocr_text,
+            filename=filename,
+            schema=schema,
+            base_bundle=schema_base,
+        )
         if extraction is None:
-            return base_bundle
+            return schema_base
         return self.apply_extraction(
-            base_bundle=base_bundle,
+            base_bundle=schema_base,
             extraction=extraction,
             filename=filename,
             source_type=source_type,
+            schema=schema,
+            ocr_text=ocr_text,
         )
 
     async def extract(
@@ -110,47 +161,86 @@ class DocumentObjectExtractionAgent:
         *,
         ocr_text: str,
         filename: str,
-    ) -> StructuredDocumentExtraction | None:
-        """Extract canonical document fields from OCR text.
+        schema: DocumentReviewSchema | None = None,
+        base_bundle: DocumentBundle | None = None,
+    ) -> SchemaExtractionResult | None:
+        """Extract schema fields from OCR text.
 
         Args:
             ocr_text: OCR markdown/plain text.
             filename: Source filename, used only as context for the model.
+            schema: Review schema to extract against.
+            base_bundle: Deterministic bundle used for prompt context.
 
         Returns:
-            Structured extraction, or None when parsing fails.
+            Schema extraction, or None when parsing fails.
 
         Raises:
             Exception: Provider failures are not hidden here so the caller can
                 decide whether to fall back.
         """
 
+        review_schema = schema or get_review_schema(None)
         provider = self._llm_provider or get_llm_provider()
-        prompt = self._prompt(filename=filename, ocr_text=ocr_text[: self.max_chars])
+        prompt = self._prompt(
+            filename=filename,
+            ocr_text=ocr_text[: self.max_chars],
+            schema=review_schema,
+            base_bundle=base_bundle,
+        )
         raw = await provider.generate(
             prompt=prompt,
             system=DOCUMENT_OBJECT_EXTRACTION_SYSTEM,
             temperature=0.0,
-            max_tokens=2500,
+            max_tokens=3000,
             json_mode=True,
         )
-        return self._parse_response(raw)
+        extraction = self._parse_response(raw, schema=review_schema)
+        if extraction is None:
+            return None
+
+        extraction, issues = self._validated_extraction(
+            extraction,
+            schema=review_schema,
+            ocr_text=ocr_text,
+        )
+        if issues and self.repair_enabled:
+            repaired = await self._repair_extraction(
+                provider=provider,
+                filename=filename,
+                ocr_text=ocr_text[: self.max_chars],
+                schema=review_schema,
+                extraction=extraction,
+                issues=issues,
+            )
+            if repaired is not None:
+                extraction, issues = self._validated_extraction(
+                    repaired,
+                    schema=review_schema,
+                    ocr_text=ocr_text,
+                )
+        extraction.validation_issues = issues
+        return extraction
 
     def apply_extraction(
         self,
         *,
         base_bundle: DocumentBundle,
-        extraction: StructuredDocumentExtraction,
+        extraction: SchemaExtractionResult | StructuredDocumentExtraction,
         filename: str,
         source_type: str,
+        schema: DocumentReviewSchema | None = None,
+        ocr_text: str = "",
     ) -> DocumentBundle:
-        """Merge agent fields into a deterministic bundle without overwriting facts.
+        """Merge schema extraction into a deterministic bundle without overwrites.
 
         Args:
             base_bundle: Deterministic reconciliation output.
-            extraction: Agent extraction payload.
+            extraction: Validated schema or legacy extraction payload.
             filename: Source filename for provenance.
             source_type: Provenance source type for inferred fields.
+            schema: Review schema used for extraction.
+            ocr_text: OCR text used to validate source excerpts.
 
         Returns:
             Enriched document bundle.
@@ -159,56 +249,102 @@ class DocumentObjectExtractionAgent:
             None.
         """
 
+        review_schema = schema or get_review_schema(self._bundle_document_type(base_bundle))
+        schema_extraction = (
+            self._legacy_to_schema_extraction(extraction, review_schema)
+            if isinstance(extraction, StructuredDocumentExtraction)
+            else extraction
+        )
+        if ocr_text:
+            existing_issues = list(schema_extraction.validation_issues)
+            schema_extraction, issues = self._validated_extraction(
+                schema_extraction,
+                schema=review_schema,
+                ocr_text=ocr_text,
+            )
+            schema_extraction.validation_issues = [*existing_issues, *issues]
         bundle = base_bundle.model_copy(deep=True)
-        self._apply_document_record(bundle, extraction)
-        self._apply_fact_fields(bundle.declaration_facts, extraction, filename, source_type)
-        self._apply_line_items(bundle, extraction, filename, source_type)
+        self._apply_document_record(bundle, schema_extraction, review_schema)
+        self._apply_field_values(bundle, schema_extraction, review_schema, filename, source_type)
+        self._apply_line_items(bundle, schema_extraction, review_schema, filename, source_type)
+        self._apply_validation_issues(bundle, schema_extraction)
         return bundle
 
-    def _prompt(self, *, filename: str, ocr_text: str) -> str:
-        """Build the JSON-only extraction prompt."""
+    def _prompt(
+        self,
+        *,
+        filename: str,
+        ocr_text: str,
+        schema: DocumentReviewSchema,
+        base_bundle: DocumentBundle | None,
+    ) -> str:
+        """Build the JSON-only schema extraction prompt."""
 
+        field_specs = [
+            {
+                "key": field.key,
+                "label": field.label,
+                "type": field.field_type.value,
+                "required": field.required,
+                "material": field.material,
+                "ui_section": field.ui_section.value,
+            }
+            for field in schema.fields
+            if field.agent_fill_allowed
+        ]
+        columns = [
+            {
+                "key": column.key,
+                "label": column.label,
+                "type": column.field_type.value,
+                "required": column.required,
+            }
+            for column in schema.line_item_columns
+            if column.agent_fill_allowed
+        ]
+        existing = self._existing_fact_context(base_bundle) if base_bundle else []
         return f"""
-Extract the canonical review object for this customs document.
+Extract this document using only the provided schema.
 
-Allowed document_type values:
-commercial_invoice, freight_invoice, transport_document, bill_of_lading, cmr,
-air_waybill, packing_list, proof_of_origin, supplier_declaration, other, unknown
+Document schema:
+{json.dumps({
+    "document_type": schema.document_type.value,
+    "role": schema.role.value,
+    "title": schema.title,
+    "fields": field_specs,
+    "line_item_columns": columns,
+    "totals_policy": schema.totals_policy.model_dump(mode="json"),
+}, ensure_ascii=False)}
 
-Allowed role values:
-primary_goods_invoice, supporting_transport, supporting_origin, supporting_packing,
-supporting_valuation, supporting_goods_detail, ignore, unknown
+Existing deterministic values that must not be contradicted or overwritten:
+{json.dumps(existing, ensure_ascii=False)}
 
-Return JSON with exactly these keys:
+Return JSON with exactly these top-level keys:
 {{
-  "document_type": "commercial_invoice|freight_invoice|unknown",
-  "role": "primary_goods_invoice|supporting_transport|unknown",
-  "invoice_number": "string or null",
-  "invoice_date": "string or null",
-  "seller": "string or null",
-  "buyer": "string or null",
-  "currency": "ISO 4217 code or null",
-  "incoterm": "EXW/FCA/FOB/CIF/etc or null",
-  "origin_country": "string or null",
-  "goods_value": "amount plus currency or null",
-  "invoice_total": "amount plus currency or null",
-  "freight_total": "amount plus currency or null",
+  "document_type": "{schema.document_type.value}",
+  "role": "{schema.role.value}",
+  "fields": [
+    {{"key": "schema field key", "value": "visible OCR value or null", "source_excerpt": "short exact OCR excerpt", "confidence": 0.0}}
+  ],
   "line_items": [
-    {{
-      "description": "string",
-      "quantity": 1.0,
-      "unit": "string or null",
-      "unit_price": 1.0,
-      "line_value": 1.0,
-      "currency": "ISO code or null",
-      "origin_country": "string or null",
-      "source_excerpt": "short exact OCR row",
-      "confidence": 0.0
-    }}
+    {{"description": "string", "quantity": 1.0, "unit": "string or null", "unit_price": 1.0, "line_value": 1.0, "currency": "ISO code or null", "origin_country": "string or null", "source_excerpt": "short exact OCR row", "confidence": 0.0}}
+  ],
+  "totals": [
+    {{"key": "schema total field key", "value": "amount plus currency", "source_excerpt": "short exact OCR excerpt", "confidence": 0.0}}
+  ],
+  "alternatives": [
+    {{"key": "schema field key", "value": "ambiguous value", "source_excerpt": "short exact OCR excerpt", "confidence": 0.0}}
   ],
   "source_notes": ["short ambiguity notes"],
   "confidence": 0.0
 }}
+
+Rules:
+- Do not invent fields outside the schema field keys.
+- Do not classify goods into tariff codes.
+- Use null when a field is absent or ambiguous.
+- Every selected material field must have source_excerpt copied from OCR.
+- If a supporting transport/freight document contains goods names, do not treat them as commercial invoice goods lines unless the schema has line_item_columns.
 
 File: {filename}
 
@@ -216,8 +352,50 @@ OCR text:
 {ocr_text}
 """
 
-    def _parse_response(self, raw: str) -> StructuredDocumentExtraction | None:
-        """Parse model JSON with a small regex fallback."""
+    async def _repair_extraction(
+        self,
+        *,
+        provider: BaseLLMProvider,
+        filename: str,
+        ocr_text: str,
+        schema: DocumentReviewSchema,
+        extraction: SchemaExtractionResult,
+        issues: list[SchemaValidationIssue],
+    ) -> SchemaExtractionResult | None:
+        """Run one bounded repair pass for validation failures."""
+
+        prompt = f"""
+Repair the schema extraction JSON. Use only OCR text values and fix only the listed issues.
+
+Schema document_type: {schema.document_type.value}
+Allowed field keys: {[field.key for field in schema.fields]}
+Validation issues:
+{json.dumps([issue.model_dump(mode="json") for issue in issues], ensure_ascii=False)}
+
+Previous extraction:
+{extraction.model_dump_json()}
+
+File: {filename}
+
+OCR text:
+{ocr_text}
+"""
+        raw = await provider.generate(
+            prompt=prompt,
+            system=DOCUMENT_OBJECT_EXTRACTION_SYSTEM,
+            temperature=0.0,
+            max_tokens=3000,
+            json_mode=True,
+        )
+        return self._parse_response(raw, schema=schema)
+
+    def _parse_response(
+        self,
+        raw: str,
+        *,
+        schema: DocumentReviewSchema,
+    ) -> SchemaExtractionResult | None:
+        """Parse model JSON with legacy payload fallback."""
 
         try:
             payload = json.loads(raw)
@@ -236,202 +414,539 @@ OCR text:
         if not isinstance(payload, dict):
             return None
         try:
-            return StructuredDocumentExtraction.model_validate(payload)
+            if "fields" in payload or "totals" in payload:
+                return SchemaExtractionResult.model_validate(payload)
+            legacy = StructuredDocumentExtraction.model_validate(payload)
+            return self._legacy_to_schema_extraction(legacy, schema)
         except ValueError:
             logger.warning("document_object_agent.schema_validation_failed")
             return None
 
-    def _bundle_needs_agent(self, bundle: DocumentBundle) -> bool:
-        """Return whether deterministic extraction is sparse enough to enrich."""
+    def _legacy_to_schema_extraction(
+        self,
+        extraction: StructuredDocumentExtraction,
+        schema: DocumentReviewSchema,
+    ) -> SchemaExtractionResult:
+        """Convert the previous generic payload into the schema payload."""
 
-        document = bundle.documents[0] if bundle.documents else None
-        if document is not None and document.document_type not in {
-            DocumentType.COMMERCIAL_INVOICE,
-            DocumentType.FREIGHT_INVOICE,
-            DocumentType.OTHER,
-            DocumentType.UNKNOWN,
-        }:
-            return False
-        facts = bundle.declaration_facts
-        missing_summary = sum(
-            1
-            for fact in (
-                facts.invoice.invoice_number,
-                facts.invoice.total_amount,
-                facts.parties.seller,
-                facts.parties.buyer,
+        mapping: list[tuple[str, object, str]] = [
+            ("invoice.invoice_number", extraction.invoice_number, extraction.invoice_number or ""),
+            ("invoice.invoice_date", extraction.invoice_date, extraction.invoice_date or ""),
+            ("party.seller", extraction.seller, extraction.seller or ""),
+            ("party.buyer", extraction.buyer, extraction.buyer or ""),
+            ("currency.transaction_currency", extraction.currency, extraction.currency or ""),
+            ("incoterm.code", extraction.incoterm, extraction.incoterm or ""),
+            ("country.origin_country", extraction.origin_country, extraction.origin_country or ""),
+            ("invoice.goods_value", extraction.goods_value, extraction.goods_value or ""),
+            ("invoice.total_amount", extraction.invoice_total, extraction.invoice_total or ""),
+            ("valuation.freight_amount", extraction.freight_total, extraction.freight_total or ""),
+        ]
+        fields: list[SchemaFieldValue] = []
+        totals: list[SchemaFieldValue] = []
+        schema_keys = {field.key for field in schema.fields}
+        total_keys = {
+            field.key
+            for field in schema.fields
+            if field.ui_section.value == "totals" or field.field_type == ReviewFieldType.MONEY
+        }
+        for key, value, excerpt in mapping:
+            if key not in schema_keys or value in (None, ""):
+                continue
+            target = totals if key in total_keys else fields
+            target.append(
+                SchemaFieldValue(
+                    key=key,
+                    value=value,
+                    source_excerpt=excerpt,
+                    confidence=extraction.confidence,
+                )
             )
-            if fact is None
+        return SchemaExtractionResult(
+            document_type=extraction.document_type,
+            role=extraction.role,
+            fields=fields,
+            totals=totals,
+            line_items=[
+                SchemaLineItem(
+                    description=item.description,
+                    quantity=item.quantity,
+                    unit=item.unit,
+                    unit_price=item.unit_price,
+                    line_value=item.line_value,
+                    currency=item.currency,
+                    origin_country=item.origin_country,
+                    source_excerpt=item.source_excerpt,
+                    confidence=item.confidence,
+                )
+                for item in extraction.line_items
+            ],
+            source_notes=extraction.source_notes,
+            confidence=extraction.confidence,
         )
-        return missing_summary >= 2 or not bundle.goods_candidates
+
+    def _validated_extraction(
+        self,
+        extraction: SchemaExtractionResult,
+        *,
+        schema: DocumentReviewSchema,
+        ocr_text: str,
+    ) -> tuple[SchemaExtractionResult, list[SchemaValidationIssue]]:
+        """Validate field types, source excerpts, and invoice arithmetic."""
+
+        valid = extraction.model_copy(deep=True)
+        allowed_fields = {field.key: field for field in schema.fields}
+        issues: list[SchemaValidationIssue] = []
+        valid.fields, field_issues, field_alternatives = self._validated_field_values(
+            valid.fields,
+            allowed_fields=allowed_fields,
+            ocr_text=ocr_text,
+        )
+        valid.totals, total_issues, total_alternatives = self._validated_field_values(
+            valid.totals,
+            allowed_fields=allowed_fields,
+            ocr_text=ocr_text,
+        )
+        valid.alternatives, alternative_issues, _ = self._validated_field_values(
+            [*valid.alternatives, *field_alternatives, *total_alternatives],
+            allowed_fields=allowed_fields,
+            ocr_text=ocr_text,
+            selected=False,
+        )
+        issues.extend(field_issues)
+        issues.extend(total_issues)
+        issues.extend(alternative_issues)
+
+        valid.line_items, line_issues = self._validated_line_items(
+            valid.line_items,
+            schema=schema,
+            ocr_text=ocr_text,
+        )
+        issues.extend(line_issues)
+        if schema.totals_policy.mode == ReviewTotalsMode.COMMERCIAL_INVOICE:
+            issues.extend(self._line_total_issues(valid, schema))
+        return valid, issues
+
+    def _validated_field_values(
+        self,
+        values: list[SchemaFieldValue],
+        *,
+        allowed_fields: dict[str, ReviewFieldSpec],
+        ocr_text: str,
+        selected: bool = True,
+    ) -> tuple[list[SchemaFieldValue], list[SchemaValidationIssue], list[SchemaFieldValue]]:
+        """Validate schema field values."""
+
+        valid: list[SchemaFieldValue] = []
+        issues: list[SchemaValidationIssue] = []
+        alternatives: list[SchemaFieldValue] = []
+        for value in values:
+            spec = allowed_fields.get(value.key)
+            if spec is None:
+                issues.append(
+                    SchemaValidationIssue(
+                        field_key=value.key,
+                        message="Field is not part of the selected document schema.",
+                        severity="warning",
+                    )
+                )
+                continue
+            if value.value in (None, ""):
+                continue
+            if selected and spec.material and not self._excerpt_matches(
+                ocr_text,
+                value.source_excerpt,
+            ):
+                alternatives.append(value)
+                issues.append(
+                    SchemaValidationIssue(
+                        field_key=value.key,
+                        message="Source excerpt was not found in the OCR text.",
+                        severity="review_required",
+                        source_excerpt=value.source_excerpt,
+                    )
+                )
+                continue
+            if not self._value_matches_type(value.value, spec.field_type):
+                issues.append(
+                    SchemaValidationIssue(
+                        field_key=value.key,
+                        message=f"Value is not a valid {spec.field_type.value}.",
+                        severity="review_required",
+                        source_excerpt=value.source_excerpt,
+                    )
+                )
+                continue
+            valid.append(value)
+        return valid, issues, alternatives
+
+    def _validated_line_items(
+        self,
+        line_items: list[SchemaLineItem],
+        *,
+        schema: DocumentReviewSchema,
+        ocr_text: str,
+    ) -> tuple[list[SchemaLineItem], list[SchemaValidationIssue]]:
+        """Validate agent line items against the selected schema."""
+
+        if not schema.line_item_columns:
+            if not line_items:
+                return [], []
+            return [], [
+                SchemaValidationIssue(
+                    field_key="goods.line_items",
+                    message="Line items are not expected for this document type.",
+                    severity="warning",
+                )
+            ]
+        valid: list[SchemaLineItem] = []
+        issues: list[SchemaValidationIssue] = []
+        for index, item in enumerate(line_items, 1):
+            if not item.description.strip():
+                issues.append(
+                    SchemaValidationIssue(
+                        field_key="goods.description",
+                        message="Line item description is missing.",
+                        severity="review_required",
+                        line_index=index,
+                    )
+                )
+                continue
+            if not self._excerpt_matches(ocr_text, item.source_excerpt):
+                issues.append(
+                    SchemaValidationIssue(
+                        field_key="goods.line_items",
+                        message="Line item source row was not found in the OCR text.",
+                        severity="review_required",
+                        source_excerpt=item.source_excerpt,
+                        line_index=index,
+                    )
+                )
+                continue
+            if item.line_value is not None and self._parse_decimal(str(item.line_value)) is None:
+                issues.append(
+                    SchemaValidationIssue(
+                        field_key="goods.line_value",
+                        message="Line item value is not a valid amount.",
+                        severity="review_required",
+                        source_excerpt=item.source_excerpt,
+                        line_index=index,
+                    )
+                )
+                continue
+            if item.currency and not _ISO_CURRENCY_RE.match(item.currency):
+                issues.append(
+                    SchemaValidationIssue(
+                        field_key="goods.currency",
+                        message="Line item currency is not an ISO 4217 code.",
+                        severity="review_required",
+                        source_excerpt=item.source_excerpt,
+                        line_index=index,
+                    )
+                )
+                continue
+            valid.append(item)
+        return valid, issues
+
+    def _line_total_issues(
+        self,
+        extraction: SchemaExtractionResult,
+        schema: DocumentReviewSchema,
+    ) -> list[SchemaValidationIssue]:
+        """Return invoice arithmetic validation issues for agent line items."""
+
+        if not extraction.line_items:
+            return []
+        line_total = sum(
+            (
+                Decimal(str(item.line_value))
+                for item in extraction.line_items
+                if item.line_value is not None
+            ),
+            Decimal("0"),
+        )
+        totals_by_key = {
+            field.key: self._parse_decimal(str(field.value))
+            for field in [*extraction.fields, *extraction.totals]
+        }
+        differences: list[Decimal] = []
+        goods_value = totals_by_key.get("invoice.goods_value")
+        if goods_value is not None:
+            difference = goods_value - line_total
+            if difference.quantize(Decimal("0.01")) == Decimal("0.00"):
+                return []
+            return [
+                SchemaValidationIssue(
+                    field_key="invoice.total_reconciliation",
+                    message=(
+                        "Line item total does not match the detected document total "
+                        f"({difference.quantize(Decimal('0.01'))})."
+                    ),
+                    severity="review_required",
+                )
+            ]
+        invoice_total = totals_by_key.get("invoice.total_amount")
+        if invoice_total is not None:
+            tax_total = totals_by_key.get("invoice.tax_amount") or Decimal("0")
+            freight_total = totals_by_key.get("valuation.freight_amount") or Decimal("0")
+            insurance_total = totals_by_key.get("valuation.insurance_amount") or Decimal("0")
+            discount_total = totals_by_key.get("invoice.discount_amount") or Decimal("0")
+            has_adjustments = any(
+                totals_by_key.get(key) is not None
+                for key in (
+                    "invoice.tax_amount",
+                    "valuation.freight_amount",
+                    "valuation.insurance_amount",
+                    "invoice.discount_amount",
+                )
+            )
+            expected_total = line_total
+            if has_adjustments:
+                expected_total = (
+                    line_total
+                    + tax_total
+                    + freight_total
+                    + insurance_total
+                    - discount_total
+                )
+            differences.append(invoice_total - expected_total)
+        if not differences:
+            return []
+        zero_difference = next(
+            (
+                difference
+                for difference in differences
+                if difference.quantize(Decimal("0.01")) == Decimal("0.00")
+            ),
+            None,
+        )
+        difference = zero_difference if zero_difference is not None else differences[0]
+        if difference.quantize(Decimal("0.01")) == Decimal("0.00"):
+            return []
+        return [
+            SchemaValidationIssue(
+                field_key="invoice.total_reconciliation",
+                message=(
+                    "Line item total does not match the detected document total "
+                    f"({difference.quantize(Decimal('0.01'))})."
+                ),
+                severity="review_required",
+            )
+        ]
+
+    def _apply_schema_record(
+        self,
+        base_bundle: DocumentBundle,
+        schema: DocumentReviewSchema,
+        *,
+        document_type_override: DocumentType | None,
+    ) -> DocumentBundle:
+        """Return a copy whose active document follows the selected schema."""
+
+        bundle = base_bundle.model_copy(deep=True)
+        if not bundle.documents:
+            bundle.documents.append(
+                DocumentRecord(
+                    document_type=schema.document_type,
+                    role=schema.role,
+                    confidence=0.72 if document_type_override else 0.5,
+                    title=schema.title,
+                )
+            )
+            return bundle
+        document = bundle.documents[0]
+        if document_type_override is not None:
+            if document.document_type != document_type_override:
+                document.provenance.append(
+                    EvidenceProvenance(
+                        source_document=document.filename,
+                        source_type="deterministic_type_before_override",
+                        field_path="document.document_type",
+                        excerpt=document.document_type.value,
+                        confidence=document.confidence,
+                    )
+                )
+            document.document_type = schema.document_type
+            document.role = schema.role
+            document.title = schema.title
+            document.confidence = max(document.confidence, 0.72)
+        return bundle
 
     def _apply_document_record(
         self,
         bundle: DocumentBundle,
-        extraction: StructuredDocumentExtraction,
+        extraction: SchemaExtractionResult,
+        schema: DocumentReviewSchema,
     ) -> None:
-        """Use agent type/role only when deterministic classification is missing."""
+        """Use schema type/role only when deterministic classification is missing."""
 
         if not bundle.documents:
             bundle.documents.append(
                 DocumentRecord(
-                    document_type=extraction.document_type,
-                    role=extraction.role,
-                    confidence=extraction.confidence,
-                    title=extraction.document_type.value.replace("_", " ").title(),
+                    document_type=schema.document_type,
+                    role=schema.role,
+                    confidence=min(extraction.confidence, 0.72),
+                    title=schema.title,
                 )
             )
             return
         document = bundle.documents[0]
         if document.document_type in {DocumentType.UNKNOWN, DocumentType.OTHER}:
-            document.document_type = extraction.document_type
-            document.role = extraction.role
+            document.document_type = schema.document_type
+            document.role = schema.role
             document.confidence = min(extraction.confidence, 0.72)
-            document.title = extraction.document_type.value.replace("_", " ").title()
+            document.title = schema.title
 
-    def _apply_fact_fields(
+    def _apply_field_values(
         self,
-        facts: DeclarationFactBundle,
-        extraction: StructuredDocumentExtraction,
+        bundle: DocumentBundle,
+        extraction: SchemaExtractionResult,
+        schema: DocumentReviewSchema,
         filename: str,
         source_type: str,
     ) -> None:
-        """Populate missing summary facts from the agent extraction."""
+        """Populate missing schema facts and keep non-selected alternatives."""
 
+        field_specs = {field.key: field for field in schema.fields}
         confidence = min(extraction.confidence, 0.72)
-        if facts.invoice.invoice_number is None and extraction.invoice_number:
-            facts.invoice.invoice_number = self._fact(
-                key="invoice.invoice_number",
-                category=DeclarationFactCategory.INVOICE,
-                value=extraction.invoice_number,
-                label="Invoice number",
+        for value in [*extraction.fields, *extraction.totals]:
+            spec = field_specs.get(value.key)
+            if spec is None or value.value in (None, ""):
+                continue
+            if self._has_selected_fact(bundle, value.key):
+                bundle.declaration_facts.alternatives.append(
+                    self._fact_from_schema_value(
+                        value,
+                        spec=spec,
+                        filename=filename,
+                        source_type=source_type,
+                        confidence=confidence,
+                        selected=False,
+                    )
+                )
+                continue
+            self._set_selected_fact(
+                bundle,
+                value,
+                spec=spec,
                 filename=filename,
                 source_type=source_type,
-                excerpt=extraction.invoice_number,
                 confidence=confidence,
-                material=True,
             )
-        if facts.invoice.invoice_date is None and extraction.invoice_date:
-            facts.invoice.invoice_date = self._fact(
-                key="invoice.invoice_date",
-                category=DeclarationFactCategory.INVOICE,
-                value=extraction.invoice_date,
-                label="Invoice date",
-                filename=filename,
-                source_type=source_type,
-                excerpt=extraction.invoice_date,
-                confidence=confidence,
-                material=True,
+        for alternative in extraction.alternatives:
+            spec = field_specs.get(alternative.key)
+            if spec is None or alternative.value in (None, ""):
+                continue
+            bundle.declaration_facts.alternatives.append(
+                self._fact_from_schema_value(
+                    alternative,
+                    spec=spec,
+                    filename=filename,
+                    source_type=source_type,
+                    confidence=min(alternative.confidence, 0.72),
+                    selected=False,
+                )
             )
-        if facts.parties.seller is None and extraction.seller:
-            facts.parties.seller = self._fact(
-                key="party.seller",
-                category=DeclarationFactCategory.PARTY,
-                value=extraction.seller,
-                label="Seller",
-                filename=filename,
-                source_type=source_type,
-                excerpt=extraction.seller,
-                confidence=confidence,
-                material=True,
-                requires_confirmation=True,
-            )
-        if facts.parties.buyer is None and extraction.buyer:
-            facts.parties.buyer = self._fact(
-                key="party.buyer",
-                category=DeclarationFactCategory.PARTY,
-                value=extraction.buyer,
-                label="Buyer",
-                filename=filename,
-                source_type=source_type,
-                excerpt=extraction.buyer,
-                confidence=confidence,
-                material=True,
-                requires_confirmation=True,
-            )
-        if facts.currencies.transaction_currency is None and extraction.currency:
-            facts.currencies.transaction_currency = self._fact(
-                key="currency.transaction_currency",
-                category=DeclarationFactCategory.CURRENCY,
-                value=extraction.currency,
-                label="Transaction currency",
-                filename=filename,
-                source_type=source_type,
-                excerpt=extraction.currency,
-                confidence=confidence,
-                material=True,
-            )
-        if facts.incoterms.incoterm is None and extraction.incoterm:
-            facts.incoterms.incoterm = self._fact(
-                key="incoterm.code",
-                category=DeclarationFactCategory.INCOTERM,
-                value=extraction.incoterm,
-                label="Incoterm",
-                filename=filename,
-                source_type=source_type,
-                excerpt=extraction.incoterm,
-                confidence=confidence,
-                material=True,
-                requires_confirmation=True,
-            )
-        if facts.countries.origin_country is None and extraction.origin_country:
-            facts.countries.origin_country = self._fact(
-                key="country.origin_country",
-                category=DeclarationFactCategory.COUNTRY,
-                value=extraction.origin_country,
-                label="Origin country",
-                filename=filename,
-                source_type=source_type,
-                excerpt=extraction.origin_country,
-                confidence=confidence,
-                material=True,
-                requires_confirmation=True,
-            )
-        if facts.invoice.goods_value is None and extraction.goods_value:
-            facts.invoice.goods_value = self._fact(
-                key="invoice.goods_value",
-                category=DeclarationFactCategory.INVOICE,
-                value=self._ensure_amount_currency(extraction.goods_value, extraction.currency),
-                label="Goods value",
-                filename=filename,
-                source_type=source_type,
-                excerpt=extraction.goods_value,
-                confidence=confidence,
-                material=True,
-                requires_confirmation=True,
-            )
-        if facts.invoice.total_amount is None and extraction.invoice_total:
-            facts.invoice.total_amount = self._fact(
-                key="invoice.total_amount",
-                category=DeclarationFactCategory.INVOICE,
-                value=self._ensure_amount_currency(extraction.invoice_total, extraction.currency),
-                label="Invoice total amount",
-                filename=filename,
-                source_type=source_type,
-                excerpt=extraction.invoice_total,
-                confidence=confidence,
-                material=True,
-                requires_confirmation=True,
-            )
+
+    def _set_selected_fact(
+        self,
+        bundle: DocumentBundle,
+        value: SchemaFieldValue,
+        *,
+        spec: ReviewFieldSpec,
+        filename: str,
+        source_type: str,
+        confidence: float,
+    ) -> None:
+        """Set one missing fact/evidence value in the bundle."""
+
+        normalized_value = self._normalized_schema_value(value.value, spec, bundle)
+        fact = self._fact_from_schema_value(
+            value.model_copy(update={"value": normalized_value}),
+            spec=spec,
+            filename=filename,
+            source_type=source_type,
+            confidence=confidence,
+            selected=True,
+        )
+        facts = bundle.declaration_facts
+        match spec.key:
+            case "invoice.invoice_number":
+                facts.invoice.invoice_number = fact
+                facts.reference_numbers.invoice_number = fact
+            case "invoice.invoice_date":
+                facts.invoice.invoice_date = fact
+            case "party.seller":
+                facts.parties.seller = fact
+            case "party.buyer":
+                facts.parties.buyer = fact
+            case "currency.transaction_currency":
+                facts.currencies.transaction_currency = fact
+            case "currency.freight_currency":
+                facts.currencies.freight_currency = fact
+            case "incoterm.code":
+                facts.incoterms.incoterm = fact
+            case "country.origin_country":
+                facts.countries.origin_country = fact
+                bundle.origin_evidence.claimed_origin = fact.to_evidence_fact()
+            case "country.dispatch_country":
+                facts.countries.dispatch_country = fact
+                bundle.origin_evidence.dispatch_country = fact.to_evidence_fact()
+            case "invoice.goods_value":
+                facts.invoice.goods_value = fact
+                bundle.valuation_evidence.goods_value = fact.to_evidence_fact()
+            case "invoice.total_amount":
+                facts.invoice.total_amount = fact
+            case "valuation.freight_amount":
+                bundle.valuation_evidence.freight_amounts.append(fact.to_evidence_fact())
+                bundle.transport_evidence.freight_amounts.append(fact.to_evidence_fact())
+            case "valuation.insurance_amount":
+                bundle.valuation_evidence.insurance_amounts.append(fact.to_evidence_fact())
+            case "invoice.tax_amount" | "invoice.discount_amount":
+                facts.alternatives.append(fact)
+            case "reference.transport_reference":
+                facts.reference_numbers.transport_reference = fact
+            case "transport.container_number":
+                facts.transport.container_number = fact
+                facts.reference_numbers.container_number = fact
+            case "transport.route_from":
+                facts.transport.route_from = fact
+                bundle.transport_evidence.route_from = fact.to_evidence_fact()
+            case "transport.route_to":
+                facts.transport.route_to = fact
+                bundle.transport_evidence.route_to = fact.to_evidence_fact()
+            case "transport.carrier":
+                facts.transport.carrier = fact
+                facts.parties.carrier = fact
+            case "transport.vessel_or_vehicle":
+                facts.transport.vessel_or_vehicle = fact
+            case "package.package_count":
+                facts.packages.package_count = fact
+            case "package.gross_weight":
+                facts.packages.gross_weight = fact
+            case "package.net_weight":
+                facts.packages.net_weight = fact
+            case "origin.proof_type":
+                bundle.origin_evidence.proof_type = fact.to_evidence_fact()
+            case _:
+                facts.alternatives.append(fact)
 
     def _apply_line_items(
         self,
         bundle: DocumentBundle,
-        extraction: StructuredDocumentExtraction,
+        extraction: SchemaExtractionResult,
+        schema: DocumentReviewSchema,
         filename: str,
         source_type: str,
     ) -> None:
         """Add agent line items only when deterministic line extraction is empty."""
 
-        if bundle.goods_candidates:
+        if bundle.goods_candidates or not schema.line_item_columns:
             return
-        document = bundle.documents[0] if bundle.documents else None
-        document_type = document.document_type if document else extraction.document_type
-        currency = extraction.currency or "EUR"
+        currency = self._schema_currency(extraction, bundle)
         for item in extraction.line_items:
             candidate = self._candidate_from_item(
                 item,
-                document_type=document_type,
+                document_type=schema.document_type,
                 currency=currency,
                 filename=filename,
                 source_type=source_type,
@@ -439,31 +954,72 @@ OCR text:
             if candidate is not None:
                 bundle.goods_candidates.append(candidate)
                 bundle.merged_goods_candidates.append(candidate)
-        if extraction.freight_total and not bundle.valuation_evidence.freight_amounts:
-            value = self._ensure_amount_currency(extraction.freight_total, extraction.currency)
-            bundle.valuation_evidence.freight_amounts.append(
-                EvidenceFact(
-                    key="valuation.freight_amount",
-                    value=value,
-                    label="Freight amount",
-                    confidence=min(extraction.confidence, 0.72),
-                    provenance=[
-                        EvidenceProvenance(
-                            source_document=filename,
-                            source_type=source_type,
-                            field_path="valuation.freight_amount",
-                            excerpt=value,
-                            confidence=min(extraction.confidence, 0.72),
-                        )
-                    ],
-                    material=True,
-                    requires_confirmation=True,
+
+    def _apply_validation_issues(
+        self,
+        bundle: DocumentBundle,
+        extraction: SchemaExtractionResult,
+    ) -> None:
+        """Attach schema validation issues to the review bundle."""
+
+        for issue in extraction.validation_issues:
+            message = issue.message
+            if issue.line_index is not None:
+                message = f"Line {issue.line_index}: {message}"
+            if message and message not in bundle.missing_information:
+                bundle.missing_information.append(message)
+            if issue.severity == "review_required":
+                confirmation_id = f"schema-{issue.field_key}-{len(bundle.confirmation_requests) + 1}"
+                bundle.confirmation_requests.append(
+                    ConfirmationRequest(
+                        confirmation_id=confirmation_id,
+                        field_key=issue.field_key,
+                        proposed_value=issue.source_excerpt or issue.message,
+                        question=issue.message,
+                        reason="Schema validation requires reviewer confirmation.",
+                        required=False,
+                    )
                 )
-            )
+
+    def _fact_from_schema_value(
+        self,
+        value: SchemaFieldValue,
+        *,
+        spec: ReviewFieldSpec,
+        filename: str,
+        source_type: str,
+        confidence: float,
+        selected: bool,
+    ) -> DeclarationFact:
+        """Build a DeclarationFact from a schema field value."""
+
+        return DeclarationFact(
+            key=spec.key,
+            category=self._category_for_key(spec.key),
+            value=value.value,
+            label=spec.label,
+            confidence=min(value.confidence, confidence),
+            anchors=[
+                DeclarationSourceAnchor(
+                    source_document=filename,
+                    source_type=source_type,
+                    field_path=spec.key,
+                    excerpt=value.source_excerpt[:240],
+                    confidence=min(value.confidence, confidence),
+                )
+            ],
+            material=spec.material,
+            requires_confirmation=selected and spec.material,
+            notes=(
+                "Extracted by schema-aware OCR review normalizer."
+                if selected
+                else "Alternative schema-aware OCR candidate."
+            ),
+        )
 
     def _candidate_from_item(
         self,
-        item: StructuredDocumentLineItem,
+        item: SchemaLineItem,
         *,
         document_type: DocumentType,
         currency: str,
@@ -497,59 +1053,228 @@ OCR text:
             requires_confirmation=True,
         )
 
-    def _fact(
+    def _bundle_needs_agent(
         self,
-        *,
-        key: str,
-        category: DeclarationFactCategory,
-        value: object,
-        label: str,
-        filename: str,
-        source_type: str,
-        excerpt: str,
-        confidence: float,
-        material: bool,
-        requires_confirmation: bool = False,
-    ) -> DeclarationFact:
-        """Build one agent-backed declaration fact."""
+        bundle: DocumentBundle,
+        schema: DocumentReviewSchema,
+    ) -> bool:
+        """Return whether deterministic extraction is sparse enough to enrich."""
 
-        return DeclarationFact(
-            key=key,
-            category=category,
-            value=value,
-            label=label,
-            confidence=confidence,
-            anchors=[
-                DeclarationSourceAnchor(
-                    source_document=filename,
-                    source_type=source_type,
-                    field_path=key,
-                    excerpt=excerpt[:240],
-                    confidence=confidence,
-                )
-            ],
-            material=material,
-            requires_confirmation=requires_confirmation,
-            notes="Extracted by constrained OCR review normalizer.",
-        )
+        for field in schema.fields:
+            if (
+                field.agent_fill_allowed
+                and (field.required or field.material)
+                and not self._has_selected_fact(bundle, field.key)
+            ):
+                return True
+        if schema.line_item_columns and not bundle.goods_candidates:
+            return True
+        if schema.document_type == DocumentType.FREIGHT_INVOICE and not bundle.valuation_evidence.freight_amounts:
+            return True
+        return False
 
-    def _ensure_amount_currency(self, value: str, currency: str | None) -> str:
-        """Append currency to amount-only values when the agent supplied a hint."""
+    def _has_selected_fact(self, bundle: DocumentBundle, key: str) -> bool:
+        """Return whether a selected fact/evidence value already exists."""
 
+        facts = bundle.declaration_facts
+        match key:
+            case "invoice.invoice_number":
+                return facts.invoice.invoice_number is not None
+            case "invoice.invoice_date":
+                return facts.invoice.invoice_date is not None
+            case "party.seller":
+                return facts.parties.seller is not None
+            case "party.buyer":
+                return facts.parties.buyer is not None
+            case "currency.transaction_currency":
+                return facts.currencies.transaction_currency is not None
+            case "currency.freight_currency":
+                return facts.currencies.freight_currency is not None
+            case "incoterm.code":
+                return facts.incoterms.incoterm is not None
+            case "country.origin_country":
+                return facts.countries.origin_country is not None
+            case "country.dispatch_country":
+                return facts.countries.dispatch_country is not None
+            case "invoice.goods_value":
+                return facts.invoice.goods_value is not None
+            case "invoice.total_amount":
+                return facts.invoice.total_amount is not None
+            case "valuation.freight_amount":
+                return bool(bundle.valuation_evidence.freight_amounts)
+            case "valuation.insurance_amount":
+                return bool(bundle.valuation_evidence.insurance_amounts)
+            case "invoice.tax_amount" | "invoice.discount_amount":
+                return any(fact.key == key for fact in facts.alternatives)
+            case "reference.transport_reference":
+                return facts.reference_numbers.transport_reference is not None
+            case "transport.container_number":
+                return facts.transport.container_number is not None
+            case "transport.route_from":
+                return facts.transport.route_from is not None
+            case "transport.route_to":
+                return facts.transport.route_to is not None
+            case "transport.carrier":
+                return facts.transport.carrier is not None
+            case "transport.vessel_or_vehicle":
+                return facts.transport.vessel_or_vehicle is not None
+            case "package.package_count":
+                return facts.packages.package_count is not None
+            case "package.gross_weight":
+                return facts.packages.gross_weight is not None
+            case "package.net_weight":
+                return facts.packages.net_weight is not None
+            case "origin.proof_type":
+                return bundle.origin_evidence.proof_type is not None
+            case _:
+                return False
+
+    def _existing_fact_context(self, bundle: DocumentBundle | None) -> list[dict[str, object]]:
+        """Return deterministic fact context for prompt grounding."""
+
+        if bundle is None:
+            return []
+        rows: list[dict[str, object]] = []
+        for fact in bundle.declaration_facts.all_facts():
+            rows.append(
+                {
+                    "key": fact.key,
+                    "value": fact.value,
+                    "source_excerpt": fact.anchors[0].excerpt if fact.anchors else "",
+                    "confidence": fact.confidence,
+                }
+            )
+        for candidate in bundle.goods_candidates[:10]:
+            rows.append(
+                {
+                    "key": "goods.line_item",
+                    "value": candidate.description,
+                    "source_excerpt": candidate.provenance[0].excerpt if candidate.provenance else "",
+                    "confidence": candidate.confidence,
+                }
+            )
+        return rows
+
+    def _normalized_schema_value(
+        self,
+        value: CustomsMetadataValue,
+        spec: ReviewFieldSpec,
+        bundle: DocumentBundle,
+    ) -> CustomsMetadataValue:
+        """Normalize amount values with detected currency when possible."""
+
+        if spec.field_type != ReviewFieldType.MONEY or value in (None, ""):
+            return value
         text = " ".join(str(value).split()).strip()
-        if not text or not currency:
-            return text
         if re.search(r"\b[A-Z]{3}\b", text):
             return text
-        if self._parse_decimal(text) is None:
-            return text
-        return f"{text} {currency}"
+        currency = self._bundle_currency(bundle)
+        if currency and self._parse_decimal(text) is not None:
+            return f"{text} {currency}"
+        return text
+
+    def _value_matches_type(
+        self,
+        value: CustomsMetadataValue,
+        field_type: ReviewFieldType,
+    ) -> bool:
+        """Return whether a value passes lightweight schema validation."""
+
+        if value in (None, ""):
+            return True
+        text = " ".join(str(value).split()).strip()
+        match field_type:
+            case ReviewFieldType.DATE:
+                return bool(re.search(r"\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}", text))
+            case ReviewFieldType.MONEY:
+                return self._parse_decimal(text) is not None
+            case ReviewFieldType.CURRENCY:
+                return bool(_ISO_CURRENCY_RE.match(text))
+            case ReviewFieldType.COUNTRY:
+                return bool(_COUNTRY_HINT_RE.match(text))
+            case ReviewFieldType.INCOTERM:
+                return bool(_INCOTERM_RE.match(text))
+            case ReviewFieldType.QUANTITY | ReviewFieldType.NUMBER:
+                return self._parse_decimal(text) is not None
+            case _:
+                return bool(text)
+
+    def _schema_currency(
+        self,
+        extraction: SchemaExtractionResult,
+        bundle: DocumentBundle,
+    ) -> str:
+        """Return best currency for agent-added line items."""
+
+        for value in [*extraction.fields, *extraction.totals]:
+            if value.key in {"currency.transaction_currency", "currency.freight_currency"} and value.value:
+                return str(value.value)
+        return self._bundle_currency(bundle) or "EUR"
+
+    def _bundle_currency(self, bundle: DocumentBundle) -> str:
+        """Return the best detected transaction currency from a bundle."""
+
+        fact = bundle.declaration_facts.currencies.transaction_currency
+        if fact is not None and fact.value:
+            return str(fact.value)
+        if bundle.goods_candidates:
+            return bundle.goods_candidates[0].currency
+        return ""
+
+    def _bundle_document_type(self, bundle: DocumentBundle) -> DocumentType:
+        """Return the active bundle document type."""
+
+        document = bundle.documents[0] if bundle.documents else None
+        return document.document_type if document else DocumentType.UNKNOWN
+
+    @staticmethod
+    def _category_for_key(key: str) -> DeclarationFactCategory:
+        """Map a stable field key to a declaration fact category."""
+
+        prefix = key.split(".", 1)[0]
+        match prefix:
+            case "invoice":
+                return DeclarationFactCategory.INVOICE
+            case "party":
+                return DeclarationFactCategory.PARTY
+            case "currency":
+                return DeclarationFactCategory.CURRENCY
+            case "incoterm":
+                return DeclarationFactCategory.INCOTERM
+            case "country" | "origin":
+                return DeclarationFactCategory.COUNTRY
+            case "transport":
+                return DeclarationFactCategory.TRANSPORT
+            case "package":
+                return DeclarationFactCategory.PACKAGE
+            case "reference":
+                return DeclarationFactCategory.REFERENCE_NUMBER
+            case _:
+                return DeclarationFactCategory.GOODS
+
+    @staticmethod
+    def _excerpt_matches(ocr_text: str, excerpt: str) -> bool:
+        """Return whether a source excerpt can be found after OCR normalization."""
+
+        if not excerpt.strip():
+            return False
+        haystack = DocumentObjectExtractionAgent._normalize_for_match(ocr_text)
+        needle = DocumentObjectExtractionAgent._normalize_for_match(excerpt)
+        if not needle:
+            return False
+        return needle in haystack
+
+    @staticmethod
+    def _normalize_for_match(text: str) -> str:
+        """Normalize OCR/source text for excerpt matching."""
+
+        return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text or "")).strip().casefold()
 
     @staticmethod
     def _parse_decimal(value: str) -> Decimal | None:
         """Parse a localized decimal token."""
 
-        match = re.search(r"-?\d[\d\s.,]*", value)
+        match = _AMOUNT_TOKEN_RE.search(value or "")
         if not match:
             return None
         normalized = re.sub(r"\s+", "", match.group(0))
@@ -560,7 +1285,7 @@ OCR text:
                 normalized = normalized.replace(",", "")
         elif "," in normalized:
             fraction = normalized.rsplit(",", 1)[-1]
-            normalized = normalized.replace(",", ".") if len(fraction) == 2 else normalized.replace(",", "")
+            normalized = normalized.replace(".", "").replace(",", ".") if len(fraction) == 2 else normalized.replace(",", "")
         try:
             return Decimal(normalized)
         except InvalidOperation:
