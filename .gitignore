@@ -104,3 +104,4 @@ temp/
 .claude/
 verification/ux_captures/
 verification/ux_review_bundles/
+.gstack/
