@@ -6231,24 +6231,24 @@ a.navbar-brand-custom {
 }
 
 .vibe-ocr-warning-list {
+    color: #854D0E !important;
     margin: 0 !important;
     padding-left: 18px !important;
     font-size: 12px !important;
     line-height: 1.5 !important;
 }
 
-.vibe-ocr-warning-footnote {
-    margin-top: 8px !important;
-    font-size: 12px !important;
-    color: #854D0E !important;
-}
-
 .vibe-ocr-warning-accordion {
     background: #FEF9C3 !important;
     border: 1px solid #FDE68A !important;
+    color: #854D0E !important;
     border-radius: 6px !important;
     margin-top: 12px !important;
     padding: 8px !important;
+}
+
+.vibe-ocr-warning-accordion * {
+    color: #854D0E !important;
 }
 
 .vibe-ocr-warning-summary {

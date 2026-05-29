@@ -254,10 +254,13 @@ def _ocr_fallback_and_warning_contract() -> None:
     assert "vibe-doc-evidence-empty-actionable" in html
     assert "vibe-ocr-warning-banner" not in warning_html
     assert "vibe-doc-evidence-card warning" in warning_html
-    assert "View OCR Warnings" in warning_html
+    assert "OCR Warnings" in warning_html
+    assert "View OCR Warnings" not in warning_html
     assert "vibe-ocr-warning-accordion" in warning_html
     assert "Formatting altered during extraction. Please double-check table values." in warning_html
     assert "Column alignment may be shifted. Verify that amounts match their descriptions." in warning_html
+    assert "Compare the structured fields" not in warning_html
+    assert "vibe-ocr-warning-footnote" not in warning_html
     assert "HTML or markup artifacts" not in warning_html
     assert "Broken closing tags" not in warning_html
 

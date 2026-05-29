@@ -317,12 +317,11 @@
         "context_anomalies": "{count} OCR anomalies",
         "context_ready": "Ready for review",
         "warning_banner_title": "OCR anomalies detected",
-        "view_warnings": "View OCR Warnings",
+        "view_warnings": "OCR Warnings",
         "warning_markup_artifacts": "Formatting altered during extraction. Please double-check table values.",
         "warning_orphan_markup": "Column alignment may be shifted. Verify that amounts match their descriptions.",
         "warning_table_alignment": "Some table values may be misread. Verify line-item amounts against the document.",
-        "warning_generic": "Extraction quality looks uncertain. Verify the structured fields against the document.",
-        "warning_review_tip": "Compare the structured fields against the source document before continuing."
+        "warning_generic": "Extraction quality looks uncertain. Verify the structured fields against the document."
     },
     "results": {
         "classification_reasoning": "Classification Reasoning",
