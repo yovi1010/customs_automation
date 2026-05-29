@@ -43,8 +43,8 @@ def _assert_summary_address_textarea_contract() -> None:
 
     assert re.search(r"<textarea[^>]*name=\"field_seller\"", html)
     assert re.search(r"<textarea[^>]*name=\"field_buyer\"", html)
-    assert re.search(r"<textarea[^>]*name=\"field_seller\"[^>]*rows=\"2\"", html)
-    assert re.search(r"<textarea[^>]*name=\"field_buyer\"[^>]*rows=\"2\"", html)
+    assert re.search(r"<textarea[^>]*name=\"field_seller\"[^>]*rows=\"4\"", html)
+    assert re.search(r"<textarea[^>]*name=\"field_buyer\"[^>]*rows=\"4\"", html)
     assert not re.search(r"<input[^>]*name=\"field_seller\"", html)
     assert not re.search(r"<input[^>]*name=\"field_buyer\"", html)
     assert re.search(r"<input[^>]*name=\"field_invoice_number\"", html)
@@ -52,7 +52,8 @@ def _assert_summary_address_textarea_contract() -> None:
     assert "border-radius: 6px" in base_rule
     assert "padding: 8px" in base_rule
     assert "resize: none" in textarea_rule
-    assert "min-height: 64px" in textarea_rule
+    assert "min-height: 96px" in textarea_rule
+    assert "scrollbar-width: thin" in textarea_rule
 
 
 if __name__ == "__main__":

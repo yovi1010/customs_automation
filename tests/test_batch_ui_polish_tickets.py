@@ -350,7 +350,7 @@ def test_ocr_line_items_use_dense_three_column_layout() -> None:
         unit="Not detected",
         origin_country="Not detected",
         value=1288.4,
-        currency="EUR",
+        currency="CAD",
     )
     html = to_xml(
         batch_routes._line_items_grid(
@@ -362,11 +362,17 @@ def test_ocr_line_items_use_dense_three_column_layout() -> None:
     line_grid_rule = _css_rule(css, ".vibe-doc-line-grid {")
     line_row_rule = _css_rule(css, ".vibe-doc-line-grid-header,\n.vibe-doc-line-grid-row")
     line_item_rule = _css_rule(css, ".vibe-doc-line-grid-item {")
+    amount_header_rule = _css_rule(
+        css, ".vibe-doc-line-header-cell.amount,\n.vibe-doc-line-cell.amount {"
+    )
+    primary_rule = _css_rule(css, ".vibe-doc-line-primary {")
+    amount_input_rule = _css_rule(css, ".vibe-doc-line-input.amount {")
 
     assert html.count("vibe-doc-line-header-cell") == 3
     assert "ITEM" in html
     assert "QTY / UNIT" in html
     assert "TOTAL" in html
+    assert 'value="1,288.40 CAD"' in html
     assert "Not detected" not in html
     assert "—" in html
     assert "data-toggle-goods-source" in html
@@ -378,9 +384,14 @@ def test_ocr_line_items_use_dense_three_column_layout() -> None:
     assert "overflow-x: auto" not in line_grid_rule
     assert "min-width: 736px" not in line_row_rule
     assert "min-width: 736px" not in line_item_rule
-    assert "grid-template-columns: minmax(0, 1fr) 80px 112px" in css
+    assert "grid-template-columns: minmax(0, 1fr) 72px 136px" in line_row_rule
+    assert "min-width: 136px" in amount_header_rule
+    assert "grid-template-columns: 20px minmax(0, 1fr) 20px 20px 20px" in primary_rule
+    assert "white-space: nowrap" in amount_input_rule
+    assert "text-overflow: clip" in amount_input_rule
     assert ".vibe-doc-line-grid-item > .vibe-doc-line-source-detail:not([open])" in css
     assert ".vibe-doc-source-toggle" in css
+    assert ".vibe-doc-line-grid-item:hover .vibe-doc-source-toggle" in css
 
     routes_source = (ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py").read_text(
         encoding="utf-8"
@@ -390,6 +401,31 @@ def test_ocr_line_items_use_dense_three_column_layout() -> None:
     assert "detail.style.display = isOpen ? '' : 'none'" in routes_source
     assert "document.addEventListener('toggle'" in routes_source
     assert "input.hasAttribute('data-goods-candidate-input')" in routes_source
+
+
+def test_ocr_line_item_warnings_render_as_single_tooltip_icon() -> None:
+    """Dense rows should not expand with paragraph-length warning text."""
+
+    set_lang("en")
+    candidate = GoodsLineCandidate(
+        description="Zitrusfrüchte",
+        value=None,
+        currency="EUR",
+        missing_information=["commercial_invoice_value", "origin_country"],
+        requires_confirmation=True,
+    )
+    html = to_xml(batch_routes._line_item_grid_item(1, candidate))
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+    tooltip_rule = _css_rule(css, ".vibe-doc-line-warning-icon::after {")
+
+    assert html.count("vibe-doc-line-warning-icon") == 1
+    assert "Commercial invoice value" in html
+    assert "Origin country" in html
+    assert "Review required" in html
+    assert ">commercial invoice value<" not in html
+    assert "data-tooltip" in html
+    assert "color: #854D0E" in css
+    assert "content: attr(data-tooltip)" in tooltip_rule
 
 
 def test_ocr_invoice_workspace_uses_summary_grid_and_totals() -> None:
@@ -495,8 +531,8 @@ def test_ocr_summary_seller_buyer_use_textareas() -> None:
 
     assert re.search(r"<textarea[^>]*name=\"field_seller\"", html)
     assert re.search(r"<textarea[^>]*name=\"field_buyer\"", html)
-    assert re.search(r"<textarea[^>]*name=\"field_seller\"[^>]*rows=\"2\"", html)
-    assert re.search(r"<textarea[^>]*name=\"field_buyer\"[^>]*rows=\"2\"", html)
+    assert re.search(r"<textarea[^>]*name=\"field_seller\"[^>]*rows=\"4\"", html)
+    assert re.search(r"<textarea[^>]*name=\"field_buyer\"[^>]*rows=\"4\"", html)
     assert not re.search(r"<input[^>]*name=\"field_seller\"", html)
     assert not re.search(r"<input[^>]*name=\"field_buyer\"", html)
     assert re.search(r"<input[^>]*name=\"field_invoice_number\"", html)
@@ -504,7 +540,8 @@ def test_ocr_summary_seller_buyer_use_textareas() -> None:
     assert "border-radius: 6px" in base_rule
     assert "padding: 8px" in base_rule
     assert "resize: none" in textarea_rule
-    assert "min-height: 64px" in textarea_rule
+    assert "min-height: 96px" in textarea_rule
+    assert "scrollbar-width: thin" in textarea_rule
 
 
 def test_ocr_raw_source_textarea_uses_code_editor_treatment() -> None:

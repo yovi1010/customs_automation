@@ -5507,8 +5507,32 @@ a.navbar-brand-custom {
 
 .vibe-doc-summary-textarea {
     line-height: 1.4 !important;
-    min-height: 64px !important;
+    min-height: 96px !important;
+    overflow-y: auto !important;
     resize: none !important;
+    scrollbar-color: transparent transparent !important;
+    scrollbar-width: thin !important;
+}
+
+.vibe-doc-summary-textarea:hover {
+    scrollbar-color: #CBD5E1 transparent !important;
+}
+
+.vibe-doc-summary-textarea::-webkit-scrollbar {
+    width: 2px !important;
+}
+
+.vibe-doc-summary-textarea::-webkit-scrollbar-track {
+    background: transparent !important;
+}
+
+.vibe-doc-summary-textarea::-webkit-scrollbar-thumb {
+    background: transparent !important;
+    border-radius: 999px !important;
+}
+
+.vibe-doc-summary-textarea:hover::-webkit-scrollbar-thumb {
+    background: #CBD5E1 !important;
 }
 
 .vibe-doc-summary-input::placeholder,
@@ -5536,7 +5560,7 @@ a.navbar-brand-custom {
     border: 1px solid #E2E8F0 !important;
     border-radius: 8px !important;
     max-width: 100% !important;
-    overflow: hidden !important;
+    overflow: visible !important;
     width: 100% !important;
 }
 
@@ -5544,7 +5568,7 @@ a.navbar-brand-custom {
 .vibe-doc-line-grid-row {
     display: grid !important;
     gap: 0 !important;
-    grid-template-columns: minmax(0, 1fr) 80px 112px !important;
+    grid-template-columns: minmax(0, 1fr) 72px 136px !important;
     max-width: 100% !important;
     min-width: 0 !important;
     width: 100% !important;
@@ -5580,6 +5604,7 @@ a.navbar-brand-custom {
 .vibe-doc-line-header-cell.amount,
 .vibe-doc-line-cell.amount {
     justify-content: flex-end !important;
+    min-width: 136px !important;
     text-align: right !important;
 }
 
@@ -5616,17 +5641,20 @@ a.navbar-brand-custom {
 
 .vibe-doc-line-cell.description {
     justify-content: stretch !important;
+    overflow: visible !important;
 }
 
 .vibe-doc-line-cell.total {
     grid-template-rows: 1fr !important;
+    min-width: 136px !important;
+    white-space: nowrap !important;
 }
 
 .vibe-doc-line-primary {
     align-items: center !important;
     display: grid !important;
     gap: 4px !important;
-    grid-template-columns: 20px minmax(0, 1fr) 20px 20px !important;
+    grid-template-columns: 20px minmax(0, 1fr) 20px 20px 20px !important;
     min-width: 0 !important;
     width: 100% !important;
 }
@@ -5646,7 +5674,23 @@ a.navbar-brand-custom {
     height: 20px !important;
     justify-content: center !important;
     padding: 2px !important;
+    transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease !important;
     width: 20px !important;
+}
+
+.vibe-doc-source-toggle,
+.vibe-doc-line-primary .vibe-doc-remove-line-item {
+    opacity: 0 !important;
+    pointer-events: none !important;
+}
+
+.vibe-doc-line-grid-item:hover .vibe-doc-source-toggle,
+.vibe-doc-line-grid-item:focus-within .vibe-doc-source-toggle,
+.vibe-doc-line-grid-item:hover .vibe-doc-line-primary .vibe-doc-remove-line-item,
+.vibe-doc-line-grid-item:focus-within .vibe-doc-line-primary .vibe-doc-remove-line-item,
+.vibe-doc-source-toggle[aria-expanded="true"] {
+    opacity: 1 !important;
+    pointer-events: auto !important;
 }
 
 .vibe-doc-source-toggle:hover,
@@ -5691,20 +5735,63 @@ a.navbar-brand-custom {
 
 .vibe-doc-line-input.amount {
     color: #0F172A !important;
+    font-size: 13px !important;
     font-weight: 600 !important;
+    min-width: 0 !important;
+    overflow: visible !important;
     text-align: right !important;
+    text-overflow: clip !important;
+    white-space: nowrap !important;
 }
 
 .vibe-doc-line-input::placeholder {
     color: #94A3B8 !important;
 }
 
-.vibe-doc-line-warning {
+.vibe-doc-line-warning-placeholder,
+.vibe-doc-line-warning-icon {
+    height: 20px !important;
+    width: 20px !important;
+}
+
+.vibe-doc-line-warning-icon {
     align-items: center !important;
     color: #854D0E !important;
     display: inline-flex !important;
+    font-size: 13px !important;
+    justify-content: center !important;
+    position: relative !important;
+}
+
+.vibe-doc-line-warning-icon::after {
+    background: #0F172A !important;
+    border-radius: 6px !important;
+    bottom: calc(100% + 8px) !important;
+    box-shadow: 0 10px 15px -3px rgba(15, 23, 42, 0.16) !important;
+    color: #FFFFFF !important;
+    content: attr(data-tooltip) !important;
+    font-family: Inter, "Segoe UI", Roboto, sans-serif !important;
     font-size: 12px !important;
-    gap: 4px !important;
+    font-weight: 500 !important;
+    line-height: 1.4 !important;
+    max-width: 240px !important;
+    opacity: 0 !important;
+    padding: 8px !important;
+    pointer-events: none !important;
+    position: absolute !important;
+    right: 0 !important;
+    text-align: left !important;
+    transform: translateY(2px) !important;
+    transition: opacity 0.15s ease, transform 0.15s ease !important;
+    white-space: normal !important;
+    width: max-content !important;
+    z-index: 20 !important;
+}
+
+.vibe-doc-line-warning-icon:hover::after,
+.vibe-doc-line-warning-icon:focus::after {
+    opacity: 1 !important;
+    transform: translateY(0) !important;
 }
 
 .vibe-doc-line-source-detail {

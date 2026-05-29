@@ -3665,6 +3665,10 @@ def OcrTextPanel(
         index.textContent = String(next);
         primary.appendChild(index);
         primary.appendChild(buildLineInput(key, labels.emptyValue || '—', 'description', ''));
+        var warningPlaceholder = document.createElement('span');
+        warningPlaceholder.className = 'vibe-doc-line-warning-placeholder';
+        warningPlaceholder.setAttribute('aria-hidden', 'true');
+        primary.appendChild(warningPlaceholder);
         primary.appendChild(buildSourceToggle(labels));
         primary.appendChild(buildRemoveButton());
         group.appendChild(primary);
@@ -4379,7 +4383,7 @@ def _summary_field(
         Textarea(
             value,
             name=name,
-            rows=2,
+            rows=4,
             placeholder=placeholder or t("batch.not_detected"),
             cls="form-control vibe-doc-summary-input vibe-doc-summary-textarea",
             data_ocr_evidence=source,
@@ -4474,27 +4478,43 @@ def _schema_summary_grid(
     )
 
 
-def _line_warning_nodes(candidate: GoodsLineCandidate) -> list[object]:
-    """Return compact row-level warnings for one goods line."""
+def _line_warning_messages(candidate: GoodsLineCandidate) -> list[str]:
+    """Return deduplicated row-level warning messages for one goods line."""
 
-    warnings: list[object] = []
+    warnings: list[str] = []
+    seen: set[str] = set()
     for missing in candidate.missing_information:
-        warnings.append(
-            Span(
-                I(cls="bi bi-exclamation-triangle-fill"),
-                missing.replace("_", " "),
-                cls="vibe-doc-line-warning",
-            )
-        )
+        label = missing.replace("_", " ").strip()
+        if not label:
+            continue
+        label = label[0].upper() + label[1:]
+        key = label.casefold()
+        if key not in seen:
+            warnings.append(label)
+            seen.add(key)
     if candidate.requires_confirmation:
-        warnings.append(
-            Span(
-                I(cls="bi bi-exclamation-triangle-fill"),
-                t("batch.review_required"),
-                cls="vibe-doc-line-warning",
-            )
-        )
+        review_label = t("batch.review_required")
+        if review_label.casefold() not in seen:
+            warnings.append(review_label)
     return warnings
+
+
+def _line_warning_node(candidate: GoodsLineCandidate) -> object:
+    """Render a single tooltip-backed warning indicator for dense line rows."""
+
+    messages = _line_warning_messages(candidate)
+    if not messages:
+        return Span("", cls="vibe-doc-line-warning-placeholder", aria_hidden="true")
+    tooltip = "; ".join(messages)
+    return Span(
+        I(cls="bi bi-exclamation-triangle-fill", aria_hidden="true"),
+        cls="vibe-doc-line-warning-icon",
+        title=tooltip,
+        data_tooltip=tooltip,
+        aria_label=tooltip,
+        role="img",
+        tabindex="0",
+    )
 
 
 def _line_item_grid_item(index: int, candidate: GoodsLineCandidate) -> object:
@@ -4523,6 +4543,7 @@ def _line_item_grid_item(index: int, candidate: GoodsLineCandidate) -> object:
                         data_goods_candidate_input="description",
                         data_ocr_evidence=_evidence_excerpt(excerpt),
                     ),
+                    _line_warning_node(candidate),
                     Button(
                         I(cls="bi bi-card-text", aria_hidden="true"),
                         type="button",
@@ -4551,7 +4572,6 @@ def _line_item_grid_item(index: int, candidate: GoodsLineCandidate) -> object:
                     data_goods_candidate_input="origin",
                     data_ocr_evidence=_evidence_excerpt(excerpt),
                 ),
-                *_line_warning_nodes(candidate),
                 cls="vibe-doc-line-cell item description",
             ),
             Div(
