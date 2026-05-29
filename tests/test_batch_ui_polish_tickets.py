@@ -271,12 +271,24 @@ def test_ocr_empty_goods_state_explains_unstructured_raw_text() -> None:
     )
     assert "vibe-ocr-warning-banner" not in warning_html
     assert "vibe-doc-evidence-card warning" in warning_html
-    assert "View OCR Warnings" in warning_html
+    assert "OCR Warnings" in warning_html
+    assert "View OCR Warnings" not in warning_html
     assert "vibe-ocr-warning-accordion" in warning_html
     assert "Formatting altered during extraction. Please double-check table values." in warning_html
     assert "Column alignment may be shifted. Verify that amounts match their descriptions." in warning_html
+    assert "Compare the structured fields" not in warning_html
+    assert re.search(r'class="vibe-doc-evidence-title">Verify Data</div>', warning_html)
+    assert "vibe-ocr-warning-footnote" not in warning_html
     assert "HTML or markup artifacts" not in warning_html
     assert "Broken closing tags" not in warning_html
+
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+    warning_rule = _css_rule(css, ".vibe-ocr-warning-accordion {")
+    warning_descendant_rule = _css_rule(css, ".vibe-ocr-warning-accordion * {")
+    warning_list_rule = _css_rule(css, ".vibe-ocr-warning-list {")
+    assert "color: #854D0E" in warning_rule
+    assert "color: #854D0E" in warning_descendant_rule
+    assert "color: #854D0E" in warning_list_rule
 
 
 def test_ocr_goods_candidates_use_editable_fields(monkeypatch) -> None:

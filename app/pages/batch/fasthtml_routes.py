@@ -4784,7 +4784,6 @@ def _ocr_warning_banner(ocr_text: str) -> object | None:
         return None
     return Details(
         Summary(
-            I(cls="bi bi-exclamation-triangle-fill me-2"),
             Span(t("ocr.view_warnings")),
             cls="vibe-ocr-warning-summary",
         ),
@@ -4792,7 +4791,6 @@ def _ocr_warning_banner(ocr_text: str) -> object | None:
             *[Li(_ocr_review_warning_copy(flag)) for flag in flags],
             cls="vibe-ocr-warning-list",
         ),
-        Div(t("ocr.warning_review_tip"), cls="vibe-ocr-warning-footnote"),
         cls="vibe-ocr-warning-accordion",
         id="ocr-warning-accordion",
     )
@@ -4888,11 +4886,10 @@ def DocumentEvidencePanel(
     )
     document = bundle.documents[0] if bundle.documents else None
     schema = get_review_schema(document.document_type if document else DocumentType.UNKNOWN)
-    status_label, status_class, status_icon = _evidence_review_status(bundle)
+    status_label, status_class, _ = _evidence_review_status(bundle)
     if _ocr_review_flags(ocr_text):
         status_label = t("batch.extraction_needs_review")
         status_class = "warning"
-        status_icon = "bi-exclamation-triangle-fill"
     raw_text_has_content = bool(normalized_text.strip())
     display_candidates = _display_goods_candidates(bundle)
     goods_rows = [
@@ -5025,7 +5022,6 @@ def DocumentEvidencePanel(
         Div(
             Div(
                 Div(
-                    I(cls=f"bi {status_icon} me-2"),
                     t("batch.evidence_review"),
                     cls="vibe-doc-evidence-title",
                 ),
