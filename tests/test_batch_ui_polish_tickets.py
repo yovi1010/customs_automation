@@ -584,8 +584,13 @@ def test_ocr_verify_css_enforces_workspace_compression() -> None:
     assert "gap: 24px !important;" in css
     assert ".verification-left" in css
     assert "overflow-y: auto !important;" in css
-    assert ".vibe-verify-document-select option:checked" in css
-    assert "background-color: #2563EB !important;" in css
+    document_option_rule = _css_rule(
+        css,
+        ".vibe-verify-document-select option:hover,\n.vibe-verify-document-select option:focus,\n.vibe-verify-document-select option:checked",
+    )
+    assert "background-color: #EFF6FF !important;" in document_option_rule
+    assert "color: #0F172A !important;" in document_option_rule
+    assert "#2563EB" not in document_option_rule
     assert ".vibe-doc-evidence-badge.success" in css
     assert ".vibe-doc-evidence-badge.warning" in css
     assert "font-weight: 500 !important;" in css
