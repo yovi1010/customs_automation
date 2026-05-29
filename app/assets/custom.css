@@ -3989,9 +3989,14 @@ a.navbar-brand-custom {
     color: #0F172A !important;
 }
 
-.vibe-verify-document-select option:hover,
-.vibe-verify-document-select option:focus,
 .vibe-verify-document-select option:checked {
+    background: #FFFFFF linear-gradient(#FFFFFF, #FFFFFF) !important;
+    box-shadow: inset 0 0 0 9999px #FFFFFF !important;
+    color: #0F172A !important;
+}
+
+.vibe-verify-document-select option:hover,
+.vibe-verify-document-select option:focus {
     background-color: #EFF6FF !important;
     box-shadow: inset 0 0 0 9999px #EFF6FF !important;
     color: #0F172A !important;
