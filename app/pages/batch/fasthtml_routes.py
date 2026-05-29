@@ -3464,7 +3464,8 @@ def OcrTextPanel(
         origin: {json.dumps(t("batch.origin_country_label"))},
         descriptionPlaceholder: {json.dumps(t("batch.goods_description_placeholder"))},
         valuePlaceholder: {json.dumps(t("batch.goods_value_placeholder"))},
-        notDetected: {json.dumps(t("batch.not_detected"))},
+        emptyValue: {json.dumps(_LINE_ITEM_EMPTY_MARK)},
+        sourceRow: {json.dumps(t("batch.source_row"))},
         remove: {json.dumps(t("batch.remove_line_item"))},
         manualLine: {json.dumps(t("batch.manual_line_item"))}
     }};
@@ -3623,11 +3624,66 @@ def OcrTextPanel(
         return input;
     }}
 
-    function buildLineCell(name, placeholder, kind, extraClass) {{
+    function sanitizeDenseLineValue(value) {{
+        var text = String(value || '').trim();
+        return text.toLowerCase() === 'not detected' ? '' : value;
+    }}
+
+    function buildSourceToggle(labels) {{
+        var button = document.createElement('button');
+        button.className = 'vibe-doc-source-toggle';
+        button.type = 'button';
+        button.setAttribute('data-toggle-goods-source', 'true');
+        button.setAttribute('aria-expanded', 'false');
+        button.setAttribute('aria-label', labels.sourceRow || 'Source row');
+        button.setAttribute('title', labels.sourceRow || 'Source row');
+        button.innerHTML = '<i class="bi bi-card-text" aria-hidden="true"></i>';
+        return button;
+    }}
+
+    function syncDenseSourceToggle(detail) {{
+        var item = detail && detail.closest('[data-goods-candidate-item]');
+        var sourceButton = item && item.querySelector('[data-toggle-goods-source]');
+        var isOpen = detail && detail.hasAttribute('open');
+        if (detail) {{
+            detail.style.display = isOpen ? '' : 'none';
+            detail.style.height = isOpen ? '' : '0';
+            detail.style.overflow = isOpen ? '' : 'hidden';
+        }}
+        if (sourceButton) {{
+            sourceButton.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+        }}
+    }}
+
+    function buildDenseItemCell(key, labels, next) {{
         var group = document.createElement('div');
-        group.className = 'vibe-doc-line-cell' + (kind === 'description' ? ' description' : '') + (kind === 'value' ? ' amount' : '');
-        var input = buildLineInput(name, placeholder, kind, extraClass);
-        group.appendChild(input);
+        group.className = 'vibe-doc-line-cell item description';
+        var primary = document.createElement('div');
+        primary.className = 'vibe-doc-line-primary';
+        var index = document.createElement('span');
+        index.className = 'vibe-doc-evidence-index';
+        index.textContent = String(next);
+        primary.appendChild(index);
+        primary.appendChild(buildLineInput(key, labels.emptyValue || '—', 'description', ''));
+        primary.appendChild(buildSourceToggle(labels));
+        primary.appendChild(buildRemoveButton());
+        group.appendChild(primary);
+        group.appendChild(buildLineInput(key + '_origin_country', labels.emptyValue || '—', 'origin', 'vibe-doc-line-subinput'));
+        return group;
+    }}
+
+    function buildDenseQtyUnitCell(key, labels) {{
+        var group = document.createElement('div');
+        group.className = 'vibe-doc-line-cell qty-unit';
+        group.appendChild(buildLineInput(key + '_quantity', labels.emptyValue || '—', 'quantity', 'mono'));
+        group.appendChild(buildLineInput(key + '_unit', labels.emptyValue || '—', 'unit', 'vibe-doc-line-subinput'));
+        return group;
+    }}
+
+    function buildDenseTotalCell(key, labels) {{
+        var group = document.createElement('div');
+        group.className = 'vibe-doc-line-cell amount total';
+        group.appendChild(buildLineInput(key + '_value', labels.emptyValue || '—', 'value', 'mono amount'));
         return group;
     }}
 
@@ -3659,30 +3715,20 @@ def OcrTextPanel(
         var row = document.createElement('div');
         row.className = 'vibe-doc-line-grid-row manual';
         row.setAttribute('data-goods-candidate-row', 'true');
-        var indexCell = document.createElement('div');
-        indexCell.className = 'vibe-doc-line-cell index';
-        var index = document.createElement('span');
-        index.className = 'vibe-doc-evidence-index';
-        index.textContent = String(next);
-        indexCell.appendChild(index);
-        var actionCell = document.createElement('div');
-        actionCell.className = 'vibe-doc-line-cell action';
         var decision = document.createElement('input');
         decision.type = 'hidden';
         decision.name = key + '_decision';
         decision.value = 'use';
         decision.setAttribute('data-goods-candidate-decision', 'true');
-        actionCell.appendChild(buildRemoveButton());
-        row.appendChild(indexCell);
-        row.appendChild(buildLineCell(key, labels.descriptionPlaceholder || '', 'description', ''));
-        row.appendChild(buildLineCell(key + '_quantity', labels.notDetected || '', 'quantity', 'mono'));
-        row.appendChild(buildLineCell(key + '_unit', labels.notDetected || '', 'unit', ''));
-        row.appendChild(buildLineCell(key + '_origin_country', labels.notDetected || '', 'origin', ''));
-        row.appendChild(buildLineCell(key + '_value', labels.valuePlaceholder || '', 'value', 'mono amount'));
-        row.appendChild(actionCell);
+        row.appendChild(buildDenseItemCell(key, labels, next));
+        row.appendChild(buildDenseQtyUnitCell(key, labels));
+        row.appendChild(buildDenseTotalCell(key, labels));
         row.appendChild(decision);
         var detail = document.createElement('details');
         detail.className = 'vibe-doc-line-source-detail';
+        detail.style.display = 'none';
+        detail.style.height = '0';
+        detail.style.overflow = 'hidden';
         var summary = document.createElement('summary');
         summary.className = 'vibe-doc-line-source-summary';
         summary.innerHTML = '<i class="bi bi-chevron-right"></i><span>' + (labels.manualLine || 'Manual line item') + '</span>';
@@ -3747,7 +3793,13 @@ def OcrTextPanel(
         }});
         Object.keys(fields).forEach(function(name) {{
             var input = panel.querySelector('[name="' + name + '"]');
-            if (input) input.value = fields[name] || '';
+            if (input) {{
+                var value = fields[name] || '';
+                if (input.hasAttribute('data-goods-candidate-input')) {{
+                    value = sanitizeDenseLineValue(value);
+                }}
+                input.value = value;
+            }}
         }});
         window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
         window.flushBatchReviewState();
@@ -3801,11 +3853,28 @@ def OcrTextPanel(
             }}
         }});
 
+        document.addEventListener('toggle', function(e) {{
+            if (e.target && e.target.classList && e.target.classList.contains('vibe-doc-line-source-detail')) {{
+                syncDenseSourceToggle(e.target);
+            }}
+        }}, true);
+
         document.addEventListener('click', function(e) {{
             var removeButton = e.target && e.target.closest('[data-remove-goods-candidate]');
             if (removeButton) {{
                 e.preventDefault();
                 window.removeBatchOcrGoodsCandidate && window.removeBatchOcrGoodsCandidate(removeButton);
+                return;
+            }}
+            var sourceButton = e.target && e.target.closest('[data-toggle-goods-source]');
+            if (sourceButton) {{
+                e.preventDefault();
+                var item = sourceButton.closest('[data-goods-candidate-item]');
+                var detail = item && item.querySelector('.vibe-doc-line-source-detail');
+                if (detail) {{
+                    detail.toggleAttribute('open');
+                    syncDenseSourceToggle(detail);
+                }}
                 return;
             }}
             var button = e.target && e.target.closest('[data-add-goods-candidate]');
@@ -3910,6 +3979,7 @@ def OcrTextPanel(
                                 id="ocr-text-raw",
                                 name="ocr_text_raw",
                                 cls="extracted-text-area",
+                                spellcheck="false",
                             ),
                             cls="ocr-text-content",
                         ),
@@ -4118,13 +4188,28 @@ def _money_text(amount: Decimal | None, currency: str = "") -> str:
     return f"{rounded:,.2f}{suffix}"
 
 
+_LINE_ITEM_EMPTY_MARK = "—"
+
+
+def _line_item_cell_value(value: object) -> str:
+    """Return display-safe text for dense OCR line-item cells."""
+
+    if value is None:
+        return ""
+    text = str(value).strip()
+    localized_missing = t("batch.not_detected").casefold()
+    if text.casefold() in {"", "not detected", localized_missing}:
+        return ""
+    return text
+
+
 def _candidate_value_text(candidate: GoodsLineCandidate) -> str:
     """Return the legacy combined amount/currency value field text."""
 
     amount = _decimal_from_text(candidate.value)
     if amount is None:
         return ""
-    return _money_text(amount, candidate.currency)
+    return _money_text(amount, _line_item_cell_value(candidate.currency))
 
 
 def _candidate_token_fingerprint(candidate: GoodsLineCandidate) -> set[str]:
@@ -4286,12 +4371,21 @@ def _summary_field(
     placeholder: str = "",
     source: str = "",
     mono: bool = False,
+    multiline: bool = False,
 ) -> object:
     """Render one compact editable document summary field."""
 
-    return Div(
-        Label(label, cls="vibe-doc-summary-label"),
-        Input(
+    field_control = (
+        Textarea(
+            value,
+            name=name,
+            rows=2,
+            placeholder=placeholder or t("batch.not_detected"),
+            cls="form-control vibe-doc-summary-input vibe-doc-summary-textarea",
+            data_ocr_evidence=source,
+        )
+        if multiline
+        else Input(
             type="text",
             name=name,
             value=value,
@@ -4301,7 +4395,11 @@ def _summary_field(
                 + (" mono" if mono else "")
             ),
             data_ocr_evidence=source,
-        ),
+        )
+    )
+    return Div(
+        Label(label, cls="vibe-doc-summary-label"),
+        field_control,
         cls="vibe-doc-summary-field",
     )
 
@@ -4349,6 +4447,7 @@ def _schema_summary_grid(
             source=source,
             mono=spec.field_type.value
             in {"money", "currency", "incoterm", "number", "quantity"},
+            multiline=spec.key in {"party.seller", "party.buyer"},
         )
         if spec.required or value:
             required_or_populated.append(node)
@@ -4405,77 +4504,85 @@ def _line_item_grid_item(index: int, candidate: GoodsLineCandidate) -> object:
     excerpt = (
         candidate.provenance[0].excerpt if candidate.provenance else candidate.description
     )
-    value_label = _candidate_value_text(candidate)
+    description = _line_item_cell_value(candidate.description)
+    quantity = _line_item_cell_value(candidate.quantity)
+    unit = _line_item_cell_value(candidate.unit)
+    origin_country = _line_item_cell_value(candidate.origin_country)
+    value_label = _line_item_cell_value(_candidate_value_text(candidate))
     return Div(
         Div(
-            Div(Span(str(index), cls="vibe-doc-evidence-index"), cls="vibe-doc-line-cell index"),
             Div(
+                Div(
+                    Span(str(index), cls="vibe-doc-evidence-index"),
+                    Input(
+                        type="text",
+                        name=candidate_key,
+                        value=description,
+                        placeholder=_LINE_ITEM_EMPTY_MARK,
+                        cls="form-control vibe-doc-line-input",
+                        data_goods_candidate_input="description",
+                        data_ocr_evidence=_evidence_excerpt(excerpt),
+                    ),
+                    Button(
+                        I(cls="bi bi-card-text", aria_hidden="true"),
+                        type="button",
+                        cls="vibe-doc-source-toggle",
+                        data_toggle_goods_source="true",
+                        aria_expanded="false",
+                        aria_label=t("batch.source_row"),
+                        title=t("batch.source_row"),
+                    ),
+                    Button(
+                        I(cls="bi bi-x-lg", aria_hidden="true"),
+                        type="button",
+                        cls="vibe-doc-remove-line-item",
+                        data_remove_goods_candidate="true",
+                        aria_label=t("batch.remove_line_item"),
+                        title=t("batch.remove_line_item"),
+                    ),
+                    cls="vibe-doc-line-primary",
+                ),
                 Input(
                     type="text",
-                    name=candidate_key,
-                    value=candidate.description,
-                    placeholder=t("batch.goods_description_placeholder"),
-                    cls="form-control vibe-doc-line-input",
-                    data_goods_candidate_input="description",
+                    name=f"{candidate_key}_origin_country",
+                    value=origin_country,
+                    placeholder=_LINE_ITEM_EMPTY_MARK,
+                    cls="form-control vibe-doc-line-input vibe-doc-line-subinput",
+                    data_goods_candidate_input="origin",
                     data_ocr_evidence=_evidence_excerpt(excerpt),
                 ),
                 *_line_warning_nodes(candidate),
-                cls="vibe-doc-line-cell description",
+                cls="vibe-doc-line-cell item description",
             ),
             Div(
                 Input(
                     type="text",
                     name=f"{candidate_key}_quantity",
-                    value="" if candidate.quantity is None else str(candidate.quantity),
-                    placeholder=t("batch.not_detected"),
+                    value=quantity,
+                    placeholder=_LINE_ITEM_EMPTY_MARK,
                     cls="form-control vibe-doc-line-input mono",
                     data_goods_candidate_input="quantity",
                 ),
-                cls="vibe-doc-line-cell",
-            ),
-            Div(
                 Input(
                     type="text",
                     name=f"{candidate_key}_unit",
-                    value=candidate.unit or "",
-                    placeholder=t("batch.not_detected"),
-                    cls="form-control vibe-doc-line-input",
+                    value=unit,
+                    placeholder=_LINE_ITEM_EMPTY_MARK,
+                    cls="form-control vibe-doc-line-input vibe-doc-line-subinput",
                     data_goods_candidate_input="unit",
                 ),
-                cls="vibe-doc-line-cell",
-            ),
-            Div(
-                Input(
-                    type="text",
-                    name=f"{candidate_key}_origin_country",
-                    value=candidate.origin_country or "",
-                    placeholder=t("batch.not_detected"),
-                    cls="form-control vibe-doc-line-input",
-                    data_goods_candidate_input="origin",
-                ),
-                cls="vibe-doc-line-cell",
+                cls="vibe-doc-line-cell qty-unit",
             ),
             Div(
                 Input(
                     type="text",
                     name=f"{candidate_key}_value",
                     value=value_label,
-                    placeholder=t("batch.goods_value_placeholder"),
+                    placeholder=_LINE_ITEM_EMPTY_MARK,
                     cls="form-control vibe-doc-line-input mono amount",
                     data_goods_candidate_input="value",
                 ),
-                cls="vibe-doc-line-cell amount",
-            ),
-            Div(
-                Button(
-                    I(cls="bi bi-x-lg", aria_hidden="true"),
-                    type="button",
-                    cls="vibe-doc-remove-line-item",
-                    data_remove_goods_candidate="true",
-                    aria_label=t("batch.remove_line_item"),
-                    title=t("batch.remove_line_item"),
-                ),
-                cls="vibe-doc-line-cell action",
+                cls="vibe-doc-line-cell amount total",
             ),
             Input(
                 type="hidden",
@@ -4497,6 +4604,7 @@ def _line_item_grid_item(index: int, candidate: GoodsLineCandidate) -> object:
                 cls="vibe-doc-line-source-text",
             ),
             cls="vibe-doc-line-source-detail",
+            style="display:none;height:0;overflow:hidden;",
         ),
         cls="vibe-doc-line-grid-item",
         data_goods_candidate_item="true",
@@ -4518,13 +4626,9 @@ def _line_items_grid(goods_rows: list[object], raw_text_has_content: bool) -> ob
         Div(t("batch.line_items"), cls="vibe-doc-evidence-section-title"),
         Div(
             Div(
-                Div(t("batch.line_no"), cls="vibe-doc-line-header-cell index"),
-                Div(t("batch.goods_description"), cls="vibe-doc-line-header-cell"),
-                Div(t("batch.quantity"), cls="vibe-doc-line-header-cell"),
-                Div(t("batch.unit"), cls="vibe-doc-line-header-cell"),
-                Div(t("batch.origin_country_label"), cls="vibe-doc-line-header-cell"),
-                Div(t("batch.goods_value"), cls="vibe-doc-line-header-cell amount"),
-                Div("", cls="vibe-doc-line-header-cell action"),
+                Div("ITEM", cls="vibe-doc-line-header-cell item"),
+                Div("QTY / UNIT", cls="vibe-doc-line-header-cell qty-unit"),
+                Div("TOTAL", cls="vibe-doc-line-header-cell amount total"),
                 cls="vibe-doc-line-grid-header",
             ),
             Div(
@@ -4545,6 +4649,14 @@ def _line_items_grid(goods_rows: list[object], raw_text_has_content: bool) -> ob
         ),
         cls="vibe-doc-evidence-section",
     )
+
+
+def _totals_value_class(value: str) -> str:
+    """Return typography class for a totals reconciliation value."""
+
+    if value.strip().casefold() == t("batch.not_detected").casefold():
+        return "vibe-doc-totals-value missing"
+    return "vibe-doc-totals-value"
 
 
 def _totals_reconciliation(bundle: DocumentBundle) -> object:
@@ -4633,7 +4745,7 @@ def _totals_reconciliation(bundle: DocumentBundle) -> object:
             *[
                 Div(
                     Span(label, cls="vibe-doc-totals-label"),
-                    Span(value, cls="vibe-doc-totals-value"),
+                    Span(value, cls=_totals_value_class(value)),
                     cls="vibe-doc-totals-row",
                 )
                 for label, value in rows

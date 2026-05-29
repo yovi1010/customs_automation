@@ -24,10 +24,19 @@ from customs_assistant.batch.document_intelligence import (
     DocumentReconciler,
     DocumentRole,
     DocumentType,
+    GoodsLineCandidate,
 )
 from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
+
+
+def _css_rule(css: str, selector: str) -> str:
+    """Return a single CSS rule body for focused contract assertions."""
+
+    start = css.index(selector)
+    end = css.index("}", start)
+    return css[start:end]
 
 
 def _job() -> BatchJob:
@@ -328,6 +337,61 @@ def test_ocr_goods_candidates_use_editable_fields(monkeypatch) -> None:
     assert "color: #2563EB !important;" in css
 
 
+def test_ocr_line_items_use_dense_three_column_layout() -> None:
+    """Line items should fit the fixed review panel without horizontal scrolling."""
+
+    set_lang("en")
+    candidate = GoodsLineCandidate(
+        description=(
+            "Industrial timing controller with extra long commercial "
+            "description for clipping"
+        ),
+        quantity=None,
+        unit="Not detected",
+        origin_country="Not detected",
+        value=1288.4,
+        currency="EUR",
+    )
+    html = to_xml(
+        batch_routes._line_items_grid(
+            [batch_routes._line_item_grid_item(1, candidate)],
+            raw_text_has_content=True,
+        )
+    )
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+    line_grid_rule = _css_rule(css, ".vibe-doc-line-grid {")
+    line_row_rule = _css_rule(css, ".vibe-doc-line-grid-header,\n.vibe-doc-line-grid-row")
+    line_item_rule = _css_rule(css, ".vibe-doc-line-grid-item {")
+
+    assert html.count("vibe-doc-line-header-cell") == 3
+    assert "ITEM" in html
+    assert "QTY / UNIT" in html
+    assert "TOTAL" in html
+    assert "Not detected" not in html
+    assert "—" in html
+    assert "data-toggle-goods-source" in html
+    assert "vibe-doc-source-toggle" in html
+    assert 'style="display:none;height:0;overflow:hidden;"' in html
+    assert "vibe-doc-line-subinput" in html
+    assert 'name="field_goods_candidate_1_origin_country"' in html
+    assert 'name="field_goods_candidate_1_quantity"' in html
+    assert "overflow-x: auto" not in line_grid_rule
+    assert "min-width: 736px" not in line_row_rule
+    assert "min-width: 736px" not in line_item_rule
+    assert "grid-template-columns: minmax(0, 1fr) 80px 112px" in css
+    assert ".vibe-doc-line-grid-item > .vibe-doc-line-source-detail:not([open])" in css
+    assert ".vibe-doc-source-toggle" in css
+
+    routes_source = (ROOT_DIR / "app" / "pages" / "batch" / "fasthtml_routes.py").read_text(
+        encoding="utf-8"
+    )
+    assert "sanitizeDenseLineValue" in routes_source
+    assert "syncDenseSourceToggle" in routes_source
+    assert "detail.style.display = isOpen ? '' : 'none'" in routes_source
+    assert "document.addEventListener('toggle'" in routes_source
+    assert "input.hasAttribute('data-goods-candidate-input')" in routes_source
+
+
 def test_ocr_invoice_workspace_uses_summary_grid_and_totals() -> None:
     """Commercial invoice verification should be structured around business fields."""
 
@@ -361,6 +425,110 @@ def test_ocr_invoice_workspace_uses_summary_grid_and_totals() -> None:
     assert "Math matches" in html
     assert ".vibe-doc-summary-grid" in css
     assert ".vibe-doc-totals-reconciliation" in css
+
+
+def test_ocr_totals_reconciliation_uses_design_system_typography() -> None:
+    """Totals reconciliation should distinguish labels, values, and missing states."""
+
+    set_lang("en")
+    html = to_xml(
+        DocumentEvidencePanel(
+            "COMMERCIAL INVOICE\n"
+            "Invoice Number: RA-E19061103\n"
+            "Currency CAD\n"
+            "Item: Ford Fusion 2017 accidented vehicle\n"
+            "Value: 2100.00 CAD\n"
+            "Invoice Total, CAD 2100.00\n",
+            filename="inv_1.pdf",
+        )
+    )
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+    totals_card_rule = _css_rule(css, ".vibe-doc-totals-reconciliation {")
+    label_rule = _css_rule(css, ".vibe-doc-totals-label {")
+    value_rule = _css_rule(css, ".vibe-doc-totals-value {")
+    missing_rule = _css_rule(css, ".vibe-doc-totals-value.missing {")
+    mono_group = _css_rule(css, ".vibe-doc-summary-input.mono,")
+
+    assert "vibe-doc-totals-reconciliation" in html
+    assert 'class="vibe-doc-totals-value missing">Not detected' in html
+    assert "width: 100%" in totals_card_rule
+    assert "max-width: 100%" in totals_card_rule
+    assert "max-width: 360px" not in totals_card_rule
+    assert "font-size: 12px" in label_rule
+    assert "font-weight: 500" in label_rule
+    assert "color: #64748B" in label_rule
+    assert "text-transform: uppercase" in label_rule
+    assert "JetBrains Mono" not in label_rule
+    assert "font-size: 14px" in value_rule
+    assert "font-weight: 600" in value_rule
+    assert "color: #0F172A" in value_rule
+    assert "JetBrains Mono" in value_rule
+    assert "font-size: 13px" in missing_rule
+    assert "font-weight: 400" in missing_rule
+    assert "color: #94A3B8" in missing_rule
+    assert "text-transform: none" in missing_rule
+    assert "JetBrains Mono" not in missing_rule
+    assert "vibe-doc-totals-value" not in mono_group
+
+
+def test_ocr_summary_seller_buyer_use_textareas() -> None:
+    """Seller and buyer summary fields should preserve address visibility."""
+
+    set_lang("en")
+    html = to_xml(
+        DocumentEvidencePanel(
+            "COMMERCIAL INVOICE\n"
+            "Seller: 9378-6135 QUEBEC INC 4880 rue Bennett, Montreal, QC H1V 3N7, Canada\n"
+            "Buyer: REBEL IMPEX 1 Belmeken Str, apt. 15, Burgas 8000, Bulgaria\n"
+            "Invoice Number: RA-E19061103\n"
+            "Invoice Date: 2019-06-11\n"
+            "Currency CAD\n"
+            "Item: Ford Fusion 2017 accidented vehicle\n"
+            "Value: 2100.00 CAD\n"
+            "Invoice Total, CAD 2100.00\n",
+            filename="inv_1.pdf",
+        )
+    )
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+    base_rule = _css_rule(css, ".vibe-doc-summary-input,\n.vibe-doc-summary-textarea,")
+    textarea_rule = _css_rule(css, ".vibe-doc-summary-textarea {")
+
+    assert re.search(r"<textarea[^>]*name=\"field_seller\"", html)
+    assert re.search(r"<textarea[^>]*name=\"field_buyer\"", html)
+    assert re.search(r"<textarea[^>]*name=\"field_seller\"[^>]*rows=\"2\"", html)
+    assert re.search(r"<textarea[^>]*name=\"field_buyer\"[^>]*rows=\"2\"", html)
+    assert not re.search(r"<input[^>]*name=\"field_seller\"", html)
+    assert not re.search(r"<input[^>]*name=\"field_buyer\"", html)
+    assert re.search(r"<input[^>]*name=\"field_invoice_number\"", html)
+    assert "border: 1px solid #E2E8F0" in base_rule
+    assert "border-radius: 6px" in base_rule
+    assert "padding: 8px" in base_rule
+    assert "resize: none" in textarea_rule
+    assert "min-height: 64px" in textarea_rule
+
+
+def test_ocr_raw_source_textarea_uses_code_editor_treatment() -> None:
+    """Raw OCR source should avoid spellcheck and read like a compact code editor."""
+
+    set_lang("en")
+    html = to_xml(
+        OcrTextPanel(
+            "COMMERCIAL INVOICE\nSeller: Example Ltd.\nInvoice Total: 9,100.00 CAD",
+            filename="inv_1.pdf",
+            file_id=1,
+        )
+    )
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+    raw_textarea_rule = _css_rule(css, "#raw-view .extracted-text-area {")
+
+    raw_textarea = re.search(r"<textarea[^>]*id=\"ocr-text-raw\"[^>]*>", html)
+    assert raw_textarea is not None
+    assert 'spellcheck="false"' in raw_textarea.group(0)
+    assert "padding: 16px" in raw_textarea_rule
+    assert "JetBrains Mono" in raw_textarea_rule
+    assert "font-size: 12px" in raw_textarea_rule
+    assert "line-height: 1.5" in raw_textarea_rule
+    assert "resize: none" in raw_textarea_rule
 
 
 def test_ocr_verify_css_enforces_workspace_compression() -> None:
