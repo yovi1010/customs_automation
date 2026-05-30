@@ -209,6 +209,7 @@ class BatchProcessor:
         """
         self._cleanup_stale_jobs()
         job_id = str(uuid.uuid4())
+        invoice.language = language
         job = BatchJob(
             job_id=job_id,
             status=JobStatus.PROCESSING,
@@ -327,7 +328,9 @@ class BatchProcessor:
             # 1. Extract Items (OCR/LLM)
             logger.info(f"Extracting items from invoice {invoice.filename}")
             raw_items, invoice_date = await self.extractor.extract_items(
-                invoice, rate_limiter=self.rate_limiter
+                invoice,
+                rate_limiter=self.rate_limiter,
+                language=job.language,
             )
 
             # Store invoice date on job only when reliably extracted.
@@ -351,7 +354,8 @@ class BatchProcessor:
                     f"Extracting structured context from supporting docs ({len(ctx_for_support)} chars)"
                 )
                 job_supporting_context = await self.valuator.extract_supporting_context(
-                    ctx_for_support
+                    ctx_for_support,
+                    language=job.language,
                 )
                 job_supporting_context = merge_supporting_context(
                     job_supporting_context,

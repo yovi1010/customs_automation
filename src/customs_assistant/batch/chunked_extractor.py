@@ -9,6 +9,7 @@ from customs_assistant.batch.models import ChunkResult, DocumentChunk, InvoiceHe
 from customs_assistant.batch.trade_dates import parse_trade_document_date
 from customs_assistant.core.config import get_settings
 from customs_assistant.core.llm_providers import BaseLLMProvider
+from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.utils import retry_async
 
 logger = logging.getLogger(__name__)
@@ -23,9 +24,13 @@ class ChunkedExtractor:
         self.settings = get_settings()
 
     async def extract_chunk(
-        self, chunk: DocumentChunk, additional_context: str = ""
+        self,
+        chunk: DocumentChunk,
+        additional_context: str = "",
+        language: str | None = None,
     ) -> ChunkResult:
         """Extract both header metadata AND line items from a single chunk."""
+        language_instruction = prompt_response_instruction(language)
         prompt = f"""
         Extract invoice data from this SECTION of a document.
         This is section {chunk.chunk_index + 1} of {chunk.total_chunks}.
@@ -53,6 +58,7 @@ class ChunkedExtractor:
            If this section contains NO line items (e.g. it is a cover letter,
            terms & conditions, or certificate), return an empty list [].
 
+        Language instruction: {language_instruction}
         IMPORTANT: Return ONLY valid JSON, no explanatory text.
         """
 
@@ -175,7 +181,11 @@ class ChunkedExtractor:
         return accepted_items
 
     async def extract_all(
-        self, full_text: str, source: str, additional_context: str = ""
+        self,
+        full_text: str,
+        source: str,
+        additional_context: str = "",
+        language: str | None = None,
     ) -> tuple[list[dict], date | None]:
         """Full pipeline for extraction."""
         pages = self.chunker.split_pages(full_text, source)
@@ -189,7 +199,7 @@ class ChunkedExtractor:
         for chunk in chunks:
             if self.rate_limiter:
                 await self.rate_limiter.acquire()
-            res = await self.extract_chunk(chunk, additional_context)
+            res = await self.extract_chunk(chunk, additional_context, language)
             chunk_results.append(res)
 
         best_header = self._pick_best_header(chunk_results)

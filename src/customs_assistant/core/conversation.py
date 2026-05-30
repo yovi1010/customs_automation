@@ -31,6 +31,7 @@ from customs_assistant.core.models import (
     ValuationSubStage,
 )
 from customs_assistant.core.llm_providers import get_llm_provider
+from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.valuation.cascade_review import attach_valuation_cascade_review
 from customs_assistant.valuation.models import TransferPricingRequiredError, ValuationInput
 from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E
@@ -2049,15 +2050,21 @@ class ConversationHandler:
         """Compose a grounded classification follow-up answer."""
 
         evidence = self._classification_evidence_text(session, lookup_evidence)
+        language_instruction = prompt_response_instruction(session.language)
         if turn_intent.turn_type == "unsupported_other":
-            system = CLASSIFICATION_CLARIFY_SYSTEM_PROMPT
-            prompt = f"User message: {message}\nAsk one short clarifying question."
+            system = f"{CLASSIFICATION_CLARIFY_SYSTEM_PROMPT}\n\n{language_instruction}"
+            prompt = (
+                f"User message: {message}\n"
+                "Ask one short clarifying question.\n\n"
+                f"Language instruction: {language_instruction}"
+            )
         else:
-            system = CLASSIFICATION_FOLLOWUP_SYSTEM_PROMPT
+            system = f"{CLASSIFICATION_FOLLOWUP_SYSTEM_PROMPT}\n\n{language_instruction}"
             prompt = (
                 f"User question: {message}\n\n"
                 f"Evidence:\n{evidence}\n\n"
-                "Answer in 1-3 short paragraphs."
+                "Answer in 1-3 short paragraphs.\n\n"
+                f"Language instruction: {language_instruction}"
             )
         try:
             provider = get_llm_provider()
@@ -2363,6 +2370,7 @@ class ConversationHandler:
             ecj_rulings = await self.ecj_search.search(
                 taric_code=result.taric_code,
                 product_description=session.item.description,
+                language=session.language,
             )
         session.ecj_rulings = ecj_rulings
 
@@ -2807,7 +2815,10 @@ class ConversationHandler:
 
         # User provided Method D data
         try:
-            deductive_input = await self.valuation_orchestrator.extract_method_d_data(message)
+            deductive_input = await self.valuation_orchestrator.extract_method_d_data(
+                message,
+                language=session.language,
+            )
         except Exception:
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
@@ -2878,7 +2889,10 @@ class ConversationHandler:
 
         # User provided Method E data
         try:
-            computed_input = await self.valuation_orchestrator.extract_method_e_data(message)
+            computed_input = await self.valuation_orchestrator.extract_method_e_data(
+                message,
+                language=session.language,
+            )
         except Exception:
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
@@ -3293,7 +3307,10 @@ class ConversationHandler:
             return self.response_formatter.build_final_response(session)
 
         if not session.invoice_analysis:
-            analysis = await self.valuation_orchestrator.analyze_invoice(message)
+            analysis = await self.valuation_orchestrator.analyze_invoice(
+                message,
+                language=session.language,
+            )
             session.invoice_analysis = analysis
 
             if not analysis.missing_fields:
@@ -3303,12 +3320,16 @@ class ConversationHandler:
 
             question = (
                 await self.valuation_orchestrator.generate_clarification_question(
-                    analysis
+                    analysis,
+                    language=session.language,
                 )
             )
 
             if not session.item.country_of_origin:
-                question += "\n\nAlso, please specify the **Country of Origin** (e.g., China, USA)."
+                if session.language == "bg":
+                    question += "\n\nМоля, посочете и **държавата на произход** (напр. Китай, САЩ)."
+                else:
+                    question += "\n\nAlso, please specify the **Country of Origin** (e.g., China, USA)."
 
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
@@ -3329,7 +3350,9 @@ class ConversationHandler:
 
         try:
             val_input = await self.valuation_orchestrator.collect_missing_data(
-                session.invoice_analysis, message
+                session.invoice_analysis,
+                message,
+                language=session.language,
             )
         except TransferPricingRequiredError as e:
             session.valuation_substage = ValuationSubStage.ASK_TRANSFER_PRICING

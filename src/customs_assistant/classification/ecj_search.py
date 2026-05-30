@@ -13,6 +13,7 @@ import httpx
 
 from customs_assistant.core.config import ECJSearchMode, get_config, get_ecj_config
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
+from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.models import ConfidenceLevel, ECJRuling, LLMProvider
 
 # Schema for structured output
@@ -116,6 +117,7 @@ class ECJSearchEngine:
         taric_code: str,
         product_description: str,
         max_results: int = 5,
+        language: str | None = None,
     ) -> list[ECJRuling]:
         """
         Search for relevant ECJ rulings.
@@ -124,6 +126,7 @@ class ECJSearchEngine:
             taric_code: 10-digit TARIC code
             product_description: Description of the product
             max_results: Maximum number of rulings to return
+            language: Preferred language for user-facing summaries.
 
         Returns:
             List of relevant ECJ rulings
@@ -141,14 +144,26 @@ class ECJSearchEngine:
             product_description=product_description,
             hs_heading=hs_heading,
         )
+        language_instruction = prompt_response_instruction(language)
+        prompt = f"{prompt}\n\nLanguage instruction: {language_instruction}"
 
         try:
             # Use different search strategies based on provider
             if self.config.provider == LLMProvider.GOOGLE:
-                return await self._search_with_google(prompt, hs_heading, max_results)
+                return await self._search_with_google(
+                    prompt,
+                    hs_heading,
+                    max_results,
+                    language=language,
+                )
             else:
                 # OpenAI or Anthropic - use web search via LLM
-                return await self._search_with_llm(prompt, hs_heading, max_results)
+                return await self._search_with_llm(
+                    prompt,
+                    hs_heading,
+                    max_results,
+                    language=language,
+                )
 
         except Exception as e:
             logger.error(f"ECJ search failed: {e}")
@@ -159,6 +174,7 @@ class ECJSearchEngine:
         product_description: str,
         candidate_headings: list[str],
         max_results: int = 5,
+        language: str | None = None,
     ) -> list[ECJRuling]:
         """Search ECJ precedents before the final classification LLM call.
 
@@ -166,6 +182,7 @@ class ECJSearchEngine:
             product_description: User-supplied product description.
             candidate_headings: Candidate HS headings or prefixes from BTI/context retrieval.
             max_results: Maximum number of rulings to return.
+            language: Preferred language for user-facing summaries.
 
         Returns:
             De-duplicated ECJ rulings relevant to the product and candidate headings.
@@ -182,6 +199,7 @@ class ECJSearchEngine:
                 taric_code="",
                 product_description=product_description,
                 max_results=max_results,
+                language=language,
             )
 
         rulings: list[ECJRuling] = []
@@ -192,6 +210,7 @@ class ECJSearchEngine:
                 taric_code=search_code,
                 product_description=product_description,
                 max_results=max_results,
+                language=language,
             ):
                 key = ruling.case_number or ruling.title
                 if key in seen:
@@ -279,7 +298,8 @@ class ECJSearchEngine:
         self,
         prompt: str,
         hs_heading: str,
-        max_results: int
+        max_results: int,
+        language: str | None = None,
     ) -> list[ECJRuling]:
         """
         Search using Google Gemini.
@@ -302,6 +322,7 @@ class ECJSearchEngine:
             return []
 
         model_name = self.config.model
+        language_instruction = prompt_response_instruction(language)
 
         # Configuration WITH Search
         tools_search = [types.Tool(google_search=types.GoogleSearch())]
@@ -311,7 +332,10 @@ class ECJSearchEngine:
             tools=tools_search,
             response_mime_type="application/json",
             response_schema=RULING_SCHEMA,
-            system_instruction="You are a legal research assistant specializing in EU customs law."
+            system_instruction=(
+                "You are a legal research assistant specializing in EU customs law. "
+                f"{language_instruction}"
+            ),
         )
 
         # Configuration WITHOUT Search (Standard LLM)
@@ -321,7 +345,10 @@ class ECJSearchEngine:
             # NO TOOLS HERE
             response_mime_type="application/json",
             response_schema=RULING_SCHEMA,
-            system_instruction="You are a legal research assistant. Use your internal knowledge of ECJ case law."
+            system_instruction=(
+                "You are a legal research assistant. Use your internal knowledge "
+                f"of ECJ case law. {language_instruction}"
+            ),
         )
 
         # --- Attempt 1: Try with Search Grounding (with exponential backoff for 429) ---
@@ -435,7 +462,8 @@ class ECJSearchEngine:
         self,
         prompt: str,
         hs_heading: str,
-        max_results: int
+        max_results: int,
+        language: str | None = None,
     ) -> list[ECJRuling]:
         """
         Search using OpenAI/Anthropic with web search instruction.
@@ -455,7 +483,9 @@ If you don't have specific case information, provide general guidance on:
 - Relevant GIR (General Interpretative Rules) that apply
 - Key factors customs authorities consider
 
-Return your findings in JSON format as specified."""
+        Return your findings in JSON format as specified."""
+        language_instruction = prompt_response_instruction(language)
+        search_prompt = f"{search_prompt}\n\nLanguage instruction: {language_instruction}"
 
         # Prepare tools if supported by provider
         tools = None
@@ -466,7 +496,11 @@ Return your findings in JSON format as specified."""
 
         response_text = await self.provider.generate(
             prompt=search_prompt,
-            system="You are an expert EU customs classification legal researcher with deep knowledge of ECJ case law, tariff classification principles, and the Combined Nomenclature.",
+            system=(
+                "You are an expert EU customs classification legal researcher with "
+                "deep knowledge of ECJ case law, tariff classification principles, "
+                f"and the Combined Nomenclature. {language_instruction}"
+            ),
             temperature=0.2,
             json_mode=True, # Force JSON even in fallback
             tools=tools,

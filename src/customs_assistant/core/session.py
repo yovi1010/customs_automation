@@ -249,9 +249,10 @@ class CustomsAssistant:
         self,
         taric_code: str,
         product_description: str,
+        language: str = "en",
     ) -> list[ECJRuling]:
         """Search for relevant ECJ rulings."""
-        return await self.ecj_search.search(taric_code, product_description)
+        return await self.ecj_search.search(taric_code, product_description, language=language)
 
     async def query_origin(
         self,

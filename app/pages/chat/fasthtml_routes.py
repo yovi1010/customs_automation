@@ -2340,14 +2340,14 @@ def FeedbackWidget(decision_id: str, decision_type: str):
     widget_id = f"fb-{decision_id.replace('.', '-')}-{decision_type}"
     return Div(
         Div(
-            Span("Was this useful?", style="font-size:0.8125rem; font-weight:600; color:#334155; margin-right:0.5rem;"),
+            Span(t("feedback.was_useful"), style="font-size:0.8125rem; font-weight:600; color:#334155; margin-right:0.5rem;"),
             Button(
                 I(cls="bi bi-hand-thumbs-up-fill"),
                 type="button",
                 cls="vibe-feedback-btn vibe-feedback-up",
                 style="background:none; border:1px solid #E2E8F0; border-radius:6px; padding:4px 10px; cursor:pointer; color:#64748B; margin-right:4px; transition:all 0.15s;",
                 onclick=(f"vibeFeedback('{decision_id}','{decision_type}','up','{widget_id}')"),
-                title="Thumbs up — this was useful",
+                title=t("feedback.up_title"),
             ),
             Button(
                 I(cls="bi bi-hand-thumbs-down-fill"),
@@ -2355,7 +2355,7 @@ def FeedbackWidget(decision_id: str, decision_type: str):
                 cls="vibe-feedback-btn vibe-feedback-down",
                 style="background:none; border:1px solid #E2E8F0; border-radius:6px; padding:4px 10px; cursor:pointer; color:#64748B; margin-right:8px; transition:all 0.15s;",
                 onclick=(f"vibeFeedback('{decision_id}','{decision_type}','down','{widget_id}')"),
-                title="Thumbs down — this was not useful",
+                title=t("feedback.down_title"),
             ),
             id=f"{widget_id}-buttons",
             style="display:flex; align-items:center;",
@@ -2364,12 +2364,12 @@ def FeedbackWidget(decision_id: str, decision_type: str):
             Input(
                 type="text",
                 name="comment",
-                placeholder="Optional comment...",
+                placeholder=t("feedback.optional_comment"),
                 id=f"{widget_id}-comment",
                 style="flex:1; min-width:0; border:1px solid #E2E8F0; border-radius:6px; padding:6px 10px; font-size:0.8125rem; color:#334155;",
             ),
             Button(
-                "Submit",
+                t("feedback.submit"),
                 type="button",
                 cls="btn btn-sm btn-outline-secondary",
                 style="margin-left:8px; font-size:0.75rem;",
@@ -3030,7 +3030,7 @@ def render_chat_page(session_id: str = ""):
                             cls="vibe-export-btn",
                             href="/chat/export",
                             download="customs_audit_trail.json",
-                            title="Export Audit Trail",
+                            title=t("results.export_audit_title"),
                         ),
                         cls="vibe-tabs-bar",
                     ),

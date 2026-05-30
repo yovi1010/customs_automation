@@ -1618,6 +1618,7 @@ class OriginEngine:
                 manufacturing_description=request.manufacturing_description or "",
                 bom=str(request.bom_provided) if request.bom_provided else None,
                 source_country=request.partner_country or None,
+                language=request.language or "en",
             )
         except Exception as e:
             logger.warning("Non-preferential origin assessment failed: %s", e)
@@ -1680,6 +1681,7 @@ class OriginEngine:
                 manufacturing_description=request.manufacturing_description or "",
                 bom=str(request.bom_provided) if request.bom_provided else None,
                 source_country=request.partner_country or None,
+                language=request.language or "en",
             )
             return OriginFlowResult(
                 status="no_agreement",
@@ -1928,6 +1930,7 @@ class OriginEngine:
                 manufacturing_description=request.manufacturing_description or "",
                 bom=str(request.bom_provided) if request.bom_provided else None,
                 source_country=request.partner_country or None,
+                language=request.language or "en",
             )
             return OriginFlowResult(
                 status="no_agreement",

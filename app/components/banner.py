@@ -7,15 +7,12 @@ import subprocess
 
 from fasthtml.common import Div, I, P, Span, Strong
 
+from app.i18n import t
+
 _CUSTOMS_ENV = os.getenv("CUSTOMS_ENV", "dev").lower()
 
-RESPONSIBILITY_NOTICE_TITLE = "AI draft only"
-RESPONSIBILITY_NOTICE_BODY = (
-    "Customs Assistant outputs are advisory drafts for human review. "
-    "The declarant or customs broker remains responsible for verifying "
-    "classifications, origin determinations, valuations, duties, evidence, "
-    "and filing decisions before any customs submission."
-)
+RESPONSIBILITY_NOTICE_TITLE = t("banner.responsibility_title", lang="en")
+RESPONSIBILITY_NOTICE_BODY = t("banner.responsibility_body", lang="en")
 
 
 def _get_git_sha() -> str:
@@ -46,8 +43,8 @@ def demo_banner() -> object | None:
         return None
 
     return Div(
-        Strong("Beta"),
-        " — outputs are advisory drafts and require human review before customs declaration.",
+        Strong(t("banner.beta_label")),
+        f" - {t('banner.demo_notice')}",
         cls="vibe-demo-banner",
         style="background:#FEF3C7;color:#92400E;text-align:center;padding:8px 16px;font-size:14px;font-weight:500;",
     )
@@ -75,11 +72,11 @@ def responsibility_notice() -> object:
             ),
             Div(
                 Strong(
-                    RESPONSIBILITY_NOTICE_TITLE,
+                    t("banner.responsibility_title"),
                     style="display:block;color:#0F172A;font-size:0.875rem;margin-bottom:8px;",
                 ),
                 Span(
-                    RESPONSIBILITY_NOTICE_BODY,
+                    t("banner.responsibility_body"),
                     style="font-size:0.875rem;color:#334155;line-height:1.5;",
                 ),
             ),
@@ -114,7 +111,7 @@ def build_footer() -> object | None:
 
     return Div(
         P(
-            f"Demo build \u00b7 {sha} \u00b7 TARIC {taric_version}",
+            f"{t('banner.build_prefix')} - {sha} - TARIC {taric_version}",
             style="text-align:center;font-size:12px;color:#94A3B8;margin:8px 0;padding:8px;",
         ),
         cls="vibe-build-footer",

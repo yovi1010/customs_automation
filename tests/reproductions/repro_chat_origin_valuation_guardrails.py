@@ -59,7 +59,11 @@ class _UnexpectedOriginEngine:
 class _MissingValuationOrchestrator:
     """Valuation orchestrator test double that reports missing invoice facts."""
 
-    async def analyze_invoice(self, invoice_text: str) -> InvoiceAnalysis:
+    async def analyze_invoice(
+        self,
+        invoice_text: str,
+        language: str = "en",
+    ) -> InvoiceAnalysis:
         """Return missing invoice facts for a TARIC-only valuation request."""
         return InvoiceAnalysis(
             missing_fields=["Total Invoice Value", "Currency", "Invoice Date"],
@@ -70,6 +74,7 @@ class _MissingValuationOrchestrator:
         self,
         analysis: InvoiceAnalysis,
         context_summary: str = "",
+        language: str = "en",
     ) -> str:
         """Return the deterministic clarification prompt expected by the UI."""
         return "Please provide the invoice value, currency, and invoice date."

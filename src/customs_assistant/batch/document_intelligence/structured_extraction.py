@@ -30,6 +30,7 @@ from customs_assistant.batch.document_intelligence.models import (
 from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 from customs_assistant.core.config import get_config
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
+from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.models import (
     ConfirmationRequest,
     CustomsMetadataValue,
@@ -105,6 +106,7 @@ class DocumentObjectExtractionAgent:
         filename: str,
         source_type: str = "llm_inferred",
         document_type_override: DocumentType | None = None,
+        language: str | None = None,
     ) -> DocumentBundle:
         """Return a bundle enriched with validated schema-normalized fields.
 
@@ -114,6 +116,7 @@ class DocumentObjectExtractionAgent:
             filename: Source filename for provenance.
             source_type: Provenance source type for inferred fields.
             document_type_override: Reviewer-selected document type, if any.
+            language: Preferred language for user-facing notes and rationale.
 
         Returns:
             Original or enriched document bundle.
@@ -144,6 +147,7 @@ class DocumentObjectExtractionAgent:
             filename=filename,
             schema=schema,
             base_bundle=schema_base,
+            language=language,
         )
         if extraction is None:
             return schema_base
@@ -163,6 +167,7 @@ class DocumentObjectExtractionAgent:
         filename: str,
         schema: DocumentReviewSchema | None = None,
         base_bundle: DocumentBundle | None = None,
+        language: str | None = None,
     ) -> SchemaExtractionResult | None:
         """Extract schema fields from OCR text.
 
@@ -171,6 +176,7 @@ class DocumentObjectExtractionAgent:
             filename: Source filename, used only as context for the model.
             schema: Review schema to extract against.
             base_bundle: Deterministic bundle used for prompt context.
+            language: Preferred language for user-facing notes and rationale.
 
         Returns:
             Schema extraction, or None when parsing fails.
@@ -187,10 +193,12 @@ class DocumentObjectExtractionAgent:
             ocr_text=ocr_text[: self.max_chars],
             schema=review_schema,
             base_bundle=base_bundle,
+            language=language,
         )
+        language_instruction = prompt_response_instruction(language)
         raw = await provider.generate(
             prompt=prompt,
-            system=DOCUMENT_OBJECT_EXTRACTION_SYSTEM,
+            system=f"{DOCUMENT_OBJECT_EXTRACTION_SYSTEM}\n\n{language_instruction}",
             temperature=0.0,
             max_tokens=3000,
             json_mode=True,
@@ -212,6 +220,7 @@ class DocumentObjectExtractionAgent:
                 schema=review_schema,
                 extraction=extraction,
                 issues=issues,
+                language=language,
             )
             if repaired is not None:
                 extraction, issues = self._validated_extraction(
@@ -277,9 +286,11 @@ class DocumentObjectExtractionAgent:
         ocr_text: str,
         schema: DocumentReviewSchema,
         base_bundle: DocumentBundle | None,
+        language: str | None = None,
     ) -> str:
         """Build the JSON-only schema extraction prompt."""
 
+        language_instruction = prompt_response_instruction(language)
         field_specs = [
             {
                 "key": field.key,
@@ -345,6 +356,7 @@ Rules:
 - Use null when a field is absent or ambiguous.
 - Every selected material field must have source_excerpt copied from OCR.
 - If a supporting transport/freight document contains goods names, do not treat them as commercial invoice goods lines unless the schema has line_item_columns.
+- Language instruction: {language_instruction}
 
 File: {filename}
 
@@ -361,9 +373,11 @@ OCR text:
         schema: DocumentReviewSchema,
         extraction: SchemaExtractionResult,
         issues: list[SchemaValidationIssue],
+        language: str | None = None,
     ) -> SchemaExtractionResult | None:
         """Run one bounded repair pass for validation failures."""
 
+        language_instruction = prompt_response_instruction(language)
         prompt = f"""
 Repair the schema extraction JSON. Use only OCR text values and fix only the listed issues.
 
@@ -375,6 +389,8 @@ Validation issues:
 Previous extraction:
 {extraction.model_dump_json()}
 
+Language instruction: {language_instruction}
+
 File: {filename}
 
 OCR text:
@@ -382,7 +398,7 @@ OCR text:
 """
         raw = await provider.generate(
             prompt=prompt,
-            system=DOCUMENT_OBJECT_EXTRACTION_SYSTEM,
+            system=f"{DOCUMENT_OBJECT_EXTRACTION_SYSTEM}\n\n{language_instruction}",
             temperature=0.0,
             max_tokens=3000,
             json_mode=True,

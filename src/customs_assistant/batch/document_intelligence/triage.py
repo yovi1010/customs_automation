@@ -28,6 +28,7 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
 )
 from customs_assistant.core.config import get_config, get_valuation_config
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
+from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.observability import (
     DecisionTelemetry,
     TelemetryStatus,
@@ -212,6 +213,7 @@ class DocumentTriageClassifier:
         filename: str = "",
         source_type: str = "ocr",
         page_number: int | None = None,
+        language: str | None = None,
     ) -> DocumentTriageDecision:
         """Classify one OCR page or document into a typed triage decision.
 
@@ -220,6 +222,7 @@ class DocumentTriageClassifier:
             filename: Source file name.
             source_type: Source label such as mistral_ocr or ocr_verified.
             page_number: One-based page number when classifying a page.
+            language: Preferred language for user-facing LLM rationale fields.
 
         Returns:
             Typed triage decision with confidence, evidence, and routing profile.
@@ -253,6 +256,7 @@ class DocumentTriageClassifier:
                 text,
                 filename=filename,
                 page_number=page_number,
+                language=language,
             )
         except Exception as exc:
             logger.warning("Document triage LLM fallback failed: %s", exc)
@@ -305,6 +309,7 @@ class DocumentTriageClassifier:
         *,
         filename: str = "",
         source_type: str = "ocr",
+        language: str | None = None,
     ) -> DocumentTriageResult:
         """Classify OCR pages and group consecutive pages by document family.
 
@@ -312,6 +317,7 @@ class DocumentTriageClassifier:
             per_page_texts: OCR text or markdown for each page.
             filename: Source file name.
             source_type: Source label such as mistral_ocr.
+            language: Preferred language for user-facing LLM rationale fields.
 
         Returns:
             Page-level decisions and consecutive page groups.
@@ -324,6 +330,7 @@ class DocumentTriageClassifier:
                 filename=filename,
                 source_type=source_type,
                 page_number=index,
+                language=language,
             )
             decisions.append(decision)
 
@@ -428,6 +435,7 @@ class DocumentTriageClassifier:
         *,
         filename: str,
         page_number: int | None,
+        language: str | None = None,
     ) -> DocumentTriageDecision:
         """Classify ambiguous OCR text with the configured LLM provider."""
 
@@ -442,6 +450,7 @@ class DocumentTriageClassifier:
                 original_chars=len(text),
                 sent_chars=len(prompt_text),
             )
+        language_instruction = prompt_response_instruction(language)
         prompt = DOCUMENT_TRIAGE_USER_PROMPT.format(
             filename=filename or "uploaded_document",
             page_label=page_label,
@@ -449,8 +458,8 @@ class DocumentTriageClassifier:
         )
         logger.debug("Document triage LLM prompt: %s", prompt)
         response = await provider.generate(
-            prompt,
-            system=DOCUMENT_TRIAGE_SYSTEM_PROMPT,
+            f"{prompt}\nLanguage instruction: {language_instruction}",
+            system=f"{DOCUMENT_TRIAGE_SYSTEM_PROMPT}\n\n{language_instruction}",
             temperature=0.0,
             max_tokens=1200,
             json_mode=True,

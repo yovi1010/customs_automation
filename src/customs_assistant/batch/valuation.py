@@ -16,6 +16,7 @@ from customs_assistant.batch.models import (
 )
 from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.llm_providers import get_llm_provider
+from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.models import TaricMeasureRisk, ValuationCascadeReview, ValuationResult
 from customs_assistant.core.utils import retry_async
 from customs_assistant.valuation.declaration_worksheet import (
@@ -48,7 +49,11 @@ class BatchValuator:
     def __init__(self, valuation_orchestrator: ValuationOrchestrator | None = None):
         self.valuation_orchestrator = valuation_orchestrator or ValuationOrchestrator()
 
-    async def extract_supporting_context(self, additional_context_text: str) -> SupportingDocContext:
+    async def extract_supporting_context(
+        self,
+        additional_context_text: str,
+        language: str = "en",
+    ) -> SupportingDocContext:
         """
         One-time LLM extraction of structured metadata from all supporting documents.
         This runs once per job, before item processing begins.
@@ -58,6 +63,7 @@ class BatchValuator:
 
         config = get_valuation_config()
         provider = get_llm_provider(config)
+        language_instruction = prompt_response_instruction(language)
 
         prompt = f"""Analyze these supporting documents from a customs declaration file.
 Extract ALL relevant structured information.
@@ -103,6 +109,7 @@ Return a JSON object with these fields (use null if not found):
     "assists_or_tooling": "details if buyer-supplied moulds/tooling/designs, or null"
 }}
 
+Language instruction: {language_instruction}
 JSON ONLY. No markdown."""
 
         try:

@@ -73,6 +73,7 @@ from customs_assistant.batch.trade_dates import (
 )
 from customs_assistant.core.config import get_settings, get_valuation_config
 from customs_assistant.core.llm_providers import get_llm_provider
+from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.utils import retry_async
 from customs_assistant.observability import record_metric_tag
 
@@ -975,15 +976,20 @@ class DocumentExtractor:
         )
 
     async def extract_items(
-        self, invoice: UploadedInvoice, rate_limiter: object | None = None
+        self,
+        invoice: UploadedInvoice,
+        rate_limiter: object | None = None,
+        language: str | None = None,
     ) -> tuple[list[dict], date | None]:
         """
         Extract line items from invoice using LLM (Mistral/GPT/Gemini).
         """
         config = get_valuation_config()
         provider = get_llm_provider(config)
+        output_language = language or invoice.language
+        language_instruction = prompt_response_instruction(output_language)
 
-        prompt = """
+        prompt = f"""
         Extract all line items and the invoice date from this invoice.
         Return a JSON object with:
         - "invoice_date": string (preserve the raw document date value; do not invent a date)
@@ -1001,6 +1007,7 @@ class DocumentExtractor:
         descriptor, set "value" to null, and add missing_information explaining that the
         commercial invoice value is missing. Never use a freight charge as goods value.
         If the file is an image, extract purely from visual data.
+        Language instruction: {language_instruction}
         JSON ONLY. No markdown formatting.
         """
 
@@ -1113,7 +1120,12 @@ class DocumentExtractor:
                         f"Document exceeds chunk threshold ({len(text_content)} chars), using chunked extraction"
                     )
                     extractor = ChunkedExtractor(provider, chunker, rate_limiter)
-                    return await extractor.extract_all(text_content, source, invoice.additional_context or "")
+                    return await extractor.extract_all(
+                        text_content,
+                        source,
+                        invoice.additional_context or "",
+                        language=output_language,
+                    )
 
             # Single-call extraction path
             context_injection = ""

@@ -2,6 +2,27 @@
 Prompts for LLM-based valuation orchestration.
 """
 
+from customs_assistant.core.localization import prompt_response_instruction
+
+
+def with_language_instruction(prompt: str, language: str | None) -> str:
+    """Append the shared language instruction to a valuation LLM prompt.
+
+    Args:
+        prompt: Base prompt with workflow-specific extraction instructions.
+        language: Optional session or batch language code.
+
+    Returns:
+        Prompt with explicit output-language guidance.
+
+    Raises:
+        None.
+    """
+
+    language_instruction = prompt_response_instruction(language)
+    return f"{prompt.rstrip()}\n\nLanguage instruction: {language_instruction}"
+
+
 INVOICE_ANALYSIS_PROMPT = """
 You are an expert customs valuation specialist. Your task is to analyze the following commercial invoice text and extract structured data relevant for customs valuation.
 
