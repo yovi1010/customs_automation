@@ -5,7 +5,7 @@ from app.pages.batch.fasthtml_routes import (
     ProgressiveReviewTable,
     ReviewFocusSummary,
     ReviewProgressOob,
-    ReviewQueueFilterBar,
+    ReviewSecondaryActions,
     ReviewTable,
     _build_review_rows,
 )
@@ -15,7 +15,7 @@ __all__ = [
     "ProgressiveReviewTable",
     "ReviewFocusSummary",
     "ReviewProgressOob",
-    "ReviewQueueFilterBar",
+    "ReviewSecondaryActions",
     "ReviewTable",
     "_build_review_rows",
 ]

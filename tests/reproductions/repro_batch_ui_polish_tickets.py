@@ -369,7 +369,8 @@ def _review_detail_contract() -> None:
         encoding="utf-8"
     )
 
-    assert "batch-review-filter-chip active" in html
+    assert "batch-review-queue-filters" not in html
+    assert "batch-review-secondary-actions" in html
     assert "vibe-batch-detail-action-footer" in panel_html
     assert "vibe-batch-action-outline" in panel_html
     assert "vibe-batch-action-approve" in panel_html
@@ -383,6 +384,9 @@ def _review_detail_contract() -> None:
     assert "Missing" not in skipped_section
     assert "headerClass: 'batch-review-header-left'" in grid_source
     assert "headerClass: 'batch-review-header-right'" in grid_source
+    assert "headerName: i18n.status" in grid_source
+    assert "batch-review-status-cell" in grid_source
+    assert "batch-review-confidence" in grid_source
     assert "cellClass: 'cell-monospace'" in grid_source
     assert "cellClass: 'cell-numeric'" in grid_source
     assert "suppressRowClickSelection: true" in grid_source
@@ -407,8 +411,13 @@ def _css_design_contract() -> None:
 
     assert ".vibe-upload-guidance-card" in css
     assert "border-radius: 8px !important;" in css
-    assert ".batch-review-filter-chip" in css
-    assert "border-radius: 6px;" in css
+    assert ".batch-review-secondary-menu-btn" in css
+    assert "border-radius: 6px !important;" in css
+    assert ".batch-review-secondary-menu-btn:focus-visible" in css
+    assert "box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25) !important;" in css
+    assert ".batch-review-status-reason" in css
+    assert "font-size: 12px !important;" in css
+    assert ".batch-review-confidence-dot" in css
     assert ".vibe-batch-action-btn" in css
     assert "border-radius: 6px !important;" in css
     assert ".vibe-batch-reviewed-badge" in css
@@ -433,7 +442,7 @@ def main() -> int:
         ("OCR goods candidate cards", _ocr_goods_candidate_cards_contract),
         ("OCR verify CSS contract", _ocr_verify_css_contract),
         ("OCR verify interaction contract", _ocr_verify_interaction_contract),
-        ("Review filter and sticky detail actions", _review_detail_contract),
+        ("Review status and sticky detail actions", _review_detail_contract),
         ("CSS design-system contract", _css_design_contract),
     ]
 

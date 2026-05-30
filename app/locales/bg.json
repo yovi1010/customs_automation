@@ -396,6 +396,7 @@
         "summary_blocked": "Блокирани",
         "summary_needs_review": "Нуждаят се от преглед",
         "summary_ready": "Готови",
+        "status_header": "Статус",
         "review_reason_header": "Причина за преглед",
         "workflow_header": "Работен поток",
         "owner_header": "Собственик",

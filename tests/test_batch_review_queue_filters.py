@@ -148,8 +148,8 @@ def test_review_queue_filters_consume_future_assignment_and_approval_fields() ->
     ] == [0]
 
 
-def test_completed_review_table_renders_queue_filter_controls() -> None:
-    """Completed batch review table exposes issue, owner, and approval filters."""
+def test_completed_review_table_omits_queue_filter_controls() -> None:
+    """Completed batch review table keeps queue metadata out of the MVP workspace."""
 
     set_lang("en")
     job = BatchJob(
@@ -162,17 +162,18 @@ def test_completed_review_table_renders_queue_filter_controls() -> None:
 
     html = to_xml(ProgressiveReviewTable(job.job_id, job))
 
-    assert "batch-review-queue-filters" in html
-    assert "Low Confidence 1" in html
-    assert "Regulatory Blocked 1" in html
-    assert "Missing Origin Proof 1" in html
-    assert "Missing Valuation Data 1" in html
-    assert "Duplicate Product 2" in html
-    assert "batch-review-owner-filter" in html
-    assert "batch-review-approval-filter" in html
-    assert "doesExternalFilterPass" in html
-    assert "review_issue_keys" in html
-    assert "window.setBatchReviewWorkflowFilter" in html
+    assert "batch-review-queue-filters" not in html
+    assert "Low Confidence 1" not in html
+    assert "Regulatory Blocked 1" not in html
+    assert "Missing Origin Proof 1" not in html
+    assert "Missing Valuation Data 1" not in html
+    assert "Duplicate Product 2" not in html
+    assert "batch-review-owner-filter" not in html
+    assert "batch-review-approval-filter" not in html
+    assert "doesExternalFilterPass" not in html
+    assert "review_issue_keys" not in html
+    assert "window.setBatchReviewWorkflowFilter" not in html
+    assert "headerName: i18n.status" in html
     assert "workflow_key" in html
 
 
