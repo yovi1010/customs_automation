@@ -2,6 +2,7 @@
 
 from fasthtml.core import to_xml
 
+from app.i18n import set_lang
 from app.components.banner import RESPONSIBILITY_NOTICE_BODY, responsibility_notice
 from app.pages.batch.fasthtml_routes import render_batch_page
 from app.pages.chat.fasthtml_routes import render_chat_page
@@ -12,6 +13,7 @@ from app.pages.sprint.routes import SPRINT_TASKS, SprintStatus
 def test_responsibility_notice_states_advisory_draft_and_human_owner() -> None:
     """The shared notice should state the customs responsibility model clearly."""
 
+    set_lang("en")
     html = to_xml(responsibility_notice())
 
     assert "AI draft only" in html

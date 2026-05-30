@@ -21,6 +21,7 @@ import re
 
 from customs_assistant.core.config import get_origin_config
 from customs_assistant.core.llm_providers import get_llm_provider
+from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.models import NonPreferentialResult
 
 logger = logging.getLogger(__name__)
@@ -308,6 +309,7 @@ async def determine_non_preferential_origin(
     bom: str | None = None,
     source_country: str | None = None,
     annex_22_01_list_rule_checked: bool = False,
+    language: str = "en",
 ) -> NonPreferentialResult:
     """Determine non-preferential origin via UCC Art. 60 (LLM assessment).
 
@@ -324,6 +326,7 @@ async def determine_non_preferential_origin(
         source_country: Country of raw materials / components.
         annex_22_01_list_rule_checked: Whether the applicable Annex 22-01 list
             rule was checked or manually confirmed outside this lite evaluator.
+        language: Preferred language for user-facing explanations.
 
     Returns:
         NonPreferentialResult with the origin assessment.
@@ -336,6 +339,7 @@ async def determine_non_preferential_origin(
     source_country_section = (
         f"**Source country of components:** {source_country}" if source_country else ""
     )
+    language_instruction = prompt_response_instruction(language)
 
     prompt = NON_PREF_ORIGIN_PROMPT.format(
         product_description=product_description,
@@ -344,6 +348,7 @@ async def determine_non_preferential_origin(
         bom_section=bom_section,
         source_country_section=source_country_section,
     )
+    prompt = f"{prompt}\n\nLanguage instruction: {language_instruction}"
     if annex_warning and not (
         annex_22_01_list_rule_checked or ANNEX_22_01_RULES_ENCODED
     ):
@@ -360,7 +365,10 @@ async def determine_non_preferential_origin(
         llm = get_llm_provider(config)
         response = await llm.generate(
             prompt=prompt,
-            system="You are a EU customs origin expert. Always respond with valid JSON only.",
+            system=(
+                "You are a EU customs origin expert. Always respond with valid "
+                f"JSON only. {language_instruction}"
+            ),
             temperature=0.1,
             json_mode=True,
         )

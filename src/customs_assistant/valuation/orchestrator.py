@@ -74,6 +74,7 @@ from customs_assistant.valuation.prompts import (
     MISSING_DATA_EXTRACTION_PROMPT,
     RELATIONSHIP_ASSESSMENT_PROMPT,
     TRANSFER_PRICING_USER_PROMPT,
+    with_language_instruction,
 )
 
 logger = logging.getLogger(__name__)
@@ -90,6 +91,11 @@ _MONEY = Decimal("0.01")
 _MISSING_METHOD_B_C_ORIGIN = (
     "REQUIRES_MORE_INFO: country_of_origin is required before Methods B/C can "
     "search same-country identical or similar goods under UCC Article 74(2)."
+)
+_TRANSFER_PRICING_USER_PROMPT_BG = (
+    "Установена е сделка между свързани лица. "
+    "Разполагате ли с валидно трансферно-ценово проучване или документация, "
+    "която доказва, че връзката не е повлияла на цената? (Да/Не)"
 )
 
 
@@ -171,6 +177,12 @@ def _lower_confidence(
         ConfidenceLevel.HIGH: 2,
     }
     return current_level if rank[current_level] <= rank[candidate] else candidate
+
+
+def _transfer_pricing_user_prompt(language: str | None) -> str:
+    """Return the transfer-pricing follow-up in the requested language."""
+
+    return _TRANSFER_PRICING_USER_PROMPT_BG if (language or "").lower() == "bg" else TRANSFER_PRICING_USER_PROMPT
 
 
 def _ecb_customs_reference_date(invoice_date: date) -> date:
@@ -256,11 +268,14 @@ class ValuationOrchestrator:
             self._llm_provider = get_llm_provider(self._config)
         return self._llm_provider
 
-    async def analyze_invoice(self, invoice_text: str) -> InvoiceAnalysis:
+    async def analyze_invoice(self, invoice_text: str, language: str = "en") -> InvoiceAnalysis:
         """
         Analyze invoice text using LLM to extract structured data and Identify missing fields.
         """
-        prompt = INVOICE_ANALYSIS_PROMPT.format(invoice_text=invoice_text[:15000])  # Truncate if too long
+        prompt = with_language_instruction(
+            INVOICE_ANALYSIS_PROMPT.format(invoice_text=invoice_text[:15000]),
+            language,
+        )  # Truncate if too long
 
         try:
             response_json = await self.llm_provider.generate_json(prompt, temperature=0.0)
@@ -329,7 +344,11 @@ class ValuationOrchestrator:
                 continue
         return None
 
-    async def assess_relationship_justification(self, user_justification: str) -> dict[str, Any]:
+    async def assess_relationship_justification(
+        self,
+        user_justification: str,
+        language: str = "en",
+    ) -> dict[str, Any]:
         """
         Assess whether a related-party relationship EXISTS using LLM.
 
@@ -338,7 +357,10 @@ class ValuationOrchestrator:
         price — that legal determination rests on the user's Yes/No response regarding a
         transfer pricing study.
         """
-        prompt = RELATIONSHIP_ASSESSMENT_PROMPT.format(user_response=user_justification)
+        prompt = with_language_instruction(
+            RELATIONSHIP_ASSESSMENT_PROMPT.format(user_response=user_justification),
+            language,
+        )
         try:
             return await self.llm_provider.generate_json(prompt)
         except Exception as e:
@@ -350,28 +372,47 @@ class ValuationOrchestrator:
                 "reasoning": "Assessment failed due to error. Assuming related as a precaution.",
             }
 
-    async def generate_clarification_question(self, analysis: InvoiceAnalysis, context_summary: str = "") -> str:
+    async def generate_clarification_question(
+        self,
+        analysis: InvoiceAnalysis,
+        context_summary: str = "",
+        language: str = "en",
+    ) -> str:
         """
         Generate a conversational question to ask the user for missing information.
         """
         if not analysis.missing_fields:
             return ""
 
-        prompt = CLARIFICATION_PROMPT.format(
-            missing_fields=", ".join(analysis.missing_fields), context_summary=context_summary
+        prompt = with_language_instruction(
+            CLARIFICATION_PROMPT.format(
+                missing_fields=", ".join(analysis.missing_fields),
+                context_summary=context_summary,
+            ),
+            language,
         )
 
         try:
             return await self.llm_provider.generate(prompt, temperature=0.0)
         except Exception as e:
             logger.error(f"Clarification generation failed: {e}")
+            if (language or "").lower() == "bg":
+                return f"Моля, предоставете следната липсваща информация: {', '.join(analysis.missing_fields)}"
             return f"Please provide the following missing information: {', '.join(analysis.missing_fields)}"
 
-    async def collect_missing_data(self, analysis: InvoiceAnalysis, user_response: str) -> ValuationInput:
+    async def collect_missing_data(
+        self,
+        analysis: InvoiceAnalysis,
+        user_response: str,
+        language: str = "en",
+    ) -> ValuationInput:
         """
         Update analysis with data extracted from user's response.
         """
-        prompt = MISSING_DATA_EXTRACTION_PROMPT.format(user_response=user_response)
+        prompt = with_language_instruction(
+            MISSING_DATA_EXTRACTION_PROMPT.format(user_response=user_response),
+            language,
+        )
 
         try:
             updates = await self.llm_provider.generate_json(prompt, temperature=0.0)
@@ -428,7 +469,7 @@ class ValuationOrchestrator:
             # The legal burden is on the user's Yes/No, not on the LLM's assessment.
             if updated_analysis.is_related_party:
                 logger.info("Classifying related-party relationship...")
-                assessment = await self.assess_relationship_justification(user_response)
+                assessment = await self.assess_relationship_justification(user_response, language=language)
 
                 is_related = assessment.get("is_related", True)
                 reasoning = assessment.get("reasoning", "")
@@ -443,7 +484,7 @@ class ValuationOrchestrator:
                         f"Transfer pricing justification required from user."
                     )
                     raise TransferPricingRequiredError(
-                        TRANSFER_PRICING_USER_PROMPT,
+                        _transfer_pricing_user_prompt(language),
                         valuation_input=val_input,
                     )
                 else:
@@ -1019,9 +1060,16 @@ class ValuationOrchestrator:
         record_metric_tag("valuation.method_selected", core_result.valuation_method)
         return core_result
 
-    async def extract_method_d_data(self, user_response: str) -> DeductiveValueInput:
+    async def extract_method_d_data(
+        self,
+        user_response: str,
+        language: str = "en",
+    ) -> DeductiveValueInput:
         """Extract Method D (Deductive Value) data from user's free-text response."""
-        prompt = METHOD_D_EXTRACTION_PROMPT.format(user_response=user_response)
+        prompt = with_language_instruction(
+            METHOD_D_EXTRACTION_PROMPT.format(user_response=user_response),
+            language,
+        )
         response = await self.llm_provider.generate_json(prompt, temperature=0.0)
 
         # Ensure required fields have sensible defaults
@@ -1033,9 +1081,16 @@ class ValuationOrchestrator:
         fields = {k: v for k, v in response.items() if v is not None}
         return DeductiveValueInput(**fields)
 
-    async def extract_method_e_data(self, user_response: str) -> ComputedValueInput:
+    async def extract_method_e_data(
+        self,
+        user_response: str,
+        language: str = "en",
+    ) -> ComputedValueInput:
         """Extract Method E (Computed Value) data from user's free-text response."""
-        prompt = METHOD_E_EXTRACTION_PROMPT.format(user_response=user_response)
+        prompt = with_language_instruction(
+            METHOD_E_EXTRACTION_PROMPT.format(user_response=user_response),
+            language,
+        )
         response = await self.llm_provider.generate_json(prompt, temperature=0.0)
 
         if response.get("cost_of_materials") is None:

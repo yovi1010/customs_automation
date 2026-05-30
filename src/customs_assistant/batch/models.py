@@ -394,6 +394,7 @@ class UploadedInvoice(BaseModel):
     filename: str
     file_type: str  # pdf, csv, xlsx, image
     raw_content: bytes
+    language: str = "en"
     additional_context: str | None = None  # User-provided context (emails, instructions)
     supporting_docs_context: str | None = None  # Full context incl. transport/other docs (for supporting context extraction)
     supporting_context: SupportingDocContext | None = None  # Deterministic context from document reconciliation

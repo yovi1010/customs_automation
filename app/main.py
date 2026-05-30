@@ -1275,7 +1275,7 @@ async def get(msg_id: int, session):
                             cls="vibe-export-btn",
                             href="/chat/export",
                             download="customs_audit_trail.json",
-                            title="Export Audit Trail",
+                            title=t("results.export_audit_title"),
                         ),
                         cls="vibe-tabs-bar",
                     ),
@@ -1448,7 +1448,7 @@ def _build_panel_inner(tab_content, active_tab="classification"):
                 cls="vibe-export-btn",
                 href="/chat/export",
                 download="customs_audit_trail.json",
-                title="Export Audit Trail",
+                title=t("results.export_audit_title"),
             ),
             cls="vibe-tabs-bar",
         ),
@@ -2002,6 +2002,7 @@ async def _triage_ocr_text_for_file(
             page_texts,
             filename=filename,
             source_type="mistral_ocr",
+            language=get_lang(),
         )
         _session_file_map[file_id] = session_id
     except Exception as exc:
@@ -2013,19 +2014,16 @@ def _ocr_preview_unavailable_text(result: OcrResult) -> str:
 
     error = result.error or "no_text_extracted"
     if "mistral_unavailable" in error:
-        title = "OCR is not configured for scanned documents."
-        detail = (
-            "Connect Mistral OCR or upload a text-based PDF so the system can "
-            "pre-fill verification fields."
-        )
+        title = t("ocr.preview_mistral_unavailable_title")
+        detail = t("ocr.preview_mistral_unavailable_detail")
     elif "no_text_extracted" in error:
-        title = "No readable text was extracted from this document."
-        detail = "Use the document preview to enter the invoice fields manually."
+        title = t("ocr.preview_no_text_title")
+        detail = t("ocr.preview_manual_entry_detail")
     else:
-        title = "OCR did not return readable text for this document."
-        detail = "Use the document preview to enter the invoice fields manually."
+        title = t("ocr.preview_unreadable_title")
+        detail = t("ocr.preview_manual_entry_detail")
 
-    return f"{title}\n\n{detail}\n\nOCR status: {error}"
+    return f"{title}\n\n{detail}\n\n{t('ocr.preview_status_label')}: {error}"
 
 
 async def _build_review_document_bundle(
@@ -2050,6 +2048,7 @@ async def _build_review_document_bundle(
             base_bundle=base_bundle,
             filename=filename,
             document_type_override=document_type_override,
+            language=get_lang(),
         )
     except Exception as exc:
         logger.warning(

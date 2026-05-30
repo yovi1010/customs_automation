@@ -19,6 +19,7 @@ from customs_assistant.core.config import get_classification_config, get_config
 from customs_assistant.core.duty_service import TaricDutyService
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
+from customs_assistant.core.localization import language_name, prompt_response_instruction
 from customs_assistant.core.models import (
     Alternative,
     BTIDecision,
@@ -396,8 +397,8 @@ class TARICClassifier:
         )
 
         # Format system prompt with language
-        language_name = {"en": "English", "bg": "Bulgarian"}.get(item.language or "en", "English")
-        system_prompt = CLASSIFICATION_SYSTEM_PROMPT.format(language=language_name)
+        output_language = language_name(item.language)
+        system_prompt = CLASSIFICATION_SYSTEM_PROMPT.format(language=output_language)
 
         logger.debug(
             f"Classifier input: desc='{item.description[:100]}', "
@@ -506,7 +507,10 @@ class TARICClassifier:
                 ecj_rulings = cached_ecj
             else:
                 ecj_rulings = await self.ecj_search.search(
-                    taric_code=result.taric_code, product_description=item.description, max_results=3
+                    taric_code=result.taric_code,
+                    product_description=item.description,
+                    max_results=3,
+                    language=item.language,
                 )
                 decision_cache.set_retrieval(ecj_cache_key, ecj_rulings)
             result.ecj_rulings = ecj_rulings
@@ -649,6 +653,7 @@ class TARICClassifier:
                 product_description=item.description,
                 candidate_headings=candidate_headings,
                 max_results=5,
+                language=item.language,
             )
         except Exception as exc:
             logger.warning("Pre-classification ECJ retrieval failed: %s", exc)
@@ -1164,8 +1169,8 @@ Respond with JSON:
 ```"""
 
         # Format system prompt with language
-        language_name = {"en": "English", "bg": "Bulgarian"}.get(item.language or "en", "English")
-        system_prompt = CLASSIFICATION_SYSTEM_PROMPT.format(language=language_name)
+        output_language = language_name(item.language)
+        system_prompt = CLASSIFICATION_SYSTEM_PROMPT.format(language=output_language)
 
         response = await self.llm.generate(
             prompt=refine_prompt,
@@ -1215,7 +1220,12 @@ Respond with JSON:
         logger.info(f"Attempting generative refinement for prefix {valid_prefix}...")
 
         # Ask LLM for candidates
-        candidates, llm_fallback_used = await self._generate_candidates(item.description, valid_prefix, context)
+        candidates, llm_fallback_used = await self._generate_candidates(
+            item.description,
+            valid_prefix,
+            context,
+            language=item.language,
+        )
 
         final_code = None
         final_desc = None
@@ -1466,7 +1476,10 @@ Respond with JSON:
         try:
             response = await self.llm.generate(
                 prompt=prompt,
-                system="You are a TARIC code disambiguator. Output only valid JSON.",
+                system=(
+                    "You are a TARIC code disambiguator. Output only valid JSON.\n"
+                    f"{prompt_response_instruction(item.language)}"
+                ),
                 temperature=0.0,
                 json_mode=True,
             )
@@ -2074,7 +2087,11 @@ Respond with JSON:
             )
 
     async def _generate_candidates(
-        self, description: str, prefix: str, context: str
+        self,
+        description: str,
+        prefix: str,
+        context: str,
+        language: str | None = None,
     ) -> tuple[list[tuple[str, str]], bool]:
         """
         Get valid TARIC codes under a prefix using local cache + LLM ranking.
@@ -2101,7 +2118,12 @@ Respond with JSON:
         if not valid_codes:
             logger.warning(f"No valid children found in cache for prefix {prefix} or shorter prefixes")
             # Fall back to LLM generation (less reliable)
-            llm_candidates = await self._generate_candidates_llm(description, prefix, context)
+            llm_candidates = await self._generate_candidates_llm(
+                description,
+                prefix,
+                context,
+                language=language,
+            )
             return [(code, "Generated code (description extraction failed)") for code in llm_candidates], True
 
         valid_codes = self._sort_children_by_specificity(description, valid_codes)
@@ -2124,7 +2146,12 @@ Output ONLY a JSON list of the codes (10-digit numbers only) in order of relevan
 """
         try:
             response = await self.llm.generate(
-                prompt=prompt, system="You are a TARIC code selector. Output only JSON lists of codes.", temperature=0.1
+                prompt=prompt,
+                system=(
+                    "You are a TARIC code selector. Output only JSON lists of codes.\n"
+                    f"{prompt_response_instruction(language)}"
+                ),
+                temperature=0.1,
             )
 
             json_match = re.search(r"\[.*\]", response, re.DOTALL)
@@ -2151,7 +2178,13 @@ Output ONLY a JSON list of the codes (10-digit numbers only) in order of relevan
             logger.error(f"Error ranking candidates: {e}")
             return valid_codes, False
 
-    async def _generate_candidates_llm(self, description: str, prefix: str, context: str) -> list[str]:
+    async def _generate_candidates_llm(
+        self,
+        description: str,
+        prefix: str,
+        context: str,
+        language: str | None = None,
+    ) -> list[str]:
         """Fallback: Ask LLM to generate candidates (less reliable)."""
         prompt = f"""
 The TARIC code classification for the following item failed validation:
@@ -2172,7 +2205,12 @@ Output ONLY a JSON list of strings, e.g.:
 """
         try:
             response = await self.llm.generate(
-                prompt=prompt, system="You are a TARIC code generator. Output only JSON lists.", temperature=0.0
+                prompt=prompt,
+                system=(
+                    "You are a TARIC code generator. Output only JSON lists.\n"
+                    f"{prompt_response_instruction(language)}"
+                ),
+                temperature=0.0,
             )
 
             json_match = re.search(r"\[.*\]", response, re.DOTALL)
