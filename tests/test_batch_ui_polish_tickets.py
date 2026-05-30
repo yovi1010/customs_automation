@@ -654,8 +654,8 @@ def test_ocr_verify_interactions_preserve_state() -> None:
     assert "target: '#verification-review-panels'" in main_source
 
 
-def test_review_filters_and_detail_actions_have_visible_states() -> None:
-    """Review filters need active state and detail actions need a sticky footer wrapper."""
+def test_review_status_and_detail_actions_have_visible_states() -> None:
+    """Review status cells and detail actions should stay compact and visible."""
 
     set_lang("en")
     html = to_xml(ProgressiveReviewTable("batch-ui-polish", _job()))
@@ -665,7 +665,8 @@ def test_review_filters_and_detail_actions_have_visible_states() -> None:
         encoding="utf-8"
     )
 
-    assert "batch-review-filter-chip active" in html
+    assert "batch-review-queue-filters" not in html
+    assert "batch-review-secondary-actions" in html
     assert "vibe-batch-detail-action-footer" in panel_html
     assert "vibe-batch-action-outline" in panel_html
     assert "vibe-batch-action-approve" in panel_html
@@ -679,6 +680,9 @@ def test_review_filters_and_detail_actions_have_visible_states() -> None:
     assert "Missing" not in skipped_section
     assert "headerClass: 'batch-review-header-left'" in grid_source
     assert "headerClass: 'batch-review-header-right'" in grid_source
+    assert "headerName: i18n.status" in grid_source
+    assert "batch-review-status-cell" in grid_source
+    assert "batch-review-confidence" in grid_source
     assert "cellClass: 'cell-monospace'" in grid_source
     assert "cellClass: 'cell-numeric'" in grid_source
     assert "suppressRowClickSelection: true" in grid_source
@@ -704,7 +708,11 @@ def test_batch_css_enforces_design_system_tokens() -> None:
     css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
 
     assert ".vibe-upload-guidance-card" in css
-    assert ".batch-review-filter-chip" in css and "border-radius: 6px;" in css
+    assert ".batch-review-secondary-menu-btn" in css and "border-radius: 6px !important;" in css
+    assert ".batch-review-secondary-menu-btn:focus-visible" in css
+    assert "box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25) !important;" in css
+    assert ".batch-review-status-reason" in css and "font-size: 12px !important;" in css
+    assert ".batch-review-confidence-dot" in css
     assert ".vibe-batch-action-btn" in css and "border-radius: 6px !important;" in css
     assert ".vibe-batch-reviewed-badge" in css and "background: #DCFCE7 !important;" in css
     assert ".vibe-ocr-warning-accordion" in css and "background: #FEF9C3 !important;" in css

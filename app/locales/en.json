@@ -393,6 +393,7 @@
         "summary_blocked": "Blocked",
         "summary_needs_review": "Need Review",
         "summary_ready": "Ready",
+        "status_header": "Status",
         "review_reason_header": "Review Reason",
         "workflow_header": "Workflow",
         "owner_header": "Owner",
