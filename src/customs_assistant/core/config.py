@@ -18,6 +18,7 @@ class LLMProvider(StrEnum):
     DEEPSEEK = "deepseek"
     ANTHROPIC = "anthropic"
     GOOGLE = "google"
+    NVIDIA = "nvidia"
     MOCK = "mock"  # For testing without API costs
     OLLAMA = "ollama"  # Local models via Ollama (free, requires local setup)
 
@@ -64,6 +65,8 @@ class CustomsConfig(BaseModel):
     - CUSTOMS_CLASSIFICATION_MODEL=gpt-5-mini
     - CUSTOMS_CLASSIFICATION_PROVIDER=deepseek
     - CUSTOMS_CLASSIFICATION_MODEL=deepseek-v4-flash
+    - CUSTOMS_CLASSIFICATION_PROVIDER=nvidia
+    - CUSTOMS_CLASSIFICATION_MODEL=google/gemma-4-31b-it
     - CUSTOMS_ECJ_PROVIDER=google
     - CUSTOMS_ECJ_MODEL=gemini-3-flash-preview
     - CUSTOMS_ORIGIN_PROVIDER=openai
@@ -236,6 +239,27 @@ class CustomsConfig(BaseModel):
     document_default_locale: str = Field(
         default=os.getenv("CUSTOMS_DOCUMENT_DEFAULT_LOCALE", "en")
     )
+
+    # NVIDIA NIM / Integrate API settings for hosted Gemma and other NIM models.
+    nvidia_api_key: str | None = Field(
+        default_factory=lambda: os.getenv("NVIDIA_API_KEY") or os.getenv("NVIDIA_NIM_API_KEY")
+    )
+    nvidia_base_url: str = Field(
+        default_factory=lambda: os.getenv("CUSTOMS_NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1")
+    )
+    nvidia_enable_thinking: bool = Field(
+        default_factory=lambda: os.getenv("CUSTOMS_NVIDIA_ENABLE_THINKING", "true").lower() == "true"
+    )
+    nvidia_top_p: float = Field(
+        default_factory=lambda: float(os.getenv("CUSTOMS_NVIDIA_TOP_P", "0.95"))
+    )
+    nvidia_status_poll_interval_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("CUSTOMS_NVIDIA_STATUS_POLL_INTERVAL_SECONDS", "1.0"))
+    )
+    nvidia_status_max_polls: int = Field(
+        default_factory=lambda: int(os.getenv("CUSTOMS_NVIDIA_STATUS_MAX_POLLS", "30"))
+    )
+
     document_language_confidence_threshold: float = Field(
         default=float(os.getenv("CUSTOMS_DOCUMENT_LANGUAGE_CONFIDENCE_THRESHOLD", "0.62"))
     )

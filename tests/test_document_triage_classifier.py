@@ -119,6 +119,14 @@ async def test_triage_llm_fallback_classifies_ambiguous_document() -> None:
     assert decision.recommended_extraction_profile == ExtractionProfile.TRANSPORT
     assert decision.confidence == pytest.approx(0.728)
     assert decision.source == "llm"
+    assert decision.source_provenance
+    assert decision.source_provenance[0].source_type == "llm_extraction"
+    assert decision.source_provenance[0].field_path == "document_triage"
+    assert decision.decision_id.startswith("document-triage-")
+    assert decision.model_provider
+    assert decision.model_id
+    assert len(decision.prompt_sha) == 12
+    assert decision.taric_version
     provider.generate.assert_awaited_once()
 
 

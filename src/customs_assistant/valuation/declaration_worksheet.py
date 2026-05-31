@@ -11,7 +11,9 @@ from typing import Literal, Protocol, TypeAlias
 from pydantic import BaseModel, Field
 
 from customs_assistant.core.duty_expression import DutyExpression, display_duty_expression
+from customs_assistant.core.fact_builders import ValuationCanonicalFacts
 from customs_assistant.core.models import (
+    EvidenceProvenance,
     ValuationAdjustmentReview,  # noqa: TC001  Pydantic needs runtime model type.
     ValuationCascadeReview,  # noqa: TC001  Pydantic needs runtime model type.
     ValuationResult,  # noqa: TC001  Pydantic needs runtime model type.
@@ -537,7 +539,17 @@ def _valuation_input_for_line(
 ) -> ValuationInput:
     additions = _combine_additions(line.additions, allocation.additions)
     deductions = _combine_deductions(line.deductions, allocation.deductions)
-    valuation_input = ValuationInput(
+    source_provenance = [
+        EvidenceProvenance(
+            source_document=reference,
+            source_type="declaration_reference",
+            field_path=f"declaration_valuation.{line.line_id}",
+            excerpt=reference,
+            confidence=0.75,
+        )
+        for reference in line.source_references
+    ]
+    valuation_input = ValuationCanonicalFacts(
         base_price=line.invoice_value,
         currency=line.currency or shipment.currency,
         invoice_date=line.invoice_date or shipment.invoice_date,
@@ -560,7 +572,8 @@ def _valuation_input_for_line(
         manual_customs_value=line.manual_customs_value,
         manual_method_details=line.manual_method_details,
         reverse_d_e=shipment.reverse_d_e if line.reverse_d_e is None else line.reverse_d_e,
-    )
+        source_provenance=source_provenance,
+    ).to_input()
     valuation_input.warnings.append(allocation.audit_note)
     return valuation_input
 

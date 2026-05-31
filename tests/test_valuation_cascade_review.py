@@ -11,7 +11,6 @@ from customs_assistant.core.models import (
 )
 from customs_assistant.valuation.cascade_review import build_valuation_cascade_review
 from customs_assistant.valuation.models import ValuationInput
-from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D
 
 
 def test_cascade_review_surfaces_method_a_adjustments_and_checks() -> None:
@@ -105,7 +104,8 @@ def test_cascade_review_marks_method_d_awaiting_manual_inputs() -> None:
         transaction_value=Decimal("0"),
         currency="EUR",
         customs_value=Decimal("0"),
-        valuation_method=METHOD_AWAITING_D,
+        valuation_method="Requires More Information",
+        next_required_method="D",
         fallback_reason="Methods A, B, and C did not produce a result. Method D requires resale data.",
     )
 
@@ -132,7 +132,8 @@ def test_cascade_review_cites_missing_country_for_method_b_c_skip() -> None:
         transaction_value=Decimal("0"),
         currency="EUR",
         customs_value=Decimal("0"),
-        valuation_method=METHOD_AWAITING_D,
+        valuation_method="Requires More Information",
+        next_required_method="D",
         fallback_reason="Methods A, B, and C did not produce a result.",
     )
     item_info = type("ItemInfo", (), {"taric_code": "1234567890", "country_of_origin": None})()

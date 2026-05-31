@@ -1,5 +1,6 @@
 """Typed document-reconciliation models for batch ingestion."""
 
+from datetime import datetime
 from enum import StrEnum
 
 from pydantic import BaseModel, Field
@@ -110,6 +111,13 @@ class DocumentTriageDecision(BaseModel):
     needs_human_review: bool = True
     rationale: str = ""
     source: str = "deterministic"
+    source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    decision_id: str = Field(default="", description="Stable audit decision identifier")
+    model_provider: str = Field(default="", description="LLM provider used for triage")
+    model_id: str = Field(default="", description="LLM model identifier used for triage")
+    prompt_sha: str = Field(default="", description="SHA-256[:12] of the triage system prompt")
+    taric_version: str = Field(default="", description="TARIC dataset version date")
+    decided_at: datetime = Field(default_factory=datetime.now, description="Timestamp of triage decision")
     text_truncated: bool = False
     input_chars_original: int = Field(default=0, ge=0)
     input_chars_sent_to_llm: int = Field(default=0, ge=0)
@@ -168,6 +176,14 @@ class DocumentTriageGroup(BaseModel):
     needs_human_review: bool = True
     rationale: str = ""
     source: str = "deterministic"
+    source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    decision_id: str = Field(default="", description="Stable audit decision identifier for this group")
+    source_decision_ids: list[str] = Field(default_factory=list)
+    model_provider: str = Field(default="", description="LLM provider used for grouped triage")
+    model_id: str = Field(default="", description="LLM model identifier used for grouped triage")
+    prompt_sha: str = Field(default="", description="SHA-256[:12] of the triage system prompt")
+    taric_version: str = Field(default="", description="TARIC dataset version date")
+    decided_at: datetime = Field(default_factory=datetime.now, description="Timestamp of grouped triage decision")
     text_truncated: bool = False
     input_chars_original: int = Field(default=0, ge=0)
     input_chars_sent_to_llm: int = Field(default=0, ge=0)
@@ -296,6 +312,7 @@ class StructuredDocumentLineItem(BaseModel):
     origin_country: str | None = None
     source_excerpt: str = ""
     confidence: float = Field(default=0.65, ge=0.0, le=1.0)
+    source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
 
 
 class StructuredDocumentExtraction(BaseModel):
@@ -479,6 +496,7 @@ class SchemaFieldValue(BaseModel):
     value: CustomsMetadataValue = None
     source_excerpt: str = ""
     confidence: float = Field(default=0.65, ge=0.0, le=1.0)
+    source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
 
 
 class SchemaLineItem(BaseModel):
@@ -505,6 +523,7 @@ class SchemaLineItem(BaseModel):
     origin_country: str | None = None
     source_excerpt: str = ""
     confidence: float = Field(default=0.65, ge=0.0, le=1.0)
+    source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
 
 
 class SchemaValidationIssue(BaseModel):
@@ -549,6 +568,13 @@ class SchemaExtractionResult(BaseModel):
     source_notes: list[str] = Field(default_factory=list)
     validation_issues: list[SchemaValidationIssue] = Field(default_factory=list)
     confidence: float = Field(default=0.65, ge=0.0, le=1.0)
+    source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    decision_id: str = Field(default="", description="Stable audit decision identifier")
+    model_provider: str = Field(default="", description="LLM provider used for schema extraction")
+    model_id: str = Field(default="", description="LLM model identifier used for schema extraction")
+    prompt_sha: str = Field(default="", description="SHA-256[:12] of the extraction system prompt")
+    taric_version: str = Field(default="", description="TARIC dataset version date")
+    decided_at: datetime = Field(default_factory=datetime.now, description="Timestamp of extraction decision")
 
 
 class OcrTableRow(BaseModel):

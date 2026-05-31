@@ -15,10 +15,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from customs_assistant.core.models import Item
 from customs_assistant.valuation.models import DeductiveValueInput, ValuationInput
-from customs_assistant.valuation.orchestrator import (
-    METHOD_AWAITING_D,
-    ValuationOrchestrator,
-)
+from customs_assistant.valuation.orchestrator import ValuationOrchestrator
 
 
 async def main() -> None:
@@ -40,7 +37,8 @@ async def main() -> None:
         Item(description="test goods", taric_code="1234567890", country_of_origin="CN"),
     )
 
-    assert result.valuation_method == METHOD_AWAITING_D
+    assert result.valuation_method == "Requires More Information"
+    assert result.next_required_method == "D"
     assert "REQUIRES_MORE_INFO" in (result.fallback_reason or "")
 
 

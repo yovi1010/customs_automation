@@ -10,7 +10,15 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, Field, field_validator
 
-from customs_assistant.core.models import Citation, ReviewFieldKey
+from customs_assistant.core.models import (
+    Citation,
+    DecisionFinality,
+    OriginFlowResult,
+    OriginRequest,
+    ReviewerOverride,
+    ReviewFieldKey,
+)
+from customs_assistant.core.services.origin_service import OriginService
 from customs_assistant.origin.deterministic_evaluator import (
     CumulationClaim,
     DeterministicOriginEvaluationRequest,
@@ -221,6 +229,12 @@ class DeclarationOriginPreferenceResult(BaseModel):
         missing_evidence: Evidence or facts needed before claiming preference.
         review_actions: Reviewer actions required before advancing the line.
         treaty_citations: Treaty, PSR, proof, cumulation, and transport citations.
+        finality: Canonical finality state for chat/batch parity.
+        blocking_reasons: Structured blockers preventing a filing-ready result.
+        required_evidence: Canonical evidence keys still required.
+        legal_basis: Machine-readable legal/source basis strings.
+        override_applied: Whether a reviewer override was applied.
+        applied_override: Reviewer override metadata, when used.
         warnings: Non-blocking caveats.
         explanation: Detailed reviewer-facing explanation.
         summary: Compact line summary.
@@ -243,9 +257,53 @@ class DeclarationOriginPreferenceResult(BaseModel):
     missing_evidence: list[str] = Field(default_factory=list)
     review_actions: list[DeclarationOriginReviewAction] = Field(default_factory=list)
     treaty_citations: list[Citation] = Field(default_factory=list)
+    finality: DecisionFinality | None = None
+    blocking_reasons: list[str] = Field(default_factory=list)
+    required_evidence: list[str] = Field(default_factory=list)
+    legal_basis: list[str] = Field(default_factory=list)
+    override_applied: bool = False
+    applied_override: ReviewerOverride | None = None
     warnings: list[str] = Field(default_factory=list)
     explanation: str = ""
     summary: str = ""
+
+    def to_origin_flow_result(self) -> OriginFlowResult:
+        """Convert the declaration result to the shared origin flow contract.
+
+        Args:
+            None.
+
+        Returns:
+            Origin flow result carrying the same finality, evidence, legal-basis,
+            and override metadata as this declaration result.
+
+        Raises:
+            pydantic.ValidationError: If the mapped flow fields are invalid.
+        """
+
+        status_map: dict[DeclarationOriginPreferenceStatus, str] = {
+            DeclarationOriginPreferenceStatus.QUALIFIES: "preferential",
+            DeclarationOriginPreferenceStatus.DOES_NOT_QUALIFY: "non_preferential",
+            DeclarationOriginPreferenceStatus.MISSING_EVIDENCE: "requires_more_info",
+            DeclarationOriginPreferenceStatus.UNSUPPORTED_RULE: "requires_more_info",
+        }
+        return OriginFlowResult(
+            status=status_map[self.status],
+            trade_direction="import",
+            agreement=self.agreement_name or self.agreement_slug,
+            next_field=self.required_evidence[0] if self.required_evidence else None,
+            next_question=self.summary if self.finality in {"requires_input", "requires_review"} else None,
+            accepted_proofs=list(self.accepted_proofs),
+            warnings=list(self.warnings),
+            explanation=self.explanation or self.summary,
+            preference_eligible=self.preference_eligible if self.finality == "final" else None,
+            finality=self.finality,
+            blocking_reasons=list(self.blocking_reasons),
+            required_evidence=list(self.required_evidence),
+            legal_basis=list(self.legal_basis),
+            override_applied=self.override_applied,
+            applied_override=self.applied_override,
+        )
 
 
 class DeclarationOriginRuleProvider(Protocol):
@@ -875,7 +933,8 @@ def _build_result(
     final_warnings = _dedupe(warnings)
     preference_eligible = _preference_flag(status)
     summary = _summary(status, agreement_name, missing, selected_rule)
-    return DeclarationOriginPreferenceResult(
+    citations = treaty_citations or []
+    result = DeclarationOriginPreferenceResult(
         line_id=context.line_id,
         taric_code=context.taric_code,
         source_country=context.source_country,
@@ -892,10 +951,72 @@ def _build_result(
         direct_transport=context.direct_transport,
         missing_evidence=missing,
         review_actions=_review_actions_for_status(status, missing, selected_rule, final_warnings),
-        treaty_citations=treaty_citations or [],
+        treaty_citations=citations,
+        finality=_declaration_finality(status),
+        blocking_reasons=_declaration_blockers(status, missing, final_warnings, explanation),
+        required_evidence=missing,
+        legal_basis=_declaration_legal_basis(citations, selected_rule),
         warnings=final_warnings,
         explanation=explanation,
         summary=summary,
+    )
+    canonical_flow = OriginService.apply_finality_to_flow(
+        result.to_origin_flow_result(),
+        _origin_request_from_declaration_context(context),
+    )
+    result.preference_eligible = canonical_flow.preference_eligible
+    result.finality = canonical_flow.finality
+    result.blocking_reasons = list(canonical_flow.blocking_reasons)
+    result.required_evidence = list(canonical_flow.required_evidence)
+    result.legal_basis = list(canonical_flow.legal_basis)
+    result.override_applied = canonical_flow.override_applied
+    result.applied_override = canonical_flow.applied_override
+    return result
+
+
+def _origin_request_from_declaration_context(
+    context: DeclarationOriginLineContext,
+) -> OriginRequest:
+    """Map declaration-origin context to the canonical origin request.
+
+    Args:
+        context: Declaration line facts used for deterministic origin review.
+
+    Returns:
+        Canonical origin request for shared finality enforcement.
+
+    Raises:
+        pydantic.ValidationError: If canonical fields are invalid.
+    """
+
+    return OriginRequest(
+        trade_direction="import",
+        hs_code=context.taric_code,
+        partner_country=context.source_country or "",
+        agreement_slug=context.agreement_slug,
+        proof_of_origin_available=context.proof_available,
+        proof_of_origin_type=context.proof_type,
+        manufacturing_description="; ".join(context.manufacturing_operations) or None,
+        bom_provided={
+            "complete": context.bom_complete,
+            "components": [material.model_dump(mode="json") for material in context.bom_components],
+        }
+        if context.bom_components
+        else None,
+        input_hs_codes=[
+            material.hs_code
+            for material in context.bom_components
+            if material.hs_code and material.origin_status == MaterialOriginStatus.NON_ORIGINATING
+        ]
+        or None,
+        exw_price=context.product_value,
+        cumulation_applied=context.cumulation_applied,
+        cumulation_type=context.cumulation_type,
+        cumulation_partner_proof_available=context.cumulation_partner_proof_available,
+        pem_rule_compatibility_confirmed=context.pem_rule_compatibility_confirmed,
+        long_term_supplier_declaration_available=context.long_term_supplier_declaration_available,
+        repeated_supplies=context.repeated_supplies,
+        direct_transport=context.direct_transport,
     )
 
 
@@ -905,6 +1026,51 @@ def _preference_flag(status: DeclarationOriginPreferenceStatus) -> bool | None:
     if status == DeclarationOriginPreferenceStatus.DOES_NOT_QUALIFY:
         return False
     return None
+
+
+def _declaration_finality(status: DeclarationOriginPreferenceStatus) -> DecisionFinality:
+    if status in {
+        DeclarationOriginPreferenceStatus.QUALIFIES,
+        DeclarationOriginPreferenceStatus.DOES_NOT_QUALIFY,
+    }:
+        return "final"
+    if status == DeclarationOriginPreferenceStatus.UNSUPPORTED_RULE:
+        return "requires_review"
+    return "requires_input"
+
+
+def _declaration_blockers(
+    status: DeclarationOriginPreferenceStatus,
+    missing: list[str],
+    warnings: list[str],
+    explanation: str,
+) -> list[str]:
+    if status in {
+        DeclarationOriginPreferenceStatus.QUALIFIES,
+        DeclarationOriginPreferenceStatus.DOES_NOT_QUALIFY,
+    }:
+        return []
+    blockers: list[str] = []
+    if explanation:
+        blockers.append(explanation)
+    if missing:
+        blockers.append(f"Missing origin evidence: {', '.join(missing)}")
+    if status == DeclarationOriginPreferenceStatus.UNSUPPORTED_RULE:
+        blockers.append("Manual legal review is required for unsupported origin rule text.")
+    blockers.extend(warnings)
+    return _dedupe(blockers)
+
+
+def _declaration_legal_basis(
+    citations: list[Citation],
+    selected_rule: DeclarationOriginPsrRule | None,
+) -> list[str]:
+    basis: list[str] = []
+    if selected_rule is not None:
+        basis.append(f"psr:{selected_rule.agreement_slug}:{selected_rule.hs_range}")
+    for citation in citations:
+        basis.append(f"{citation.source_type}:{citation.citation}")
+    return _dedupe(basis)
 
 
 def _summary(

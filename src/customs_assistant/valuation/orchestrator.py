@@ -11,19 +11,21 @@ import logging
 from contextvars import ContextVar
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any
+from typing import Protocol, TypeVar
 
 from customs_assistant.core.config import get_config, get_valuation_config
 from customs_assistant.core.duty_service import (
     DutyResult,
     TaricDutyService,
 )
+from customs_assistant.core.fact_builders import ValuationCanonicalFacts
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.models import (
     ConfidenceLevel,
     DutyExpressionParsingReport,
     DutyRateSourceReport,
+    EvidenceProvenance,
     ExchangeRateSourceReport,
     InvoiceAnalysis,
     Item,
@@ -78,6 +80,7 @@ from customs_assistant.valuation.prompts import (
 )
 
 logger = logging.getLogger(__name__)
+MethodExtractionT = TypeVar("MethodExtractionT", DeductiveValueInput, ComputedValueInput)
 
 # Sentinel valuation_method values indicating the orchestrator needs
 # interactive data collection for Methods D or E.
@@ -97,6 +100,24 @@ _TRANSFER_PRICING_USER_PROMPT_BG = (
     "Разполагате ли с валидно трансферно-ценово проучване или документация, "
     "която доказва, че връзката не е повлияла на цената? (Да/Не)"
 )
+
+
+class ValuationLLMProvider(Protocol):
+    """Protocol for LLM providers used by valuation extraction.
+
+    Args:
+        prompt: Prompt text to send to the provider.
+        temperature: Optional generation temperature.
+
+    Returns:
+        Provider-specific JSON object or text response.
+    """
+
+    async def generate_json(self, prompt: str, **kwargs: object) -> dict[str, object]:
+        """Generate a JSON object from a prompt."""
+
+    async def generate(self, prompt: str, **kwargs: object) -> str:
+        """Generate a text response from a prompt."""
 
 
 def _lineage_text(value: object) -> str | None:
@@ -213,7 +234,7 @@ class ValuationOrchestrator:
         calculator: ValuationCalculator | None = None,
         historical_repo: HistoricalGoodsRepository | None = None,
         duty_service: TaricDutyService | None = None,
-        llm_provider: Any = None,
+        llm_provider: ValuationLLMProvider | None = None,
     ):
         self.calculator = calculator or ValuationCalculator()
         self.historical_repo = historical_repo or HistoricalGoodsRepository()
@@ -263,7 +284,7 @@ class ValuationOrchestrator:
         )
 
     @property
-    def llm_provider(self):
+    def llm_provider(self) -> ValuationLLMProvider:
         if not self._llm_provider:
             self._llm_provider = get_llm_provider(self._config)
         return self._llm_provider
@@ -315,7 +336,8 @@ class ValuationOrchestrator:
                         missing_fields.append("Invoice Date")
                     invoice_date_raw = None
 
-            return InvoiceAnalysis(
+            confidence = ConfidenceLevel.HIGH if not missing_fields else ConfidenceLevel.MEDIUM
+            analysis = InvoiceAnalysis(
                 base_price=base_price,
                 currency=currency,
                 invoice_date=invoice_date_raw,
@@ -328,11 +350,86 @@ class ValuationOrchestrator:
                 unit=response_json.get("unit"),
                 commercial_level=response_json.get("commercial_level"),
                 missing_fields=missing_fields,
-                confidence=ConfidenceLevel.HIGH if not missing_fields else ConfidenceLevel.MEDIUM,
+                source_provenance=[
+                    EvidenceProvenance(
+                        source_document="invoice_text",
+                        source_type="llm_extraction",
+                        field_path="invoice_analysis",
+                        excerpt=invoice_text[:500],
+                        confidence=0.9 if confidence == ConfidenceLevel.HIGH else 0.7,
+                    )
+                ],
+                confidence=confidence,
             )
+            return self._stamp_invoice_analysis(analysis, invoice_text[:15000])
         except Exception as e:
             logger.error(f"Invoice analysis failed: {e}")
-            return InvoiceAnalysis(missing_fields=["Failed to analyze invoice"], confidence=ConfidenceLevel.LOW)
+            analysis = InvoiceAnalysis(
+                missing_fields=["Failed to analyze invoice"],
+                source_provenance=[
+                    EvidenceProvenance(
+                        source_document="invoice_text",
+                        source_type="llm_extraction_failed",
+                        field_path="invoice_analysis",
+                        excerpt=invoice_text[:500],
+                        confidence=0.0,
+                    )
+                ],
+                confidence=ConfidenceLevel.LOW,
+            )
+            return self._stamp_invoice_analysis(analysis, invoice_text[:15000])
+
+    def _stamp_invoice_analysis(
+        self,
+        analysis: InvoiceAnalysis,
+        invoice_text: str,
+    ) -> InvoiceAnalysis:
+        """Stamp invoice extraction lineage for audit tracing.
+
+        Args:
+            analysis: Parsed invoice extraction result.
+            invoice_text: Invoice OCR/text sent to the LLM.
+
+        Returns:
+            The same analysis object with lineage fields populated.
+
+        Raises:
+            TypeError: If lineage fields contain unsupported values.
+        """
+
+        analysis.model_provider = self._model_provider
+        analysis.model_id = self._model_id
+        analysis.prompt_sha = self._prompt_sha
+        analysis.taric_version = self._taric_version
+        analysis.decided_at = datetime.now(UTC)
+        analysis.decision_id = compute_decision_id(
+            domain="invoice-analysis",
+            input_fields={
+                "invoice_text": invoice_text,
+            },
+            result_fields={
+                "base_price": analysis.base_price,
+                "currency": analysis.currency,
+                "invoice_date": analysis.invoice_date,
+                "quantity": analysis.quantity,
+                "unit": analysis.unit,
+                "incoterm": analysis.incoterm,
+                "incoterm_named_place": analysis.incoterm_named_place,
+                "detected_additions": analysis.detected_additions,
+                "detected_deductions": analysis.detected_deductions,
+                "missing_fields": analysis.missing_fields,
+                "is_related_party": analysis.is_related_party,
+                "commercial_level": analysis.commercial_level,
+                "manual_customs_value": analysis.manual_customs_value,
+                "manual_method_details": analysis.manual_method_details,
+                "confidence": analysis.confidence,
+            },
+            model_id=analysis.model_id,
+            prompt_sha=analysis.prompt_sha,
+            content_version=analysis.taric_version,
+            decided_at=analysis.decided_at,
+        )
+        return analysis
 
     @staticmethod
     def _try_parse_date(date_str: str) -> date | None:
@@ -348,7 +445,7 @@ class ValuationOrchestrator:
         self,
         user_justification: str,
         language: str = "en",
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         """
         Assess whether a related-party relationship EXISTS using LLM.
 
@@ -462,6 +559,14 @@ class ValuationOrchestrator:
                         f"Invoice date provided manually ({_parsed}). "
                         "Exchange rate and historical search window based on user input."
                     )
+            val_input.source_provenance.append(
+                EvidenceProvenance(
+                    source_type="llm_extraction",
+                    field_path="valuation.collect_missing_data",
+                    excerpt=user_response[:500],
+                    confidence=0.75,
+                )
+            )
 
             # --- Related Party Assessment Logic ---
             # VAL-302: The LLM only classifies whether a relationship EXISTS.
@@ -611,82 +716,17 @@ class ValuationOrchestrator:
 
     def _create_valuation_input(self, analysis: InvoiceAnalysis) -> ValuationInput:
         """Construct ValuationInput from InvoiceAnalysis."""
-        # Convert date string to date object
-        inv_date: date | None = None
-        if analysis.invoice_date:
-            parsed = ValuationOrchestrator._try_parse_date(str(analysis.invoice_date))
-            if parsed is not None:
-                inv_date = parsed
-
-        # VAL-306: If invoice_date is missing or unparseable, block calculation.
-        if inv_date is None:
-            raise ValueError(
-                "BLOCKED: Invoice date could not be determined. "
-                "Please provide the invoice date (YYYY-MM-DD). "
-                "This is required for exchange rate determination and historical value matching."
-            )
-
-        # Map additions
-        # We start with empty Additions and populate based on detected dict
-        additions = Additions()
-        freight_to_eu_border: Decimal | None = None
-        insurance_cost: Decimal | None = None
-        if analysis.detected_additions:
-            for key, val in analysis.detected_additions.items():
-                if val is None:
-                    continue
-                # Simple mapping: normalized key to attribute
-                norm_key = key.lower().replace(" ", "_").replace("-", "_")
-                if norm_key in {"transport_to_border", "freight_to_eu_border"}:
-                    freight_to_eu_border = Decimal(str(val))
-                elif norm_key == "insurance":
-                    insurance_cost = Decimal(str(val))
-                elif hasattr(additions, norm_key):
-                    setattr(additions, norm_key, Decimal(str(val)))
-
-        # Map deductions
-        deductions = Deductions()
-        if analysis.detected_deductions:
-            for key, val in analysis.detected_deductions.items():
-                if val is None:
-                    continue
-                norm_key = key.lower().replace(" ", "_").replace("-", "_")
-                if hasattr(deductions, norm_key):
-                    setattr(deductions, norm_key, Decimal(str(val)))
-
-        # VAL-106: Block calculation when base price is missing, zero, or negative.
-        # A zero/missing price silently produces a €0 customs declaration —
-        # a compliance risk exposing importers to post-clearance recovery.
-        raw_price = analysis.base_price
-        if raw_price is None or float(raw_price) <= 0:
-            raise ValueError(
-                "BLOCKED: Invoice base price could not be determined from the document. "
-                "Please provide the total invoice value manually."
-            )
-
-        if not analysis.currency:
-            raise ValueError(
-                "BLOCKED: Invoice currency could not be determined from the document. "
-                "Please provide the invoice currency."
-            )
-
-        return ValuationInput(
-            base_price=Decimal(str(raw_price)),
-            currency=analysis.currency,
-            invoice_date=inv_date,
-            incoterm=analysis.incoterm,
-            incoterm_named_place=analysis.incoterm_named_place,
-            freight_to_eu_border=freight_to_eu_border,
-            quantity=Decimal(str(analysis.quantity)) if analysis.quantity else None,
-            unit=analysis.unit,
-            insurance_cost=insurance_cost,
-            additions=additions,
-            deductions=deductions,
-            buyer_seller_related=analysis.is_related_party or False,
-            commercial_level=analysis.commercial_level,
-            manual_customs_value=Decimal(str(analysis.manual_customs_value)) if analysis.manual_customs_value else None,
-            manual_method_details=analysis.manual_method_details,
-        )
+        try:
+            return ValuationCanonicalFacts.from_invoice_analysis(analysis).to_input()
+        except ValueError as exc:
+            message = str(exc)
+            if "invoice date" in message.lower():
+                raise ValueError(
+                    "BLOCKED: Invoice date could not be determined. "
+                    "Please provide the invoice date (YYYY-MM-DD). "
+                    "This is required for exchange rate determination and historical value matching."
+                ) from exc
+            raise
 
     async def calculate(
         self,
@@ -713,6 +753,28 @@ class ValuationOrchestrator:
                 return result
         else:
             val_input = input_data
+
+        if val_input.buyer_seller_related and not val_input.relationship_justified:
+            result = self._create_requires_input_result(
+                val_input,
+                [
+                    "related_party_justification",
+                ],
+                (
+                    "REQUIRES_MORE_INFO: Related-party transaction detected. "
+                    "Provide transfer-pricing documentation or other evidence that "
+                    "the relationship did not influence the price before Method A can be used."
+                ),
+            )
+            attach_valuation_cascade_review(result, val_input, item_info=item_info)
+            self._attach_landed_cost_confidence(
+                result,
+                item_info,
+                val_input,
+                duty_lookup_attempted=False,
+            )
+            self._stamp_result(result, val_input, item_info)
+            return result
 
         # VAL-106: Guard against zero/negative base_price passed directly
         # (e.g. from batch flow or conversation handler)
@@ -742,6 +804,25 @@ class ValuationOrchestrator:
 
         # Enrich with Incoterm Preprocessor (adds freight/insurance based on Incoterm)
         val_input = self.incoterm_preprocessor.enrich(val_input)
+        if val_input.calculation_blockers:
+            result = self._create_requires_input_result(
+                val_input,
+                val_input.calculation_blockers,
+                (
+                    "REQUIRES_MORE_INFO: The valuation flow still needs explicit "
+                    f"{_join_missing_fields(val_input.calculation_blockers)} before "
+                    "a filing-ready customs value can be calculated."
+                ),
+            )
+            attach_valuation_cascade_review(result, val_input, item_info=item_info)
+            self._attach_landed_cost_confidence(
+                result,
+                item_info,
+                val_input,
+                duty_lookup_attempted=False,
+            )
+            self._stamp_result(result, val_input, item_info)
+            return result
 
         ddp_result = await self._maybe_calculate_ddp_reverse_value(val_input, item_info)
         if ddp_result is not None:
@@ -791,9 +872,6 @@ class ValuationOrchestrator:
                     f"across {len(val_input.line_items)} line items per UCC IA Art. 138."
                 )
 
-        # VAL-301: DDP without eu_duties_taxes deduction → lower confidence
-        ddp_deduction_pending = val_input.ddp_deduction_pending
-
         # VAL-106: Track whether the base price required human input
         price_manually_provided = val_input.requires_human_review
 
@@ -813,53 +891,21 @@ class ValuationOrchestrator:
             method_b_c_missing_origin = historical_result.missing_origin
 
         # --- Method D/E: Determine order per UCC Art. 74(1) ---
-        # When Methods A/B/C fail, the orchestrator signals which method
-        # data is needed next. The conversation handler detects the sentinel
-        # and prompts the user accordingly.
+        # When Methods A/B/C fail, the orchestrator returns a typed
+        # requires-input result with next_required_method populated.
         if not core_result:
             if val_input.reverse_d_e:
                 logger.info("Method order: E applied before D per declarant request (UCC Art. 74(1)).")
-                core_result = ValuationResult(
-                    transaction_value=Decimal("0"),
-                    currency=val_input.currency,
-                    customs_value=Decimal("0"),
-                    valuation_method=METHOD_AWAITING_E,
-                    fallback_reason=(
-                        "Methods A, B, and C did not produce a result. "
-                        "Method E (Computed Value) is being applied before Method D "
-                        "per your request under UCC Article 74(1). "
-                        "Please provide: cost of materials, fabrication cost, "
-                        "profit & general expenses, and transport/insurance to the EU border."
-                    ),
-                    notes=[
-                        "Method order: E applied before D per declarant request (UCC Art. 74(1)).",
-                        *([_MISSING_METHOD_B_C_ORIGIN] if method_b_c_missing_origin else []),
-                    ],
-                    model_provider=self._model_provider,
-                    model_id=self._model_id,
-                    prompt_sha=self._prompt_sha,
-                    taric_version=self._taric_version,
-                    decided_at=datetime.now(UTC),
+                core_result = self._create_method_data_required_result(
+                    val_input,
+                    "E",
+                    method_b_c_missing_origin=method_b_c_missing_origin,
                 )
             else:
-                core_result = ValuationResult(
-                    transaction_value=Decimal("0"),
-                    currency=val_input.currency,
-                    customs_value=Decimal("0"),
-                    valuation_method=METHOD_AWAITING_D,
-                    fallback_reason=(
-                        "Methods A, B, and C did not produce a result. "
-                        "Method D (Deductive Value) requires additional data: "
-                        "EU resale price, commissions, transport within the EU, "
-                        "and import duties. Please provide this information "
-                        "or type 'skip' to try Method E."
-                    ),
-                    notes=[_MISSING_METHOD_B_C_ORIGIN] if method_b_c_missing_origin else [],
-                    model_provider=self._model_provider,
-                    model_id=self._model_id,
-                    prompt_sha=self._prompt_sha,
-                    taric_version=self._taric_version,
-                    decided_at=datetime.now(UTC),
+                core_result = self._create_method_data_required_result(
+                    val_input,
+                    "D",
+                    method_b_c_missing_origin=method_b_c_missing_origin,
                 )
 
         # --- Method F: Fall-back / Reasonable Means (UCC Article 74(3)) ---
@@ -886,14 +932,17 @@ class ValuationOrchestrator:
                 "Confidence level is LOW. Human validation required before declaration."
             )
 
-        # VAL-301: DDP without eu_duties_taxes deduction → lower confidence to LOW
-        if ddp_deduction_pending:
-            core_result.confidence = ConfidenceLevel.LOW
-            core_result.notes.append(
-                "WARNING: DDP term detected without EU duties/taxes deduction. "
-                "Customs value likely overstates the dutiable amount (Art. 72(e)). "
-                "Confidence level is LOW. Provide the duty/tax amount for deduction."
+        if core_result.next_required_method is not None:
+            attach_valuation_cascade_review(core_result, val_input, item_info=item_info)
+            self._attach_landed_cost_confidence(
+                core_result,
+                item_info,
+                val_input,
+                duty_lookup_attempted=False,
             )
+            self._stamp_result(core_result, val_input, item_info)
+            record_metric_tag("valuation.method_selected", core_result.valuation_method)
+            return core_result
 
         # MVP-202: Insert apportionment audit step into breakdown if applicable
         if apportioned_share is not None and core_result and core_result.breakdown:
@@ -990,7 +1039,7 @@ class ValuationOrchestrator:
         """
         result = await self._method_4.calculate(val_input, deductive_input)
 
-        if result.valuation_method in {METHOD_AWAITING_D, "Failed"}:
+        if result.next_required_method == "D" or result.valuation_method in {METHOD_AWAITING_D, "Failed"}:
             attach_valuation_cascade_review(
                 result,
                 val_input,
@@ -1079,7 +1128,22 @@ class ValuationOrchestrator:
             )
 
         fields = {k: v for k, v in response.items() if v is not None}
-        return DeductiveValueInput(**fields)
+        fields["source_provenance"] = [
+            EvidenceProvenance(
+                source_type="llm_extraction",
+                field_path="valuation.method_d",
+                excerpt=user_response[:500],
+                confidence=0.75,
+            )
+        ]
+        extracted = DeductiveValueInput(**fields)
+        return self._stamp_method_extraction(
+            extracted,
+            domain="method-d-extraction",
+            prompt_template=METHOD_D_EXTRACTION_PROMPT,
+            field_path="valuation.method_d",
+            user_response=user_response,
+        )
 
     async def extract_method_e_data(
         self,
@@ -1099,7 +1163,75 @@ class ValuationOrchestrator:
             )
 
         fields = {k: v for k, v in response.items() if v is not None}
-        return ComputedValueInput(**fields)
+        fields["source_provenance"] = [
+            EvidenceProvenance(
+                source_type="llm_extraction",
+                field_path="valuation.method_e",
+                excerpt=user_response[:500],
+                confidence=0.75,
+            )
+        ]
+        extracted = ComputedValueInput(**fields)
+        return self._stamp_method_extraction(
+            extracted,
+            domain="method-e-extraction",
+            prompt_template=METHOD_E_EXTRACTION_PROMPT,
+            field_path="valuation.method_e",
+            user_response=user_response,
+        )
+
+    def _stamp_method_extraction(
+        self,
+        extracted: MethodExtractionT,
+        *,
+        domain: str,
+        prompt_template: str,
+        field_path: str,
+        user_response: str,
+    ) -> MethodExtractionT:
+        """Stamp Method D/E free-text extraction lineage.
+
+        Args:
+            extracted: Parsed Method D or Method E input.
+            domain: Decision-id domain prefix.
+            prompt_template: Prompt template used for extraction.
+            field_path: Canonical valuation field path for the extraction.
+            user_response: Free-text response sent to the LLM.
+
+        Returns:
+            The same extracted input with audit lineage fields populated.
+
+        Raises:
+            TypeError: If lineage values cannot be deterministically hashed.
+        """
+
+        extracted.model_provider = self._model_provider
+        extracted.model_id = self._model_id
+        extracted.prompt_sha = hashlib.sha256(prompt_template.encode("utf-8")).hexdigest()[:12]
+        extracted.taric_version = self._taric_version
+        extracted.decided_at = datetime.now(UTC)
+        lineage_fields = {
+            "decision_id",
+            "model_provider",
+            "model_id",
+            "prompt_sha",
+            "taric_version",
+            "decided_at",
+            "source_provenance",
+        }
+        extracted.decision_id = compute_decision_id(
+            domain=domain,
+            input_fields={
+                "field_path": field_path,
+                "user_response": user_response,
+            },
+            result_fields=extracted.model_dump(mode="json", exclude=lineage_fields),
+            model_id=extracted.model_id,
+            prompt_sha=extracted.prompt_sha,
+            content_version=extracted.taric_version,
+            decided_at=extracted.decided_at,
+        )
+        return extracted
 
     async def _convert_to_eur(self, amount: Decimal, currency: str, invoice_date: date) -> Decimal:
         """Convert an amount to EUR using the calculator's currency service."""
@@ -1524,6 +1656,112 @@ class ValuationOrchestrator:
 
         return apportion_costs_for_line(val_input, line_index=line_index)
 
+    def _create_requires_input_result(
+        self,
+        val_input: ValuationInput,
+        missing_information: list[str],
+        reason: str,
+    ) -> ValuationResult:
+        """Create a typed requires-input valuation result.
+
+        Args:
+            val_input: Valuation input that could not be finalised.
+            missing_information: Stable field keys still required.
+            reason: Reviewer-facing blocker reason.
+
+        Returns:
+            Valuation result with finality and blocker fields populated.
+
+        Raises:
+            None.
+        """
+
+        blockers = [reason]
+        for missing in missing_information:
+            if missing not in blockers:
+                blockers.append(missing)
+        return ValuationResult(
+            transaction_value=val_input.base_price,
+            currency=val_input.currency,
+            customs_value=Decimal("0"),
+            valuation_method="Requires More Information",
+            fallback_reason=reason,
+            confidence=ConfidenceLevel.LOW,
+            notes=[reason],
+            is_related_party=val_input.buyer_seller_related,
+            finality="requires_input",
+            missing_information=list(dict.fromkeys(missing_information)),
+            review_required=True,
+            calculation_blockers=blockers,
+        )
+
+    def _create_method_data_required_result(
+        self,
+        val_input: ValuationInput,
+        method_code: str,
+        *,
+        method_b_c_missing_origin: bool,
+    ) -> ValuationResult:
+        """Create a typed requires-input result for Method D or E data.
+
+        Args:
+            val_input: Valuation input that reached the manual-method step.
+            method_code: Next method code, ``D`` or ``E``.
+            method_b_c_missing_origin: Whether Methods B/C skipped because
+                country of origin was missing.
+
+        Returns:
+            Valuation result with ``next_required_method`` populated.
+
+        Raises:
+            ValueError: If an unsupported method code is requested.
+        """
+
+        if method_code not in {"D", "E"}:
+            raise ValueError(f"Unsupported next valuation method: {method_code}")
+        if method_code == "E":
+            fallback_reason = (
+                "Methods A, B, and C did not produce a result. "
+                "Method E (Computed Value) is being applied before Method D "
+                "per your request under UCC Article 74(1). "
+                "Please provide: cost of materials, fabrication cost, "
+                "profit & general expenses, and transport/insurance to the EU border."
+            )
+            missing_key = "method_e_data"
+            notes = ["Method order: E applied before D per declarant request (UCC Art. 74(1))."]
+        else:
+            fallback_reason = (
+                "Methods A, B, and C did not produce a result. "
+                "Method D (Deductive Value) requires additional data: "
+                "EU resale price, commissions, transport within the EU, "
+                "and import duties. Please provide this information "
+                "or type 'skip' to try Method E."
+            )
+            missing_key = "method_d_data"
+            notes = []
+        if method_b_c_missing_origin:
+            notes.append(_MISSING_METHOD_B_C_ORIGIN)
+        return ValuationResult(
+            transaction_value=Decimal("0"),
+            currency=val_input.currency,
+            customs_value=Decimal("0"),
+            valuation_method="Requires More Information",
+            fallback_reason=fallback_reason,
+            confidence=ConfidenceLevel.LOW,
+            notes=notes,
+            finality="requires_input",
+            missing_information=[missing_key],
+            review_required=True,
+            calculation_blockers=[fallback_reason, missing_key],
+            next_required_method="D" if method_code == "D" else "E",
+            source_provenance=list(val_input.source_provenance),
+            model_provider=self._model_provider,
+            model_id=self._model_id,
+            prompt_sha=self._prompt_sha,
+            taric_version=self._taric_version,
+            decided_at=datetime.now(UTC),
+        )
+
     def _create_failure_result(self, reason: str) -> ValuationResult:
         """Create a placeholder result when valuation fails completely."""
         return ValuationResult(
@@ -1533,6 +1771,9 @@ class ValuationOrchestrator:
             valuation_method="Failed",
             fallback_reason=reason,
             notes=[reason],
+            finality="blocked",
+            review_required=True,
+            calculation_blockers=[reason],
         )
 
     def _stamp_result(

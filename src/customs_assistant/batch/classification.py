@@ -9,7 +9,6 @@ from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.models import Item
 from customs_assistant.core.session import CustomsAssistant
 from customs_assistant.core.utils import retry_async
-from customs_assistant.origin.engine import OriginEngine
 
 logger = logging.getLogger(__name__)
 
@@ -100,9 +99,8 @@ class BatchClassifier:
         self.assistant = assistant or CustomsAssistant()
 
     def _get_origin_processor(self) -> OriginBatchProcessor:
-        """Create an OriginBatchProcessor with the app-configured OriginEngine."""
-        engine = OriginEngine()
-        return OriginBatchProcessor(engine)
+        """Create an OriginBatchProcessor using the shared origin service."""
+        return OriginBatchProcessor()
 
     def _get_required_documents(self, preference_eligible: bool, agreement: str) -> list[str]:
         """
@@ -331,26 +329,41 @@ class BatchClassifier:
                 if direct_transport_note not in item.origin_evidence:
                     item.origin_evidence.append(direct_transport_note)
 
-        # Map status to preference eligibility
-        if flow_result.status == "preferential":
+        # Map canonical service eligibility to batch fields.
+        if flow_result.preference_eligible is True:
             item.preference_eligible = True
             item.origin_confidence = ConfidenceLevel.HIGH
-        elif flow_result.status == "non_preferential" or flow_result.status == "no_agreement":
+        elif flow_result.preference_eligible is False:
             item.preference_eligible = False
             item.origin_confidence = ConfidenceLevel.HIGH
         elif flow_result.status == "conditions_not_met":
             item.preference_eligible = False
             item.origin_confidence = ConfidenceLevel.MEDIUM
-        elif flow_result.status == "requires_more_info" or batch_result.missing_information:
+        elif flow_result.finality in {"requires_input", "requires_review", "blocked"} or batch_result.missing_information:
             item.preference_eligible = None  # Cannot determine yet
-            item.origin_confidence = ConfidenceLevel.LOW
+            item.origin_confidence = (
+                ConfidenceLevel.MEDIUM
+                if (
+                    flow_result.finality == "requires_review"
+                    or (
+                        flow_result.non_preferential_result is not None
+                        and flow_result.non_preferential_result.manual_review_required
+                    )
+                )
+                else ConfidenceLevel.LOW
+            )
             item.origin_flow_status = "review_required"
             item.origin_review_required = True
             item.status = ItemStatus.REQUIRES_INPUT
-            if batch_result.missing_information:
+            missing_origin_information = list(dict.fromkeys([
+                *batch_result.missing_information,
+                *flow_result.required_evidence,
+                *flow_result.blocking_reasons,
+            ]))
+            if missing_origin_information:
                 item.clarification_needed = (
                     (item.clarification_needed + "; " if item.clarification_needed else "")
-                    + f"Missing origin data: {', '.join(batch_result.missing_information)}"
+                    + f"Missing origin data: {', '.join(missing_origin_information)}"
                 )
         else:
             # Intermediate statuses (proof_required, consult_offered, conditions_met_need_proof)
@@ -374,6 +387,7 @@ class BatchClassifier:
             item.origin_agreement_version = origin_result.agreement_version
             item.origin_decided_at = origin_result.decided_at
             item.origin_correlation_id = origin_result.correlation_id
+            item.preference_eligible = origin_result.preference_eligible
 
         # Map origin_result details if available
         if flow_result.origin_result:

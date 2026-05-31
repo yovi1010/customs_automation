@@ -12,7 +12,6 @@ from customs_assistant.core.models import (
 )
 from customs_assistant.valuation.calculator import ValuationCalculator
 from customs_assistant.valuation.method_common import (
-    METHOD_AWAITING_D,
     ValuationMethodMetadata,
     create_failure_result,
 )
@@ -56,7 +55,7 @@ class DeductiveValueCalculator:
             deductive_input: EU resale observations and deduction amounts.
 
         Returns:
-            A Method 4 result, a Method 4 awaiting-data sentinel, or failure.
+            A Method 4 result, typed requires-input result, or failure.
 
         Raises:
             None.
@@ -71,13 +70,19 @@ class DeductiveValueCalculator:
                 transaction_value=Decimal("0"),
                 currency=val_input.currency,
                 customs_value=Decimal("0"),
-                valuation_method=METHOD_AWAITING_D,
+                valuation_method="Requires More Information",
                 fallback_reason=selection.reason,
                 confidence=ConfidenceLevel.LOW,
                 notes=[
                     selection.reason,
                     "Method D cannot use a single unqualified retail price; provide an EU resale table.",
                 ],
+                finality="requires_input",
+                missing_information=["method_d_resale_table"],
+                review_required=True,
+                calculation_blockers=[selection.reason, "method_d_resale_table"],
+                next_required_method="D",
+                source_provenance=list(deductive_input.source_provenance),
             )
             self.metadata.apply_to_result(result)
             return result

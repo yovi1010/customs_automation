@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 from collections import Counter
+from datetime import UTC, datetime
 
 from pydantic import ValidationError
 
@@ -27,8 +29,10 @@ from customs_assistant.batch.document_intelligence.signal_dictionaries import (
     normalize_language_codes,
 )
 from customs_assistant.core.config import get_config, get_valuation_config
+from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 from customs_assistant.core.localization import prompt_response_instruction
+from customs_assistant.core.models import EvidenceProvenance
 from customs_assistant.observability import (
     DecisionTelemetry,
     TelemetryStatus,
@@ -423,6 +427,16 @@ class DocumentTriageClassifier:
             needs_human_review=needs_human_review,
             rationale=rationale,
             source="deterministic",
+            source_provenance=[
+                EvidenceProvenance(
+                    source_document=filename,
+                    source_type=source_type,
+                    field_path="document_triage",
+                    excerpt=(evidence[0] if evidence else normalized[:240]),
+                    page_number=page_number,
+                    confidence=confidence,
+                )
+            ],
             detected_languages=detected_languages,
             language_confidence=language_confidence,
             applied_language_packs=applied_language_packs,
@@ -474,7 +488,7 @@ class DocumentTriageClassifier:
         missing_signals = list(decision.missing_signals)
         if text_truncated and "text_truncated_for_llm" not in missing_signals:
             missing_signals.append("text_truncated_for_llm")
-        return decision.model_copy(
+        stamped = decision.model_copy(
             update={
                 "missing_signals": missing_signals,
                 "text_truncated": text_truncated,
@@ -483,6 +497,7 @@ class DocumentTriageClassifier:
                 "needs_human_review": decision.needs_human_review or text_truncated,
             }
         )
+        return self._stamp_llm_decision(stamped, source_text=prompt_text)
 
     def _parse_llm_response(
         self,
@@ -552,6 +567,16 @@ class DocumentTriageClassifier:
                 needs_human_review=needs_human_review,
                 rationale=str(raw.get("rationale") or "")[:500],
                 source="llm",
+                source_provenance=[
+                    EvidenceProvenance(
+                        source_document=filename,
+                        source_type="llm_extraction",
+                        field_path="document_triage",
+                        excerpt=(evidence[0] if evidence else source_text[:240]),
+                        page_number=page_number,
+                        confidence=confidence,
+                    )
+                ],
             )
         except ValidationError as exc:
             logger.warning("Document triage response validation failed: %s", exc)
@@ -566,6 +591,16 @@ class DocumentTriageClassifier:
                 needs_human_review=True,
                 rationale="LLM response could not be validated.",
                 source="llm",
+                source_provenance=[
+                    EvidenceProvenance(
+                        source_document=filename,
+                        source_type="llm_extraction_failed",
+                        field_path="document_triage",
+                        excerpt=source_text[:240],
+                        page_number=page_number,
+                        confidence=0.0,
+                    )
+                ],
             )
 
     def _calibrate_llm_confidence(self, raw_confidence: float) -> float:
@@ -929,6 +964,14 @@ class DocumentTriageClassifier:
                         needs_human_review=decision.needs_human_review,
                         rationale=decision.rationale,
                         source=decision.source,
+                        source_provenance=list(decision.source_provenance),
+                        decision_id=decision.decision_id,
+                        source_decision_ids=[decision.decision_id] if decision.decision_id else [],
+                        model_provider=decision.model_provider,
+                        model_id=decision.model_id,
+                        prompt_sha=decision.prompt_sha,
+                        taric_version=decision.taric_version,
+                        decided_at=decision.decided_at,
                         text_truncated=decision.text_truncated,
                         input_chars_original=decision.input_chars_original,
                         input_chars_sent_to_llm=decision.input_chars_sent_to_llm,
@@ -955,6 +998,8 @@ class DocumentTriageClassifier:
                 current.rationale = " ".join(part for part in (current.rationale, decision.rationale) if part)[:500]
             if decision.source not in current.source.split("+"):
                 current.source = "+".join([current.source, decision.source])
+            current.source_provenance.extend(decision.source_provenance)
+            self._merge_group_lineage(current, decision)
             current.text_truncated = current.text_truncated or decision.text_truncated
             current.input_chars_original += decision.input_chars_original
             current.input_chars_sent_to_llm += decision.input_chars_sent_to_llm
@@ -971,6 +1016,114 @@ class DocumentTriageClassifier:
                 decision.language_confidence,
             )
         return groups
+
+    def _stamp_llm_decision(
+        self,
+        decision: DocumentTriageDecision,
+        *,
+        source_text: str,
+    ) -> DocumentTriageDecision:
+        """Attach model lineage to an accepted LLM triage decision.
+
+        Args:
+            decision: Parsed triage decision.
+            source_text: OCR text sent to the LLM.
+
+        Returns:
+            Decision with audit lineage fields populated.
+
+        Raises:
+            TypeError: If lineage values cannot be deterministically hashed.
+        """
+
+        model_config = get_valuation_config()
+        app_config = get_config()
+        prompt_sha = hashlib.sha256(DOCUMENT_TRIAGE_SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
+        decided_at = datetime.now(UTC)
+        decision_id = compute_decision_id(
+            domain="document-triage",
+            input_fields={
+                "filename": decision.filename,
+                "page_range": decision.page_range,
+                "source_text": source_text,
+            },
+            result_fields={
+                "document_type": decision.document_type,
+                "role": decision.role,
+                "confidence": decision.confidence,
+                "evidence_snippets": decision.evidence_snippets,
+                "missing_signals": decision.missing_signals,
+                "recommended_extraction_profile": decision.recommended_extraction_profile,
+                "needs_human_review": decision.needs_human_review,
+                "rationale": decision.rationale,
+                "text_truncated": decision.text_truncated,
+            },
+            model_id=model_config.model,
+            prompt_sha=prompt_sha,
+            content_version=app_config.taric_version,
+            decided_at=decided_at,
+        )
+        return decision.model_copy(
+            update={
+                "decision_id": decision_id,
+                "model_provider": model_config.provider.value,
+                "model_id": model_config.model,
+                "prompt_sha": prompt_sha,
+                "taric_version": app_config.taric_version,
+                "decided_at": decided_at,
+            }
+        )
+
+    def _merge_group_lineage(
+        self,
+        group: DocumentTriageGroup,
+        decision: DocumentTriageDecision,
+    ) -> None:
+        """Merge page-decision lineage into a grouped triage decision.
+
+        Args:
+            group: Group being accumulated.
+            decision: Page-level decision being merged.
+
+        Returns:
+            None.
+
+        Raises:
+            TypeError: If lineage values cannot be deterministically hashed.
+        """
+
+        if not decision.decision_id:
+            return
+        if decision.decision_id not in group.source_decision_ids:
+            group.source_decision_ids.append(decision.decision_id)
+        if not group.decision_id:
+            group.decision_id = decision.decision_id
+            group.model_provider = decision.model_provider
+            group.model_id = decision.model_id
+            group.prompt_sha = decision.prompt_sha
+            group.taric_version = decision.taric_version
+            group.decided_at = decision.decided_at
+            return
+        group.decided_at = datetime.now(UTC)
+        group.decision_id = compute_decision_id(
+            domain="document-triage-group",
+            input_fields={
+                "filename": group.filename,
+                "page_range": group.page_range,
+                "source_decision_ids": group.source_decision_ids,
+            },
+            result_fields={
+                "document_type": group.document_type,
+                "role": group.role,
+                "confidence": group.confidence,
+                "source": group.source,
+                "needs_human_review": group.needs_human_review,
+            },
+            model_id=group.model_id or decision.model_id,
+            prompt_sha=group.prompt_sha or decision.prompt_sha,
+            content_version=group.taric_version or decision.taric_version,
+            decided_at=group.decided_at,
+        )
 
     def _smooth_grouping_decisions(
         self,

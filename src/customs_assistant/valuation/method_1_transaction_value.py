@@ -327,8 +327,12 @@ class TransactionValueCalculator:
             notes=[
                 reason,
                 f"REQUIRES_MORE_INFO fields: {', '.join(missing_fields)}.",
-                "WARNING: DDP term detected without a complete EU duty/VAT reverse calculation under Art. 72(e). Confidence level is LOW.",
+                "BLOCKED: DDP term detected without a complete EU duty/VAT reverse calculation under Art. 72(e).",
             ],
+            finality="requires_input",
+            missing_information=missing_fields,
+            review_required=True,
+            calculation_blockers=[reason, *missing_fields],
         )
         self.metadata.apply_to_result(result)
         self.audit_builder.attach(

@@ -33,6 +33,7 @@ from customs_assistant.batch.declaration_origin import (
     DeclarationOriginPreferenceStatus,
 )
 from customs_assistant.batch.taric_enrichment import DeclarationTaricEnrichment
+from customs_assistant.valuation.declaration_worksheet import DeclarationValuationReviewerOverride
 from customs_assistant.core.approval import (
     ApprovalActor,
     ApprovalDecision,
@@ -50,7 +51,7 @@ from customs_assistant.core.audit_evidence import (
     AuditSubject,
     build_audit_evidence_pack,
 )
-from customs_assistant.core.models import Citation
+from customs_assistant.core.models import Citation, ReviewerOverride
 
 DECIDED_AT = datetime(2026, 5, 22, 9, 30, tzinfo=UTC)
 
@@ -328,3 +329,81 @@ def test_declaration_export_dossier_carries_unresolved_assumptions() -> None:
     assert "Invoice value is required" in assumption.reason
     assert value_entry.status is DeclarationFieldStatus.BLOCKED
     assert "Invoice value is required" in package.csv_text
+
+
+def test_declaration_export_surfaces_origin_and_valuation_overrides() -> None:
+    """Reviewer overrides are visible in export evidence refs and dossier decisions."""
+
+    line = _line()
+    origin = _origin().model_copy(
+        update={
+            "override_applied": True,
+            "applied_override": ReviewerOverride(
+                override_id="origin-override-1",
+                reviewer_identity="origin.reviewer@example.test",
+                scope="direct_transport_non_manipulation_evidence",
+                justification="Reviewed transport file confirms non-manipulation.",
+                evidence_references=["bill-of-lading:12"],
+                original_decision_id="origin-decision-1",
+                recorded_at=DECIDED_AT,
+            ),
+        }
+    )
+    valuation_override = ReviewerOverride(
+        override_id="valuation-override-1",
+        reviewer_identity="valuation.reviewer@example.test",
+        scope="ddp_pending_reverse_inputs",
+        justification="Reviewed contract confirms DDP price excludes import VAT.",
+        evidence_references=["contract:ddp-clause"],
+        original_decision_id="valuation-decision-1",
+        recorded_at=DECIDED_AT,
+    )
+    line_override = DeclarationValuationReviewerOverride(
+        override_id="line-duty-override",
+        scope="line",
+        field_path="duty_amount_override",
+        value=28.08,
+        line_id="decl-line-001",
+        reason="Specific duty amount reviewed by valuation lead.",
+        reviewer="valuation.reviewer@example.test",
+        decided_at=DECIDED_AT,
+    )
+    valuation = SimpleNamespace(
+        lines=[
+            SimpleNamespace(
+                line_id="decl-line-001",
+                valuation_result=SimpleNamespace(
+                    decision_id="valuation-decision-1",
+                    customs_value=Decimal("1040.00"),
+                    applied_override=valuation_override,
+                ),
+                duty=SimpleNamespace(duty_rate=Decimal("0.027"), duty_amount=Decimal("28.08")),
+                source_references=["invoice.pdf p.1"],
+                reviewer_overrides=[line_override],
+                can_approve=True,
+                review_actions=[],
+            )
+        ],
+        can_approve=True,
+    )
+
+    package = build_declaration_export_package(
+        declaration_id="decl-001",
+        lines=[line],
+        origin_preferences=[origin],
+        valuation_worksheet=valuation,
+    )
+
+    decision_ids = {decision.decision_id for decision in package.evidence_dossier.reviewer_decisions}
+    customs_value_entry = next(entry for entry in package.field_map if entry.source_path == "valuation.approval")
+    document_entry = next(entry for entry in package.field_map if entry.source_path == "line.document_references")
+
+    assert decision_ids >= {
+        "override:origin-override-1",
+        "override:valuation-override-1",
+        "valuation_override:line-duty-override",
+    }
+    assert "override:valuation-override-1" in customs_value_entry.evidence_refs
+    assert "contract:ddp-clause" in customs_value_entry.evidence_refs
+    assert "override:origin-override-1" in document_entry.evidence_refs
+    assert "bill-of-lading:12" in document_entry.evidence_refs

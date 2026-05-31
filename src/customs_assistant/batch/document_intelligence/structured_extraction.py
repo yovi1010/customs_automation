@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 
 from customs_assistant.batch.document_intelligence.models import (
@@ -28,7 +30,8 @@ from customs_assistant.batch.document_intelligence.models import (
     StructuredDocumentExtraction,
 )
 from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
-from customs_assistant.core.config import get_config
+from customs_assistant.core.config import get_config, get_valuation_config
+from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.models import (
@@ -229,6 +232,17 @@ class DocumentObjectExtractionAgent:
                     ocr_text=ocr_text,
                 )
         extraction.validation_issues = issues
+        self._attach_extraction_provenance(
+            extraction,
+            filename=filename,
+            ocr_text=ocr_text[: self.max_chars],
+        )
+        self._stamp_extraction_lineage(
+            extraction,
+            filename=filename,
+            ocr_text=ocr_text[: self.max_chars],
+            schema=review_schema,
+        )
         return extraction
 
     def apply_extraction(
@@ -363,6 +377,152 @@ File: {filename}
 OCR text:
 {ocr_text}
 """
+
+    def _attach_extraction_provenance(
+        self,
+        extraction: SchemaExtractionResult,
+        *,
+        filename: str,
+        ocr_text: str,
+    ) -> None:
+        """Attach source provenance to every LLM-extracted schema value.
+
+        Args:
+            extraction: Parsed schema extraction to annotate.
+            filename: Source document filename.
+            ocr_text: OCR text sent to the LLM.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+
+        extraction.source_provenance = [
+            EvidenceProvenance(
+                source_document=filename,
+                source_type="llm_extraction",
+                field_path="document_schema_extraction",
+                excerpt=ocr_text[:500],
+                confidence=extraction.confidence,
+            )
+        ]
+        for value in [*extraction.fields, *extraction.totals, *extraction.alternatives]:
+            value.source_provenance = [
+                EvidenceProvenance(
+                    source_document=filename,
+                    source_type="llm_extraction",
+                    field_path=value.key,
+                    excerpt=value.source_excerpt[:500],
+                    confidence=value.confidence,
+                )
+            ]
+        for index, item in enumerate(extraction.line_items, start=1):
+            item.source_provenance = [
+                EvidenceProvenance(
+                    source_document=filename,
+                    source_type="llm_extraction",
+                    field_path=f"line_items[{index}]",
+                    excerpt=(item.source_excerpt or item.description)[:500],
+                    confidence=item.confidence,
+                )
+            ]
+
+    def _stamp_extraction_lineage(
+        self,
+        extraction: SchemaExtractionResult,
+        *,
+        filename: str,
+        ocr_text: str,
+        schema: DocumentReviewSchema,
+    ) -> None:
+        """Attach model lineage to an accepted schema extraction.
+
+        Args:
+            extraction: Parsed and validated schema extraction.
+            filename: Source document filename.
+            ocr_text: OCR text sent to the LLM.
+            schema: Review schema used for extraction.
+
+        Returns:
+            None.
+
+        Raises:
+            TypeError: If lineage values cannot be deterministically hashed.
+        """
+
+        model_config = get_valuation_config()
+        app_config = get_config()
+        extraction.model_provider = model_config.provider.value
+        extraction.model_id = model_config.model
+        extraction.prompt_sha = hashlib.sha256(DOCUMENT_OBJECT_EXTRACTION_SYSTEM.encode("utf-8")).hexdigest()[:12]
+        extraction.taric_version = app_config.taric_version
+        extraction.decided_at = datetime.now(UTC)
+        extraction.decision_id = compute_decision_id(
+            domain="schema-extraction",
+            input_fields={
+                "filename": filename,
+                "schema_document_type": schema.document_type,
+                "schema_role": schema.role,
+                "schema_fields": [field.key for field in schema.fields],
+                "schema_line_item_columns": [column.key for column in schema.line_item_columns],
+                "ocr_text": ocr_text,
+            },
+            result_fields={
+                "document_type": extraction.document_type,
+                "role": extraction.role,
+                "fields": [
+                    {
+                        "key": field.key,
+                        "value": field.value,
+                        "confidence": field.confidence,
+                    }
+                    for field in extraction.fields
+                ],
+                "totals": [
+                    {
+                        "key": field.key,
+                        "value": field.value,
+                        "confidence": field.confidence,
+                    }
+                    for field in extraction.totals
+                ],
+                "line_items": [
+                    {
+                        "description": item.description,
+                        "quantity": item.quantity,
+                        "unit": item.unit,
+                        "line_value": item.line_value,
+                        "currency": item.currency,
+                        "confidence": item.confidence,
+                    }
+                    for item in extraction.line_items
+                ],
+                "alternatives": [
+                    {
+                        "key": field.key,
+                        "value": field.value,
+                        "confidence": field.confidence,
+                    }
+                    for field in extraction.alternatives
+                ],
+                "validation_issues": [
+                    {
+                        "field_key": issue.field_key,
+                        "message": issue.message,
+                        "severity": issue.severity,
+                        "line_index": issue.line_index,
+                    }
+                    for issue in extraction.validation_issues
+                ],
+                "confidence": extraction.confidence,
+            },
+            model_id=extraction.model_id,
+            prompt_sha=extraction.prompt_sha,
+            content_version=extraction.taric_version,
+            decided_at=extraction.decided_at,
+        )
 
     async def _repair_extraction(
         self,

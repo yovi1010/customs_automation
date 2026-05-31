@@ -329,6 +329,7 @@ class TestAuditStepRecordsMethod:
             currency="EUR",
             invoice_date=date_type(2025, 1, 15),
             incoterm="CIF",
+            incoterm_named_place="Rotterdam",
             additions=Additions(
                 transport_to_border=Decimal("600"),
                 insurance=Decimal("200"),

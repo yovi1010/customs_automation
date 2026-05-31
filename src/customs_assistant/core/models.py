@@ -15,6 +15,7 @@ The `ValuationOrchestrator` manages this flow, converting `InvoiceAnalysis` -> `
 and generating a final `ValuationResult`.
 """
 
+import warnings
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
@@ -314,6 +315,20 @@ class Citation(BaseModel):
 
 CustomsMetadataValue: TypeAlias = str | int | float | bool | None | list[object] | dict[str, object]
 ReviewSeverity: TypeAlias = Literal["info", "warning", "review_required", "blocked"]
+DecisionFinality: TypeAlias = Literal[
+    "final",
+    "requires_input",
+    "requires_review",
+    "blocked",
+    "provisional",
+]
+ReviewerOverrideScope: TypeAlias = Literal[
+    "annex_22_01_list_rule_required",
+    "partial_agreement_corpus_coverage",
+    "llm_only_preferential_psr",
+    "ddp_pending_reverse_inputs",
+    "direct_transport_non_manipulation_evidence",
+]
 ReviewFieldKey: TypeAlias = Literal[
     "manufacturer",
     "additional_taric_code",
@@ -423,6 +438,36 @@ class EvidenceFact(BaseModel):
     material: bool = False
     requires_confirmation: bool = False
     notes: str = ""
+
+
+class ReviewerOverride(BaseModel):
+    """Auditable human override for closed-list review blockers.
+
+    Args:
+        override_id: Stable override identifier.
+        reviewer_identity: Human reviewer identity or account reference.
+        scope: Closed-list blocker scope being overridden.
+        justification: Reviewer-supplied policy/legal justification.
+        evidence_references: Evidence references supporting the override.
+        recorded_at: Timestamp when the override was recorded.
+        expiry: Optional expiry timestamp; ``None`` means one-shot for this decision.
+        original_decision_id: Decision id that produced the overridden blocker.
+
+    Returns:
+        A validated reviewer override contract.
+
+    Raises:
+        pydantic.ValidationError: If required fields or scope are invalid.
+    """
+
+    override_id: str
+    reviewer_identity: str
+    scope: ReviewerOverrideScope
+    justification: str
+    evidence_references: list[str] = Field(default_factory=list)
+    recorded_at: datetime = Field(default_factory=datetime.now)
+    expiry: datetime | None = None
+    original_decision_id: str = ""
 
 
 class EvidenceConflict(BaseModel):
@@ -819,6 +864,7 @@ class LLMProvider(StrEnum):
     DEEPSEEK = "deepseek"
     ANTHROPIC = "anthropic"
     GOOGLE = "google"
+    NVIDIA = "nvidia"
     MOCK = "mock"
     OLLAMA = "ollama"
 
@@ -1336,6 +1382,38 @@ class OriginResult(BaseModel):
         default=None,
         description="Reviewable origin evidence checklist rendered in chat/batch surfaces.",
     )
+    preference_eligible: bool | None = Field(
+        default=None,
+        description="Production eligibility for preferential duty after proof, transport, and review gates.",
+    )
+    finality: DecisionFinality | None = Field(
+        default=None,
+        description="Whether the origin decision is final or blocked by missing/review-required evidence.",
+    )
+    blocking_reasons: list[str] = Field(
+        default_factory=list,
+        description="Structured reasons preventing a final origin decision.",
+    )
+    required_evidence: list[str] = Field(
+        default_factory=list,
+        description="Evidence keys required before preferential or filing-ready origin can be final.",
+    )
+    legal_basis: list[str] = Field(
+        default_factory=list,
+        description="Machine-readable legal or derivation basis flags for the origin decision.",
+    )
+    source_provenance: list[EvidenceProvenance] = Field(
+        default_factory=list,
+        description="Fact provenance used to apply confidence caps and audit evidence.",
+    )
+    override_applied: bool = Field(
+        default=False,
+        description="Whether a reviewer override was applied to this origin decision.",
+    )
+    applied_override: ReviewerOverride | None = Field(
+        default=None,
+        description="Reviewer override used to finalise an otherwise blocked/review-required origin decision.",
+    )
 
     # Warnings and disclaimers
     warnings: list[str] = Field(default_factory=list)
@@ -1356,17 +1434,35 @@ class OriginResult(BaseModel):
 
     @computed_field  # type: ignore[misc]
     @property
-    def qualifies_preferential(self) -> bool | None:
-        """Backward-compat mapping of tri-state status to Optional[bool].
+    def is_final_preferential(self) -> bool | None:
+        """Return production-safe preferential eligibility.
 
-        Used by batch processing, conversation, UI rendering, and response
-        formatter code that predates ORIG-002.
+        Service-produced results populate ``preference_eligible`` and
+        ``finality``.  Raw legacy engine results without those fields retain
+        the historical tri-state mapping for compatibility.
         """
+        if self.preference_eligible is not None:
+            return self.preference_eligible if self.finality == "final" else None
+        if self.finality is not None and self.finality != "final":
+            return None
         if self.status == "likely_qualifies":
             return True
         if self.status == "likely_does_not_qualify":
             return False
         return None  # requires_more_info
+
+    @computed_field  # type: ignore[misc]
+    @property
+    def qualifies_preferential(self) -> bool | None:
+        """Deprecated compatibility alias for ``is_final_preferential``."""
+
+        warnings.warn(
+            "OriginResult.qualifies_preferential is deprecated; use "
+            "OriginResult.is_final_preferential instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.is_final_preferential
 
 
 # ============================================================================
@@ -1460,6 +1556,20 @@ class OriginFlowResult(BaseModel):
         default=None,
         description="Reviewable origin evidence checklist for the current workflow result.",
     )
+    preference_eligible: bool | None = Field(
+        default=None,
+        description="Production preferential-duty eligibility after finality gates.",
+    )
+    finality: DecisionFinality | None = Field(
+        default=None,
+        description="Whether the workflow result is final, requires input, or requires review.",
+    )
+    blocking_reasons: list[str] = Field(default_factory=list)
+    required_evidence: list[str] = Field(default_factory=list)
+    legal_basis: list[str] = Field(default_factory=list)
+    override_applied: bool = False
+    applied_override: ReviewerOverride | None = None
+    decision_id: str = Field(default="", description="Decision id used for one-shot reviewer overrides.")
 
 
 class NonPreferentialResult(BaseModel):
@@ -1493,6 +1603,12 @@ class NonPreferentialResult(BaseModel):
         default=None,
         description="Reviewer-facing warning about possible non-preferential origin certificate requirements.",
     )
+    decision_id: str = Field(default="", description="Stable audit decision identifier")
+    model_provider: str = Field(default="", description="LLM provider used for non-preferential origin")
+    model_id: str = Field(default="", description="LLM model identifier used for non-preferential origin")
+    prompt_sha: str = Field(default="", description="SHA-256[:12] of the non-preferential origin prompt")
+    taric_version: str = Field(default="", description="TARIC dataset version date")
+    decided_at: datetime = Field(default_factory=datetime.now, description="Timestamp of origin assessment")
 
 
 # ============================================================================
@@ -2156,6 +2272,209 @@ class ValuationCascadeReview(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+class LineItemApportionment(BaseModel):
+    """Per-line share of apportioned auxiliary costs.
+
+    Args:
+        gross_weight: Gross weight used for weight-based apportionment.
+        line_value: Invoice line value used for value-based apportionment.
+
+    Returns:
+        A validated apportionment record.
+
+    Raises:
+        pydantic.ValidationError: If decimal fields are invalid.
+    """
+
+    gross_weight: Decimal | None = None
+    line_value: Decimal | None = None
+
+
+class Additions(BaseModel):
+    """Costs added to the price actually paid or payable under UCC Article 71.
+
+    Args:
+        transport_to_border: Freight to the EU border.
+        insurance: Insurance to the EU border.
+        loading_charges: Loading and handling charges.
+        commissions: Commission amounts other than buying commissions.
+        brokerage_fees: Brokerage fees.
+        selling_commissions: Selling commissions.
+        packaging: Packaging costs.
+        assists: Buyer-provided assists.
+        royalties: Royalties and licence fees.
+        resale_proceeds: Proceeds accruing to the seller.
+
+    Returns:
+        A validated additions contract.
+
+    Raises:
+        pydantic.ValidationError: If a value is negative.
+    """
+
+    transport_to_border: Decimal = Field(default=Decimal(0), ge=0)
+    insurance: Decimal = Field(default=Decimal(0), ge=0)
+    loading_charges: Decimal = Field(default=Decimal(0), ge=0)
+    commissions: Decimal = Field(default=Decimal(0), ge=0)
+    brokerage_fees: Decimal = Field(default=Decimal(0), ge=0)
+    selling_commissions: Decimal = Field(default=Decimal(0), ge=0)
+    packaging: Decimal = Field(default=Decimal(0), ge=0)
+    assists: Decimal = Field(default=Decimal(0), ge=0)
+    royalties: Decimal = Field(default=Decimal(0), ge=0)
+    resale_proceeds: Decimal = Field(default=Decimal(0), ge=0)
+
+
+class Deductions(BaseModel):
+    """Costs deducted from the price actually paid or payable under UCC Article 72.
+
+    Args:
+        transport_internal_eu: Freight after EU entry.
+        installation_costs: Post-import installation costs.
+        interest_charges: Separately stated interest.
+        buying_commissions: Buying commissions.
+        eu_duties_taxes: EU import duties and taxes included in the invoice price.
+
+    Returns:
+        A validated deductions contract.
+
+    Raises:
+        pydantic.ValidationError: If a value is negative.
+    """
+
+    transport_internal_eu: Decimal = Field(default=Decimal(0), ge=0)
+    installation_costs: Decimal = Field(default=Decimal(0), ge=0)
+    interest_charges: Decimal = Field(default=Decimal(0), ge=0)
+    buying_commissions: Decimal = Field(default=Decimal(0), ge=0)
+    eu_duties_taxes: Decimal = Field(default=Decimal(0), ge=0)
+
+
+class ProvisionalValuation(BaseModel):
+    """UCC Article 73 provisional customs valuation marker.
+
+    Args:
+        reason: Why the customs value is provisional.
+        expected_adjustment_type: Expected future adjustment category.
+        estimated_value_min: Lower bound for expected final customs value.
+        estimated_value_max: Upper bound for expected final customs value.
+        currency: Currency for the estimated range.
+        follow_up_date: Deadline or expected follow-up date.
+        guarantee_required: Whether a guarantee/security is expected.
+        guarantee_amount: Estimated guarantee/security amount.
+        supporting_evidence: Evidence references supporting the provisional mark.
+        reviewer_confirmed: Whether a reviewer confirmed provisional treatment.
+
+    Returns:
+        A validated provisional valuation marker.
+
+    Raises:
+        ValueError: If the estimated max is below the min.
+    """
+
+    reason: str
+    expected_adjustment_type: Literal[
+        "royalty",
+        "true_up",
+        "post_import_adjustment",
+        "transfer_pricing",
+        "unknown",
+    ] = "unknown"
+    estimated_value_min: Decimal | None = Field(default=None, ge=0)
+    estimated_value_max: Decimal | None = Field(default=None, ge=0)
+    currency: str = "EUR"
+    follow_up_date: date | None = None
+    guarantee_required: bool = False
+    guarantee_amount: Decimal | None = Field(default=None, ge=0)
+    supporting_evidence: list[str] = Field(default_factory=list)
+    reviewer_confirmed: bool = False
+
+    @model_validator(mode="after")
+    def _validate_range(self) -> Self:
+        """Validate the provisional value range."""
+        if (
+            self.estimated_value_min is not None
+            and self.estimated_value_max is not None
+            and self.estimated_value_max < self.estimated_value_min
+        ):
+            raise ValueError("estimated_value_max cannot be below estimated_value_min")
+        return self
+
+
+class ValuationInput(BaseModel):
+    """Canonical input data for customs valuation calculation.
+
+    Args:
+        base_price: Invoice price actually paid or payable.
+        currency: Invoice currency.
+        invoice_date: Invoice date for currency and duty lookup.
+        incoterm: Contract Incoterm.
+        incoterm_named_place: Named place associated with the Incoterm.
+        incoterms_version: Incoterms version, if known.
+        quantity: Item quantity.
+        unit: Item unit of measure.
+        freight_to_eu_border: Freight to EU border when separately evidenced.
+        freight_internal_eu: Freight after EU entry when separately evidenced.
+        freight_split_detected: Whether freight is split by route leg.
+        insurance_cost: Actual insurance cost.
+        additions: Article 71 additions.
+        deductions: Article 72 deductions.
+        buyer_seller_related: Whether buyer and seller are related.
+        relationship_justified: Whether related-party price acceptability is justified.
+        manual_customs_value: Reviewer-entered customs value.
+        manual_method_details: Reviewer-entered method detail.
+        provisional_valuation: Optional provisional valuation marker.
+        reverse_d_e: Whether Method E is applied before Method D.
+        ddp_deduction_pending: Whether DDP duty/tax exclusion facts are incomplete.
+        warnings: Non-blocking reviewer warnings.
+        calculation_blockers: Structured blockers preventing final valuation.
+
+    Returns:
+        A validated canonical valuation input.
+
+    Raises:
+        pydantic.ValidationError: If required fields or values are invalid.
+    """
+
+    base_price: Decimal = Field(ge=0)
+    currency: str
+    invoice_date: date
+    incoterm: str | None = None
+    incoterm_named_place: str | None = None
+    incoterms_version: Literal["2010", "2020"] | None = None
+    incoterms_version_review_required: bool = False
+    quantity: Decimal | None = None
+    unit: str | None = None
+    freight_to_eu_border: Decimal | None = None
+    freight_internal_eu: Decimal | None = None
+    freight_split_detected: bool = False
+    insurance_cost: Decimal | None = None
+    insurance_estimated: bool = False
+    additions: Additions = Field(default_factory=Additions)
+    deductions: Deductions = Field(default_factory=Deductions)
+    buyer_seller_related: bool = False
+    relationship_justified: bool = False
+    manual_customs_value: Decimal | None = None
+    manual_method_details: str | None = None
+    provisional_valuation: ProvisionalValuation | None = None
+    reverse_d_e: bool = Field(default=False, description="If True, apply Method E before Method D per UCC Art. 74(1)")
+    ddp_deduction_pending: bool = Field(
+        default=False, description="True if DDP incoterm detected and eu_duties_taxes deduction is missing."
+    )
+    ddp_price_includes_import_vat: bool | None = Field(
+        default=None,
+        description="For DDP, whether the invoice price is confirmed to include import VAT.",
+    )
+    import_vat_rate: Decimal | None = Field(default=None, ge=0, le=100)
+    ddp_duty_rate: Decimal | None = Field(default=None, ge=0, le=100)
+    commercial_level: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+    calculation_blockers: list[str] = Field(default_factory=list)
+    requires_human_review: bool = False
+    invoice_date_user_supplied: bool = False
+    line_items: list[LineItemApportionment] | None = None
+    apportionment_method: str | None = None
+    source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
+
+
 class ValuationCondition(BaseModel):
     """A single valuation condition check (Art. 71 UCC).
 
@@ -2387,6 +2706,38 @@ class ValuationResult(BaseModel):
     confidence: ConfidenceLevel | None = None
     notes: list[str] = Field(default_factory=list)
     is_related_party: bool = False
+    finality: DecisionFinality | None = Field(
+        default=None,
+        description="Whether valuation is final, blocked, review-required, or awaiting input.",
+    )
+    missing_information: list[str] = Field(
+        default_factory=list,
+        description="Canonical facts still needed before the valuation can be final.",
+    )
+    review_required: bool = Field(
+        default=False,
+        description="Whether a human reviewer must inspect this valuation before filing.",
+    )
+    calculation_blockers: list[str] = Field(
+        default_factory=list,
+        description="Structured blockers preventing final customs value or landed-cost calculation.",
+    )
+    next_required_method: Literal["D", "E"] | None = Field(
+        default=None,
+        description="Next valuation method data required before the cascade can continue.",
+    )
+    source_provenance: list[EvidenceProvenance] = Field(
+        default_factory=list,
+        description="Source provenance for facts used in valuation.",
+    )
+    override_applied: bool = Field(
+        default=False,
+        description="Whether a reviewer override was applied to this valuation decision.",
+    )
+    applied_override: ReviewerOverride | None = Field(
+        default=None,
+        description="Reviewer override used to finalise an otherwise blocked valuation.",
+    )
 
     # Duty and landed cost
     duty_rate: Decimal | None = None
@@ -2455,6 +2806,13 @@ class InvoiceAnalysis(BaseModel):
     commercial_level: str | None = None
     manual_customs_value: Decimal | None = None
     manual_method_details: str | None = None
+    source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    decision_id: str = Field(default="", description="Stable audit decision identifier")
+    model_provider: str = Field(default="", description="LLM provider used for extraction")
+    model_id: str = Field(default="", description="LLM model identifier used for extraction")
+    prompt_sha: str = Field(default="", description="SHA-256[:12] of the extraction system prompt")
+    taric_version: str = Field(default="", description="TARIC dataset version date")
+    decided_at: datetime = Field(default_factory=datetime.now, description="Timestamp of extraction decision")
     confidence: ConfidenceLevel
 
 

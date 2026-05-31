@@ -1,5 +1,6 @@
 import os
 import sys
+from datetime import date
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -13,7 +14,7 @@ with patch("customs_assistant.classification.classifier.TARICClassifier"), \
      patch("customs_assistant.origin.engine.OriginEngine"), \
      patch("customs_assistant.valuation.orchestrator.ValuationOrchestrator"):
 
-    from customs_assistant.core.models import ValuationResult
+    from customs_assistant.core.models import ConfidenceLevel, InvoiceAnalysis, ValuationResult
     from customs_assistant.core.session import CustomsAssistant, SessionStage
 
 @pytest.mark.asyncio
@@ -25,14 +26,16 @@ async def test_session_date_import_fix():
 
     with patch("customs_assistant.core.session.TARICClassifier"), \
          patch("customs_assistant.core.session.ECJSearchEngine"), \
-         patch("customs_assistant.core.session.OriginEngine"), \
-         patch("customs_assistant.core.session.ValuationOrchestrator") as MockOrch:
+         patch("customs_assistant.core.session.OriginService") as MockOriginService, \
+         patch("customs_assistant.core.session.ValuationService") as MockValuationService:
 
-        mock_orch_instance = MockOrch.return_value
-        mock_orch_instance.calculate = AsyncMock()
+        MockOriginService.return_value.engine = MagicMock()
+        mock_valuation_service = MockValuationService.return_value
+        mock_valuation_service.orchestrator = MagicMock()
+        mock_valuation_service.try_parse_date.return_value = date(2026, 5, 26)
 
         # Return a valid Pydantic model to satisfy validation later
-        mock_orch_instance.calculate.return_value = ValuationResult(
+        mock_valuation_service.calculate = AsyncMock(return_value=ValuationResult(
             transaction_value=100.0,
             currency="EUR",
             customs_value=100.0,
@@ -41,7 +44,7 @@ async def test_session_date_import_fix():
             duty_amount=0.0,
             total_landed_cost=100.0,
             notes=[]
-        )
+        ))
 
         assistant = CustomsAssistant()
         session_id = assistant.create_session()
@@ -56,6 +59,13 @@ async def test_session_date_import_fix():
         # Populate context to avoid other errors
         session.conversation_context.invoice_value = 1000.0
         session.conversation_context.currency = "EUR"
+        session.invoice_analysis = InvoiceAnalysis(
+            base_price=1000,
+            currency="EUR",
+            invoice_date="2026-05-26",
+            incoterm="DAP",
+            confidence=ConfidenceLevel.HIGH,
+        )
 
         # This call triggers date.today() internally if val_input is None
         try:

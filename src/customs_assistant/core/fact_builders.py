@@ -1,0 +1,327 @@
+"""Canonical fact builders for origin and valuation workflows."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from customs_assistant.core.models import (
+    Additions,
+    Deductions,
+    EvidenceProvenance,
+    InvoiceAnalysis,
+    OriginEvidenceBundle,
+    OriginRequest,
+    ValuationInput,
+)
+
+FREIGHT_ADDITION_KEYS: set[str] = {
+    "transport_to_border",
+    "freight_to_eu_border",
+    "freight_cost",
+    "freight",
+    "transport",
+    "transport_cost",
+}
+
+
+class OriginCanonicalFacts(BaseModel):
+    """Canonical origin facts collected by Chat, Batch, or declarations.
+
+    Args:
+        trade_direction: Import/export direction.
+        hs_code: Product HS/TARIC code.
+        partner_country: FTA partner, source, or destination country.
+        agreement_slug: Selected trade-agreement slug.
+        proof_of_origin_available: Whether proof is available.
+        proof_of_origin_type: Proof type, if available.
+        manufacturing_description: Manufacturing or processing facts.
+        bom_provided: Structured or text BOM facts.
+        input_hs_codes: Non-originating input HS codes.
+        exw_price: EXW value for origin thresholds.
+        consult_if_no_proof: Whether to consult alternatives when no proof exists.
+        direct_transport: Direct transport/non-alteration evidence state.
+        evidence: Structured origin evidence bundle.
+        language: Language code.
+
+    Returns:
+        Validated canonical origin fact set.
+
+    Raises:
+        pydantic.ValidationError: If fields are invalid.
+    """
+
+    trade_direction: Literal["import", "export"] = "import"
+    hs_code: str
+    partner_country: str = ""
+    agreement_slug: str | None = None
+    proof_of_origin_available: bool | None = None
+    proof_of_origin_type: str | None = None
+    manufacturing_description: str | None = None
+    bom_provided: dict[str, object] | str | None = None
+    input_hs_codes: list[str] | None = None
+    exw_price: Decimal | None = None
+    consult_if_no_proof: bool | None = None
+    direct_transport: bool | None = None
+    evidence: OriginEvidenceBundle = Field(default_factory=OriginEvidenceBundle)
+    language: str = "en"
+
+    def to_request(self) -> OriginRequest:
+        """Build a canonical ``OriginRequest``.
+
+        Args:
+            None.
+
+        Returns:
+            Origin request for the shared origin service.
+
+        Raises:
+            pydantic.ValidationError: If request fields are invalid.
+        """
+
+        bom_provided = {"bom": self.bom_provided} if isinstance(self.bom_provided, str) else self.bom_provided
+        return OriginRequest(
+            trade_direction=self.trade_direction,
+            hs_code=self.hs_code,
+            partner_country=self.partner_country,
+            agreement_slug=self.agreement_slug,
+            proof_of_origin_available=self.proof_of_origin_available,
+            proof_of_origin_type=self.proof_of_origin_type,
+            manufacturing_description=self.manufacturing_description,
+            bom_provided=bom_provided,
+            input_hs_codes=self.input_hs_codes,
+            exw_price=self.exw_price,
+            consult_if_no_proof=self.consult_if_no_proof,
+            direct_transport=self.direct_transport,
+            evidence=self.evidence,
+            language=self.language,
+        )
+
+
+class ValuationCanonicalFacts(BaseModel):
+    """Canonical valuation facts collected by Chat or Batch.
+
+    Args:
+        base_price: Invoice price actually paid or payable.
+        currency: Invoice currency.
+        invoice_date: Invoice date for currency and duty lookup.
+        incoterm: Incoterm code.
+        incoterm_named_place: Named place for Incoterm treatment.
+        quantity: Item quantity.
+        unit: Item unit.
+        freight_to_eu_border: Freight to EU border.
+        freight_internal_eu: Freight after EU entry.
+        freight_split_detected: Whether freight is split by route leg.
+        insurance_cost: Insurance cost.
+        additions: Article 71 additions.
+        deductions: Article 72 deductions.
+        buyer_seller_related: Whether buyer and seller are related.
+        relationship_justified: Whether related-party price is justified.
+        commercial_level: Commercial-level fact for Method B/C comparators.
+        manual_customs_value: Reviewer-entered customs value.
+        manual_method_details: Reviewer-entered method details.
+        reverse_d_e: Whether Method E is applied before Method D.
+        ddp_price_includes_import_vat: Whether a DDP price includes import VAT.
+        import_vat_rate: Import VAT rate for DDP reverse calculation.
+        ddp_duty_rate: Reviewer-supplied ad valorem duty rate for DDP reverse calculation.
+        requires_human_review: Whether facts came from manual repair.
+        source_provenance: Structured source provenance for facts.
+
+    Returns:
+        Validated canonical valuation fact set.
+
+    Raises:
+        pydantic.ValidationError: If fields are invalid.
+    """
+
+    base_price: Decimal
+    currency: str
+    invoice_date: date
+    incoterm: str | None = None
+    incoterm_named_place: str | None = None
+    quantity: Decimal | None = None
+    unit: str | None = None
+    freight_to_eu_border: Decimal | None = None
+    freight_internal_eu: Decimal | None = None
+    freight_split_detected: bool = False
+    insurance_cost: Decimal | None = None
+    additions: Additions = Field(default_factory=Additions)
+    deductions: Deductions = Field(default_factory=Deductions)
+    buyer_seller_related: bool = False
+    relationship_justified: bool = False
+    commercial_level: str | None = None
+    manual_customs_value: Decimal | None = None
+    manual_method_details: str | None = None
+    reverse_d_e: bool = False
+    ddp_price_includes_import_vat: bool | None = None
+    import_vat_rate: Decimal | None = Field(default=None, ge=0, le=100)
+    ddp_duty_rate: Decimal | None = Field(default=None, ge=0, le=100)
+    requires_human_review: bool = False
+    source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
+
+    @classmethod
+    def from_invoice_analysis(cls, analysis: InvoiceAnalysis) -> "ValuationCanonicalFacts":
+        """Build canonical facts from invoice analysis.
+
+        Args:
+            analysis: Invoice analysis from extraction or user correction.
+
+        Returns:
+            Canonical valuation facts.
+
+        Raises:
+            ValueError: If structural invoice facts are missing.
+        """
+
+        invoice_date = parse_valuation_date(analysis.invoice_date)
+        if invoice_date is None:
+            raise ValueError(
+                "BLOCKED: Invoice date could not be determined. "
+                "Please provide the invoice date (YYYY-MM-DD)."
+            )
+        if analysis.base_price is None or float(analysis.base_price) <= 0:
+            raise ValueError(
+                "BLOCKED: Invoice base price could not be determined from the document. "
+                "Please provide the total invoice value manually."
+            )
+        if not analysis.currency:
+            raise ValueError(
+                "BLOCKED: Invoice currency could not be determined from the document. "
+                "Please provide the invoice currency."
+            )
+
+        additions, freight_to_eu_border, insurance_cost = _addition_facts(analysis.detected_additions)
+        deductions = _deduction_facts(analysis.detected_deductions)
+
+        return cls(
+            base_price=Decimal(str(analysis.base_price)),
+            currency=analysis.currency,
+            invoice_date=invoice_date,
+            incoterm=analysis.incoterm,
+            incoterm_named_place=analysis.incoterm_named_place,
+            freight_to_eu_border=freight_to_eu_border,
+            quantity=Decimal(str(analysis.quantity)) if analysis.quantity else None,
+            unit=analysis.unit,
+            insurance_cost=insurance_cost,
+            additions=additions,
+            deductions=deductions,
+            buyer_seller_related=analysis.is_related_party or False,
+            commercial_level=analysis.commercial_level,
+            manual_customs_value=analysis.manual_customs_value,
+            manual_method_details=analysis.manual_method_details,
+            source_provenance=list(analysis.source_provenance)
+            or [
+                EvidenceProvenance(
+                    source_type="llm_extraction",
+                    field_path="invoice_analysis",
+                    excerpt="Invoice facts extracted from user-provided invoice text.",
+                    confidence=0.75,
+                )
+            ],
+        )
+
+    def to_input(self) -> ValuationInput:
+        """Build a canonical ``ValuationInput``.
+
+        Args:
+            None.
+
+        Returns:
+            Valuation input for the shared valuation service.
+
+        Raises:
+            pydantic.ValidationError: If input fields are invalid.
+        """
+
+        return ValuationInput(
+            base_price=self.base_price,
+            currency=self.currency,
+            invoice_date=self.invoice_date,
+            incoterm=self.incoterm,
+            incoterm_named_place=self.incoterm_named_place,
+            quantity=self.quantity,
+            unit=self.unit,
+            freight_to_eu_border=self.freight_to_eu_border,
+            freight_internal_eu=self.freight_internal_eu,
+            freight_split_detected=self.freight_split_detected,
+            insurance_cost=self.insurance_cost,
+            additions=self.additions,
+            deductions=self.deductions,
+            buyer_seller_related=self.buyer_seller_related,
+            relationship_justified=self.relationship_justified,
+            commercial_level=self.commercial_level,
+            manual_customs_value=self.manual_customs_value,
+            manual_method_details=self.manual_method_details,
+            reverse_d_e=self.reverse_d_e,
+            ddp_price_includes_import_vat=self.ddp_price_includes_import_vat,
+            import_vat_rate=self.import_vat_rate,
+            ddp_duty_rate=self.ddp_duty_rate,
+            requires_human_review=self.requires_human_review,
+            source_provenance=list(self.source_provenance),
+        )
+
+
+def parse_valuation_date(value: object) -> date | None:
+    """Parse common invoice-date text into a date.
+
+    Args:
+        value: Date object or date-like string.
+
+    Returns:
+        Parsed date, or None when parsing fails.
+
+    Raises:
+        None.
+    """
+
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d", "%d.%m.%Y"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _addition_facts(values: dict[str, float]) -> tuple[Additions, Decimal | None, Decimal | None]:
+    additions = Additions()
+    freight_to_eu_border: Decimal | None = None
+    insurance_cost: Decimal | None = None
+    for key, value in values.items():
+        if value is None:
+            continue
+        normalized = _normalize_key(key)
+        if normalized in FREIGHT_ADDITION_KEYS:
+            freight_to_eu_border = Decimal(str(value))
+        elif normalized == "insurance":
+            insurance_cost = Decimal(str(value))
+        elif hasattr(additions, normalized):
+            setattr(additions, normalized, Decimal(str(value)))
+    return additions, freight_to_eu_border, insurance_cost
+
+
+def _deduction_facts(values: dict[str, float]) -> Deductions:
+    deductions = Deductions()
+    for key, value in values.items():
+        if value is None:
+            continue
+        normalized = _normalize_key(key)
+        if hasattr(deductions, normalized):
+            setattr(deductions, normalized, Decimal(str(value)))
+    return deductions
+
+
+def _normalize_key(value: str) -> str:
+    return value.lower().replace(" ", "_").replace("-", "_")

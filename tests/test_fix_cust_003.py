@@ -10,12 +10,14 @@ from customs_assistant.core.models import ClassificationResult, ConfidenceLevel
 async def test_item_taric_code_populated():
     with patch('customs_assistant.core.session.TARICClassifier') as MockClassifier, \
          patch('customs_assistant.core.session.ECJSearchEngine') as MockECJ, \
-         patch('customs_assistant.core.session.OriginEngine') as MockOrigin, \
-         patch('customs_assistant.core.session.ValuationOrchestrator') as MockValuation:
+         patch('customs_assistant.core.session.OriginService') as MockOriginService, \
+         patch('customs_assistant.core.session.ValuationService') as MockValuationService:
 
         # Configure mocks
         mock_classifier_instance = MockClassifier.return_value
         mock_ecj_instance = MockECJ.return_value
+        MockOriginService.return_value.engine = AsyncMock()
+        MockValuationService.return_value.orchestrator = AsyncMock()
 
         mock_classifier_instance.classify = AsyncMock(return_value=ClassificationResult(
             taric_code="8471300000",

@@ -3,7 +3,6 @@ import hashlib
 import json
 import logging
 import re
-from datetime import date
 from decimal import Decimal
 
 from customs_assistant.core.models import (
@@ -11,6 +10,7 @@ from customs_assistant.core.models import (
     ClassificationResult,
     ClassificationTurnIntent,
     ConfidenceLevel,
+    EvidenceProvenance,
     InvoiceAnalysis,
     Item,
     OriginEvidence,
@@ -30,11 +30,12 @@ from customs_assistant.core.models import (
     ValuationResult,
     ValuationSubStage,
 )
+from customs_assistant.core.fact_builders import OriginCanonicalFacts, ValuationCanonicalFacts
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.localization import prompt_response_instruction
+from customs_assistant.core.services import OriginService, ValuationService
 from customs_assistant.valuation.cascade_review import attach_valuation_cascade_review
 from customs_assistant.valuation.models import TransferPricingRequiredError, ValuationInput
-from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E
 
 logger = logging.getLogger(__name__)
 
@@ -357,8 +358,9 @@ class OriginConversationHandler:
     accumulates answers across turns.
     """
 
-    def __init__(self, origin_engine):
+    def __init__(self, origin_engine, origin_service: OriginService | None = None):
         self.origin_engine = origin_engine
+        self.origin_service = origin_service or origin_engine
 
     async def handle_turn(
         self,
@@ -385,7 +387,7 @@ class OriginConversationHandler:
             changed_fields = self._apply_origin_correction(session, message)
             if changed_fields:
                 request = self._build_origin_request(session)
-                flow_result: OriginFlowResult = await self.origin_engine.determine_origin(
+                flow_result: OriginFlowResult = await self.origin_service.determine_origin(
                     request
                 )
                 response = self._map_result_to_response(session, flow_result)
@@ -450,7 +452,7 @@ class OriginConversationHandler:
         request = self._build_origin_request(session)
 
         # Call the engine
-        flow_result: OriginFlowResult = await self.origin_engine.determine_origin(
+        flow_result: OriginFlowResult = await self.origin_service.determine_origin(
             request
         )
 
@@ -1018,7 +1020,7 @@ class OriginConversationHandler:
         ctx = session.conversation_context
         hs_code = self._get_origin_hs_code(session)
 
-        return OriginRequest(
+        return OriginCanonicalFacts(
             trade_direction=ctx.trade_direction or "import",
             hs_code=hs_code,
             partner_country=ctx.source_country or ctx.target_market or "",
@@ -1034,7 +1036,7 @@ class OriginConversationHandler:
             consult_if_no_proof=ctx.consult_if_no_proof,
             direct_transport=ctx.direct_transport,  # MVP-205
             language=session.language,  # ORIG-018: Pass session language
-        )
+        ).to_request()
 
     def _map_result_to_response(
         self,
@@ -1169,6 +1171,12 @@ class OriginConversationHandler:
         if result.evidence_checklist is not None:
             origin.evidence_checklist = result.evidence_checklist
 
+        origin.preference_eligible = result.preference_eligible
+        origin.finality = result.finality
+        origin.blocking_reasons = list(result.blocking_reasons)
+        origin.required_evidence = list(result.required_evidence)
+        origin.legal_basis = list(result.legal_basis)
+
         if ctx.direct_transport is None:
             return
 
@@ -1213,7 +1221,7 @@ class OriginConversationHandler:
         elif next_field == "consult_if_no_proof":
             session.origin_substage = OriginSubStage.ASK_CONSULT
             prompt = self._build_consult_question(result, session.language)
-        elif next_field == "direct_transport":
+        elif next_field in {"direct_transport", "direct_transport_or_non_manipulation"}:
             session.origin_substage = OriginSubStage.ASK_DIRECT_TRANSPORT
             prompt = result.next_question or "Did the goods travel directly from the partner country to the EU?"
         else:
@@ -1359,15 +1367,22 @@ class ConversationHandler:
         valuation_orchestrator,
         context_extractor,
         response_formatter,
+        origin_service: OriginService | None = None,
+        valuation_service: ValuationService | None = None,
     ):
         self.classifier = classifier
         self.ecj_search = ecj_search
         self.origin_engine = origin_engine
         self.valuation_orchestrator = valuation_orchestrator
+        self.origin_service = origin_service or origin_engine
+        self.valuation_service = valuation_service or ValuationService(valuation_orchestrator)
         self.context_extractor = context_extractor
         self.response_formatter = response_formatter
         # ORIG-012: Initialize the conversational origin flow driver
-        self.origin_conversation = OriginConversationHandler(origin_engine)
+        self.origin_conversation = OriginConversationHandler(
+            origin_engine,
+            origin_service=self.origin_service,
+        )
 
     def _use_mock_demo(self) -> bool:
         """Return True only when the real MockLLMProvider is wired in.
@@ -2815,7 +2830,7 @@ class ConversationHandler:
 
         # User provided Method D data
         try:
-            deductive_input = await self.valuation_orchestrator.extract_method_d_data(
+            deductive_input = await self.valuation_service.extract_method_d_data(
                 message,
                 language=session.language,
             )
@@ -2834,8 +2849,11 @@ class ConversationHandler:
         session.conversation_context.method_d_data = deductive_input.model_dump()
 
         # Build ValuationInput from session state
-        val_input = self._get_or_create_valuation_input(session)
-        val_result = await self.valuation_orchestrator.calculate_method_d(
+        try:
+            val_input = self._get_or_create_valuation_input(session)
+        except ValueError as e:
+            return self._valuation_input_error_response(session, str(e))
+        val_result = await self.valuation_service.calculate_method_d(
             val_input, deductive_input, session.item
         )
 
@@ -2852,6 +2870,9 @@ class ConversationHandler:
                 needs_input=True,
                 input_prompt=prompt,
             )
+
+        if val_result.finality in {"blocked", "requires_input", "requires_review"}:
+            return self._build_valuation_blocker_response(session, val_result)
 
         # Method D succeeded -- proceed to final response
         self._populate_condition_audit(val_result, session)
@@ -2889,7 +2910,7 @@ class ConversationHandler:
 
         # User provided Method E data
         try:
-            computed_input = await self.valuation_orchestrator.extract_method_e_data(
+            computed_input = await self.valuation_service.extract_method_e_data(
                 message,
                 language=session.language,
             )
@@ -2908,8 +2929,11 @@ class ConversationHandler:
         session.conversation_context.method_e_data = computed_input.model_dump()
 
         # Build ValuationInput from session state
-        val_input = self._get_or_create_valuation_input(session)
-        val_result = await self.valuation_orchestrator.calculate_method_e(
+        try:
+            val_input = self._get_or_create_valuation_input(session)
+        except ValueError as e:
+            return self._valuation_input_error_response(session, str(e))
+        val_result = await self.valuation_service.calculate_method_e(
             val_input, computed_input, session.item
         )
 
@@ -2929,6 +2953,9 @@ class ConversationHandler:
                 )
             return await self._run_method_f_only(session)
 
+        if val_result.finality in {"blocked", "requires_input", "requires_review"}:
+            return self._build_valuation_blocker_response(session, val_result)
+
         # Method E succeeded -- proceed to final response
         self._populate_condition_audit(val_result, session)
         attach_valuation_cascade_review(
@@ -2945,23 +2972,27 @@ class ConversationHandler:
     def _get_or_create_valuation_input(self, session: SessionState) -> ValuationInput:
         """Build ValuationInput from session state, reusing existing data if available."""
         if session.invoice_analysis:
-            return self.valuation_orchestrator._create_valuation_input(session.invoice_analysis)
-        return ValuationInput(
-            base_price=Decimal(str(session.conversation_context.invoice_value or 0)),
-            currency=session.conversation_context.currency or "EUR",
-            invoice_date=date.today(),
-            incoterm=session.conversation_context.incoterm or "CIF",
+            return self.valuation_service.create_valuation_input(session.invoice_analysis)
+        raise ValueError(
+            "BLOCKED: Invoice analysis is required before valuation methods D, E, or F can run. "
+            "Please provide invoice value, currency, invoice date, and Incoterm facts first."
         )
 
     async def _run_method_f_only(self, session: SessionState) -> AssistantResponse:
         """Run only Method F (fall-back) when D and E are skipped or fail."""
-        val_input = self._get_or_create_valuation_input(session)
+        try:
+            val_input = self._get_or_create_valuation_input(session)
+        except ValueError as e:
+            return self._valuation_input_error_response(session, str(e))
         if session.conversation_context.method_d_e_reversal_requested:
             val_input.reverse_d_e = True
 
-        val_result = await self.valuation_orchestrator.calculate_method_f(
+        val_result = await self.valuation_service.calculate_method_f(
             val_input, session.item
         )
+
+        if val_result.finality in {"blocked", "requires_input", "requires_review"}:
+            return self._build_valuation_blocker_response(session, val_result)
 
         self._populate_condition_audit(val_result, session)
         attach_valuation_cascade_review(val_result, val_input, item_info=session.item)
@@ -2974,7 +3005,7 @@ class ConversationHandler:
         self, session: SessionState, val_result
     ) -> AssistantResponse:
         """Build the final response after valuation is complete."""
-        is_preferential = session.origin and session.origin.qualifies_preferential
+        is_preferential = session.origin and session.origin.is_final_preferential
         if is_preferential:
             val_result.duty_rate = 0.0
             val_result.duty_amount = 0.0
@@ -2994,6 +3025,34 @@ class ConversationHandler:
             duty_details,
             origin_country,
             is_preferential,
+        )
+
+    def _valuation_input_error_response(
+        self,
+        session: SessionState,
+        message: str,
+    ) -> AssistantResponse:
+        """Return a valuation response for missing structural input facts.
+
+        Args:
+            session: Current conversation state.
+            message: User-facing blocker message.
+
+        Returns:
+            Assistant response requesting the missing valuation facts.
+
+        Raises:
+            None.
+        """
+
+        return AssistantResponse(
+            stage=SessionStage.VALUATION,
+            message=message,
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            origin=session.origin,
+            needs_input=True,
+            input_prompt=message,
         )
 
     def _ask_assists_check(self, session: SessionState) -> AssistantResponse:
@@ -3050,7 +3109,7 @@ class ConversationHandler:
         session.invoice_analysis = updated_analysis
         session.valuation = None
         session.valuation_substage = None
-        val_input = self.valuation_orchestrator._create_valuation_input(updated_analysis)
+        val_input = self.valuation_service.create_valuation_input(updated_analysis)
         response = await self._run_valuation_calculation(session, val_input)
         changed_text = ", ".join(changed_fields)
         summary = f"I changed {changed_text} and recalculated the customs value and duty assumptions."
@@ -3307,7 +3366,7 @@ class ConversationHandler:
             return self.response_formatter.build_final_response(session)
 
         if not session.invoice_analysis:
-            analysis = await self.valuation_orchestrator.analyze_invoice(
+            analysis = await self.valuation_service.analyze_invoice(
                 message,
                 language=session.language,
             )
@@ -3319,7 +3378,7 @@ class ConversationHandler:
                 return await self._run_valuation_calculation(session)
 
             question = (
-                await self.valuation_orchestrator.generate_clarification_question(
+                await self.valuation_service.generate_clarification_question(
                     analysis,
                     language=session.language,
                 )
@@ -3349,7 +3408,7 @@ class ConversationHandler:
                 )
 
         try:
-            val_input = await self.valuation_orchestrator.collect_missing_data(
+            val_input = await self.valuation_service.collect_missing_data(
                 session.invoice_analysis,
                 message,
                 language=session.language,
@@ -3418,7 +3477,7 @@ class ConversationHandler:
                         input_prompt=msg,
                     )
                 invoice_date = (
-                    self.valuation_orchestrator._try_parse_date(
+                    self.valuation_service.try_parse_date(
                         str(session.invoice_analysis.invoice_date)
                     )
                     if session.invoice_analysis.invoice_date
@@ -3438,12 +3497,21 @@ class ConversationHandler:
                         needs_input=True,
                         input_prompt=msg,
                     )
-                val_input = ValuationInput(
+                val_input = ValuationCanonicalFacts(
                     base_price=raw_price,
                     currency=session.invoice_analysis.currency,
                     invoice_date=invoice_date,
                     incoterm=session.invoice_analysis.incoterm,
-                )
+                    incoterm_named_place=session.invoice_analysis.incoterm_named_place,
+                    source_provenance=[
+                        EvidenceProvenance(
+                            source_type="user_text",
+                            field_path="valuation.invoice_facts",
+                            excerpt="Invoice facts collected during the valuation conversation.",
+                            confidence=0.75,
+                        )
+                    ],
+                ).to_input()
             else:
                 # No analysis at all — ask for the invoice value
                 msg = (
@@ -3476,7 +3544,7 @@ class ConversationHandler:
             val_input.reverse_d_e = True
 
         try:
-            val_result = await self.valuation_orchestrator.calculate(
+            val_result = await self.valuation_service.calculate(
                 val_input,
                 session.item,
                 strict_missing_data=True,
@@ -3497,8 +3565,8 @@ class ConversationHandler:
         self._populate_condition_audit(val_result, session)
         attach_valuation_cascade_review(val_result, val_input, item_info=session.item)
 
-        # --- Detect Method D/E sentinel results ---
-        if val_result.valuation_method == METHOD_AWAITING_D:
+        # --- Continue cascade with typed Method D/E requirements ---
+        if val_result.next_required_method == "D":
             session.valuation_substage = ValuationSubStage.ASK_METHOD_D
             prompt = self._build_method_d_question(session.language)
             return AssistantResponse(
@@ -3511,7 +3579,7 @@ class ConversationHandler:
                 input_prompt=prompt,
             )
 
-        if val_result.valuation_method == METHOD_AWAITING_E:
+        if val_result.next_required_method == "E":
             session.valuation_substage = ValuationSubStage.ASK_METHOD_E
             prompt = self._build_method_e_question(session.language)
             return AssistantResponse(
@@ -3524,7 +3592,10 @@ class ConversationHandler:
                 input_prompt=prompt,
             )
 
-        is_preferential = session.origin and session.origin.qualifies_preferential
+        if val_result.finality in {"blocked", "requires_input", "requires_review"}:
+            return self._build_valuation_blocker_response(session, val_result)
+
+        is_preferential = session.origin and session.origin.is_final_preferential
 
         if is_preferential:
             val_result.duty_rate = 0.0
@@ -3549,4 +3620,44 @@ class ConversationHandler:
             duty_details,
             origin_country,
             is_preferential,
+        )
+
+    def _build_valuation_blocker_response(
+        self,
+        session: SessionState,
+        val_result: ValuationResult,
+    ) -> AssistantResponse:
+        """Return a non-final response for blocked or review-required valuation.
+
+        Args:
+            session: Current conversation state.
+            val_result: Valuation result carrying service finality metadata.
+
+        Returns:
+            Assistant response that keeps the user in valuation until the
+            missing or review-required facts are resolved.
+
+        Raises:
+            None.
+        """
+
+        session.valuation = val_result
+        session.stage = SessionStage.VALUATION
+        details = list(dict.fromkeys([
+            *val_result.missing_information,
+            *val_result.calculation_blockers,
+        ]))
+        detail_text = "; ".join(details)
+        prompt = val_result.fallback_reason or detail_text or (
+            "This valuation needs review before a filing-ready customs value can be finalised."
+        )
+        return AssistantResponse(
+            stage=SessionStage.VALUATION,
+            message=prompt,
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            origin=session.origin,
+            valuation=val_result,
+            needs_input=True,
+            input_prompt=prompt,
         )

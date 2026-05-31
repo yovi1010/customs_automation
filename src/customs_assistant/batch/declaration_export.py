@@ -916,6 +916,27 @@ def _reviewer_decisions(context: _ExportContext) -> list[DeclarationReviewerDeci
                 notes=classification.decision.notes,
             )
         )
+    for origin in context.origin_preferences:
+        _append_core_override_decision(
+            decisions,
+            seen,
+            _object_attr(origin, "applied_override"),
+            target_id=origin.line_id,
+            target_type="origin",
+            actor_role=ReviewerRole.ORIGIN_REVIEWER,
+        )
+    for valuation in context.valuation_by_line.values():
+        line_id = str(_object_attr(valuation, "line_id") or "")
+        _append_core_override_decision(
+            decisions,
+            seen,
+            _object_attr(_object_attr(valuation, "valuation_result"), "applied_override"),
+            target_id=line_id,
+            target_type="valuation",
+            actor_role=ReviewerRole.VALUATION_REVIEWER,
+        )
+        for override in getattr(valuation, "reviewer_overrides", []) or []:
+            _append_declaration_valuation_override_decision(decisions, seen, override, default_line_id=line_id)
     return decisions
 
 
@@ -939,6 +960,78 @@ def _append_reviewer_decision(
             reason=decision.reason,
             notes=decision.notes,
             blocker_codes=decision.blocker_codes,
+        )
+    )
+
+
+def _append_core_override_decision(
+    decisions: list[DeclarationReviewerDecisionEntry],
+    seen: set[str],
+    override: object | None,
+    *,
+    target_id: str,
+    target_type: str,
+    actor_role: ReviewerRole,
+) -> None:
+    if override is None:
+        return
+    override_id = _object_attr(override, "override_id")
+    if not override_id:
+        return
+    decision_id = f"override:{override_id}"
+    if decision_id in seen:
+        return
+    seen.add(decision_id)
+    evidence_refs = getattr(override, "evidence_references", []) or []
+    notes = "; ".join(str(ref) for ref in evidence_refs if ref)
+    original_decision_id = _object_attr(override, "original_decision_id")
+    if original_decision_id:
+        notes = f"{notes}; original decision: {original_decision_id}".strip("; ")
+    scope = str(_object_attr(override, "scope") or "")
+    decisions.append(
+        DeclarationReviewerDecisionEntry(
+            decision_id=decision_id,
+            target_id=target_id or str(original_decision_id or ""),
+            target_type=target_type,
+            state="reviewed",
+            actor_role=actor_role.value,
+            actor_id=str(_object_attr(override, "reviewer_identity") or ""),
+            decided_at=_object_attr(override, "recorded_at"),
+            reason=str(_object_attr(override, "justification") or ""),
+            notes=notes,
+            blocker_codes=(scope,) if scope else (),
+        )
+    )
+
+
+def _append_declaration_valuation_override_decision(
+    decisions: list[DeclarationReviewerDecisionEntry],
+    seen: set[str],
+    override: object,
+    *,
+    default_line_id: str,
+) -> None:
+    override_id = _object_attr(override, "override_id")
+    if not override_id:
+        return
+    decision_id = f"valuation_override:{override_id}"
+    if decision_id in seen:
+        return
+    seen.add(decision_id)
+    field_path = str(_object_attr(override, "field_path") or "")
+    target_id = str(_object_attr(override, "line_id") or default_line_id)
+    decisions.append(
+        DeclarationReviewerDecisionEntry(
+            decision_id=decision_id,
+            target_id=target_id,
+            target_type="valuation",
+            state="reviewed",
+            actor_role=ReviewerRole.VALUATION_REVIEWER.value,
+            actor_id=str(_object_attr(override, "reviewer") or ""),
+            decided_at=_object_attr(override, "decided_at"),
+            reason=str(_object_attr(override, "reason") or ""),
+            notes=f"Reviewer override applied to {field_path}." if field_path else "Reviewer override applied.",
+            blocker_codes=(field_path,) if field_path else (),
         )
     )
 
@@ -1275,6 +1368,10 @@ def _origin_refs(origin: DeclarationOriginPreferenceResult | None) -> tuple[str,
     refs = [citation.citation for citation in origin.treaty_citations if citation.citation]
     refs.extend(origin.missing_evidence)
     refs.extend(origin.accepted_proofs)
+    override = origin.applied_override
+    if override is not None:
+        refs.append(f"override:{override.override_id}")
+        refs.extend(override.evidence_references)
     return tuple(_dedupe(refs))
 
 
@@ -1294,6 +1391,15 @@ def _valuation_refs(valuation: object | None) -> tuple[str, ...]:
     decision_id = _object_attr(result, "decision_id")
     if decision_id:
         refs.append(str(decision_id))
+    override = _object_attr(result, "applied_override")
+    override_id = _object_attr(override, "override_id")
+    if override_id:
+        refs.append(f"override:{override_id}")
+        refs.extend(getattr(override, "evidence_references", []) or [])
+    for reviewer_override in getattr(valuation, "reviewer_overrides", []) or []:
+        reviewer_override_id = _object_attr(reviewer_override, "override_id")
+        if reviewer_override_id:
+            refs.append(f"valuation_override:{reviewer_override_id}")
     return tuple(_dedupe(str(ref) for ref in refs if ref))
 
 

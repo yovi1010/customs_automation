@@ -3,7 +3,6 @@ import logging
 import re
 from contextlib import suppress
 from decimal import Decimal
-from typing import Any
 
 from app.i18n import t
 from customs_assistant.batch.classification import generate_clarification_prompt_llm
@@ -15,17 +14,19 @@ from customs_assistant.batch.models import (
     SupportingDocContext,
 )
 from customs_assistant.core.config import get_valuation_config
+from customs_assistant.core.fact_builders import ValuationCanonicalFacts
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.models import TaricMeasureRisk, ValuationCascadeReview, ValuationResult
+from customs_assistant.core.services import ValuationService
+from customs_assistant.core.services.valuation_service import ValuationCalculationEngine
 from customs_assistant.core.utils import retry_async
 from customs_assistant.valuation.declaration_worksheet import (
     DeclarationValuationLineInput,
     DeclarationValuationShipmentInput,
     build_declaration_valuation_line_worksheet,
 )
-from customs_assistant.valuation.models import TransportInvoiceExtraction, ValuationInput
-from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E, ValuationOrchestrator
+from customs_assistant.valuation.models import ValuationInput
 
 logger = logging.getLogger(__name__)
 
@@ -46,8 +47,12 @@ def _taric_measures_url(taric_code: str | None) -> str | None:
 class BatchValuator:
     """Handles valuation, duty calculation, and clarification for batch items."""
 
-    def __init__(self, valuation_orchestrator: ValuationOrchestrator | None = None):
-        self.valuation_orchestrator = valuation_orchestrator or ValuationOrchestrator()
+    def __init__(self, valuation_orchestrator: ValuationCalculationEngine | ValuationService | None = None):
+        if isinstance(valuation_orchestrator, ValuationService):
+            self.valuation_service = valuation_orchestrator
+        else:
+            self.valuation_service = ValuationService(valuation_orchestrator)
+        self.valuation_orchestrator = self.valuation_service.orchestrator
 
     async def extract_supporting_context(
         self,
@@ -278,7 +283,7 @@ JSON ONLY. No markdown."""
 
     def _extract_regulatory_context(
         self,
-        val_result: Any,
+        val_result: object,
         item: ProcessedLineItem,
     ) -> tuple[list[str], list[str]]:
         """Build user-facing warning and citation strings from valuation results."""
@@ -372,7 +377,7 @@ JSON ONLY. No markdown."""
         item.regulatory_measure_type_ids = measure_type_ids
         return warnings_out, citations_out
 
-    def _extract_measure_risks(self, val_result: Any) -> list[TaricMeasureRisk]:
+    def _extract_measure_risks(self, val_result: object) -> list[TaricMeasureRisk]:
         """Return structured TARIC measure risks from a valuation result.
 
         Args:
@@ -394,7 +399,7 @@ JSON ONLY. No markdown."""
                     logger.debug("Ignoring invalid TARIC measure risk payload", exc_info=True)
         return risks
 
-    def _extract_cascade_review(self, val_result: Any) -> ValuationCascadeReview | None:
+    def _extract_cascade_review(self, val_result: object) -> ValuationCascadeReview | None:
         """Return a structured valuation cascade review from a valuation result.
 
         Args:
@@ -419,7 +424,7 @@ JSON ONLY. No markdown."""
         item: ProcessedLineItem,
         job: BatchJob | None,
         val_input: ValuationInput,
-        val_result: Any,
+        val_result: object,
     ) -> None:
         """Attach a declaration valuation worksheet to a processed line.
 
@@ -550,7 +555,7 @@ JSON ONLY. No markdown."""
             )
             return item
 
-        val_input = ValuationInput(
+        val_input = ValuationCanonicalFacts(
             base_price=Decimal(str(item.invoice_value or 0)),
             currency=item.currency or "EUR",
             invoice_date=job.invoice_date,
@@ -561,14 +566,16 @@ JSON ONLY. No markdown."""
             insurance_cost=val_insurance,
             buyer_seller_related=val_related,
             quantity=Decimal(str(item.quantity)) if item.quantity is not None else None,
-            unit=item.unit
-        )
+            unit=item.unit,
+        ).to_input()
 
         # Merge transport invoice data if available on the job
         if job and job.transport_data:
             try:
-                transport = TransportInvoiceExtraction(**job.transport_data)
-                val_input = self.valuation_orchestrator.apply_transport_data(val_input, transport)
+                val_input = self.valuation_service.apply_transport_data(
+                    val_input,
+                    job.transport_data,
+                )
                 logger.info("Transport data merged into batch valuation input")
             except Exception as e:
                 logger.warning(f"Failed to merge transport data in batch: {e}")
@@ -579,15 +586,23 @@ JSON ONLY. No markdown."""
                 self.country_of_origin = i.origin_country
                 self.description = i.description
 
-        val_result = await self.valuation_orchestrator.calculate(
+        val_result = await self.valuation_service.calculate(
             val_input,
             BatchItemWrapper(item)
         )
         self._attach_declaration_valuation_worksheet(item, job, val_input, val_result)
 
-        if val_result.valuation_method == "Failed":
+        if val_result.finality in {"blocked", "requires_input", "requires_review"}:
+            for missing in val_result.missing_information:
+                if missing not in item.missing_information:
+                    item.missing_information.append(missing)
+            for blocker in val_result.calculation_blockers:
+                if blocker not in item.missing_information:
+                    item.missing_information.append(blocker)
+
+        if val_result.valuation_method == "Failed" or val_result.finality == "blocked":
             item.status = ItemStatus.ERROR
-            item.error_message = t("valuation.failed", lang=lang)
+            item.error_message = val_result.fallback_reason or t("valuation.failed", lang=lang)
             item.customs_value = None
             item.valuation_method_used = val_result.valuation_method
             item.valuation_confidence = ConfidenceLevel.LOW
@@ -602,9 +617,34 @@ JSON ONLY. No markdown."""
             logger.error(f"Item {item.line_number}: All valuation methods (A-F) exhausted — marking as ERROR to prevent 0-duty declaration")
             return item
 
+        if val_result.finality in {"requires_input", "requires_review"}:
+            item.status = ItemStatus.REQUIRES_INPUT
+            item.error_message = val_result.fallback_reason or "; ".join(val_result.calculation_blockers)
+            item.customs_value = None
+            item.valuation_method_used = val_result.valuation_method
+            item.valuation_confidence = ConfidenceLevel.LOW
+            item.valuation_decision_id = val_result.decision_id
+            item.valuation_model_provider = val_result.model_provider
+            item.valuation_model_id = val_result.model_id
+            item.valuation_prompt_sha = val_result.prompt_sha
+            item.valuation_taric_version = val_result.taric_version
+            item.valuation_decided_at = val_result.decided_at
+            item.valuation_correlation_id = val_result.correlation_id
+            item.valuation_cascade_review = self._extract_cascade_review(val_result)
+            logger.warning(
+                "Item %s: valuation requires input/review before finalisation: %s",
+                item.line_number,
+                item.error_message,
+            )
+            return item
+
         item.customs_value = float(val_result.customs_value)
         item.valuation_method_used = val_result.valuation_method
-        item.valuation_confidence = ConfidenceLevel.HIGH if val_result.valuation_method not in ("Failed", METHOD_AWAITING_D, METHOD_AWAITING_E) else ConfidenceLevel.LOW
+        item.valuation_confidence = (
+            ConfidenceLevel.HIGH
+            if val_result.valuation_method != "Failed" and val_result.next_required_method is None
+            else ConfidenceLevel.LOW
+        )
         item.valuation_decision_id = val_result.decision_id
         item.valuation_model_provider = val_result.model_provider
         item.valuation_model_id = val_result.model_id
@@ -614,18 +654,6 @@ JSON ONLY. No markdown."""
         item.valuation_correlation_id = val_result.correlation_id
         item.valuation_cascade_review = self._extract_cascade_review(val_result)
         item.regulatory_warnings, item.regulatory_citations = self._extract_regulatory_context(val_result, item)
-
-        # AUDIT-007: Methods D/E require data not available in batch — flag for human input
-        if val_result.valuation_method in (METHOD_AWAITING_D, METHOD_AWAITING_E):
-            item.status = ItemStatus.REQUIRES_INPUT
-            item.error_message = val_result.fallback_reason
-            item.customs_value = None
-            logger.warning(
-                f"Item {item.line_number}: {val_result.valuation_method} — "
-                f"Methods A/B/C exhausted, but D/E data not available in batch context. "
-                f"Flagged for human review."
-            )
-            return item
 
         if item.preference_eligible:
             item.duty_rate = 0.0
