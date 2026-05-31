@@ -367,7 +367,11 @@ class ValuationService:
             self._append_once(blockers, fallback_reason or "valuation calculation is blocked")
         if "requires_more_info" in notes or "requires more info" in valuation_method.casefold():
             self._append_once(blockers, fallback_reason or "additional valuation facts are required")
-        if result.duty_rate is None and getattr(item_info, "taric_code", None):
+        if self._has_final_preferential_origin(item_info):
+            result.duty_rate = Decimal("0")
+            result.duty_amount = Decimal("0")
+            result.total_landed_cost = result.customs_value
+        elif result.duty_rate is None and self._text_attr(item_info, "taric_code"):
             self._append_once(blockers, "confirmed duty rate is required before landed cost is final")
         if result.duty_rate == Decimal("-1"):
             self._append_once(blockers, "specific or compound duty requires manual calculation")
@@ -454,6 +458,8 @@ class ValuationService:
             blockers.append("invoice currency is required")
         if val_input.invoice_date is None:
             blockers.append("invoice date is required")
+        if self._text_attr(item_info, "taric_code") and not self._text_attr(item_info, "country_of_origin"):
+            blockers.append("country of origin is required for duty calculation")
         if val_input.buyer_seller_related and not val_input.relationship_justified:
             blockers.append("related-party price requires transfer-pricing justification")
         return blockers
@@ -532,11 +538,25 @@ class ValuationService:
             "base price",
             "currency",
             "invoice date",
+            "country of origin",
             "related-party",
             "transfer-pricing",
             "duty rate",
         )
         return any(token in lowered for token in structural_tokens) and "ddp" not in lowered
+
+    def _has_final_preferential_origin(self, item_info: Item) -> bool:
+        preference = getattr(item_info, "preference_eligible", None)
+        if preference is True:
+            return True
+        is_final_preferential = getattr(item_info, "is_final_preferential", None)
+        return is_final_preferential is True
+
+    def _text_attr(self, item_info: Item, attr: str) -> str:
+        value = getattr(item_info, attr, None)
+        if value is None:
+            return ""
+        return str(value).strip()
 
     def _is_ddp_blocker(self, blocker: str) -> bool:
         lowered = blocker.casefold()

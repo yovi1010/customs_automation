@@ -1,7 +1,7 @@
 """Tests for MVP-205: Direct-transport question in import flow.
 
 Validates that:
-- Transit through a third country adds a non-manipulation warning.
+- Transit through a third country requires non-manipulation evidence.
 - Direct transport yields a clean preferential result.
 - The direct_transport_required status triggers the correct substage.
 - ConversationContext and OriginRequest carry the direct_transport field.
@@ -32,9 +32,9 @@ class TestDirectTransportImportFlow:
     """Test the direct-transport question in _import_flow."""
 
     @pytest.mark.asyncio
-    async def test_transit_adds_warning(self, engine: OriginEngine) -> None:
+    async def test_transit_requires_non_manipulation_evidence(self, engine: OriginEngine) -> None:
         """When proof exists but goods transited through third country,
-        preferential status is conditional with a warning."""
+        preferential status is blocked until non-manipulation evidence exists."""
         request = OriginRequest(
             trade_direction="import",
             hs_code="070200",
@@ -47,7 +47,8 @@ class TestDirectTransportImportFlow:
         ):
             result = await engine._import_flow(request)
 
-        assert result.status == "preferential"
+        assert result.status == "requires_more_info"
+        assert result.next_field == "direct_transport_or_non_manipulation"
         assert any(
             "non-manipulation evidence" in w.lower() or "non-manipulation" in w.lower()
             for w in result.warnings

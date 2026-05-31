@@ -378,7 +378,7 @@ class BatchProcessor:
                     line_number=i,
                     description=raw.get("description", "Unknown Item"),
                     invoice_value=raw.get("value"),
-                    currency=raw.get("currency", "EUR"),
+                    currency=raw.get("currency") or "",
                     incoterm=raw.get("incoterm"),
                     origin_country=raw.get("origin_country"),
                     missing_information=list(raw.get("missing_information", []) or []),

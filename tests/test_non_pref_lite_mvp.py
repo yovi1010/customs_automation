@@ -442,8 +442,7 @@ class TestNonPreferentialAlwaysRuns:
 
     @pytest.mark.asyncio
     async def test_import_flow_preferential_indirect_transport_includes_np(self) -> None:
-        """Import flow: proof available, indirect transport → preferential with warning
-        must include non_preferential_result."""
+        """Import flow: indirect transport requires evidence and still includes non-preferential origin."""
         engine = _make_engine()
         mock_np = AsyncMock(return_value=self._mock_np_result())
 
@@ -460,7 +459,8 @@ class TestNonPreferentialAlwaysRuns:
         ):
             result = await engine._import_flow(request)
 
-        assert result.status == "preferential"
+        assert result.status == "requires_more_info"
+        assert result.next_field == "direct_transport_or_non_manipulation"
         assert result.non_preferential_result is not None
         assert result.non_preferential_result.origin_country == "DE"
         mock_np.assert_awaited_once()
