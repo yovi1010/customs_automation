@@ -304,6 +304,52 @@ async def test_valuation_service_blocks_unjustified_related_party() -> None:
     assert "related_party_justification" in result.missing_information
 
 
+@pytest.mark.asyncio
+async def test_valuation_service_zeroes_duty_for_final_preference() -> None:
+    """Final preferential origin does not block on a missing MFN duty rate."""
+
+    engine = FinalValuationEngine()
+    result = await ValuationService(engine).calculate(
+        ValuationInput(
+            base_price=Decimal("100"),
+            currency="EUR",
+            invoice_date=date(2026, 5, 26),
+        ),
+        Item(
+            description="Preferential goods",
+            taric_code="8471300000",
+            country_of_origin="GB",
+            preference_eligible=True,
+        ),
+    )
+
+    assert engine.called is True
+    assert result.finality == "final"
+    assert result.duty_rate == Decimal("0")
+    assert result.duty_amount == Decimal("0")
+    assert "duty_rate" not in result.missing_information
+
+
+@pytest.mark.asyncio
+async def test_valuation_service_blocks_missing_country_of_origin() -> None:
+    """Country of origin is surfaced as a structured service blocker."""
+
+    engine = FinalValuationEngine()
+    result = await ValuationService(engine).calculate(
+        ValuationInput(
+            base_price=Decimal("100"),
+            currency="EUR",
+            invoice_date=date(2026, 5, 26),
+        ),
+        Item(description="Missing origin goods", taric_code="8471300000"),
+    )
+
+    assert engine.called is False
+    assert result.finality == "requires_input"
+    assert "country_of_origin" in result.missing_information
+    assert any("country of origin" in blocker for blocker in result.calculation_blockers)
+
+
 def test_valuation_reviewer_override_finalises_ddp_reverse_input_review() -> None:
     """Valuation override is limited to DDP reverse-input review blockers."""
 

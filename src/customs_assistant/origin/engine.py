@@ -2255,22 +2255,28 @@ class OriginEngine:
                     evidence_checklist=evidence_checklist,
                 )
 
-            # Goods transited through third country → preferential with warning
+            # Goods transited through third country -> non-manipulation evidence required
             transport_warning = (
-                "Preferential status conditional on non-manipulation evidence "
+                "Preferential status requires non-manipulation evidence "
                 "(single transport doc / customs certificate). "
                 "Verify before declaring."
             )
             return OriginFlowResult(
-                status="preferential",
+                status="requires_more_info",
                 trade_direction="import",
                 agreement=agreement_name,
+                next_field="direct_transport_or_non_manipulation",
+                next_question=(
+                    "Provide non-manipulation evidence for the transit route, "
+                    "such as a single transport document or customs-control certificate."
+                ),
                 accepted_proofs=accepted_proofs,
                 warnings=self._dedupe_warnings([*warnings, transport_warning]),
                 explanation=(
                     f"Proof of origin is available under {agreement_name}, but goods "
                     f"did not travel directly from {request.partner_country}. "
-                    f"{transport_warning}"
+                    "Preferential tariff treatment cannot be confirmed until "
+                    "non-manipulation evidence is reviewed."
                 ),
                 non_preferential_result=np_result,
                 evidence_checklist=evidence_checklist,

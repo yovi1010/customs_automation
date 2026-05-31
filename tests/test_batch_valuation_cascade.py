@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from customs_assistant.batch.models import BatchJob, ItemStatus, ProcessedLineItem
+from customs_assistant.batch.models import BatchJob, ConfidenceLevel, ItemStatus, ProcessedLineItem
 from customs_assistant.batch.valuation import BatchValuator
 from customs_assistant.core.models import RegulatoryWarning, ValuationResult
 from customs_assistant.valuation.cascade_review import build_valuation_cascade_review
@@ -139,6 +139,49 @@ async def test_duty_breakdown_includes_method():
     result = await valuator.valuate_item(item, job=job)
     assert result.duty_breakdown is not None
     assert "Method A" in result.duty_breakdown or "Method used" in result.duty_breakdown
+
+
+@pytest.mark.asyncio
+async def test_batch_valuation_blocks_missing_currency_without_default():
+    """Batch valuation requires invoice currency instead of defaulting to EUR."""
+
+    orchestrator = _make_orchestrator("Method A")
+    valuator = BatchValuator(orchestrator)
+    item = _make_item(currency="")
+    job = BatchJob(job_id="test", trade_direction="import", invoice_date=date(2026, 5, 26))
+
+    result = await valuator.valuate_item(item, job=job)
+
+    assert result.status == ItemStatus.REQUIRES_INPUT
+    assert result.customs_value is None
+    assert "currency" in result.missing_information
+    orchestrator.calculate.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_batch_valuation_final_preference_zeroes_missing_duty_rate():
+    """Batch preference-eligible lines do not block on missing MFN duty."""
+
+    orchestrator = MagicMock()
+    orchestrator.calculate = AsyncMock(
+        return_value=ValuationResult(
+            transaction_value=Decimal("1000"),
+            currency="EUR",
+            customs_value=Decimal("1000"),
+            valuation_method="Method A",
+            confidence=ConfidenceLevel.HIGH,
+        )
+    )
+    valuator = BatchValuator(orchestrator)
+    item = _make_item(preference_eligible=True, preference_agreement="EU-UK TCA")
+    job = BatchJob(job_id="test", trade_direction="import", invoice_date=date(2026, 5, 26))
+
+    result = await valuator.valuate_item(item, job=job)
+
+    assert result.status != ItemStatus.REQUIRES_INPUT
+    assert result.customs_value == 1000.0
+    assert result.duty_rate == 0.0
+    assert result.duty_amount == 0.0
 
 
 @pytest.mark.asyncio

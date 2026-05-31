@@ -881,6 +881,7 @@ class Item(BaseModel):
     material: str | None = None
     intended_use: str | None = None
     country_of_origin: str | None = None
+    preference_eligible: bool | None = None
     importer_eori: str | None = None
     taric_code: str | None = None  # Expected for valuation
     image_base64: str | None = None  # Optional product image

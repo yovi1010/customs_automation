@@ -455,7 +455,7 @@ class ProcessedLineItem(BaseModel):
 
     # Valuation
     invoice_value: float | None = None
-    currency: str = "EUR"
+    currency: str = ""
     quantity: float | None = None
     unit: str | None = None
     incoterm: str | None = None

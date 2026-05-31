@@ -555,9 +555,25 @@ JSON ONLY. No markdown."""
             )
             return item
 
+        if not item.currency:
+            item.status = ItemStatus.REQUIRES_INPUT
+            item.error_message = (
+                "BLOCKED: Invoice currency is missing or ambiguous. Provide the "
+                "document invoice currency before valuation and duty-rate lookup."
+            )
+            item.valuation_confidence = ConfidenceLevel.LOW
+            if "currency" not in item.missing_information:
+                item.missing_information.append("currency")
+            logger.error(
+                "Item %s: Missing invoice currency; blocking valuation instead of "
+                "defaulting to EUR",
+                item.line_number,
+            )
+            return item
+
         val_input = ValuationCanonicalFacts(
             base_price=Decimal(str(item.invoice_value or 0)),
-            currency=item.currency or "EUR",
+            currency=item.currency,
             invoice_date=job.invoice_date,
             incoterm=val_incoterm,
             freight_to_eu_border=val_freight_to_eu,
@@ -584,6 +600,7 @@ JSON ONLY. No markdown."""
             def __init__(self, i):
                 self.taric_code = i.taric_code
                 self.country_of_origin = i.origin_country
+                self.preference_eligible = i.preference_eligible
                 self.description = i.description
 
         val_result = await self.valuation_service.calculate(

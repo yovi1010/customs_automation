@@ -2853,8 +2853,9 @@ class ConversationHandler:
             val_input = self._get_or_create_valuation_input(session)
         except ValueError as e:
             return self._valuation_input_error_response(session, str(e))
+        item_info = self._valuation_item_for_session(session)
         val_result = await self.valuation_service.calculate_method_d(
-            val_input, deductive_input, session.item
+            val_input, deductive_input, item_info
         )
 
         # If Method D fails (negative value), fall through to Method E
@@ -2933,8 +2934,9 @@ class ConversationHandler:
             val_input = self._get_or_create_valuation_input(session)
         except ValueError as e:
             return self._valuation_input_error_response(session, str(e))
+        item_info = self._valuation_item_for_session(session)
         val_result = await self.valuation_service.calculate_method_e(
-            val_input, computed_input, session.item
+            val_input, computed_input, item_info
         )
 
         # If Method E fails, try D next (reversal mode) or fall through to F (standard)
@@ -2978,6 +2980,24 @@ class ConversationHandler:
             "Please provide invoice value, currency, invoice date, and Incoterm facts first."
         )
 
+    def _valuation_item_for_session(self, session: SessionState) -> Item:
+        """Return item facts annotated with final origin preference, when known.
+
+        Args:
+            session: Current conversation state.
+
+        Returns:
+            Item facts for the valuation service.
+
+        Raises:
+            ValueError: If valuation is attempted before an item exists.
+        """
+
+        if session.item is None:
+            raise ValueError("BLOCKED: Item facts are required before valuation can run.")
+        preference_eligible = session.origin.is_final_preferential if session.origin else None
+        return session.item.model_copy(update={"preference_eligible": preference_eligible})
+
     async def _run_method_f_only(self, session: SessionState) -> AssistantResponse:
         """Run only Method F (fall-back) when D and E are skipped or fail."""
         try:
@@ -2988,7 +3008,7 @@ class ConversationHandler:
             val_input.reverse_d_e = True
 
         val_result = await self.valuation_service.calculate_method_f(
-            val_input, session.item
+            val_input, self._valuation_item_for_session(session)
         )
 
         if val_result.finality in {"blocked", "requires_input", "requires_review"}:
@@ -3546,7 +3566,7 @@ class ConversationHandler:
         try:
             val_result = await self.valuation_service.calculate(
                 val_input,
-                session.item,
+                self._valuation_item_for_session(session),
                 strict_missing_data=True,
             )
         except ValueError as e:
