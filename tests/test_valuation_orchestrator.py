@@ -99,6 +99,14 @@ async def test_analyze_invoice_success(orchestrator, mock_llm_provider):
     assert analysis.currency == "USD"
     assert not analysis.missing_fields
     assert analysis.confidence == ConfidenceLevel.HIGH
+    assert analysis.source_provenance
+    assert analysis.source_provenance[0].source_type == "llm_extraction"
+    assert analysis.source_provenance[0].field_path == "invoice_analysis"
+    assert analysis.decision_id.startswith("invoice-analysis-")
+    assert analysis.model_provider
+    assert analysis.model_id
+    assert len(analysis.prompt_sha) == 12
+    assert analysis.taric_version
 
 
 @pytest.mark.asyncio
@@ -184,7 +192,8 @@ async def test_missing_country_blocks_method_b_c_lookup(orchestrator, mock_calcu
 
     mock_historical_repo.find_identical.assert_not_called()
     mock_historical_repo.find_similar.assert_not_called()
-    assert result.valuation_method == "Awaiting Method D Data"
+    assert result.valuation_method == "Requires More Information"
+    assert result.next_required_method == "D"
     assert any("country_of_origin" in note and "REQUIRES_MORE_INFO" in note for note in result.notes)
     assert result.cascade_review is not None
     method_b = next(method for method in result.cascade_review.methods if method.method_code == "B")
@@ -213,7 +222,7 @@ async def test_present_country_allows_method_b_c_lookup(orchestrator, mock_calcu
 
 @pytest.mark.asyncio
 async def test_calculate_all_methods_fail(orchestrator, mock_calculator, mock_historical_repo):
-    """When A/B/C fail, calculate() returns a sentinel for Method D data collection."""
+    """When A/B/C fail, calculate() returns typed Method D data collection."""
     input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())
     item_info = MagicMock()
     item_info.taric_code = "12345678"
@@ -224,7 +233,8 @@ async def test_calculate_all_methods_fail(orchestrator, mock_calculator, mock_hi
 
     result = await orchestrator.calculate(input_data, item_info)
 
-    assert result.valuation_method == "Awaiting Method D Data"
+    assert result.valuation_method == "Requires More Information"
+    assert result.next_required_method == "D"
     assert "Method D" in result.fallback_reason
 
 
@@ -528,7 +538,7 @@ async def test_calculate_method_e_pct_profit(orchestrator, mock_duty_service):
 
 @pytest.mark.asyncio
 async def test_reverse_d_e_returns_e_sentinel(orchestrator, mock_calculator, mock_historical_repo):
-    """With reverse_d_e=True, calculate() returns 'Awaiting Method E Data' sentinel."""
+    """With reverse_d_e=True, calculate() requests typed Method E data."""
     input_data = ValuationInput(
         base_price=Decimal("100"),
         currency="EUR",
@@ -544,13 +554,16 @@ async def test_reverse_d_e_returns_e_sentinel(orchestrator, mock_calculator, moc
 
     result = await orchestrator.calculate(input_data, item_info)
 
-    assert result.valuation_method == "Awaiting Method E Data"
+    assert result.valuation_method == "Requires More Information"
+    assert result.next_required_method == "E"
+    assert result.finality == "requires_input"
+    assert "method_e_data" in result.missing_information
     assert "UCC Article 74(1)" in result.fallback_reason or any("UCC Art. 74(1)" in note for note in result.notes)
 
 
 @pytest.mark.asyncio
 async def test_standard_order_returns_d_sentinel(orchestrator, mock_calculator, mock_historical_repo):
-    """With reverse_d_e=False (default), calculate() returns 'Awaiting Method D Data' sentinel."""
+    """With reverse_d_e=False (default), calculate() requests typed Method D data."""
     input_data = ValuationInput(
         base_price=Decimal("100"),
         currency="EUR",
@@ -565,7 +578,10 @@ async def test_standard_order_returns_d_sentinel(orchestrator, mock_calculator, 
 
     result = await orchestrator.calculate(input_data, item_info)
 
-    assert result.valuation_method == "Awaiting Method D Data"
+    assert result.valuation_method == "Requires More Information"
+    assert result.next_required_method == "D"
+    assert result.finality == "requires_input"
+    assert "method_d_data" in result.missing_information
 
 
 @pytest.mark.asyncio
@@ -587,6 +603,56 @@ async def test_reverse_d_e_log_note(orchestrator, mock_calculator, mock_historic
     result = await orchestrator.calculate(input_data, item_info)
 
     assert any("E applied before D" in note and "UCC Art. 74(1)" in note for note in result.notes)
+
+
+@pytest.mark.asyncio
+async def test_method_d_extraction_carries_source_provenance(orchestrator, mock_llm_provider):
+    """LLM-extracted Method D manual facts are tagged with provenance."""
+
+    mock_llm_provider.generate_json.return_value = {
+        "eu_unit_selling_price": 300,
+        "commissions": 10,
+        "transport_internal_eu": 5,
+        "insurance_internal_eu": 2,
+        "import_duties_taxes": 20,
+        "currency": "EUR",
+    }
+
+    result = await orchestrator.extract_method_d_data("EU resale price 300 EUR, commissions 10 EUR.")
+
+    assert result.source_provenance
+    assert result.source_provenance[0].source_type == "llm_extraction"
+    assert result.source_provenance[0].field_path == "valuation.method_d"
+    assert result.decision_id.startswith("method-d-extraction-")
+    assert result.model_provider
+    assert result.model_id
+    assert len(result.prompt_sha) == 12
+    assert result.taric_version
+
+
+@pytest.mark.asyncio
+async def test_method_e_extraction_carries_source_provenance(orchestrator, mock_llm_provider):
+    """LLM-extracted Method E manual facts are tagged with provenance."""
+
+    mock_llm_provider.generate_json.return_value = {
+        "cost_of_materials": 100,
+        "cost_of_fabrication": 50,
+        "profit_general_expenses": 15,
+        "transport_to_eu_border": 20,
+        "insurance_to_eu_border": 5,
+        "currency": "EUR",
+    }
+
+    result = await orchestrator.extract_method_e_data("Materials 100, fabrication 50, profit 15.")
+
+    assert result.source_provenance
+    assert result.source_provenance[0].source_type == "llm_extraction"
+    assert result.source_provenance[0].field_path == "valuation.method_e"
+    assert result.decision_id.startswith("method-e-extraction-")
+    assert result.model_provider
+    assert result.model_id
+    assert len(result.prompt_sha) == 12
+    assert result.taric_version
 
 
 # ============================================================================
@@ -621,7 +687,7 @@ async def test_calculate_method_f_all_fail(orchestrator, mock_historical_repo):
 
 @pytest.mark.asyncio
 async def test_ddp_without_deduction_adds_low_confidence_warning(orchestrator, mock_calculator, mock_duty_service):
-    """VAL-301: DDP without eu_duties_taxes deduction lowers confidence to LOW."""
+    """VAL-301: DDP without reverse inputs returns a strict requires-input result."""
     input_data = ValuationInput(
         base_price=Decimal("1000"),
         currency="EUR",
@@ -642,9 +708,10 @@ async def test_ddp_without_deduction_adds_low_confidence_warning(orchestrator, m
 
     result = await orchestrator.calculate(input_data, item_info)
 
+    assert result.finality == "requires_input"
+    assert result.valuation_method == "Method A - DDP Requires More Info"
+    assert "ddp_price_includes_import_vat" in result.missing_information
     assert any("DDP term detected" in note and "Art. 72(e)" in note for note in result.notes)
-    assert any("Confidence level is LOW" in note for note in result.notes)
-    assert result.confidence == ConfidenceLevel.LOW
 
 
 @pytest.mark.asyncio
@@ -1125,7 +1192,8 @@ async def test_method_d_single_unqualified_price_requires_more_info(orchestrator
         item_info,
     )
 
-    assert result.valuation_method == "Awaiting Method D Data"
+    assert result.valuation_method == "Requires More Information"
+    assert result.next_required_method == "D"
     assert "REQUIRES_MORE_INFO" in (result.fallback_reason or "")
 
 

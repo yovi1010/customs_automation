@@ -13,11 +13,13 @@ from customs_assistant.valuation.models import ValuationInput
 async def test_valuation_prompts_for_origin():
     with patch('customs_assistant.core.session.TARICClassifier') as MockClassifier, \
          patch('customs_assistant.core.session.ECJSearchEngine') as MockECJ, \
-         patch('customs_assistant.core.session.OriginEngine') as MockOrigin, \
-         patch('customs_assistant.core.session.ValuationOrchestrator') as MockValuation:
+         patch('customs_assistant.core.session.OriginService') as MockOriginService, \
+         patch('customs_assistant.core.session.ValuationService') as MockValuationService:
 
         # Configure mocks
-        mock_valuation_instance = MockValuation.return_value
+        MockOriginService.return_value.engine = AsyncMock()
+        mock_valuation_instance = MockValuationService.return_value
+        mock_valuation_instance.orchestrator = AsyncMock()
 
         mock_valuation_instance.analyze_invoice = AsyncMock(return_value=InvoiceAnalysis(
             base_price=1000,

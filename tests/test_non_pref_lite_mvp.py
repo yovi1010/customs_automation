@@ -101,6 +101,11 @@ class TestNonPreferentialOriginLite:
         assert result.confidence in ("high", "medium", "low")
         assert result.rule_applied  # Should reference Art. 60
         assert result.explanation  # Should not be empty
+        assert result.decision_id.startswith("non-preferential-origin-")
+        assert result.model_provider
+        assert result.model_id
+        assert len(result.prompt_sha) == 12
+        assert result.taric_version
 
     @pytest.mark.asyncio
     async def test_thin_info_returns_low_confidence(self) -> None:

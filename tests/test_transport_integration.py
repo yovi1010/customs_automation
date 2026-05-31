@@ -198,7 +198,26 @@ class TestCalculateFromReconciliation:
 
     @pytest.mark.asyncio
     async def test_without_transport_data(self, orchestrator):
-        """Reconciliation result without transport data should work fine."""
+        """Reconciliation result without transport data should work for non-blocking Incoterms."""
+        analysis = InvoiceAnalysis(
+            base_price=5000,
+            currency="EUR",
+            invoice_date="2024-06-01",
+            incoterm="DAP",
+            confidence=ConfidenceLevel.HIGH,
+        )
+        recon = MagicMock()
+        recon.transport_data = None
+        item = MagicMock()
+        item.taric_code = "6204430000"
+        item.country_of_origin = "BD"
+
+        result = await orchestrator.calculate_from_reconciliation(recon, analysis, item)
+        assert orchestrator.calculator.calculate.called
+
+    @pytest.mark.asyncio
+    async def test_cif_without_named_place_blocks_before_calculator(self, orchestrator):
+        """CIF without a named place requires human input before valuation finality."""
         analysis = InvoiceAnalysis(
             base_price=5000,
             currency="EUR",
@@ -213,7 +232,10 @@ class TestCalculateFromReconciliation:
         item.country_of_origin = "BD"
 
         result = await orchestrator.calculate_from_reconciliation(recon, analysis, item)
-        assert orchestrator.calculator.calculate.called
+
+        assert not orchestrator.calculator.calculate.called
+        assert result.finality == "requires_input"
+        assert "incoterm_named_place" in result.missing_information
 
     @pytest.mark.asyncio
     async def test_corrupt_transport_data_handled_gracefully(self, orchestrator):

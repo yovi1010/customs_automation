@@ -136,6 +136,9 @@ async def test_preference_qualifies_with_psr_proof_transport_and_cumulation() ->
         "origin_transport",
         "origin_cumulation",
     }
+    assert result.finality == "final"
+    assert result.required_evidence == []
+    assert result.to_origin_flow_result().status == "preferential"
     assert result.review_actions == []
 
 
@@ -214,6 +217,15 @@ async def test_missing_proof_and_transport_keep_line_in_review_state() -> None:
         "proof_or_licence_present",
         "direct_transport",
     ]
+    assert result.finality == "requires_input"
+    assert result.required_evidence == [
+        "proof_or_licence_present",
+        "direct_transport",
+    ]
+    flow = result.to_origin_flow_result()
+    assert flow.status == "requires_more_info"
+    assert flow.finality == "requires_input"
+    assert flow.preference_eligible is None
     assert {action.field_key for action in result.review_actions} == {
         "proof_or_licence_present",
         "direct_transport",
@@ -273,6 +285,8 @@ async def test_unsupported_psr_rule_requires_manual_legal_review() -> None:
     assert result.preference_eligible is None
     assert result.deterministic_status == DeterministicOriginStatus.UNSUPPORTED_RULE
     assert "manual legal review of unsupported PSR text" in result.missing_evidence
+    assert result.finality == "requires_review"
+    assert result.to_origin_flow_result().finality == "requires_review"
     assert {action.field_key for action in result.review_actions} == {
         "manual_signoff",
     }

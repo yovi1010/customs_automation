@@ -40,6 +40,10 @@ def _make_orchestrator(method: str, **extra) -> MagicMock:
         notes=[],
         breakdown=None,
         fallback_reason=extra.get("fallback_reason", ""),
+        next_required_method=extra.get("next_required_method"),
+        missing_information=[],
+        calculation_blockers=[],
+        source_provenance=[],
     )
     orchestrator.calculate = AsyncMock(return_value=result)
     return orchestrator
@@ -85,7 +89,8 @@ async def test_method_c_success():
 async def test_methods_a_to_e_all_exhausted_sets_requires_input():
     """Methods A-E all fail -> status = REQUIRES_INPUT, NOT ERROR."""
     valuator = BatchValuator(_make_orchestrator(
-        "Awaiting Method D Data",
+        "Requires More Information",
+        next_required_method="D",
         fallback_reason="Methods A/B/C exhausted, Method D requires resale price.",
     ))
     item = _make_item()
@@ -93,7 +98,7 @@ async def test_methods_a_to_e_all_exhausted_sets_requires_input():
     result = await valuator.valuate_item(item, job=job)
     assert result.status == ItemStatus.REQUIRES_INPUT
     assert result.customs_value is None
-    assert "Awaiting Method D Data" in (result.valuation_method_used or "")
+    assert result.valuation_method_used == "Requires More Information"
     assert result.error_message is not None
 
 
@@ -101,7 +106,8 @@ async def test_methods_a_to_e_all_exhausted_sets_requires_input():
 async def test_methods_a_to_e_method_e_requires_input():
     """Method E sentinel → status = REQUIRES_INPUT, NOT ERROR."""
     valuator = BatchValuator(_make_orchestrator(
-        "Awaiting Method E Data",
+        "Requires More Information",
+        next_required_method="E",
         fallback_reason="Methods A/B/C exhausted, Method E requires fabrication data.",
     ))
     item = _make_item()

@@ -33,8 +33,9 @@ class IncotermPreprocessor:
         - For CIF/CIP: checks if named place is outside EU; if so, treats like CFR/CPT
           and requires freight/insurance from named place to EU border.
         - Estimates insurance if not provided (0.3% of base price).
-        - Adds warnings if freight cost is missing for FOB, FCA, FAS.
-        - Adds warnings for CIF/CIP with non-EU named place or unknown named place.
+        - Adds blockers if freight cost is missing for EXW, FOB, FCA, FAS.
+        - Adds blockers for CIF/CIP with non-EU or unknown named place when
+          border freight is not evidenced.
         """
         if not input_data.incoterm:
             return input_data
@@ -43,11 +44,23 @@ class IncotermPreprocessor:
         self._handle_incoterms_version(input_data, incoterm)
 
         if incoterm in ["EXW", "FOB", "FCA", "FAS"]:
+            if incoterm == "FCA" and input_data.incoterm_named_place and is_eu_location(input_data.incoterm_named_place):
+                input_data.warnings.append(
+                    f"FCA names an EU location ({input_data.incoterm_named_place}); "
+                    "border freight is treated as included up to the named place unless contrary evidence is provided."
+                )
+                self._handle_insurance(input_data)
+                return input_data
+
             # Add freight to EU border if provided
             if input_data.freight_to_eu_border is not None:
                 input_data.additions.transport_to_border += input_data.freight_to_eu_border
             else:
-                input_data.warnings.append(f"Freight cost required for {incoterm} but not provided")
+                self._add_blocker(
+                    input_data,
+                    f"Freight cost required for {incoterm} but not provided",
+                    "freight_to_eu_border",
+                )
 
             # Add insurance
             self._handle_insurance(input_data)
@@ -61,19 +74,28 @@ class IncotermPreprocessor:
             named_place = input_data.incoterm_named_place
             if named_place:
                 if not is_eu_location(named_place):
-                    # Named place is outside EU — always warn, then add freight if provided
+                    # Named place is outside EU — freight from the named place to
+                    # the EU border must be evidenced before final valuation.
                     input_data.warnings.append(
                         f"CIF/CIP names a non-EU location ({named_place}). "
                         f"Freight and/or insurance from {named_place} to the EU border must be added to the customs value."
                     )
                     if input_data.freight_to_eu_border is not None:
                         input_data.additions.transport_to_border += input_data.freight_to_eu_border
+                    else:
+                        self._add_blocker(
+                            input_data,
+                            f"Freight from the non-EU {incoterm} named place ({named_place}) to the EU border is required.",
+                            "freight_to_eu_border",
+                        )
                     self._handle_insurance(input_data)
             else:
                 # Named place is unknown/null
-                input_data.warnings.append(
+                self._add_blocker(
+                    input_data,
                     "CIF/CIP term detected but named place could not be determined. "
-                    "Verify that freight and insurance cover delivery to the EU border."
+                    "Confirm the named place and whether freight/insurance cover delivery to the EU border.",
+                    "incoterm_named_place",
                 )
 
         if incoterm == "DDP" and input_data.deductions.eu_duties_taxes <= 0:
@@ -99,6 +121,24 @@ class IncotermPreprocessor:
             input_data.deductions.transport_internal_eu += input_data.freight_internal_eu
 
         return input_data
+
+    def _add_blocker(self, input_data: ValuationInput, message: str, field_key: str) -> None:
+        """Record a structured calculation blocker on valuation input.
+
+        Args:
+            input_data: Valuation input to annotate.
+            message: Reviewer-facing blocker message.
+            field_key: Stable missing fact key.
+
+        Returns:
+            None.
+        """
+
+        if message not in input_data.warnings:
+            input_data.warnings.append(message)
+        if field_key not in input_data.calculation_blockers:
+            input_data.calculation_blockers.append(field_key)
+        input_data.requires_human_review = True
 
     def _handle_incoterms_version(self, input_data: ValuationInput, incoterm: str) -> None:
         """Record Incoterms version review requirements.

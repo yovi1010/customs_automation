@@ -18,13 +18,14 @@ from decimal import Decimal
 
 from pydantic import BaseModel, Field
 
+from customs_assistant.core.fact_builders import OriginCanonicalFacts
 from customs_assistant.core.models import (
     OriginEvidence,
     OriginEvidenceBundle,
     OriginFlowResult,
     OriginRequest,
 )
-from customs_assistant.origin.engine import OriginEngine
+from customs_assistant.core.services.origin_service import OriginDeterminationEngine, OriginService
 
 logger = logging.getLogger(__name__)
 
@@ -467,7 +468,7 @@ def map_ocr_to_origin_request(
     effective_hs_code = ocr_fields.hs_code or hs_code
     evidence_bundle = _build_origin_evidence_bundle(ocr_fields, trade_direction)
 
-    request = OriginRequest(
+    request = OriginCanonicalFacts(
         trade_direction=trade_direction,
         hs_code=effective_hs_code,
         partner_country=partner_country,
@@ -480,7 +481,7 @@ def map_ocr_to_origin_request(
         direct_transport=ocr_fields.direct_transport,
         evidence=evidence_bundle,
         language=language or "en",  # ORIG-018: Pass language from batch config (default "en")
-    )
+    ).to_request()
     if ocr_fields.input_hs_codes:
         request.input_hs_codes = ocr_fields.input_hs_codes
     return request
@@ -526,8 +527,8 @@ class OriginBatchProcessor:
 
     MAX_ITERATIONS = 5  # Safety limit for auto-resolve loop
 
-    def __init__(self, engine: OriginEngine):
-        self.engine = engine
+    def __init__(self, service: OriginDeterminationEngine | None = None):
+        self.service = service or OriginService()
 
     async def process_item(
         self,
@@ -620,7 +621,7 @@ class OriginBatchProcessor:
 
         while iterations < self.MAX_ITERATIONS:
             iterations += 1
-            flow_result = await self.engine.determine_origin(request)
+            flow_result = await self.service.determine_origin(request)
 
             # --- Final statuses (done) ---
             if flow_result.status in (

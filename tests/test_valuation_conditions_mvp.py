@@ -15,7 +15,9 @@ import pytest
 
 from customs_assistant.core.conversation import ConversationHandler
 from customs_assistant.core.models import (
+    ConfidenceLevel,
     ConversationContext,
+    InvoiceAnalysis,
     Item,
     SessionStage,
     SessionState,
@@ -196,6 +198,13 @@ def _make_session() -> SessionState:
             description="Test product",
             taric_code="8471300000",
             country_of_origin="CN",
+        ),
+        invoice_analysis=InvoiceAnalysis(
+            base_price=1000,
+            currency="EUR",
+            invoice_date="2026-05-26",
+            incoterm="DAP",
+            confidence=ConfidenceLevel.HIGH,
         ),
         conversation_context=ConversationContext(),
     )

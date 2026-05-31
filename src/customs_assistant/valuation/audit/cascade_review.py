@@ -154,8 +154,8 @@ def build_valuation_cascade_review(
         pydantic.ValidationError: If a nested review record is invalid.
     """
 
-    active_code = _active_method_code(result.valuation_method)
-    selected_code = None if result.valuation_method in {METHOD_AWAITING_D, METHOD_AWAITING_E, "Failed"} else active_code
+    active_code = _active_method_code(result)
+    selected_code = None if result.next_required_method is not None or result.valuation_method in {METHOD_AWAITING_D, METHOD_AWAITING_E, "Failed"} else active_code
     methods = _method_reviews(
         active_code=active_code,
         selected_code=selected_code,
@@ -194,6 +194,7 @@ def build_valuation_cascade_review(
             for manual_input in manual_inputs
             for requirement in manual_input.required_fields
         )
+        or result.next_required_method is not None
         or result.valuation_method in {METHOD_AWAITING_D, METHOD_AWAITING_E, "Failed"}
     )
     return ValuationCascadeReview(
@@ -247,7 +248,10 @@ def attach_valuation_cascade_review(
     return result
 
 
-def _active_method_code(method: str) -> ValuationCascadeMethodCode | None:
+def _active_method_code(result_or_method: ValuationResult | str) -> ValuationCascadeMethodCode | None:
+    if isinstance(result_or_method, ValuationResult) and result_or_method.next_required_method is not None:
+        return result_or_method.next_required_method
+    method = result_or_method.valuation_method if isinstance(result_or_method, ValuationResult) else result_or_method
     normalized = method.lower()
     if method == METHOD_AWAITING_D or "method d" in normalized or "deductive" in normalized:
         return "D"
@@ -282,7 +286,9 @@ def _method_reviews(
         name, article = _METHODS[code]
         if code == selected_code:
             status = "selected"
-        elif code == active_code and result.valuation_method in {METHOD_AWAITING_D, METHOD_AWAITING_E}:
+        elif code == active_code and (
+            result.next_required_method is not None or result.valuation_method in {METHOD_AWAITING_D, METHOD_AWAITING_E}
+        ):
             status = "awaiting_data"
         elif result.valuation_method == "Failed" and code == "F":
             status = "blocked"
@@ -439,7 +445,7 @@ def _method_notes(
         notes.append(f"Incoterm {val_input.incoterm} considered before applying Article 70.")
     if code == "D" and val_input.reverse_d_e:
         notes.append("D/E order reversed by reviewer request.")
-    if code == _active_method_code(result.valuation_method):
+    if code == _active_method_code(result):
         notes.extend(note for note in result.notes if note)
     return notes
 
@@ -834,7 +840,7 @@ def _blocking_reasons(
     reasons: list[str] = []
     if result.valuation_method == "Failed" and result.fallback_reason:
         reasons.append(result.fallback_reason)
-    if result.valuation_method in {METHOD_AWAITING_D, METHOD_AWAITING_E} and result.fallback_reason:
+    if (result.next_required_method is not None or result.valuation_method in {METHOD_AWAITING_D, METHOD_AWAITING_E}) and result.fallback_reason:
         reasons.append(result.fallback_reason)
     if related_party.status == "missing":
         reasons.append(related_party.note)

@@ -9,6 +9,7 @@ import logging
 import re
 import sqlite3
 import threading
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from customs_assistant.core.models import (
     ChapterToleranceInfo,
     ConfidenceLevel,
     CumulationInfo,
+    EvidenceProvenance,
     HSRuleSource,
     NonPreferentialResult,
     OriginEvidenceChecklistView,
@@ -35,7 +37,12 @@ from customs_assistant.observability import record_metric_tag
 from customs_assistant.origin.core_article_store import CoreArticleStore
 from customs_assistant.origin.deterministic_evaluator import (
     CumulationClaim,
+    DeterministicOriginEvaluationResult,
     DeterministicOriginEvaluationRequest,
+    DeterministicOriginStatus,
+    MaterialOriginStatus,
+    OriginMaterial,
+    evaluate_origin_deterministically,
 )
 from customs_assistant.origin.evidence_matcher import (
     OriginEvidenceChecklistRequest,
@@ -49,6 +56,7 @@ from customs_assistant.origin.non_preferential_lite import determine_non_prefere
 from customs_assistant.origin.rules_data import (
     PEM_PARALLEL_SLUGS,
     PEM_PARALLEL_WARNING,
+    AgreementRules,
     CumulationType,
     ProofOfOriginType,
     format_tolerance_rule_text,
@@ -149,6 +157,17 @@ _ORIGIN_COVERAGE_CATEGORIES: tuple[str, ...] = (
     "psr_rules",
     "core_rules",
 )
+
+
+@dataclass(frozen=True)
+class _OriginResultMetadata:
+    """Common origin metadata attached to LLM and deterministic PSR results."""
+
+    cumulation_info: CumulationInfo | None
+    tolerance_info: ToleranceInfo | None
+    proof_info: ProofOfOriginInfo | None
+    insufficient_ops: list[str]
+    warnings: list[str]
 
 
 # ============================================================================
@@ -653,6 +672,7 @@ class OriginEngine:
         hs_code: str,
         question: str,
         language: str = "en",
+        origin_request: OriginRequest | None = None,
     ) -> OriginResult:
         """
         Query origin determination.
@@ -661,6 +681,8 @@ class OriginEngine:
             hs_code: HS code (4-6 digits) or full TARIC code
             question: User's question about origin
             language: Language code ('en' or 'bg')
+            origin_request: Optional structured request. When supplied, encoded
+                deterministic PSR rules are evaluated before the LLM path.
 
         Returns:
             OriginResult with determination and sources
@@ -712,6 +734,27 @@ class OriginEngine:
         # Get agreement-specific rules data
         agreement_rules = get_agreement_rules(agreement) if agreement else None
         agreement_coverage = self._agreement_coverage_report(agreement)
+        metadata = self._build_origin_result_metadata(
+            agreement_rules=agreement_rules,
+            agreement_coverage=agreement_coverage,
+            disambiguation_warnings=disambiguation_warnings,
+            agreement=agreement,
+            hs_code=hs_code,
+        )
+
+        deterministic_result = self._try_deterministic_psr_result(
+            hs_code=hs_code,
+            agreement=agreement,
+            agreement_name=AGREEMENT_NAMES.get(agreement, agreement) if agreement else "",
+            hs_rules=hs_rules,
+            articles=articles,
+            agreement_coverage=agreement_coverage,
+            origin_request=origin_request,
+            metadata=metadata,
+            question=question,
+        )
+        if deterministic_result is not None:
+            return deterministic_result
 
         # Build context for LLM (core articles from SQLite + situational from ChromaDB)
         context = self._build_context(
@@ -728,115 +771,7 @@ class OriginEngine:
         )
 
         # Build enriched result with cumulation, tolerance, proof info
-        cumulation_info = None
-        tolerance_info = None
-        proof_info = None
-        insufficient_ops = []
-        warnings = (
-            list(agreement_coverage.warnings)
-            if agreement_coverage is not None
-            else []
-        )
-        vector_warning = self._origin_vector_diagnostic()
-        if vector_warning:
-            warnings.append(vector_warning)
-        if self._hybrid_retriever is not None and self._hybrid_retriever.diagnostics:
-            warnings.extend(self._hybrid_retriever.diagnostics)
-            self._hybrid_retriever.diagnostics.clear()
-
-        # Add disambiguation warnings from agreement extraction
-        if disambiguation_warnings:
-            warnings.extend(disambiguation_warnings)
-
-        if agreement_rules:
-            # Cumulation info
-            cum = agreement_rules.cumulation
-            cumulation_info = CumulationInfo(
-                type=cum.cumulation_type.value,
-                partner_countries=cum.partner_countries,
-                zone=cum.diagonal_zone,
-                notes=cum.notes,
-            )
-
-            # Tolerance info with chapter-specific rules
-            tol = agreement_rules.tolerance
-            hs_chapter = self._get_hs_chapter(hs_code)
-            is_textile = self._is_textile_product(hs_code)
-
-            # Get chapter-specific rule if HS code is available
-            applicable_rule = None
-            rules_list = []
-            if hs_chapter is not None:
-                chapter_rule = tol.get_rule_for_chapter(hs_chapter)
-                if chapter_rule:
-                    applicable_rule = ChapterToleranceInfo(
-                        chapters=chapter_rule.chapters,
-                        type=chapter_rule.type,
-                        value=chapter_rule.value,
-                        notes=chapter_rule.notes,
-                        rule_text=format_tolerance_rule_text(chapter_rule),
-                        agricultural_chapters_permitted=chapter_rule.agricultural_chapters_permitted,
-                        restriction=chapter_rule.restriction,
-                    )
-
-            # Convert all rules to ChapterToleranceInfo
-            for rule in tol.rules:
-                rules_list.append(
-                    ChapterToleranceInfo(
-                        chapters=rule.chapters,
-                        type=rule.type,
-                        value=rule.value,
-                        notes=rule.notes,
-                        rule_text=format_tolerance_rule_text(rule),
-                        agricultural_chapters_permitted=rule.agricultural_chapters_permitted,
-                        restriction=rule.restriction,
-                    )
-                )
-
-            # Build notes based on applicable rule
-            if applicable_rule:
-                basis = (
-                    "weight-based"
-                    if applicable_rule.type == "weight"
-                    else "value-based"
-                )
-                notes_text = f"Chapter {hs_chapter}: {applicable_rule.value}% {basis} tolerance. {tol.notes}"
-            else:
-                notes_text = f"{'Textile rules apply (weight-based)' if is_textile else 'Value-based tolerance'}. {tol.notes}"
-
-            tolerance_info = ToleranceInfo(
-                general_percent=0.0,  # Deprecated
-                textile_percent=None,  # Deprecated
-                applies_to_product=True,
-                notes=notes_text,
-                rules=rules_list,
-                applicable_rule=applicable_rule,
-            )
-
-            # Proof of origin info
-            proof = agreement_rules.proof_requirements
-            proof_info = ProofOfOriginInfo(
-                accepted_proofs=[p.value for p in proof.accepted_proofs],
-                recommended_proof=self._recommend_proof(proof, is_textile, agreement),
-                requires_approved_exporter=proof.approved_exporter_threshold_eur
-                is not None,
-                threshold_eur=proof.approved_exporter_threshold_eur,
-                notes=proof.notes,
-            )
-
-            # Insufficient operations
-            insufficient_ops = agreement_rules.insufficient_operations
-
-            # Add warnings
-            if cum.cumulation_type == CumulationType.DIAGONAL:
-                warnings.append(
-                    f"Diagonal cumulation in {cum.diagonal_zone}: Verify that all parties "
-                    "in the production chain apply the same origin rules."
-                )
-            if cum.requires_supplier_declaration:
-                warnings.append(
-                    "Supplier declarations required to prove origin of input materials."
-                )
+        warnings = list(metadata.warnings)
 
         # ORIG-007: PEM parallel rule warning
         if agreement and agreement in PEM_PARALLEL_SLUGS:
@@ -879,6 +814,13 @@ class OriginEngine:
             "tolerance_check": raw_steps.get("tolerance_check", ""),
         }
 
+        confidence = ConfidenceLevel(response.get("confidence", "medium"))
+        legal_basis = ["llm_preferential_psr"]
+        if raw_status == "likely_qualifies":
+            legal_basis = ["llm_only_preferential_psr"]
+            if confidence == ConfidenceLevel.HIGH:
+                confidence = ConfidenceLevel.MEDIUM
+
         return self._stamp_result(OriginResult(
             hs_code=hs_code,
             agreement=AGREEMENT_NAMES.get(agreement, agreement)
@@ -887,19 +829,539 @@ class OriginEngine:
             status=raw_status,
             analysis_steps=analysis_steps,
             missing_information=response.get("missing_information", []),
-            confidence=ConfidenceLevel(response.get("confidence", "medium")),
+            confidence=confidence,
             explanation=response.get("explanation", ""),
             applicable_rules=hs_rules,
             relevant_articles=articles,
             conditions=response.get("conditions", []),
-            cumulation=cumulation_info,
-            tolerance=tolerance_info,
-            proof_of_origin=proof_info,
-            insufficient_operations=insufficient_ops[:5],  # Limit to top 5 relevant
+            cumulation=metadata.cumulation_info,
+            tolerance=metadata.tolerance_info,
+            proof_of_origin=metadata.proof_info,
+            insufficient_operations=metadata.insufficient_ops[:5],  # Limit to top 5 relevant
             agreement_coverage=agreement_coverage,
             warnings=self._dedupe_warnings(warnings),
+            legal_basis=legal_basis,
+            source_provenance=[
+                EvidenceProvenance(
+                    source_type="llm_inferred",
+                    field_path="origin.psr_decision",
+                    excerpt=question[:500],
+                    confidence=0.75,
+                )
+            ],
             is_preliminary=True,
         ), {"hs_code": hs_code, "question": question, "agreement": agreement})
+
+    def _build_origin_result_metadata(
+        self,
+        *,
+        agreement_rules: AgreementRules | None,
+        agreement_coverage: AgreementCoverageReport | None,
+        disambiguation_warnings: list[str],
+        agreement: str | None,
+        hs_code: str,
+    ) -> _OriginResultMetadata:
+        """Build common origin metadata for deterministic and LLM PSR results.
+
+        Args:
+            agreement_rules: Agreement rule bundle, if resolved.
+            agreement_coverage: Corpus coverage report, if available.
+            disambiguation_warnings: Warnings from agreement alias resolution.
+            agreement: Canonical agreement slug.
+            hs_code: Finished product HS/TARIC code.
+
+        Returns:
+            Common origin result metadata.
+
+        Raises:
+            None.
+        """
+
+        cumulation_info = None
+        tolerance_info = None
+        proof_info = None
+        insufficient_ops: list[str] = []
+        warnings = (
+            list(agreement_coverage.warnings)
+            if agreement_coverage is not None
+            else []
+        )
+        vector_warning = self._origin_vector_diagnostic()
+        if vector_warning:
+            warnings.append(vector_warning)
+        if self._hybrid_retriever is not None and self._hybrid_retriever.diagnostics:
+            warnings.extend(self._hybrid_retriever.diagnostics)
+            self._hybrid_retriever.diagnostics.clear()
+
+        warnings.extend(disambiguation_warnings)
+
+        if agreement_rules:
+            cum = agreement_rules.cumulation
+            cumulation_info = CumulationInfo(
+                type=cum.cumulation_type.value,
+                partner_countries=cum.partner_countries,
+                zone=cum.diagonal_zone,
+                notes=cum.notes,
+            )
+
+            tol = agreement_rules.tolerance
+            hs_chapter = self._get_hs_chapter(hs_code)
+            is_textile = self._is_textile_product(hs_code)
+            applicable_rule = None
+            rules_list = []
+            if hs_chapter is not None:
+                chapter_rule = tol.get_rule_for_chapter(hs_chapter)
+                if chapter_rule:
+                    applicable_rule = ChapterToleranceInfo(
+                        chapters=chapter_rule.chapters,
+                        type=chapter_rule.type,
+                        value=chapter_rule.value,
+                        notes=chapter_rule.notes,
+                        rule_text=format_tolerance_rule_text(chapter_rule),
+                        agricultural_chapters_permitted=chapter_rule.agricultural_chapters_permitted,
+                        restriction=chapter_rule.restriction,
+                    )
+
+            for rule in tol.rules:
+                rules_list.append(
+                    ChapterToleranceInfo(
+                        chapters=rule.chapters,
+                        type=rule.type,
+                        value=rule.value,
+                        notes=rule.notes,
+                        rule_text=format_tolerance_rule_text(rule),
+                        agricultural_chapters_permitted=rule.agricultural_chapters_permitted,
+                        restriction=rule.restriction,
+                    )
+                )
+
+            if applicable_rule:
+                basis = "weight-based" if applicable_rule.type == "weight" else "value-based"
+                notes_text = (
+                    f"Chapter {hs_chapter}: {applicable_rule.value}% "
+                    f"{basis} tolerance. {tol.notes}"
+                )
+            else:
+                notes_text = (
+                    f"{'Textile rules apply (weight-based)' if is_textile else 'Value-based tolerance'}. "
+                    f"{tol.notes}"
+                )
+
+            tolerance_info = ToleranceInfo(
+                general_percent=0.0,
+                textile_percent=None,
+                applies_to_product=True,
+                notes=notes_text,
+                rules=rules_list,
+                applicable_rule=applicable_rule,
+            )
+
+            proof = agreement_rules.proof_requirements
+            proof_info = ProofOfOriginInfo(
+                accepted_proofs=[p.value for p in proof.accepted_proofs],
+                recommended_proof=self._recommend_proof(proof, is_textile, agreement or ""),
+                requires_approved_exporter=proof.approved_exporter_threshold_eur is not None,
+                threshold_eur=proof.approved_exporter_threshold_eur,
+                notes=proof.notes,
+            )
+
+            insufficient_ops = agreement_rules.insufficient_operations
+
+            if cum.cumulation_type == CumulationType.DIAGONAL:
+                warnings.append(
+                    f"Diagonal cumulation in {cum.diagonal_zone}: Verify that all parties "
+                    "in the production chain apply the same origin rules."
+                )
+            if cum.requires_supplier_declaration:
+                warnings.append(
+                    "Supplier declarations required to prove origin of input materials."
+                )
+
+        return _OriginResultMetadata(
+            cumulation_info=cumulation_info,
+            tolerance_info=tolerance_info,
+            proof_info=proof_info,
+            insufficient_ops=insufficient_ops,
+            warnings=self._dedupe_warnings(warnings),
+        )
+
+    def _try_deterministic_psr_result(
+        self,
+        *,
+        hs_code: str,
+        agreement: str | None,
+        agreement_name: str,
+        hs_rules: list[HSRuleSource],
+        articles: list[ArticleSource],
+        agreement_coverage: AgreementCoverageReport | None,
+        origin_request: OriginRequest | None,
+        metadata: _OriginResultMetadata,
+        question: str,
+    ) -> OriginResult | None:
+        """Return a deterministic PSR result when an encoded rule can decide.
+
+        Args:
+            hs_code: Finished product HS/TARIC code.
+            agreement: Canonical agreement slug.
+            agreement_name: Human-readable agreement name.
+            hs_rules: Candidate product-specific rule sources.
+            articles: Retrieved legal article references.
+            agreement_coverage: Corpus coverage report.
+            origin_request: Structured request facts.
+            metadata: Common result metadata.
+            question: User-facing question text used for lineage/provenance.
+
+        Returns:
+            Deterministic origin result, or ``None`` when the deterministic
+            evaluator cannot cover the rule and the LLM path should run.
+
+        Raises:
+            None.
+        """
+
+        if origin_request is None or not agreement or not hs_rules:
+            return None
+        selected_rule = self._select_deterministic_rule(hs_rules)
+        if selected_rule is None:
+            return None
+
+        try:
+            evaluation_request = self._build_deterministic_psr_request(
+                origin_request,
+                selected_rule,
+                agreement,
+                agreement_name,
+            )
+            evaluation = evaluate_origin_deterministically(evaluation_request)
+        except ValueError as exc:
+            logger.warning("Deterministic origin evaluation could not run: %s", exc)
+            return None
+
+        if evaluation.status == DeterministicOriginStatus.UNSUPPORTED_RULE:
+            logger.info(
+                "Deterministic origin evaluator does not support PSR for %s/%s; using LLM path.",
+                agreement,
+                hs_code,
+            )
+            return None
+
+        return self._deterministic_origin_result(
+            evaluation=evaluation,
+            hs_code=hs_code,
+            agreement=agreement,
+            agreement_name=agreement_name,
+            hs_rules=hs_rules,
+            selected_rule=selected_rule,
+            articles=articles,
+            agreement_coverage=agreement_coverage,
+            metadata=metadata,
+            question=question,
+        )
+
+    def _select_deterministic_rule(
+        self,
+        hs_rules: list[HSRuleSource],
+    ) -> HSRuleSource | None:
+        """Select the PSR rule to try deterministically.
+
+        Args:
+            hs_rules: Candidate rules already filtered to the HS code and agreement.
+
+        Returns:
+            Selected rule source, or ``None`` when no rule text is available.
+
+        Raises:
+            None.
+        """
+
+        for rule in hs_rules:
+            if rule.rule_text.strip():
+                return rule
+        return None
+
+    def _build_deterministic_psr_request(
+        self,
+        request: OriginRequest,
+        selected_rule: HSRuleSource,
+        agreement_slug: str,
+        agreement_name: str,
+    ) -> DeterministicOriginEvaluationRequest:
+        """Build deterministic PSR evaluator input from canonical origin facts.
+
+        Args:
+            request: Canonical origin request.
+            selected_rule: Product-specific rule selected for the HS code.
+            agreement_slug: Canonical agreement slug.
+            agreement_name: Human-readable agreement name.
+
+        Returns:
+            Deterministic evaluator request.
+
+        Raises:
+            pydantic.ValidationError: If evaluator input validation fails.
+        """
+
+        materials = self._origin_materials_from_request(request)
+        manufacturing_operations = _manufacturing_operations_from_request(request)
+        return DeterministicOriginEvaluationRequest(
+            hs_code=request.hs_code,
+            rule_text=selected_rule.rule_text,
+            agreement_slug=agreement_slug,
+            agreement_name=agreement_name,
+            product_value=request.exw_price,
+            value_basis="exw" if request.exw_price is not None else "unknown",
+            materials=materials,
+            manufacturing_operations=manufacturing_operations,
+            bom_complete=bool(request.bom_provided or materials),
+            is_wholly_obtained=self._is_wholly_obtained_request(request),
+            cumulation=CumulationClaim(
+                applied=request.cumulation_applied,
+                cumulation_type=CumulationType(request.cumulation_type)
+                if request.cumulation_type
+                else None,
+                supplier_declarations_available=_supplier_declarations_available_from_request(request),
+                partner_origin_proof_available=request.cumulation_partner_proof_available,
+                pem_rule_compatibility_confirmed=request.pem_rule_compatibility_confirmed,
+                long_term_supplier_declaration_available=request.long_term_supplier_declaration_available,
+                repeated_supplies=request.repeated_supplies,
+            ),
+        )
+
+    def _origin_materials_from_request(self, request: OriginRequest) -> list[OriginMaterial]:
+        """Return deterministic evaluator material facts from origin evidence.
+
+        Args:
+            request: Canonical origin request.
+
+        Returns:
+            Non-duplicated material facts for PSR evaluation.
+
+        Raises:
+            None.
+        """
+
+        materials: list[OriginMaterial] = []
+        seen_hs: set[str] = set()
+
+        def add_material(material: OriginMaterial) -> None:
+            key = "|".join(
+                [
+                    material.hs_code or "",
+                    material.description,
+                    str(material.value or ""),
+                    material.origin_status.value,
+                ]
+            )
+            if key in seen_hs:
+                return
+            seen_hs.add(key)
+            materials.append(material)
+
+        for hs_code in request.input_hs_codes or []:
+            add_material(
+                OriginMaterial(
+                    hs_code=hs_code,
+                    origin_status=MaterialOriginStatus.NON_ORIGINATING,
+                )
+            )
+
+        if request.evidence is not None:
+            for item in request.evidence.bom_components:
+                add_material(
+                    OriginMaterial(
+                        hs_code=item.hs_code,
+                        description=item.component_description or item.value or item.notes,
+                        value=item.exw_value,
+                        origin_country=item.country,
+                        origin_status=self._material_origin_status(item.value, item.notes),
+                    )
+                )
+
+        return materials
+
+    def _material_origin_status(
+        self,
+        value: str | None,
+        notes: str,
+    ) -> MaterialOriginStatus:
+        """Infer a deterministic material-origin status from reviewer text.
+
+        Args:
+            value: Extracted value text.
+            notes: Reviewer or OCR notes.
+
+        Returns:
+            Material origin status. Defaults to non-originating.
+
+        Raises:
+            None.
+        """
+
+        text = f"{value or ''} {notes}".lower()
+        if "cumulated" in text or "cumulation" in text:
+            return MaterialOriginStatus.CUMULATED
+        if "non-originating" in text or "non originating" in text:
+            return MaterialOriginStatus.NON_ORIGINATING
+        if "originating" in text:
+            return MaterialOriginStatus.ORIGINATING
+        return MaterialOriginStatus.NON_ORIGINATING
+
+    def _is_wholly_obtained_request(self, request: OriginRequest) -> bool:
+        """Return whether the request explicitly says goods are wholly obtained.
+
+        Args:
+            request: Canonical origin request.
+
+        Returns:
+            True only for an explicit wholly-obtained signal.
+
+        Raises:
+            None.
+        """
+
+        snippets = [request.manufacturing_description or ""]
+        if request.evidence is not None:
+            snippets.extend(
+                note.value or note.notes or "" for note in request.evidence.manufacturing_notes
+            )
+        text = " ".join(snippets).lower()
+        if "not wholly" in text or "not entirely" in text:
+            return False
+        return "wholly obtained" in text or "entirely obtained" in text
+
+    def _deterministic_origin_result(
+        self,
+        *,
+        evaluation: DeterministicOriginEvaluationResult,
+        hs_code: str,
+        agreement: str | None,
+        agreement_name: str,
+        hs_rules: list[HSRuleSource],
+        selected_rule: HSRuleSource,
+        articles: list[ArticleSource],
+        agreement_coverage: AgreementCoverageReport | None,
+        metadata: _OriginResultMetadata,
+        question: str,
+    ) -> OriginResult:
+        """Map deterministic PSR evaluation to the shared origin result contract.
+
+        Args:
+            evaluation: Deterministic evaluator output.
+            hs_code: Finished product HS/TARIC code.
+            agreement: Canonical agreement slug.
+            agreement_name: Human-readable agreement name.
+            hs_rules: Candidate rule sources.
+            selected_rule: Rule source evaluated.
+            articles: Retrieved legal article sources.
+            agreement_coverage: Corpus coverage report.
+            metadata: Common origin result metadata.
+            question: User question used for lineage/provenance.
+
+        Returns:
+            Stamped origin result.
+
+        Raises:
+            None.
+        """
+
+        status_map = {
+            DeterministicOriginStatus.LIKELY_QUALIFIES: "likely_qualifies",
+            DeterministicOriginStatus.LIKELY_DOES_NOT_QUALIFY: "likely_does_not_qualify",
+            DeterministicOriginStatus.REQUIRES_MORE_INFO: "requires_more_info",
+        }
+        result_status = status_map.get(evaluation.status, "requires_more_info")
+        warnings = list(metadata.warnings)
+        warnings.extend(evaluation.warnings)
+        if agreement and agreement in PEM_PARALLEL_SLUGS:
+            requested_rule = AGREEMENT_NAMES.get(agreement, agreement)
+            warnings.append(PEM_PARALLEL_WARNING.format(requested_rule=requested_rule))
+        warnings.append(
+            "Deterministic PSR evaluator used encoded rule text as the authoritative preferential-origin decision path."
+        )
+
+        return self._stamp_result(
+            OriginResult(
+                hs_code=hs_code,
+                agreement=agreement_name or "Multiple/Unspecified",
+                status=result_status,
+                analysis_steps=self._deterministic_analysis_steps(evaluation),
+                missing_information=list(evaluation.missing_information),
+                confidence=ConfidenceLevel.HIGH,
+                explanation=evaluation.explanation,
+                applicable_rules=hs_rules,
+                relevant_articles=articles,
+                conditions=self._deterministic_conditions(evaluation),
+                cumulation=metadata.cumulation_info,
+                tolerance=metadata.tolerance_info,
+                proof_of_origin=metadata.proof_info,
+                insufficient_operations=metadata.insufficient_ops[:5],
+                agreement_coverage=agreement_coverage,
+                warnings=self._dedupe_warnings(warnings),
+                legal_basis=["deterministic_psr"],
+                source_provenance=[
+                    EvidenceProvenance(
+                        source_type="deterministic",
+                        field_path="origin.psr_decision",
+                        excerpt=selected_rule.rule_text[:500],
+                        confidence=1.0,
+                    )
+                ],
+                is_preliminary=True,
+            ),
+            {
+                "hs_code": hs_code,
+                "question": question,
+                "agreement": agreement,
+                "psr_rule": selected_rule.rule_text,
+                "deterministic_status": evaluation.status.value,
+            },
+        )
+
+    def _deterministic_analysis_steps(
+        self,
+        evaluation: DeterministicOriginEvaluationResult,
+    ) -> dict[str, str]:
+        """Build the four-step origin audit text from deterministic criteria."""
+
+        steps = {
+            "wholly_obtained_check": "",
+            "insufficient_operations_check": "",
+            "psr_check": "",
+            "tolerance_check": "",
+        }
+        for criterion in evaluation.criterion_results:
+            criterion_value = criterion.criterion_type.value
+            line = criterion.explanation or criterion.rule_text
+            if not line:
+                continue
+            if criterion_value == "wholly_obtained":
+                key = "wholly_obtained_check"
+            elif criterion_value == "insufficient_operations":
+                key = "insufficient_operations_check"
+            elif criterion_value == "tolerance":
+                key = "tolerance_check"
+            else:
+                key = "psr_check"
+            steps[key] = f"{steps[key]} {line}".strip()
+        for key, value in list(steps.items()):
+            if not value:
+                steps[key] = "Not deterministically evaluated."
+        return steps
+
+    def _deterministic_conditions(
+        self,
+        evaluation: DeterministicOriginEvaluationResult,
+    ) -> list[str]:
+        """Return compact deterministic condition summaries."""
+
+        conditions: list[str] = []
+        if evaluation.selected_criterion is not None:
+            conditions.append(f"Selected criterion: {evaluation.selected_criterion.value}")
+        if evaluation.tolerance_applied:
+            conditions.append("Tolerance applied")
+        if evaluation.cumulation_applied:
+            conditions.append("Cumulation applied")
+        return conditions
 
     def _build_customs_union_result(self, hs_code: str, question: str = "") -> OriginResult:
         """
@@ -1870,6 +2332,7 @@ class OriginEngine:
                 hs_code=request.hs_code,
                 question=question,
                 language=request.language or "en",
+                origin_request=request,
             ),
             self._run_non_pref_alongside(request, "import"),
         )
@@ -1977,6 +2440,7 @@ class OriginEngine:
                 hs_code=request.hs_code,
                 question=question,
                 language=request.language or "en",
+                origin_request=request,
             ),
             self._run_non_pref_alongside(request, "export"),
         )

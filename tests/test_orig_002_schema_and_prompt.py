@@ -64,6 +64,13 @@ class TestOriginResultStatus:
 class TestQualifiesPreferentialBackwardCompat:
     """qualifies_preferential is a computed property derived from status."""
 
+    def test_is_final_preferential_is_primary_property(self):
+        r = OriginResult(
+            hs_code="x", agreement="y", status="likely_qualifies",
+            confidence=ConfidenceLevel.HIGH, explanation="",
+        )
+        assert r.is_final_preferential is True
+
     def test_likely_qualifies_maps_to_true(self):
         r = OriginResult(
             hs_code="x", agreement="y", status="likely_qualifies",
@@ -92,6 +99,8 @@ class TestQualifiesPreferentialBackwardCompat:
             confidence=ConfidenceLevel.HIGH, explanation="",
         )
         d = r.model_dump()
+        assert "is_final_preferential" in d
+        assert d["is_final_preferential"] is True
         assert "qualifies_preferential" in d
         assert d["qualifies_preferential"] is True
 

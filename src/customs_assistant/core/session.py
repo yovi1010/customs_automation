@@ -24,8 +24,7 @@ from customs_assistant.core.models import (
     SessionState,
 )
 from customs_assistant.core.response_formatter import ResponseFormatter
-from customs_assistant.origin.engine import OriginEngine
-from customs_assistant.valuation.orchestrator import ValuationOrchestrator
+from customs_assistant.core.services import OriginService, ValuationService
 
 logger = logging.getLogger(__name__)
 
@@ -45,8 +44,10 @@ class CustomsAssistant:
         """Initialize the assistant with all engines."""
         self.classifier = TARICClassifier(data_path=data_path)
         self.ecj_search = ECJSearchEngine()
-        self.origin_engine = OriginEngine()
-        self.valuation_orchestrator = ValuationOrchestrator()
+        self.origin_service = OriginService()
+        self.valuation_service = ValuationService()
+        self.origin_engine = self.origin_service.engine
+        self.valuation_orchestrator = self.valuation_service.orchestrator
         self.sessions: dict[str, SessionState] = {}
         self._lock = threading.Lock()
         self._session_locks: dict[str, threading.Lock] = {}
@@ -59,7 +60,9 @@ class CustomsAssistant:
             origin_engine=self.origin_engine,
             valuation_orchestrator=self.valuation_orchestrator,
             context_extractor=self.context_extractor,
-            response_formatter=self.response_formatter
+            response_formatter=self.response_formatter,
+            origin_service=self.origin_service,
+            valuation_service=self.valuation_service,
         )
 
     def _cleanup_stale_sessions(self, max_age_hours: int = 2):
@@ -262,11 +265,11 @@ class CustomsAssistant:
     ) -> OriginResult:
         """Directly query origin without session management.
 
-        Uses OriginEngine.query() for a lightweight origin check.
+        Uses OriginService.query() for a lightweight origin check.
         For the full state-machine origin workflow, use process_message()
         with the origin tab.
         """
-        return await self.origin_engine.query(hs_code, question, language=language)
+        return await self.origin_service.query(hs_code, question, language=language)
 
     async def determine_origin(
         self,

@@ -1,6 +1,6 @@
 """
 Multi-provider LLM abstraction layer.
-Supports OpenAI, DeepSeek, Anthropic, and Google Gemini.
+Supports OpenAI, DeepSeek, Anthropic, Google Gemini, and NVIDIA NIM.
 """
 
 import asyncio
@@ -10,6 +10,8 @@ import os
 import threading
 import time
 from abc import ABC, abstractmethod
+
+import httpx
 
 from customs_assistant.core.config import ModelConfig, get_config
 from customs_assistant.core.models import LLMProvider
@@ -80,9 +82,9 @@ class BaseLLMProvider(ABC):
                 f"LLM returned invalid JSON: {exc}. Raw response: {raw[:200]}"
             ) from exc
 
-    async def close(self):
+    async def close(self) -> None:
         """Clean up resources."""
-        pass
+        return None
 
     @staticmethod
     async def _call_with_retry(
@@ -318,6 +320,246 @@ class DeepSeekProvider(BaseLLMProvider):
         await self.client.close()
 
 
+class NvidiaProvider(BaseLLMProvider):
+    """NVIDIA NIM / Integrate API provider for hosted Gemma models.
+
+    Args:
+        model: NVIDIA model identifier, for example ``google/gemma-4-31b-it``.
+        api_key: Optional API key override. Defaults to configuration.
+        base_url: Optional Integrate API base URL override.
+        http_client: Optional preconfigured HTTP client, mainly for tests.
+        enable_thinking: Optional Gemma chat-template reasoning toggle.
+
+    Raises:
+        ValueError: If no NVIDIA API key is configured.
+    """
+
+    def __init__(
+        self,
+        model: str = "google/gemma-4-31b-it",
+        api_key: str | None = None,
+        base_url: str | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        enable_thinking: bool | None = None,
+    ) -> None:
+        settings = get_config()
+        resolved_api_key = api_key or settings.nvidia_api_key
+        if not resolved_api_key:
+            raise ValueError(
+                "NVIDIA_API_KEY is required to use the NVIDIA provider. "
+                "Set NVIDIA_API_KEY in .env before selecting provider=nvidia."
+            )
+
+        self.api_key = resolved_api_key
+        self.base_url = (base_url or settings.nvidia_base_url).rstrip("/")
+        self.client = http_client or httpx.AsyncClient(timeout=settings.llm_timeout_seconds)
+        self.enable_thinking = (
+            settings.nvidia_enable_thinking if enable_thinking is None else enable_thinking
+        )
+        self.model = model
+        self.status_poll_interval_seconds = settings.nvidia_status_poll_interval_seconds
+        self.status_max_polls = settings.nvidia_status_max_polls
+        self.top_p = settings.nvidia_top_p
+
+    async def generate(
+        self,
+        prompt: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        max_tokens: int = 4096,
+        json_mode: bool = False,
+        tools: list | None = None,
+    ) -> str:
+        """Generate text using NVIDIA's chat completions endpoint.
+
+        Args:
+            prompt: User prompt text.
+            system: Optional system instruction, folded into the user message
+                because the Gemma endpoint documents user/assistant roles.
+            temperature: Sampling temperature.
+            max_tokens: Maximum output token count.
+            json_mode: Whether to add a strict JSON-only instruction.
+            tools: Tool definitions. NVIDIA tool support is not wired here.
+
+        Returns:
+            Generated assistant text.
+        """
+
+        if tools:
+            logger.warning("Tools passed to NvidiaProvider but not yet implemented")
+
+        messages = [
+            {
+                "role": "user",
+                "content": self._build_user_text(prompt, system, json_mode),
+            }
+        ]
+        return await self._call_with_retry(
+            self._generate_chat,
+            messages,
+            temperature,
+            max_tokens,
+        )
+
+    async def _generate_chat(
+        self,
+        messages: list[dict[str, object]],
+        temperature: float,
+        max_tokens: int,
+    ) -> str:
+        payload: dict[str, object] = {
+            "messages": messages,
+            "model": self.model,
+            "chat_template_kwargs": {"enable_thinking": self.enable_thinking},
+            "max_tokens": max_tokens,
+            "stream": False,
+            "temperature": temperature,
+            "top_p": self.top_p,
+        }
+        response = await self.client.post(
+            f"{self.base_url}/chat/completions",
+            json=payload,
+            headers=self._headers(),
+        )
+        if response.status_code == 202:
+            request_id = self._extract_request_id(response)
+            if request_id is None:
+                raise ValueError("NVIDIA returned 202 without an nvcf-reqid/requestId.")
+            response = await self._poll_status(request_id)
+
+        response.raise_for_status()
+        raw_payload = response.json()
+        if not isinstance(raw_payload, dict):
+            raise ValueError("NVIDIA response was not a JSON object.")
+        _record_provider_usage("nvidia", self.model, raw_payload.get("usage"))
+        return self._extract_message_text(raw_payload)
+
+    async def _poll_status(self, request_id: str) -> httpx.Response:
+        for _attempt in range(self.status_max_polls):
+            await asyncio.sleep(self.status_poll_interval_seconds)
+            response = await self.client.get(
+                f"{self.base_url}/status/{request_id}",
+                headers=self._headers(),
+            )
+            if response.status_code != 202:
+                return response
+        raise TimeoutError(f"NVIDIA request {request_id} did not complete before polling timed out.")
+
+    async def generate_with_image(
+        self,
+        prompt: str,
+        image_base64: str,
+        system: str | None = None,
+        temperature: float = 0.1,
+        json_mode: bool = False,
+    ) -> str:
+        """Generate a response using text plus a base64 JPEG image.
+
+        Args:
+            prompt: User prompt text.
+            image_base64: Base64-encoded JPEG image.
+            system: Optional system instruction folded into the text part.
+            temperature: Sampling temperature.
+            json_mode: Whether to add a strict JSON-only instruction.
+
+        Returns:
+            Generated assistant text.
+        """
+
+        content: list[dict[str, object]] = [
+            {"type": "text", "text": self._build_user_text(prompt, system, json_mode)},
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{image_base64}"},
+            },
+        ]
+        messages = [{"role": "user", "content": content}]
+        return await self._call_with_retry(
+            self._generate_chat,
+            messages,
+            temperature,
+            4096,
+        )
+
+    async def close(self) -> None:
+        """Close the underlying HTTP client.
+
+        Returns:
+            None.
+        """
+
+        await self.client.aclose()
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "accept": "application/json",
+            "authorization": f"Bearer {self.api_key}",
+            "content-type": "application/json",
+        }
+
+    @staticmethod
+    def _build_user_text(prompt: str, system: str | None, json_mode: bool) -> str:
+        instructions: list[str] = []
+        if system:
+            instructions.append(f"System instructions:\n{system}")
+        if json_mode:
+            instructions.append(
+                "Output format:\nReturn only valid JSON. Do not include markdown fences or prose outside the JSON object."
+            )
+        if not instructions:
+            return prompt
+        return "\n\n".join([*instructions, f"User request:\n{prompt}"])
+
+    @staticmethod
+    def _extract_request_id(response: httpx.Response) -> str | None:
+        request_id = response.headers.get("nvcf-reqid")
+        if request_id:
+            return request_id
+        try:
+            payload = response.json()
+        except ValueError:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        for key in ("requestId", "request_id", "id"):
+            value = payload.get(key)
+            if isinstance(value, str) and value:
+                return value
+        return None
+
+    @staticmethod
+    def _extract_message_text(payload: dict[str, object]) -> str:
+        choices = payload.get("choices")
+        if isinstance(choices, list) and choices:
+            first_choice = choices[0]
+            if isinstance(first_choice, dict):
+                message = first_choice.get("message")
+                if isinstance(message, dict):
+                    content = message.get("content")
+                    if isinstance(content, str):
+                        return content
+                    if isinstance(content, list):
+                        text_parts: list[str] = []
+                        for part in content:
+                            if isinstance(part, dict):
+                                text = part.get("text")
+                                if isinstance(text, str):
+                                    text_parts.append(text)
+                            elif isinstance(part, str):
+                                text_parts.append(part)
+                        if text_parts:
+                            return "\n".join(text_parts)
+                text = first_choice.get("text")
+                if isinstance(text, str):
+                    return text
+
+        output_text = payload.get("output_text")
+        if isinstance(output_text, str):
+            return output_text
+
+        raise ValueError("Could not extract assistant message text from NVIDIA response.")
+
+
 class AnthropicProvider(BaseLLMProvider):
     """Anthropic API provider (Claude)."""
 
@@ -490,12 +732,12 @@ class GoogleProviderWithSearch(GoogleProvider):
     async def generate_with_search(
         self,
         prompt: str,
-        urls: list[str] = None,
+        urls: list[str] | None = None,
         system: str | None = None,
         temperature: float = 0.1,
     ) -> tuple[str, list[dict]]:
         """Generate with Google Search and optional URL context.
-        
+
         Returns:
             Tuple of (response_text, sources_used)
         """
@@ -537,19 +779,19 @@ class GoogleProviderWithSearch(GoogleProvider):
 
 
 def get_llm_provider(
-    config: ModelConfig = None,
-    provider: LLMProvider = None,
-    model: str = None,
+    config: ModelConfig | None = None,
+    provider: LLMProvider | None = None,
+    model: str | None = None,
 ) -> BaseLLMProvider:
     """
     Factory function to get the configured LLM provider.
-    
+
     Priority order:
     1. Explicit config parameter (ModelConfig object)
     2. Explicit provider/model parameters
     3. Environment variables (including CUSTOMS_USE_MOCK_LLM for testing)
     4. Defaults from config.py
-    
+
     For testing without API costs, set CUSTOMS_USE_MOCK_LLM=true
     """
 
@@ -566,6 +808,7 @@ def get_llm_provider(
         provider = provider or LLMProvider(os.getenv("CUSTOMS_LLM_PROVIDER", "openai"))
         model = model or os.getenv("CUSTOMS_LLM_MODEL", "gpt-5-mini")
 
+    provider = LLMProvider(str(provider))
     cache_key = (provider, model)
     with _clients_lock:
         if cache_key in _clients:
@@ -580,6 +823,8 @@ def get_llm_provider(
                 client = AnthropicProvider(model=model)
             case LLMProvider.GOOGLE:
                 client = GoogleProvider(model=model)
+            case LLMProvider.NVIDIA:
+                client = NvidiaProvider(model=model)
             case LLMProvider.MOCK:
                 from customs_assistant.core.mock_llm_provider import MockLLMProvider
                 client = MockLLMProvider(model=model)
@@ -593,10 +838,10 @@ def get_llm_provider(
         return client
 
 
-def get_search_provider(config: ModelConfig = None) -> GoogleProviderWithSearch:
+def get_search_provider(config: ModelConfig | None = None) -> GoogleProviderWithSearch:
     """
     Get Google provider with search capabilities for ECJ lookups.
-    
+
     Args:
         config: Optional ModelConfig. If not provided, uses environment variable
                 or default "gemini-2.0-flash"

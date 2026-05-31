@@ -1,14 +1,19 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
-from typing import Literal, Optional, Self
+from typing import Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 from customs_assistant.core.models import (  # noqa: F401  re-export
+    Additions,
+    Deductions,
     DutyExpressionParsingReport,
     DutyRateSourceReport,
     ExchangeRateSourceReport,
+    EvidenceProvenance,
     LandedCostConfidence,
+    LineItemApportionment,
+    ProvisionalValuation,
     QuotaAssumptionReport,
     RateChoiceReport,
     TaxExclusionReport,
@@ -19,6 +24,7 @@ from customs_assistant.core.models import (  # noqa: F401  re-export
     ValuationIncotermReview,
     ValuationManualMethodInputReview,
     ValuationRelatedPartyReview,
+    ValuationInput,
     ValuationResult,
     ValuationReviewRequirement,
 )
@@ -41,166 +47,6 @@ class TransferPricingRequiredError(Exception):
     ):
         super().__init__(message)
         self.valuation_input = valuation_input
-
-
-class LineItemApportionment(BaseModel):
-    """Per-line share of apportioned auxiliary costs (UCC IA Art. 138).
-
-    One instance per invoice line; the ``apportioned_amounts`` on the
-    parent hold the distributed values.
-    """
-
-    gross_weight: Decimal | None = None
-    line_value: Decimal | None = None
-
-
-class Additions(BaseModel):
-    """
-    Costs to be added to the price actually paid or payable (Article 71 UCC).
-    """
-
-    transport_to_border: Decimal = Field(default=Decimal(0), ge=0)
-    insurance: Decimal = Field(default=Decimal(0), ge=0)
-    loading_charges: Decimal = Field(default=Decimal(0), ge=0)
-    commissions: Decimal = Field(default=Decimal(0), ge=0)
-    brokerage_fees: Decimal = Field(default=Decimal(0), ge=0)
-    selling_commissions: Decimal = Field(default=Decimal(0), ge=0)
-    packaging: Decimal = Field(default=Decimal(0), ge=0)
-    assists: Decimal = Field(default=Decimal(0), ge=0)
-    royalties: Decimal = Field(default=Decimal(0), ge=0)
-    resale_proceeds: Decimal = Field(default=Decimal(0), ge=0)
-
-
-class Deductions(BaseModel):
-    """
-    Costs to be deducted from the price actually paid or payable (Article 72 UCC).
-    """
-
-    transport_internal_eu: Decimal = Field(default=Decimal(0), ge=0)
-    installation_costs: Decimal = Field(default=Decimal(0), ge=0)
-    interest_charges: Decimal = Field(default=Decimal(0), ge=0)
-    buying_commissions: Decimal = Field(default=Decimal(0), ge=0)
-    eu_duties_taxes: Decimal = Field(default=Decimal(0), ge=0)
-
-
-class ProvisionalValuation(BaseModel):
-    """UCC Article 73 provisional customs valuation marker.
-
-    Args:
-        reason: Why the customs value is provisional.
-        expected_adjustment_type: Expected future adjustment category.
-        estimated_value_min: Lower bound for expected final customs value.
-        estimated_value_max: Upper bound for expected final customs value.
-        currency: Currency for the estimated range.
-        follow_up_date: Deadline or expected follow-up date in ISO form.
-        guarantee_required: Whether a guarantee/security is expected.
-        guarantee_amount: Estimated guarantee/security amount.
-        supporting_evidence: Evidence references supporting the provisional mark.
-        reviewer_confirmed: Whether a reviewer confirmed provisional treatment.
-
-    Raises:
-        ValueError: If the estimated max is below the min.
-    """
-
-    reason: str
-    expected_adjustment_type: Literal[
-        "royalty",
-        "true_up",
-        "post_import_adjustment",
-        "transfer_pricing",
-        "unknown",
-    ] = "unknown"
-    estimated_value_min: Decimal | None = Field(default=None, ge=0)
-    estimated_value_max: Decimal | None = Field(default=None, ge=0)
-    currency: str = "EUR"
-    follow_up_date: date | None = None
-    guarantee_required: bool = False
-    guarantee_amount: Decimal | None = Field(default=None, ge=0)
-    supporting_evidence: list[str] = Field(default_factory=list)
-    reviewer_confirmed: bool = False
-
-    @model_validator(mode="after")
-    def _validate_range(self) -> Self:
-        if (
-            self.estimated_value_min is not None
-            and self.estimated_value_max is not None
-            and self.estimated_value_max < self.estimated_value_min
-        ):
-            raise ValueError("estimated_value_max cannot be below estimated_value_min")
-        return self
-
-
-class ValuationInput(BaseModel):
-    """
-    Input data for customs valuation calculation (Article 70 UCC).
-
-    Includes optional warnings generated during preprocessing.
-    """
-
-    base_price: Decimal = Field(ge=0)
-    currency: str
-    invoice_date: date
-    incoterm: str | None = None
-    incoterm_named_place: str | None = None
-    incoterms_version: Literal["2010", "2020"] | None = None
-    incoterms_version_review_required: bool = False
-    quantity: Decimal | None = None
-    unit: str | None = None
-    freight_to_eu_border: Decimal | None = None
-    freight_internal_eu: Decimal | None = None
-    freight_split_detected: bool = False
-    insurance_cost: Decimal | None = None
-    insurance_estimated: bool = False
-    additions: Additions = Field(default_factory=Additions)
-    deductions: Deductions = Field(default_factory=Deductions)
-    buyer_seller_related: bool = False
-    relationship_justified: bool = False
-    manual_customs_value: Decimal | None = None
-    manual_method_details: str | None = None
-    provisional_valuation: ProvisionalValuation | None = None
-    reverse_d_e: bool = Field(default=False, description="If True, apply Method E before Method D per UCC Art. 74(1)")
-    ddp_deduction_pending: bool = Field(
-        default=False, description="True if DDP incoterm detected and eu_duties_taxes deduction is missing (Art. 72(e))"
-    )
-    ddp_price_includes_import_vat: bool | None = Field(
-        default=None,
-        description=(
-            "For DDP, whether the invoice price is confirmed to include import VAT. "
-            "VAT is reverse-deducted only when this is true."
-        ),
-    )
-    import_vat_rate: Decimal | None = Field(
-        default=None,
-        ge=0,
-        le=100,
-        description="Import VAT percentage rate used for DDP reverse calculation when VAT is included.",
-    )
-    ddp_duty_rate: Decimal | None = Field(
-        default=None,
-        ge=0,
-        le=100,
-        description="Reviewer-supplied ad valorem duty percentage for DDP reverse calculation.",
-    )
-    commercial_level: str | None = Field(
-        default=None,
-        description="Commercial level of transaction: wholesale, retail, distributor, end_user. None if undetermined.",
-    )
-    warnings: list[str] = Field(default_factory=list)
-    requires_human_review: bool = False
-    invoice_date_user_supplied: bool = Field(
-        default=False,
-        description="True when the invoice date was provided manually by the user (not extracted by LLM).",
-    )
-    line_items: list[LineItemApportionment] | None = Field(
-        default=None,
-        description="Multi-line item data for cost apportionment (UCC IA Art. 138). "
-        "When present with >1 entry, freight/insurance/etc. are apportioned "
-        "rather than applied in full to every line.",
-    )
-    apportionment_method: str | None = Field(
-        default=None,
-        description="Method used for apportionment: 'weight', 'value', or None (single-line).",
-    )
 
 
 class MethodNotApplicable(BaseModel):
@@ -285,6 +131,13 @@ class DeductiveValueInput(BaseModel):
         default=Decimal(0), ge=0, description="Import duties and taxes payable on importation"
     )
     currency: str = "EUR"
+    source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    decision_id: str = Field(default="", description="Stable audit decision identifier")
+    model_provider: str = Field(default="", description="LLM provider used for Method D extraction")
+    model_id: str = Field(default="", description="LLM model identifier used for Method D extraction")
+    prompt_sha: str = Field(default="", description="SHA-256[:12] of the Method D extraction prompt")
+    taric_version: str = Field(default="", description="TARIC dataset version date")
+    decided_at: datetime = Field(default_factory=datetime.now, description="Timestamp of extraction decision")
 
 
 class ComputedValueInput(BaseModel):
@@ -308,6 +161,13 @@ class ComputedValueInput(BaseModel):
     transport_to_eu_border: Decimal = Field(default=Decimal(0), ge=0, description="Transport costs to EU border")
     insurance_to_eu_border: Decimal = Field(default=Decimal(0), ge=0, description="Insurance costs to EU border")
     currency: str = "EUR"
+    source_provenance: list[EvidenceProvenance] = Field(default_factory=list)
+    decision_id: str = Field(default="", description="Stable audit decision identifier")
+    model_provider: str = Field(default="", description="LLM provider used for Method E extraction")
+    model_id: str = Field(default="", description="LLM model identifier used for Method E extraction")
+    prompt_sha: str = Field(default="", description="SHA-256[:12] of the Method E extraction prompt")
+    taric_version: str = Field(default="", description="TARIC dataset version date")
+    decided_at: datetime = Field(default_factory=datetime.now, description="Timestamp of extraction decision")
 
 
 # ============================================================================

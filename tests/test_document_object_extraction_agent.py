@@ -9,6 +9,7 @@ from customs_assistant.batch.document_intelligence import (
 from customs_assistant.batch.document_intelligence.structured_extraction import (
     DocumentObjectExtractionAgent,
 )
+from customs_assistant.batch.document_intelligence.review_schemas import get_review_schema
 
 
 INVOICE_OCR = """
@@ -286,6 +287,33 @@ async def test_document_object_agent_enriches_sparse_invoice_bundle() -> None:
     assert bundle.goods_candidates[0].description == "Fresh oranges"
     assert bundle.goods_candidates[0].value == 1200.0
     assert bundle.goods_candidates[0].provenance[0].source_type == "llm_inferred"
+
+
+@pytest.mark.asyncio
+async def test_schema_agent_tags_llm_extraction_provenance() -> None:
+    """Schema extraction payloads keep source provenance for each LLM field."""
+
+    extraction = await DocumentObjectExtractionAgent(
+        llm_provider=SchemaInvoiceProvider(),
+        enabled=True,
+        repair_enabled=False,
+    ).extract(
+        ocr_text=INVOICE_OCR,
+        filename="invoice.pdf",
+        schema=get_review_schema(DocumentType.COMMERCIAL_INVOICE),
+        language="en",
+    )
+
+    assert extraction is not None
+    assert extraction.source_provenance
+    assert extraction.source_provenance[0].source_type == "llm_extraction"
+    assert extraction.fields[0].source_provenance[0].field_path == "invoice.invoice_number"
+    assert extraction.line_items[0].source_provenance[0].field_path == "line_items[1]"
+    assert extraction.decision_id.startswith("schema-extraction-")
+    assert extraction.model_provider
+    assert extraction.model_id
+    assert len(extraction.prompt_sha) == 12
+    assert extraction.taric_version
 
 
 @pytest.mark.asyncio

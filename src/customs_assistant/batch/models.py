@@ -5,7 +5,7 @@ Pydantic models for batch processing.
 import re
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -19,7 +19,7 @@ from customs_assistant.core.models import (
     ValuationCascadeReview,
 )
 from customs_assistant.valuation.declaration_worksheet import DeclarationValuationLineWorksheet
-from customs_assistant.valuation.models import ProvisionalValuation
+from customs_assistant.valuation.models import ProvisionalValuation, TransportInvoiceExtraction
 
 
 class JobStatus(StrEnum):
@@ -400,7 +400,7 @@ class UploadedInvoice(BaseModel):
     supporting_context: SupportingDocContext | None = None  # Deterministic context from document reconciliation
     upload_timestamp: datetime = Field(default_factory=datetime.now)
     ocr_verified: bool = False  # Whether OCR text was verified by user
-    transport_data: dict[str, Any] | None = None  # Extracted transport invoice data (from Layer 2 ingestion)
+    transport_data: TransportInvoiceExtraction | None = None  # Extracted transport invoice data (from Layer 2 ingestion)
     declaration_evidence_lineage: list[DeclarationEvidenceLineage] = Field(default_factory=list)
 
 class ProcessedLineItem(BaseModel):
@@ -679,7 +679,7 @@ class BatchJob(BaseModel):
     supporting_context: SupportingDocContext | None = None
 
     # Transport invoice data (extracted via Layer 2 ingestion pipeline)
-    transport_data: dict[str, Any] | None = None
+    transport_data: TransportInvoiceExtraction | None = None
 
     # Declaration evidence lineage retained for audit/export handoff
     declaration_evidence_lineage: list[DeclarationEvidenceLineage] = Field(default_factory=list)

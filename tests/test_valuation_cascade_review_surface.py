@@ -11,7 +11,6 @@ from customs_assistant.batch.models import ProcessedLineItem
 from customs_assistant.core.models import ValuationResult
 from customs_assistant.valuation.cascade_review import build_valuation_cascade_review
 from customs_assistant.valuation.models import ValuationInput
-from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D
 
 
 def _review_payload() -> dict[str, object]:
@@ -27,7 +26,8 @@ def _review_payload() -> dict[str, object]:
         transaction_value=Decimal("0"),
         currency="EUR",
         customs_value=Decimal("0"),
-        valuation_method=METHOD_AWAITING_D,
+        valuation_method="Requires More Information",
+        next_required_method="D",
         fallback_reason="Methods A, B, and C did not produce a result. Method D requires resale data.",
     )
     return build_valuation_cascade_review(val_input, result).model_dump(mode="python")
@@ -39,7 +39,8 @@ def test_chat_valuation_state_renders_cascade_review_surface() -> None:
         ValuationState(
             {
                 "valuation": {
-                    "valuation_method": METHOD_AWAITING_D,
+                    "valuation_method": "Requires More Information",
+                    "next_required_method": "D",
                     "customs_value": 0.0,
                     "duty_rate": None,
                     "duty_amount": None,
@@ -66,7 +67,7 @@ def test_batch_detail_panel_renders_cascade_review_surface() -> None:
         currency="EUR",
         taric_code="8471300000",
         origin_country="CN",
-        valuation_method_used=METHOD_AWAITING_D,
+        valuation_method_used="Requires More Information",
         valuation_cascade_review=_review_payload(),
     )
 

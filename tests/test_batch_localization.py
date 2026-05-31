@@ -19,8 +19,7 @@ def mock_invoice():
 def mock_dependencies():
     """Mock external dependencies for all tests."""
     with patch("customs_assistant.batch.processor.CustomsAssistant"), \
-         patch("customs_assistant.batch.classification.CustomsAssistant"), \
-         patch("customs_assistant.batch.valuation.ValuationOrchestrator"):
+         patch("customs_assistant.batch.classification.CustomsAssistant"):
         yield
 
 @pytest.mark.asyncio
@@ -61,8 +60,7 @@ async def test_process_single_item_passes_language():
         confidence=ConfidenceLevel.HIGH
     ))
 
-    processor.valuator.valuation_orchestrator = MagicMock()
-    processor.valuator.valuation_orchestrator.calculate = AsyncMock(return_value=MagicMock(
+    processor.valuator.valuation_service.calculate = AsyncMock(return_value=MagicMock(
         customs_value=100.0,
         transaction_value=100.0,
         notes=[],
@@ -113,7 +111,7 @@ async def test_process_single_item_language_override():
         qualifies_preferential=False,
         agreement="None", confidence=ConfidenceLevel.HIGH
     ))
-    processor.valuator.valuation_orchestrator.calculate = AsyncMock(return_value=MagicMock(
+    processor.valuator.valuation_service.calculate = AsyncMock(return_value=MagicMock(
         customs_value=100.0,
         transaction_value=100.0,
         notes=[],

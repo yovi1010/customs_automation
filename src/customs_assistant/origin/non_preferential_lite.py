@@ -15,11 +15,14 @@ MVP scope (MVP-206, CA-P0-006):
 - Runs alongside preferential determination.
 """
 
+import hashlib
 import json
 import logging
 import re
+from datetime import UTC, datetime
 
-from customs_assistant.core.config import get_origin_config
+from customs_assistant.core.config import get_config, get_origin_config
+from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.models import NonPreferentialResult
@@ -302,6 +305,78 @@ def _parse_non_pref_response(raw: str) -> NonPreferentialResult:
     )
 
 
+def _stamp_non_preferential_lineage(
+    result: NonPreferentialResult,
+    *,
+    product_description: str,
+    hs_code: str,
+    manufacturing_description: str,
+    bom: str | None,
+    source_country: str | None,
+    annex_22_01_list_rule_checked: bool,
+) -> NonPreferentialResult:
+    """Attach model lineage to an Art. 60 non-preferential assessment.
+
+    Args:
+        result: Parsed and guardrailed non-preferential result.
+        product_description: Product description sent to the LLM.
+        hs_code: HS code sent to the LLM.
+        manufacturing_description: Manufacturing facts sent to the LLM.
+        bom: Bill of materials text sent to the LLM, if any.
+        source_country: Source country fact sent to the LLM, if any.
+        annex_22_01_list_rule_checked: Whether manual/encoded list-rule review
+            was supplied for Annex 22-01 covered chapters.
+
+    Returns:
+        Result with audit lineage fields populated.
+
+    Raises:
+        TypeError: If lineage values cannot be deterministically hashed.
+    """
+
+    config = get_origin_config()
+    app_config = get_config()
+    prompt_sha = hashlib.sha256(NON_PREF_ORIGIN_PROMPT.encode("utf-8")).hexdigest()[:12]
+    decided_at = datetime.now(UTC)
+    decision_id = compute_decision_id(
+        domain="non-preferential-origin",
+        input_fields={
+            "product_description": product_description,
+            "hs_code": hs_code,
+            "manufacturing_description": manufacturing_description,
+            "bom": bom,
+            "source_country": source_country,
+            "annex_22_01_list_rule_checked": annex_22_01_list_rule_checked,
+        },
+        result_fields={
+            "origin_country": result.origin_country,
+            "origin_country_name": result.origin_country_name,
+            "rule_applied": result.rule_applied,
+            "processing_assessment": result.processing_assessment,
+            "is_substantial": result.is_substantial,
+            "confidence": result.confidence,
+            "confidence_reasoning": result.confidence_reasoning,
+            "annex_22_01_check": result.annex_22_01_check,
+            "manual_review_required": result.manual_review_required,
+            "non_preferential_certificate_may_be_required": result.non_preferential_certificate_may_be_required,
+        },
+        model_id=config.model,
+        prompt_sha=prompt_sha,
+        content_version=app_config.taric_version,
+        decided_at=decided_at,
+    )
+    return result.model_copy(
+        update={
+            "decision_id": decision_id,
+            "model_provider": config.provider.value,
+            "model_id": config.model,
+            "prompt_sha": prompt_sha,
+            "taric_version": app_config.taric_version,
+            "decided_at": decided_at,
+        }
+    )
+
+
 async def determine_non_preferential_origin(
     product_description: str,
     hs_code: str = "",
@@ -386,7 +461,15 @@ async def determine_non_preferential_origin(
             result.is_substantial,
             result.manual_review_required,
         )
-        return result
+        return _stamp_non_preferential_lineage(
+            result,
+            product_description=product_description,
+            hs_code=hs_code,
+            manufacturing_description=manufacturing_description,
+            bom=bom,
+            source_country=source_country,
+            annex_22_01_list_rule_checked=annex_22_01_list_rule_checked,
+        )
     except Exception as e:
         logger.error("Non-pref origin LLM call failed: %s", e)
         result = NonPreferentialResult(
@@ -405,4 +488,13 @@ async def determine_non_preferential_origin(
             annex_warning,
             list_rule_checked=annex_22_01_list_rule_checked,
         )
-        return _apply_annex_22_02_certificate_acknowledgement(guarded_result)
+        acknowledged_result = _apply_annex_22_02_certificate_acknowledgement(guarded_result)
+        return _stamp_non_preferential_lineage(
+            acknowledged_result,
+            product_description=product_description,
+            hs_code=hs_code,
+            manufacturing_description=manufacturing_description,
+            bom=bom,
+            source_country=source_country,
+            annex_22_01_list_rule_checked=annex_22_01_list_rule_checked,
+        )
