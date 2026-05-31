@@ -9,6 +9,8 @@ from customs_assistant.core.models import (
     ConfidenceLevel,
     Item,
     NonPreferentialResult,
+    OriginEvidence,
+    OriginEvidenceBundle,
     OriginFlowResult,
     OriginRequest,
     OriginResult,
@@ -174,6 +176,35 @@ async def test_origin_service_blocks_preference_without_direct_transport() -> No
 
 
 @pytest.mark.asyncio
+async def test_origin_service_accepts_non_manipulation_evidence_for_transit() -> None:
+    """Present non-manipulation evidence satisfies the import transport gate."""
+
+    result = await OriginService(PreferentialTransitEngine()).determine_origin(
+        OriginRequest(
+            trade_direction="import",
+            hs_code="620342",
+            partner_country="Norway",
+            proof_of_origin_available=True,
+            proof_of_origin_type="EUR.1",
+            direct_transport=False,
+            evidence=OriginEvidenceBundle(
+                direct_transport=OriginEvidence(
+                    evidence_type="non_alteration",
+                    status="present",
+                    value="Customs control certificate confirms non-manipulation during transit.",
+                    document_reference="transport-cert:12",
+                )
+            ),
+        )
+    )
+
+    assert result.finality == "final"
+    assert result.preference_eligible is True
+    assert result.required_evidence == []
+    assert result.blocking_reasons == []
+
+
+@pytest.mark.asyncio
 async def test_origin_reviewer_override_finalises_direct_transport_blocker() -> None:
     """Closed-list origin override removes only the matching transport blocker."""
 
@@ -328,6 +359,38 @@ async def test_valuation_service_zeroes_duty_for_final_preference() -> None:
     assert result.duty_rate == Decimal("0")
     assert result.duty_amount == Decimal("0")
     assert "duty_rate" not in result.missing_information
+
+
+def test_valuation_service_ignores_duty_lookup_blocker_for_final_preference() -> None:
+    """Preferential duty finality is not blocked by an unnecessary MFN lookup note."""
+
+    result = ValuationResult(
+        transaction_value=Decimal("100"),
+        currency="EUR",
+        customs_value=Decimal("100"),
+        valuation_method="Method A - Transaction Value",
+        confidence=ConfidenceLevel.HIGH,
+        notes=[
+            "BLOCKED: TARIC duty lookup returned no result. Cannot produce a compliant landed cost without a confirmed duty rate."
+        ],
+    )
+
+    final = ValuationService().apply_finality(
+        result,
+        ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date(2026, 5, 26)),
+        Item(
+            description="Preferential goods",
+            taric_code="8471300000",
+            country_of_origin="GB",
+            preference_eligible=True,
+        ),
+    )
+
+    assert final.finality == "final"
+    assert final.duty_rate == Decimal("0")
+    assert final.duty_amount == Decimal("0")
+    assert final.calculation_blockers == []
+    assert "duty_rate" not in final.missing_information
 
 
 @pytest.mark.asyncio

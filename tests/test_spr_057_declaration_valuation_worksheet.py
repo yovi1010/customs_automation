@@ -214,6 +214,7 @@ async def test_worksheet_apportionment_reconciles_component_totals() -> None:
             shipment=DeclarationValuationShipmentInput(
                 shipment_id="decl-057-reconcile",
                 invoice_date=date(2026, 5, 20),
+                currency="EUR",
                 additions=Additions(
                     transport_to_border=Decimal("100.00"),
                     insurance=Decimal("17.00"),
@@ -264,6 +265,7 @@ async def test_worksheet_applies_reviewer_overrides_and_specific_duty_override()
             shipment=DeclarationValuationShipmentInput(
                 shipment_id="decl-057-specific",
                 invoice_date=date(2026, 5, 20),
+                currency="EUR",
                 buyer_seller_related=True,
             ),
             lines=[
@@ -320,6 +322,36 @@ async def test_worksheet_applies_reviewer_overrides_and_specific_duty_override()
     assert line.duty.duty_expression_text == "203.3 EUR/100 kg"
     assert not any(action.action_id.endswith("manual_duty_required") for action in line.review_actions)
     assert {override.override_id for override in line.reviewer_overrides} == {"ovr-assist", "ovr-duty"}
+
+
+@pytest.mark.asyncio
+async def test_worksheet_blocks_missing_currency_without_defaulting_to_eur() -> None:
+    """Declaration valuation cannot silently default missing invoice currency to EUR."""
+
+    worksheet = await build_declaration_valuation_worksheet(
+        DeclarationValuationWorksheetInput(
+            shipment=DeclarationValuationShipmentInput(
+                shipment_id="decl-057-missing-currency",
+                invoice_date=date(2026, 5, 20),
+            ),
+            lines=[
+                DeclarationValuationLineInput(
+                    line_id="decl-line-001",
+                    description="Missing currency goods",
+                    invoice_value=Decimal("1000.00"),
+                    taric_code="8471300000",
+                    origin_country="GB",
+                )
+            ],
+        )
+    )
+
+    line = worksheet.lines[0]
+
+    assert line.valuation_input.currency == ""
+    assert line.valuation_result.finality == "requires_input"
+    assert "currency" in line.valuation_result.missing_information
+    assert line.can_approve is False
 
 
 def test_declaration_valuation_adapter_maps_normalized_lines() -> None:

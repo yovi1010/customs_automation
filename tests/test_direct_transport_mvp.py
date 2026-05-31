@@ -13,6 +13,8 @@ import pytest
 
 from customs_assistant.core.models import (
     ConversationContext,
+    OriginEvidence,
+    OriginEvidenceBundle,
     OriginRequest,
     OriginSubStage,
 )
@@ -73,6 +75,34 @@ class TestDirectTransportImportFlow:
         assert result.status == "preferential"
         assert len(result.warnings) == 0
         assert "directly" in result.explanation.lower()
+
+    @pytest.mark.asyncio
+    async def test_non_manipulation_evidence_yields_preferential(self, engine: OriginEngine) -> None:
+        """Confirmed non-manipulation evidence satisfies the transport condition."""
+
+        request = OriginRequest(
+            trade_direction="import",
+            hs_code="070200",
+            partner_country="TR",
+            proof_of_origin_available=True,
+            proof_of_origin_type="A.TR",
+            direct_transport=False,
+            evidence=OriginEvidenceBundle(
+                direct_transport=OriginEvidence(
+                    evidence_type="non_alteration",
+                    status="present",
+                    value="Customs control certificate confirms non-manipulation during transit.",
+                    document_reference="transport-cert:12",
+                )
+            ),
+        )
+        with patch.object(
+            engine, "_resolve_agreement", return_value=("eu_turkey", [])
+        ):
+            result = await engine._import_flow(request)
+
+        assert result.status == "preferential"
+        assert "non-manipulation" in result.explanation.lower()
 
     @pytest.mark.asyncio
     async def test_direct_transport_not_set_returns_question(
