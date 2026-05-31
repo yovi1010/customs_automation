@@ -15,6 +15,9 @@ from customs_assistant.core.models import (
     OriginResult,
     ReviewerOverride,
 )
+from customs_assistant.core.origin_evidence import (
+    has_confirmed_transport_or_non_manipulation_evidence,
+)
 from customs_assistant.origin.engine import OriginEngine
 
 logger = logging.getLogger(__name__)
@@ -261,7 +264,7 @@ class OriginService:
         if not self._proof_type_is_accepted(request.proof_of_origin_type, result.accepted_proofs):
             blockers.append("proof of origin type is not accepted under the selected agreement")
 
-        if request.trade_direction == "import" and request.direct_transport is not True:
+        if request.trade_direction == "import" and not self._transport_requirement_satisfied(request):
             blockers.append("direct transport or non-manipulation evidence is required before preference can be applied")
 
         checklist = result.evidence_checklist
@@ -279,7 +282,7 @@ class OriginService:
             evidence.append("proof_of_origin_available")
         if not self._proof_type_is_accepted(request.proof_of_origin_type, result.accepted_proofs):
             evidence.append("proof_of_origin_type")
-        if request.trade_direction == "import" and request.direct_transport is not True:
+        if request.trade_direction == "import" and not self._transport_requirement_satisfied(request):
             evidence.append("direct_transport_or_non_manipulation")
         if result.evidence_checklist is not None:
             evidence.extend(result.evidence_checklist.missing_fields)
@@ -361,6 +364,22 @@ class OriginService:
             "atr": "atr",
         }
         return aliases.get(normalized, normalized)
+
+    def _transport_requirement_satisfied(self, request: OriginRequest) -> bool:
+        """Return whether import transport/non-manipulation evidence is confirmed.
+
+        Args:
+            request: Canonical origin request under finality review.
+
+        Returns:
+            ``True`` when direct transport or present non-manipulation evidence
+            satisfies the preference transport condition.
+
+        Raises:
+            None.
+        """
+
+        return has_confirmed_transport_or_non_manipulation_evidence(request)
 
     def _next_question(self, required_evidence: list[str]) -> str | None:
         if "direct_transport_or_non_manipulation" in required_evidence:

@@ -14,10 +14,11 @@ from customs_assistant.core.duty_expression import DutyExpression, display_duty_
 from customs_assistant.core.fact_builders import ValuationCanonicalFacts
 from customs_assistant.core.models import (
     EvidenceProvenance,
-    ValuationAdjustmentReview,  # noqa: TC001  Pydantic needs runtime model type.
-    ValuationCascadeReview,  # noqa: TC001  Pydantic needs runtime model type.
-    ValuationResult,  # noqa: TC001  Pydantic needs runtime model type.
+    ValuationAdjustmentReview,
+    ValuationCascadeReview,
+    ValuationResult,
 )
+from customs_assistant.core.services import ValuationService
 from customs_assistant.valuation.apportionment import allocate_largest_remainder
 from customs_assistant.valuation.cascade_review import build_valuation_cascade_review
 from customs_assistant.valuation.models import Additions, Deductions, ValuationInput
@@ -108,7 +109,7 @@ class DeclarationValuationShipmentInput(BaseModel):
 
     shipment_id: str
     invoice_date: date
-    currency: str = "EUR"
+    currency: str = ""
     incoterm: str | None = None
     incoterm_named_place: str | None = None
     freight_to_eu_border: Decimal | None = Field(default=None, ge=0)
@@ -393,7 +394,7 @@ async def build_declaration_valuation_worksheet(
 
     Args:
         worksheet_input: Shipment, line, and override facts.
-        orchestrator: Optional valuation provider. Defaults to ValuationOrchestrator.
+        orchestrator: Optional valuation provider. Defaults to ValuationService.
 
     Returns:
         Shipment-level valuation worksheet with line totals and review actions.
@@ -402,11 +403,7 @@ async def build_declaration_valuation_worksheet(
         ValueError: If an override references an invalid field or line.
     """
 
-    provider = orchestrator
-    if provider is None:
-        from customs_assistant.valuation.orchestrator import ValuationOrchestrator
-
-        provider = ValuationOrchestrator()
+    provider = orchestrator or ValuationService()
 
     shipment, lines = _apply_overrides(worksheet_input)
     allocations = _shipment_line_allocations(shipment, lines)

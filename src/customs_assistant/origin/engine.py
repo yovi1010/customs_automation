@@ -33,6 +33,9 @@ from customs_assistant.core.models import (
     ProofOfOriginInfo,
     ToleranceInfo,
 )
+from customs_assistant.core.origin_evidence import (
+    has_confirmed_transport_or_non_manipulation_evidence,
+)
 from customs_assistant.observability import record_metric_tag
 from customs_assistant.origin.core_article_store import CoreArticleStore
 from customs_assistant.origin.deterministic_evaluator import (
@@ -1991,6 +1994,7 @@ class OriginEngine:
 
         manufacturing_operations = _manufacturing_operations_from_request(request)
         supplier_declarations_available = _supplier_declarations_available_from_request(request)
+        transport_requirement_satisfied = has_confirmed_transport_or_non_manipulation_evidence(request)
         direct_transport_evidence = _direct_transport_evidence_from_request(request)
         claim = (
             CumulationClaim(
@@ -2027,7 +2031,7 @@ class OriginEngine:
                 proof_of_origin_available=request.proof_of_origin_available,
                 proof_of_origin_type=request.proof_of_origin_type,
                 accepted_proofs=accepted_proofs,
-                direct_transport=request.direct_transport,
+                direct_transport=True if transport_requirement_satisfied else request.direct_transport,
                 direct_transport_evidence=direct_transport_evidence,
                 cumulation_type=CumulationType(request.cumulation_type)
                 if request.cumulation_type
@@ -2185,8 +2189,9 @@ class OriginEngine:
 
         # Step 3a — Proof exists → check direct transport before confirming preferential
         if request.proof_of_origin_available:
+            transport_requirement_satisfied = has_confirmed_transport_or_non_manipulation_evidence(request)
             # MVP-205: Direct transport question (UCC Art. 71(1) condition)
-            if request.direct_transport is None:
+            if request.direct_transport is None and not transport_requirement_satisfied:
                 return OriginFlowResult(
                     status="direct_transport_required",
                     trade_direction="import",
@@ -2214,8 +2219,8 @@ class OriginEngine:
                 accepted_proofs,
             )
 
-            # Direct transport confirmed → preferential
-            if request.direct_transport:
+            # Direct transport or confirmed non-manipulation evidence -> preferential
+            if transport_requirement_satisfied:
                 if self._evidence_checklist_blocks_preference(evidence_checklist):
                     return OriginFlowResult(
                         status="requires_more_info",
@@ -2234,12 +2239,17 @@ class OriginEngine:
                             ]
                         ),
                         explanation=(
-                            "Proof and direct transport are present, but the origin evidence "
+                            "Proof and transport/non-manipulation evidence are present, but the origin evidence "
                             "checklist still has blocking items."
                         ),
                         non_preferential_result=np_result,
                         evidence_checklist=evidence_checklist,
                     )
+                transport_explanation = (
+                    f"travelled directly from {request.partner_country}"
+                    if request.direct_transport is True
+                    else f"met the non-manipulation evidence requirement for goods from {request.partner_country}"
+                )
                 return OriginFlowResult(
                     status="preferential",
                     trade_direction="import",
@@ -2248,7 +2258,7 @@ class OriginEngine:
                     warnings=self._dedupe_warnings(warnings),
                     explanation=(
                         f"Proof of origin is available under {agreement_name} and goods "
-                        f"travelled directly from {request.partner_country}. "
+                        f"{transport_explanation}. "
                         "Preferential tariff treatment applies."
                     ),
                     non_preferential_result=np_result,

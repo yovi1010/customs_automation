@@ -17,6 +17,8 @@ ADAPTER_FILES = [
     PROJECT_ROOT / "src" / "customs_assistant" / "batch" / "classification.py",
     PROJECT_ROOT / "src" / "customs_assistant" / "batch" / "origin.py",
     PROJECT_ROOT / "src" / "customs_assistant" / "batch" / "valuation.py",
+    PROJECT_ROOT / "src" / "customs_assistant" / "batch" / "declaration_valuation.py",
+    PROJECT_ROOT / "src" / "customs_assistant" / "valuation" / "declaration_worksheet.py",
 ]
 
 

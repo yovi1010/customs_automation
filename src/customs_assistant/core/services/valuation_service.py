@@ -5,20 +5,21 @@ from __future__ import annotations
 import logging
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from customs_assistant.core.fact_builders import ValuationCanonicalFacts, parse_valuation_date
 from customs_assistant.core.models import (
     ConfidenceLevel,
-    DecisionFinality,
     InvoiceAnalysis,
     Item,
     ReviewerOverride,
     ValuationInput,
     ValuationResult,
 )
-from customs_assistant.valuation.models import ComputedValueInput, DeductiveValueInput, TransportInvoiceExtraction
 from customs_assistant.valuation.orchestrator import METHOD_AWAITING_D, METHOD_AWAITING_E, ValuationOrchestrator
+
+if TYPE_CHECKING:
+    from customs_assistant.valuation.models import ComputedValueInput, DeductiveValueInput, TransportInvoiceExtraction
 
 logger = logging.getLogger(__name__)
 
@@ -346,6 +347,7 @@ class ValuationService:
             notes_values.append(fallback_reason)
         notes = " ".join(notes_values).casefold()
         valuation_method = self._as_optional_str(getattr(result, "valuation_method", None)) or ""
+        final_preferential_origin = self._has_final_preferential_origin(item_info)
 
         if val_input is not None:
             for blocker in self._input_blockers(val_input, item_info):
@@ -363,11 +365,19 @@ class ValuationService:
             result.next_required_method = "E"
             self._append_once(blockers, "manual Method E data is required")
             self._append_once(missing, "method_e_data")
-        if valuation_method == "Failed" or "blocked:" in notes:
+        if valuation_method == "Failed":
             self._append_once(blockers, fallback_reason or "valuation calculation is blocked")
+        for blocker in self._blocked_note_blockers(
+            notes_values,
+            fallback_reason=fallback_reason,
+            final_preferential_origin=final_preferential_origin,
+        ):
+            self._append_once(blockers, blocker)
         if "requires_more_info" in notes or "requires more info" in valuation_method.casefold():
             self._append_once(blockers, fallback_reason or "additional valuation facts are required")
-        if self._has_final_preferential_origin(item_info):
+        if final_preferential_origin:
+            blockers = [blocker for blocker in blockers if not self._is_duty_lookup_blocker(blocker)]
+            missing = [field for field in missing if field not in {"duty_rate", "manual_duty_calculation"}]
             result.duty_rate = Decimal("0")
             result.duty_amount = Decimal("0")
             result.total_landed_cost = result.customs_value
@@ -522,6 +532,65 @@ class ValuationService:
                 if token in lowered:
                     self._append_once(missing, key)
         return missing
+
+    def _blocked_note_blockers(
+        self,
+        notes: list[str],
+        *,
+        fallback_reason: str | None,
+        final_preferential_origin: bool,
+    ) -> list[str]:
+        """Return blockers derived from explicit ``BLOCKED:`` result notes.
+
+        Args:
+            notes: Valuation notes and fallback reason text.
+            fallback_reason: Optional orchestrator fallback reason.
+            final_preferential_origin: Whether a final preferential origin
+                result makes MFN duty lookup unnecessary.
+
+        Returns:
+            Structured blocker text, excluding duty-lookup-only notes when
+            final preference already determines a zero duty amount.
+
+        Raises:
+            None.
+        """
+
+        blockers: list[str] = []
+        for note in notes:
+            if "blocked:" not in note.casefold():
+                continue
+            if final_preferential_origin and self._is_duty_lookup_blocker(note):
+                continue
+            blockers.append(fallback_reason or note)
+        return self._dedupe(blockers)
+
+    def _is_duty_lookup_blocker(self, blocker: str) -> bool:
+        """Return whether a blocker only concerns MFN duty lookup.
+
+        Args:
+            blocker: Blocker or note text to classify.
+
+        Returns:
+            ``True`` for missing/failed TARIC duty lookup blockers that should
+            not prevent zero-duty preferential finality.
+
+        Raises:
+            None.
+        """
+
+        lowered = blocker.casefold()
+        if "ddp" in lowered or "art. 72(e)" in lowered:
+            return False
+        duty_markers = (
+            "taric duty lookup",
+            "duty calculation failed",
+            "confirmed duty rate",
+            "duty rate is required",
+            "specific or compound duty",
+            "manual duty calculation",
+        )
+        return any(marker in lowered for marker in duty_markers)
 
     def _is_structural_blocker(self, blocker: str) -> bool:
         lowered = blocker.casefold()
