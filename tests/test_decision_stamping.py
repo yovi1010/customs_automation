@@ -4,6 +4,7 @@ Validates that result models carry lineage fields and that compute_prompt_sha
 produces deterministic fingerprints.
 """
 
+import asyncio
 import hashlib
 from datetime import datetime
 from decimal import Decimal
@@ -15,6 +16,7 @@ from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.models import (
     ClassificationResult,
     ConfidenceLevel,
+    Item,
     OriginResult,
     ValuationResult,
 )
@@ -161,6 +163,36 @@ def test_classification_result_defaults() -> None:
     assert result.prompt_sha == ""
     assert result.taric_version == ""
     assert result.correlation_id == ""
+
+
+def test_mock_llm_override_is_reflected_in_classification_stamp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lineage should show mock when the global mock override supplies the provider."""
+
+    from customs_assistant.classification.classifier import TARICClassifier
+    from customs_assistant.core.config import reset_config
+    from customs_assistant.core.llm_providers import shutdown
+
+    monkeypatch.setenv("CUSTOMS_USE_MOCK_LLM", "true")
+    monkeypatch.setenv("CUSTOMS_CLASSIFICATION_PROVIDER", "nvidia")
+    monkeypatch.setenv("CUSTOMS_CLASSIFICATION_MODEL", "google/gemma-4-31b-it")
+    reset_config()
+    try:
+        classifier = TARICClassifier()
+        result = ClassificationResult(
+            taric_code="7214200010",
+            taric_code_formatted="7214.20.00.10",
+            description="Concrete reinforcing bars",
+            confidence=ConfidenceLevel.LOW,
+            reasoning="Test",
+        )
+
+        classifier._stamp_result(result, Item(description="Steel reinforcing bars."))
+
+        assert result.model_provider == "mock"
+        assert result.model_id == "mock"
+    finally:
+        reset_config()
+        asyncio.run(shutdown())
 
 
 # ---------------------------------------------------------------------------

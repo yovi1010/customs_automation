@@ -5,6 +5,7 @@ import logging
 import re
 from decimal import Decimal
 
+from customs_assistant.core.config import get_classification_config
 from customs_assistant.core.models import (
     AssistantResponse,
     ClassificationResult,
@@ -1700,7 +1701,7 @@ class ConversationHandler:
             ensure_ascii=False,
         )
         try:
-            provider = get_llm_provider()
+            provider = get_llm_provider(config=get_classification_config())
             raw = await provider.generate(
                 prompt=prompt,
                 system=CLASSIFICATION_INTENT_SYSTEM_PROMPT,
@@ -2046,9 +2047,11 @@ class ConversationHandler:
             nomenclature = getattr(bti, "nomenclature_code", "")
             lines.append(f"BTI {reference}: {nomenclature} {description}")
         for citation in result.post_classification_citations[:5]:
+            reference = getattr(citation, "reference", "") or getattr(citation, "citation", "")
+            summary = getattr(citation, "summary", "") or getattr(citation, "excerpt", "")
             lines.append(
-                f"{citation.source_type} citation {citation.citation}: "
-                f"{citation.title} {citation.excerpt}"
+                f"{citation.source_type} citation {reference}: "
+                f"{citation.title} {summary}"
             )
         if lookup_evidence:
             lines.append("Focused comparison lookup:")
@@ -2082,7 +2085,7 @@ class ConversationHandler:
                 f"Language instruction: {language_instruction}"
             )
         try:
-            provider = get_llm_provider()
+            provider = get_llm_provider(config=get_classification_config())
             draft = await provider.generate(
                 prompt=prompt,
                 system=system,
@@ -2357,7 +2360,32 @@ class ConversationHandler:
         if session.conversation_context.source_country:
             session.item.country_of_origin = session.conversation_context.source_country
 
-        result = await self.classifier.classify(session.item)
+        try:
+            result = await self.classifier.classify(session.item)
+        except Exception as exc:
+            logger.error(
+                "classification provider failed",
+                extra={
+                    "session_id": session.session_id,
+                    "error": type(exc).__name__,
+                },
+            )
+            session.classification = previous_result
+            if previous_result is not None:
+                session.item.taric_code = previous_result.taric_code
+            return AssistantResponse(
+                stage=SessionStage.CLASSIFICATION,
+                message=(
+                    "The configured classification model is currently unavailable. "
+                    "Please switch providers or try again after the provider recovers."
+                ),
+                classification=previous_result,
+                ecj_rulings=session.ecj_rulings,
+                needs_input=True,
+                has_new_result=False,
+                classification_turn_intent=turn_intent,
+                suggested_actions=self._classification_suggested_actions(session),
+            )
         result.correlation_id = session.session_id
         self._log_classification_turn(
             session,

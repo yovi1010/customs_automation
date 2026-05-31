@@ -315,6 +315,9 @@ class TARICClassifier:
         self._children_cache: dict[str, list[tuple[str, str]]] = {}
         self._model_provider = config.provider.value
         self._model_id = config.model
+        if self.llm.__class__.__name__ == "MockLLMProvider":
+            self._model_provider = "mock"
+            self._model_id = str(getattr(self.llm, "model", "mock") or "mock")
         self._taric_version = get_config().taric_version
         self._closed = False
         self._prompt_sha = hashlib.sha256(CLASSIFICATION_SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
