@@ -33,7 +33,9 @@ def test_classification_result_chat_message_is_contained_card() -> None:
                     '{"classification":{"taric_code":"4415202000",'
                     '"description":"Flat pallets; pallet collars"},'
                     '"suggested_actions":[{"label":"Explain this",'
-                    '"message":"Explain this","target_tab":"classification"}]}'
+                    '"message":"Explain this","target_tab":"classification"},'
+                    '{"label":"Compare code","message":"Compare code",'
+                    '"target_tab":"classification"}]}'
                 ),
             }
         )
@@ -42,8 +44,10 @@ def test_classification_result_chat_message_is_contained_card() -> None:
     assert "vibe-chat-result-card" in html
     assert "4415.20.20.00" in html
     assert "vibe-taric-code-text" in html
-    assert "vibe-details-btn" in html
+    assert "vibe-details-btn" not in html
+    assert "Explain this" not in html
     assert "vibe-suggested-action" in html
+    assert "Compare code" in html
 
 
 def test_classification_detail_formats_codes_and_error_surface() -> None:
@@ -121,7 +125,7 @@ def test_chat_design_system_css_contract() -> None:
     assert "align-items: center !important;" in css
     assert "text-decoration: none !important;" in _css_block(css, ".vibe-export-btn")
     assert "gap: 8px !important;" in _css_block(css, ".vibe-tabs-list")
-    assert "flex: 1 1 0 !important;" in _css_block(css, ".vibe-tab-btn")
+    assert "flex: 0 0 auto !important;" in _css_block(css, ".vibe-tab-btn")
     assert "min-width: 0 !important;" in _css_block(css, ".vibe-tab-btn")
     assert "height: 32px !important;" in _css_block(css, ".vibe-taric-actions")
     assert "width: 32px !important;" in _css_block(css, ".vibe-taric-ext-link,")
@@ -130,7 +134,10 @@ def test_chat_design_system_css_contract() -> None:
     assert "color: #64748B !important;" in css
     assert ".vibe-legal-link:hover" in css
     assert ".vibe-alt-rejection" in css
-    assert "background: #FEE2E2 !important;" in css
+    alt_block = _css_block(css, ".vibe-alt-rejection")
+    assert "background: #F8FAFC !important;" in alt_block
+    assert "border: 1px solid #E2E8F0 !important;" in alt_block
+    assert "color: #64748B !important;" in alt_block
     assert re.search(r"border-radius:\s*999", combined) is None
 
 

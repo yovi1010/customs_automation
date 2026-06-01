@@ -63,13 +63,17 @@ def test_taric_action_icon_css_prevents_overlap() -> None:
 
     css = _css()
 
+    header_block = _css_block(css, ".vibe-taric-code-header")
     card_block = _css_block(css, ".vibe-taric-card")
     actions_block = _css_block(css, ".vibe-taric-actions")
     button_block = _css_block(css, ".vibe-taric-ext-link,\n.vibe-taric-copy-btn")
     icon_block = _css_block(css, ".vibe-taric-action-icon")
 
+    assert "display: flex !important;" in header_block
+    assert "align-items: center !important;" in header_block
+    assert "gap: 8px !important;" in header_block
     assert "display: flex !important;" in card_block
-    assert "justify-content: space-between !important;" in card_block
+    assert "justify-content: flex-start !important;" in card_block
     assert "display: flex !important;" in actions_block
     assert "align-items: center !important;" in actions_block
     assert "flex-shrink: 0 !important;" in actions_block

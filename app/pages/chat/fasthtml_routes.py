@@ -89,8 +89,10 @@ def SuggestedActionChips(data):
     if not actions:
         return None
     chips = []
-    for action in actions[:5]:
+    for action in actions:
         if not isinstance(action, dict):
+            continue
+        if _is_suppressed_chat_action(action):
             continue
         label = action.get("label")
         message = action.get("message")
@@ -109,9 +111,67 @@ def SuggestedActionChips(data):
                 ),
             )
         )
+        if len(chips) >= 5:
+            break
     if not chips:
         return None
     return Div(*chips, cls="vibe-suggested-actions")
+
+
+def _is_suppressed_chat_action(action: dict) -> bool:
+    """Return whether an action should be hidden from compact result cards."""
+
+    action_id = str(action.get("id") or "").strip().lower()
+    label = str(action.get("label") or "").strip().lower()
+    message = str(action.get("message") or "").strip().lower()
+    suppressed_ids = {"explain_classification", "view_sidebar", "view_in_sidebar"}
+    suppressed_labels = {
+        "explain this",
+        "view in sidebar",
+        "обясни класификацията",
+        "фокус в панела",
+    }
+    return (
+        action_id in suppressed_ids
+        or label in suppressed_labels
+        or message in suppressed_labels
+    )
+
+
+def _compact_classification_chat_summary(data: dict, classification: dict, fallback: object) -> str:
+    """Return the short product summary shown in the left chat result card."""
+
+    candidate_keys = (
+        "product_summary",
+        "product_name",
+        "display_name",
+        "short_description",
+        "user_description",
+        "input_description",
+        "goods_description",
+    )
+    for source in (classification, data):
+        for key in candidate_keys:
+            text = _present_text(source.get(key)) if isinstance(source, dict) else ""
+            if text:
+                return _truncate_chat_summary(text)
+
+    text = _present_text(fallback)
+    if not text:
+        return "Classified goods"
+    text = re.sub(r"(?i)<br\s*/?>", "\n", text)
+    text = re.sub(r"<[^>]+>", "", text)
+    first_segment = re.split(r"[\n.;]", text, maxsplit=1)[0].strip()
+    return _truncate_chat_summary(first_segment or text)
+
+
+def _truncate_chat_summary(text: str, limit: int = 72) -> str:
+    """Keep chat result summaries short enough for the compact card."""
+
+    normalized = re.sub(r"\s+", " ", text).strip()
+    if len(normalized) <= limit:
+        return normalized
+    return f"{normalized[: limit - 3].rstrip()}..."
 
 
 def _parse_reasoning(reasoning_data):
@@ -370,6 +430,29 @@ def PanelHeader(tab: str) -> object:
     return H2(_tab_label(tab), cls="vibe-section-header")
 
 
+def ExportButton() -> object:
+    """Render the right-panel audit export action."""
+
+    return A(
+        I(cls="bi bi-download me-1"),
+        t("btn.export"),
+        cls="vibe-export-btn",
+        href="/chat/export",
+        download="customs_audit_trail.json",
+        title=t("results.export_audit_title"),
+    )
+
+
+def ResultsPanelHeader(tab: str) -> object:
+    """Render the result panel title row with the absolute export action."""
+
+    return Div(
+        PanelHeader(tab),
+        ExportButton(),
+        cls="vibe-result-header",
+    )
+
+
 def EmptyState(tab: str) -> object:
     """Render the reusable right-panel empty state.
 
@@ -394,7 +477,7 @@ def EmptyState(tab: str) -> object:
     )
 
 
-def EmptyPanelContent(tab: str) -> object:
+def EmptyPanelContent(tab: str, include_header: bool = True) -> object:
     """Render a headed right-panel empty content area.
 
     Args:
@@ -408,7 +491,7 @@ def EmptyPanelContent(tab: str) -> object:
     """
 
     return Div(
-        PanelHeader(tab),
+        PanelHeader(tab) if include_header else None,
         EmptyState(tab),
         cls="vibe-panel-content vibe-panel-empty-content",
         id="result-content",
@@ -538,6 +621,7 @@ def ChatMessage(msg):
             if revision.get("label") == "Classification Revised"
             else t("msg.classification_complete")
         )
+        chat_summary = _compact_classification_chat_summary(data, c, desc)
 
         # Classification Card - Ticket 5.1: Flattened structure
         card = Div(
@@ -547,22 +631,13 @@ def ChatMessage(msg):
                     Span(card_label, cls="font-medium text-slate-900"),
                     cls="flex items-center gap-2 mb-2",
                 ),
-                P(
-                    t("msg.suggested_classification"),
-                    cls="vibe-classification-intro mb-3",
-                ),
                 Div(
                     Span(taric, cls="vibe-taric-code-text"),
-                    Div(desc, cls="vibe-taric-chat-desc"),
-                    Button(
-                        t("btn.view_sidebar"),
-                        cls="vibe-details-btn",
-                        onclick="event.preventDefault(); vibeFocusResult('classification', 'result-content');",
-                    ),
+                    Div(chat_summary, cls="vibe-taric-chat-desc"),
                     cls="vibe-taric-chat-card",
                 ),
                 SuggestedActionChips(data),
-                cls="vibe-chat-result-card",
+                cls="vibe-chat-result-card vibe-classification-complete-surface",
             ),
             cls="vibe-msg animate-in slide-in-from-left-4",
             id=f"msg-{msg['id']}",
@@ -652,6 +727,53 @@ def TabButton(label, icon_cls, active=False, url=None, target=None, swap=None):
         label,
         cls=cls,
         onclick=f"vibeTabClick(event, this, '{tab_key}', '{url}', '{target}', '{swap}', {placeholder})",
+    )
+
+
+def ResultsTabsBar(active_tab: str = "classification") -> object:
+    """Render the result module tabs without the export action."""
+
+    return Div(
+        Div(
+            TabButton(
+                t("tabs.classification"),
+                "bi-box",
+                active=(active_tab == "classification"),
+                url="/chat/tabs/classification",
+                target="#results-panel",
+                swap="innerHTML",
+            ),
+            TabButton(
+                t("tabs.origin"),
+                "bi-globe",
+                active=(active_tab == "origin"),
+                url="/chat/tabs/origin",
+                target="#results-panel",
+                swap="innerHTML",
+            ),
+            TabButton(
+                t("tabs.valuation"),
+                "bi-currency-euro",
+                active=(active_tab == "valuation"),
+                url="/chat/tabs/valuation",
+                target="#results-panel",
+                swap="innerHTML",
+            ),
+            cls="vibe-tabs-list",
+            id="tabs-container",
+        ),
+        cls="vibe-tabs-bar",
+    )
+
+
+def ResultsPanelShell(tab_content: object, active_tab: str = "classification") -> object:
+    """Build the right-panel shell shared by initial render and HTMX swaps."""
+
+    return Div(
+        ResultsPanelHeader(active_tab),
+        ResultsTabsBar(active_tab),
+        tab_content,
+        cls="vibe-panel-inner",
     )
 
 
@@ -783,8 +905,8 @@ def CollapsibleSection(title, content_id, content, initially_open=True):
     state_cls = " is-open" if initially_open else ""
     return Div(
         Button(
-            Span(title, style="font-size:14px; font-weight:600; color:#0F172A;"),
-            I(cls=f"bi {chevron}", style="font-size:0.75rem; color:#94A3B8;"),
+            Span(title, cls="vibe-collapsible-title"),
+            I(cls=f"bi {chevron} vibe-collapsible-chevron"),
             type="button",
             onclick=toggle_js,
             cls="vibe-collapsible-header",
@@ -1148,13 +1270,37 @@ def _render_confidence_alert(classification, confidence_label):
 
     title = "Medium Confidence" if confidence_label == "MEDIUM" else "Low Confidence"
     extra_cls = "vibe-low-confidence-alert" if confidence_label == "LOW" else ""
+    body_message = " ".join(body_messages)
+    body_id = f"vibe-confidence-alert-body-{confidence_label.lower()}"
+    toggle_js = (
+        f"var b=document.getElementById('{body_id}');"
+        "var item=this.closest('.vibe-confidence-alert');"
+        "if(!b||!item)return;"
+        "var isOpen=!item.classList.contains('is-open');"
+        "item.classList.toggle('is-open',isOpen);"
+        "this.setAttribute('aria-expanded',isOpen?'true':'false');"
+        "b.setAttribute('aria-hidden',isOpen?'false':'true');"
+    )
     return Div(
-        Div(
-            I(cls="bi bi-exclamation-triangle-fill"),
-            Span(title, cls="vibe-confidence-alert-title"),
-            cls="vibe-confidence-alert-heading",
+        Button(
+            Div(
+                I(cls="bi bi-exclamation-triangle-fill"),
+                Span(title, cls="vibe-confidence-alert-title"),
+                cls="vibe-confidence-alert-heading",
+            ),
+            I(cls="bi bi-chevron-down vibe-confidence-alert-chevron"),
+            type="button",
+            cls="vibe-confidence-alert-toggle",
+            onclick=toggle_js,
+            aria_controls=body_id,
+            aria_expanded="false",
         ),
-        *[P(message, cls="vibe-confidence-alert-body") for message in body_messages],
+        Div(
+            P(body_message, cls="vibe-confidence-alert-text"),
+            id=body_id,
+            cls="vibe-confidence-alert-body",
+            aria_hidden="true",
+        ),
         cls=f"vibe-confidence-alert {extra_cls}".strip(),
         aria_label=f"Warning: {title}",
     )
@@ -2428,7 +2574,7 @@ def FeedbackWidget(decision_id: str, decision_type: str):
     )
 
 
-def ClassificationState(data):
+def ClassificationState(data, include_header: bool = True):
     c = data.get("classification", {})
     ecj_rulings = data.get("ecj_rulings", [])
     bti_refs = c.get("bti_references", [])
@@ -2518,13 +2664,13 @@ def ClassificationState(data):
                         rel="noopener",
                         cls="vibe-legal-link",
                     ),
-                    P(r.get("summary"), cls="vibe-evidence-body"),
                     Div(
                         Span("Relevance", cls="vibe-evidence-meta-label"),
                         Span(r.get("relevance"), cls="vibe-evidence-meta-value"),
                         cls="vibe-evidence-meta-row",
                     ),
-                    cls="vibe-evidence-card-lite",
+                    P(r.get("summary"), cls="vibe-evidence-body"),
+                    cls="vibe-evidence-card-lite vibe-precedent-card",
                 )
                 for r in ecj_rulings[:5]
             ],
@@ -2593,7 +2739,7 @@ def ClassificationState(data):
                     )
                     if r.get("classification_justification")
                     else None,
-                    cls="vibe-evidence-card-lite",
+                    cls="vibe-evidence-card-lite vibe-bti-card",
                 )
                 for r in bti_refs
             ],
@@ -2660,27 +2806,30 @@ def ClassificationState(data):
         )
 
     return Div(
-        PanelHeader("classification"),
+        PanelHeader("classification") if include_header else None,
         Div(
             # TARIC code card
             Div(
-                Span(taric, cls="vibe-taric-code-text"),
                 Div(
-                    A(
-                        I(cls="bi bi-box-arrow-up-right vibe-taric-action-icon"),
-                        href=taric_url,
-                        target="_blank",
-                        cls="vibe-taric-ext-link",
-                        title="View on EU TARIC database",
+                    Span(taric, cls="vibe-taric-code-text"),
+                    Div(
+                        A(
+                            I(cls="bi bi-box-arrow-up-right vibe-taric-action-icon"),
+                            href=taric_url,
+                            target="_blank",
+                            cls="vibe-taric-ext-link",
+                            title="View on EU TARIC database",
+                        ),
+                        Button(
+                            I(cls="bi bi-clipboard vibe-taric-action-icon"),
+                            type="button",
+                            cls="vibe-taric-copy-btn",
+                            title="Copy TARIC code",
+                            onclick=f"vibeCopyTaric(this, '{taric}')",
+                        ),
+                        cls="vibe-taric-actions",
                     ),
-                    Button(
-                        I(cls="bi bi-clipboard vibe-taric-action-icon"),
-                        type="button",
-                        cls="vibe-taric-copy-btn",
-                        title="Copy TARIC code",
-                        onclick=f"vibeCopyTaric(this, '{taric}')",
-                    ),
-                    cls="vibe-taric-actions",
+                    cls="vibe-taric-code-header",
                 ),
                 cls="vibe-taric-card",
             ),
@@ -2717,7 +2866,7 @@ def ClassificationState(data):
     )
 
 
-def OriginState(data):
+def OriginState(data, include_header: bool = True):
     o = data.get("origin")
     if not o:
         return EmptyPanelContent("origin")
@@ -2761,7 +2910,7 @@ def OriginState(data):
             qual_text, qual_cls = t("status.unknown_insufficient"), "vibe-origin-unknown"
 
     return Div(
-        PanelHeader("origin"),
+        PanelHeader("origin") if include_header else None,
         Div(
             Div(Div(qual_text, cls=f"vibe-origin-badge {qual_cls}"), cls="mb-4"),
             P(
@@ -2802,7 +2951,7 @@ def OriginState(data):
     )
 
 
-def ValuationState(data):
+def ValuationState(data, include_header: bool = True):
     v = data.get("valuation")
     if not v:
         return EmptyPanelContent("valuation")
@@ -2820,7 +2969,7 @@ def ValuationState(data):
     cascade_review = _render_valuation_cascade_review(v)
 
     return Div(
-        PanelHeader("valuation"),
+        PanelHeader("valuation") if include_header else None,
         Div(
             Div(
                 Div(
@@ -2916,9 +3065,9 @@ def ValuationState(data):
     )
 
 
-def ClassificationContent():
+def ClassificationContent(include_header: bool = True):
     """Default content for Classification tab."""
-    return EmptyPanelContent("classification")
+    return EmptyPanelContent("classification", include_header=include_header)
 
 
 def render_chat_page(session_id: str = ""):
@@ -3033,48 +3182,7 @@ def render_chat_page(session_id: str = ""):
             ),
             # Right: Results Panel
             Div(
-                Div(
-                    # Tabs Bar
-                    Div(
-                        Div(
-                            TabButton(
-                                t("tabs.classification"),
-                                "bi-box",
-                                active=True,
-                                url="/chat/tabs/classification",
-                                target="#results-panel",
-                                swap="innerHTML",
-                            ),
-                            TabButton(
-                                t("tabs.origin"),
-                                "bi-globe",
-                                url="/chat/tabs/origin",
-                                target="#results-panel",
-                                swap="innerHTML",
-                            ),
-                            TabButton(
-                                t("tabs.valuation"),
-                                "bi-currency-euro",
-                                url="/chat/tabs/valuation",
-                                target="#results-panel",
-                                swap="innerHTML",
-                            ),
-                            cls="vibe-tabs-list",
-                            id="tabs-container",
-                        ),
-                        A(
-                            I(cls="bi bi-download me-1"),
-                            t("btn.export"),
-                            cls="vibe-export-btn",
-                            href="/chat/export",
-                            download="customs_audit_trail.json",
-                            title=t("results.export_audit_title"),
-                        ),
-                        cls="vibe-tabs-bar",
-                    ),
-                    ClassificationContent(),
-                    cls="vibe-panel-inner",
-                ),
+                ResultsPanelShell(ClassificationContent(include_header=False), "classification"),
                 id="results-panel",
                 cls="vibe-panel vibe-results-panel",
             ),

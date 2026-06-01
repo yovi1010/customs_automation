@@ -120,7 +120,7 @@ p, h1, h2, h3, h4, h5, h6 {
 /* Base Body Styles */
 html, body {
     background-color: var(--ca-canvas) !important;
-    background: var(--ca-canvas) !important;
+    background: #F8FAFC !important;
     font-family: 'Inter', system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif, Apple Color Emoji, Segoe UI Emoji !important;
     color: var(--vibe-slate-900) !important;
     margin: 0 !important;
@@ -455,9 +455,10 @@ html, body {
 
 .ca-accordion-header {
     align-items: center;
-    background: transparent;
+    background: #FFFFFF;
     border: none;
-    color: var(--ca-text-strong);
+    border-bottom: 1px solid #E2E8F0;
+    color: #0F172A;
     cursor: pointer;
     display: flex;
     font-size: 14px;
@@ -467,30 +468,30 @@ html, body {
 }
 
 .ca-accordion-header--normal {
-    padding: 12px 16px;
+    padding: 16px;
 }
 
 .ca-accordion-header--flush {
-    padding: 12px 0;
+    padding: 16px;
 }
 
 .ca-accordion-header:hover {
-    background: var(--ca-canvas);
+    background: #FFFFFF;
 }
 
 .ca-accordion-item.is-open > .ca-accordion-header,
 .vibe-accordion-item.is-open > .vibe-accordion-header {
-    background: var(--ca-canvas) !important;
+    background: #FFFFFF !important;
 }
 
 .ca-accordion-title {
-    color: inherit;
+    color: #0F172A;
     font-size: 14px;
     font-weight: 600;
 }
 
 .ca-accordion-chevron {
-    color: var(--ca-text-muted);
+    color: #64748B;
     flex-shrink: 0;
     font-size: 12px;
 }
@@ -835,6 +836,7 @@ a.navbar-brand-custom {
     flex-direction: column !important;
     height: calc(100vh - 56px) !important;
     background-color: var(--ca-canvas) !important;
+    background: #F8FAFC !important;
     overflow: hidden !important;
     width: 100% !important;
     min-height: 0 !important; /* Fix for Firefox flex behavior */
@@ -901,20 +903,21 @@ a.navbar-brand-custom {
 }
 
 .vibe-chat-panel {
-    background: transparent !important;
-    border-color: transparent !important;
-    box-shadow: none !important;
+    background: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05) !important;
 }
 
 .vibe-results-panel {
     background: #FFFFFF !important;
     border-radius: 8px !important;
-    border: 1px solid #E2E8F0 !important;
-    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05) !important;
-    flex: 0 0 420px !important;
+    border: 0 !important;
+    border-left: 1px solid #E2E8F0 !important;
+    box-shadow: -1px 0 2px rgba(0, 0, 0, 0.02) !important;
+    flex: 0 0 480px !important;
     flex-shrink: 0 !important;
-    max-width: 420px !important;
-    width: 420px !important;
+    max-width: 480px !important;
+    width: 480px !important;
 }
 
 .vibe-panel-inner {
@@ -1067,10 +1070,10 @@ a.navbar-brand-custom {
 
 .vibe-suggested-actions {
     display: flex !important;
-    flex-wrap: wrap !important;
+    flex-wrap: nowrap !important;
     gap: 8px !important;
-    margin-top: 8px !important;
-    max-width: 75% !important;
+    margin-top: 0 !important;
+    max-width: none !important;
 }
 
 .vibe-suggested-action {
@@ -1079,16 +1082,16 @@ a.navbar-brand-custom {
     border-radius: 6px !important;
     color: #334155 !important;
     cursor: pointer !important;
-    font-size: 12px !important;
+    font-size: 14px !important;
     font-weight: 600 !important;
     line-height: 1.4 !important;
     padding: 8px 16px !important;
 }
 
 .vibe-suggested-action:hover {
-    background: #FFFFFF !important;
-    border-color: #2563EB !important;
-    color: #2563EB !important;
+    background: #F8FAFC !important;
+    border-color: #CBD5E1 !important;
+    color: #0F172A !important;
 }
 
 .vibe-carryover-bubble {
@@ -1158,11 +1161,11 @@ a.navbar-brand-custom {
     display: flex !important;
     align-items: center !important;
     gap: 8px !important;
-    background-color: #FFFFFF !important;
+    background: #FFFFFF !important;
     border: 1px solid #E2E8F0 !important;
-    border-radius: 6px !important;
+    border-radius: 8px !important;
     padding: 8px 16px !important;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05) !important;
+    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05) !important;
     transition: all 0.2s ease !important;
 }
 
@@ -1614,12 +1617,21 @@ a.navbar-brand-custom {
 /* ============================================
    RESULT PANEL TABS & CONTENT
    ============================================ */
-.vibe-tabs-bar {
-    padding: 16px 24px !important;
+.vibe-result-header {
+    align-items: center !important;
     background-color: #FFFFFF !important;
-    border-bottom: 1px solid var(--vibe-slate-200) !important;
     display: flex !important;
-    justify-content: space-between !important;
+    flex-shrink: 0 !important;
+    min-height: 56px !important;
+    position: relative !important;
+}
+
+.vibe-tabs-bar {
+    padding: 0 24px !important;
+    background-color: #FFFFFF !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+    display: flex !important;
+    justify-content: flex-start !important;
     align-items: center !important;
     flex-shrink: 0 !important;
     flex-wrap: nowrap !important;
@@ -1634,16 +1646,19 @@ a.navbar-brand-custom {
 }
 
 .vibe-tabs-list {
+    align-items: stretch !important;
+    align-self: stretch !important;
     display: flex !important;
     gap: 8px !important;
-    flex: 1 1 auto !important;
+    flex: 0 1 auto !important;
     justify-content: flex-start !important;
     min-width: 0 !important;
+    position: relative !important;
     width: auto !important;
 }
 
 .vibe-tab-btn {
-    flex: 1 1 0 !important;
+    flex: 0 0 auto !important;
     justify-content: center !important;
     padding: 8px !important;
     border-radius: 0 !important;
@@ -1671,6 +1686,7 @@ a.navbar-brand-custom {
     background: transparent !important;
     color: #2563EB !important;
     border-bottom-color: #2563EB !important;
+    margin-bottom: -1px !important;
     box-shadow: none !important;
 }
 
@@ -1833,12 +1849,18 @@ a.navbar-brand-custom {
     line-height: 1.2 !important;
 }
 
+.vibe-taric-code-header {
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+}
+
 /* Ticket 1: TARIC card container */
 .vibe-taric-card {
     display: flex !important;
     align-items: center !important;
-    justify-content: space-between !important;
-    gap: 16px !important;
+    justify-content: flex-start !important;
+    gap: 8px !important;
     min-width: 0 !important;
 }
 
@@ -1924,6 +1946,7 @@ a.navbar-brand-custom {
     font-size: 0.875rem !important;
     color: var(--vibe-slate-600) !important;
     line-height: 1.5 !important;
+    margin: 0 !important;
 }
 
 /* Ticket 9: Consistent 16px vertical rhythm between TARIC pill → description → confidence */
@@ -1938,13 +1961,13 @@ a.navbar-brand-custom {
 }
 
 .vibe-details-btn {
-    color: #334155 !important;
-    font-weight: 700 !important;
-    font-size: 12px !important;
     background: #FFFFFF !important;
     border: 1px solid #E2E8F0 !important;
-    padding: 8px 16px !important;
     border-radius: 6px !important;
+    color: #334155 !important;
+    font-size: 14px !important;
+    font-weight: 700 !important;
+    padding: 8px 16px !important;
     transition: all 0.2s ease !important;
     text-decoration: none !important;
     align-self: flex-start !important;
@@ -1952,9 +1975,9 @@ a.navbar-brand-custom {
 }
 
 .vibe-details-btn:hover {
-    background-color: #FFFFFF !important;
-    border-color: #2563EB !important;
-    color: #2563EB !important;
+    background: #F8FAFC !important;
+    border-color: #CBD5E1 !important;
+    color: #0F172A !important;
 }
 
 .vibe-chat-result-card {
@@ -1968,6 +1991,17 @@ a.navbar-brand-custom {
     gap: 16px !important;
     max-width: 75% !important;
     padding: 16px !important;
+}
+
+.vibe-classification-complete-surface {
+    background-color: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    padding: 24px !important;
+    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05) !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 16px !important;
 }
 
 /* Ticket 5.1: Assistant text styling for Classification Complete */
@@ -2030,39 +2064,86 @@ a.navbar-brand-custom {
     border: 1px solid var(--vibe-error-border) !important;
 }
 
-.vibe-confidence-alert,
-.vibe-low-confidence-alert {
+.vibe-confidence-alert {
     background: #FEF9C3 !important;
-    border: 1px solid #E2E8F0 !important;
-    border-radius: 8px !important;
+    border: 1px solid rgba(133, 77, 14, 0.2) !important;
+    border-radius: 6px !important;
     color: #854D0E !important;
     margin-bottom: 16px !important;
-    padding: 16px !important;
+    overflow: hidden !important;
+    padding: 0 !important;
 }
 
-.vibe-confidence-alert-heading,
-.vibe-low-confidence-heading {
+.vibe-confidence-alert-toggle {
+    align-items: center !important;
+    appearance: none !important;
+    background: transparent !important;
+    border: 0 !important;
+    color: #854D0E !important;
+    cursor: pointer !important;
+    display: flex !important;
+    justify-content: space-between !important;
+    outline: none !important;
+    padding: 8px 12px !important;
+    text-align: left !important;
+    user-select: none !important;
+    width: 100% !important;
+}
+
+.vibe-confidence-alert-toggle:focus, .vibe-confidence-alert-toggle:focus-visible {
+    box-shadow: none !important;
+    outline: none !important;
+}
+
+.vibe-confidence-alert-heading {
     align-items: center !important;
     display: flex !important;
+    flex-shrink: 0 !important;
     gap: 8px !important;
-    margin-bottom: 8px !important;
+    margin-bottom: 0 !important;
 }
 
-.vibe-confidence-alert-title,
-.vibe-low-confidence-title {
+.vibe-confidence-alert-chevron {
     color: #854D0E !important;
-    font-size: 14px !important;
-    font-weight: 700 !important;
-    line-height: 1.5 !important;
+    flex-shrink: 0 !important;
+    font-size: 12px !important;
+    margin-left: 16px !important;
+    transition: transform 0.18s ease !important;
 }
 
-.vibe-confidence-alert-body,
-.vibe-low-confidence-body {
+.vibe-confidence-alert-toggle[aria-expanded="true"] .vibe-confidence-alert-chevron {
+    transform: rotate(180deg) !important;
+}
+
+.vibe-confidence-alert-title {
     color: #854D0E !important;
     font-size: 14px !important;
+    font-weight: 600 !important;
+    line-height: 1.2 !important;
+    margin: 0 !important;
+}
+
+.vibe-confidence-alert-body {
+    color: #854D0E !important;
+    font-size: 12px !important;
     font-weight: 400 !important;
     line-height: 1.5 !important;
+    max-height: 0 !important;
+    opacity: 0 !important;
+    overflow: hidden !important;
+    padding: 0 12px !important;
+    transition: max-height 0.2s ease, opacity 0.18s ease, padding 0.18s ease !important;
+}
+
+.vibe-confidence-alert.is-open .vibe-confidence-alert-body {
+    max-height: 240px !important;
+    opacity: 1 !important;
+    padding: 0 12px 12px 12px !important;
+}
+
+.vibe-confidence-alert-text {
     margin: 0 !important;
+    margin-top: 4px !important;
 }
 
 .vibe-confidence-alert-body + .vibe-confidence-alert-body,
@@ -2310,15 +2391,16 @@ a.navbar-brand-custom {
     border-bottom: none !important;
 }
 
-/* Ticket 2: Accordion header — 14px Semi-Bold, #0F172A, no divider on header */
+/* Ticket 2: Accordion header — 14px Semi-Bold, #0F172A, white with divider */
 .vibe-accordion-header {
     width: 100%;
     padding: 16px;
     display: flex;
     justify-content: space-between;
     align-items: center;
-    background: transparent !important;
+    background: #FFFFFF !important;
     border: none !important;
+    border-bottom: 1px solid #E2E8F0 !important;
     font-size: 14px !important;
     font-weight: 600 !important;
     color: #0F172A !important;
@@ -2327,7 +2409,7 @@ a.navbar-brand-custom {
 }
 
 .vibe-accordion-header:hover {
-    background: #F8FAFC !important;
+    background: #FFFFFF !important;
 }
 
 .vibe-accordion-header span {
@@ -2357,19 +2439,53 @@ a.navbar-brand-custom {
 .vibe-collapsible-header {
     align-items: center !important;
     background: #FFFFFF !important;
+    background-color: #FFFFFF !important;
     border: none !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+    border-radius: 0 !important;
     box-shadow: none !important;
+    color: #0F172A !important;
     cursor: pointer !important;
     display: flex !important;
+    font-size: 14px !important;
+    font-weight: 600 !important;
     justify-content: space-between !important;
     outline: none !important;
     padding: 16px !important;
     width: 100% !important;
 }
 
+.vibe-collapsible-title {
+    color: #0F172A !important;
+    font-size: 14px !important;
+    font-weight: 600 !important;
+}
+
+.vibe-collapsible-chevron {
+    color: #64748B !important;
+    font-size: 12px !important;
+    margin-left: 8px !important;
+}
+
+button.vibe-collapsible-header {
+    appearance: none !important;
+    background: #FFFFFF !important;
+    background-color: #FFFFFF !important;
+    border: none !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+    color: #0F172A !important;
+}
+
 .vibe-collapsible-section.is-open > .vibe-collapsible-header,
-.vibe-collapsible-header:hover {
-    background: #F8FAFC !important;
+.vibe-collapsible-header:hover,
+.vibe-collapsible-header:focus,
+.vibe-collapsible-header:active,
+.vibe-collapsible-header[aria-expanded="true"] {
+    background: #FFFFFF !important;
+    background-color: #FFFFFF !important;
+    border-color: #E2E8F0 !important;
+    color: #0F172A !important;
+    box-shadow: none !important;
 }
 
 .vibe-collapsible-content {
@@ -2386,10 +2502,11 @@ a.navbar-brand-custom {
 }
 
 .vibe-alt-rejection {
-    background: #FEE2E2 !important;
+    background: #F8FAFC !important;
+    border: 1px solid #E2E8F0 !important;
     border-radius: 8px !important;
-    color: #991B1B !important;
-    font-size: 14px !important;
+    color: #64748B !important;
+    font-size: 12px !important;
     line-height: 1.5 !important;
     padding: 16px !important;
 }
@@ -2403,17 +2520,18 @@ a.navbar-brand-custom {
 
 .vibe-evidence-card-lite {
     background: #FFFFFF !important;
-    border-bottom: 1px solid #E2E8F0 !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    margin-bottom: 12px !important;
     padding: 16px !important;
 }
 
 .vibe-evidence-card-lite:last-child {
-    border-bottom: none !important;
+    margin-bottom: 0 !important;
 }
 
-.vibe-legal-link,
-.vibe-bti-link {
-    color: #2563EB !important;
+.vibe-legal-link, .vibe-bti-link {
+    color: #0F172A !important;
     display: inline-block !important;
     font-size: 14px !important;
     font-weight: 600 !important;
@@ -2422,10 +2540,9 @@ a.navbar-brand-custom {
     text-decoration: none !important;
 }
 
-.vibe-legal-link:hover,
-.vibe-bti-link:hover {
-    color: #2563EB !important;
-    text-decoration: underline !important;
+.vibe-legal-link:hover, .vibe-bti-link:hover {
+    color: #0F172A !important;
+    text-decoration: none !important;
 }
 
 .vibe-evidence-body {
@@ -3078,7 +3195,7 @@ a.navbar-brand-custom {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    margin-left: auto;
+    margin-left: 0 !important;
     padding: 8px 16px;
     border-radius: 6px;
     font-size: 12px;
@@ -3098,6 +3215,13 @@ a.navbar-brand-custom {
     border-color: #2563EB;
     color: #2563EB;
     text-decoration: none !important;
+}
+
+.vibe-result-header .vibe-export-btn {
+    position: absolute !important;
+    right: 24px !important;
+    top: 50% !important;
+    transform: translateY(-50%) !important;
 }
 
 /* ============================================
@@ -3214,10 +3338,10 @@ a.navbar-brand-custom {
 
 /* Right panel: fixed side-sheet width per DESIGN.md */
 .vibe-split-view > .vibe-panel:last-child {
-    flex: 0 0 420px !important;
+    flex: 0 0 480px !important;
     flex-shrink: 0 !important;
-    max-width: 420px !important;
-    width: 420px !important;
+    max-width: 480px !important;
+    width: 480px !important;
 }
 
 .vibe-mobile-results-trigger,

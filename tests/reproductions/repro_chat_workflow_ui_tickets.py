@@ -40,8 +40,8 @@ def test_context_listener_switches_to_classification_for_new_classification_resu
     assert 'placeholder_msg.get("module")' in source
 
 
-def test_view_details_uses_focus_sidebar_action() -> None:
-    """Chat result details action focuses the existing panel instead of behaving like a toggle."""
+def test_classification_result_omits_sidebar_focus_action() -> None:
+    """Compact classification cards should not render the old sidebar action."""
     html = to_xml(
         ChatMessage(
             {
@@ -56,9 +56,9 @@ def test_view_details_uses_focus_sidebar_action() -> None:
         )
     )
 
-    assert "vibeFocusResult" in html
-    assert "View in Sidebar" in html or "Фокус в панела" in html
-    assert "target === content" in _source(CHAT_ROUTES)
+    assert "vibeFocusResult" not in html
+    assert "View in Sidebar" not in html
+    assert "Фокус в панела" not in html
 
 
 def test_user_bubble_uses_alignment_without_avatar_or_row_reverse() -> None:
@@ -170,7 +170,7 @@ def test_navigation_chrome_uses_exact_gap_radius_and_action_blue() -> None:
 
 def test_refreshed_results_tabs_remain_localized() -> None:
     """OOB and HTMX tab chrome should use locale keys rather than hardcoded English."""
-    source = _source(MAIN_APP)
+    source = _source(CHAT_ROUTES)
 
     assert 't("tabs.classification")' in source
     assert 't("tabs.origin")' in source

@@ -109,7 +109,7 @@ def test_right_panel_empty_state_width_and_headers() -> None:
     panel_block = _css_block(css, ".vibe-results-panel")
     section_block = _css_block(css, ".vibe-section-header")
 
-    assert "width: 420px !important;" in panel_block
+    assert "width: 480px !important;" in panel_block
     assert "flex-shrink: 0 !important;" in panel_block
     assert "font-size: 16px !important;" in section_block
     assert "font-weight: 600 !important;" in section_block

@@ -1288,61 +1288,18 @@ async def get(msg_id: int, session):
 
         if has_new_result:
             # Refresh the entire results panel to ensure tabs and content are in sync
-            from app.pages.chat.fasthtml_routes import TabButton
+            from app.pages.chat.fasthtml_routes import ResultsPanelShell
 
             # Pick the right panel content for the effective tab
             if effective_tab == "valuation":
-                panel_content = ValuationState(resp_data)
+                panel_content = ValuationState(resp_data, include_header=False)
             elif effective_tab == "origin":
-                panel_content = OriginState(resp_data)
+                panel_content = OriginState(resp_data, include_header=False)
             else:
-                panel_content = ClassificationState(resp_data)
+                panel_content = ClassificationState(resp_data, include_header=False)
 
             results_panel_oob = Div(
-                Div(
-                    # Tabs Bar
-                    Div(
-                        Div(
-                            TabButton(
-                                t("tabs.classification"),
-                                "bi-box",
-                                active=(effective_tab == "classification"),
-                                url="/chat/tabs/classification",
-                                target="#results-panel",
-                                swap="innerHTML",
-                            ),
-                            TabButton(
-                                t("tabs.origin"),
-                                "bi-globe",
-                                active=(effective_tab == "origin"),
-                                url="/chat/tabs/origin",
-                                target="#results-panel",
-                                swap="innerHTML",
-                            ),
-                            TabButton(
-                                t("tabs.valuation"),
-                                "bi-currency-euro",
-                                active=(effective_tab == "valuation"),
-                                url="/chat/tabs/valuation",
-                                target="#results-panel",
-                                swap="innerHTML",
-                            ),
-                            cls="vibe-tabs-list",
-                            id="tabs-container",
-                        ),
-                        A(
-                            I(cls="bi bi-download me-1"),
-                            t("btn.export"),
-                            cls="vibe-export-btn",
-                            href="/chat/export",
-                            download="customs_audit_trail.json",
-                            title=t("results.export_audit_title"),
-                        ),
-                        cls="vibe-tabs-bar",
-                    ),
-                    panel_content,
-                    cls="vibe-panel-inner",
-                ),
+                ResultsPanelShell(panel_content, effective_tab),
                 # Signal to JS that a fresh result is live (for carryover prompt gating)
                 # and sync the hidden active-tab input so subsequent messages are
                 # routed to the correct handler.
@@ -1359,7 +1316,11 @@ async def get(msg_id: int, session):
             )
             updates.append(results_panel_oob)
         elif active_tab in {"origin", "valuation"}:
-            panel_content = OriginState({}) if active_tab == "origin" else ValuationState({})
+            panel_content = (
+                OriginState({}, include_header=False)
+                if active_tab == "origin"
+                else ValuationState({}, include_header=False)
+            )
             updates.append(
                 Div(
                     _build_panel_inner(panel_content, active_tab),
@@ -1470,53 +1431,9 @@ async def post(module: str = "classification", session=None):
 
 def _build_panel_inner(tab_content, active_tab="classification"):
     """Build the .vibe-panel-inner structure for HTMX innerHTML swaps."""
-    from app.pages.chat.fasthtml_routes import TabButton
+    from app.pages.chat.fasthtml_routes import ResultsPanelShell
 
-    return Div(
-        # Tabs Bar
-        Div(
-            Div(
-                TabButton(
-                    t("tabs.classification"),
-                    "bi-box",
-                    active=(active_tab == "classification"),
-                    url="/chat/tabs/classification",
-                    target="#results-panel",
-                    swap="innerHTML",
-                ),
-                TabButton(
-                    t("tabs.origin"),
-                    "bi-globe",
-                    active=(active_tab == "origin"),
-                    url="/chat/tabs/origin",
-                    target="#results-panel",
-                    swap="innerHTML",
-                ),
-                TabButton(
-                    t("tabs.valuation"),
-                    "bi-currency-euro",
-                    active=(active_tab == "valuation"),
-                    url="/chat/tabs/valuation",
-                    target="#results-panel",
-                    swap="innerHTML",
-                ),
-                cls="vibe-tabs-list",
-                id="tabs-container",
-            ),
-            A(
-                I(cls="bi bi-download me-1"),
-                t("btn.export"),
-                cls="vibe-export-btn",
-                href="/chat/export",
-                download="customs_audit_trail.json",
-                title=t("results.export_audit_title"),
-            ),
-            cls="vibe-tabs-bar",
-        ),
-        # Tab content
-        tab_content,
-        cls="vibe-panel-inner",
-    )
+    return ResultsPanelShell(tab_content, active_tab)
 
 
 @rt("/chat/tabs/classification")
@@ -1533,8 +1450,11 @@ def get(session=None):
         if m.get("data") and m["role"] == "assistant":
             data = json.loads(m["data"])
             if data.get("classification"):
-                return _build_panel_inner(ClassificationState(data), "classification")
-    return _build_panel_inner(ClassificationContent(), "classification")
+                return _build_panel_inner(
+                    ClassificationState(data, include_header=False),
+                    "classification",
+                )
+    return _build_panel_inner(ClassificationContent(include_header=False), "classification")
 
 
 @rt("/chat/tabs/origin")
@@ -1549,9 +1469,9 @@ def get(session=None):
         if m.get("data") and m["role"] == "assistant":
             data = json.loads(m["data"])
             if data.get("origin"):
-                return _build_panel_inner(OriginState(data), "origin")
+                return _build_panel_inner(OriginState(data, include_header=False), "origin")
 
-    return _build_panel_inner(OriginState({}), "origin")
+    return _build_panel_inner(OriginState({}, include_header=False), "origin")
 
 
 @rt("/chat/tabs/valuation")
@@ -1565,9 +1485,12 @@ def get(session=None):
         if m.get("data") and m["role"] == "assistant":
             data = json.loads(m["data"])
             if data.get("valuation"):
-                return _build_panel_inner(ValuationState(data), "valuation")
+                return _build_panel_inner(
+                    ValuationState(data, include_header=False),
+                    "valuation",
+                )
 
-    return _build_panel_inner(ValuationState({}), "valuation")
+    return _build_panel_inner(ValuationState({}, include_header=False), "valuation")
 
 
 @rt("/chat/export")
