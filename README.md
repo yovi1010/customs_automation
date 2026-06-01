@@ -106,25 +106,17 @@ All model settings are in `src/customs_assistant/core/config.py`. Override via e
 # Copy example config
 cp .env.example .env
 
-# Edit .env with your API keys and model preferences
-# Classification (TARIC code)
-CUSTOMS_CLASSIFICATION_PROVIDER=openai
-CUSTOMS_CLASSIFICATION_MODEL=gpt-5-mini
+# Edit .env with your API keys and default model preference.
+# This default is used by classification, ECJ LLM search, origin, and valuation.
+CUSTOMS_LLM_PROVIDER=openai
+CUSTOMS_LLM_MODEL=gpt-5-mini
 
 # ECJ Search Mode: "local" (recommended, cheap) or "llm" (expensive, real-time)
 CUSTOMS_ECJ_MODE=local
 
-# Only used when ECJ_MODE=llm:
+# Optional per-domain override examples:
 CUSTOMS_ECJ_PROVIDER=google
 CUSTOMS_ECJ_MODEL=gemini-2.0-flash
-
-# Origin determination
-CUSTOMS_ORIGIN_PROVIDER=openai
-CUSTOMS_ORIGIN_MODEL=gpt-5-mini
-
-# Valuation
-CUSTOMS_VALUATION_PROVIDER=openai
-CUSTOMS_VALUATION_MODEL=gpt-5-mini
 ```
 
 ### DeepSeek (Low-Cost Text Models)
@@ -137,14 +129,8 @@ adapter.
 ```bash
 DEEPSEEK_API_KEY=your_deepseek_api_key_here
 
-CUSTOMS_CLASSIFICATION_PROVIDER=deepseek
-CUSTOMS_CLASSIFICATION_MODEL=deepseek-v4-flash
-
-CUSTOMS_ORIGIN_PROVIDER=deepseek
-CUSTOMS_ORIGIN_MODEL=deepseek-v4-flash
-
-CUSTOMS_VALUATION_PROVIDER=deepseek
-CUSTOMS_VALUATION_MODEL=deepseek-v4-flash
+CUSTOMS_LLM_PROVIDER=deepseek
+CUSTOMS_LLM_MODEL=deepseek-v4-flash
 
 # Optional: if you need a non-default endpoint
 # DEEPSEEK_BASE_URL=https://api.deepseek.com
@@ -152,16 +138,14 @@ CUSTOMS_VALUATION_MODEL=deepseek-v4-flash
 
 ### NVIDIA NIM / Integrate Models
 
-NVIDIA is supported through the central LLM provider abstraction. Set any task
+NVIDIA is supported through the central LLM provider abstraction. Set the global
 provider to `nvidia`, then switch `CUSTOMS_NVIDIA_MODEL_PROFILE` to test another
-hosted model without code changes.
+hosted model across the app without code changes.
 
 ```bash
 NVIDIA_API_KEY=your_nvidia_api_key_here
 
-CUSTOMS_CLASSIFICATION_PROVIDER=nvidia
-CUSTOMS_ORIGIN_PROVIDER=nvidia
-CUSTOMS_VALUATION_PROVIDER=nvidia
+CUSTOMS_LLM_PROVIDER=nvidia
 
 # Aliases: gemma-4-31b, mistral-large-3, qwen3-coder, glm-5.1
 CUSTOMS_NVIDIA_MODEL_PROFILE=qwen3-coder

@@ -262,6 +262,36 @@ def _default_nvidia_model_selector() -> str:
     )
 
 
+def _configured_nvidia_model_selector() -> str | None:
+    """Return the explicitly configured global NVIDIA model selector.
+
+    Returns:
+        Configured model alias or concrete NVIDIA model ID, or ``None`` when
+        no global NVIDIA selector is set.
+    """
+
+    return os.getenv("CUSTOMS_NVIDIA_MODEL") or os.getenv("CUSTOMS_NVIDIA_MODEL_PROFILE")
+
+
+def _provider_from_env(prefix: str, default_provider: str) -> LLMProvider:
+    """Resolve a task provider from task-specific or global configuration.
+
+    Args:
+        prefix: Task prefix such as ``CLASSIFICATION`` or ``VALUATION``.
+        default_provider: Provider used when neither task nor global provider
+            is configured.
+
+    Returns:
+        Resolved LLM provider.
+    """
+
+    return LLMProvider(
+        os.getenv(f"CUSTOMS_{prefix}_PROVIDER")
+        or os.getenv("CUSTOMS_LLM_PROVIDER")
+        or default_provider
+    )
+
+
 def _task_model_from_env(prefix: str, provider: LLMProvider, default: str) -> str:
     """Resolve a task model with NVIDIA-aware defaults.
 
@@ -276,11 +306,17 @@ def _task_model_from_env(prefix: str, provider: LLMProvider, default: str) -> st
 
     explicit_model = os.getenv(f"CUSTOMS_{prefix}_MODEL")
     if provider == LLMProvider.NVIDIA:
-        if explicit_model and explicit_model != default:
+        global_nvidia_model = _configured_nvidia_model_selector()
+        if global_nvidia_model:
+            return global_nvidia_model
+        if explicit_model:
             return explicit_model
         return _default_nvidia_model_selector()
     if explicit_model:
         return explicit_model
+    global_model = os.getenv("CUSTOMS_LLM_MODEL")
+    if global_model:
+        return global_model
     return default
 
 
@@ -304,7 +340,7 @@ def _model_config_from_env(
         Validated task model configuration.
     """
 
-    provider = LLMProvider(os.getenv(f"CUSTOMS_{prefix}_PROVIDER", default_provider))
+    provider = _provider_from_env(prefix, default_provider)
     return ModelConfig(
         provider=provider,
         model=_task_model_from_env(prefix, provider, default_model),
