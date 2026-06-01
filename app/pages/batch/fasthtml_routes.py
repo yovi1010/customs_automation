@@ -277,8 +277,8 @@ def _review_status_badge(status: object) -> object:
     return Span(
         status_text.replace("_", " ").title(),
         style=(
-            f"background:{colors[0]}; color:{colors[1]}; border-radius:999px; "
-            "padding:2px 8px; font-size:12px; font-weight:600; white-space:nowrap;"
+            f"background:{colors[0]}; color:{colors[1]}; border-radius:6px; "
+            "padding:8px; font-size:12px; font-weight:600; white-space:nowrap;"
         ),
     )
 
@@ -1549,12 +1549,12 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
                             "Selected" if selected else str(candidate.get("source") or "Candidate").replace("_", " ").title(),
                             style=(
                                 "font-size:11px; font-weight:600; color:#166534; background:#DCFCE7; "
-                                "border-radius:999px; padding:2px 8px;"
+                                "border-radius:6px; padding:8px;"
                             )
                             if selected
                             else (
                                 "font-size:11px; font-weight:600; color:#64748B; background:#F8FAFC; "
-                                "border-radius:999px; padding:2px 8px;"
+                                "border-radius:6px; padding:8px;"
                             ),
                         ),
                         style="display:flex; align-items:center; gap:8px; margin-bottom:4px;",

@@ -842,7 +842,7 @@ _OPERATIONS_CSS = """
 }
 .remote-ops-badge,
 .remote-ops-pill {
-    border-radius: 999px;
+    border-radius: 6px;
     display: inline-flex;
     font-size: 12px;
     font-weight: 700;
@@ -886,7 +886,7 @@ _OPERATIONS_CSS = """
 .remote-ops-empty-icon {
     align-items: center;
     background: #EFF6FF;
-    border-radius: 999px;
+    border-radius: 6px;
     color: #2563EB;
     display: inline-flex;
     font-size: 24px;

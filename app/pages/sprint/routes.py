@@ -1177,7 +1177,7 @@ def render_sprint_page() -> object:
             }
             .sprint-progress {
                 height: 8px;
-                border-radius: 999px;
+                border-radius: 6px;
                 background: #E2E8F0;
                 overflow: hidden;
             }
@@ -1221,7 +1221,7 @@ def render_sprint_page() -> object:
                 color: #2563EB;
                 background: #EFF6FF;
                 border: 1px solid #BFDBFE;
-                border-radius: 999px;
+                border-radius: 6px;
                 padding: 4px 8px;
             }
             .sprint-card-title {

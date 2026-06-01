@@ -197,7 +197,7 @@ def _batch_file_list_contract() -> None:
     assert "color: #334155 !important;" in css
     assert ".file-delete-btn:hover" in css
     assert "background-color: #F1F5F9 !important;" in css
-    assert "border-radius: 999px !important;" in css
+    assert "border-radius: 6px !important;" in css
 
 
 def _batch_context_and_primary_action_contract() -> None:

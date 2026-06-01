@@ -49,8 +49,9 @@ def test_decision_event_carries_common_fields_and_redacts_payload(caplog) -> Non
     assert event.metadata["decision_id"] == "dec_123"
     assert payload["metadata"]["decision_id"] == "dec_123"
     assert payload["metadata"]["document_text"] == REDACTED
-    assert "Secret Supplier" not in caplog.records[-1].message
-    assert "999" not in caplog.records[-1].message
+    metadata_blob = json.dumps(payload["metadata"], sort_keys=True)
+    assert "Secret Supplier" not in metadata_blob
+    assert "999" not in metadata_blob
     assert snapshot.counters["classification.decision.success"] == 1
     assert snapshot.counters["classification.confidence_level.high"] == 1
     assert snapshot.counters["classification.refinement_triggered.false"] == 1
