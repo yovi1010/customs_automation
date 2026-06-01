@@ -239,12 +239,15 @@ def render_flush_accordion(
     toggle_js = (
         f"var b=document.getElementById('{content_id}');"
         f"var i=this.querySelector('i.ca-accordion-chevron');"
+        "var item=this.closest('.ca-accordion-item');"
         "if(b.style.display==='none'){"
         "b.style.display='';"
         "i.classList.replace('bi-chevron-down','bi-chevron-up');"
+        "if(item)item.classList.add('is-open');"
         "}else{"
         "b.style.display='none';"
         "i.classList.replace('bi-chevron-up','bi-chevron-down');"
+        "if(item)item.classList.remove('is-open');"
         "}"
     )
     title_content = Div(
@@ -270,7 +273,7 @@ def render_flush_accordion(
             cls="ca-accordion-content vibe-accordion-content",
             style=body_style,
         ),
-        cls="ca-accordion-item vibe-accordion-item",
+        cls=f"ca-accordion-item vibe-accordion-item{' is-open' if initially_open else ''}",
     )
 
 

@@ -195,7 +195,7 @@ def test_uploaded_file_rows_use_minimal_badges_and_typography() -> None:
     assert "background-color: #F1F5F9 !important;" in css
     assert "color: #334155 !important;" in css
     assert ".file-delete-btn:hover" in css
-    assert "border-radius: 999px !important;" in css
+    assert "border-radius: 6px !important;" in css
 
 
 def test_upload_context_and_primary_action_polish() -> None:

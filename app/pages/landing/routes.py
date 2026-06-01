@@ -289,7 +289,7 @@ _LANDING_CSS = """
     align-items: center;
     background: #F1F5F9;
     border: 1px solid #E2E8F0;
-    border-radius: 999px;
+    border-radius: 6px;
     display: grid;
     grid-template-columns: repeat(2, minmax(104px, 1fr));
     margin: 8px auto 32px auto;
@@ -307,7 +307,7 @@ _LANDING_CSS = """
 .start-work-toggle-thumb {
     background: #FFFFFF;
     border: 1px solid #E2E8F0;
-    border-radius: 999px;
+    border-radius: 6px;
     bottom: 4px;
     box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
     left: 4px;
@@ -443,7 +443,7 @@ _LANDING_CSS = """
 }
 .start-work-capability-badge {
     align-items: center;
-    border-radius: 999px;
+    border-radius: 6px;
     display: inline-flex;
     font-size: 12px;
     font-weight: 600;

@@ -74,8 +74,10 @@ def test_taric_action_icon_css_prevents_overlap() -> None:
     assert "align-items: center !important;" in actions_block
     assert "flex-shrink: 0 !important;" in actions_block
     assert "display: inline-flex !important;" in button_block
-    assert "width: 2rem !important;" in button_block
-    assert "height: 2rem !important;" in button_block
+    assert "width: 32px !important;" in button_block
+    assert "height: 32px !important;" in button_block
+    assert "min-width: 32px !important;" in button_block
+    assert "min-height: 32px !important;" in button_block
     assert "padding: 0 !important;" in button_block
     assert "width: 1rem !important;" in icon_block
     assert "height: 1rem !important;" in icon_block

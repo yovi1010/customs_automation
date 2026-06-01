@@ -145,7 +145,7 @@ def test_component_standardization_styles_are_present() -> None:
     assert "border: 1px solid #E2E8F0 !important;" in _css_block(
         css, ".vibe-origin-banner"
     )
-    assert "border: none" in source
+    assert "border: none !important;" in _css_block(css, ".vibe-collapsible-section")
     assert "border-start border-3" not in source
 
 
@@ -160,7 +160,8 @@ def test_navigation_chrome_uses_exact_gap_radius_and_action_blue() -> None:
     assert "border-top-color: #64748B !important;" in _css_block(
         css, ".btn-language.dropdown-toggle::after"
     )
-    assert "max-width: calc(100vw - 160px) !important;" in css
+    assert "max-width: 160px !important;" in css
+    assert ".header-actions .nav-link-operations" in css
     assert ".btn-language span" in css
     new_session = _css_block(css, ".btn-new-session")
     assert "background-color: #2563EB !important;" in new_session

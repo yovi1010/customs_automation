@@ -20,6 +20,42 @@ def get_taric_url(taric_code, lang="en"):
     return f"https://ec.europa.eu/taxation_customs/dds2/taric/measures.jsp?Taric={clean}&Lang={lang}&GoodsText=&Domain=TARIC&MeasType=&StartPub=&EndPub=&MeasExpr=&DatePicker="
 
 
+def format_taric_code(value: object) -> str:
+    """Format TARIC/CN codes with DESIGN.md dotted grouping.
+
+    Args:
+        value: Raw TARIC, CN, or masked BTI nomenclature code.
+
+    Returns:
+        Dotted TARIC/CN code when the value is code-like, otherwise the
+        original display text.
+
+    Raises:
+        None.
+    """
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if not text or re.search(r"[A-Za-z]", text):
+        return text
+
+    digits = "".join(ch for ch in text if ch.isdigit())
+    if len(digits) < 4:
+        return text
+
+    suffix = text[text.find("*") :] if "*" in text else ""
+    groups: list[str] = [digits[:4]]
+    if len(digits) >= 6:
+        groups.append(digits[4:6])
+    if len(digits) >= 8:
+        groups.append(digits[6:8])
+    if len(digits) >= 10:
+        groups.append(digits[8:10])
+    if len(digits) > 10:
+        groups.append(digits[10:])
+    return ".".join(group for group in groups if group) + suffix
+
+
 def _render_markdown(text):
     """Convert markdown text to HTML for display in assistant bubbles."""
     if not text:
@@ -494,7 +530,7 @@ def ChatMessage(msg):
         and data.get("has_new_result", True)
     ):
         c = data["classification"]
-        taric = c.get("taric_code_formatted") or c.get("taric_code")
+        taric = format_taric_code(c.get("taric_code_formatted") or c.get("taric_code"))
         desc = c.get("description")
         revision = data.get("revision_outcome") or {}
         card_label = (
@@ -526,6 +562,7 @@ def ChatMessage(msg):
                     cls="vibe-taric-chat-card",
                 ),
                 SuggestedActionChips(data),
+                cls="vibe-chat-result-card",
             ),
             cls="vibe-msg animate-in slide-in-from-left-4",
             id=f"msg-{msg['id']}",
@@ -635,11 +672,13 @@ def CarryoverInlinePrompt(tab: str, taric: str, desc: str = ""):
     tab_labels = {"origin": t("tabs.origin"), "valuation": t("tabs.valuation")}
     tab_label = tab_labels.get(tab, tab)
 
+    formatted_taric = format_taric_code(taric)
+
     return Div(
         Div(
             P(
                 "Do you want to use classification ",
-                Span(taric, cls="vibe-carryover-taric"),
+                Span(formatted_taric, cls="vibe-carryover-taric"),
                 f" for this {tab_label} assessment?",
                 cls="vibe-carryover-text",
             ),
@@ -701,14 +740,14 @@ def Accordion(title, content, id, icon=None):
 
 def HierarchyItem(label, description=None, is_last=False):
     """Component to render a level in the classification hierarchy."""
-    line_color = "#93c5fd" if is_last else "#CBD5E1"
-    line_style = f"width: 1.5rem; height: 1px; margin-top: 0.6rem; flex-shrink: 0; background-color: {line_color};"
+    line_color = "#2563EB" if is_last else "#E2E8F0"
+    line_style = f"width: 24px; height: 1px; margin-top: 8px; flex-shrink: 0; background-color: {line_color};"
 
     # Ticket 6: Explicit inline styles — Tailwind classes aren't loaded, only Bootstrap 5
     if is_last:
-        label_style = "font-size:0.875rem; font-weight:600; color:#1d4ed8;"
+        label_style = "font-size:0.875rem; font-weight:600; color:#2563EB;"
     else:
-        label_style = "font-size:0.875rem; font-weight:600; color:#1E293B;"
+        label_style = "font-size:0.875rem; font-weight:600; color:#0F172A;"
 
     desc_el = (
         Span(
@@ -719,14 +758,14 @@ def HierarchyItem(label, description=None, is_last=False):
         else None
     )
 
-    box_style = "padding:0.125rem 0.375rem;"
+    box_style = "padding:8px;"
     if is_last:
-        box_style += " background:#eff6ff; border-radius:4px;"
+        box_style += " background:#EFF6FF; border-radius:4px;"
 
     return Div(
         Div(style=line_style),
         Div(Span(label, style=label_style), desc_el, style=box_style),
-        style="display: flex; align-items: flex-start; gap: 1rem;",
+        style="display: flex; align-items: flex-start; gap: 16px;",
     )
 
 
@@ -737,24 +776,21 @@ def CollapsibleSection(title, content_id, content, initially_open=True):
     toggle_js = (
         f"var b=document.getElementById('{content_id}');"
         f"var i=this.querySelector('i');"
-        f"if(b.style.display==='none'){{b.style.display='';i.classList.replace('bi-chevron-down','bi-chevron-up');}}"
-        f"else{{b.style.display='none';i.classList.replace('bi-chevron-up','bi-chevron-down');}}"
+        "var item=this.closest('.vibe-collapsible-section');"
+        f"if(b.style.display==='none'){{b.style.display='';i.classList.replace('bi-chevron-down','bi-chevron-up');if(item)item.classList.add('is-open');}}"
+        f"else{{b.style.display='none';i.classList.replace('bi-chevron-up','bi-chevron-down');if(item)item.classList.remove('is-open');}}"
     )
+    state_cls = " is-open" if initially_open else ""
     return Div(
         Button(
-            Span(title, style="font-size:0.8125rem; font-weight:600; color:#1E293B;"),
+            Span(title, style="font-size:14px; font-weight:600; color:#0F172A;"),
             I(cls=f"bi {chevron}", style="font-size:0.75rem; color:#94A3B8;"),
             type="button",
             onclick=toggle_js,
-            style=(
-                "width:100%; display:flex; justify-content:space-between; align-items:center;"
-                "padding:0.75rem 1rem; background:#FFFFFF;"
-                "border:none; cursor:pointer;"
-                "outline:none; box-shadow:none;"
-            ),
+            cls="vibe-collapsible-header",
         ),
-        Div(content, id=content_id, style=body_style),
-        style="background:#FFFFFF; border: none; border-bottom:1px solid #E2E8F0; border-radius:0; overflow:hidden; margin-bottom:0;",
+        Div(content, id=content_id, style=body_style, cls="vibe-collapsible-content"),
+        cls=f"vibe-collapsible-section{state_cls}",
     )
 
 
@@ -789,7 +825,7 @@ def ErrorState(error_message: str, correlation_id: str = ""):
             ),
             correlation_block,
             Button("Try Again", cls="vibe-details-btn", onclick="window.location.reload()"),
-            cls="d-flex flex-column align-items-center text-center p-5 bg-white rounded-4 border border-slate-200 shadow-sm",
+            cls="d-flex flex-column align-items-center text-center p-4 bg-white border border-slate-200 shadow-sm",
         ),
         id="result-content",
         cls="vibe-panel-content p-8 animate-in fade-in",
@@ -2017,8 +2053,8 @@ def _review_status_badge(status):
     return Span(
         status_text.replace("_", " ").title(),
         style=(
-            f"background:{color[0]}; color:{color[1]}; border-radius:999px; "
-            "padding:2px 8px; font-size:12px; font-weight:600;"
+            f"background:{color[0]}; color:{color[1]}; border-radius:6px; "
+            "padding:8px; font-size:12px; font-weight:600;"
         ),
     )
 
@@ -2397,7 +2433,8 @@ def ClassificationState(data):
     ecj_rulings = data.get("ecj_rulings", [])
     bti_refs = c.get("bti_references", [])
 
-    taric = c.get("taric_code_formatted") or c.get("taric_code", "N/A")
+    raw_taric = c.get("taric_code_formatted") or c.get("taric_code", "N/A")
+    taric = format_taric_code(raw_taric) or "N/A"
     desc = c.get("description", "N/A")
     reasoning = c.get("reasoning", "")
     confidence = c.get("confidence", "low")
@@ -2423,7 +2460,7 @@ def ClassificationState(data):
     alternatives = c.get("alternatives", [])
 
     # Build hierarchy with descriptions from JSON
-    clean_taric = "".join(filter(str.isdigit, taric))
+    clean_taric = "".join(filter(str.isdigit, str(raw_taric)))
     if len(clean_taric) >= 8:
         hier_descs = _get_hierarchy_descriptions(clean_taric)
         hierarchy_items = [
@@ -2478,18 +2515,20 @@ def ClassificationState(data):
                         f"{r.get('case_number')} — {r.get('title')}",
                         href=r.get("url", "#"),
                         target="_blank",
-                        cls="text-blue-600 font-bold d-block mb-1",
+                        rel="noopener",
+                        cls="vibe-legal-link",
                     ),
-                    P(r.get("summary"), cls="text-sm text-slate-600 mb-2"),
+                    P(r.get("summary"), cls="vibe-evidence-body"),
                     Div(
-                        f"Relevance: {r.get('relevance')}",
-                        cls="text-xs font-semibold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-md inline-block",
+                        Span("Relevance", cls="vibe-evidence-meta-label"),
+                        Span(r.get("relevance"), cls="vibe-evidence-meta-value"),
+                        cls="vibe-evidence-meta-row",
                     ),
-                    cls="mb-4 pb-3 border-bottom last:border-0",
+                    cls="vibe-evidence-card-lite",
                 )
                 for r in ecj_rulings[:5]
             ],
-            cls="p-4",
+            cls="vibe-evidence-list",
         )
         accordions.append(
             Accordion(
@@ -2509,51 +2548,56 @@ def ClassificationState(data):
                     A(
                         r.get("bti_reference"),
                         href="#",
-                        cls="text-blue-600 font-bold d-block mb-1",
+                        cls="vibe-bti-link",
                     ),
                     Div(
-                        Span(
-                            f"{r.get('issuing_country', 'N/A')}",
-                            cls="text-xs text-slate-500 me-3",
+                        Div(
+                            Span("Country", cls="vibe-evidence-meta-label"),
+                            Span(
+                                f"{r.get('issuing_country', 'N/A')}",
+                                cls="vibe-evidence-meta-value",
+                            ),
+                            cls="vibe-evidence-meta-row",
                         )
                         if r.get("issuing_country")
                         else None,
-                        Span("Code: ", cls="text-xs text-slate-500"),
-                        Span(
-                            r.get("nomenclature_code", ""),
-                            cls="text-xs font-monospace fw-bold text-slate-700",
+                        Div(
+                            Span("Code", cls="vibe-evidence-meta-label"),
+                            Span(
+                                format_taric_code(r.get("nomenclature_code", "")),
+                                cls="vibe-evidence-meta-value vibe-taric-inline-code",
+                            ),
+                            cls="vibe-evidence-meta-row",
                         ),
-                        cls="mb-2",
+                        cls="vibe-evidence-meta-strip",
                     ),
                     Span(
                         _bti_legal_status_label(r.get("binding_status")),
                         style=(
-                            "display:inline-block; font-size:11px; font-weight:700; "
-                            "border-radius:999px; padding:2px 8px; margin-bottom:8px; "
                             f"{_bti_status_style(r.get('binding_status'))}"
                         ),
+                        cls="vibe-bti-status-badge",
                     ),
                     P(
                         r.get("description_of_goods", "")[:200],
-                        cls="text-sm text-slate-600 mb-2",
+                        cls="vibe-evidence-body",
                     ),
                     P(
                         _bti_legal_disclaimer(r),
-                        cls="text-xs mb-2",
-                        style="color:#854D0E;",
+                        cls="vibe-bti-disclaimer",
                     ),
                     P(
                         Strong("Justification: "),
                         r.get("classification_justification", "N/A")[:300],
-                        cls="text-xs text-slate-500 fst-italic mb-2",
+                        cls="vibe-bti-justification",
                     )
                     if r.get("classification_justification")
                     else None,
-                    cls="mb-4 pb-3 border-bottom last:border-0",
+                    cls="vibe-evidence-card-lite",
                 )
                 for r in bti_refs
             ],
-            cls="p-4",
+            cls="vibe-evidence-list",
         )
         accordions.append(
             Accordion(
@@ -2568,12 +2612,12 @@ def ClassificationState(data):
 
     # Reasoning body — uses structured parser for JSON, styled body text otherwise
     # Pass full classification dict so parser can extract confidence_reasoning (Ticket 3)
-    reasoning_body = Div(_parse_reasoning(c), cls="p-4")
+    reasoning_body = Div(_parse_reasoning(c), cls="vibe-accordion-body")
 
     # Hierarchy body
     hierarchy_body = Div(
         *hierarchy_items,
-        style="padding: 1rem 1rem 1.25rem 1.25rem; border-left: 2px solid #E2E8F0; margin-left: 1rem; display: flex; flex-direction: column; gap: 0.75rem;",
+        style="padding: 16px; border-left: 2px solid #E2E8F0; margin-left: 16px; display: flex; flex-direction: column; gap: 16px;",
     )
 
     # Alternatives body
@@ -2581,25 +2625,19 @@ def ClassificationState(data):
         border = "" if is_last else "border-bottom:1px solid #E2E8F0;"
         return Div(
             Span(
-                alt.get("code"),
-                style="font-family:monospace; font-weight:700; display:block; margin-bottom:0.25rem; color:#1E293B;",
+                format_taric_code(alt.get("code")),
+                cls="vibe-taric-inline-code",
+                style="font-weight:700; display:block; margin-bottom:8px; color:#0F172A;",
             ),
             P(
                 alt.get("description"),
-                style="font-size:0.875rem; color:#475569; margin-bottom:0.5rem;",
+                style="font-size:14px; color:#334155; margin-bottom:8px; line-height:1.5;",
             ),
             Div(
-                I(
-                    cls="bi bi-x-circle-fill me-2",
-                    style="color:#DC2626; font-size:0.875rem; flex-shrink:0;",
-                ),
-                Span(
-                    alt.get("reason_rejected"),
-                    style="font-size:0.75rem; color:#64748B; font-style:italic;",
-                ),
-                style="display:flex; align-items:flex-start;",
+                alt.get("reason_rejected"),
+                cls="vibe-alt-rejection",
             ),
-            style=f"padding:1rem 1.25rem; {border}",
+            style=f"padding:16px; {border}",
         )
 
     alternatives_body = Div(
@@ -2608,7 +2646,7 @@ def ClassificationState(data):
         else [
             P(
                 "No alternatives recorded.",
-                style="padding:1rem 1.25rem; font-size:0.875rem; color:#94A3B8; font-style:italic;",
+                style="padding:16px; font-size:14px; color:#64748B; font-style:italic;",
             )
         ]
     )
@@ -2909,7 +2947,7 @@ def render_chat_page(session_id: str = ""):
                             t("status.session_active"),
                             cls="vibe-session-status",
                         ),
-                        cls="d-flex align-items-center gap-3",
+                        cls="vibe-panel-title-row",
                     ),
                     cls="vibe-panel-header",
                 ),
