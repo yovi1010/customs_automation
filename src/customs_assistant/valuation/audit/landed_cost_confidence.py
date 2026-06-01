@@ -3,7 +3,7 @@
 from decimal import Decimal
 
 from customs_assistant.core.duty_expression import display_duty_expression
-from customs_assistant.core.duty_service import TARIC_WEB_URL_TEMPLATE, DutyResult
+from customs_assistant.core.duty_service import DutyResult, build_taric_web_url
 from customs_assistant.core.models import (
     ConfidenceLevel,
     DutyExpressionParsingReport,
@@ -185,7 +185,11 @@ class LandedCostConfidenceBuilder:
     ) -> DutyRateSourceReport:
         taric_code = item_text(item_info, "taric_code") or "0000000000"
         origin_country = normalize_country_of_origin(item_text(item_info, "country_of_origin"))
-        source_reference = TARIC_WEB_URL_TEMPLATE.format(code=taric_code) if taric_code != "0000000000" else None
+        source_reference = (
+            build_taric_web_url(taric_code, item_text(item_info, "language"))
+            if taric_code != "0000000000"
+            else None
+        )
 
         if not duty_lookup_attempted:
             return DutyRateSourceReport(

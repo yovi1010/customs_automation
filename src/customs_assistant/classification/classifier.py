@@ -19,7 +19,11 @@ from customs_assistant.core.config import get_classification_config, get_config
 from customs_assistant.core.duty_service import TaricDutyService
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
-from customs_assistant.core.localization import language_name, prompt_response_instruction
+from customs_assistant.core.localization import (
+    language_name,
+    localized_message,
+    prompt_response_instruction,
+)
 from customs_assistant.core.models import (
     Alternative,
     BTIDecision,
@@ -439,7 +443,7 @@ class TARICClassifier:
         logger.debug(f"Classifier raw LLM response: {response[:500]}")
 
         # Parse response
-        result = self._parse_response(response)
+        result = self._parse_response(response, language=item.language)
         refinement_triggered = False
         result.pre_classification_evidence = pre_classification_evidence
         result.pre_classification_retrieval_query_hash = retrieval_query_hash
@@ -531,6 +535,7 @@ class TARICClassifier:
                 warnings_result = self.duty_service.get_regulatory_warnings(
                     result.taric_code,
                     item.country_of_origin or "",
+                    language=item.language,
                 )
                 if inspect.isawaitable(warnings_result):
                     result.regulatory_warnings = await warnings_result
@@ -1182,7 +1187,7 @@ Respond with JSON:
             json_mode=True,
         )
 
-        result = self._parse_response(response)
+        result = self._parse_response(response, language=item.language)
         self._stamp_result(result, item)
         return result
 
@@ -2226,7 +2231,11 @@ Output ONLY a JSON list of strings, e.g.:
             logger.error(f"Error generating candidates: {e}")
             return []
 
-    def _parse_response(self, response: str) -> ClassificationResult:
+    def _parse_response(
+        self,
+        response: str,
+        language: str | None = None,
+    ) -> ClassificationResult:
         """Parse LLM response into ClassificationResult."""
 
         # Extract JSON from response (might be wrapped in markdown)
@@ -2284,15 +2293,22 @@ Output ONLY a JSON list of strings, e.g.:
 
                 # Attempt to extract description from text
                 # Look for "Description: ..." or just assume the text contains it
-                description = "Predicted TARIC code (description extraction failed)"
+                description = localized_message(
+                    "classification.parser_fallback_description",
+                    language,
+                )
 
                 # Try simple regex for description
                 desc_match = re.search(
-                    r'(?:(?:best_guess_)?description"?[ \t]*[:\-][ \t]*"?)([^"\n]+)', response, re.IGNORECASE
+                    r'(?:(?:best_guess_)?description|описание|артикул|стока)"?[ \t]*[:\-][ \t]*"?([^"\n]+)',
+                    response,
+                    re.IGNORECASE,
                 )
                 if not desc_match:
                     desc_match = re.search(
-                        r"(?:Description|Item)\s*[:\-]\s*(.+?)(?:\n|$|Reasoning)", response, re.IGNORECASE
+                        r"(?:Description|Item|Описание|Артикул|Стока)\s*[:\-]\s*(.+?)(?:\n|$|Reasoning|Обосновка)",
+                        response,
+                        re.IGNORECASE,
                     )
                 if desc_match:
                     description = desc_match.group(1).strip().rstrip('",')
@@ -2316,14 +2332,20 @@ Output ONLY a JSON list of strings, e.g.:
             return ClassificationResult(
                 taric_code="",
                 taric_code_formatted="",
-                description="Classification could not be determined automatically",
+                description=localized_message(
+                    "classification.parser_failure_description",
+                    language,
+                ),
                 confidence=ConfidenceLevel.LOW,
                 reasoning=response,
                 needs_clarification=True,
-                clarification_question="Could you provide more details about the item?",
-                confidence_reasoning=(
-                    "The classifier was unable to parse a valid TARIC code from the available information. "
-                    "Please review this item manually and provide additional details."
+                clarification_question=localized_message(
+                    "classification.parser_fallback_clarification",
+                    language,
+                ),
+                confidence_reasoning=localized_message(
+                    "classification.parser_failure_reasoning",
+                    language,
                 ),
             )
 
@@ -2343,7 +2365,10 @@ Output ONLY a JSON list of strings, e.g.:
                     best_guess = ""
 
             best_guess_formatted = self._format_code(best_guess) if best_guess else ""
-            clarification_q = data.get("clarification_question", "Please provide more details.")
+            clarification_q = data.get(
+                "clarification_question",
+                localized_message("classification.clarification_default", language),
+            )
             clarification_reason = data.get("clarification_reason", "")
             confidence_note = (
                 f"⚠️ Clarification needed: {clarification_q} ({clarification_reason})" if best_guess else clarification_q
@@ -2352,7 +2377,10 @@ Output ONLY a JSON list of strings, e.g.:
             return ClassificationResult(
                 taric_code=best_guess,
                 taric_code_formatted=best_guess_formatted,
-                description=data.get("best_guess_description", "Best-guess classification — clarification needed")
+                description=data.get(
+                    "best_guess_description",
+                    localized_message("classification.best_guess_description", language),
+                )
                 if best_guess
                 else "",
                 confidence=ConfidenceLevel.LOW,

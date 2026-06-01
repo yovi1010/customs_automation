@@ -16,7 +16,7 @@ from customs_assistant.batch.models import (
 from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.fact_builders import ValuationCanonicalFacts
 from customs_assistant.core.llm_providers import get_llm_provider
-from customs_assistant.core.localization import prompt_response_instruction
+from customs_assistant.core.localization import localized_message, prompt_response_instruction, taric_web_language
 from customs_assistant.core.models import TaricMeasureRisk, ValuationCascadeReview, ValuationResult
 from customs_assistant.core.services import ValuationService
 from customs_assistant.core.services.valuation_service import ValuationCalculationEngine
@@ -31,16 +31,17 @@ from customs_assistant.valuation.models import ValuationInput
 logger = logging.getLogger(__name__)
 
 
-def _taric_measures_url(taric_code: str | None) -> str | None:
+def _taric_measures_url(taric_code: str | None, language: str | None = None) -> str | None:
     """Build a link to the EU TARIC measures page for a given code."""
     if not taric_code:
         return None
     clean = "".join(filter(str.isdigit, taric_code))
     if not clean:
         return None
+    lang = taric_web_language(language)
     return (
         "https://ec.europa.eu/taxation_customs/dds2/taric/measures.jsp"
-        f"?Taric={clean}&Lang=en&GoodsText=&Domain=TARIC&MeasType=&StartPub=&EndPub=&MeasExpr=&DatePicker="
+        f"?Taric={clean}&Lang={lang}&GoodsText=&Domain=TARIC&MeasType=&StartPub=&EndPub=&MeasExpr=&DatePicker="
     )
 
 
@@ -285,13 +286,14 @@ JSON ONLY. No markdown."""
         self,
         val_result: object,
         item: ProcessedLineItem,
+        language: str = "en",
     ) -> tuple[list[str], list[str]]:
         """Build user-facing warning and citation strings from valuation results."""
 
         warnings_out: list[str] = []
         citations_out: list[str] = []
         measure_type_ids: list[int] = []
-        taric_url = _taric_measures_url(item.taric_code)
+        taric_url = _taric_measures_url(item.taric_code, language=language)
         item.measure_risks = self._extract_measure_risks(val_result)
 
         for warning in getattr(val_result, "regulatory_warnings", []) or []:
@@ -488,7 +490,7 @@ JSON ONLY. No markdown."""
         # A zero base_price would silently produce a €0 customs declaration.
         if not item.invoice_value or item.invoice_value <= 0:
             item.status = ItemStatus.ERROR
-            item.error_message = "BLOCKED: Invoice base price could not be determined from the document. Please provide the total invoice value manually."
+            item.error_message = localized_message("valuation.base_price_blocked", lang)
             item.valuation_confidence = ConfidenceLevel.LOW
             logger.error(f"Item {item.line_number}: Missing/zero invoice value — marking as ERROR to prevent 0-value declaration")
             return item
@@ -541,10 +543,7 @@ JSON ONLY. No markdown."""
 
         if job is None or job.invoice_date is None:
             item.status = ItemStatus.REQUIRES_INPUT
-            item.error_message = (
-                "BLOCKED: Invoice date is missing or ambiguous. Provide the "
-                "document invoice date before valuation and duty-rate lookup."
-            )
+            item.error_message = localized_message("valuation.invoice_date_blocked", lang)
             item.valuation_confidence = ConfidenceLevel.LOW
             if "invoice_date" not in item.missing_information:
                 item.missing_information.append("invoice_date")
@@ -557,10 +556,7 @@ JSON ONLY. No markdown."""
 
         if not item.currency:
             item.status = ItemStatus.REQUIRES_INPUT
-            item.error_message = (
-                "BLOCKED: Invoice currency is missing or ambiguous. Provide the "
-                "document invoice currency before valuation and duty-rate lookup."
-            )
+            item.error_message = localized_message("valuation.currency_blocked", lang)
             item.valuation_confidence = ConfidenceLevel.LOW
             if "currency" not in item.missing_information:
                 item.missing_information.append("currency")
@@ -602,6 +598,7 @@ JSON ONLY. No markdown."""
                 self.country_of_origin = i.origin_country
                 self.preference_eligible = i.preference_eligible
                 self.description = i.description
+                self.language = lang
 
         val_result = await self.valuation_service.calculate(
             val_input,
@@ -670,7 +667,11 @@ JSON ONLY. No markdown."""
         item.valuation_decided_at = val_result.decided_at
         item.valuation_correlation_id = val_result.correlation_id
         item.valuation_cascade_review = self._extract_cascade_review(val_result)
-        item.regulatory_warnings, item.regulatory_citations = self._extract_regulatory_context(val_result, item)
+        item.regulatory_warnings, item.regulatory_citations = self._extract_regulatory_context(
+            val_result,
+            item,
+            language=lang,
+        )
 
         if item.preference_eligible:
             item.duty_rate = 0.0

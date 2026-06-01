@@ -7,6 +7,7 @@ Orchestrates the customs valuation process, handling:
 """
 
 import hashlib
+import inspect
 import logging
 from contextvars import ContextVar
 from datetime import UTC, date, datetime, timedelta
@@ -21,6 +22,7 @@ from customs_assistant.core.duty_service import (
 from customs_assistant.core.fact_builders import ValuationCanonicalFacts
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import get_llm_provider
+from customs_assistant.core.localization import localized_message
 from customs_assistant.core.models import (
     ConfidenceLevel,
     DutyExpressionParsingReport,
@@ -144,6 +146,45 @@ def _normalize_country_of_origin(value: object) -> str | None:
     if not normalized or normalized.lower() in {"unknown", "none", "null", "n/a", "na"}:
         return None
     return normalized.upper() if len(normalized) == 2 else normalized
+
+
+async def _call_duty_rate_with_warnings(
+    duty_service: object,
+    taric_code: str,
+    origin_country: str,
+    language: str | None,
+) -> DutyResult:
+    """Call a duty service while tolerating older test fakes without language.
+
+    Args:
+        duty_service: Service object exposing ``get_duty_rate_with_warnings``.
+        taric_code: TARIC code for the lookup.
+        origin_country: Origin country for the lookup.
+        language: Optional UI language for user-facing source links.
+
+    Returns:
+        Duty result from the service.
+
+    Raises:
+        AttributeError: If the duty service lacks the required method.
+        TypeError: If the service returns an invalid result or rejects required args.
+    """
+
+    lookup = getattr(duty_service, "get_duty_rate_with_warnings")
+    accepts_language = False
+    if language:
+        try:
+            parameters = inspect.signature(lookup).parameters
+            accepts_language = "language" in parameters or any(
+                parameter.kind is inspect.Parameter.VAR_KEYWORD
+                for parameter in parameters.values()
+            )
+        except (TypeError, ValueError):
+            accepts_language = True
+
+    if accepts_language:
+        return await lookup(taric_code, origin_country, language=language)
+    return await lookup(taric_code, origin_country)
 
 
 def _clean_numeric_map(raw_values: object) -> dict[str, float]:
@@ -365,7 +406,9 @@ class ValuationOrchestrator:
         except Exception as e:
             logger.error(f"Invoice analysis failed: {e}")
             analysis = InvoiceAnalysis(
-                missing_fields=["Failed to analyze invoice"],
+                missing_fields=[
+                    localized_message("valuation.invoice_analysis_failed", language)
+                ],
                 source_provenance=[
                     EvidenceProvenance(
                         source_document="invoice_text",
@@ -466,7 +509,10 @@ class ValuationOrchestrator:
                 "is_related": True,
                 "confidence": "low",
                 "relationship_type": "unknown",
-                "reasoning": "Assessment failed due to error. Assuming related as a precaution.",
+                "reasoning": localized_message(
+                    "valuation.relationship_assessment_failed",
+                    language,
+                ),
             }
 
     async def generate_clarification_question(
@@ -598,8 +644,7 @@ class ValuationOrchestrator:
 
             if val_input.base_price <= 0:
                 raise ValueError(
-                    "BLOCKED: Invoice base price could not be determined from the document. "
-                    "Please provide the total invoice value manually."
+                    localized_message("valuation.base_price_blocked", language)
                 )
 
             return val_input
@@ -608,7 +653,13 @@ class ValuationOrchestrator:
             logger.error(f"Error collecting missing data: {e}")
             if "BLOCKED" in str(e) or isinstance(e, TransferPricingRequiredError):
                 raise
-            raise ValueError(f"Failed to process missing data: {e!s}") from e
+            raise ValueError(
+                localized_message(
+                    "valuation.missing_data_failed",
+                    language,
+                    error=str(e),
+                )
+            ) from e
 
     def apply_transport_data(
         self,
@@ -1289,6 +1340,7 @@ class ValuationOrchestrator:
 
         taric_code = _item_text(item_info, "taric_code") or "0000000000"
         origin_country = _normalize_country_of_origin(_item_text(item_info, "country_of_origin"))
+        language = _item_text(item_info, "language")
 
         if not origin_country:
             result.duty_rate = None
@@ -1309,7 +1361,12 @@ class ValuationOrchestrator:
         duty_result: DutyResult | None = None
         duty_error: str | None = None
         try:
-            duty_result = await self.duty_service.get_duty_rate_with_warnings(taric_code, origin_country)
+            duty_result = await _call_duty_rate_with_warnings(
+                self.duty_service,
+                taric_code,
+                origin_country,
+                language,
+            )
             if not isinstance(duty_result, DutyResult):
                 raise TypeError("Duty service returned an invalid duty result.")
             duty_rate_float = duty_result.rate

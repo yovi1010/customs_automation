@@ -16,7 +16,8 @@
         "view_sidebar": "View in Sidebar →",
         "use_taric": "Use this TARIC code",
         "start_fresh": "Start fresh",
-        "try_again": "Try Again"
+        "try_again": "Try Again",
+        "back": "Back"
     },
     "lbl": {
         "taric_code": "TARIC Code",
@@ -175,7 +176,8 @@
         "title": "Customs Assistant",
         "operations": "Operations",
         "new_session": "New Session",
-        "lang_switch": "Language"
+        "lang_switch": "Language",
+        "clear_session_confirm": "Are you sure you want to clear your current progress and start a new session?"
     },
     "banner": {
         "beta_label": "Beta",
@@ -285,14 +287,24 @@
         "back": "Back",
         "awaiting_selection": "Awaiting selection...",
         "placeholder_origin": "Describe product materials and manufacturing location...",
-        "placeholder_valuation": "Provide value details or invoice amount..."
+        "placeholder_valuation": "Provide value details or invoice amount...",
+        "missing_message": "Message not found",
+        "missing_user_message": "Error: No user message found to process."
+    },
+    "classification": {
+        "parser_fallback_clarification": "Could you provide more details about the item?",
+        "deterministic_followup_missing_result": "I need a classification result before I can explain or compare it.",
+        "deterministic_followup_unsupported": "What product fact or classification question should I focus on?",
+        "deterministic_followup_no_comparison_evidence": "I do not have authoritative evidence for that comparison code in the current context. Share the code description or a product distinction and I can compare it safely.",
+        "deterministic_followup_current_result": "The current result is {code}: {description}. The recorded reasoning is: {reasoning}"
     },
     "feedback": {
         "was_useful": "Was this useful?",
         "up_title": "Thumbs up - this was useful",
         "down_title": "Thumbs down - this was not useful",
         "optional_comment": "Optional comment...",
-        "submit": "Submit"
+        "submit": "Submit",
+        "invalid_data": "Invalid feedback data"
     },
     "llm": {
         "instruction": "Respond in English."
@@ -377,10 +389,15 @@
     "origin": {
         "skipped": "Origin check was skipped by user.",
         "no_analysis": "No origin analysis available.",
-        "query_template": "Importing from {origin} to {target}. Trade agreement: {agreement}. Manufacturing location: {manufacturing}. Does this product qualify for preferential origin?"
+        "query_template": "Importing from {origin} to {target}. Trade agreement: {agreement}. Manufacturing location: {manufacturing}. Does this product qualify for preferential origin?",
+        "failure_fallback": "Non-preferential origin could not be determined due to a technical error.",
+        "no_hs_fallback": "Origin could not be determined: HS code classification failed. Please provide more details and reclassify."
     },
     "valuation": {
-        "failed": "Customs value calculation failed. This item requires manual review to prevent an incorrect duty declaration."
+        "failed": "Customs value calculation failed. This item requires manual review to prevent an incorrect duty declaration.",
+        "invoice_analysis_failed": "Failed to analyze invoice",
+        "relationship_assessment_failed": "Assessment failed due to error. Assuming related as a precaution.",
+        "missing_data_failed": "Failed to process missing data: {error}"
     },
     "breakdown": {
         "base_value": "Base Value",
@@ -430,6 +447,7 @@
         "processing_progress": "Processed {processed} of {total} items.",
         "processing_items": "Processing Items",
         "no_items": "No items",
+        "empty_queue": "No files in queue",
         "extraction_needs_review": "Extraction needs review",
         "evidence_review": "Verify Data",
         "evidence_status_conflicts": "Conflicts need review",

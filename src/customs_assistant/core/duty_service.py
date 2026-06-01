@@ -19,6 +19,7 @@ from customs_assistant.core.content.repository import (
     ContentRepository,
 )
 from customs_assistant.core.duty_expression import DutyExpression, DutyType, parse_all_duty_expressions
+from customs_assistant.core.localization import taric_web_language
 from customs_assistant.core.models import RegulatoryWarning, TaricMeasureRisk
 from customs_assistant.core.taric_risk_matrix import (
     ADD_CVD_MEASURE_TYPES,
@@ -47,7 +48,27 @@ MEASURE_TYPE_LABELS: dict[int, str] = {
     477: "Prohibition/restriction",
 }
 
-TARIC_WEB_URL_TEMPLATE = "https://ec.europa.eu/taxation_customs/dds2/taric/measures.jsp?Lang=en&Taric={code}"
+TARIC_WEB_URL_TEMPLATE = "https://ec.europa.eu/taxation_customs/dds2/taric/measures.jsp?Lang={language}&Taric={code}"
+
+
+def build_taric_web_url(taric_code: str, language: str | None = None) -> str:
+    """Build a user-facing EU TARIC measures URL.
+
+    Args:
+        taric_code: TARIC, CN, or HS code digits.
+        language: Optional UI language code.
+
+    Returns:
+        DDS2 TARIC measures URL using a supported language parameter.
+
+    Raises:
+        None.
+    """
+
+    return TARIC_WEB_URL_TEMPLATE.format(
+        language=taric_web_language(language),
+        code=taric_code,
+    )
 
 
 @dataclass
@@ -152,7 +173,10 @@ class TaricDutyService:
         return None
 
     async def get_duty_rate_with_warnings(
-        self, taric_code: str, origin_country: str
+        self,
+        taric_code: str,
+        origin_country: str,
+        language: str | None = None,
     ) -> DutyResult:
         """
         Fetch the applicable duty rate, duty expression, and regulatory warnings.
@@ -160,6 +184,7 @@ class TaricDutyService:
         Args:
             taric_code: 10-digit TARIC code.
             origin_country: ISO 3166-1 alpha-2 country code.
+            language: Optional UI language for user-facing TARIC source links.
 
         Returns:
             DutyResult with rate, duty_expression, and warnings fields.
@@ -171,7 +196,11 @@ class TaricDutyService:
 
         if taric_code and len(taric_code) >= 10:
             try:
-                warnings = await self._fetch_regulatory_warnings(taric_code, origin_country)
+                warnings = await self._fetch_regulatory_warnings(
+                    taric_code,
+                    origin_country,
+                    language,
+                )
             except Exception as e:
                 logger.warning(f"Failed to fetch regulatory warnings for {taric_code}: {e}")
 
@@ -188,13 +217,17 @@ class TaricDutyService:
         )
 
     async def get_regulatory_warnings(
-        self, taric_code: str, origin_country: str = ""
+        self,
+        taric_code: str,
+        origin_country: str = "",
+        language: str | None = None,
     ) -> list[RegulatoryWarning]:
         """Fetch structured regulatory warnings for a TARIC code.
 
         Args:
             taric_code: TARIC code to check.
             origin_country: Optional ISO 3166-1 alpha-2 origin country.
+            language: Optional UI language for user-facing TARIC source links.
 
         Returns:
             List of structured regulatory warnings.
@@ -202,28 +235,33 @@ class TaricDutyService:
 
         if not taric_code or len(taric_code) < 8:
             return []
-        return await self._fetch_regulatory_warnings(taric_code, origin_country)
+        return await self._fetch_regulatory_warnings(taric_code, origin_country, language)
 
     async def get_taric_measure_risks(
         self,
         taric_code: str,
         origin_country: str = "",
+        language: str | None = None,
     ) -> list[TaricMeasureRisk]:
         """Fetch declaration-facing TARIC measure risks for a code.
 
         Args:
             taric_code: TARIC, CN, or HS code to check.
             origin_country: Optional ISO 3166-1 alpha-2 origin country.
+            language: Optional UI language for user-facing TARIC source links.
 
         Returns:
             Structured TARIC risk contracts derived from official/content measures.
         """
 
-        warnings = await self.get_regulatory_warnings(taric_code, origin_country)
+        warnings = await self.get_regulatory_warnings(taric_code, origin_country, language)
         return _warnings_to_measure_risks(warnings, code=taric_code)
 
     async def _fetch_regulatory_warnings(
-        self, taric_code: str, origin_country: str
+        self,
+        taric_code: str,
+        origin_country: str,
+        language: str | None = None,
     ) -> list[RegulatoryWarning]:
         """
         Scan TARIC measures for anti-dumping, quota, and prohibition types.
@@ -231,13 +269,14 @@ class TaricDutyService:
         Args:
             taric_code: 10-digit TARIC code.
             origin_country: ISO 3166-1 alpha-2 country code.
+            language: Optional UI language for source links.
 
         Returns:
             List of RegulatoryWarning for any flagged measure types. Empty
             content results fall through to live TARIC because the MVP bundle
             may contain only a partial official-measure slice.
         """
-        content_warnings = self._fetch_content_regulatory_warnings(taric_code, origin_country)
+        content_warnings = self._fetch_content_regulatory_warnings(taric_code, origin_country, language)
         if content_warnings:
             return content_warnings
 
@@ -267,12 +306,14 @@ class TaricDutyService:
         self,
         taric_code: str,
         origin_country: str,
+        language: str | None = None,
     ) -> list[RegulatoryWarning] | None:
         """Resolve regulatory warnings from the packaged content bundle.
 
         Args:
             taric_code: 10-digit TARIC code.
             origin_country: ISO 3166-1 alpha-2 country code.
+            language: Optional UI language for source links.
 
         Returns:
             List of warnings when the content bundle is available, otherwise
@@ -325,7 +366,7 @@ class TaricDutyService:
                 document_type_code=measure.document_type_code,
                 licence_required=measure.licence_required,
                 metadata=measure.metadata,
-                source_url=measure.regulation_url or TARIC_WEB_URL_TEMPLATE.format(code=taric_code),
+                source_url=measure.regulation_url or build_taric_web_url(taric_code, language),
             )
             if _should_surface_regulatory_warning(warning):
                 warnings.append(warning)
