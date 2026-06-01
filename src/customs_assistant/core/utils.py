@@ -80,6 +80,9 @@ def _is_retryable(
     """
     exc_type = type(exc)
 
+    if _is_non_retryable_provider_limit(exc):
+        return False
+
     if exc_type in extra_types or issubclass(exc_type, tuple(extra_types)):
         return True
 
@@ -128,6 +131,30 @@ def _is_retryable(
             "overloaded",
             "capacity",
             "service unavailable",
+        )
+    )
+
+
+def _is_non_retryable_provider_limit(exc: Exception) -> bool:
+    """Return True for provider limit failures that retries cannot fix.
+
+    Args:
+        exc: Provider exception raised during an LLM call.
+
+    Returns:
+        True when the error clearly indicates billing or prepaid-credit
+        exhaustion rather than a transient rate limit.
+    """
+
+    error_str = str(exc).lower()
+    return any(
+        marker in error_str
+        for marker in (
+            "prepayment credits are depleted",
+            "billing",
+            "insufficient_quota",
+            "quota_exceeded",
+            "payment required",
         )
     )
 
