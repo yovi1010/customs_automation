@@ -150,6 +150,29 @@ CUSTOMS_VALUATION_MODEL=deepseek-v4-flash
 # DEEPSEEK_BASE_URL=https://api.deepseek.com
 ```
 
+### NVIDIA NIM / Integrate Models
+
+NVIDIA is supported through the central LLM provider abstraction. Set any task
+provider to `nvidia`, then switch `CUSTOMS_NVIDIA_MODEL_PROFILE` to test another
+hosted model without code changes.
+
+```bash
+NVIDIA_API_KEY=your_nvidia_api_key_here
+
+CUSTOMS_CLASSIFICATION_PROVIDER=nvidia
+CUSTOMS_ORIGIN_PROVIDER=nvidia
+CUSTOMS_VALUATION_PROVIDER=nvidia
+
+# Aliases: gemma-4-31b, mistral-large-3, qwen3-coder, glm-5.1
+CUSTOMS_NVIDIA_MODEL_PROFILE=qwen3-coder
+
+# Optional overrides; leave unset to use the selected profile defaults.
+# CUSTOMS_NVIDIA_TEMPERATURE=0.7
+# CUSTOMS_NVIDIA_MAX_TOKENS=4096
+# CUSTOMS_NVIDIA_TOP_P=0.8
+# CUSTOMS_NVIDIA_STREAM=false
+```
+
 ### Mock LLM (Zero-Cost Development & Testing)
 
 Set `CUSTOMS_USE_MOCK_LLM=true` to replace all LLM calls with instant pre-defined responses — no API keys required.

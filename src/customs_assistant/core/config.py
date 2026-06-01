@@ -37,12 +37,280 @@ class EmbeddingProvider(StrEnum):
     OLLAMA = "ollama"
 
 
+class NvidiaSystemPromptStrategy(StrEnum):
+    """How the NVIDIA provider should include system instructions."""
+
+    MESSAGE = "message"
+    FOLD_INTO_USER = "fold_into_user"
+
+
+class NvidiaJsonModeStrategy(StrEnum):
+    """How the NVIDIA provider should request structured JSON output."""
+
+    PROMPT = "prompt"
+    RESPONSE_FORMAT = "response_format"
+    BOTH = "both"
+    OFF = "off"
+
+
+class NvidiaModelProfile(BaseModel):
+    """Configuration profile for a NVIDIA-hosted model.
+
+    Attributes:
+        model_id: NVIDIA model identifier sent to the chat completions API.
+        temperature: Optional default sampling temperature for this model.
+        max_tokens: Optional default output token cap for this model.
+        top_p: Optional nucleus sampling value for this model.
+        frequency_penalty: Optional frequency penalty forwarded to NVIDIA.
+        presence_penalty: Optional presence penalty forwarded to NVIDIA.
+        stream: Whether to use Server-Sent Events and collect the final text.
+        system_prompt_strategy: Whether to send system instructions as a
+            system message or fold them into the user content.
+        json_mode_strategy: How to satisfy ``json_mode=True`` requests.
+        chat_template_kwargs: Optional model-specific chat template settings.
+    """
+
+    model_id: str
+    temperature: float | None = None
+    max_tokens: int | None = None
+    top_p: float | None = None
+    frequency_penalty: float | None = None
+    presence_penalty: float | None = None
+    stream: bool = False
+    system_prompt_strategy: NvidiaSystemPromptStrategy = NvidiaSystemPromptStrategy.MESSAGE
+    json_mode_strategy: NvidiaJsonModeStrategy = NvidiaJsonModeStrategy.PROMPT
+    chat_template_kwargs: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
+
+
+def _nvidia_profile(**kwargs: object) -> NvidiaModelProfile:
+    """Create a NVIDIA model profile from literal configuration values.
+
+    Args:
+        **kwargs: Field values accepted by ``NvidiaModelProfile``.
+
+    Returns:
+        A validated NVIDIA model profile.
+    """
+
+    return NvidiaModelProfile.model_validate(kwargs)
+
+
+_NVIDIA_GEMMA_PROFILE = _nvidia_profile(
+    model_id="google/gemma-4-31b-it",
+    temperature=0.1,
+    max_tokens=4096,
+    top_p=0.95,
+    system_prompt_strategy=NvidiaSystemPromptStrategy.FOLD_INTO_USER,
+    chat_template_kwargs={"enable_thinking": True},
+)
+_NVIDIA_MISTRAL_LARGE_3_PROFILE = _nvidia_profile(
+    model_id="mistralai/mistral-large-3-675b-instruct-2512",
+    temperature=0.15,
+    max_tokens=2048,
+    top_p=1.0,
+    frequency_penalty=0.0,
+    presence_penalty=0.0,
+)
+_NVIDIA_QWEN3_CODER_PROFILE = _nvidia_profile(
+    model_id="qwen/qwen3-coder-480b-a35b-instruct",
+    temperature=0.7,
+    max_tokens=4096,
+    top_p=0.8,
+)
+_NVIDIA_GLM_51_PROFILE = _nvidia_profile(
+    model_id="z-ai/glm-5.1",
+    temperature=1.0,
+    max_tokens=16384,
+    top_p=1.0,
+    stream=True,
+)
+NVIDIA_MODEL_PROFILES: dict[str, NvidiaModelProfile] = {
+    **dict.fromkeys(("gemma-4-31b", "google/gemma-4-31b-it"), _NVIDIA_GEMMA_PROFILE),
+    **dict.fromkeys(
+        (
+            "mistral-large-3",
+            "mistral-large-3-675b-instruct-2512",
+            "mistralai/mistral-large-3-675b-instruct-2512",
+        ),
+        _NVIDIA_MISTRAL_LARGE_3_PROFILE,
+    ),
+    **dict.fromkeys(
+        (
+            "qwen3-coder",
+            "qwen3-coder-480b-a35b-instruct",
+            "qwen/qwen3-coder-480b-a35b-instruct",
+        ),
+        _NVIDIA_QWEN3_CODER_PROFILE,
+    ),
+    **dict.fromkeys(("glm-5.1", "z-ai/glm-5.1"), _NVIDIA_GLM_51_PROFILE),
+}
+
+
 class ModelConfig(BaseModel):
     """Configuration for a specific task's LLM."""
     provider: LLMProvider
     model: str
     temperature: float = 0.1
     max_tokens: int = 4096
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    """Read a boolean environment variable.
+
+    Args:
+        name: Environment variable name.
+        default: Value to return when the variable is unset.
+
+    Returns:
+        Parsed boolean value.
+    """
+
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.lower() in {"1", "true", "yes", "on"}
+
+
+def _env_optional_bool(name: str) -> bool | None:
+    """Read an optional boolean environment variable.
+
+    Args:
+        name: Environment variable name.
+
+    Returns:
+        Parsed boolean value, or ``None`` when unset.
+    """
+
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return None
+    return raw.lower() in {"1", "true", "yes", "on"}
+
+
+def _env_float(name: str, default: float) -> float:
+    """Read a float environment variable.
+
+    Args:
+        name: Environment variable name.
+        default: Value to return when the variable is unset.
+
+    Returns:
+        Parsed float value.
+    """
+
+    return float(os.getenv(name, str(default)))
+
+
+def _env_optional_float(name: str) -> float | None:
+    """Read an optional float environment variable.
+
+    Args:
+        name: Environment variable name.
+
+    Returns:
+        Parsed float value, or ``None`` when unset.
+    """
+
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return None
+    return float(raw)
+
+
+def _env_int(name: str, default: int) -> int:
+    """Read an integer environment variable.
+
+    Args:
+        name: Environment variable name.
+        default: Value to return when the variable is unset.
+
+    Returns:
+        Parsed integer value.
+    """
+
+    return int(os.getenv(name, str(default)))
+
+
+def _env_optional_int(name: str) -> int | None:
+    """Read an optional integer environment variable.
+
+    Args:
+        name: Environment variable name.
+
+    Returns:
+        Parsed integer value, or ``None`` when unset.
+    """
+
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return None
+    return int(raw)
+
+
+def _default_nvidia_model_selector() -> str:
+    """Return the configured NVIDIA model selector or the stable default alias.
+
+    Returns:
+        Model alias or model identifier used when a task selects provider
+        ``nvidia`` without a task-specific model.
+    """
+
+    return (
+        os.getenv("CUSTOMS_NVIDIA_MODEL")
+        or os.getenv("CUSTOMS_NVIDIA_MODEL_PROFILE")
+        or "gemma-4-31b"
+    )
+
+
+def _task_model_from_env(prefix: str, provider: LLMProvider, default: str) -> str:
+    """Resolve a task model with NVIDIA-aware defaults.
+
+    Args:
+        prefix: Task prefix such as ``CLASSIFICATION`` or ``VALUATION``.
+        provider: Resolved provider for the task.
+        default: Non-NVIDIA default model.
+
+    Returns:
+        Task model name, NVIDIA alias, or NVIDIA model identifier.
+    """
+
+    explicit_model = os.getenv(f"CUSTOMS_{prefix}_MODEL")
+    if provider == LLMProvider.NVIDIA:
+        if explicit_model and explicit_model != default:
+            return explicit_model
+        return _default_nvidia_model_selector()
+    if explicit_model:
+        return explicit_model
+    return default
+
+
+def _model_config_from_env(
+    prefix: str,
+    default_provider: str,
+    default_model: str,
+    temperature: float,
+    max_tokens: int,
+) -> ModelConfig:
+    """Create a task ``ModelConfig`` from environment variables.
+
+    Args:
+        prefix: Task prefix used in ``CUSTOMS_<PREFIX>_*`` variables.
+        default_provider: Provider used when no task provider is configured.
+        default_model: Model used when no task model is configured.
+        temperature: Default task temperature.
+        max_tokens: Default task output token cap.
+
+    Returns:
+        Validated task model configuration.
+    """
+
+    provider = LLMProvider(os.getenv(f"CUSTOMS_{prefix}_PROVIDER", default_provider))
+    return ModelConfig(
+        provider=provider,
+        model=_task_model_from_env(prefix, provider, default_model),
+        temperature=_env_float(f"CUSTOMS_{prefix}_TEMPERATURE", temperature),
+        max_tokens=_env_int(f"CUSTOMS_{prefix}_MAX_TOKENS", max_tokens),
+    )
 
 
 class ECBConfig(BaseModel):
@@ -75,9 +343,10 @@ class CustomsConfig(BaseModel):
 
     # Classification task (TARIC code determination)
     classification: ModelConfig = Field(
-        default_factory=lambda: ModelConfig(
-            provider=LLMProvider(os.getenv("CUSTOMS_CLASSIFICATION_PROVIDER", "openai")),
-            model=os.getenv("CUSTOMS_CLASSIFICATION_MODEL", "gpt-5-mini"),
+        default_factory=lambda: _model_config_from_env(
+            prefix="CLASSIFICATION",
+            default_provider="openai",
+            default_model="gpt-5-mini",
             temperature=0.1,
             max_tokens=4096,
         )
@@ -94,9 +363,10 @@ class CustomsConfig(BaseModel):
     # Google: uses native search grounding
     # OpenAI/Anthropic: uses manual URL fetching (fallback)
     ecj_search: ModelConfig = Field(
-        default_factory=lambda: ModelConfig(
-            provider=LLMProvider(os.getenv("CUSTOMS_ECJ_PROVIDER", "openai")),
-            model=os.getenv("CUSTOMS_ECJ_MODEL", "gpt-5-mini"),
+        default_factory=lambda: _model_config_from_env(
+            prefix="ECJ",
+            default_provider="openai",
+            default_model="gpt-5-mini",
             temperature=0.2,
             max_tokens=4096,
         )
@@ -104,9 +374,10 @@ class CustomsConfig(BaseModel):
 
     # Origin determination
     origin: ModelConfig = Field(
-        default_factory=lambda: ModelConfig(
-            provider=LLMProvider(os.getenv("CUSTOMS_ORIGIN_PROVIDER", "openai")),
-            model=os.getenv("CUSTOMS_ORIGIN_MODEL", "gpt-5-mini"),
+        default_factory=lambda: _model_config_from_env(
+            prefix="ORIGIN",
+            default_provider="openai",
+            default_model="gpt-5-mini",
             temperature=0.1,
             max_tokens=3072,
         )
@@ -114,9 +385,10 @@ class CustomsConfig(BaseModel):
 
     # Valuation (invoice extraction)
     valuation: ModelConfig = Field(
-        default_factory=lambda: ModelConfig(
-            provider=LLMProvider(os.getenv("CUSTOMS_VALUATION_PROVIDER", "openai")),
-            model=os.getenv("CUSTOMS_VALUATION_MODEL", "gpt-5-mini"),
+        default_factory=lambda: _model_config_from_env(
+            prefix="VALUATION",
+            default_provider="openai",
+            default_model="gpt-5-mini",
             temperature=0.0,
             max_tokens=8192,
         )
@@ -240,24 +512,51 @@ class CustomsConfig(BaseModel):
         default=os.getenv("CUSTOMS_DOCUMENT_DEFAULT_LOCALE", "en")
     )
 
-    # NVIDIA NIM / Integrate API settings for hosted Gemma and other NIM models.
+    # NVIDIA NIM / Integrate API settings. Select a profile with
+    # CUSTOMS_NVIDIA_MODEL_PROFILE or a concrete model with CUSTOMS_NVIDIA_MODEL.
     nvidia_api_key: str | None = Field(
         default_factory=lambda: os.getenv("NVIDIA_API_KEY") or os.getenv("NVIDIA_NIM_API_KEY")
     )
     nvidia_base_url: str = Field(
         default_factory=lambda: os.getenv("CUSTOMS_NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1")
     )
+    nvidia_model: str = Field(default_factory=_default_nvidia_model_selector)
     nvidia_enable_thinking: bool = Field(
-        default_factory=lambda: os.getenv("CUSTOMS_NVIDIA_ENABLE_THINKING", "true").lower() == "true"
+        default_factory=lambda: _env_bool("CUSTOMS_NVIDIA_ENABLE_THINKING", True)
     )
-    nvidia_top_p: float = Field(
-        default_factory=lambda: float(os.getenv("CUSTOMS_NVIDIA_TOP_P", "0.95"))
+    nvidia_temperature: float | None = Field(
+        default_factory=lambda: _env_optional_float("CUSTOMS_NVIDIA_TEMPERATURE")
+    )
+    nvidia_max_tokens: int | None = Field(
+        default_factory=lambda: _env_optional_int("CUSTOMS_NVIDIA_MAX_TOKENS")
+    )
+    nvidia_top_p: float | None = Field(
+        default_factory=lambda: _env_optional_float("CUSTOMS_NVIDIA_TOP_P")
+    )
+    nvidia_frequency_penalty: float | None = Field(
+        default_factory=lambda: _env_optional_float("CUSTOMS_NVIDIA_FREQUENCY_PENALTY")
+    )
+    nvidia_presence_penalty: float | None = Field(
+        default_factory=lambda: _env_optional_float("CUSTOMS_NVIDIA_PRESENCE_PENALTY")
+    )
+    nvidia_stream: bool | None = Field(
+        default_factory=lambda: _env_optional_bool("CUSTOMS_NVIDIA_STREAM")
+    )
+    nvidia_force_profile_parameters: bool = Field(
+        default_factory=lambda: _env_bool("CUSTOMS_NVIDIA_FORCE_PROFILE_PARAMETERS", False)
+    )
+    nvidia_json_mode_strategy: NvidiaJsonModeStrategy | None = Field(
+        default_factory=lambda: (
+            NvidiaJsonModeStrategy(os.getenv("CUSTOMS_NVIDIA_JSON_MODE_STRATEGY"))
+            if os.getenv("CUSTOMS_NVIDIA_JSON_MODE_STRATEGY")
+            else None
+        )
     )
     nvidia_status_poll_interval_seconds: float = Field(
-        default_factory=lambda: float(os.getenv("CUSTOMS_NVIDIA_STATUS_POLL_INTERVAL_SECONDS", "1.0"))
+        default_factory=lambda: _env_float("CUSTOMS_NVIDIA_STATUS_POLL_INTERVAL_SECONDS", 1.0)
     )
     nvidia_status_max_polls: int = Field(
-        default_factory=lambda: int(os.getenv("CUSTOMS_NVIDIA_STATUS_MAX_POLLS", "30"))
+        default_factory=lambda: _env_int("CUSTOMS_NVIDIA_STATUS_MAX_POLLS", 30)
     )
 
     document_language_confidence_threshold: float = Field(
@@ -363,6 +662,49 @@ class CustomsConfig(BaseModel):
 
     # ECB Exchange Rates
     ecb: ECBConfig = Field(default_factory=ECBConfig)
+
+
+def resolve_nvidia_model_profile(
+    model: str | None,
+    settings: CustomsConfig,
+) -> NvidiaModelProfile:
+    """Resolve a NVIDIA model selector into an executable model profile.
+
+    Args:
+        model: Model alias or concrete NVIDIA model ID requested by a task.
+        settings: Loaded application settings containing NVIDIA overrides.
+
+    Returns:
+        Model profile with environment overrides applied.
+    """
+
+    selector = (model or "").strip() or settings.nvidia_model
+    profile = NVIDIA_MODEL_PROFILES.get(selector.casefold())
+    if profile is None:
+        profile = NvidiaModelProfile(model_id=selector)
+
+    updates: dict[str, object] = {}
+    if settings.nvidia_temperature is not None:
+        updates["temperature"] = settings.nvidia_temperature
+    if settings.nvidia_max_tokens is not None:
+        updates["max_tokens"] = settings.nvidia_max_tokens
+    if settings.nvidia_top_p is not None:
+        updates["top_p"] = settings.nvidia_top_p
+    if settings.nvidia_frequency_penalty is not None:
+        updates["frequency_penalty"] = settings.nvidia_frequency_penalty
+    if settings.nvidia_presence_penalty is not None:
+        updates["presence_penalty"] = settings.nvidia_presence_penalty
+    if settings.nvidia_stream is not None:
+        updates["stream"] = settings.nvidia_stream
+    if settings.nvidia_json_mode_strategy is not None:
+        updates["json_mode_strategy"] = settings.nvidia_json_mode_strategy
+
+    resolved = profile.model_copy(update=updates)
+    if resolved.model_id == "google/gemma-4-31b-it":
+        return resolved.model_copy(
+            update={"chat_template_kwargs": {"enable_thinking": settings.nvidia_enable_thinking}}
+        )
+    return resolved
 
 
 # Global config instance

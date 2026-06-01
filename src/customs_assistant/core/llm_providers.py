@@ -10,10 +10,18 @@ import os
 import threading
 import time
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
 import httpx
 
-from customs_assistant.core.config import ModelConfig, get_config
+from customs_assistant.core.config import (
+    ModelConfig,
+    NvidiaJsonModeStrategy,
+    NvidiaModelProfile,
+    NvidiaSystemPromptStrategy,
+    get_config,
+    resolve_nvidia_model_profile,
+)
 from customs_assistant.core.models import LLMProvider
 from customs_assistant.core.utils import retry_async, with_timeout
 from customs_assistant.costs import record_actual_usage
@@ -24,6 +32,21 @@ logger = logging.getLogger(__name__)
 _clients_lock = threading.Lock()
 _clients: dict[tuple[LLMProvider, str], "BaseLLMProvider"] = {}
 _search_clients: dict[str, "GoogleProviderWithSearch"] = {}
+_DEFAULT_TEMPERATURE = 0.1
+_DEFAULT_MAX_TOKENS = 4096
+
+
+@dataclass(frozen=True)
+class _NvidiaGenerationOptions:
+    """Resolved generation options for a single NVIDIA request."""
+
+    temperature: float
+    max_tokens: int
+    top_p: float | None
+    frequency_penalty: float | None
+    presence_penalty: float | None
+    stream: bool
+    json_mode_strategy: NvidiaJsonModeStrategy
 
 
 class BaseLLMProvider(ABC):
@@ -321,10 +344,12 @@ class DeepSeekProvider(BaseLLMProvider):
 
 
 class NvidiaProvider(BaseLLMProvider):
-    """NVIDIA NIM / Integrate API provider for hosted Gemma models.
+    """NVIDIA NIM / Integrate API provider backed by model profiles.
 
     Args:
-        model: NVIDIA model identifier, for example ``google/gemma-4-31b-it``.
+        model: NVIDIA model selector. This can be a full model ID such as
+            ``qwen/qwen3-coder-480b-a35b-instruct`` or a local profile alias
+            such as ``qwen3-coder``.
         api_key: Optional API key override. Defaults to configuration.
         base_url: Optional Integrate API base URL override.
         http_client: Optional preconfigured HTTP client, mainly for tests.
@@ -334,9 +359,14 @@ class NvidiaProvider(BaseLLMProvider):
         ValueError: If no NVIDIA API key is configured.
     """
 
+    _JSON_MODE_INSTRUCTION = (
+        "Output format:\n"
+        "Return only valid JSON. Do not include markdown fences or prose outside the JSON object."
+    )
+
     def __init__(
         self,
-        model: str = "google/gemma-4-31b-it",
+        model: str = "gemma-4-31b",
         api_key: str | None = None,
         base_url: str | None = None,
         http_client: httpx.AsyncClient | None = None,
@@ -350,16 +380,20 @@ class NvidiaProvider(BaseLLMProvider):
                 "Set NVIDIA_API_KEY in .env before selecting provider=nvidia."
             )
 
+        self.profile: NvidiaModelProfile = resolve_nvidia_model_profile(model, settings)
+        if enable_thinking is not None and self.profile.model_id == "google/gemma-4-31b-it":
+            self.profile = self.profile.model_copy(
+                update={"chat_template_kwargs": {"enable_thinking": enable_thinking}}
+            )
+
         self.api_key = resolved_api_key
         self.base_url = (base_url or settings.nvidia_base_url).rstrip("/")
         self.client = http_client or httpx.AsyncClient(timeout=settings.llm_timeout_seconds)
-        self.enable_thinking = (
-            settings.nvidia_enable_thinking if enable_thinking is None else enable_thinking
-        )
-        self.model = model
+        self.model = self.profile.model_id
+        self.profile_selector = model
+        self.force_profile_parameters = settings.nvidia_force_profile_parameters
         self.status_poll_interval_seconds = settings.nvidia_status_poll_interval_seconds
         self.status_max_polls = settings.nvidia_status_max_polls
-        self.top_p = settings.nvidia_top_p
 
     async def generate(
         self,
@@ -374,48 +408,37 @@ class NvidiaProvider(BaseLLMProvider):
 
         Args:
             prompt: User prompt text.
-            system: Optional system instruction, folded into the user message
-                because the Gemma endpoint documents user/assistant roles.
-            temperature: Sampling temperature.
-            max_tokens: Maximum output token count.
-            json_mode: Whether to add a strict JSON-only instruction.
-            tools: Tool definitions. NVIDIA tool support is not wired here.
+            system: Optional system instruction.
+            temperature: Sampling temperature. Profile defaults apply when
+                this remains the base provider default, or when forced by env.
+            max_tokens: Maximum output token count. Profile defaults apply
+                when this remains the base provider default, or when forced by env.
+            json_mode: Whether to request valid JSON output.
+            tools: Optional OpenAI-compatible tool definitions.
 
         Returns:
             Generated assistant text.
         """
 
-        if tools:
-            logger.warning("Tools passed to NvidiaProvider but not yet implemented")
-
-        messages = [
-            {
-                "role": "user",
-                "content": self._build_user_text(prompt, system, json_mode),
-            }
-        ]
         return await self._call_with_retry(
             self._generate_chat,
-            messages,
-            temperature,
-            max_tokens,
+            self._build_messages(prompt, system, json_mode),
+            self._resolve_generation_options(temperature, max_tokens),
+            json_mode,
+            tools,
         )
 
     async def _generate_chat(
         self,
         messages: list[dict[str, object]],
-        temperature: float,
-        max_tokens: int,
+        options: _NvidiaGenerationOptions,
+        json_mode: bool,
+        tools: list | None,
     ) -> str:
-        payload: dict[str, object] = {
-            "messages": messages,
-            "model": self.model,
-            "chat_template_kwargs": {"enable_thinking": self.enable_thinking},
-            "max_tokens": max_tokens,
-            "stream": False,
-            "temperature": temperature,
-            "top_p": self.top_p,
-        }
+        payload = self._request_payload(messages, options, json_mode, tools)
+        if options.stream:
+            return await self._generate_chat_stream(payload)
+
         response = await self.client.post(
             f"{self.base_url}/chat/completions",
             json=payload,
@@ -433,6 +456,43 @@ class NvidiaProvider(BaseLLMProvider):
             raise ValueError("NVIDIA response was not a JSON object.")
         _record_provider_usage("nvidia", self.model, raw_payload.get("usage"))
         return self._extract_message_text(raw_payload)
+
+    async def _generate_chat_stream(self, payload: dict[str, object]) -> str:
+        async with self.client.stream(
+            "POST",
+            f"{self.base_url}/chat/completions",
+            json=payload,
+            headers=self._headers(accept="text/event-stream"),
+        ) as response:
+            if response.status_code == 202:
+                body = await response.aread()
+                accepted = httpx.Response(
+                    response.status_code,
+                    headers=response.headers,
+                    content=body,
+                    request=response.request,
+                )
+                request_id = self._extract_request_id(accepted)
+                if request_id is None:
+                    raise ValueError("NVIDIA returned 202 without an nvcf-reqid/requestId.")
+                polled_response = await self._poll_status(request_id)
+                polled_response.raise_for_status()
+                raw_payload = polled_response.json()
+                if not isinstance(raw_payload, dict):
+                    raise ValueError("NVIDIA response was not a JSON object.")
+                _record_provider_usage("nvidia", self.model, raw_payload.get("usage"))
+                return self._extract_message_text(raw_payload)
+
+            response.raise_for_status()
+            text_parts: list[str] = []
+            async for line in response.aiter_lines():
+                delta = self._extract_stream_delta(line)
+                if delta is not None:
+                    text_parts.append(delta)
+
+        if not text_parts:
+            raise ValueError("Could not extract streamed assistant message text from NVIDIA response.")
+        return "".join(text_parts)
 
     async def _poll_status(self, request_id: str) -> httpx.Response:
         for _attempt in range(self.status_max_polls):
@@ -458,27 +518,20 @@ class NvidiaProvider(BaseLLMProvider):
         Args:
             prompt: User prompt text.
             image_base64: Base64-encoded JPEG image.
-            system: Optional system instruction folded into the text part.
+            system: Optional system instruction.
             temperature: Sampling temperature.
-            json_mode: Whether to add a strict JSON-only instruction.
+            json_mode: Whether to request valid JSON output.
 
         Returns:
             Generated assistant text.
         """
 
-        content: list[dict[str, object]] = [
-            {"type": "text", "text": self._build_user_text(prompt, system, json_mode)},
-            {
-                "type": "image_url",
-                "image_url": {"url": f"data:image/jpeg;base64,{image_base64}"},
-            },
-        ]
-        messages = [{"role": "user", "content": content}]
         return await self._call_with_retry(
             self._generate_chat,
-            messages,
-            temperature,
-            4096,
+            self._build_image_messages(prompt, image_base64, system, json_mode),
+            self._resolve_generation_options(temperature, _DEFAULT_MAX_TOKENS),
+            json_mode,
+            None,
         )
 
     async def close(self) -> None:
@@ -490,22 +543,150 @@ class NvidiaProvider(BaseLLMProvider):
 
         await self.client.aclose()
 
-    def _headers(self) -> dict[str, str]:
+    def _resolve_generation_options(
+        self,
+        temperature: float,
+        max_tokens: int,
+    ) -> _NvidiaGenerationOptions:
+        profile_temperature = self.profile.temperature
+        if profile_temperature is not None and (
+            self.force_profile_parameters or temperature == _DEFAULT_TEMPERATURE
+        ):
+            temperature = profile_temperature
+
+        profile_max_tokens = self.profile.max_tokens
+        if profile_max_tokens is not None and (
+            self.force_profile_parameters or max_tokens == _DEFAULT_MAX_TOKENS
+        ):
+            max_tokens = profile_max_tokens
+
+        return _NvidiaGenerationOptions(
+            temperature=temperature,
+            max_tokens=max_tokens,
+            top_p=self.profile.top_p,
+            frequency_penalty=self.profile.frequency_penalty,
+            presence_penalty=self.profile.presence_penalty,
+            stream=self.profile.stream,
+            json_mode_strategy=self.profile.json_mode_strategy,
+        )
+
+    def _request_payload(
+        self,
+        messages: list[dict[str, object]],
+        options: _NvidiaGenerationOptions,
+        json_mode: bool,
+        tools: list | None,
+    ) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "messages": messages,
+            "model": self.model,
+            "max_tokens": options.max_tokens,
+            "stream": options.stream,
+            "temperature": options.temperature,
+        }
+        if options.top_p is not None:
+            payload["top_p"] = options.top_p
+        if options.frequency_penalty is not None:
+            payload["frequency_penalty"] = options.frequency_penalty
+        if options.presence_penalty is not None:
+            payload["presence_penalty"] = options.presence_penalty
+        if self.profile.chat_template_kwargs:
+            payload["chat_template_kwargs"] = self.profile.chat_template_kwargs
+        if json_mode and options.json_mode_strategy in {
+            NvidiaJsonModeStrategy.RESPONSE_FORMAT,
+            NvidiaJsonModeStrategy.BOTH,
+        }:
+            payload["response_format"] = {"type": "json_object"}
+        if tools:
+            payload["tools"] = tools
+        return payload
+
+    def _headers(self, accept: str = "application/json") -> dict[str, str]:
         return {
-            "accept": "application/json",
+            "accept": accept,
             "authorization": f"Bearer {self.api_key}",
             "content-type": "application/json",
         }
 
+    def _build_messages(
+        self,
+        prompt: str,
+        system: str | None,
+        json_mode: bool,
+    ) -> list[dict[str, object]]:
+        if self.profile.system_prompt_strategy == NvidiaSystemPromptStrategy.FOLD_INTO_USER:
+            return [
+                {
+                    "role": "user",
+                    "content": self._build_user_text(prompt, system, self._json_instruction(json_mode)),
+                }
+            ]
+
+        messages: list[dict[str, object]] = []
+        system_text = self._build_system_text(system, json_mode)
+        if system_text:
+            messages.append({"role": "system", "content": system_text})
+        messages.append({"role": "user", "content": prompt})
+        return messages
+
+    def _build_image_messages(
+        self,
+        prompt: str,
+        image_base64: str,
+        system: str | None,
+        json_mode: bool,
+    ) -> list[dict[str, object]]:
+        text = prompt
+        messages: list[dict[str, object]] = []
+        if self.profile.system_prompt_strategy == NvidiaSystemPromptStrategy.FOLD_INTO_USER:
+            text = self._build_user_text(prompt, system, self._json_instruction(json_mode))
+        else:
+            system_text = self._build_system_text(system, json_mode)
+            if system_text:
+                messages.append({"role": "system", "content": system_text})
+
+        content: list[dict[str, object]] = [
+            {"type": "text", "text": text},
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{image_base64}"},
+            },
+        ]
+        messages.append({"role": "user", "content": content})
+        return messages
+
+    def _build_system_text(self, system: str | None, json_mode: bool) -> str | None:
+        parts: list[str] = []
+        if system:
+            parts.append(system)
+        json_instruction = self._json_instruction(json_mode)
+        if json_instruction:
+            parts.append(json_instruction)
+        if not parts:
+            return None
+        return "\n\n".join(parts)
+
+    def _json_instruction(self, json_mode: bool) -> str | None:
+        if not json_mode:
+            return None
+        if self.profile.json_mode_strategy in {
+            NvidiaJsonModeStrategy.PROMPT,
+            NvidiaJsonModeStrategy.BOTH,
+        }:
+            return self._JSON_MODE_INSTRUCTION
+        return None
+
     @staticmethod
-    def _build_user_text(prompt: str, system: str | None, json_mode: bool) -> str:
+    def _build_user_text(
+        prompt: str,
+        system: str | None,
+        json_instruction: str | None,
+    ) -> str:
         instructions: list[str] = []
         if system:
             instructions.append(f"System instructions:\n{system}")
-        if json_mode:
-            instructions.append(
-                "Output format:\nReturn only valid JSON. Do not include markdown fences or prose outside the JSON object."
-            )
+        if json_instruction:
+            instructions.append(json_instruction)
         if not instructions:
             return prompt
         return "\n\n".join([*instructions, f"User request:\n{prompt}"])
@@ -525,6 +706,40 @@ class NvidiaProvider(BaseLLMProvider):
             value = payload.get(key)
             if isinstance(value, str) and value:
                 return value
+        return None
+
+    def _extract_stream_delta(self, line: str) -> str | None:
+        if not line:
+            return None
+        chunk = line.removeprefix("data:").strip()
+        if not chunk or chunk == "[DONE]":
+            return None
+        try:
+            payload = json.loads(chunk)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        _record_provider_usage("nvidia", self.model, payload.get("usage"))
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return None
+        first_choice = choices[0]
+        if not isinstance(first_choice, dict):
+            return None
+        delta = first_choice.get("delta")
+        if isinstance(delta, dict):
+            content = delta.get("content")
+            if isinstance(content, str):
+                return content
+        message = first_choice.get("message")
+        if isinstance(message, dict):
+            content = message.get("content")
+            if isinstance(content, str):
+                return content
+        text = first_choice.get("text")
+        if isinstance(text, str):
+            return text
         return None
 
     @staticmethod
@@ -806,7 +1021,12 @@ def get_llm_provider(
         model = config.model
     else:
         provider = provider or LLMProvider(os.getenv("CUSTOMS_LLM_PROVIDER", "openai"))
-        model = model or os.getenv("CUSTOMS_LLM_MODEL", "gpt-5-mini")
+        if model is None:
+            env_model = os.getenv("CUSTOMS_LLM_MODEL")
+            if str(provider) == LLMProvider.NVIDIA.value and (env_model is None or env_model == "gpt-5-mini"):
+                model = get_config().nvidia_model
+            else:
+                model = env_model or "gpt-5-mini"
 
     provider = LLMProvider(str(provider))
     cache_key = (provider, model)
