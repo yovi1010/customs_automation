@@ -482,9 +482,10 @@ class OriginConversationHandler:
                 # User provides country and direction (import/export).
                 # Store the partner country cleanly so later prompts do not
                 # say things like "from import from Japan".
-                ctx.target_market, ctx.trade_direction = self._parse_target_market(
-                    message
-                )
+                target_market, trade_direction = self._parse_target_market(message)
+                ctx.target_market = target_market
+                if trade_direction is not None:
+                    ctx.trade_direction = trade_direction
                 # ORIG-014: Also set source_country for partner_country mapping
                 # source_country and target_market represent the same concept at different stages
                 ctx.source_country = ctx.target_market
@@ -1206,7 +1207,10 @@ class OriginConversationHandler:
 
         if next_field == "partner_country":
             session.origin_substage = OriginSubStage.ASK_TARGET_MARKET
-            prompt = self._build_target_market_question(session.language)
+            prompt = self._build_partner_country_question(
+                session.language,
+                session.conversation_context.trade_direction,
+            )
         elif next_field == "manufacturing_description":
             session.origin_substage = OriginSubStage.ASK_MANUFACTURING
             prompt = self._build_manufacturing_question(result, session.language)
@@ -1245,6 +1249,52 @@ class OriginConversationHandler:
         if language == "bg":
             return "Нека определим преференциалния произход.\n\n**Каква е посоката на търговията и коя е държавата?**\n\n_Например: 'внос от Япония' или 'износ за Канада'_"
         return "Let's determine preferential origin.\n\n**What is the trade direction and which country?**\n\n_For example: 'import from Japan' or 'export to Canada'_"
+
+    def _build_partner_country_question(
+        self,
+        language: str,
+        trade_direction: str | None,
+    ) -> str:
+        """Build the country question when import/export direction is known.
+
+        Args:
+            language: Session language code.
+            trade_direction: Known import/export direction from UI or chat context.
+
+        Returns:
+            Prompt that asks only for the missing partner country when possible.
+
+        Raises:
+            None.
+        """
+
+        if trade_direction == "import":
+            if language == "bg":
+                return (
+                    "Нека определим преференциалния произход.\n\n"
+                    "**От коя държава внасяте в ЕС?**\n\n"
+                    "_Например: 'Япония'_"
+                )
+            return (
+                "Let's determine preferential origin.\n\n"
+                "**Which country are you importing from?**\n\n"
+                "_For example: 'Japan'_"
+            )
+
+        if trade_direction == "export":
+            if language == "bg":
+                return (
+                    "Нека определим преференциалния произход.\n\n"
+                    "**За коя държава или пазар изнасяте от ЕС?**\n\n"
+                    "_Например: 'Канада'_"
+                )
+            return (
+                "Let's determine preferential origin.\n\n"
+                "**Which destination country are you exporting to?**\n\n"
+                "_For example: 'Canada'_"
+            )
+
+        return self._build_target_market_question(language)
 
     def _build_direction_question(self, language: str) -> str:
         """ORIG-015: Build question asking for trade direction clarification."""
@@ -2518,24 +2568,22 @@ class ConversationHandler:
                     if taric_code
                     else ""
                 )
-                prompt = (
-                    f"{taric_ack}"
-                    "Нека определим преференциалния произход на вашия продукт.\n\n"
-                    "**Каква е посоката на търговията и коя е държавата?**\n\n"
-                    "_Например: 'внос от Япония' или 'износ за Канада'_"
+                country_prompt = self.origin_conversation._build_partner_country_question(
+                    session.language,
+                    session.conversation_context.trade_direction,
                 )
+                prompt = f"{taric_ack}{country_prompt}"
             else:
                 taric_ack = (
                     f"Understood. I can use TARIC code {taric_code} for the origin assessment.\n\n"
                     if taric_code
                     else ""
                 )
-                prompt = (
-                    f"{taric_ack}"
-                    "Let's determine the preferential origin for your product.\n\n"
-                    "**What is the trade direction and which country?**\n\n"
-                    "_For example: 'import from Japan' or 'export to Canada'_"
+                country_prompt = self.origin_conversation._build_partner_country_question(
+                    session.language,
+                    session.conversation_context.trade_direction,
                 )
+                prompt = f"{taric_ack}{country_prompt}"
             return AssistantResponse(
                 stage=SessionStage.ORIGIN,
                 message="",

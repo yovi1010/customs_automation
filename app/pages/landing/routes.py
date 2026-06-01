@@ -164,7 +164,8 @@ def _workflow_card(card: WorkflowCard) -> object:
             A(
                 Span(card.action),
                 _arrow_icon(),
-                href=card.href,
+                href=f"{card.href}?trade_direction=import",
+                data_base_href=card.href,
                 cls="start-work-cta",
             ),
             cls="start-work-card-body",
@@ -206,9 +207,19 @@ def _trade_direction_script() -> object:
 
         var exportToggle = document.getElementById('trade-export');
         var isExport = Boolean(exportToggle && exportToggle.checked);
+        var direction = isExport ? 'export' : 'import';
         session.classList.toggle('is-export', isExport);
 
         session.querySelectorAll('.start-work-cta').forEach(function (cta) {
+            var baseHref = cta.getAttribute('data-base-href') || cta.getAttribute('href') || '#';
+            try {
+                var url = new URL(baseHref, window.location.origin);
+                url.searchParams.set('trade_direction', direction);
+                cta.setAttribute('href', url.pathname + url.search + url.hash);
+            } catch (err) {
+                var separator = baseHref.indexOf('?') === -1 ? '?' : '&';
+                cta.setAttribute('href', baseHref + separator + 'trade_direction=' + direction);
+            }
             if (isExport) {
                 cta.setAttribute('aria-disabled', 'true');
                 cta.setAttribute('tabindex', '-1');

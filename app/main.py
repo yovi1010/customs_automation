@@ -171,6 +171,52 @@ def _validated_chat_tab(value: object, default: str = "classification") -> str:
     return tab if tab in _CHAT_TABS else default
 
 
+def _validated_trade_direction(value: object) -> str | None:
+    """Return a supported import/export direction from UI context.
+
+    Args:
+        value: Candidate trade direction from request or session state.
+
+    Returns:
+        ``import`` or ``export`` when supplied, otherwise ``None``.
+
+    Raises:
+        None.
+    """
+
+    direction = str(value or "").strip().lower()
+    return direction if direction in {"import", "export"} else None
+
+
+def _sync_assistant_trade_direction(
+    session_id: str,
+    trade_direction: str | None,
+    *,
+    override: bool = False,
+) -> None:
+    """Seed the assistant session with landing-page import/export context.
+
+    Args:
+        session_id: Current browser session identifier.
+        trade_direction: Validated direction, if known.
+        override: Whether explicit navigation context should replace prior state.
+
+    Returns:
+        None.
+
+    Raises:
+        None.
+    """
+
+    if not session_id or trade_direction is None:
+        return
+
+    assistant_session = assistant.ensure_session(session_id)
+    ctx = assistant_session.conversation_context
+    if override or ctx.trade_direction is None:
+        ctx.trade_direction = trade_direction
+
+
 # -- Language Detection Hook --
 async def set_lang_hook(session):
     """FastHTML before-ware to set language from session and ensure session_id exists."""
@@ -956,6 +1002,7 @@ async def post(session):
     batch_processor.clear_jobs()
 
     assistant.clear_session(session_id)
+    session.pop("trade_direction", None)
 
     return RedirectResponse(url="/", status_code=303)
 
@@ -1072,8 +1119,18 @@ async def get_operations_summary(session=None):
 
 
 @rt("/chat")
-async def get_chat(session):
+async def get_chat(request, session):
     session_id = session.get("session_id") or ""
+    trade_direction = _validated_trade_direction(
+        request.query_params.get("trade_direction")
+    )
+    if trade_direction is not None:
+        session["trade_direction"] = trade_direction
+        _sync_assistant_trade_direction(
+            session_id,
+            trade_direction,
+            override=True,
+        )
     return layout(
         render_chat_page(session_id=session_id),
         show_back=True,
@@ -1182,6 +1239,10 @@ async def get(msg_id: int, session):
         )
         active_tab = _validated_chat_tab(active_tab)
         session["active_tab"] = active_tab
+        _sync_assistant_trade_direction(
+            session_id,
+            _validated_trade_direction(session.get("trade_direction")),
+        )
         response = await assistant.process_message(
             session_id=session_id,
             message=user_msg["content"],
