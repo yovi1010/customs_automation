@@ -128,7 +128,15 @@
         "awaiting_results": "Awaiting details. Start chatting to generate {tab_name} results.",
         "valuation_method_label": "Valuation Method",
         "final_customs_value": "Final Customs Value (EUR)",
-        "audit_trail": "Audit Trail: Calculation Steps"
+        "audit_trail": "Audit Trail: Calculation Steps",
+        "origin_in_progress": "Origin in progress",
+        "current_assumptions": "Current assumptions",
+        "no_origin_assumptions": "No Origin assumptions have been confirmed yet.",
+        "pending_question": "Pending question",
+        "origin_continue_chat": "Continue the Origin chat to complete the assessment.",
+        "uploaded_evidence_draft": "Uploaded evidence draft",
+        "no_origin_facts_extracted": "No structured origin facts were extracted.",
+        "review_notes": "Review notes"
     },
     "upload": {
         "drag_drop": "Drag and Drop Invoices",

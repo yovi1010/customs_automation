@@ -19,7 +19,9 @@ logger = logging.getLogger(__name__)
 
 ALLOWED_MIME_EXTENSIONS: dict[str, set[str]] = {
     "application/pdf": {".pdf"},
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {".docx"},
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {".xlsx"},
+    "application/zip": {".docx", ".xlsx", ".xlsm"},
     "application/vnd.ms-excel": {".xlsx", ".xls"},
     "application/vnd.ms-excel.sheet.macroEnabled.12": {".xlsm"},
     "text/csv": {".csv"},

@@ -1264,6 +1264,19 @@ a.navbar-brand-custom {
     border: 1px solid var(--vibe-slate-200) !important;
 }
 
+.vibe-attachment-file {
+    width: 64px !important;
+    height: 64px !important;
+    border-radius: 0.5rem !important;
+    border: 1px solid var(--vibe-slate-200) !important;
+    background-color: var(--vibe-slate-50) !important;
+    color: var(--vibe-slate-600) !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    font-size: 1.35rem !important;
+}
+
 .vibe-attachment-remove {
     position: absolute !important;
     top: -6px !important;
@@ -3095,6 +3108,25 @@ button.vibe-collapsible-header {
     border-radius: 8px !important;
     margin-bottom: 16px !important;
     padding: 16px !important;
+}
+
+.vibe-origin-pending-card {
+    background: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    margin-bottom: 16px !important;
+    padding: 16px !important;
+}
+
+.vibe-origin-pending-list {
+    margin: 0 !important;
+    padding-left: 16px !important;
+    color: var(--vibe-slate-700) !important;
+    font-size: 0.875rem !important;
+}
+
+.vibe-origin-pending-list li + li {
+    margin-top: 8px !important;
 }
 
 .vibe-back-link:hover {

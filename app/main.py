@@ -35,6 +35,7 @@ if not _SESSION_SECRET:
 import asyncio
 import base64
 import datetime
+import io
 import json
 import uuid
 from decimal import Decimal, InvalidOperation
@@ -101,7 +102,7 @@ from app.pages.taric_diagnostics.routes import (
     render_taric_diagnostics_page,
 )
 from app.state import assistant, batch_processor
-from app.uploads import UploadValidationError, validate_upload
+from app.uploads import UploadValidationError, ValidatedUpload, validate_upload
 from customs_assistant.batch.document_intelligence import (
     DocumentBundle,
     DocumentInput,
@@ -133,6 +134,12 @@ from customs_assistant.core.declaration_intake import (
     declaration_upload_actor,
 )
 from customs_assistant.core.logging_config import setup_logging
+from customs_assistant.core.models import (
+    OriginEvidence,
+    OriginEvidenceBundle,
+    OriginEvidenceDraft,
+    PendingOriginEvidence,
+)
 from customs_assistant.core.startup_diagnostics import build_startup_diagnostics_sync
 from customs_assistant.observability import (
     BrokerWorkflowEvent,
@@ -215,6 +222,323 @@ def _sync_assistant_trade_direction(
     ctx = assistant_session.conversation_context
     if override or ctx.trade_direction is None:
         ctx.trade_direction = trade_direction
+
+
+def _chat_upload_extension(filename: str) -> str:
+    """Return a lowercase extension without the leading dot."""
+
+    return filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+
+
+def _chat_upload_is_image(upload: ValidatedUpload) -> bool:
+    """Return whether a validated upload is an image supported by chat."""
+
+    ext = _chat_upload_extension(upload.filename)
+    return upload.mime_type.startswith("image/") or ext in {"png", "jpg", "jpeg", "webp", "gif"}
+
+
+def _chat_origin_proof_evidence_type(proof_type: str | None) -> str:
+    """Map a detected proof label to an OriginEvidence evidence type."""
+
+    normalized = (proof_type or "").casefold()
+    normalized = normalized.replace(".", "").replace("-", " ").replace("_", " ")
+    if "eur med" in normalized:
+        return "eur_med"
+    if "eur 1" in normalized or "eur1" in normalized:
+        return "eur1"
+    if "rex" in normalized:
+        return "rex"
+    if "supplier" in normalized:
+        return "supplier_declaration"
+    if "statement" in normalized or "declaration" in normalized:
+        return "statement_on_origin"
+    return "other"
+
+
+def _chat_extract_docx_text(upload: ValidatedUpload) -> str:
+    """Extract paragraph and table text from a DOCX upload."""
+
+    try:
+        from docx import Document
+    except ImportError:
+        logger.warning("python-docx unavailable; using minimal DOCX XML fallback.")
+        return _chat_extract_docx_text_fallback(upload)
+
+    try:
+        document = Document(io.BytesIO(upload.content))
+    except Exception as exc:
+        raise UploadValidationError(
+            f"Could not read DOCX file '{upload.filename}'."
+        ) from exc
+
+    parts: list[str] = []
+    parts.extend(paragraph.text for paragraph in document.paragraphs if paragraph.text)
+    for table in document.tables:
+        for row in table.rows:
+            cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+            if cells:
+                parts.append(" | ".join(cells))
+    return "\n".join(parts)
+
+
+def _chat_extract_docx_text_fallback(upload: ValidatedUpload) -> str:
+    """Extract DOCX text from document.xml when python-docx is unavailable."""
+
+    import zipfile
+    from xml.etree import ElementTree
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(upload.content)) as archive:
+            xml_bytes = archive.read("word/document.xml")
+    except Exception as exc:
+        raise UploadValidationError(
+            f"Could not read DOCX file '{upload.filename}'."
+        ) from exc
+
+    try:
+        root = ElementTree.fromstring(xml_bytes)
+    except ElementTree.ParseError as exc:
+        raise UploadValidationError(
+            f"Could not parse DOCX text from '{upload.filename}'."
+        ) from exc
+
+    text_nodes: list[str] = []
+    for node in root.iter():
+        if node.tag.endswith("}t") and node.text:
+            text_nodes.append(node.text)
+    return "\n".join(text_nodes)
+
+
+async def _chat_extract_origin_upload_text(upload: ValidatedUpload) -> tuple[str, str]:
+    """Extract text from a chat Origin evidence upload."""
+
+    ext = _chat_upload_extension(upload.filename)
+    if ext == "docx":
+        return _chat_extract_docx_text(upload), "docx"
+    if ext == "pdf" or ext in {"png", "jpg", "jpeg"}:
+        result = await DocumentExtractor().extract_ocr_preview_result(
+            upload.content,
+            ext,
+            upload.mime_type,
+        )
+        if result.success and result.text.strip():
+            return result.text, result.source or result.provider or "ocr"
+        raise UploadValidationError(
+            f"Could not extract readable text from '{upload.filename}'."
+        )
+    if ext == "webp" or ext == "gif":
+        raise UploadValidationError(
+            f"Origin evidence OCR does not currently support {ext.upper()} images."
+        )
+    raise UploadValidationError(
+        f"Origin evidence uploads support PDF, image, and DOCX files; got .{ext or 'unknown'}."
+    )
+
+
+def _chat_first_origin_certificate(context: dict[str, object]) -> str | None:
+    """Return the first proof type found in reconciled origin context."""
+
+    certificates = context.get("origin_certificates")
+    if not isinstance(certificates, list):
+        return None
+    for certificate in certificates:
+        if isinstance(certificate, dict):
+            proof_type = certificate.get("cert_type") or certificate.get("proof_type")
+            if proof_type:
+                return str(proof_type)
+        elif certificate:
+            return str(certificate)
+    return None
+
+
+def _chat_string_list(value: object) -> list[str]:
+    """Return a compact list of non-empty strings from a context value."""
+
+    if not isinstance(value, list):
+        return []
+    result: list[str] = []
+    for item in value:
+        text = str(item).strip()
+        if text and text not in result:
+            result.append(text)
+    return result
+
+
+def _build_pending_origin_evidence_from_context(
+    *,
+    filenames: list[str],
+    bundle: DocumentBundle,
+    source_text: str,
+    warnings: list[str],
+) -> PendingOriginEvidence:
+    """Build pending Origin evidence state from reconciled document context."""
+
+    context = bundle.origin_supporting_context()
+    claimed_origin = context.get("claimed_origin_country")
+    proof_type = _chat_first_origin_certificate(context)
+    supplier_declarations = _chat_string_list(context.get("supplier_declarations"))
+    bom_components = _chat_string_list(context.get("bom_components"))
+    direct_transport = _chat_string_list(context.get("direct_transport_evidence"))
+
+    summary_lines: list[str] = []
+    if claimed_origin:
+        summary_lines.append(f"Claimed origin country: {claimed_origin}")
+    if proof_type:
+        summary_lines.append(f"Proof of origin detected: {proof_type}")
+    if supplier_declarations:
+        summary_lines.append("Supplier declaration wording detected.")
+    if bom_components:
+        summary_lines.append(f"BOM/component evidence lines: {len(bom_components)}")
+    if direct_transport:
+        summary_lines.append(
+            f"Transport/non-manipulation evidence lines: {len(direct_transport)}"
+        )
+    if not summary_lines:
+        summary_lines.append("No structured origin facts were confidently extracted.")
+
+    evidence = OriginEvidenceBundle(review_required=True)
+    if proof_type:
+        evidence.proofs.append(
+            OriginEvidence(
+                evidence_type=_chat_origin_proof_evidence_type(proof_type),
+                status="present",
+                value=proof_type,
+                document_reference=", ".join(filenames),
+                notes="Proof type extracted from uploaded Origin chat evidence.",
+            )
+        )
+    for declaration in supplier_declarations:
+        evidence.supplier_declarations.append(
+            OriginEvidence(
+                evidence_type="supplier_declaration",
+                status="needs_review",
+                value=declaration[:500],
+                document_reference=", ".join(filenames),
+                notes="Supplier declaration wording extracted from uploaded evidence.",
+            )
+        )
+    for component in bom_components:
+        evidence.bom_components.append(
+            OriginEvidence(
+                evidence_type="bom_component",
+                status="needs_review",
+                value=component[:500],
+                document_reference=", ".join(filenames),
+                notes="BOM component extracted from uploaded evidence.",
+            )
+        )
+    if direct_transport:
+        evidence.direct_transport = OriginEvidence(
+            evidence_type="non_alteration",
+            status="present",
+            value="; ".join(direct_transport)[:500],
+            document_reference=", ".join(filenames),
+            notes="Transport or non-manipulation evidence extracted from uploaded evidence.",
+        )
+
+    draft = OriginEvidenceDraft(
+        filenames=filenames,
+        summary_lines=summary_lines,
+        claimed_origin_country=str(claimed_origin) if claimed_origin else None,
+        proof_type=proof_type,
+        supplier_declaration_present=bool(supplier_declarations),
+        bom_components=bom_components,
+        direct_transport_evidence=direct_transport,
+        warnings=warnings,
+        extracted_text_chars=len(source_text),
+    )
+    return PendingOriginEvidence(
+        draft=draft,
+        evidence=evidence,
+        source_text=source_text[:4000],
+    )
+
+
+async def _build_chat_origin_evidence_upload(
+    uploads: list[ValidatedUpload],
+) -> PendingOriginEvidence:
+    """Extract pending Origin evidence from validated chat uploads."""
+
+    document_inputs: list[DocumentInput] = []
+    source_parts: list[str] = []
+    warnings: list[str] = []
+    filenames: list[str] = []
+
+    for upload in uploads:
+        filenames.append(upload.filename)
+        text, source_type = await _chat_extract_origin_upload_text(upload)
+        normalized = normalize_ocr_review_text(text)
+        if not normalized:
+            warnings.append(f"No readable text extracted from {upload.filename}.")
+            continue
+        source_parts.append(f"--- {upload.filename} ---\n{normalized}")
+        document_inputs.append(
+            DocumentInput(
+                filename=upload.filename,
+                text=normalized,
+                source_type=source_type,
+            )
+        )
+
+    bundle = DocumentReconciler().reconcile_documents(document_inputs)
+    return _build_pending_origin_evidence_from_context(
+        filenames=filenames,
+        bundle=bundle,
+        source_text="\n\n".join(source_parts),
+        warnings=warnings,
+    )
+
+
+async def _validate_chat_uploads(
+    raw_uploads: list[object],
+    active_tab: str,
+) -> list[ValidatedUpload]:
+    """Validate chat uploads and enforce module-specific attachment rules."""
+
+    uploads: list[ValidatedUpload] = []
+    current_session_bytes = 0
+    for raw_upload in raw_uploads:
+        if not isinstance(raw_upload, UploadFile) or not raw_upload.filename:
+            continue
+        content = await raw_upload.read()
+        upload = validate_upload(raw_upload.filename, content, current_session_bytes)
+        current_session_bytes += upload.size_bytes
+
+        if active_tab == "classification" and not _chat_upload_is_image(upload):
+            raise UploadValidationError(
+                "Classification chat accepts image uploads only. "
+                "Use the Origin tab for PDF or DOCX evidence."
+            )
+        if active_tab == "origin":
+            ext = _chat_upload_extension(upload.filename)
+            if ext not in {"pdf", "docx", "png", "jpg", "jpeg"}:
+                raise UploadValidationError(
+                    "Origin evidence uploads support PDF, DOCX, PNG, JPG, and JPEG files."
+                )
+        if active_tab == "valuation":
+            raise UploadValidationError(
+                "Valuation chat uploads are not enabled yet."
+            )
+        uploads.append(upload)
+    return uploads
+
+
+def _chat_upload_error_response(
+    *,
+    message: str,
+    module: str,
+    session_id: str,
+) -> object:
+    """Render an assistant chat bubble for a rejected upload."""
+
+    error_msg = messages.insert(
+        role="assistant",
+        content=message,
+        timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
+        module=module,
+        session_id=session_id,
+    )
+    return ChatMessage(error_msg)
 
 
 # -- Language Detection Hook --
@@ -1147,7 +1471,10 @@ async def post(request, session):
         form = await request.form()
         content = form.get("content", "")
         active_tab = _validated_chat_tab(form.get("active_tab", "classification"))
-        images = form.getlist("images")
+        raw_uploads = [
+            *form.getlist("images"),
+            *form.getlist("files"),
+        ]
     else:
         # URL-encoded form or query params (used by example buttons & carryover JS)
         form = await request.form()
@@ -1157,25 +1484,45 @@ async def post(request, session):
             or request.query_params.get("active_tab", "")
             or session.get("active_tab", "classification")
         )
-        images = []
+        raw_uploads = []
 
     if isinstance(content, str):
         content = content.strip()
-    if not content and not images:
+    if not content and not raw_uploads:
         return ""
 
     session["active_tab"] = active_tab
 
-    image_base64_list = []
-    for img in images:
-        if isinstance(img, UploadFile) and img.filename:
-            raw = await img.read()
-            ext = img.filename.rsplit(".", 1)[-1].lower()
-            if ext in ("png", "jpg", "jpeg", "webp", "gif"):
-                b64 = base64.b64encode(raw).decode("utf-8")
+    try:
+        uploads = await _validate_chat_uploads(raw_uploads, active_tab)
+    except UploadValidationError as exc:
+        return _chat_upload_error_response(
+            message=str(exc),
+            module=active_tab,
+            session_id=session_id,
+        )
+
+    image_base64_list: list[str] = []
+    if active_tab == "origin" and uploads:
+        try:
+            pending_evidence = await _build_chat_origin_evidence_upload(uploads)
+        except UploadValidationError as exc:
+            return _chat_upload_error_response(
+                message=str(exc),
+                module=active_tab,
+                session_id=session_id,
+            )
+        assistant.ensure_session(session_id).pending_origin_evidence = pending_evidence
+        if not content:
+            filenames = ", ".join(upload.filename for upload in uploads)
+            content = f"Uploaded origin evidence: {filenames}"
+    else:
+        for upload in uploads:
+            if _chat_upload_is_image(upload):
+                b64 = base64.b64encode(upload.content).decode("utf-8")
                 image_base64_list.append(b64)
             if not content:
-                content = f"Uploaded file: {img.filename}"
+                content = f"Uploaded file: {upload.filename}"
 
     if not content:
         content = " "
@@ -1317,9 +1664,9 @@ async def get(msg_id: int, session):
             updates.append(results_panel_oob)
         elif active_tab in {"origin", "valuation"}:
             panel_content = (
-                OriginState({}, include_header=False)
+                OriginState(resp_data, include_header=False)
                 if active_tab == "origin"
-                else ValuationState({}, include_header=False)
+                else ValuationState(resp_data, include_header=False)
             )
             updates.append(
                 Div(
@@ -1358,19 +1705,26 @@ async def post(file: UploadFile, session, active_tab: str = ""):
     if not file or not file.filename:
         return ""
 
-    # Read file content for processing (simulated as base64 if it's an image)
-    content = await file.read()
-    filename = file.filename
-    ext = filename.split(".")[-1].lower()
-
     image_base64 = None
-    if ext in ("png", "jpg", "jpeg", "webp", "gif"):
-        import base64
-
-        image_base64 = base64.b64encode(content).decode("utf-8")
+    try:
+        uploads = await _validate_chat_uploads([file], upload_module)
+        upload = uploads[0]
+        if upload_module == "origin":
+            pending_evidence = await _build_chat_origin_evidence_upload(uploads)
+            assistant.ensure_session(session_id).pending_origin_evidence = pending_evidence
+            user_text = f"Uploaded origin evidence: {upload.filename}"
+        else:
+            if _chat_upload_is_image(upload):
+                image_base64 = base64.b64encode(upload.content).decode("utf-8")
+            user_text = f"Uploaded file: {upload.filename}"
+    except UploadValidationError as exc:
+        return _chat_upload_error_response(
+            message=str(exc),
+            module=upload_module,
+            session_id=session_id,
+        )
 
     # Create a user message with the file info
-    user_text = f"Uploaded file: {filename}"
     user_msg = messages.insert(
         role="user",
         content=user_text,

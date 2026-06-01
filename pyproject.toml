@@ -23,6 +23,7 @@ dependencies = [
     "pandas",
     "openpyxl",
     "pypdf",
+    "python-docx>=1.1",
     "duckdb>=0.10.0",
     "mistralai>=1.0.0,<2.0.0",
     "lingua-language-detector>=2.0",

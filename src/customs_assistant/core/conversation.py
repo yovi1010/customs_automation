@@ -21,6 +21,7 @@ from customs_assistant.core.models import (
     OriginResult,
     OriginSubStage,
     PendingClassificationRevision,
+    PendingOriginEvidence,
     ProofOfOriginInfo,
     RevisionDomain,
     RevisionIntent,
@@ -48,6 +49,10 @@ CLASSIFICATION_CORRECTION_MARKERS: tuple[str, ...] = (
     "i was mistaken",
     "i got it wrong",
     "i misspoke",
+    "i got confused",
+    "got confused",
+    "confused",
+    "mixed up",
     "my mistake",
     "please re-check",
     "please recheck",
@@ -175,7 +180,14 @@ VALUATION_FIELD_TERMS: dict[str, tuple[str, ...]] = {
 }
 
 ORIGIN_FIELD_TERMS: dict[str, tuple[str, ...]] = {
-    "source_country": ("source country", "country of origin", "origin country"),
+    "source_country": (
+        "source country",
+        "country of origin",
+        "origin country",
+        "partner country",
+        "from",
+        "origin",
+    ),
     "trade_direction": ("import", "export", "trade direction", "внос", "износ"),
     "trade_agreement": ("agreement", "tca", "ceta", "epa", "evfta", "gsp"),
     "proof_of_origin_available": ("proof", "statement on origin", "eur.1", "rex"),
@@ -380,6 +392,14 @@ class OriginConversationHandler:
         # First, determine what stage we're at based on the substage
         substage = session.origin_substage or OriginSubStage.ASK_TARGET_MARKET
 
+        if session.pending_origin_evidence is not None:
+            pending_response = await self._handle_pending_origin_evidence(
+                session,
+                message,
+            )
+            if pending_response is not None:
+                return pending_response
+
         intent = _current_turn_intent(session, message, "origin")
         if intent.turn_type == "disagreement_only" and session.origin is not None:
             return self._build_origin_disagreement_response(session, intent)
@@ -420,7 +440,9 @@ class OriginConversationHandler:
             return self._complete_without_more_origin_info(session, substage)
 
         # Map substage to field accumulation
-        self._accumulate_answer(ctx, substage, message)
+        accumulated_fields = self._accumulate_answer(ctx, substage, message)
+        if accumulated_fields:
+            self._reset_origin_prompt_loop(ctx)
 
         # ORIG-015: If trade direction is not set, ask for it explicitly
         if ctx.trade_direction is None and ctx.target_market:
@@ -465,17 +487,14 @@ class OriginConversationHandler:
         ctx,
         substage: OriginSubStage,
         message: str,
-    ) -> None:
+    ) -> list[str]:
         """Store user answer in the appropriate context field based on substage."""
         msg_lower = message.lower().strip()
+        changed_fields: list[str] = []
 
         # Parse boolean answers
         def _parse_bool(text: str) -> bool | None:
-            if text in ("yes", "y", "true", "1"):
-                return True
-            if text in ("no", "n", "false", "0"):
-                return False
-            return None
+            return self._parse_bool_answer(text)
 
         match substage:
             case OriginSubStage.ASK_TARGET_MARKET:
@@ -489,6 +508,7 @@ class OriginConversationHandler:
                 # ORIG-014: Also set source_country for partner_country mapping
                 # source_country and target_market represent the same concept at different stages
                 ctx.source_country = ctx.target_market
+                changed_fields.append("source_country")
 
             case OriginSubStage.ASK_TRADE_DIRECTION:
                 # ORIG-015: User specifies trade direction (import/export)
@@ -498,37 +518,542 @@ class OriginConversationHandler:
                     for word in ["import", "importing", "внос", "внасям"]
                 ):
                     ctx.trade_direction = "import"
+                    changed_fields.append("trade_direction")
                 elif any(
                     word in msg_lower
                     for word in ["export", "exporting", "износ", "изнасям"]
                 ):
                     ctx.trade_direction = "export"
+                    changed_fields.append("trade_direction")
 
             case OriginSubStage.ASK_AGREEMENT:
                 # Auto-resolved from country, or user specifies
                 ctx.source_country = message.strip()
+                changed_fields.append("source_country")
 
             case OriginSubStage.ASK_PROOF:
                 # User answers whether they have proof
-                ctx.proof_of_origin_available = _parse_bool(msg_lower)
+                proof = _parse_bool(msg_lower)
+                if proof is not None:
+                    ctx.proof_of_origin_available = proof
+                    changed_fields.append("proof_of_origin_available")
+                proof_type = self._parse_proof_type(message)
+                if proof_type:
+                    ctx.proof_of_origin_type = proof_type
+                    ctx.proof_of_origin_available = True
+                    changed_fields.append("proof_of_origin_type")
 
             case OriginSubStage.ASK_CONSULT:
                 # User answers consult question (import only)
-                ctx.consult_if_no_proof = _parse_bool(msg_lower)
+                consult = _parse_bool(msg_lower)
+                if consult is not None:
+                    ctx.consult_if_no_proof = consult
+                    changed_fields.append("consult_if_no_proof")
 
             case OriginSubStage.ASK_DIRECT_TRANSPORT:
                 # MVP-205: User answers whether goods travelled directly
-                ctx.direct_transport = _parse_bool(msg_lower)
+                direct_transport = self._parse_direct_transport_answer(message)
+                if direct_transport is not None:
+                    ctx.direct_transport = direct_transport
+                    changed_fields.append("direct_transport")
+                transport_evidence = self._transport_evidence_from_text(message)
+                if transport_evidence is not None:
+                    ctx.origin_evidence.direct_transport = transport_evidence
+                    changed_fields.append("direct_transport_evidence")
 
             case OriginSubStage.ASK_MANUFACTURING:
+                if self._is_acknowledgement_only(msg_lower):
+                    return changed_fields
                 ctx.manufacturing_location = message.strip()
+                changed_fields.append("manufacturing")
 
             case OriginSubStage.ASK_BOM:
+                if self._is_acknowledgement_only(msg_lower):
+                    return changed_fields
                 ctx.bill_of_materials = message.strip()
+                changed_fields.append("bom")
 
             case OriginSubStage.ASK_INPUT_HS_CODES:
                 # ORIG-017: Parse comma-separated HS codes from user message
-                ctx.input_hs_codes = self._parse_hs_codes(message)
+                input_hs_codes = self._parse_hs_codes(message)
+                if input_hs_codes:
+                    ctx.input_hs_codes = input_hs_codes
+                    changed_fields.append("input_hs_codes")
+
+        return list(dict.fromkeys(changed_fields))
+
+    async def _handle_pending_origin_evidence(
+        self,
+        session: SessionState,
+        message: str,
+    ) -> AssistantResponse | None:
+        """Confirm or discard a pending origin evidence upload."""
+
+        pending = session.pending_origin_evidence
+        if pending is None:
+            return None
+
+        normalized = self._normalize_origin_intent(message)
+        upload_notice = normalized.startswith("uploaded origin evidence") or normalized.startswith(
+            "uploaded file"
+        )
+        if upload_notice:
+            return self._build_origin_evidence_confirmation(session)
+
+        if self._is_confirm_origin_evidence(normalized):
+            if not self._pending_origin_evidence_has_actionable_facts(pending):
+                session.pending_origin_evidence = None
+                message = (
+                    "## Доказателството за произход не е приложено\n\n"
+                    "Не успях да извлека факти за произход от това качване, затова не го "
+                    "прикачих към оценката на произхода. Моля, качете доказателство за "
+                    "произход, декларация от доставчик, BOM/списък на материалите, "
+                    "производствена декларация или транспортен/неманипулационен документ, "
+                    "преди да претендирате преференциално третиране."
+                ) if session.language == "bg" else (
+                    "## Origin Evidence Not Applied\n\n"
+                    "I could not extract origin facts from that upload, so I did not attach it "
+                    "to the origin assessment. Please upload a proof of origin, supplier "
+                    "declaration, BOM, production statement, or transport/non-manipulation "
+                    "document before claiming preferential treatment."
+                )
+                return AssistantResponse(
+                    stage=SessionStage.ORIGIN,
+                    message=message,
+                    classification=session.classification,
+                    ecj_rulings=session.ecj_rulings,
+                    origin=session.origin,
+                    needs_input=True,
+                    input_prompt=self._build_origin_guidance_prompt(
+                        session.origin_substage or OriginSubStage.ASK_TARGET_MARKET,
+                        session.language,
+                    ),
+                    origin_assumptions=self._origin_assumption_lines(session),
+                )
+            changed_fields = self._apply_pending_origin_evidence(session)
+            request = self._build_origin_request(session)
+            flow_result: OriginFlowResult = await self.origin_service.determine_origin(
+                request
+            )
+            response = self._map_result_to_response(session, flow_result)
+            if session.language == "bg":
+                summary = (
+                    "Прикачих каченото доказателство за произход"
+                    + (f" ({', '.join(changed_fields)})" if changed_fields else "")
+                    + " и стартирах проверката за произход отново."
+                )
+                heading = "## Доказателството за произход е добавено"
+            else:
+                summary = (
+                    "I attached the uploaded origin evidence"
+                    + (f" ({', '.join(changed_fields)})" if changed_fields else "")
+                    + " and reran the origin check."
+                )
+                heading = "## Origin Evidence Added"
+            response.message = (
+                f"{heading}\n\n{summary}\n\n{response.message}"
+                if response.message
+                else f"{heading}\n\n{summary}"
+            )
+            return response
+
+        if self._is_cancel_origin_evidence(normalized):
+            session.pending_origin_evidence = None
+            message = (
+                "Игнорирах каченото доказателство за произход и запазих текущите "
+                "допускания за произход без промяна."
+            ) if session.language == "bg" else (
+                "I ignored the uploaded origin evidence and kept the current origin assumptions unchanged."
+            )
+            return AssistantResponse(
+                stage=SessionStage.ORIGIN,
+                message=message,
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                needs_input=True,
+                input_prompt=self._build_origin_guidance_prompt(
+                    session.origin_substage or OriginSubStage.ASK_TARGET_MARKET,
+                    session.language,
+                ),
+            )
+
+        return self._build_origin_evidence_confirmation(session)
+
+    def _build_origin_evidence_confirmation(
+        self,
+        session: SessionState,
+    ) -> AssistantResponse:
+        """Ask the user to confirm extracted origin evidence before applying it."""
+
+        pending = session.pending_origin_evidence
+        if pending is None:
+            raise ValueError("No pending origin evidence to confirm.")
+
+        lines = pending.draft.summary_lines or [
+            "I could not extract structured origin facts from the uploaded file."
+        ]
+        lines = self._localized_origin_evidence_lines(lines, session.language)
+        summary = "\n".join(f"- {line}" for line in lines)
+        warning_text = ""
+        if pending.draft.warnings:
+            review_label = "Бележки за преглед:" if session.language == "bg" else "Review notes:"
+            warning_text = "\n\n" + review_label + "\n" + "\n".join(
+                f"- {warning}" for warning in pending.draft.warnings
+            )
+        if self._pending_origin_evidence_has_actionable_facts(pending):
+            if session.language == "bg":
+                message = (
+                    "## Потвърдете доказателството за произход\n\n"
+                    "Извлякох следните чернови факти от качения документ. "
+                    "Няма да ги използвам, докато не потвърдите.\n\n"
+                    f"{summary}{warning_text}\n\n"
+                    "Отговорете с **приложи доказателство**, за да използвам тези факти, "
+                    "или с **игнорирай доказателство**, за да ги отхвърлите."
+                )
+                input_prompt = "Да приложа или да игнорирам каченото доказателство за произход?"
+            else:
+                message = (
+                    "## Confirm Origin Evidence\n\n"
+                    "I extracted the following draft facts from the upload. "
+                    "I will not use them until you confirm.\n\n"
+                    f"{summary}{warning_text}\n\n"
+                    "Reply **apply evidence** to use these facts, or **ignore evidence** to discard them."
+                )
+                input_prompt = "Apply or ignore the uploaded origin evidence?"
+        else:
+            if session.language == "bg":
+                message = (
+                    "## Доказателството за произход не е разпознато\n\n"
+                    "Не успях да извлека използваемо доказателство за произход от това качване. "
+                    "То няма да бъде използвано за оценката на произхода.\n\n"
+                    f"{summary}{warning_text}\n\n"
+                    "Качете доказателство за произход, декларация от доставчик, BOM/списък "
+                    "на материалите, производствена декларация или транспортен/неманипулационен "
+                    "документ. Можете също да отговорите с **игнорирай доказателство**, "
+                    "за да продължите без това качване."
+                )
+                input_prompt = "Качете друг документ за произход или игнорирайте това качване."
+            else:
+                message = (
+                    "## Origin Evidence Not Recognized\n\n"
+                    "I could not extract usable origin evidence from this upload. "
+                    "It will not be used for the origin assessment.\n\n"
+                    f"{summary}{warning_text}\n\n"
+                    "Upload a proof of origin, supplier declaration, BOM, production statement, "
+                    "or transport/non-manipulation document. You can also reply **ignore evidence** "
+                    "to continue without this upload."
+                )
+                input_prompt = "Upload another Origin document or ignore this upload."
+        return AssistantResponse(
+            stage=SessionStage.ORIGIN,
+            message=message,
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            origin=session.origin,
+            needs_input=True,
+            input_prompt=input_prompt,
+            origin_evidence_draft=pending.draft,
+            origin_assumptions=self._origin_assumption_lines(session),
+        )
+
+    def _localized_origin_evidence_lines(
+        self,
+        lines: list[str],
+        language: str | None,
+    ) -> list[str]:
+        """Translate deterministic origin evidence summary lines where possible."""
+
+        if language != "bg":
+            return lines
+
+        translations = {
+            "I could not extract structured origin facts from the uploaded file.": (
+                "Не успях да извлека структурирани факти за произход от качения файл."
+            ),
+            "No structured origin facts were confidently extracted.": (
+                "Не бяха извлечени надеждни структурирани факти за произход."
+            ),
+        }
+        return [translations.get(line, line) for line in lines]
+
+    def _pending_origin_evidence_has_actionable_facts(
+        self,
+        pending: PendingOriginEvidence,
+    ) -> bool:
+        """Return whether a pending upload contains facts worth applying."""
+
+        draft = pending.draft
+        evidence = pending.evidence
+        return bool(
+            draft.claimed_origin_country
+            or draft.proof_type
+            or draft.supplier_declaration_present
+            or draft.bom_components
+            or draft.direct_transport_evidence
+            or evidence.proofs
+            or evidence.supplier_declarations
+            or evidence.bom_components
+            or evidence.manufacturing_notes
+            or evidence.direct_transport is not None
+        )
+
+    def _origin_assumption_lines(self, session: SessionState) -> list[str]:
+        """Return compact current Origin assumptions for chat-side rendering."""
+
+        ctx = session.conversation_context
+        language = session.language
+        lines: list[str] = []
+        if ctx.trade_direction:
+            label = "Посока на търговията" if language == "bg" else "Trade direction"
+            direction = self._localized_origin_assumption_value(
+                ctx.trade_direction,
+                language,
+            )
+            lines.append(f"{label}: {direction}")
+        partner_country = ctx.source_country or ctx.target_market
+        if partner_country:
+            label = (
+                "Партньорска държава/държава на произход"
+                if language == "bg"
+                else "Partner/origin country"
+            )
+            lines.append(f"{label}: {partner_country}")
+        if ctx.trade_agreement:
+            label = "Споразумение" if language == "bg" else "Agreement"
+            lines.append(f"{label}: {ctx.trade_agreement}")
+        elif session.origin and session.origin.agreement:
+            label = "Споразумение" if language == "bg" else "Agreement"
+            lines.append(f"{label}: {session.origin.agreement}")
+        if ctx.proof_of_origin_available is not None:
+            label = "Доказателство за произход" if language == "bg" else "Proof of origin"
+            proof = (
+                "налично"
+                if ctx.proof_of_origin_available
+                else "не е налично"
+            ) if language == "bg" else (
+                "available" if ctx.proof_of_origin_available else "not available"
+            )
+            lines.append(f"{label}: {proof}")
+        if ctx.proof_of_origin_type:
+            label = "Тип доказателство" if language == "bg" else "Proof type"
+            lines.append(f"{label}: {ctx.proof_of_origin_type}")
+        if ctx.direct_transport is not None:
+            label = "Директен транспорт" if language == "bg" else "Direct transport"
+            transport = (
+                "потвърден"
+                if ctx.direct_transport
+                else "не е потвърден"
+            ) if language == "bg" else (
+                "confirmed" if ctx.direct_transport else "not confirmed"
+            )
+            lines.append(f"{label}: {transport}")
+        if ctx.manufacturing_location:
+            label = "Производство" if language == "bg" else "Manufacturing"
+            lines.append(f"{label}: {ctx.manufacturing_location}")
+        if ctx.bill_of_materials:
+            lines.append("BOM: предоставен" if language == "bg" else "BOM: provided")
+        return lines
+
+    def _localized_origin_assumption_value(
+        self,
+        value: str,
+        language: str | None,
+    ) -> str:
+        """Return localized labels for deterministic Origin assumption values."""
+
+        if language != "bg":
+            return value
+
+        translations = {
+            "import": "внос",
+            "export": "износ",
+        }
+        return translations.get(value.casefold(), value)
+
+    def _apply_pending_origin_evidence(self, session: SessionState) -> list[str]:
+        """Merge confirmed uploaded origin evidence into conversation context."""
+
+        pending = session.pending_origin_evidence
+        if pending is None:
+            return []
+
+        ctx = session.conversation_context
+        draft = pending.draft
+        changed_fields: list[str] = []
+
+        if draft.claimed_origin_country:
+            country = self._clean_partner_country(draft.claimed_origin_country)
+            if country and country != ctx.source_country:
+                ctx.source_country = country
+                ctx.target_market = country
+                if session.item is not None:
+                    session.item.country_of_origin = country
+                changed_fields.append("source_country")
+
+        if draft.proof_type:
+            if ctx.proof_of_origin_available is not True:
+                ctx.proof_of_origin_available = True
+                changed_fields.append("proof_of_origin_available")
+            if draft.proof_type != ctx.proof_of_origin_type:
+                ctx.proof_of_origin_type = draft.proof_type
+                changed_fields.append("proof_of_origin_type")
+
+        if draft.bom_components and not ctx.bill_of_materials:
+            ctx.bill_of_materials = "; ".join(draft.bom_components)
+            changed_fields.append("bom")
+
+        if pending.evidence.direct_transport is not None:
+            ctx.origin_evidence.direct_transport = pending.evidence.direct_transport
+            changed_fields.append("direct_transport_evidence")
+
+        ctx.origin_evidence.proofs.extend(pending.evidence.proofs)
+        ctx.origin_evidence.supplier_declarations.extend(
+            pending.evidence.supplier_declarations
+        )
+        ctx.origin_evidence.bom_components.extend(pending.evidence.bom_components)
+        ctx.origin_evidence.manufacturing_notes.extend(
+            pending.evidence.manufacturing_notes
+        )
+        if pending.evidence.review_required:
+            ctx.origin_evidence.review_required = True
+        if pending.evidence.proofs:
+            changed_fields.append("proof_evidence")
+        if pending.evidence.supplier_declarations:
+            changed_fields.append("supplier_declaration")
+        if pending.evidence.bom_components:
+            changed_fields.append("bom_evidence")
+
+        session.pending_origin_evidence = None
+        session.origin = None
+        if session.valuation is not None:
+            session.valuation = None
+        session.valuation_substage = None
+        session.stage = SessionStage.ORIGIN
+        self._reset_origin_prompt_loop(ctx)
+        return list(dict.fromkeys(changed_fields))
+
+    def _is_confirm_origin_evidence(self, normalized: str) -> bool:
+        """Return whether the user confirmed pending uploaded origin evidence."""
+
+        return normalized in {
+            "yes",
+            "y",
+            "apply",
+            "apply evidence",
+            "use evidence",
+            "confirm",
+            "confirmed",
+            "ok",
+            "okay",
+            "да",
+            "приложи",
+            "приложи доказателство",
+            "използвай доказателство",
+            "потвърди",
+            "потвърдено",
+        }
+
+    def _is_cancel_origin_evidence(self, normalized: str) -> bool:
+        """Return whether the user rejected pending uploaded origin evidence."""
+
+        return normalized in {
+            "no",
+            "n",
+            "ignore",
+            "ignore evidence",
+            "discard",
+            "discard evidence",
+            "cancel",
+            "не",
+            "игнорирай",
+            "игнорирай доказателство",
+            "отхвърли",
+            "отхвърли доказателство",
+            "отказ",
+        }
+
+    def _is_acknowledgement_only(self, normalized: str) -> bool:
+        """Return whether a reply acknowledges a prompt but supplies no facts."""
+
+        return normalized in {
+            "ok",
+            "okay",
+            "k",
+            "thanks",
+            "thank you",
+            "understood",
+            "got it",
+            "sure",
+            "fine",
+            "yes",
+            "y",
+        }
+
+    def _parse_direct_transport_answer(self, message: str) -> bool | None:
+        """Parse a natural direct-transport answer."""
+
+        normalized = self._normalize_origin_intent(message)
+        if re.search(r"\b(?:not sure|unsure|do not know|don't know|dont know|unknown|maybe)\b", normalized):
+            return None
+        if self._transport_evidence_from_text(message) is not None:
+            return False
+        if re.search(
+            r"\b(?:no|via|through|transit|tranship|transshipped|first\s+\w+\s+travelled|first\s+\w+\s+traveled|first travelled|first traveled|not directly|not direct)\b",
+            normalized,
+        ):
+            return False
+        if normalized in {"direct", "directly", "direct shipment", "direct transport"}:
+            return True
+        if re.search(r"\b(?:directly|direct)\s+(?:from|to)\b", normalized):
+            return True
+        if "direct transport" in normalized or "travelled directly" in normalized or "traveled directly" in normalized:
+            return True
+        return self._parse_bool_answer(normalized)
+
+    def _transport_evidence_from_text(self, message: str) -> OriginEvidence | None:
+        """Build non-alteration evidence from transport proof wording."""
+
+        normalized = self._normalize_origin_intent(message)
+        markers = (
+            "customs control",
+            "customs certificate",
+            "through bill",
+            "single transport",
+            "non manipulation",
+            "non manipulation certificate",
+            "non alteration",
+            "non alteration certificate",
+        )
+        if not any(marker in normalized for marker in markers):
+            return None
+        return OriginEvidence(
+            evidence_type="non_alteration",
+            status="present",
+            value=message.strip(),
+            notes="Non-manipulation or customs-control evidence supplied in chat.",
+        )
+
+    def _parse_proof_type(self, message: str) -> str | None:
+        """Extract a known proof-of-origin type from user text."""
+
+        normalized = self._normalize_origin_intent(message)
+        proof_aliases = (
+            ("eur med", "eur_med"),
+            ("eur 1", "eur1"),
+            ("eur1", "eur1"),
+            ("rex", "rex"),
+            ("statement on origin", "statement_on_origin"),
+            ("origin declaration", "origin_declaration"),
+            ("invoice declaration", "statement_on_invoice"),
+            ("a tr", "atr"),
+            ("atr", "atr"),
+            ("form a", "form_a"),
+        )
+        for marker, proof_type in proof_aliases:
+            if marker in normalized:
+                return proof_type
+        return None
 
     def _parse_hs_codes(self, message: str) -> list[str]:
         """ORIG-017: Parse comma-separated HS codes, handling 'and' separator."""
@@ -571,11 +1096,29 @@ class OriginConversationHandler:
             ctx.proof_of_origin_available = proof
             changed_fields.append("proof_of_origin_available")
 
-        if "direct transport" in normalized or "non manipulation" in normalized or "non-manipulation" in normalized:
-            direct_transport = self._parse_bool_answer(normalized)
+        proof_type = self._parse_proof_type(message)
+        if proof_type and proof_type != ctx.proof_of_origin_type:
+            ctx.proof_of_origin_type = proof_type
+            ctx.proof_of_origin_available = True
+            changed_fields.append("proof_of_origin_type")
+
+        if (
+            "direct transport" in normalized
+            or "non manipulation" in normalized
+            or "non-manipulation" in normalized
+            or "transit" in normalized
+            or "through" in normalized
+            or "travelled" in normalized
+            or "traveled" in normalized
+        ):
+            direct_transport = self._parse_direct_transport_answer(message)
             if direct_transport is not None and direct_transport != ctx.direct_transport:
                 ctx.direct_transport = direct_transport
                 changed_fields.append("direct_transport")
+            transport_evidence = self._transport_evidence_from_text(message)
+            if transport_evidence is not None:
+                ctx.origin_evidence.direct_transport = transport_evidence
+                changed_fields.append("direct_transport_evidence")
 
         input_hs_codes = self._parse_hs_codes(message)
         if input_hs_codes and input_hs_codes != ctx.input_hs_codes:
@@ -603,12 +1146,21 @@ class OriginConversationHandler:
         if not changed_fields:
             return []
 
+        if "source_country" in changed_fields or "trade_direction" in changed_fields:
+            ctx.trade_agreement = None
+            ctx.proof_of_origin_available = None
+            ctx.proof_of_origin_type = None
+            ctx.direct_transport = None
+            ctx.consult_if_no_proof = None
+            ctx.origin_evidence = OriginEvidenceBundle()
+
         session.origin = None
         if session.valuation is not None:
             session.valuation = None
         session.valuation_substage = None
         session.stage = SessionStage.ORIGIN
         session.origin_substage = self._earliest_origin_substage(changed_fields)
+        self._reset_origin_prompt_loop(ctx)
         return changed_fields
 
     def _parse_trade_direction(self, message: str) -> str | None:
@@ -626,13 +1178,29 @@ class OriginConversationHandler:
 
         patterns = (
             r"\b(?:source country|country of origin|origin country|partner country)\s+(?:is|=|:)\s+(.+)$",
+            r"\b(?:they|goods|product|items?)\s+(?:are|is|come|comes|originate|originates)\s+from\s+([A-Za-z][A-Za-z\s.'-]+)$",
+            r"\b(?:actually|rather|instead)\s+(?:they\s+are\s+|it\s+is\s+|goods\s+are\s+)?from\s+([A-Za-z][A-Za-z\s.'-]+)$",
+            r"\bnot\s+[A-Za-z][A-Za-z\s.'-]+,\s*([A-Za-z][A-Za-z\s.'-]+)$",
             r"\b(?:from|от)\s+([A-Za-z][A-Za-z\s.'-]+)$",
         )
         for pattern in patterns:
             match = re.search(pattern, message, flags=re.IGNORECASE)
             if match:
-                return self._clean_partner_country(match.group(1))
+                country = self._clean_partner_country(match.group(1))
+                if self._is_plausible_partner_country(country):
+                    return country
         return None
+
+    def _is_plausible_partner_country(self, value: str) -> bool:
+        """Return False for route fragments that are not country corrections."""
+
+        normalized = self._normalize_origin_intent(value)
+        if not normalized or normalized in {"there", "here"}:
+            return False
+        return not re.search(
+            r"\b(?:to|from|via|through|transit|travelled|traveled)\b",
+            normalized,
+        )
 
     def _parse_named_field(
         self,
@@ -651,10 +1219,10 @@ class OriginConversationHandler:
     def _parse_bool_answer(self, normalized: str) -> bool | None:
         """Parse a yes/no correction from normalized text."""
 
-        if re.search(r"\b(?:yes|y|true|available|hold|have)\b", normalized):
-            return True
         if re.search(r"\b(?:no|n|false|not available|do not have|dont have|without)\b", normalized):
             return False
+        if re.search(r"\b(?:yes|ye|yeah|yep|yup|y|true|sure|correct|available|hold|have)\b", normalized):
+            return True
         return None
 
     def _earliest_origin_substage(
@@ -687,23 +1255,52 @@ class OriginConversationHandler:
         """Ask one targeted question when origin is challenged without facts."""
 
         ctx = session.conversation_context
-        assumptions = [
-            f"trade direction: {ctx.trade_direction or 'unknown'}",
-            f"country: {ctx.source_country or ctx.target_market or 'unknown'}",
-            f"agreement: {ctx.trade_agreement or (session.origin.agreement if session.origin else 'unknown')}",
-            f"proof held: {ctx.proof_of_origin_available if ctx.proof_of_origin_available is not None else 'unknown'}",
-        ]
-        message = (
-            "## Origin Needs Review\n\n"
-            "I cannot change the origin position from disagreement alone. "
-            f"Current assumptions are {', '.join(assumptions)}.\n\n"
-            "Which origin fact should I correct first: country/trade direction, proof of origin, direct transport, manufacturing, BOM, or input HS codes?"
-        )
+        unknown = "неизвестно" if session.language == "bg" else "unknown"
+        if session.language == "bg":
+            proof_held = (
+                "да" if ctx.proof_of_origin_available else "не"
+                if ctx.proof_of_origin_available is not None
+                else unknown
+            )
+            assumptions = [
+                f"посока на търговията: {ctx.trade_direction or unknown}",
+                f"държава: {ctx.source_country or ctx.target_market or unknown}",
+                f"споразумение: {ctx.trade_agreement or (session.origin.agreement if session.origin else unknown)}",
+                f"доказателство: {proof_held}",
+            ]
+            message = (
+                "## Произходът изисква преглед\n\n"
+                "Не мога да променя позицията за произход само на база несъгласие. "
+                f"Текущите допускания са: {', '.join(assumptions)}.\n\n"
+                "Кой факт за произход да коригирам първо: държава/посока на търговията, "
+                "доказателство за произход, директен транспорт, производство, BOM или "
+                "HS кодове на входящите материали?"
+            )
+            input_prompt = "Кой факт за произход да коригирам първо?"
+        else:
+            assumptions = [
+                f"trade direction: {ctx.trade_direction or unknown}",
+                f"country: {ctx.source_country or ctx.target_market or unknown}",
+                f"agreement: {ctx.trade_agreement or (session.origin.agreement if session.origin else unknown)}",
+                f"proof held: {ctx.proof_of_origin_available if ctx.proof_of_origin_available is not None else unknown}",
+            ]
+            message = (
+                "## Origin Needs Review\n\n"
+                "I cannot change the origin position from disagreement alone. "
+                f"Current assumptions are {', '.join(assumptions)}.\n\n"
+                "Which origin fact should I correct first: country/trade direction, "
+                "proof of origin, direct transport, manufacturing, BOM, or input HS codes?"
+            )
+            input_prompt = "Which origin fact should I correct first?"
         outcome = RevisionOutcome(
             intent=intent,
             domain="origin",
-            label="Origin Needs Review",
-            summary="Disagreement-only origin challenge needs one corrected fact.",
+            label="Произходът изисква преглед" if session.language == "bg" else "Origin Needs Review",
+            summary=(
+                "Оспорване на произхода без факти изисква един коригиран факт."
+                if session.language == "bg"
+                else "Disagreement-only origin challenge needs one corrected fact."
+            ),
         )
         session.last_revision_outcome = outcome
         return AssistantResponse(
@@ -713,7 +1310,7 @@ class OriginConversationHandler:
             ecj_rulings=session.ecj_rulings,
             origin=session.origin,
             needs_input=True,
-            input_prompt="Which origin fact should I correct first?",
+            input_prompt=input_prompt,
             revision_intent=intent,
             revision_outcome=outcome,
         )
@@ -762,6 +1359,12 @@ class OriginConversationHandler:
             "what do you need",
             "which information",
             "what information",
+            "what now",
+            "what next",
+            "next step",
+            "next steps",
+            "what should i do",
+            "what should i upload",
             "can you clarify",
             "please clarify",
             "give me an example",
@@ -793,7 +1396,7 @@ class OriginConversationHandler:
         """Normalize short conversational intents for guardrail matching."""
         lowered = message.lower().strip()
         lowered = lowered.replace("don't", "dont").replace("can't", "cant")
-        lowered = re.sub(r"[^a-z0-9\s]", " ", lowered)
+        lowered = re.sub(r"[^\w\s]", " ", lowered).replace("_", " ")
         return re.sub(r"\s+", " ", lowered).strip()
 
     def _build_origin_guidance_prompt(
@@ -919,6 +1522,10 @@ class OriginConversationHandler:
         substage: OriginSubStage,
     ) -> list[str]:
         """Return reviewer-facing missing origin evidence for the substage."""
+        if substage == OriginSubStage.ASK_PROOF:
+            return ["valid proof of origin"]
+        if substage == OriginSubStage.ASK_DIRECT_TRANSPORT:
+            return ["direct transport or non-manipulation evidence"]
         if substage == OriginSubStage.ASK_MANUFACTURING:
             return ["manufacturing operations"]
         if substage == OriginSubStage.ASK_INPUT_HS_CODES:
@@ -991,6 +1598,12 @@ class OriginConversationHandler:
     def _clean_partner_country(self, value: str) -> str:
         """Normalize a country phrase extracted from a trade route."""
         cleaned = value.strip(" \t\r\n'\".,;:")
+        cleaned = re.sub(
+            r"^(?:from|to|от|към|за)\s+",
+            "",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
         cleaned = re.sub(r"^(?:the|държава)\s+", "", cleaned, flags=re.IGNORECASE)
         return cleaned or value.strip()
 
@@ -1028,7 +1641,7 @@ class OriginConversationHandler:
             partner_country=ctx.source_country or ctx.target_market or "",
             agreement_slug=ctx.trade_agreement,
             proof_of_origin_available=ctx.proof_of_origin_available,
-            proof_of_origin_type=None,  # Could be extended
+            proof_of_origin_type=ctx.proof_of_origin_type,
             manufacturing_description=ctx.manufacturing_location,
             bom_provided={"bom": ctx.bill_of_materials}
             if ctx.bill_of_materials
@@ -1037,6 +1650,7 @@ class OriginConversationHandler:
             exw_price=ctx.exw_price,
             consult_if_no_proof=ctx.consult_if_no_proof,
             direct_transport=ctx.direct_transport,  # MVP-205
+            evidence=ctx.origin_evidence,
             language=session.language,  # ORIG-018: Pass session language
         ).to_request()
 
@@ -1075,39 +1689,28 @@ class OriginConversationHandler:
             case "proof_required":
                 session.origin_substage = OriginSubStage.ASK_PROOF
                 prompt = self._build_proof_question(result, session.language)
-                return AssistantResponse(
-                    stage=SessionStage.ORIGIN,
-                    message="",
-                    classification=session.classification,
-                    ecj_rulings=session.ecj_rulings,
-                    origin=session.origin,
-                    needs_input=True,
-                    input_prompt=prompt,
+                return self._origin_input_response(
+                    session,
+                    prompt,
+                    next_field="proof_of_origin_available",
                 )
 
             case "consult_offered":
                 session.origin_substage = OriginSubStage.ASK_CONSULT
                 prompt = self._build_consult_question(result, session.language)
-                return AssistantResponse(
-                    stage=SessionStage.ORIGIN,
-                    message="",
-                    classification=session.classification,
-                    ecj_rulings=session.ecj_rulings,
-                    origin=session.origin,
-                    needs_input=True,
-                    input_prompt=prompt,
+                return self._origin_input_response(
+                    session,
+                    prompt,
+                    next_field="consult_if_no_proof",
                 )
 
             case "direct_transport_required":
                 session.origin_substage = OriginSubStage.ASK_DIRECT_TRANSPORT
-                return AssistantResponse(
-                    stage=SessionStage.ORIGIN,
-                    message="",
-                    classification=session.classification,
-                    ecj_rulings=session.ecj_rulings,
-                    origin=session.origin,
-                    needs_input=True,
-                    input_prompt=result.next_question or "Did the goods travel directly from the partner country to the EU?",
+                return self._origin_input_response(
+                    session,
+                    result.next_question
+                    or "Did the goods travel directly from the partner country to the EU?",
+                    next_field="direct_transport",
                 )
 
             case (
@@ -1179,11 +1782,20 @@ class OriginConversationHandler:
         origin.required_evidence = list(result.required_evidence)
         origin.legal_basis = list(result.legal_basis)
 
+        if self._origin_evidence_bundle_has_content(ctx.origin_evidence):
+            origin.evidence = ctx.origin_evidence.model_copy(deep=True)
+
         if ctx.direct_transport is None:
             return
 
         if origin.evidence is None:
             origin.evidence = OriginEvidenceBundle()
+
+        if (
+            origin.evidence.direct_transport is not None
+            and origin.evidence.direct_transport.status == "present"
+        ):
+            return
 
         confirmed = bool(ctx.direct_transport)
         origin.evidence.direct_transport = OriginEvidence(
@@ -1195,6 +1807,21 @@ class OriginConversationHandler:
                 if confirmed
                 else "Direct transport was not confirmed; non-manipulation evidence may be required."
             ),
+        )
+
+    def _origin_evidence_bundle_has_content(
+        self,
+        evidence: OriginEvidenceBundle,
+    ) -> bool:
+        """Return whether an origin evidence bundle carries supplied evidence."""
+
+        return bool(
+            evidence.proofs
+            or evidence.supplier_declarations
+            or evidence.bom_components
+            or evidence.manufacturing_notes
+            or evidence.direct_transport is not None
+            or evidence.missing_evidence
         )
 
     def _handle_requires_more_info(
@@ -1229,10 +1856,59 @@ class OriginConversationHandler:
         elif next_field in {"direct_transport", "direct_transport_or_non_manipulation"}:
             session.origin_substage = OriginSubStage.ASK_DIRECT_TRANSPORT
             prompt = result.next_question or "Did the goods travel directly from the partner country to the EU?"
+        elif next_field == "origin_evidence":
+            session.origin_substage = OriginSubStage.ASK_BOM
+            prompt = result.next_question or (
+                "Provide the missing origin evidence before claiming preferential treatment."
+            )
         else:
             # Default to BOM if unknown
             session.origin_substage = OriginSubStage.ASK_BOM
             prompt = result.next_question or "Please provide additional information."
+
+        return self._origin_input_response(
+            session,
+            prompt,
+            next_field=next_field,
+        )
+
+    def _origin_input_response(
+        self,
+        session: SessionState,
+        prompt: str,
+        *,
+        next_field: str | None,
+    ) -> AssistantResponse:
+        """Return an Origin input prompt with same-field loop protection."""
+
+        prompt = self._with_initial_origin_answer_guidance(
+            next_field,
+            prompt,
+            session.language,
+        )
+        ctx = session.conversation_context
+        if next_field:
+            if (
+                ctx.origin_last_prompt_field == next_field
+                and ctx.origin_last_prompt_text == prompt
+            ):
+                ctx.origin_repeat_count += 1
+            else:
+                ctx.origin_last_prompt_field = next_field
+                ctx.origin_last_prompt_text = prompt
+                ctx.origin_repeat_count = 0
+
+        if ctx.origin_repeat_count == 1:
+            prompt = self._clarify_repeated_origin_prompt(
+                next_field,
+                prompt,
+                session.language,
+            )
+        elif ctx.origin_repeat_count >= 2:
+            return self._complete_without_more_origin_info(
+                session,
+                session.origin_substage or OriginSubStage.ASK_BOM,
+            )
 
         return AssistantResponse(
             stage=SessionStage.ORIGIN,
@@ -1242,7 +1918,128 @@ class OriginConversationHandler:
             origin=session.origin,
             needs_input=True,
             input_prompt=prompt,
+            origin_assumptions=self._origin_assumption_lines(session),
         )
+
+    def _clarify_repeated_origin_prompt(
+        self,
+        next_field: str | None,
+        prompt: str,
+        language: str | None,
+    ) -> str:
+        """Return a clearer prompt when the same origin field repeats."""
+
+        if next_field in {"direct_transport", "direct_transport_or_non_manipulation"}:
+            if language == "bg":
+                return (
+                    f"{prompt}\n\n"
+                    "Все още ми трябва един от тези отговори за транспорта, "
+                    "за да продължа."
+                )
+            return (
+                f"{prompt}\n\n"
+                "I still need one of those transport answers before I can continue."
+            )
+        if next_field == "proof_of_origin_available":
+            if language == "bg":
+                return (
+                    f"{prompt}\n\n"
+                    "Все още ми трябва отговор да/не за доказателството или качен "
+                    "документ за доказателство."
+                )
+            return (
+                f"{prompt}\n\n"
+                "I still need a yes/no proof answer or a proof document upload."
+            )
+        if next_field == "origin_evidence":
+            if language == "bg":
+                return (
+                    f"{prompt}\n\n"
+                    "Все още ми трябва един релевантен документ за произход или ясно "
+                    "потвърждение, че няма повече доказателства за произход."
+                )
+            return (
+                f"{prompt}\n\n"
+                "I still need one relevant origin evidence document or a clear note "
+                "that no more origin evidence is available."
+            )
+        if language == "bg":
+            return (
+                f"{prompt}\n\n"
+                "Ако тази информация не е налична, кажете, че няма повече доказателства "
+                "за произход и временно ще маркирам преференцията като неподкрепена."
+            )
+        return (
+            f"{prompt}\n\n"
+            "If this information is not available, say that no more origin evidence "
+            "is available and I will mark preference as unsupported for now."
+        )
+
+    def _with_initial_origin_answer_guidance(
+        self,
+        next_field: str | None,
+        prompt: str,
+        language: str | None,
+    ) -> str:
+        """Append answer-format guidance to the first prompt for constrained fields."""
+
+        normalized_prompt = self._normalize_origin_intent(prompt)
+        if next_field in {"direct_transport", "direct_transport_or_non_manipulation"}:
+            if "yes direct transport" in normalized_prompt and "no via transit" in normalized_prompt:
+                return prompt
+            if language == "bg":
+                return (
+                    f"{prompt}\n\n"
+                    "Моля, отговорете с едно от следните: **да/директен транспорт**, "
+                    "**не/през транзит**, или опишете доказателството за неманипулация, "
+                    "например товарителница за целия маршрут или удостоверение за "
+                    "митнически контрол."
+                )
+            return (
+                f"{prompt}\n\n"
+                "Please answer with one of: **yes/direct transport**, "
+                "**no/via transit**, or describe the non-manipulation evidence "
+                "such as a through bill of lading or customs-control certificate."
+            )
+        if next_field == "proof_of_origin_available":
+            if "upload the proof document" in normalized_prompt:
+                return prompt
+            if language == "bg":
+                return (
+                    f"{prompt}\n\n"
+                    "Моля, отговорете **да**, ако има валидно доказателство, **не**, "
+                    "ако няма, или качете документа за доказателство за извличане."
+                )
+            return (
+                f"{prompt}\n\n"
+                "Please answer **yes** if a valid proof exists, **no** if it does not, "
+                "or upload the proof document for extraction."
+            )
+        if next_field == "origin_evidence":
+            if "supplier declaration" in normalized_prompt and "transport" in normalized_prompt:
+                return prompt
+            if language == "bg":
+                return (
+                    f"{prompt}\n\n"
+                    "Можете да качите доказателство за произход, декларация от доставчик, "
+                    "BOM/списък на материалите, производствена декларация или "
+                    "транспортен/неманипулационен документ, или да кажете, че няма "
+                    "повече доказателства за произход."
+                )
+            return (
+                f"{prompt}\n\n"
+                "You can upload the proof, supplier declaration, BOM, production statement, "
+                "or transport/non-manipulation document, or say that no more origin evidence "
+                "is available."
+            )
+        return prompt
+
+    def _reset_origin_prompt_loop(self, ctx) -> None:
+        """Clear same-field Origin prompt loop tracking after state changes."""
+
+        ctx.origin_last_prompt_field = None
+        ctx.origin_last_prompt_text = None
+        ctx.origin_repeat_count = 0
 
     def _build_target_market_question(self, language: str) -> str:
         """Build initial question for trade direction and target market."""

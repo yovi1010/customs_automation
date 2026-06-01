@@ -2866,10 +2866,92 @@ def ClassificationState(data, include_header: bool = True):
     )
 
 
+def _PendingOriginState(data, include_header: bool = True):
+    """Render an in-progress Origin panel from pending prompts or evidence drafts."""
+
+    draft = _as_dict(data.get("origin_evidence_draft"))
+    assumptions = [
+        str(item).strip()
+        for item in _as_list(data.get("origin_assumptions"))
+        if str(item).strip()
+    ]
+    prompt = str(data.get("input_prompt") or "").strip()
+    summary_lines = [
+        str(item).strip()
+        for item in _as_list((draft or {}).get("summary_lines"))
+        if str(item).strip()
+    ]
+    warnings = [
+        str(item).strip()
+        for item in _as_list((draft or {}).get("warnings"))
+        if str(item).strip()
+    ]
+    filenames = [
+        str(item).strip()
+        for item in _as_list((draft or {}).get("filenames"))
+        if str(item).strip()
+    ]
+
+    if not (draft or assumptions or prompt):
+        return EmptyPanelContent("origin", include_header=include_header)
+
+    return Div(
+        PanelHeader("origin") if include_header else None,
+        Div(
+            Div(
+                Div(t("panel.origin_in_progress"), cls="vibe-origin-badge vibe-origin-unknown"),
+                cls="mb-4",
+            ),
+            Div(
+                H6(t("panel.current_assumptions"), cls="font-semibold text-sm mb-2"),
+                Ul(
+                    *[Li(line) for line in assumptions],
+                    cls="vibe-origin-pending-list",
+                )
+                if assumptions
+                else P(t("panel.no_origin_assumptions"), cls="small text-muted mb-0"),
+                cls="vibe-origin-pending-card",
+            ),
+            Div(
+                H6(t("panel.pending_question"), cls="font-semibold text-sm mb-2"),
+                P(
+                    prompt or t("panel.origin_continue_chat"),
+                    cls="small text-slate-700 mb-0",
+                ),
+                cls="vibe-origin-pending-card",
+            )
+            if prompt
+            else None,
+            Div(
+                H6(t("panel.uploaded_evidence_draft"), cls="font-semibold text-sm mb-2"),
+                P(", ".join(filenames), cls="small text-muted mb-2") if filenames else None,
+                Ul(
+                    *[Li(line) for line in summary_lines],
+                    cls="vibe-origin-pending-list",
+                )
+                if summary_lines
+                else P(t("panel.no_origin_facts_extracted"), cls="small text-muted mb-0"),
+                Div(
+                    H6(t("panel.review_notes"), cls="font-semibold text-sm mt-3 mb-2"),
+                    Ul(*[Li(warning) for warning in warnings], cls="vibe-origin-pending-list"),
+                )
+                if warnings
+                else None,
+                cls="vibe-origin-pending-card",
+            )
+            if draft
+            else None,
+            cls="vibe-result-inner animate-in",
+        ),
+        id="result-content",
+        cls="vibe-panel-content",
+    )
+
+
 def OriginState(data, include_header: bool = True):
     o = data.get("origin")
     if not o:
-        return EmptyPanelContent("origin")
+        return _PendingOriginState(data, include_header=include_header)
 
     model_id = o.get("model_id", "") or ""
     taric_version = o.get("taric_version", "") or ""
@@ -3122,22 +3204,22 @@ def render_chat_page(session_id: str = ""):
                         style="display:none;",
                     ),
                     Div(
-                        # Hidden File Input — accepts images only, multiple, no auto-upload
+                        # Hidden File Input
                         Input(
                             type="file",
                             id="chat-file-input",
                             name="files",
-                            accept="image/*",
+                            accept="image/*,.pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                             multiple=True,
                             style="display: none;",
                             onchange="vibeAddFiles(this.files)",
                         ),
-                        # Image Upload Button
                         Button(
-                            I(cls="bi bi-image"),
+                            I(cls="bi bi-paperclip"),
                             cls="vibe-input-action",
                             onclick="document.getElementById('chat-file-input').click()",
                             type="button",
+                            title="Attach evidence",
                         ),
                         # Active tab tracker (hidden — submitted with each message)
                         Input(
@@ -3229,11 +3311,23 @@ def render_chat_page(session_id: str = ""):
             function vibeAddFiles(fileList) {
                 var maxCount = 5;
                 var errEl = document.getElementById('attachment-error');
+                var activeTabEl = document.getElementById('active-tab');
+                var activeTab = activeTabEl ? activeTabEl.value : 'classification';
                 for (var i = 0; i < fileList.length; i++) {
-                    if (!fileList[i].type.startsWith('image/')) continue;
+                    if (!vibeAttachmentAllowed(fileList[i], activeTab)) {
+                        if (errEl) {
+                            errEl.textContent = activeTab === 'origin'
+                                ? 'Origin evidence accepts PDF, DOCX, PNG, JPG, or JPEG files.'
+                                : 'Classification chat accepts image uploads only.';
+                            errEl.style.display = '';
+                        }
+                        continue;
+                    }
                     if (window._vibeAttachments.length >= maxCount) {
-                        errEl.textContent = 'Maximum number of images is ' + maxCount + '.';
-                        errEl.style.display = '';
+                        if (errEl) {
+                            errEl.textContent = 'Maximum number of attachments is ' + maxCount + '.';
+                            errEl.style.display = '';
+                        }
                         break;
                     }
                     window._vibeAttachments.push(fileList[i]);
@@ -3241,6 +3335,40 @@ def render_chat_page(session_id: str = ""):
                 var fileInput = document.getElementById('chat-file-input');
                 if (fileInput) fileInput.value = '';
                 vibeRenderAttachments();
+            }
+
+            function vibeAttachmentAllowed(file, activeTab) {
+                var name = (file.name || '').toLowerCase();
+                var type = file.type || '';
+                var isImage = type.indexOf('image/') === 0;
+                if (activeTab === 'classification') return isImage;
+                if (activeTab === 'origin') {
+                    var supportedOriginImage = name.endsWith('.png')
+                        || name.endsWith('.jpg')
+                        || name.endsWith('.jpeg');
+                    return isImage
+                        && supportedOriginImage
+                        || type === 'application/pdf'
+                        || type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+                        || name.endsWith('.pdf')
+                        || name.endsWith('.docx');
+                }
+                return false;
+            }
+
+            function vibeRefreshAttachmentMode(tabKey) {
+                var fileInput = document.getElementById('chat-file-input');
+                if (fileInput) {
+                    fileInput.accept = tabKey === 'origin'
+                        ? 'image/*,.pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+                        : 'image/*';
+                }
+                if (window._vibeAttachments && window._vibeAttachments.length) {
+                    window._vibeAttachments = window._vibeAttachments.filter(function(file) {
+                        return vibeAttachmentAllowed(file, tabKey);
+                    });
+                    vibeRenderAttachments();
+                }
             }
 
             function vibeRemoveFile(index) {
@@ -3262,10 +3390,18 @@ def render_chat_page(session_id: str = ""):
                 window._vibeAttachments.forEach(function(file, idx) {
                     var thumb = document.createElement('div');
                     thumb.className = 'vibe-attachment-thumb';
-                    var img = document.createElement('img');
-                    img.src = URL.createObjectURL(file);
-                    img.className = 'vibe-attachment-img';
-                    img.onload = function() { URL.revokeObjectURL(img.src); };
+                    var isImage = (file.type || '').indexOf('image/') === 0;
+                    var preview;
+                    if (isImage) {
+                        preview = document.createElement('img');
+                        preview.src = URL.createObjectURL(file);
+                        preview.className = 'vibe-attachment-img';
+                        preview.onload = function() { URL.revokeObjectURL(preview.src); };
+                    } else {
+                        preview = document.createElement('div');
+                        preview.className = 'vibe-attachment-file';
+                        preview.innerHTML = '<i class="bi bi-file-earmark-text"></i>';
+                    }
                     var close = document.createElement('button');
                     close.className = 'vibe-attachment-remove';
                     close.innerHTML = '&times;';
@@ -3274,7 +3410,7 @@ def render_chat_page(session_id: str = ""):
                     var label = document.createElement('span');
                     label.className = 'vibe-attachment-name';
                     label.textContent = file.name.length > 18 ? file.name.substring(0, 15) + '...' : file.name;
-                    thumb.appendChild(img);
+                    thumb.appendChild(preview);
                     thumb.appendChild(close);
                     thumb.appendChild(label);
                     container.appendChild(thumb);
@@ -3397,6 +3533,7 @@ def render_chat_page(session_id: str = ""):
                 if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;
                 vibeUpdateMobileResultsTrigger();
                 vibeAutosizeInput();
+                vibeRefreshAttachmentMode('classification');
             })();
 
             document.body.addEventListener('htmx:oobBeforeSwap', function(evt) {
@@ -3557,6 +3694,7 @@ def render_chat_page(session_id: str = ""):
                 if (inp) inp.value = tabKey;
                 var userInp = document.getElementById('user-input');
                 if (userInp) userInp.placeholder = placeholder;
+                vibeRefreshAttachmentMode(tabKey);
 
                 // Read classification data from the result panel's data attributes
                 var taricCode = null, taricDesc = '';

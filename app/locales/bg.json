@@ -128,7 +128,15 @@
         "awaiting_results": "Очакват се данни. Започнете чат, за да генерирате резултати за {tab_name}.",
         "valuation_method_label": "Метод за оценка",
         "final_customs_value": "Окончателна митническа стойност (EUR)",
-        "audit_trail": "Одитна следа: Стъпки на изчисление"
+        "audit_trail": "Одитна следа: Стъпки на изчисление",
+        "origin_in_progress": "Произходът е в процес",
+        "current_assumptions": "Текущи допускания",
+        "no_origin_assumptions": "Все още няма потвърдени допускания за произход.",
+        "pending_question": "Чакащ въпрос",
+        "origin_continue_chat": "Продължете чата за произход, за да завършите оценката.",
+        "uploaded_evidence_draft": "Чернова от качено доказателство",
+        "no_origin_facts_extracted": "Не бяха извлечени структурирани факти за произход.",
+        "review_notes": "Бележки за преглед"
     },
     "upload": {
         "drag_drop": "Плъзнете и пуснете фактури",

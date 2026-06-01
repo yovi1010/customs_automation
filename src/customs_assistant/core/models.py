@@ -730,6 +730,58 @@ class OriginEvidenceBundle(BaseModel):
     review_required: bool = False
 
 
+class OriginEvidenceDraft(BaseModel):
+    """Reviewable origin facts extracted from an uploaded evidence document.
+
+    Args:
+        filenames: Uploaded source filenames represented by this draft.
+        summary_lines: Short user-facing summary of extracted evidence.
+        claimed_origin_country: Claimed preferential origin country, if found.
+        proof_type: Proof-of-origin type, if detected.
+        supplier_declaration_present: Whether supplier declaration wording was found.
+        bom_components: BOM/component snippets found in the document.
+        direct_transport_evidence: Transport or non-manipulation evidence snippets.
+        warnings: Extraction warnings that require user review.
+        extracted_text_chars: Number of text characters extracted from documents.
+
+    Returns:
+        A pending origin evidence summary that must be confirmed before use.
+
+    Raises:
+        pydantic.ValidationError: If field types are invalid.
+    """
+
+    filenames: list[str] = Field(default_factory=list)
+    summary_lines: list[str] = Field(default_factory=list)
+    claimed_origin_country: str | None = None
+    proof_type: str | None = None
+    supplier_declaration_present: bool = False
+    bom_components: list[str] = Field(default_factory=list)
+    direct_transport_evidence: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    extracted_text_chars: int = Field(default=0, ge=0)
+
+
+class PendingOriginEvidence(BaseModel):
+    """Origin evidence upload waiting for explicit user confirmation.
+
+    Args:
+        draft: User-facing extracted evidence summary.
+        evidence: Structured evidence bundle to merge after confirmation.
+        source_text: Extracted text excerpt used for audit and fallback parsing.
+
+    Returns:
+        Pending upload state stored on a chat session.
+
+    Raises:
+        pydantic.ValidationError: If nested evidence models are invalid.
+    """
+
+    draft: OriginEvidenceDraft
+    evidence: OriginEvidenceBundle = Field(default_factory=OriginEvidenceBundle)
+    source_text: str = ""
+
+
 class OriginEvidenceChecklistViewItem(BaseModel):
     """UI-safe origin evidence checklist item.
 
@@ -2836,10 +2888,15 @@ class ConversationContext(BaseModel):
     # ORIG-012: Trade direction and accumulated origin data
     trade_direction: Literal["import", "export"] | None = None
     proof_of_origin_available: bool | None = None
+    proof_of_origin_type: str | None = None
     consult_if_no_proof: bool | None = None
     direct_transport: bool | None = None  # MVP-205: Direct transport from partner country to EU
+    origin_evidence: OriginEvidenceBundle = Field(default_factory=OriginEvidenceBundle)
     input_hs_codes: list[str] | None = None
     exw_price: Decimal | None = None
+    origin_last_prompt_field: str | None = None
+    origin_last_prompt_text: str | None = None
+    origin_repeat_count: int = 0
 
     # Valuation context
     invoice_value: float | None = None
@@ -2888,6 +2945,7 @@ class SessionState(BaseModel):
     last_revision_outcome: RevisionOutcome | None = None
     stale_domains: list[RevisionDomain] = Field(default_factory=list)
     pending_classification_revision: PendingClassificationRevision | None = None
+    pending_origin_evidence: PendingOriginEvidence | None = None
 
 
 # ============================================================================
@@ -2912,6 +2970,8 @@ class AssistantResponse(BaseModel):
     stale_domains: list[RevisionDomain] = Field(default_factory=list)
     classification_turn_intent: ClassificationTurnIntent | None = None
     suggested_actions: list[SuggestedAction] = Field(default_factory=list)
+    origin_evidence_draft: OriginEvidenceDraft | None = None
+    origin_assumptions: list[str] = Field(default_factory=list)
 
 
 # Resolve forward references — DutyExpression is defined in core.duty_expression
