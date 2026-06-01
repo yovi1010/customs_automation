@@ -17,6 +17,7 @@ from customs_assistant.core.config import get_config, get_origin_config
 from customs_assistant.core.content import ContentBundleNotFoundError, ContentRepository
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import get_llm_provider
+from customs_assistant.core.localization import localized_message
 from customs_assistant.core.models import (
     AgreementCoverageReport,
     ArticleSource,
@@ -2088,15 +2089,16 @@ class OriginEngine:
             )
         except Exception as e:
             logger.warning("Non-preferential origin assessment failed: %s", e)
+            language = request.language or "en"
             return NonPreferentialResult(
                 origin_country="undetermined",
                 origin_country_name="Undetermined",
-                rule_applied="Art. 60 — assessment failed",
-                processing_assessment="LLM call failed",
+                rule_applied=localized_message("origin.llm_failed_rule", language),
+                processing_assessment=localized_message("origin.llm_failed_processing", language),
                 is_substantial=False,
                 confidence="low",
-                confidence_reasoning=f"Assessment failed: {e}",
-                explanation="Non-preferential origin could not be determined due to a technical error.",
+                confidence_reasoning=f"{localized_message('origin.llm_failed_processing', language)}: {e}",
+                explanation=localized_message("origin.failure_fallback", language),
                 art_61_check="",
             )
 

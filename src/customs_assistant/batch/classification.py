@@ -6,6 +6,7 @@ from customs_assistant.batch.models import BatchJob, ConfidenceLevel, ItemStatus
 from customs_assistant.batch.origin import OriginBatchProcessor, build_ocr_fields_from_context
 from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.llm_providers import get_llm_provider
+from customs_assistant.core.localization import localized_message
 from customs_assistant.core.models import Item
 from customs_assistant.core.session import CustomsAssistant
 from customs_assistant.core.utils import retry_async
@@ -225,7 +226,7 @@ class BatchClassifier:
                 f"Item {item.line_number}: No HS code available for origin check — skipped"
             )
             item.origin_confidence = ConfidenceLevel.LOW
-            item.origin_reasoning = "Origin could not be determined: HS code classification failed. Please provide more details and reclassify."
+            item.origin_reasoning = localized_message("origin.no_hs_fallback", lang)
         else:
             # Default trade_direction to "import" if not set
             if job is None:
@@ -307,7 +308,11 @@ class BatchClassifier:
         except Exception as e:
             logger.error(f"Item {item.line_number}: Origin batch processing failed: {e}")
             item.origin_confidence = ConfidenceLevel.LOW
-            item.origin_reasoning = f"Origin determination failed: {e}"
+            item.origin_reasoning = localized_message(
+                "origin.batch_failure",
+                lang,
+                error=str(e),
+            )
             item.origin_flow_status = "error"
             return item
 

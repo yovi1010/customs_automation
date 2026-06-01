@@ -33,7 +33,7 @@ from customs_assistant.core.models import (
 )
 from customs_assistant.core.fact_builders import OriginCanonicalFacts, ValuationCanonicalFacts
 from customs_assistant.core.llm_providers import get_llm_provider
-from customs_assistant.core.localization import prompt_response_instruction
+from customs_assistant.core.localization import localized_message, prompt_response_instruction
 from customs_assistant.core.services import OriginService, ValuationService
 from customs_assistant.valuation.cascade_review import attach_valuation_cascade_review
 from customs_assistant.valuation.models import TransferPricingRequiredError, ValuationInput
@@ -2122,24 +2122,35 @@ class ConversationHandler:
 
         result = session.classification
         if result is None:
-            return "I need a classification result before I can explain or compare it."
+            return localized_message(
+                "classification.deterministic_followup_missing_result",
+                session.language,
+            )
         if turn_intent.turn_type == "unsupported_other":
-            return "What product fact or classification question should I focus on?"
+            return localized_message(
+                "classification.deterministic_followup_unsupported",
+                session.language,
+            )
         if turn_intent.turn_type == "comparison_question" and lookup_evidence:
             compared = "\n".join(f"- {line}" for line in lookup_evidence)
-            return (
-                f"The current result is {result.taric_code_formatted}: "
-                f"{result.description}.\n\nComparison evidence I found:\n{compared}"
+            return localized_message(
+                "classification.deterministic_followup_comparison_with_evidence",
+                session.language,
+                code=result.taric_code_formatted,
+                description=result.description,
+                evidence=compared,
             )
         if turn_intent.turn_type == "comparison_question":
-            return (
-                "I do not have authoritative evidence for that comparison code in the "
-                "current context. Share the code description or a product distinction "
-                "and I can compare it safely."
+            return localized_message(
+                "classification.deterministic_followup_no_comparison_evidence",
+                session.language,
             )
-        return (
-            f"The current result is {result.taric_code_formatted}: {result.description}. "
-            f"The recorded reasoning is: {result.reasoning}"
+        return localized_message(
+            "classification.deterministic_followup_current_result",
+            session.language,
+            code=result.taric_code_formatted,
+            description=result.description,
+            reasoning=result.reasoning,
         )
 
     def _allowed_classification_claim_text(
@@ -2175,7 +2186,10 @@ class ConversationHandler:
             lookup_evidence,
         )
         evidence_lower = evidence.casefold()
-        replacement = "I don't have authoritative data for that from the current evidence"
+        replacement = localized_message(
+            "classification.unsupported_claim_replacement",
+            session.language,
+        )
         stripped = 0
 
         def replace_if_unsupported(match: re.Match[str]) -> str:

@@ -806,7 +806,7 @@ def create_header(show_back: bool = False, show_new_session: bool = True):
                 # Back button (chat page only)
                 A(
                     I(cls="bi bi-arrow-left me-1"),
-                    "Back",
+                    t("btn.back"),
                     href="/",
                     cls="vibe-header-back-btn me-3",
                 )
@@ -869,7 +869,7 @@ def create_header(show_back: bool = False, show_new_session: bool = True):
                                 cls="btn-new-session",
                                 hx_post="/session/clear",
                                 hx_target="body",
-                                hx_confirm="Are you sure you want to clear your current progress and start a new session?",
+                                hx_confirm=t("header.clear_session_confirm"),
                             ),
                             cls="nav-item d-flex align-items-center",
                         )
@@ -970,7 +970,7 @@ async def post(request, session):
     comment = form.get("comment", "")
 
     if not decision_id or sentiment not in ("up", "down"):
-        return PlainTextResponse("Invalid feedback data", status_code=400)
+        return PlainTextResponse(t("feedback.invalid_data"), status_code=400)
 
     session_id = session.get("session_id", "") or str(uuid.uuid4())
     insert_feedback(
@@ -1152,7 +1152,7 @@ async def get(msg_id: int, session):
         # Find the placeholder message
         placeholder_msg = messages.get(msg_id)
         if not placeholder_msg:
-            return "Message not found"
+            return t("chat.missing_message")
 
         # Get the user message that created this placeholder, scoped to this session.
         # The placeholder is inserted immediately after its user message, so use the
@@ -1168,7 +1168,7 @@ async def get(msg_id: int, session):
             return ChatMessage(
                 {
                     "role": "assistant",
-                    "content": "Error: No user message found to process.",
+                    "content": t("chat.missing_user_message"),
                 }
             )
 
@@ -2246,7 +2246,7 @@ async def post(request, session):
         session_id = session.get("session_id") or ""
         files = list(get_session_batch_files(session_id))
         if not files:
-            return "No files in queue"
+            return t("batch.empty_queue")
 
         primary_file = next((f for f in files if f["is_primary"]), files[0])
 
@@ -2290,7 +2290,7 @@ async def get(session):
     session_id = session.get("session_id") or ""
     files = list(get_session_batch_files(session_id))
     if not files:
-        return "No files in queue"
+        return t("batch.empty_queue")
     primary_file = next((f for f in files if f["is_primary"]), files[0])
 
     # Extract text using actual Mistral Vision/OCR API and classify page groups.
