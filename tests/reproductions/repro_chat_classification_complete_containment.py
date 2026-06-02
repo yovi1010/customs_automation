@@ -44,7 +44,7 @@ def _css_block(css: str, selector: str) -> str:
 
 
 def test_classification_complete_block_has_surface_wrapper() -> None:
-    """The whole classification-complete block should be one contained surface."""
+    """The classification-complete block should stay contained without quick replies."""
     html = to_xml(
         ChatMessage(
             {
@@ -64,7 +64,7 @@ def test_classification_complete_block_has_surface_wrapper() -> None:
 
     surface_index = html.index("vibe-classification-complete-surface")
     assert surface_index < html.index("vibe-taric-chat-card")
-    assert surface_index < html.index("vibe-suggested-action")
+    assert "vibe-suggested-action" not in html
     assert "bi-check-circle-fill" in html
 
 

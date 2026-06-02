@@ -146,7 +146,7 @@ async def test_denmark_to_turkey_correction_updates_partner_and_clears_stale_val
 
 @pytest.mark.asyncio
 async def test_japan_transit_answer_sets_direct_transport_false_once() -> None:
-    """Transit wording should set direct_transport=False and ask for evidence."""
+    """Transit wording should set direct_transport=False and offer finalization."""
 
     engine = MagicMock()
     engine.determine_origin = AsyncMock(
@@ -172,7 +172,11 @@ async def test_japan_transit_answer_sets_direct_transport_false_once() -> None:
     request = engine.determine_origin.await_args.args[0]
     assert request.direct_transport is False
     assert session.conversation_context.direct_transport is False
-    assert "non-manipulation" in (response.input_prompt or "").lower()
+    assert session.origin_substage == OriginSubStage.CONFIRM_NON_PREFERENTIAL
+    assert response.origin is not None
+    assert response.origin.status == "likely_does_not_qualify"
+    assert "cannot claim preferential origin" in response.message
+    assert "Shall I finalize" in (response.input_prompt or "")
 
 
 @pytest.mark.asyncio
@@ -221,7 +225,11 @@ def test_first_proof_prompt_includes_answer_format_guidance() -> None:
     )
 
     prompt = response.input_prompt or ""
-    assert "Do you have any of these proofs of origin available" in prompt
+    assert "I've identified **CETA (EU-Canada)** for this route." in prompt
+    assert "Do you have Origin Declaration or Statement on Invoice available" in prompt
+    assert "Accepted proofs" not in prompt
+    assert "origin_declaration" not in prompt
+    assert "statement_on_invoice" not in prompt
     assert "Please answer" in prompt
     assert "upload the proof document" in prompt
 
@@ -245,6 +253,10 @@ def test_bulgarian_first_proof_prompt_includes_translated_guidance() -> None:
 
     prompt = response.input_prompt or ""
     assert "Разполагате ли" in prompt
+    assert "Декларация за произход" in prompt
+    assert "Декларация върху фактура" in prompt
+    assert "origin_declaration" not in prompt
+    assert "statement_on_invoice" not in prompt
     assert "Моля, отговорете" in prompt
     assert "качете документа" in prompt
     assert "Please answer" not in prompt

@@ -1044,54 +1044,147 @@ a.navbar-brand-custom {
 }
 
 .vibe-bubble {
+    --vibe-bubble-padding-token: 1rem !important;
     padding: 16px !important;
     border-radius: var(--radius-lg) !important;
     font-size: 14px !important;
     line-height: 1.5 !important;
 }
 
+.vibe-bubble h2 {
+    font-size: 16px !important;
+    font-weight: 600 !important;
+    color: #0F172A !important;
+    letter-spacing: -0.01em !important;
+    line-height: 1.5 !important;
+    margin: 0 0 8px 0 !important;
+}
+
+.vibe-bubble h3 {
+    font-size: 16px !important;
+    font-weight: 600 !important;
+    color: #0F172A !important;
+    letter-spacing: -0.01em !important;
+    line-height: 1.5 !important;
+    margin: 0 0 8px 0 !important;
+}
+
+.vibe-bubble p {
+    margin: 0 0 8px 0 !important;
+}
+
+.vibe-bubble p:last-child,
+.vibe-bubble ul:last-child {
+    margin-bottom: 0 !important;
+}
+
+.vibe-bubble ul {
+    margin: 0 0 8px 18px !important;
+    padding: 0 !important;
+}
+
 .vibe-assistant-bubble {
+    --vibe-bubble-padding-token: 1rem !important;
     background-color: #FFFFFF !important;
     border: 1px solid #E2E8F0 !important;
     border-radius: 8px !important;
     color: var(--vibe-slate-700) !important;
-    max-width: 75% !important;
+    max-width: 85% !important;
     padding: 16px !important;
     text-align: left !important;
 }
 
 .vibe-user-bubble {
+    --vibe-bubble-padding-token: 1rem !important;
     background-color: #2563EB !important;
     color: #FFFFFF !important;
     border-radius: 8px !important;
     padding: 16px !important;
-    max-width: 75% !important;
+    max-width: 85% !important;
+}
+
+.vibe-attachment-list {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 8px !important;
+}
+
+.vibe-attachment-card {
+    align-items: center !important;
+    background: #FFFFFF !important;
+    border: 1px solid #2563EB !important;
+    border-radius: 6px !important;
+    color: #0F172A !important;
+    display: flex !important;
+    gap: 8px !important;
+    max-width: 100% !important;
+    padding: 8px 12px !important;
+}
+
+.vibe-attachment-icon {
+    color: #2563EB !important;
+    flex-shrink: 0 !important;
+    font-size: 14px !important;
+}
+
+.vibe-attachment-name {
+    color: #0F172A !important;
+    font-size: 14px !important;
+    font-weight: 500 !important;
+    line-height: 1.4 !important;
+    overflow-wrap: anywhere !important;
+}
+
+.vibe-attachment-meta {
+    color: #64748B !important;
+    flex-shrink: 0 !important;
+    font-size: 12px !important;
+    font-weight: 500 !important;
+    line-height: 1.4 !important;
+    text-transform: uppercase !important;
 }
 
 .vibe-suggested-actions {
     display: flex !important;
-    flex-wrap: nowrap !important;
+    flex-wrap: wrap !important;
     gap: 8px !important;
     margin-top: 0 !important;
     max-width: none !important;
 }
 
+.vibe-quick-reply-dock {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+    margin: 0 0 8px 0 !important;
+}
+
+.vibe-quick-reply-dock:empty {
+    display: none !important;
+}
+
 .vibe-suggested-action {
     background: #FFFFFF !important;
-    border: 1px solid #E2E8F0 !important;
-    border-radius: 6px !important;
-    color: #334155 !important;
+    border: 1px solid #CBD5E1 !important;
+    border-radius: 999px !important;
+    color: #2563EB !important;
     cursor: pointer !important;
-    font-size: 14px !important;
-    font-weight: 600 !important;
+    font-size: 13px !important;
+    font-weight: 500 !important;
     line-height: 1.4 !important;
-    padding: 8px 16px !important;
+    padding: 6px 16px !important;
+    transition: all 0.2s ease !important;
 }
 
 .vibe-suggested-action:hover {
-    background: #F8FAFC !important;
-    border-color: #CBD5E1 !important;
-    color: #0F172A !important;
+    background: #EFF6FF !important;
+    border-color: #2563EB !important;
+    color: #2563EB !important;
+}
+
+.vibe-suggested-action:disabled {
+    opacity: 0.5 !important;
+    cursor: not-allowed !important;
 }
 
 .vibe-carryover-bubble {
@@ -1302,7 +1395,7 @@ a.navbar-brand-custom {
     background-color: var(--vibe-rose-700) !important;
 }
 
-.vibe-attachment-name {
+.vibe-attachment-preview .vibe-attachment-name {
     font-size: 0.625rem !important;
     color: var(--vibe-slate-500) !important;
     max-width: 64px !important;
@@ -2762,6 +2855,13 @@ button.vibe-collapsible-header {
     box-shadow: none !important;
 }
 
+.vibe-example-btn:disabled {
+    opacity: 0.5 !important;
+    cursor: not-allowed !important;
+    transform: none !important;
+    box-shadow: none !important;
+}
+
 /* ============================================
    LANDING PAGE (REINFORCED)
    ============================================ */
@@ -3218,6 +3318,20 @@ button.vibe-collapsible-header {
     background: var(--vibe-warning-surface);
     color: var(--vibe-warning-text);
     border: 1px solid var(--vibe-warning-border);
+    font-size: 12px !important;
+    font-weight: 500 !important;
+    letter-spacing: 0 !important;
+    padding: 4px 8px !important;
+}
+
+.vibe-origin-progress-badge {
+    background-color: #FEF9C3 !important;
+    color: #854D0E !important;
+    font-weight: 500 !important;
+    font-size: 12px !important;
+    border-radius: 6px !important;
+    padding: 4px 8px !important;
+    letter-spacing: 0 !important;
 }
 
 /* ============================================

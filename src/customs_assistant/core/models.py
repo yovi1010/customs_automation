@@ -58,6 +58,7 @@ class OriginSubStage(StrEnum):
     ASK_MANUFACTURING = "ask_manufacturing"
     ASK_BOM = "ask_bom"
     ASK_INPUT_HS_CODES = "ask_input_hs_codes"  # ORIG-017: Input HS codes for CTH/CTSH rules
+    CONFIRM_NON_PREFERENTIAL = "confirm_non_preferential"
     DETERMINE = "determine"
 
 
@@ -2964,6 +2965,7 @@ class AssistantResponse(BaseModel):
     valuation: ValuationResult | None = None
     needs_input: bool = False
     input_prompt: str | None = None
+    pending_question_summary: str | None = None
     has_new_result: bool = False
     revision_intent: RevisionIntent | None = None
     revision_outcome: RevisionOutcome | None = None

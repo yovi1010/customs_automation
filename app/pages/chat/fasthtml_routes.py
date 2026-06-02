@@ -1,4 +1,5 @@
 import ast
+import html
 import json
 import re
 from pathlib import Path
@@ -56,24 +57,156 @@ def format_taric_code(value: object) -> str:
     return ".".join(group for group in groups if group) + suffix
 
 
+def _render_inline_markdown(text: str) -> str:
+    """Render inline markdown while escaping raw HTML."""
+
+    rendered = html.escape(text, quote=False)
+    rendered = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", rendered)
+    rendered = re.sub(r"\*(.+?)\*", r"<em>\1</em>", rendered)
+    rendered = re.sub(r"(?<!\w)_(.+?)_(?!\w)", r"<em>\1</em>", rendered)
+    return rendered
+
+
 def _render_markdown(text):
-    """Convert markdown text to HTML for display in assistant bubbles."""
+    """Convert supported markdown text to HTML for display in assistant bubbles."""
     if not text:
         return ""
-    html = text
-    html = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", html)
-    html = re.sub(r"\*(.+?)\*", r"<em>\1</em>", html)
-    html = re.sub(r"(?<!\w)_(.+?)_(?!\w)", r"<em>\1</em>", html)
-    html = re.sub(r"^- (.+)$", r"<li>\1</li>", html, flags=re.MULTILINE)
-    html = re.sub(r"(<li>.*?</li>(\s*<li>.*?</li>)*)", r"<ul>\1</ul>", html, flags=re.DOTALL)
-    html = re.sub(r"\n{2,}", "</p><p>", html)
-    html = html.replace("\n", "<br>")
-    html = f"<p>{html}</p>" if not html.startswith("<") else html
-    return html
+
+    blocks: list[str] = []
+    paragraph_lines: list[str] = []
+    list_items: list[str] = []
+
+    def flush_paragraph() -> None:
+        if paragraph_lines:
+            blocks.append(f"<p>{'<br>'.join(paragraph_lines)}</p>")
+            paragraph_lines.clear()
+
+    def flush_list() -> None:
+        if list_items:
+            blocks.append(f"<ul>{''.join(list_items)}</ul>")
+            list_items.clear()
+
+    for raw_line in str(text).splitlines():
+        line = raw_line.strip()
+        if not line:
+            flush_paragraph()
+            flush_list()
+            continue
+        if line.startswith("### "):
+            flush_paragraph()
+            flush_list()
+            blocks.append(f"<h3>{_render_inline_markdown(line[4:].strip())}</h3>")
+            continue
+        if line.startswith("## "):
+            flush_paragraph()
+            flush_list()
+            blocks.append(f"<h2>{_render_inline_markdown(line[3:].strip())}</h2>")
+            continue
+        if line.startswith("- "):
+            flush_paragraph()
+            list_items.append(f"<li>{_render_inline_markdown(line[2:].strip())}</li>")
+            continue
+        flush_list()
+        paragraph_lines.append(_render_inline_markdown(line))
+
+    flush_paragraph()
+    flush_list()
+    return "".join(blocks)
+
+
+def _attachment_filenames_from_message(content: object) -> list[str]:
+    """Extract filenames from upload notice messages shown in chat history."""
+
+    text = str(content or "").strip()
+    lowered = text.lower()
+    prefixes = (
+        "uploaded origin evidence:",
+        "uploaded file:",
+        "uploaded files:",
+    )
+    if not any(lowered.startswith(prefix) for prefix in prefixes):
+        return []
+    _, _, raw_filenames = text.partition(":")
+    filenames = [
+        part.strip()
+        for part in re.split(r"[,;\n]+", raw_filenames)
+        if part.strip()
+    ]
+    return filenames
+
+
+def _attachment_meta(filename: str) -> str:
+    """Return compact file metadata available from a chat upload notice."""
+
+    suffix = Path(filename).suffix.strip(".").upper()
+    return suffix or "FILE"
+
+
+def _AttachmentCard(filename: str):
+    """Render a compact attachment chip inside a user chat bubble."""
+
+    return Div(
+        I(cls="bi bi-paperclip vibe-attachment-icon"),
+        Span(filename, cls="vibe-attachment-name"),
+        Span(_attachment_meta(filename), cls="vibe-attachment-meta"),
+        cls="vibe-attachment-card",
+    )
+
+
+_DISPLAY_NAME_OVERRIDES: dict[str, str] = {
+    "atr": "A.TR",
+    "eur1": "EUR.1",
+    "eur_1": "EUR.1",
+    "eur-med": "EUR-MED",
+    "eur_med": "EUR-MED",
+    "form_a": "Form A",
+    "invoice_declaration": "Invoice Declaration",
+    "non_alteration": "Non-Alteration",
+    "origin_declaration": "Origin Declaration",
+    "rex": "REX",
+    "statement_on_invoice": "Statement on Invoice",
+    "statement_on_origin": "Statement on Origin",
+    "supplier_declaration": "Supplier Declaration",
+}
+
+
+def _display_name(value: object) -> str:
+    """Return a human-readable label for enum-like backend values."""
+
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    normalized = text.casefold().replace(" ", "_")
+    if normalized in _DISPLAY_NAME_OVERRIDES:
+        return _DISPLAY_NAME_OVERRIDES[normalized]
+    if "_" not in text and not re.fullmatch(r"[a-z0-9_-]+", text):
+        return text
+
+    words = re.split(r"[_\-\s]+", text)
+    small_words = {"and", "or", "of", "on", "the", "to"}
+    display_words = []
+    for index, word in enumerate(words):
+        if not word:
+            continue
+        lower_word = word.casefold()
+        if index > 0 and lower_word in small_words:
+            display_words.append(lower_word)
+        elif lower_word in {"eu", "hs", "mfn", "taric", "bom"}:
+            display_words.append(lower_word.upper())
+        else:
+            display_words.append(lower_word.capitalize())
+    return " ".join(display_words) or text
+
+
+def _display_name_list(values: object) -> list[str]:
+    """Return display-ready labels from scalar/list values."""
+
+    labels = [_display_name(item) for item in _as_list(values)]
+    return [label for label in labels if label]
 
 
 def SuggestedActionChips(data):
-    """Render additive suggested chat actions below an assistant bubble.
+    """Render additive suggested chat actions as quick-reply chips.
 
     Args:
         data: Serialized AssistantResponse payload.
@@ -116,6 +249,50 @@ def SuggestedActionChips(data):
     if not chips:
         return None
     return Div(*chips, cls="vibe-suggested-actions")
+
+
+def SuggestedActionDock(data, *, oob: bool = False):
+    """Render latest quick replies in the composer bridge above the input."""
+
+    chips = SuggestedActionChips(data)
+    attrs = {
+        "id": "suggested-action-dock",
+        "cls": "vibe-quick-reply-dock",
+        "aria_live": "polite",
+    }
+    if oob:
+        attrs["hx_swap_oob"] = "true"
+    return Div(chips, **attrs) if chips is not None else Div(**attrs)
+
+
+def _message_data(msg) -> dict | None:
+    """Return decoded message data when present."""
+
+    if not msg or not msg.get("data"):
+        return None
+    try:
+        data = json.loads(msg["data"])
+    except (json.JSONDecodeError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _latest_suggested_action_data(module_msgs) -> dict | None:
+    """Return the newest assistant payload with visible quick replies."""
+
+    for msg in reversed(list(module_msgs or [])):
+        if msg.get("role") != "assistant":
+            continue
+        data = _message_data(msg)
+        if SuggestedActionChips(data) is not None:
+            return data
+    return None
+
+
+def SuggestedActionDockForMessages(module_msgs, *, oob: bool = False):
+    """Render the composer quick-reply dock for the latest assistant actions."""
+
+    return SuggestedActionDock(_latest_suggested_action_data(module_msgs), oob=oob)
 
 
 def _is_suppressed_chat_action(action: dict) -> bool:
@@ -384,23 +561,33 @@ def get_session_module_messages(session_id: str, module: str):
     return messages.rows_where("session_id = ? AND module = ?", [session_id, module], order_by="id")
 
 
-_TAB_WELCOME_COPY = {
+_TAB_WELCOME_KEYS = {
     "classification": (
-        "Let's classify your product.",
-        "I'll find the correct TARIC / CN code based on your description.",
-        "What are you looking to classify?",
+        "chat.welcome_classification_title",
+        "chat.welcome_classification_body",
+        "chat.welcome_classification_prompt",
     ),
     "origin": (
-        "Let's determine the preferential origin.",
-        "I'll check if your product qualifies for reduced or zero duties under applicable trade agreements.",
-        "What product would you like to check origin for?",
+        "chat.welcome_origin_title",
+        "chat.welcome_origin_body",
+        "chat.welcome_origin_prompt",
     ),
     "valuation": (
-        "Let's calculate the customs value and duties.",
-        "I'll compute the customs value using EU UCC methods (Articles 70-74).",
-        "Please describe your product or provide a TARIC code and invoice value.",
+        "chat.welcome_valuation_title",
+        "chat.welcome_valuation_body",
+        "chat.welcome_valuation_prompt",
     ),
 }
+
+
+def _tab_welcome_copy(tab: str) -> tuple[str, str, str]:
+    """Return localized welcome copy for a chat tab."""
+
+    title_key, body_key, prompt_key = _TAB_WELCOME_KEYS.get(
+        tab,
+        _TAB_WELCOME_KEYS["classification"],
+    )
+    return t(title_key), t(body_key), t(prompt_key)
 
 
 def _tab_label(tab: str) -> str:
@@ -514,9 +701,12 @@ def ExamplePrompts(tab: str = "classification") -> object | None:
     if tab != "classification":
         return None
     examples = (
-        ("Wooden Pallets", "Дървени палети за транспорт, плоски"),
-        ("T-shirt", "Cotton T-shirt"),
-        ("Battery", "Lithium-ion battery for laptop"),
+        (
+            t("chat.example_wooden_pallets_label"),
+            t("chat.example_wooden_pallets_message"),
+        ),
+        (t("chat.example_tshirt_label"), t("chat.example_tshirt_message")),
+        (t("chat.example_battery_label"), t("chat.example_battery_message")),
     )
     return Div(
         *[
@@ -535,7 +725,7 @@ def ExamplePrompts(tab: str = "classification") -> object | None:
 
 def WelcomeCard(tab: str = "classification", oob: bool = False):
     """Tab-aware welcome message rendered in the left chat panel."""
-    title, body, prompt = _TAB_WELCOME_COPY.get(tab, _TAB_WELCOME_COPY["classification"])
+    title, body, prompt = _tab_welcome_copy(tab)
     markdown = "\n\n".join(
         (
             f"👋 **{title}**",
@@ -593,8 +783,17 @@ def ChatMessage(msg):
         return WelcomeCard()
 
     if is_user:
+        attachment_filenames = _attachment_filenames_from_message(msg["content"])
+        content = (
+            Div(
+                *[_AttachmentCard(filename) for filename in attachment_filenames],
+                cls="vibe-attachment-list",
+            )
+            if attachment_filenames
+            else msg["content"]
+        )
         return Div(
-            Div(msg["content"], cls="vibe-bubble vibe-user-bubble animate-in"),
+            Div(content, cls="vibe-bubble vibe-user-bubble animate-in"),
             cls="vibe-msg vibe-msg-user animate-in slide-in-from-right-4",
             id=f"msg-{msg['id']}",
         )
@@ -636,7 +835,6 @@ def ChatMessage(msg):
                     Div(chat_summary, cls="vibe-taric-chat-desc"),
                     cls="vibe-taric-chat-card",
                 ),
-                SuggestedActionChips(data),
                 cls="vibe-chat-result-card vibe-classification-complete-surface",
             ),
             cls="vibe-msg animate-in slide-in-from-left-4",
@@ -647,7 +845,10 @@ def ChatMessage(msg):
         prompt = data.get("input_prompt")
         if prompt:
             prompt_bubble = Div(
-                Div(prompt, cls="vibe-bubble vibe-assistant-bubble animate-in"),
+                Div(
+                    NotStr(_render_markdown(prompt)),
+                    cls="vibe-bubble vibe-assistant-bubble animate-in",
+                ),
                 cls="vibe-msg animate-in slide-in-from-left-4",
             )
             return card, prompt_bubble
@@ -660,7 +861,6 @@ def ChatMessage(msg):
             NotStr(_render_markdown(msg["content"])),
             cls="vibe-bubble vibe-assistant-bubble animate-in",
         ),
-        SuggestedActionChips(data),
         cls="vibe-msg animate-in slide-in-from-left-4",
         id=f"msg-{msg['id']}",
     )
@@ -695,6 +895,20 @@ def ChatLoading(msg_id):
     )
 
     return bubble, oob_panel
+
+
+def ChatBusyNotice(tab: str = "classification") -> object:
+    """Render a non-persistent notice for duplicate in-flight chat turns."""
+
+    return Div(
+        Div(
+            t("chat.request_in_progress"),
+            cls="vibe-bubble vibe-assistant-bubble animate-in",
+        ),
+        cls="vibe-msg animate-in slide-in-from-left-4",
+        data_chat_busy="true",
+        data_tab=tab,
+    )
 
 
 _TAB_PLACEHOLDER_KEYS = {
@@ -1358,9 +1572,9 @@ def _render_origin_banners(data, origin):
         notes = proof.get("notes")
         proof_parts = []
         if accepted_proofs:
-            proof_parts.append(f"Accepted: {', '.join(map(str, accepted_proofs))}.")
+            proof_parts.append(f"Accepted: {', '.join(_display_name_list(accepted_proofs))}.")
         if recommended:
-            proof_parts.append(f"Recommended: {recommended}.")
+            proof_parts.append(f"Recommended: {_display_name(recommended)}.")
         if notes:
             proof_parts.append(str(notes))
         if proof_parts:
@@ -1376,7 +1590,7 @@ def _render_origin_banners(data, origin):
         banners.append(
             _OriginBanner(
                 "Proof of origin",
-                f"Accepted: {', '.join(map(str, accepted_proofs))}.",
+                f"Accepted: {', '.join(_display_name_list(accepted_proofs))}.",
                 icon_cls="bi-file-earmark-check",
                 tone="info",
             )
@@ -1417,7 +1631,7 @@ def _render_origin_banners(data, origin):
         banners.append(_OriginBanner(title, body, icon_cls=icon, tone=tone))
 
     missing = _origin_get(data, origin, "missing_information", [])
-    missing_items = [str(item) for item in _as_list(missing) if item]
+    missing_items = [_display_name(item) for item in _as_list(missing) if item]
     if missing_items:
         banners.append(
             _OriginBanner(
@@ -1524,7 +1738,7 @@ def _render_origin_citations(data, origin):
         if version:
             detail_parts.append(f"Corpus {version}")
         if missing:
-            detail_parts.append(f"Missing: {', '.join(missing)}")
+            detail_parts.append(f"Missing: {', '.join(_display_name_list(missing))}")
         citation_rows.append(
             _compact_source_row(
                 f"Origin corpus coverage: {agreement or 'Agreement'}",
@@ -1592,10 +1806,10 @@ def _render_origin_citations(data, origin):
         accepted_proofs = proof.get("accepted_proofs") or accepted_proofs
         proof_parts = []
         if accepted_proofs:
-            proof_parts.append(f"Accepted: {', '.join(map(str, accepted_proofs))}.")
+            proof_parts.append(f"Accepted: {', '.join(_display_name_list(accepted_proofs))}.")
         recommended = proof.get("recommended_proof")
         if recommended:
-            proof_parts.append(f"Recommended: {recommended}.")
+            proof_parts.append(f"Recommended: {_display_name(recommended)}.")
         if proof.get("requires_approved_exporter"):
             proof_parts.append("Approved exporter status may be required.")
         threshold = proof.get("threshold_eur")
@@ -1624,7 +1838,7 @@ def _render_origin_citations(data, origin):
         citation_rows.append(
             _compact_source_row(
                 "Proof of origin requirements",
-                detail=f"Accepted: {', '.join(map(str, accepted_proofs))}.",
+                detail=f"Accepted: {', '.join(_display_name_list(accepted_proofs))}.",
                 source_family="origin_treaty",
                 icon_cls="bi-file-earmark-check",
             )
@@ -2876,6 +3090,7 @@ def _PendingOriginState(data, include_header: bool = True):
         if str(item).strip()
     ]
     prompt = str(data.get("input_prompt") or "").strip()
+    pending_summary = str(data.get("pending_question_summary") or prompt).strip()
     summary_lines = [
         str(item).strip()
         for item in _as_list((draft or {}).get("summary_lines"))
@@ -2892,20 +3107,23 @@ def _PendingOriginState(data, include_header: bool = True):
         if str(item).strip()
     ]
 
-    if not (draft or assumptions or prompt):
+    if not (draft or assumptions or pending_summary):
         return EmptyPanelContent("origin", include_header=include_header)
 
     return Div(
         PanelHeader("origin") if include_header else None,
         Div(
             Div(
-                Div(t("panel.origin_in_progress"), cls="vibe-origin-badge vibe-origin-unknown"),
+                Div(
+                    t("panel.origin_in_progress"),
+                    cls="vibe-origin-badge vibe-origin-progress-badge",
+                ),
                 cls="mb-4",
             ),
             Div(
                 H6(t("panel.current_assumptions"), cls="font-semibold text-sm mb-2"),
                 Ul(
-                    *[Li(line) for line in assumptions],
+                    *[Li(NotStr(_render_inline_markdown(line))) for line in assumptions],
                     cls="vibe-origin-pending-list",
                 )
                 if assumptions
@@ -2914,26 +3132,33 @@ def _PendingOriginState(data, include_header: bool = True):
             ),
             Div(
                 H6(t("panel.pending_question"), cls="font-semibold text-sm mb-2"),
-                P(
-                    prompt or t("panel.origin_continue_chat"),
-                    cls="small text-slate-700 mb-0",
+                Div(
+                    NotStr(
+                        _render_markdown(
+                            pending_summary or t("panel.origin_continue_chat")
+                        )
+                    ),
+                    cls="small text-slate-700 mb-0 vibe-origin-pending-markdown",
                 ),
                 cls="vibe-origin-pending-card",
             )
-            if prompt
+            if pending_summary
             else None,
             Div(
                 H6(t("panel.uploaded_evidence_draft"), cls="font-semibold text-sm mb-2"),
                 P(", ".join(filenames), cls="small text-muted mb-2") if filenames else None,
                 Ul(
-                    *[Li(line) for line in summary_lines],
+                    *[Li(NotStr(_render_inline_markdown(line))) for line in summary_lines],
                     cls="vibe-origin-pending-list",
                 )
                 if summary_lines
                 else P(t("panel.no_origin_facts_extracted"), cls="small text-muted mb-0"),
                 Div(
                     H6(t("panel.review_notes"), cls="font-semibold text-sm mt-3 mb-2"),
-                    Ul(*[Li(warning) for warning in warnings], cls="vibe-origin-pending-list"),
+                    Ul(
+                        *[Li(NotStr(_render_inline_markdown(warning))) for warning in warnings],
+                        cls="vibe-origin-pending-list",
+                    ),
                 )
                 if warnings
                 else None,
@@ -2945,6 +3170,40 @@ def _PendingOriginState(data, include_header: bool = True):
         ),
         id="result-content",
         cls="vibe-panel-content",
+    )
+
+
+def _origin_missing_summary(o: dict) -> str:
+    """Return concise missing-evidence text for Origin panel summaries."""
+
+    missing = [
+        _display_name(item).strip()
+        for item in _as_list(o.get("missing_information") or o.get("required_evidence"))
+        if _display_name(item).strip()
+    ]
+    if not missing:
+        evidence = _as_dict(o.get("evidence")) or {}
+        missing = [
+            _display_name(item).strip()
+            for item in _as_list(evidence.get("missing_evidence"))
+            if _display_name(item).strip()
+        ]
+    return "; ".join(missing) if missing else "Additional origin evidence"
+
+
+def _OriginPanelSummary(o: dict, status: str | None, qual_text: str):
+    """Render concise right-panel Origin summary without conversational filler."""
+
+    if status == "requires_more_info":
+        return Div(
+            P(f"Status: {qual_text}", cls="text-slate-700 mb-2"),
+            P(f"Missing: {_origin_missing_summary(o)}", cls="text-slate-700 mb-0"),
+            cls="vibe-origin-panel-summary mb-4",
+        )
+
+    return P(
+        o.get("explanation", "No explanation provided."),
+        cls="text-slate-700 mb-4",
     )
 
 
@@ -2995,10 +3254,7 @@ def OriginState(data, include_header: bool = True):
         PanelHeader("origin") if include_header else None,
         Div(
             Div(Div(qual_text, cls=f"vibe-origin-badge {qual_cls}"), cls="mb-4"),
-            P(
-                o.get("explanation", "No explanation provided."),
-                cls="text-slate-700 mb-4",
-            ),
+            _OriginPanelSummary(o, status, qual_text),
             *banners,
             Div(
                 H6(t("results.applicable_rules"), cls="font-semibold text-sm mb-2"),
@@ -3191,6 +3447,7 @@ def render_chat_page(session_id: str = ""):
                 ),
                 # Input Area
                 Div(
+                    SuggestedActionDockForMessages(history),
                     # Attachment preview bar (hidden when empty)
                     Div(
                         id="attachment-preview",
@@ -3307,6 +3564,39 @@ def render_chat_page(session_id: str = ""):
             NotStr("""
             // ---- Attachment State ----
             window._vibeAttachments = [];
+            window._vibeMessageInFlight = false;
+
+            function vibeSetMessageBusy(isBusy) {
+                window._vibeMessageInFlight = !!isBusy;
+                var input = document.getElementById('user-input');
+                var sendBtn = document.getElementById('send-trigger');
+                var fileBtn = document.querySelector('.vibe-input-action');
+                var activeTab = document.getElementById('active-tab');
+                var placeholders = window._vibeTabPlaceholders || {};
+                if (input) {
+                    input.disabled = !!isBusy;
+                    if (isBusy) {
+                        input.dataset.previousPlaceholder = input.placeholder || '';
+                        input.placeholder = input.dataset.awaitingMsg || input.placeholder || '';
+                    } else {
+                        var tabKey = activeTab ? activeTab.value : 'classification';
+                        input.placeholder = placeholders[tabKey] || placeholders.classification || input.dataset.previousPlaceholder || '';
+                    }
+                }
+                if (sendBtn) sendBtn.disabled = !!isBusy;
+                if (fileBtn) fileBtn.disabled = !!isBusy;
+                Array.prototype.forEach.call(
+                    document.querySelectorAll('.vibe-example-btn, .vibe-suggested-action'),
+                    function(btn) { btn.disabled = !!isBusy; }
+                );
+            }
+
+            function vibeRequestPath(evt) {
+                var detail = evt.detail || {};
+                if (detail.pathInfo && detail.pathInfo.requestPath) return detail.pathInfo.requestPath;
+                if (detail.xhr && detail.xhr.responseURL) return detail.xhr.responseURL;
+                return '';
+            }
 
             function vibeAddFiles(fileList) {
                 var maxCount = 5;
@@ -3429,6 +3719,7 @@ def render_chat_page(session_id: str = ""):
             });
 
             function vibeSendMessage() {
+                if (window._vibeMessageInFlight) return;
                 var input = document.getElementById('user-input');
                 var activeTab = document.getElementById('active-tab');
                 var content = (input ? input.value : '').trim();
@@ -3442,6 +3733,7 @@ def render_chat_page(session_id: str = ""):
                 window._vibeAttachments.forEach(function(file) {
                     formData.append('images', file, file.name);
                 });
+                vibeSetMessageBusy(true);
 
                 // Clear input and attachments immediately
                 if (input) input.value = '';
@@ -3458,6 +3750,7 @@ def render_chat_page(session_id: str = ""):
                         var chatArea = document.getElementById('chat-area');
                         var tmp = document.createElement('div');
                         tmp.innerHTML = html;
+                        var hasProcessingBubble = !!tmp.querySelector('[hx-get^="/chat/process/"]');
 
                         // Separate OOB elements (hx-swap-oob is the HTML attr FastHTML emits)
                         var inlineContent = [];
@@ -3484,6 +3777,10 @@ def render_chat_page(session_id: str = ""):
                         chatArea.scrollTop = chatArea.scrollHeight;
                         htmx.process(chatArea);
                         vibeUpdateMobileResultsTrigger();
+                        if (!hasProcessingBubble) vibeSetMessageBusy(false);
+                    })
+                    .catch(function() {
+                        vibeSetMessageBusy(false);
                     });
             }
 
@@ -3504,12 +3801,14 @@ def render_chat_page(session_id: str = ""):
 
             // Submit a suggestion pill exactly as if the user typed it and hit send.
             function vibeSubmitSuggestion(content) {
+                if (window._vibeMessageInFlight) return;
                 var input = document.getElementById('user-input');
                 if (input) input.value = content;
                 vibeSendMessage();
             }
 
             function vibeSendSuggestedAction(message, tab) {
+                if (window._vibeMessageInFlight) return;
                 var input = document.getElementById('user-input');
                 var activeTab = document.getElementById('active-tab');
                 if (activeTab && tab) activeTab.value = tab;
@@ -3526,8 +3825,26 @@ def render_chat_page(session_id: str = ""):
                     var chatArea = document.getElementById('chat-area');
                     if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;
                 }
+                var path = vibeRequestPath(evt);
+                if (path.indexOf('/chat/process/') !== -1) {
+                    vibeSetMessageBusy(false);
+                } else if (path.indexOf('/chat/message') !== -1) {
+                    var target = evt.detail && evt.detail.target;
+                    var hasProcessingBubble = !!(
+                        target && target.querySelector && target.querySelector('[hx-get^="/chat/process/"]')
+                    );
+                    if (!hasProcessingBubble) vibeSetMessageBusy(false);
+                }
                 vibeUpdateMobileResultsTrigger();
             });
+
+            document.body.addEventListener('htmx:responseError', function(evt) {
+                var path = vibeRequestPath(evt);
+                if (path.indexOf('/chat/process/') !== -1 || path.indexOf('/chat/message') !== -1) {
+                    vibeSetMessageBusy(false);
+                }
+            });
+
             (function() {
                 var chatArea = document.getElementById('chat-area');
                 if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;
@@ -3728,6 +4045,7 @@ def render_chat_page(session_id: str = ""):
             }
 
             function vibeInlineUseExisting() {
+                if (window._vibeMessageInFlight) return;
                 var data = window._vibeCarryoverData;
                 if (!data) return;
                 var tabKey = data.destinationTab;
@@ -3744,6 +4062,7 @@ def render_chat_page(session_id: str = ""):
                 var content = contentMap[tabKey];
                 if (content) {
                     // Show skeleton loader in right panel immediately
+                    vibeSetMessageBusy(true);
                     vibeShowSkeleton();
                     vibeInlinePromptClose();
 
@@ -3773,13 +4092,13 @@ def render_chat_page(session_id: str = ""):
                 if (prompt) prompt.remove();
                 var chatInput = document.getElementById('user-input');
                 var sendBtn = document.getElementById('send-trigger');
-                if (chatInput) {
+                if (chatInput && !window._vibeMessageInFlight) {
                     chatInput.disabled = false;
                     var tabKey = document.getElementById('active-tab').value || 'classification';
                     var placeholders = window._vibeTabPlaceholders || {};
                     chatInput.placeholder = placeholders[tabKey] || placeholders.classification || '';
                 }
-                if (sendBtn) sendBtn.disabled = false;
+                if (sendBtn && !window._vibeMessageInFlight) sendBtn.disabled = false;
             }
 
             function vibeCopyTaric(btn, text) {

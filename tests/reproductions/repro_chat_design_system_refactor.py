@@ -46,8 +46,8 @@ def test_classification_result_chat_message_is_contained_card() -> None:
     assert "vibe-taric-code-text" in html
     assert "vibe-details-btn" not in html
     assert "Explain this" not in html
-    assert "vibe-suggested-action" in html
-    assert "Compare code" in html
+    assert "vibe-suggested-action" not in html
+    assert "Compare code" not in html
 
 
 def test_classification_detail_formats_codes_and_error_surface() -> None:
@@ -138,7 +138,12 @@ def test_chat_design_system_css_contract() -> None:
     assert "background: #F8FAFC !important;" in alt_block
     assert "border: 1px solid #E2E8F0 !important;" in alt_block
     assert "color: #64748B !important;" in alt_block
-    assert re.search(r"border-radius:\s*999", combined) is None
+    combined_without_quick_replies = re.sub(
+        r"(?ms)^\.vibe-suggested-action \{.*?^\}",
+        "",
+        combined,
+    )
+    assert re.search(r"border-radius:\s*999", combined_without_quick_replies) is None
 
 
 def _css_block(css: str, selector: str) -> str:

@@ -70,6 +70,7 @@ from app.pages.batch.fasthtml_routes import (
 )
 from app.pages.chat.fasthtml_routes import (
     CarryoverInlinePrompt,
+    ChatBusyNotice,
     ChatHistoryContent,
     ChatLoading,
     ChatMessage,
@@ -77,7 +78,10 @@ from app.pages.chat.fasthtml_routes import (
     ErrorState,
     LoadingState,
     OriginState,
+    SuggestedActionDock,
+    SuggestedActionDockForMessages,
     ValuationState,
+    get_session_module_messages,
     get_session_messages,
     messages,
     render_chat_page,
@@ -222,6 +226,36 @@ def _sync_assistant_trade_direction(
     ctx = assistant_session.conversation_context
     if override or ctx.trade_direction is None:
         ctx.trade_direction = trade_direction
+
+
+_CHAT_PENDING_RESPONSE_TTL_SECONDS = 15 * 60
+
+
+def _chat_pending_timestamp_is_recent(timestamp: object) -> bool:
+    """Return whether a placeholder timestamp is recent enough to block a turn."""
+
+    try:
+        parsed_time = datetime.datetime.strptime(str(timestamp), "%H:%M:%S").time()
+    except ValueError:
+        return False
+
+    now = datetime.datetime.now()
+    pending_at = datetime.datetime.combine(now.date(), parsed_time)
+    if pending_at - now > datetime.timedelta(hours=1):
+        pending_at -= datetime.timedelta(days=1)
+    age_seconds = (now - pending_at).total_seconds()
+    return 0 <= age_seconds <= _CHAT_PENDING_RESPONSE_TTL_SECONDS
+
+
+def _chat_has_recent_pending_response(session_id: str, module: str) -> bool:
+    """Return whether the session/module already has a recent pending response."""
+
+    rows = messages.rows_where(
+        "session_id = ? AND module = ? AND role = ? AND content = ?",
+        [session_id or "legacy", module, "assistant", "..."],
+        order_by="id",
+    )
+    return any(_chat_pending_timestamp_is_recent(row.get("timestamp")) for row in rows)
 
 
 def _chat_upload_extension(filename: str) -> str:
@@ -538,7 +572,7 @@ def _chat_upload_error_response(
         module=module,
         session_id=session_id,
     )
-    return ChatMessage(error_msg)
+    return ChatMessage(error_msg), SuggestedActionDock(None, oob=True)
 
 
 # -- Language Detection Hook --
@@ -1492,6 +1526,8 @@ async def post(request, session):
         return ""
 
     session["active_tab"] = active_tab
+    if _chat_has_recent_pending_response(session_id, active_tab):
+        return ChatBusyNotice(active_tab)
 
     try:
         uploads = await _validate_chat_uploads(raw_uploads, active_tab)
@@ -1546,7 +1582,7 @@ async def post(request, session):
     )
 
     # Return user bubble and a loading state for the assistant
-    return user_bubble, ChatLoading(assistant_placeholder["id"])
+    return user_bubble, ChatLoading(assistant_placeholder["id"]), SuggestedActionDock(None, oob=True)
 
 
 @rt("/chat/process/{msg_id}")
@@ -1569,11 +1605,14 @@ async def get(msg_id: int, session):
                 break
 
         if not user_msg:
-            return ChatMessage(
-                {
-                    "role": "assistant",
-                    "content": t("chat.missing_user_message"),
-                }
+            return (
+                ChatMessage(
+                    {
+                        "role": "assistant",
+                        "content": t("chat.missing_user_message"),
+                    }
+                ),
+                SuggestedActionDock(None, oob=True),
             )
 
         session_id = http_session_id
@@ -1618,7 +1657,7 @@ async def get(msg_id: int, session):
         # whenever we have structured data (classification, origin, or valuation).
         final_bubble = ChatMessage(final_msg)
 
-        updates = [final_bubble]
+        updates = [final_bubble, SuggestedActionDock(resp_data, oob=True)]
 
         # Swap the right panel to the module that produced the newest structured
         # result, even if the user was viewing another tab when they asked.
@@ -1684,7 +1723,11 @@ async def get(msg_id: int, session):
             e, extra_context="/chat/process/{msg_id}"
         )
         messages.update({"content": error_msg}, msg_id)
-        return ChatMessage(messages.get(msg_id)), ErrorState(error_msg, cid)
+        return (
+            ChatMessage(messages.get(msg_id)),
+            SuggestedActionDock(None, oob=True),
+            ErrorState(error_msg, cid),
+        )
 
 
 @rt("/chat/details/{msg_id}")
@@ -1704,6 +1747,8 @@ async def post(file: UploadFile, session, active_tab: str = ""):
     session["active_tab"] = upload_module
     if not file or not file.filename:
         return ""
+    if _chat_has_recent_pending_response(session_id, upload_module):
+        return ChatBusyNotice(upload_module)
 
     image_base64 = None
     try:
@@ -1744,7 +1789,7 @@ async def post(file: UploadFile, session, active_tab: str = ""):
         session_id=session_id,
     )
 
-    return user_bubble, ChatLoading(assistant_placeholder["id"])
+    return user_bubble, ChatLoading(assistant_placeholder["id"]), SuggestedActionDock(None, oob=True)
 
 
 @rt("/chat/loading")
@@ -1767,7 +1812,11 @@ def get(module: str = "classification", session=None):
     if module not in _VALID_MODULES:
         module = "classification"
     session_id = (session or {}).get("session_id", "") if session else ""
-    return ChatHistoryContent(module, session_id=session_id)
+    module_msgs = list(get_session_module_messages(session_id or "legacy", module))
+    return (
+        ChatHistoryContent(module, session_id=session_id),
+        SuggestedActionDockForMessages(module_msgs, oob=True),
+    )
 
 
 @rt("/chat/start-fresh")
@@ -1777,7 +1826,7 @@ async def post(module: str = "classification", session=None):
     if module not in _VALID_MODULES:
         module = "classification"
     safe_delete(messages, session_id or "legacy", ("module = ?", [module]))
-    return ChatHistoryContent(module, session_id=session_id)
+    return ChatHistoryContent(module, session_id=session_id), SuggestedActionDock(None, oob=True)
 
 
 # -- Vibe Chat Tabs --

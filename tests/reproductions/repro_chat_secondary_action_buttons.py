@@ -7,7 +7,7 @@ from pathlib import Path
 
 from fasthtml.core import to_xml
 
-from app.pages.chat.fasthtml_routes import ChatMessage
+from app.pages.chat.fasthtml_routes import ChatMessage, SuggestedActionDock
 
 ROOT = Path(__file__).resolve().parents[2]
 CUSTOM_CSS = ROOT / "app" / "assets" / "custom.css"
@@ -43,8 +43,8 @@ def _css_block(css: str, selector: str) -> str:
     return match.group("body")
 
 
-def test_classification_result_renders_remaining_secondary_action_buttons() -> None:
-    """Classification cards should trim sidebar/explain actions and keep next steps."""
+def test_classification_result_keeps_actions_out_of_message_bubble() -> None:
+    """Classification cards should not render quick replies beside the bubble."""
     html = to_xml(
         ChatMessage(
             {
@@ -65,6 +65,34 @@ def test_classification_result_renders_remaining_secondary_action_buttons() -> N
     )
 
     assert "vibe-details-btn" not in html
+    assert "vibe-suggested-action" not in html
+    assert "Explain this" not in html
+    assert "Compare code" not in html
+
+
+def test_bottom_dock_renders_remaining_secondary_action_buttons() -> None:
+    """The quick-reply dock should trim sidebar/explain actions and keep next steps."""
+
+    html = to_xml(
+        SuggestedActionDock(
+            {
+                "suggested_actions": [
+                    {
+                        "label": "Explain this",
+                        "message": "Explain this",
+                        "target_tab": "classification",
+                    },
+                    {
+                        "label": "Compare code",
+                        "message": "Compare code",
+                        "target_tab": "classification",
+                    },
+                ]
+            }
+        )
+    )
+
+    assert "vibe-quick-reply-dock" in html
     assert "vibe-suggested-action" in html
     assert "Explain this" not in html
     assert "Compare code" in html
@@ -74,18 +102,27 @@ def test_chat_secondary_action_button_css_contract() -> None:
     """Secondary chat actions should use neutral premium button styling."""
     css = _source()
 
-    for selector in (".vibe-details-btn", ".vibe-suggested-action"):
-        block = _css_block(css, selector)
-        assert "background: #FFFFFF !important;" in block
-        assert "border: 1px solid #E2E8F0 !important;" in block
-        assert "color: #334155 !important;" in block
-        assert "border-radius: 6px !important;" in block
-        assert "padding: 8px 16px !important;" in block
-        assert "font-size: 14px !important;" in block
+    details_block = _css_block(css, ".vibe-details-btn")
+    assert "background: #FFFFFF !important;" in details_block
+    assert "border: 1px solid #E2E8F0 !important;" in details_block
+    assert "color: #334155 !important;" in details_block
+    assert "border-radius: 6px !important;" in details_block
+    assert "padding: 8px 16px !important;" in details_block
+    assert "font-size: 14px !important;" in details_block
 
-    for selector in (".vibe-details-btn:hover", ".vibe-suggested-action:hover"):
-        block = _css_block(css, selector)
-        assert "background: #F8FAFC !important;" in block
-        assert "border-color: #CBD5E1 !important;" in block
-        assert "color: #0F172A !important;" in block
-        assert "#2563EB" not in block
+    suggested_block = _css_block(css, ".vibe-suggested-action")
+    assert "background: #FFFFFF !important;" in suggested_block
+    assert "border: 1px solid #CBD5E1 !important;" in suggested_block
+    assert "color: #2563EB !important;" in suggested_block
+    assert "border-radius: 999px !important;" in suggested_block
+    assert "padding: 6px 16px !important;" in suggested_block
+    assert "font-size: 13px !important;" in suggested_block
+
+    details_hover = _css_block(css, ".vibe-details-btn:hover")
+    assert "background: #F8FAFC !important;" in details_hover
+    assert "border-color: #CBD5E1 !important;" in details_hover
+    assert "color: #0F172A !important;" in details_hover
+
+    suggested_hover = _css_block(css, ".vibe-suggested-action:hover")
+    assert "background: #EFF6FF !important;" in suggested_hover
+    assert "border-color: #2563EB !important;" in suggested_hover

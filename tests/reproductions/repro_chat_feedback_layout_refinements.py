@@ -8,7 +8,12 @@ from pathlib import Path
 from fasthtml.core import to_xml
 
 from app.i18n import set_lang
-from app.pages.chat.fasthtml_routes import ChatMessage, ClassificationState, render_chat_page
+from app.pages.chat.fasthtml_routes import (
+    ChatMessage,
+    ClassificationState,
+    SuggestedActionDock,
+    render_chat_page,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 CUSTOM_CSS = ROOT / "app" / "assets" / "custom.css"
@@ -49,8 +54,8 @@ def setup_function() -> None:
     set_lang("en")
 
 
-def test_classification_complete_chat_card_uses_short_summary_and_trimmed_actions() -> None:
-    """The left chat result should be concise and keep only remaining actions."""
+def test_classification_complete_chat_card_uses_short_summary_without_actions() -> None:
+    """The left chat result should be concise; actions live in the composer dock."""
     long_description = (
         "Lithium-ion accumulators, including lithium-ion polymer accumulators, "
         "with a nominal voltage of 48 V or more but not more than 50.4 V and a "
@@ -85,16 +90,51 @@ def test_classification_complete_chat_card_uses_short_summary_and_trimmed_action
     assert "View in Sidebar" not in html
     assert "vibe-details-btn" not in html
     assert "Explain this" not in html
+    assert "Compare code" not in html
+    assert "Check origin" not in html
+    assert "vibe-suggested-action" not in html
+
+
+def test_suggested_actions_render_in_bottom_dock() -> None:
+    """Remaining secondary actions should render in the composer bridge."""
+
+    html = to_xml(
+        SuggestedActionDock(
+            {
+                "suggested_actions": [
+                    {
+                        "label": "Explain this",
+                        "message": "Explain this",
+                        "target_tab": "classification",
+                    },
+                    {
+                        "label": "Compare code",
+                        "message": "Compare code",
+                        "target_tab": "classification",
+                    },
+                    {
+                        "label": "Check origin",
+                        "message": "Check origin",
+                        "target_tab": "origin",
+                    },
+                ]
+            }
+        )
+    )
+
+    assert "vibe-quick-reply-dock" in html
+    assert "vibe-suggested-action" in html
+    assert "Explain this" not in html
     assert "Compare code" in html
     assert "Check origin" in html
 
 
 def test_classification_complete_actions_stay_in_single_gap_row() -> None:
-    """Remaining secondary actions should render as one 8px flex row."""
+    """Bottom quick replies should render as one 8px flex row."""
     block = _css_block(_source(), ".vibe-suggested-actions")
 
     assert "display: flex !important;" in block
-    assert "flex-wrap: nowrap !important;" in block
+    assert "flex-wrap: wrap !important;" in block
     assert "gap: 8px !important;" in block
 
 
