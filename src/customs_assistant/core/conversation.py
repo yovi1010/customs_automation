@@ -856,6 +856,141 @@ class OriginConversationHandler:
             )
         ]
 
+    def _origin_proof_availability_actions(
+        self,
+        session: SessionState,
+    ) -> list[SuggestedAction]:
+        """Return ordered quick replies for proof-of-origin availability."""
+
+        if session.language == "bg":
+            return [
+                SuggestedAction(
+                    id="origin_proof_available",
+                    label="Да (Има доказателство)",
+                    target_tab="origin",
+                    message="Да, има доказателство за произход",
+                ),
+                SuggestedAction(
+                    id="origin_proof_unavailable",
+                    label="Не (Няма доказателство)",
+                    target_tab="origin",
+                    message="Не, няма доказателство за произход",
+                ),
+                SuggestedAction(
+                    id="origin_no_more_information",
+                    label="Няма повече информация",
+                    target_tab="origin",
+                    message="Нямам повече информация",
+                ),
+            ]
+
+        return [
+            SuggestedAction(
+                id="origin_proof_available",
+                label="Yes (Proof Available)",
+                target_tab="origin",
+                message="Yes, proof of origin is available",
+            ),
+            SuggestedAction(
+                id="origin_proof_unavailable",
+                label="No (No Proof)",
+                target_tab="origin",
+                message="No proof of origin is available",
+            ),
+            SuggestedAction(
+                id="origin_no_more_information",
+                label="No more information",
+                target_tab="origin",
+                message="I do not have more information",
+            ),
+        ]
+
+    def _origin_direct_transport_actions(
+        self,
+        session: SessionState,
+    ) -> list[SuggestedAction]:
+        """Return ordered quick replies for direct transport prompts."""
+
+        if session.language == "bg":
+            return [
+                SuggestedAction(
+                    id="origin_direct_transport_yes",
+                    label="Да (Директен транспорт)",
+                    target_tab="origin",
+                    message="Да, директен транспорт",
+                ),
+                SuggestedAction(
+                    id="origin_direct_transport_no",
+                    label="Не (През транзит)",
+                    target_tab="origin",
+                    message="Не, през транзит",
+                ),
+                SuggestedAction(
+                    id="origin_no_more_information",
+                    label="Няма повече информация",
+                    target_tab="origin",
+                    message="Нямам повече информация",
+                ),
+            ]
+
+        return [
+            SuggestedAction(
+                id="origin_direct_transport_yes",
+                label="Yes (Direct Transport)",
+                target_tab="origin",
+                message="Yes, direct transport",
+            ),
+            SuggestedAction(
+                id="origin_direct_transport_no",
+                label="No (Via Transit)",
+                target_tab="origin",
+                message="No, via transit",
+            ),
+            SuggestedAction(
+                id="origin_no_more_information",
+                label="No more information",
+                target_tab="origin",
+                message="I do not have more information",
+            ),
+        ]
+
+    def _origin_consult_actions(
+        self,
+        session: SessionState,
+    ) -> list[SuggestedAction]:
+        """Return ordered quick replies for no-proof consultation prompts."""
+
+        if session.language == "bg":
+            return [
+                SuggestedAction(
+                    id="origin_explore_alternatives",
+                    label="Да (Проучи опции)",
+                    target_tab="origin",
+                    message="Да, проучи алтернативни доказателства",
+                ),
+                SuggestedAction(
+                    id="origin_no_more_information",
+                    label="Няма повече информация",
+                    target_tab="origin",
+                    message="Нямам повече информация",
+                ),
+            ]
+
+        return [
+            SuggestedAction(
+                id="origin_explore_alternatives",
+                label="Yes (Explore Options)",
+                target_tab="origin",
+                message="Yes, explore alternative evidence",
+            ),
+            SuggestedAction(
+                id="origin_no_more_information",
+                label="No more information",
+                target_tab="origin",
+                message="I do not have more information",
+            ),
+        ]
+
     def _origin_finalize_or_retry_actions(
         self,
         session: SessionState,
@@ -999,14 +1134,14 @@ class OriginConversationHandler:
             if session.language == "bg":
                 message_text = (
                     "Оценката е финализирана като непреференциален произход.\n\n"
-                    "Поради липса на доказателство за неманипулация тези стоки не могат "
-                    "да претендират преференциален произход."
+                    "Можете да видите резюмето вдясно. Да продължим ли към "
+                    "митническата стойност?"
                 )
             else:
                 message_text = (
                     "Assessment finalized as Non-Preferential Origin.\n\n"
-                    "Based on the lack of non-manipulation evidence, these goods "
-                    "cannot claim preferential origin."
+                    "You can view the summary on the right. Shall we move on to "
+                    "Valuation?"
                 )
             return self._transition_to_valuation(session, message_text)
 
@@ -1037,7 +1172,8 @@ class OriginConversationHandler:
         if session.language == "bg":
             base_message = (
                 "Поради липса на доказателство за неманипулация тези стоки не могат "
-                "да претендират преференциален произход."
+                "да претендират преференциален произход.\n\n"
+                "Как бихте искали да продължим?"
             )
             input_prompt = (
                 "Да финализирам ли тази оценка като непреференциален произход?"
@@ -1053,7 +1189,8 @@ class OriginConversationHandler:
         else:
             base_message = (
                 "Based on the lack of non-manipulation evidence, these goods "
-                "cannot claim preferential origin."
+                "cannot claim preferential origin.\n\n"
+                "How would you like to proceed?"
             )
             input_prompt = (
                 "Shall I finalize this assessment as Non-Preferential Origin?"
@@ -1456,18 +1593,32 @@ class OriginConversationHandler:
         normalized = self._normalize_origin_intent(message)
         if re.search(r"\b(?:not sure|unsure|do not know|don't know|dont know|unknown|maybe)\b", normalized):
             return None
+        if re.search(r"\b(?:не знам|неизвестно|може би)\b", normalized):
+            return None
         if self._transport_evidence_from_text(message) is not None:
             return False
+        if re.search(r"\b(?:no|not|without)\s+(?:direct|directly|direct transport|direct shipment)\b", normalized):
+            return False
+        if re.search(r"\b(?:не|без)\s+директ", normalized):
+            return False
+        if re.search(r"\b(?:directly|direct)\s+(?:from|to)\b", normalized):
+            return True
+        if re.search(r"\bдиректно\s+(?:от|до)\b", normalized):
+            return True
+        if "direct transport" in normalized or "travelled directly" in normalized or "traveled directly" in normalized:
+            return True
+        if "директен транспорт" in normalized or "пътуваха директно" in normalized:
+            return True
         if re.search(
             r"\b(?:no|via|through|transit|tranship|transshipped|first\s+\w+\s+travelled|first\s+\w+\s+traveled|first travelled|first traveled|not directly|not direct)\b",
             normalized,
         ):
             return False
+        if re.search(r"\b(?:не|през|транзит|недиректно)\b", normalized):
+            return False
         if normalized in {"direct", "directly", "direct shipment", "direct transport"}:
             return True
-        if re.search(r"\b(?:directly|direct)\s+(?:from|to)\b", normalized):
-            return True
-        if "direct transport" in normalized or "travelled directly" in normalized or "traveled directly" in normalized:
+        if normalized in {"директно", "директен транспорт", "директна доставка"}:
             return True
         return self._parse_bool_answer(normalized)
 
@@ -1681,8 +1832,16 @@ class OriginConversationHandler:
 
         if re.search(r"\b(?:no|n|false|not available|do not have|dont have|without)\b", normalized):
             return False
+        if re.search(r"\b(?:няма|нямам|без)\b", normalized):
+            return False
+        if re.search(r"\bне\s+(?:разполагам|е налично|е валидно|съществува)\b", normalized):
+            return False
         if re.search(r"\b(?:yes|ye|yeah|yep|yup|y|true|sure|correct|available|hold|have)\b", normalized):
             return True
+        if re.search(r"\b(?:да|има|имам|налично|разполагам)\b", normalized):
+            return True
+        if normalized == "не":
+            return False
         return None
 
     def _earliest_origin_substage(
@@ -1847,6 +2006,12 @@ class OriginConversationHandler:
             "unknown",
             "i dont know",
             "i do not know",
+            "нямам повече",
+            "няма повече информация",
+            "няма допълнителна информация",
+            "нямам допълнителна информация",
+            "не знам",
+            "неизвестно",
         )
         return normalized in {"none", "n/a", "na", "skip"} or any(
             phrase in normalized for phrase in no_more_phrases
@@ -2401,9 +2566,16 @@ class OriginConversationHandler:
     ) -> list[SuggestedAction]:
         """Return quick replies for Origin prompts where shortcuts reduce friction."""
 
+        if next_field == "proof_of_origin_available":
+            return self._origin_proof_availability_actions(session)
+        if next_field == "consult_if_no_proof":
+            return self._origin_consult_actions(session)
         if next_field in {
             "direct_transport",
             "direct_transport_or_non_manipulation",
+        }:
+            return self._origin_direct_transport_actions(session)
+        if next_field in {
             "origin_evidence",
             "manufacturing_description",
             "bom_provided",
@@ -2461,23 +2633,25 @@ class OriginConversationHandler:
             if language == "bg":
                 return (
                     f"{prompt}\n\n"
-                    "Все още ми трябва един от тези отговори за транспорта, "
-                    "за да продължа."
+                    "Все още трябва да потвърдим дали транспортът е директен или "
+                    "има доказателство за неманипулация."
                 )
             return (
                 f"{prompt}\n\n"
-                "I still need one of those transport answers before I can continue."
+                "I still need to know whether the shipment was direct or supported "
+                "by non-manipulation evidence."
             )
         if next_field == "proof_of_origin_available":
             if language == "bg":
                 return (
                     f"{prompt}\n\n"
-                    "Все още ми трябва отговор да/не за доказателството или качен "
-                    "документ за доказателство."
+                    "Все още трябва да знам дали има валидно доказателство за "
+                    "произход, или можете да качите документа."
                 )
             return (
                 f"{prompt}\n\n"
-                "I still need a yes/no proof answer or a proof document upload."
+                "I still need to know whether a valid proof of origin is available, "
+                "or you can upload the proof document."
             )
         if next_field == "origin_evidence":
             if language == "bg":
@@ -2509,40 +2683,14 @@ class OriginConversationHandler:
         prompt: str,
         language: str | None,
     ) -> str:
-        """Append answer-format guidance to the first prompt for constrained fields."""
+        """Return natural Origin prompt text without in-message command syntax."""
 
+        prompt = self._strip_origin_answer_format_guidance(prompt)
         normalized_prompt = self._normalize_origin_intent(prompt)
         if next_field in {"direct_transport", "direct_transport_or_non_manipulation"}:
-            if "yes direct transport" in normalized_prompt and "no via transit" in normalized_prompt:
-                return prompt
-            if language == "bg":
-                return (
-                    f"{prompt}\n\n"
-                    "Моля, отговорете с едно от следните: **да/директен транспорт**, "
-                    "**не/през транзит**, или опишете доказателството за неманипулация, "
-                    "например товарителница за целия маршрут или удостоверение за "
-                    "митнически контрол."
-                )
-            return (
-                f"{prompt}\n\n"
-                "Please answer with one of: **yes/direct transport**, "
-                "**no/via transit**, or describe the non-manipulation evidence "
-                "such as a through bill of lading or customs-control certificate."
-            )
+            return prompt
         if next_field == "proof_of_origin_available":
-            if "upload the proof document" in normalized_prompt:
-                return prompt
-            if language == "bg":
-                return (
-                    f"{prompt}\n\n"
-                    "Моля, отговорете **да**, ако има валидно доказателство, **не**, "
-                    "ако няма, или качете документа за доказателство за извличане."
-                )
-            return (
-                f"{prompt}\n\n"
-                "Please answer **yes** if a valid proof exists, **no** if it does not, "
-                "or upload the proof document for extraction."
-            )
+            return prompt
         if next_field == "origin_evidence":
             if "supplier declaration" in normalized_prompt and "transport" in normalized_prompt:
                 return prompt
@@ -2561,6 +2709,21 @@ class OriginConversationHandler:
                 "is available."
             )
         return prompt
+
+    def _strip_origin_answer_format_guidance(self, prompt: str) -> str:
+        """Remove legacy in-text answer instructions from Origin prompts."""
+
+        text = prompt.strip()
+        patterns = (
+            r"\n\nPlease answer with one of:.*?customs-control certificate\.\s*$",
+            r"\n\nМоля, отговорете с едно от следните:.*?митнически контрол\.\s*$",
+            r"\n\nPlease answer \*\*yes\*\*.*?proof document for extraction\.\s*$",
+            r"\n\nМоля, отговорете \*\*да\*\*.*?доказателство за извличане\.\s*$",
+        )
+        for pattern in patterns:
+            text = re.sub(pattern, "", text, flags=re.IGNORECASE | re.DOTALL)
+        text = re.sub(r"\s*\((?:yes/no|да/не)\)", "", text, flags=re.IGNORECASE)
+        return text.strip()
 
     def _reset_origin_prompt_loop(self, ctx) -> None:
         """Clear same-field Origin prompt loop tracking after state changes."""
@@ -2675,18 +2838,18 @@ class OriginConversationHandler:
         if language == "bg":
             return (
                 f"Открих **{agreement}** за този маршрут.\n\n"
-                f"**Разполагате ли с {proofs_str}?** (да/не)"
+                f"**Разполагате ли с {proofs_str}?**"
             )
         return (
             f"I've identified **{agreement}** for this route.\n\n"
-            f"**Do you have {proofs_str} available?** (yes/no)"
+            f"**Do you have {proofs_str} available?**"
         )
 
     def _build_consult_question(self, result: OriginFlowResult, language: str) -> str:
         """Build question asking if user wants to consult when no proof available."""
         if language == "bg":
-            return "Няма налично доказателство за произход. Стандартните (МНО) ставки ще се прилагат, освен ако не може да се намери алтернативна възможност.\n\n**Бихте ли искали да проучим опции (напр. задна дата доказателство, декларация от доставчик)?** (да/не)"
-        return "No proof of origin is available. Standard (MFN) rates will apply unless an alternative arrangement can be found.\n\n**Would you like to explore options (e.g., retrospective proof, supplier declaration)?** (yes/no)"
+            return "Няма налично доказателство за произход. Стандартните (МНО) ставки ще се прилагат, освен ако не може да се намери алтернативна възможност.\n\n**Бихте ли искали да проучим опции (напр. задна дата доказателство, декларация от доставчик)?**"
+        return "No proof of origin is available. Standard (MFN) rates will apply unless an alternative arrangement can be found.\n\n**Would you like to explore options (e.g., retrospective proof, supplier declaration)?**"
 
     def _build_manufacturing_question(
         self, result: OriginFlowResult, language: str

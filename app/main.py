@@ -1655,9 +1655,9 @@ async def get(msg_id: int, session):
 
         # Return both the final message bubble AND an OOB update for the right panel
         # whenever we have structured data (classification, origin, or valuation).
-        final_bubble = ChatMessage(final_msg)
+        final_bubble = ChatMessage(final_msg, show_suggested_actions=True)
 
-        updates = [final_bubble, SuggestedActionDock(resp_data, oob=True)]
+        updates = [final_bubble, SuggestedActionDock(None, oob=True)]
 
         # Swap the right panel to the module that produced the newest structured
         # result, even if the user was viewing another tab when they asked.

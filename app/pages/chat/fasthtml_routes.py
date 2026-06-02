@@ -248,13 +248,16 @@ def SuggestedActionChips(data):
             break
     if not chips:
         return None
-    return Div(*chips, cls="vibe-suggested-actions")
+    return Div(*chips, cls="vibe-suggested-actions vibe-msg-actions")
 
 
 def SuggestedActionDock(data, *, oob: bool = False):
-    """Render latest quick replies in the composer bridge above the input."""
+    """Render an empty legacy quick-reply dock for HTMX OOB clearing.
 
-    chips = SuggestedActionChips(data)
+    Suggested actions now render next to the owning assistant message. The dock
+    remains as a stable OOB target so older markup is cleared during swaps.
+    """
+
     attrs = {
         "id": "suggested-action-dock",
         "cls": "vibe-quick-reply-dock",
@@ -262,7 +265,7 @@ def SuggestedActionDock(data, *, oob: bool = False):
     }
     if oob:
         attrs["hx_swap_oob"] = "true"
-    return Div(chips, **attrs) if chips is not None else Div(**attrs)
+    return Div(**attrs)
 
 
 def _message_data(msg) -> dict | None:
@@ -277,22 +280,38 @@ def _message_data(msg) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _latest_suggested_action_data(module_msgs) -> dict | None:
-    """Return the newest assistant payload with visible quick replies."""
+def _latest_suggested_action_msg_id(module_msgs) -> str | None:
+    """Return the latest visible assistant message id with quick replies."""
 
     for msg in reversed(list(module_msgs or [])):
-        if msg.get("role") != "assistant":
+        if msg.get("content") == "welcome":
             continue
+        if msg.get("role") != "assistant":
+            return None
         data = _message_data(msg)
         if SuggestedActionChips(data) is not None:
-            return data
+            return str(msg.get("id") or "")
+        return None
     return None
 
 
 def SuggestedActionDockForMessages(module_msgs, *, oob: bool = False):
-    """Render the composer quick-reply dock for the latest assistant actions."""
+    """Render the legacy composer quick-reply dock for HTMX clearing."""
 
-    return SuggestedActionDock(_latest_suggested_action_data(module_msgs), oob=oob)
+    return SuggestedActionDock(None, oob=oob)
+
+
+def ChatMessages(module_msgs):
+    """Render chat rows, anchoring actions to the latest assistant bubble."""
+
+    action_msg_id = _latest_suggested_action_msg_id(module_msgs)
+    return [
+        ChatMessage(
+            msg,
+            show_suggested_actions=str(msg.get("id") or "") == action_msg_id,
+        )
+        for msg in module_msgs
+    ]
 
 
 def _is_suppressed_chat_action(action: dict) -> bool:
@@ -762,13 +781,13 @@ def ChatHistoryContent(module: str = "classification", session_id: str = ""):
     module_msgs = [m for m in module_msgs if m.get("content") != "welcome"]
     return Div(
         WelcomeCard(module),
-        *[ChatMessage(m) for m in module_msgs],
+        *ChatMessages(module_msgs),
         id="chat-area",
         cls="vibe-chat-area",
     )
 
 
-def ChatMessage(msg):
+def ChatMessage(msg, *, show_suggested_actions: bool = False):
     """Component to render a single message bubble following Vibe UI."""
     is_user = msg["role"] == "user"
     is_welcome = msg["content"] == "welcome"
@@ -821,8 +840,10 @@ def ChatMessage(msg):
             else t("msg.classification_complete")
         )
         chat_summary = _compact_classification_chat_summary(data, c, desc)
+        prompt = data.get("input_prompt")
 
         # Classification Card - Ticket 5.1: Flattened structure
+        action_chips = SuggestedActionChips(data) if show_suggested_actions else None
         card = Div(
             Div(
                 Div(
@@ -837,18 +858,19 @@ def ChatMessage(msg):
                 ),
                 cls="vibe-chat-result-card vibe-classification-complete-surface",
             ),
+            None if prompt else action_chips,
             cls="vibe-msg animate-in slide-in-from-left-4",
             id=f"msg-{msg['id']}",
         )
 
         # Follow-up prompt bubble if present
-        prompt = data.get("input_prompt")
         if prompt:
             prompt_bubble = Div(
                 Div(
                     NotStr(_render_markdown(prompt)),
                     cls="vibe-bubble vibe-assistant-bubble animate-in",
                 ),
+                action_chips,
                 cls="vibe-msg animate-in slide-in-from-left-4",
             )
             return card, prompt_bubble
@@ -861,6 +883,7 @@ def ChatMessage(msg):
             NotStr(_render_markdown(msg["content"])),
             cls="vibe-bubble vibe-assistant-bubble animate-in",
         ),
+        SuggestedActionChips(data) if show_suggested_actions else None,
         cls="vibe-msg animate-in slide-in-from-left-4",
         id=f"msg-{msg['id']}",
     )
@@ -3441,13 +3464,13 @@ def render_chat_page(session_id: str = ""):
                 # Messages Area
                 Div(
                     WelcomeCard("classification"),
-                    *[ChatMessage(m) for m in history],
+                    *ChatMessages(history),
                     id="chat-area",
                     cls="vibe-chat-area",
                 ),
                 # Input Area
                 Div(
-                    SuggestedActionDockForMessages(history),
+                    SuggestedActionDock(None),
                     # Attachment preview bar (hidden when empty)
                     Div(
                         id="attachment-preview",
@@ -3588,6 +3611,13 @@ def render_chat_page(session_id: str = ""):
                 Array.prototype.forEach.call(
                     document.querySelectorAll('.vibe-example-btn, .vibe-suggested-action'),
                     function(btn) { btn.disabled = !!isBusy; }
+                );
+            }
+
+            function vibeClearInlineSuggestedActions() {
+                Array.prototype.forEach.call(
+                    document.querySelectorAll('#chat-area .vibe-msg-actions'),
+                    function(row) { row.remove(); }
                 );
             }
 
@@ -3733,6 +3763,7 @@ def render_chat_page(session_id: str = ""):
                 window._vibeAttachments.forEach(function(file) {
                     formData.append('images', file, file.name);
                 });
+                vibeClearInlineSuggestedActions();
                 vibeSetMessageBusy(true);
 
                 // Clear input and attachments immediately
@@ -4062,6 +4093,7 @@ def render_chat_page(session_id: str = ""):
                 var content = contentMap[tabKey];
                 if (content) {
                     // Show skeleton loader in right panel immediately
+                    vibeClearInlineSuggestedActions();
                     vibeSetMessageBusy(true);
                     vibeShowSkeleton();
                     vibeInlinePromptClose();

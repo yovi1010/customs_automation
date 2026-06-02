@@ -23,6 +23,7 @@ from customs_assistant.core.models import (
     OriginEvidence,
     OriginEvidenceBundle,
     OriginEvidenceDraft,
+    OriginFlowResult,
     OriginResult,
     OriginSubStage,
     PendingOriginEvidence,
@@ -32,6 +33,7 @@ from customs_assistant.core.models import (
 
 ROOT = Path(__file__).resolve().parents[2]
 CUSTOM_CSS = ROOT / "app" / "assets" / "custom.css"
+CHAT_ROUTES = ROOT / "app" / "pages" / "chat" / "fasthtml_routes.py"
 
 
 def _css_block(css: str, selector: str) -> str:
@@ -66,6 +68,7 @@ def test_quick_reply_pill_css_contract() -> None:
     """Suggested actions should render as compact quick-reply pills."""
 
     css = CUSTOM_CSS.read_text(encoding="utf-8")
+    actions = _css_block(css, ".vibe-suggested-actions")
     block = _css_block(css, ".vibe-suggested-action")
     hover = _css_block(css, ".vibe-suggested-action:hover")
 
@@ -77,6 +80,7 @@ def test_quick_reply_pill_css_contract() -> None:
     assert "font-size: 13px !important;" in block
     assert "cursor: pointer !important;" in block
     assert "transition: all 0.2s" in block
+    assert "margin-top: 12px !important;" in actions
     assert "background: #EFF6FF !important;" in hover
     assert "border-color: #2563EB !important;" in hover
 
@@ -251,8 +255,80 @@ async def test_try_another_upload_clears_pending_evidence_confirmation() -> None
     engine.determine_origin.assert_not_awaited()
 
 
-def test_quick_replies_render_only_in_bottom_dock() -> None:
-    """Assistant suggested actions should render above the composer, not in bubbles."""
+@pytest.mark.asyncio
+async def test_direct_transport_prompt_uses_buttons_not_in_text_commands() -> None:
+    """Constrained transport answers should move into ordered quick replies."""
+
+    engine = MagicMock()
+    engine.determine_origin = AsyncMock(
+        return_value=OriginFlowResult(
+            status="requires_more_info",
+            trade_direction="import",
+            agreement="EU-Japan EPA",
+            next_field="direct_transport",
+            next_question=(
+                "Did the goods travel directly from Japan to the EU? Direct "
+                "transport is required for preferential origin to apply."
+            ),
+        )
+    )
+    handler = OriginConversationHandler(engine)
+    session = _origin_session(OriginSubStage.ASK_PROOF)
+
+    response = await handler.handle_turn(session, "Yes, origin declaration is available.")
+
+    prompt = response.input_prompt or response.message
+    assert "Please answer" not in prompt
+    assert "yes/direct transport" not in prompt
+    assert "no/via transit" not in prompt
+    assert [action.label for action in response.suggested_actions] == [
+        "Yes (Direct Transport)",
+        "No (Via Transit)",
+        "No more information",
+    ]
+    assert [action.message for action in response.suggested_actions] == [
+        "Yes, direct transport",
+        "No, via transit",
+        "I do not have more information",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_bg_direct_transport_prompt_uses_localized_buttons() -> None:
+    """Bulgarian constrained transport prompts should also use quick replies."""
+
+    engine = MagicMock()
+    engine.determine_origin = AsyncMock(
+        return_value=OriginFlowResult(
+            status="requires_more_info",
+            trade_direction="import",
+            agreement="Споразумение ЕС-Япония",
+            next_field="direct_transport",
+            next_question=(
+                "Пътуваха ли стоките директно от Япония до ЕС? Директният "
+                "транспорт е необходим за преференциален произход."
+            ),
+        )
+    )
+    handler = OriginConversationHandler(engine)
+    session = _origin_session(OriginSubStage.ASK_PROOF)
+    session.language = "bg"
+
+    response = await handler.handle_turn(session, "Да, има декларация за произход.")
+
+    prompt = response.input_prompt or response.message
+    assert "Моля, отговорете" not in prompt
+    assert "да/директен транспорт" not in prompt
+    assert "не/през транзит" not in prompt
+    assert [action.label for action in response.suggested_actions] == [
+        "Да (Директен транспорт)",
+        "Не (През транзит)",
+        "Няма повече информация",
+    ]
+
+
+def test_quick_replies_anchor_to_assistant_message_not_bottom_dock() -> None:
+    """Assistant suggested actions should render under the owning AI bubble."""
 
     data = {
         "suggested_actions": [
@@ -277,19 +353,31 @@ def test_quick_replies_render_only_in_bottom_dock() -> None:
                 "role": "assistant",
                 "content": "Choose the next step.",
                 "data": json.dumps(data),
-            }
+            },
+            show_suggested_actions=True,
         )
     )
     dock_html = to_xml(SuggestedActionDock(data))
 
-    assert "vibe-suggested-actions" not in bubble_html
-    assert "Try another upload" not in bubble_html
-    assert "No more information" not in bubble_html
-    assert "vibe-suggested-actions" in dock_html
+    assert "vibe-msg-actions" in bubble_html
+    assert "vibe-suggested-actions" in bubble_html
+    assert "Try another upload" in bubble_html
+    assert "No more information" in bubble_html
     assert "vibe-quick-reply-dock" in dock_html
-    assert "Try another upload" in dock_html
-    assert "No more information" in dock_html
-    assert "vibeSendSuggestedAction" in dock_html
+    assert "vibe-suggested-actions" not in dock_html
+    assert "Try another upload" not in dock_html
+    assert "No more information" not in dock_html
+
+
+def test_incremental_send_clears_previous_inline_quick_replies() -> None:
+    """Starting a new turn should remove stale in-message quick replies."""
+
+    source = CHAT_ROUTES.read_text(encoding="utf-8")
+
+    assert "function vibeClearInlineSuggestedActions()" in source
+    assert "document.querySelectorAll('#chat-area .vibe-msg-actions')" in source
+    assert "vibeClearInlineSuggestedActions();" in source
+    assert "vibeSetMessageBusy(true);" in source
 
 
 def test_origin_panel_humanizes_snake_case_proof_names() -> None:

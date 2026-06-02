@@ -95,42 +95,42 @@ def test_classification_complete_chat_card_uses_short_summary_without_actions() 
     assert "vibe-suggested-action" not in html
 
 
-def test_suggested_actions_render_in_bottom_dock() -> None:
-    """Remaining secondary actions should render in the composer bridge."""
+def test_suggested_actions_render_under_assistant_message() -> None:
+    """Remaining secondary actions should render under the assistant message."""
 
     html = to_xml(
-        SuggestedActionDock(
+        ChatMessage(
             {
-                "suggested_actions": [
-                    {
-                        "label": "Explain this",
-                        "message": "Explain this",
-                        "target_tab": "classification",
-                    },
-                    {
-                        "label": "Compare code",
-                        "message": "Compare code",
-                        "target_tab": "classification",
-                    },
-                    {
-                        "label": "Check origin",
-                        "message": "Check origin",
-                        "target_tab": "origin",
-                    },
-                ]
-            }
+                "id": 43,
+                "role": "assistant",
+                "content": "Classification complete",
+                "module": "classification",
+                "data": (
+                    '{"classification":{"taric_code":"8507600000",'
+                    '"description":"Lithium-ion batteries"},'
+                    '"suggested_actions":[{"label":"Explain this",'
+                    '"message":"Explain this","target_tab":"classification"},'
+                    '{"label":"Compare code","message":"Compare code",'
+                    '"target_tab":"classification"},'
+                    '{"label":"Check origin","message":"Check origin",'
+                    '"target_tab":"origin"}]}'
+                ),
+            },
+            show_suggested_actions=True,
         )
     )
+    dock_html = to_xml(SuggestedActionDock({"suggested_actions": []}))
 
-    assert "vibe-quick-reply-dock" in html
     assert "vibe-suggested-action" in html
     assert "Explain this" not in html
     assert "Compare code" in html
     assert "Check origin" in html
+    assert "vibe-quick-reply-dock" in dock_html
+    assert "vibe-suggested-action" not in dock_html
 
 
 def test_classification_complete_actions_stay_in_single_gap_row() -> None:
-    """Bottom quick replies should render as one 8px flex row."""
+    """Anchored quick replies should render as one 8px flex row."""
     block = _css_block(_source(), ".vibe-suggested-actions")
 
     assert "display: flex !important;" in block

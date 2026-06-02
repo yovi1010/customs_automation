@@ -208,8 +208,8 @@ async def test_short_yes_variant_advances_proof_prompt() -> None:
     assert "proofs of origin available" not in (response.input_prompt or "").lower()
 
 
-def test_first_proof_prompt_includes_answer_format_guidance() -> None:
-    """The first proof prompt should include yes/no/upload guidance."""
+def test_first_proof_prompt_uses_suggested_action_buttons() -> None:
+    """The first proof prompt should keep answer options in quick replies."""
 
     handler = OriginConversationHandler(MagicMock())
     session = _session(OriginSubStage.ASK_PROOF)
@@ -230,12 +230,17 @@ def test_first_proof_prompt_includes_answer_format_guidance() -> None:
     assert "Accepted proofs" not in prompt
     assert "origin_declaration" not in prompt
     assert "statement_on_invoice" not in prompt
-    assert "Please answer" in prompt
-    assert "upload the proof document" in prompt
+    assert "Please answer" not in prompt
+    assert "upload the proof document" not in prompt
+    assert [action.label for action in response.suggested_actions] == [
+        "Yes (Proof Available)",
+        "No (No Proof)",
+        "No more information",
+    ]
 
 
-def test_bulgarian_first_proof_prompt_includes_translated_guidance() -> None:
-    """Bulgarian proof prompts should not append English answer guidance."""
+def test_bulgarian_first_proof_prompt_uses_localized_actions() -> None:
+    """Bulgarian proof prompts should keep answer options in quick replies."""
 
     handler = OriginConversationHandler(MagicMock())
     session = _session(OriginSubStage.ASK_PROOF)
@@ -257,9 +262,14 @@ def test_bulgarian_first_proof_prompt_includes_translated_guidance() -> None:
     assert "Декларация върху фактура" in prompt
     assert "origin_declaration" not in prompt
     assert "statement_on_invoice" not in prompt
-    assert "Моля, отговорете" in prompt
-    assert "качете документа" in prompt
+    assert "Моля, отговорете" not in prompt
+    assert "качете документа" not in prompt
     assert "Please answer" not in prompt
+    assert [action.label for action in response.suggested_actions] == [
+        "Да (Има доказателство)",
+        "Не (Няма доказателство)",
+        "Няма повече информация",
+    ]
 
 
 @pytest.mark.asyncio
@@ -289,8 +299,8 @@ async def test_directly_from_partner_sets_direct_transport_true() -> None:
     assert session.conversation_context.direct_transport is True
 
 
-def test_first_direct_transport_prompt_includes_answer_format_guidance() -> None:
-    """The first transport prompt should include direct/via/evidence options."""
+def test_first_direct_transport_prompt_uses_suggested_actions() -> None:
+    """The first transport prompt should move options into quick replies."""
 
     handler = OriginConversationHandler(MagicMock())
     session = _session(OriginSubStage.ASK_DIRECT_TRANSPORT)
@@ -308,13 +318,18 @@ def test_first_direct_transport_prompt_includes_answer_format_guidance() -> None
 
     prompt = response.input_prompt or ""
     assert "Did the goods travel directly from Canada to the EU" in prompt
-    assert "yes/direct transport" in prompt
-    assert "no/via transit" in prompt
-    assert "customs-control certificate" in prompt
+    assert "yes/direct transport" not in prompt
+    assert "no/via transit" not in prompt
+    assert "customs-control certificate" not in prompt
+    assert [action.label for action in response.suggested_actions] == [
+        "Yes (Direct Transport)",
+        "No (Via Transit)",
+        "No more information",
+    ]
 
 
-def test_bulgarian_first_direct_transport_prompt_includes_translated_guidance() -> None:
-    """Bulgarian transport prompts should include answer options on first ask."""
+def test_bulgarian_first_direct_transport_prompt_uses_localized_actions() -> None:
+    """Bulgarian transport prompts should expose localized quick replies."""
 
     handler = OriginConversationHandler(MagicMock())
     session = _session(OriginSubStage.ASK_DIRECT_TRANSPORT)
@@ -332,10 +347,37 @@ def test_bulgarian_first_direct_transport_prompt_includes_translated_guidance() 
     )
 
     prompt = response.input_prompt or ""
-    assert "да/директен транспорт" in prompt
-    assert "не/през транзит" in prompt
-    assert "удостоверение за митнически контрол" in prompt
+    assert "да/директен транспорт" not in prompt
+    assert "не/през транзит" not in prompt
+    assert "удостоверение за митнически контрол" not in prompt
     assert "Please answer" not in prompt
+    assert [action.label for action in response.suggested_actions] == [
+        "Да (Директен транспорт)",
+        "Не (През транзит)",
+        "Няма повече информация",
+    ]
+
+
+def test_bulgarian_affirmative_replies_with_negated_side_clauses_parse_true() -> None:
+    """Bulgarian yes/direct answers should survive unrelated negated clauses."""
+
+    handler = OriginConversationHandler(MagicMock())
+
+    assert (
+        handler._parse_bool_answer(
+            handler._normalize_origin_intent(
+                "Да, имам доказателство за произход, но не е качено."
+            )
+        )
+        is True
+    )
+    assert (
+        handler._parse_direct_transport_answer(
+            "Да, директен транспорт, не през транзит."
+        )
+        is True
+    )
+    assert handler._parse_direct_transport_answer("Не, през транзит.") is False
 
 
 @pytest.mark.asyncio
@@ -389,7 +431,8 @@ async def test_repeated_direct_transport_prompt_closes_as_review_required() -> N
     third = await handler.handle_turn(session, "I am not sure.")
 
     assert first.needs_input is True
-    assert "please answer" in (second.input_prompt or "").lower()
+    assert "please answer" not in (second.input_prompt or "").lower()
+    assert "whether the shipment was direct" in (second.input_prompt or "").lower()
     assert third.origin is not None
     assert third.origin.status == "requires_more_info"
     assert "do not claim preferential" in third.message.lower()

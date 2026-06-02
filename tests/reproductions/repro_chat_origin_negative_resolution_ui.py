@@ -239,4 +239,7 @@ async def test_confirm_negative_resolution_transitions_to_valuation() -> None:
     assert response.origin is not None
     assert response.origin.status == "likely_does_not_qualify"
     assert "Assessment finalized as Non-Preferential Origin." in response.message
+    assert "You can view the summary on the right" in response.message
+    assert "Valuation" in response.message
+    assert "Based on the lack of non-manipulation evidence" not in response.message
     assert "❌" not in response.message

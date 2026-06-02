@@ -1019,6 +1019,12 @@ a.navbar-brand-custom {
     align-items: flex-start !important;
 }
 
+.vibe-msg:not(.vibe-msg-user) {
+    align-items: flex-start !important;
+    flex-direction: column !important;
+    gap: 0 !important;
+}
+
 .vibe-msg-user {
     align-self: flex-end !important;
     justify-content: flex-end !important;
@@ -1148,7 +1154,7 @@ a.navbar-brand-custom {
     display: flex !important;
     flex-wrap: wrap !important;
     gap: 8px !important;
-    margin-top: 0 !important;
+    margin-top: 12px !important;
     max-width: none !important;
 }
 

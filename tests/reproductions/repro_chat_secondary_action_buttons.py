@@ -70,32 +70,35 @@ def test_classification_result_keeps_actions_out_of_message_bubble() -> None:
     assert "Compare code" not in html
 
 
-def test_bottom_dock_renders_remaining_secondary_action_buttons() -> None:
-    """The quick-reply dock should trim sidebar/explain actions and keep next steps."""
+def test_assistant_message_renders_remaining_secondary_action_buttons() -> None:
+    """Anchored quick replies should trim sidebar/explain actions and keep next steps."""
 
     html = to_xml(
-        SuggestedActionDock(
+        ChatMessage(
             {
-                "suggested_actions": [
-                    {
-                        "label": "Explain this",
-                        "message": "Explain this",
-                        "target_tab": "classification",
-                    },
-                    {
-                        "label": "Compare code",
-                        "message": "Compare code",
-                        "target_tab": "classification",
-                    },
-                ]
-            }
+                "id": 43,
+                "role": "assistant",
+                "content": "Classification complete",
+                "module": "classification",
+                "data": (
+                    '{"classification":{"taric_code":"4415202000",'
+                    '"description":"Flat pallets; pallet collars"},'
+                    '"suggested_actions":[{"label":"Explain this",'
+                    '"message":"Explain this","target_tab":"classification"},'
+                    '{"label":"Compare code","message":"Compare code",'
+                    '"target_tab":"classification"}]}'
+                ),
+            },
+            show_suggested_actions=True,
         )
     )
+    dock_html = to_xml(SuggestedActionDock({"suggested_actions": []}))
 
-    assert "vibe-quick-reply-dock" in html
     assert "vibe-suggested-action" in html
     assert "Explain this" not in html
     assert "Compare code" in html
+    assert "vibe-quick-reply-dock" in dock_html
+    assert "vibe-suggested-action" not in dock_html
 
 
 def test_chat_secondary_action_button_css_contract() -> None:
