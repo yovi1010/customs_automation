@@ -2,49 +2,55 @@
 
 from fasthtml.core import to_xml
 
+from app.i18n import set_lang
 from app.pages.chat.fasthtml_routes import ClassificationState
 
 
 def test_classification_state_renders_sources_and_regulatory_exposures() -> None:
     """ClassificationState flags ADD/CVD, quota, and restriction/licence exposure."""
-    html = to_xml(
-        ClassificationState(
-            {
-                "classification": {
-                    "taric_code": "7213911000",
-                    "taric_code_formatted": "7213.91.10.00",
-                    "description": "Concrete reinforcing bars.",
-                    "confidence": "high",
-                    "reasoning": "Heading 7213 covers hot-rolled bars and rods.",
-                    "legal_notes_used": ["Chapter 72 Note 1(m)"],
-                    "regulatory_warnings": [
+    try:
+        set_lang("en")
+        html = to_xml(
+            ClassificationState(
+                {
+                    "classification": {
+                        "taric_code": "7213911000",
+                        "taric_code_formatted": "7213.91.10.00",
+                        "description": "Concrete reinforcing bars.",
+                        "confidence": "high",
+                        "reasoning": "Heading 7213 covers hot-rolled bars and rods.",
+                        "legal_notes_used": ["Chapter 72 Note 1(m)"],
+                        "regulatory_warnings": [
+                            {
+                                "measure_type_id": 552,
+                                "label": "Anti-dumping duty",
+                                "regulation_oj_ref": "OJ L 2023/1234",
+                                "manufacturer_required": True,
+                            },
+                            {
+                                "measure_type_id": 122,
+                                "label": "Tariff-rate quota",
+                            },
+                            {
+                                "measure_type_id": 410,
+                                "label": "Import licence restriction",
+                            },
+                        ],
+                    },
+                    "ecj_rulings": [
                         {
-                            "measure_type_id": 552,
-                            "label": "Anti-dumping duty",
-                            "regulation_oj_ref": "OJ L 2023/1234",
-                            "manufacturer_required": True,
-                        },
-                        {
-                            "measure_type_id": 122,
-                            "label": "Tariff-rate quota",
-                        },
-                        {
-                            "measure_type_id": 410,
-                            "label": "Import licence restriction",
-                        },
+                            "case_number": "C-123/20",
+                            "title": "Classification reference",
+                            "summary": "Relevant classification principle.",
+                            "relevance": "supports",
+                        }
                     ],
-                },
-                "ecj_rulings": [
-                    {
-                        "case_number": "C-123/20",
-                        "title": "Classification reference",
-                        "summary": "Relevant classification principle.",
-                        "relevance": "supports",
-                    }
-                ],
-            }
+                }
+            )
         )
-    ).lower()
+    finally:
+        set_lang("bg")
+    html = html.lower()
 
     assert "regulatory measures flagged" in html
     assert "add/cvd exposure" in html

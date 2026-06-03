@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fasthtml.core import to_xml
 
+from app.i18n import set_lang
 from app.pages.chat.fasthtml_routes import (
     ChatMessage,
     ClassificationState,
@@ -92,20 +93,24 @@ def test_input_bar_uses_action_blue_focus_and_slate_attachment_icon() -> None:
 
 def test_panel_metadata_is_hidden_in_developer_logs_at_panel_bottom() -> None:
     """Model/timestamp metadata should be hidden behind bottom developer logs."""
-    html = to_xml(
-        ClassificationState(
-            {
-                "classification": {
-                    "taric_code": "8471300000",
-                    "description": "Portable computer",
-                    "confidence": "high",
-                    "model_id": "deepseek-v4-flash",
-                    "taric_version": "2026-01-01",
-                    "decided_at": "2026-05-24T09:00:00",
+    try:
+        set_lang("en")
+        html = to_xml(
+            ClassificationState(
+                {
+                    "classification": {
+                        "taric_code": "8471300000",
+                        "description": "Portable computer",
+                        "confidence": "high",
+                        "model_id": "deepseek-v4-flash",
+                        "taric_version": "2026-01-01",
+                        "decided_at": "2026-05-24T09:00:00",
+                    }
                 }
-            }
+            )
         )
-    )
+    finally:
+        set_lang("bg")
 
     assert "vibe-lineage-footer" not in html
     assert "Developer Logs" in html

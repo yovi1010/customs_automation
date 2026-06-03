@@ -1,8 +1,21 @@
 """Focused tests for chat origin rendering additions."""
 
+from collections.abc import Iterator
+
+import pytest
 from fasthtml.core import to_xml
 
+from app.i18n import set_lang
 from app.pages.chat.fasthtml_routes import OriginState
+
+
+@pytest.fixture(autouse=True)
+def _english_language() -> Iterator[None]:
+    """Render origin citation fixtures in English unless a test opts out."""
+
+    set_lang("en")
+    yield
+    set_lang("en")
 
 
 def test_origin_state_renders_citations_and_non_preferential_result() -> None:

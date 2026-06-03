@@ -125,10 +125,12 @@ class ClassificationCacheKey(BaseModel):
     Args:
         input_hash: Hash of all decision-changing item fields.
         taric_version: TARIC version that makes the result valid.
+        language: UI language used for user-facing result text.
     """
 
     input_hash: str
     taric_version: str
+    language: str = "en"
 
     @property
     def cache_key(self) -> str:
@@ -138,7 +140,7 @@ class ClassificationCacheKey(BaseModel):
             Namespaced key string.
         """
 
-        return f"classification:{self.taric_version}:{self.input_hash}"
+        return f"classification:{self.taric_version}:{self.language}:{self.input_hash}"
 
 
 class RetrievalCacheKey(BaseModel):
@@ -150,6 +152,7 @@ class RetrievalCacheKey(BaseModel):
         description_hash: Hash of the description text.
         importer_hash: Hash of importer EORI when retrieval is importer-sensitive.
         taric_version: TARIC version used for version-sensitive retrieval.
+        language: UI language used for user-facing summaries/ranking.
     """
 
     retrieval_type: str
@@ -157,6 +160,7 @@ class RetrievalCacheKey(BaseModel):
     description_hash: str
     importer_hash: str | None = None
     taric_version: str
+    language: str = "en"
 
     @property
     def cache_key(self) -> str:
@@ -167,7 +171,10 @@ class RetrievalCacheKey(BaseModel):
         """
 
         importer_segment = self.importer_hash or "anonymous"
-        return f"{self.retrieval_type}:{self.taric_version}:{self.code}:{self.description_hash}:{importer_segment}"
+        return (
+            f"{self.retrieval_type}:{self.taric_version}:{self.language}:"
+            f"{self.code}:{self.description_hash}:{importer_segment}"
+        )
 
 
 class ActualUsageContext(BaseModel):
@@ -506,6 +513,7 @@ def classification_cache_key(
     additional_context: str | None = None,
     image_fingerprint: str | None = None,
     importer_eori: str | None = None,
+    language: str | None = None,
 ) -> ClassificationCacheKey:
     """Build a hash-only classification cache key.
 
@@ -519,6 +527,7 @@ def classification_cache_key(
         additional_context: Supporting document context. Only its hash is stored.
         image_fingerprint: Product image fingerprint, never image bytes.
         importer_eori: Importer EORI. Only its hash is stored.
+        language: UI language for localized result text.
 
     Returns:
         Hash-only cache key.
@@ -533,8 +542,13 @@ def classification_cache_key(
         "additional_context": _normalize_text(additional_context or ""),
         "image_fingerprint": image_fingerprint or "",
         "importer_eori_hash": _hash_text(importer_eori) if importer_eori else "",
+        "language": _normalize_text(language or "en"),
     }
-    return ClassificationCacheKey(input_hash=_hash_payload(payload), taric_version=taric_version)
+    return ClassificationCacheKey(
+        input_hash=_hash_payload(payload),
+        taric_version=taric_version,
+        language=_normalize_text(language or "en") or "en",
+    )
 
 
 def retrieval_cache_key(
@@ -544,6 +558,7 @@ def retrieval_cache_key(
     description: str,
     taric_version: str,
     importer_eori: str | None = None,
+    language: str | None = None,
 ) -> RetrievalCacheKey:
     """Build a hash-only BTI/ECJ retrieval cache key.
 
@@ -553,6 +568,7 @@ def retrieval_cache_key(
         description: Product description. Only its hash is stored.
         taric_version: TARIC content version.
         importer_eori: Optional importer EORI for importer-sensitive BTI lookups.
+        language: UI language for localized summaries/ranking.
 
     Returns:
         Hash-only retrieval cache key.
@@ -567,6 +583,7 @@ def retrieval_cache_key(
         description_hash=_hash_payload({"description": _normalize_text(description)}),
         importer_hash=_hash_text(importer_eori) if importer_eori else None,
         taric_version=taric_version,
+        language=_normalize_text(language or "en") or "en",
     )
 
 

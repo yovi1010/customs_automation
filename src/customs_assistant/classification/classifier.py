@@ -22,6 +22,7 @@ from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provid
 from customs_assistant.core.localization import (
     language_name,
     localized_message,
+    normalize_language_code,
     prompt_response_instruction,
 )
 from customs_assistant.core.models import (
@@ -349,6 +350,7 @@ class TARICClassifier:
             additional_context=item.additional_context,
             image_fingerprint=self._image_fingerprint(item.image_base64),
             importer_eori=item.importer_eori,
+            language=item.language,
         )
         cached_result = decision_cache.get_classification(cache_key)
         if isinstance(cached_result, ClassificationResult):
@@ -448,7 +450,7 @@ class TARICClassifier:
         result.pre_classification_evidence = pre_classification_evidence
         result.pre_classification_retrieval_query_hash = retrieval_query_hash
         result.pre_classification_retrieval_corpus_version = retrieval_corpus_version
-        self._apply_precedent_conflict_warnings(result)
+        self._apply_precedent_conflict_warnings(result, language=item.language)
 
         # Validate and refine incomplete or defaulted codes before accepting them.
         if result.taric_code and not result.needs_clarification:
@@ -469,7 +471,7 @@ class TARICClassifier:
                 refinement_triggered = True
                 result = await self._validate_and_refine(item, result, context)
 
-        self._apply_precedent_selection_warning(result)
+        self._apply_precedent_selection_warning(result, language=item.language)
 
         # Search for relevant BTI/ECJ references after decision only for display enrichment.
         if result.taric_code and not result.needs_clarification:
@@ -479,6 +481,7 @@ class TARICClassifier:
                 description=item.description,
                 taric_version=self._taric_version,
                 importer_eori=item.importer_eori,
+                language=item.language,
             )
             cached_bti = decision_cache.get_retrieval(bti_cache_key)
             if isinstance(cached_bti, list):
@@ -508,6 +511,7 @@ class TARICClassifier:
                 code=result.taric_code,
                 description=item.description,
                 taric_version=self._taric_version,
+                language=item.language,
             )
             cached_ecj = decision_cache.get_retrieval(ecj_cache_key)
             if isinstance(cached_ecj, list):
@@ -603,6 +607,40 @@ class TARICClassifier:
         if not image_base64:
             return None
         return hashlib.sha256(image_base64.encode("utf-8")).hexdigest()[:24]
+
+    @staticmethod
+    def _should_use_candidate_description(
+        candidate_description: str | None,
+        current_description: str | None,
+        language: str | None,
+    ) -> bool:
+        """Return whether an official child description should replace current text.
+
+        Args:
+            candidate_description: Description from TARIC child lookup.
+            current_description: Existing LLM-produced result description.
+            language: Requested UI language.
+
+        Returns:
+            True when replacing the current description preserves the requested
+            language or is the only usable description available.
+
+        Raises:
+            None.
+        """
+
+        candidate = (candidate_description or "").strip()
+        if not candidate or "description extraction failed" in candidate.casefold():
+            return False
+        if normalize_language_code(language) != "bg":
+            return True
+
+        current = (current_description or "").strip()
+        candidate_has_cyrillic = bool(re.search(r"[\u0400-\u04FF]", candidate))
+        current_has_cyrillic = bool(re.search(r"[\u0400-\u04FF]", current))
+        if candidate_has_cyrillic:
+            return True
+        return not current_has_cyrillic
 
     async def _retrieve_pre_classification_evidence(
         self,
@@ -724,11 +762,156 @@ class TARICClassifier:
             )
         return "\n".join(lines)
 
-    def _apply_precedent_conflict_warnings(self, result: ClassificationResult) -> None:
+    @staticmethod
+    def _bulgarian_requested(language: str | None) -> bool:
+        """Return whether Bulgarian output was requested.
+
+        Args:
+            language: User-facing language code from the input item.
+
+        Returns:
+            True when the normalized language is Bulgarian.
+
+        Raises:
+            None.
+        """
+
+        return normalize_language_code(language) == "bg"
+
+    @classmethod
+    def _conflicting_bti_message(cls, affected_codes: list[str], language: str | None) -> str:
+        """Return a localized conflicting-BTI review message.
+
+        Args:
+            affected_codes: TARIC/CN codes involved in the conflict.
+            language: Requested user-facing language.
+
+        Returns:
+            Localized reviewer-facing message.
+
+        Raises:
+            None.
+        """
+
+        codes = ", ".join(affected_codes)
+        if cls._bulgarian_requested(language):
+            return (
+                "Подобни BTI прецеденти сочат към различни кандидат-кодове "
+                f"({codes}). Препоръчва се ръчен преглед или собствено BTI заявление."
+            )
+        return (
+            "Similar BTI precedents point to different candidate codes "
+            f"({codes}). Manual review or an own BTI application is recommended."
+        )
+
+    @classmethod
+    def _conflicting_bti_confidence_note(cls, language: str | None) -> str:
+        """Return a localized confidence note for conflicting BTI evidence.
+
+        Args:
+            language: Requested user-facing language.
+
+        Returns:
+            Localized confidence note.
+
+        Raises:
+            None.
+        """
+
+        if cls._bulgarian_requested(language):
+            return "Увереността е понижена, защото преди класификацията бяха намерени противоречиви BTI прецеденти."
+        return "Confidence downgraded because conflicting BTI precedents were retrieved before classification."
+
+    @classmethod
+    def _precedent_mismatch_message(cls, strongest_code: str, language: str | None) -> str:
+        """Return a localized precedent-mismatch review message.
+
+        Args:
+            strongest_code: Strongest precedent-backed TARIC/CN code.
+            language: Requested user-facing language.
+
+        Returns:
+            Localized reviewer-facing message.
+
+        Raises:
+            None.
+        """
+
+        if cls._bulgarian_requested(language):
+            return (
+                "Избраният ТАРИК код не съвпада с най-силния кандидат, подкрепен "
+                f"от прецеденти преди класификацията ({strongest_code}). "
+                "Необходим е ръчен преглед, преди да се разчита на класификацията."
+            )
+        return (
+            "The selected TARIC code does not align with the strongest "
+            f"pre-classification precedent-backed candidate ({strongest_code}). "
+            "Manual review is required before relying on the classification."
+        )
+
+    @classmethod
+    def _precedent_mismatch_confidence_note(cls, language: str | None) -> str:
+        """Return a localized confidence note for precedent mismatch.
+
+        Args:
+            language: Requested user-facing language.
+
+        Returns:
+            Localized confidence note.
+
+        Raises:
+            None.
+        """
+
+        if cls._bulgarian_requested(language):
+            return (
+                "Увереността е понижена, защото крайният код не съвпадна с "
+                "най-силното прецедентно доказателство преди класификацията."
+            )
+        return (
+            "Confidence downgraded because the final code did not match the strongest "
+            "pre-classification precedent evidence."
+        )
+
+    @classmethod
+    def _additional_digit_ambiguity_note(
+        cls,
+        code_8: str,
+        children_codes: list[str],
+        language: str | None,
+    ) -> str:
+        """Return a localized additional-digit ambiguity note.
+
+        Args:
+            code_8: Eight-digit CN code with multiple TARIC children.
+            children_codes: Available 10-digit TARIC child codes.
+            language: Requested user-facing language.
+
+        Returns:
+            Localized confidence note.
+
+        Raises:
+            None.
+        """
+
+        codes = ", ".join(children_codes)
+        if cls._bulgarian_requested(language):
+            return (
+                f"Под {code_8} има няколко 10-цифрени ТАРИК кода: "
+                f"{codes}. Моля, изберете правилния код."
+            )
+        return (
+            f"Multiple 10-digit TARIC codes exist under {code_8}: "
+            f"{codes}. "
+            "Please select the correct one."
+        )
+
+    def _apply_precedent_conflict_warnings(self, result: ClassificationResult, *, language: str | None = None) -> None:
         """Downgrade confidence and require review for conflicting BTI precedents.
 
         Args:
             result: Classification result to mutate.
+            language: Requested user-facing language.
 
         Returns:
             None.
@@ -760,10 +943,7 @@ class TARICClassifier:
 
         affected_codes = sorted({code for code in codes if code})
         source_refs = [evidence.source_reference for evidence in bti_evidence if evidence.source_reference]
-        message = (
-            "Similar BTI precedents point to different candidate codes "
-            f"({', '.join(affected_codes)}). Manual review or an own BTI application is recommended."
-        )
+        message = self._conflicting_bti_message(affected_codes, language)
         if not any(warning.warning_type == "conflicting_bti" for warning in result.classification_warnings):
             result.classification_warnings.append(
                 ClassificationWarning(
@@ -780,16 +960,17 @@ class TARICClassifier:
             result.confidence = ConfidenceLevel.MEDIUM
         elif result.confidence == ConfidenceLevel.MEDIUM:
             result.confidence = ConfidenceLevel.LOW
-        conflict_note = "Confidence downgraded because conflicting BTI precedents were retrieved before classification."
+        conflict_note = self._conflicting_bti_confidence_note(language)
         result.confidence_reasoning = (
             f"{result.confidence_reasoning} {conflict_note}" if result.confidence_reasoning else conflict_note
         )
 
-    def _apply_precedent_selection_warning(self, result: ClassificationResult) -> None:
+    def _apply_precedent_selection_warning(self, result: ClassificationResult, *, language: str | None = None) -> None:
         """Require review when the selected code ignores stronger precedent evidence.
 
         Args:
             result: Classification result to mutate.
+            language: Requested user-facing language.
 
         Returns:
             None.
@@ -814,11 +995,7 @@ class TARICClassifier:
         if self._codes_compatible(selected_code, strongest_code):
             return
 
-        message = (
-            "The selected TARIC code does not align with the strongest "
-            f"pre-classification precedent-backed candidate ({strongest_code}). "
-            "Manual review is required before relying on the classification."
-        )
+        message = self._precedent_mismatch_message(strongest_code, language)
         if not any(warning.warning_type == "precedent_mismatch" for warning in result.classification_warnings):
             result.classification_warnings.append(
                 ClassificationWarning(
@@ -839,10 +1016,7 @@ class TARICClassifier:
             result.confidence = ConfidenceLevel.MEDIUM
         elif result.confidence == ConfidenceLevel.MEDIUM:
             result.confidence = ConfidenceLevel.LOW
-        mismatch_note = (
-            "Confidence downgraded because the final code did not match the strongest "
-            "pre-classification precedent evidence."
-        )
+        mismatch_note = self._precedent_mismatch_confidence_note(language)
         result.confidence_reasoning = (
             f"{result.confidence_reasoning} {mismatch_note}" if result.confidence_reasoning else mismatch_note
         )
@@ -1210,7 +1384,11 @@ Respond with JSON:
             # Use local cache to verify if this prefix has any valid children
             # This is more reliable than check_exists for intermediate nodes,
             # because existence checks now require an exact 10-digit code.
-            valid_children = await self.duty_service.get_valid_children(sub_code, max_results=1)
+            valid_children = await self.duty_service.get_valid_children(
+                sub_code,
+                max_results=1,
+                language=item.language,
+            )
             if valid_children:
                 valid_prefix = sub_code
                 logger.info(f"Found valid prefix: {valid_prefix} (len {length})")
@@ -1252,7 +1430,11 @@ Respond with JSON:
             initial_result.taric_code = final_code
             formatted = f"{final_code[:4]}.{final_code[4:6]}.{final_code[6:8]}.{final_code[8:10]}"
             initial_result.taric_code_formatted = formatted
-            if final_desc and "description extraction failed" not in final_desc:
+            if self._should_use_candidate_description(
+                final_desc,
+                initial_result.description,
+                item.language,
+            ):
                 initial_result.description = final_desc
 
             if llm_fallback_used:
@@ -1296,7 +1478,11 @@ Respond with JSON:
             logger.warning("LLM candidate validation failed. Trying direct cache fallback...")
             for prefix_len in [8, 6, 4]:
                 short_prefix = code[:prefix_len]
-                fallback_codes = await self.duty_service.get_valid_children(short_prefix, max_results=3)
+                fallback_codes = await self.duty_service.get_valid_children(
+                    short_prefix,
+                    max_results=3,
+                    language=item.language,
+                )
                 if fallback_codes:
                     fallback_code, fallback_desc, fallback_score = self._select_best_child(
                         item.description,
@@ -1308,7 +1494,12 @@ Respond with JSON:
                     initial_result.taric_code = fallback_code
                     formatted = f"{fallback_code[:4]}.{fallback_code[4:6]}.{fallback_code[6:8]}.{fallback_code[8:10]}"
                     initial_result.taric_code_formatted = formatted
-                    initial_result.description = fallback_desc
+                    if self._should_use_candidate_description(
+                        fallback_desc,
+                        initial_result.description,
+                        item.language,
+                    ):
+                        initial_result.description = fallback_desc
                     initial_result.confidence = ConfidenceLevel.LOW
                     initial_result.debug_metadata.update(
                         {
@@ -1369,12 +1560,17 @@ Respond with JSON:
         code_8 = code[:8]
 
         # Check session cache first
-        if code_8 in self._children_cache:
-            children = self._children_cache[code_8]
+        children_cache_key = f"{code_8}:{normalize_language_code(item.language)}"
+        if children_cache_key in self._children_cache:
+            children = self._children_cache[children_cache_key]
             logger.info(f"Cache hit for 8-digit prefix {code_8}: {len(children)} children")
         else:
-            children = await self.duty_service.get_valid_children(code_8, max_results=30)
-            self._children_cache[code_8] = children
+            children = await self.duty_service.get_valid_children(
+                code_8,
+                max_results=30,
+                language=item.language,
+            )
+            self._children_cache[children_cache_key] = children
             logger.info(f"SOAP lookup for 8-digit prefix {code_8}: {len(children)} children found")
 
         if len(children) == 0:
@@ -1422,6 +1618,7 @@ Respond with JSON:
                 code_8,
                 resolved_code,
                 resolved_desc,
+                item.language,
             )
             if broader_children:
                 recording_match = self._select_recording_state_child(
@@ -1448,7 +1645,11 @@ Respond with JSON:
             result.taric_code_formatted = (
                 f"{resolved_code[:4]}.{resolved_code[4:6]}.{resolved_code[6:8]}.{resolved_code[8:10]}"
             )
-            if resolved_desc and "description extraction failed" not in resolved_desc:
+            if self._should_use_candidate_description(
+                resolved_desc,
+                result.description,
+                item.language,
+            ):
                 result.description = resolved_desc
             return result
 
@@ -1535,7 +1736,11 @@ Respond with JSON:
                     children,
                     item.description,
                 )
-                if resolved_desc and "description extraction failed" not in resolved_desc:
+                if self._should_use_candidate_description(
+                    resolved_desc,
+                    result.description,
+                    item.language,
+                ):
                     result.description = resolved_desc
                 return result
         except Exception as e:
@@ -1545,11 +1750,7 @@ Respond with JSON:
         logger.info(f"Could not disambiguate {code_8}; returning {len(children)} candidates for user selection")
         children_codes = [code_10 for code_10, _ in children]
         result.confidence = ConfidenceLevel.MEDIUM
-        result.confidence_reasoning = (
-            f"Multiple 10-digit TARIC codes exist under {code_8}: "
-            f"{', '.join(children_codes)}. "
-            "Please select the correct one."
-        )
+        result.confidence_reasoning = self._additional_digit_ambiguity_note(code_8, children_codes, item.language)
         result.alternatives = [
             Alternative(
                 code=c,
@@ -1582,7 +1783,11 @@ Respond with JSON:
         result.taric_code_formatted = (
             f"{resolved_code[:4]}.{resolved_code[4:6]}.{resolved_code[6:8]}.{resolved_code[8:10]}"
         )
-        if resolved_desc and "description extraction failed" not in resolved_desc:
+        if self._should_use_candidate_description(
+            resolved_desc,
+            result.description,
+            item.language,
+        ):
             result.description = resolved_desc
         return result
 
@@ -1592,6 +1797,7 @@ Respond with JSON:
         code_8: str,
         selected_code: str,
         selected_description: str,
+        language: str | None = None,
     ) -> list[tuple[str, str]]:
         """Fetch sibling children when a media child conflicts with recording state.
 
@@ -1600,6 +1806,7 @@ Respond with JSON:
             code_8: Eight-digit prefix currently being resolved.
             selected_code: Candidate 10-digit code selected from the prefix.
             selected_description: Official child description for the selected code.
+            language: UI language for user-facing child descriptions.
 
         Returns:
             Sibling children under the broader eight-digit prefix when a
@@ -1622,11 +1829,16 @@ Respond with JSON:
         if broader_code_8 == code_8:
             return []
 
-        if broader_code_8 in self._children_cache:
-            children = self._children_cache[broader_code_8]
+        children_cache_key = f"{broader_code_8}:{normalize_language_code(language)}"
+        if children_cache_key in self._children_cache:
+            children = self._children_cache[children_cache_key]
         else:
             try:
-                children = await self.duty_service.get_valid_children(broader_code_8, max_results=30)
+                children = await self.duty_service.get_valid_children(
+                    broader_code_8,
+                    max_results=30,
+                    language=language,
+                )
             except Exception as exc:
                 logger.warning(
                     "Failed to fetch broader children for recorded/unrecorded check %s: %s",
@@ -1634,7 +1846,7 @@ Respond with JSON:
                     exc,
                 )
                 return []
-            self._children_cache[broader_code_8] = children
+            self._children_cache[children_cache_key] = children
             logger.info(
                 "SOAP lookup for broader recorded/unrecorded prefix %s: %d children found",
                 broader_code_8,
@@ -1688,7 +1900,11 @@ Respond with JSON:
 
         result.taric_code = resolved_code
         result.taric_code_formatted = cls._format_code(resolved_code)
-        if resolved_desc and "description extraction failed" not in resolved_desc:
+        if cls._should_use_candidate_description(
+            resolved_desc,
+            result.description,
+            item.language,
+        ):
             result.description = resolved_desc
 
         result.debug_metadata.update(
@@ -1705,12 +1921,20 @@ Respond with JSON:
                 ),
             }
         )
-        result.reasoning = (
-            "Additional-digit validation corrected the final TARIC child to "
-            f"{result.taric_code_formatted} ({resolved_desc}) after checking official sibling "
-            "descriptions against the product's recorded/unrecorded state.\n\n"
-            f"{result.reasoning}"
-        )
+        if normalize_language_code(item.language) == "bg":
+            result.reasoning = (
+                "Проверката на допълнителните цифри коригира крайния TARIC код до "
+                f"{result.taric_code_formatted} след сравнение на официалните сродни описания "
+                "със състоянието записан/незаписан на продукта.\n\n"
+                f"{result.reasoning}"
+            )
+        else:
+            result.reasoning = (
+                "Additional-digit validation corrected the final TARIC child to "
+                f"{result.taric_code_formatted} ({resolved_desc}) after checking official sibling "
+                "descriptions against the product's recorded/unrecorded state.\n\n"
+                f"{result.reasoning}"
+            )
         cls._append_rejected_candidate_alternatives(
             result,
             children,
@@ -2118,7 +2342,11 @@ Respond with JSON:
             if prefix_len > len(prefix):
                 continue
             check_prefix = prefix[:prefix_len]
-            valid_codes = await self.duty_service.get_valid_children(check_prefix, max_results=30)
+            valid_codes = await self.duty_service.get_valid_children(
+                check_prefix,
+                max_results=30,
+                language=language,
+            )
             if valid_codes:
                 logger.info(f"Found valid codes using prefix {check_prefix} (original: {prefix})")
                 break

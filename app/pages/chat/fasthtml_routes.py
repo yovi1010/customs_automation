@@ -13,11 +13,13 @@ from app.pages.shared.citations import (
     render_source_citation_card,
 )
 from app.pages.shared.design_system import render_flush_accordion
+from customs_assistant.core.localization import taric_web_language
 
 
-def get_taric_url(taric_code, lang="en"):
+def get_taric_url(taric_code, lang=None):
     """Build a link to the EU TARIC measures page for a given code."""
     clean = "".join(filter(str.isdigit, taric_code))
+    lang = taric_web_language(lang or get_lang())
     return f"https://ec.europa.eu/taxation_customs/dds2/taric/measures.jsp?Taric={clean}&Lang={lang}&GoodsText=&Domain=TARIC&MeasType=&StartPub=&EndPub=&MeasExpr=&DatePicker="
 
 
@@ -244,6 +246,175 @@ def _display_name(value: object) -> str:
         else:
             display_words.append(lower_word.capitalize())
     return " ".join(display_words) or text
+
+
+def _is_bg() -> bool:
+    """Return whether the active UI language is Bulgarian."""
+
+    return get_lang() == "bg"
+
+
+_BG_UI_TEXT: dict[str, str] = {
+    "additional_origin_evidence": "Допълнителни доказателства за произход",
+    "agreement": "Споразумение",
+    "amount_eur": "Сума (EUR)",
+    "awaiting_full_code": "Очаква се пълен код...",
+    "bti_binding_on_user": "Тази ОТИ изглежда съответства на вносителя и срока на валидност, затова може да обвързва митническите органи за тези стоки.",
+    "bti_decision": "ОТИ решение",
+    "bti_expired": "Тази ОТИ е изтекла и не трябва да повишава увереността в класификацията без отделен правен преглед.",
+    "bti_persuasive_only": "Тази ОТИ е издадена на друго лице и има само ориентировъчна стойност. Тя не обвързва митническите органи за вашите стоки.",
+    "bti_status_unknown": "Обвързващият статус на ОТИ не може да бъде определен от наличните метаданни.",
+    "chapter": "Глава",
+    "classification_review_warning": "Предупреждение за преглед на класификацията",
+    "cn_code": "КН код",
+    "code": "Код",
+    "country": "Държава",
+    "currency": "Валута",
+    "currency_conversion": "Валутно преобразуване",
+    "developer_logs": "Разработчицки дневник",
+    "display_enrichment_citations": "Цитати за визуално обогатяване",
+    "display_enrichment_detail": "{count} цитат(а), добавени след решението за класификация само за визуализация.",
+    "duty_amount_pending": "Размер на митото: чака се - митническата ставка не е налична",
+    "duty_expression": "Израз на митото",
+    "duty_rate": "Митническа ставка",
+    "duty_rate_pending": "Митническа ставка: чака се - ставката не е налична",
+    "ecb_reference_rate_where_available": "Референтен курс на ЕЦБ, когато е наличен",
+    "ecj_ruling": "Решение на СЕС",
+    "ecj_rulings": "Решения на СЕС",
+    "estimated_duty": "Прогнозно мито",
+    "eu_taric_source_for": "Официален източник TARIC на ЕС за {value}.",
+    "exchange_rate_used": "Използван обменен курс",
+    "heading": "Позиция",
+    "high_confidence": "Висока увереност",
+    "justification": "Обосновка: ",
+    "legal_notes_used": "Използвани правни бележки",
+    "low_confidence": "Ниска увереност",
+    "manual_review_recommended": "Подобни ОТИ прецеденти сочат към различни кандидат-кодове. Препоръчва се ръчен преглед.",
+    "medium_confidence": "Средна увереност",
+    "missing": "Липсва",
+    "no_alternatives_recorded": "Няма записани алтернативи.",
+    "no_calculation_steps": "Няма записани стъпки на изчисление.",
+    "no_explanation": "Няма предоставено обяснение.",
+    "official": "официален",
+    "pending": "Чака се",
+    "post_classification_display_only": "само визуално обогатяване след класификация",
+    "pre_classification_evidence": "Предварителни доказателства за класификация",
+    "precedent_items_before_reasoning": "{count} прецедент(а), извлечени преди обосновката",
+    "precedent_items_across": " за кодове {codes}.",
+    "references": "{count} източника",
+    "relevance": "Релевантност",
+    "regulatory_measures": "Регулаторни мерки",
+    "source_citation": "Цитат",
+    "source_excerpt_unavailable_bg": "Резюмето на източника не е налично на български.",
+    "sources_checks": "Източници и проверки",
+    "status": "Статус",
+    "subheading": "Подпозиция",
+    "taric_duty_measures": "TARIC мита и мерки",
+    "taric_measures_nomenclature": "TARIC мерки и номенклатура",
+    "ucc_valuation_method": "Метод за митническа стойност по МКС",
+    "valuation_citation": "Цитат за митническа стойност",
+    "valuation_sources": "Източници за митническата стойност",
+    "view_taric_database": "Отвори в базата данни TARIC на ЕС",
+    "copy_taric_code": "Копирай TARIC кода",
+    "warning_aria": "Предупреждение: {title}",
+}
+
+
+def _ui_text(key: str, english: str, **values: object) -> str:
+    """Return localized UI chrome text for chat result panels."""
+
+    template = _BG_UI_TEXT.get(key, english) if _is_bg() else english
+    try:
+        return template.format(**values)
+    except (KeyError, IndexError, ValueError):
+        return template
+
+
+def _confidence_title(confidence_label: str) -> str:
+    """Return localized confidence alert title for a normalized level."""
+
+    normalized = confidence_label.upper()
+    if normalized == "HIGH":
+        return _ui_text("high_confidence", "High Confidence")
+    if normalized == "MEDIUM":
+        return _ui_text("medium_confidence", "Medium Confidence")
+    if normalized == "LOW":
+        return _ui_text("low_confidence", "Low Confidence")
+    return confidence_label.title()
+
+
+def _localized_status_text(status: object) -> str:
+    """Return a compact localized status label."""
+
+    status_text = _present_text(status) or "not_applicable"
+    if not _is_bg():
+        return status_text.replace("_", " ").title()
+    labels = {
+        "selected": "Избрано",
+        "present": "Налично",
+        "attempted": "Проверено",
+        "awaiting_data": "Очакват се данни",
+        "needs_review": "Нужен е преглед",
+        "missing": "Липсва",
+        "blocked": "Блокирано",
+        "not_applicable": "Неприложимо",
+        "skipped": "Пропуснато",
+        "official": "официален",
+        "reviewed": "прегледано",
+        "persuasive_precedent": "ориентировъчен прецедент",
+        "binding_on_user": "обвързва потребителя",
+        "persuasive_only": "само ориентировъчно",
+        "expired": "изтекло",
+    }
+    return labels.get(status_text, status_text.replace("_", " "))
+
+
+def _localized_relevance_text(value: object) -> str:
+    """Localize deterministic ECJ relevance snippets where possible."""
+
+    text = _present_text(value)
+    if not text or not _is_bg():
+        return text
+    return re.sub(
+        r"(?i)\bsimilarity score\s*:",
+        "Оценка на сходство:",
+        text,
+    )
+
+
+def _hide_unlocalized_hierarchy_description(value: object) -> str:
+    """Suppress English-only hierarchy descriptions in Bulgarian UI."""
+
+    text = _present_text(value)
+    if not text or not _is_bg():
+        return text
+    if re.search(r"[\u0400-\u04FF]", text):
+        return text
+    return ""
+
+
+def _localized_source_excerpt(value: object) -> str:
+    """Return source excerpt text without leaking English-only detail in Bulgarian UI.
+
+    Args:
+        value: Source excerpt, summary, or legal note text.
+
+    Returns:
+        Original text when it is empty, non-Bulgarian UI, already Bulgarian, or
+        mostly code/numeric content; otherwise a Bulgarian availability note.
+
+    Raises:
+        None.
+    """
+
+    text = _present_text(value)
+    if not text or not _is_bg():
+        return text
+    if re.search(r"[\u0400-\u04FF]", text):
+        return text
+    if not re.search(r"[A-Za-z]", text):
+        return text
+    return _ui_text("source_excerpt_unavailable_bg", "Source summary is not available in Bulgarian.")
 
 
 def _display_name_list(values: object) -> list[str]:
@@ -1403,7 +1574,7 @@ def LineageDetails(lineage: dict, title: str, content_id: str):
     return Details(
         Summary(
             I(cls="bi bi-gear"),
-            "Developer Logs",
+            _ui_text("developer_logs", "Developer Logs"),
             cls="vibe-developer-logs-summary",
         ),
         Div(*rows, id=content_id, cls="vibe-lineage-grid"),
@@ -1534,7 +1705,7 @@ def _compact_source_row(
 ):
     """Render a compact citation/source row for result panels."""
     title_text = _present_text(title)
-    detail_text = _present_text(detail)
+    detail_text = _localized_source_excerpt(detail)
     meta_text = _present_text(meta)
     url_text = _present_text(url)
 
@@ -1582,6 +1753,9 @@ def _source_card_from_value(
     )
     if card is None:
         return None
+    localized_excerpt = _localized_source_excerpt(card.excerpt)
+    if localized_excerpt != card.excerpt:
+        card = card.model_copy(update={"excerpt": localized_excerpt or None})
     return render_source_citation_card(card, icon_cls=icon_cls)
 
 
@@ -1601,7 +1775,7 @@ def _source_section(title, content_id, rows, initially_open=False):
 
 def _bti_legal_status_label(status):
     status_text = _present_text(status) or "unknown"
-    return status_text.replace("_", " ").title()
+    return _localized_status_text(status_text)
 
 
 def _bti_legal_disclaimer(ref_data):
@@ -1610,12 +1784,24 @@ def _bti_legal_disclaimer(ref_data):
     if explicit:
         return explicit
     if status == "persuasive_only":
-        return "This BTI is held by another party and is persuasive only. It does not bind customs authorities for your goods."
+        return _ui_text(
+            "bti_persuasive_only",
+            "This BTI is held by another party and is persuasive only. It does not bind customs authorities for your goods.",
+        )
     if status == "expired":
-        return "This BTI is expired and should not increase classification confidence without separate legal review."
+        return _ui_text(
+            "bti_expired",
+            "This BTI is expired and should not increase classification confidence without separate legal review.",
+        )
     if status == "binding_on_user":
-        return "This BTI appears to match the importer and validity period, so it may bind customs authorities for these goods."
-    return "BTI binding status could not be determined from the available metadata."
+        return _ui_text(
+            "bti_binding_on_user",
+            "This BTI appears to match the importer and validity period, so it may bind customs authorities for these goods.",
+        )
+    return _ui_text(
+        "bti_status_unknown",
+        "BTI binding status could not be determined from the available metadata.",
+    )
 
 
 def _bti_status_style(status):
@@ -1637,7 +1823,7 @@ def _render_classification_warning_panel(classification):
         Div(
             I(cls="bi bi-exclamation-triangle-fill", style="color:#854D0E;"),
             Span(
-                "Classification review warning",
+                _ui_text("classification_review_warning", "Classification review warning"),
                 style="font-size:13px; font-weight:700; color:#0F172A;",
             ),
             style="display:flex; align-items:center; gap:8px; margin-bottom:8px;",
@@ -1674,15 +1860,17 @@ def _render_confidence_alert(classification, confidence_label):
 
     messages = _classification_warning_messages(classification)
     default_body = (
-        "Similar BTI precedents point to different candidate codes. "
-        "Manual review is recommended."
+        _ui_text(
+            "manual_review_recommended",
+            "Similar BTI precedents point to different candidate codes. Manual review is recommended.",
+        )
     )
     body_messages = [default_body]
     for message in messages:
         if message and message not in body_messages:
             body_messages.append(message)
 
-    title = "Medium Confidence" if confidence_label == "MEDIUM" else "Low Confidence"
+    title = _confidence_title(confidence_label)
     extra_cls = "vibe-low-confidence-alert" if confidence_label == "LOW" else ""
     body_message = " ".join(body_messages)
     body_id = f"vibe-confidence-alert-body-{confidence_label.lower()}"
@@ -1716,7 +1904,7 @@ def _render_confidence_alert(classification, confidence_label):
             aria_hidden="true",
         ),
         cls=f"vibe-confidence-alert {extra_cls}".strip(),
-        aria_label=f"Warning: {title}",
+        aria_label=_ui_text("warning_aria", "Warning: {title}", title=title),
     )
 
 
@@ -2389,13 +2577,13 @@ def _render_classification_sources(data, classification, taric_url):
     if _present_text(taric):
         rows.append(
             _compact_source_row(
-                "TARIC measures and nomenclature",
-                detail=f"EU TARIC source for {taric}.",
+                _ui_text("taric_measures_nomenclature", "TARIC measures and nomenclature"),
+                detail=_ui_text("eu_taric_source_for", "EU TARIC source for {value}.", value=taric),
                 url=taric_url,
                 source_family="taric_official_measures",
                 citation_anchor=taric,
                 effective_date=c.get("effective_date") or c.get("taric_effective_date"),
-                coverage_status=c.get("coverage_status") or "official",
+                coverage_status=c.get("coverage_status") or _ui_text("official", "official"),
                 icon_cls="bi-box-arrow-up-right",
             )
         )
@@ -2404,11 +2592,11 @@ def _render_classification_sources(data, classification, taric_url):
     if legal_notes:
         rows.append(
             _compact_source_row(
-                "Legal notes used",
+                _ui_text("legal_notes_used", "Legal notes used"),
                 detail="; ".join(legal_notes[:5]),
                 source_family="classification_legal_note",
                 citation_anchor=legal_notes[0],
-                coverage_status="reviewed",
+                coverage_status=_localized_status_text("reviewed"),
                 icon_cls="bi-journal-text",
             )
         )
@@ -2423,7 +2611,7 @@ def _render_classification_sources(data, classification, taric_url):
             ref_labels.append(
                 _present_text(ref_data.get("bti_reference"))
                 or _present_text(ref_data.get("reference"))
-                or "BTI decision"
+                or _ui_text("bti_decision", "BTI decision")
             )
             status = _present_text(ref_data.get("binding_status"))
             if status:
@@ -2431,11 +2619,11 @@ def _render_classification_sources(data, classification, taric_url):
             legal_disclaimers.append(_bti_legal_disclaimer(ref_data))
         rows.append(
             _compact_source_row(
-                "BTI decisions",
-                detail=f"{len(bti_refs)} reference(s): {', '.join(ref_labels)}",
+                t("results.bti_decisions"),
+                detail=f"{_ui_text('references', '{count} reference(s)', count=len(bti_refs))}: {', '.join(ref_labels)}",
                 source_family="bti_decision",
                 citation_anchor=", ".join(ref_labels),
-                coverage_status=f"{len(bti_refs)} references",
+                coverage_status=_ui_text("references", "{count} references", count=len(bti_refs)),
                 legal_status=", ".join(dict.fromkeys(legal_statuses)) or None,
                 legal_disclaimer=legal_disclaimers[0] if legal_disclaimers else None,
                 icon_cls="bi-file-earmark-text",
@@ -2452,10 +2640,18 @@ def _render_classification_sources(data, classification, taric_url):
                 candidate_codes.append(code)
         rows.append(
             _compact_source_row(
-                "Pre-classification evidence",
+                _ui_text("pre_classification_evidence", "Pre-classification evidence"),
                 detail=(
-                    f"{len(pre_evidence)} precedent item(s) retrieved before reasoning"
-                    f" across {', '.join(dict.fromkeys(candidate_codes[:5]))}."
+                    _ui_text(
+                        "precedent_items_before_reasoning",
+                        "{count} precedent item(s) retrieved before reasoning",
+                        count=len(pre_evidence),
+                    )
+                    + _ui_text(
+                        "precedent_items_across",
+                        " across {codes}.",
+                        codes=", ".join(dict.fromkeys(candidate_codes[:5])),
+                    )
                 ),
                 source_family="classification_precedent",
                 citation_anchor=c.get("pre_classification_retrieval_query_hash"),
@@ -2469,14 +2665,22 @@ def _render_classification_sources(data, classification, taric_url):
     if post_citations:
         rows.append(
             _compact_source_row(
-                "Display enrichment citations",
-                detail=f"{len(post_citations)} citation(s) attached after the classification decision for display.",
+                _ui_text("display_enrichment_citations", "Display enrichment citations"),
+                detail=_ui_text(
+                    "display_enrichment_detail",
+                    "{count} citation(s) attached after the classification decision for display.",
+                    count=len(post_citations),
+                ),
                 source_family="classification_display_enrichment",
                 citation_anchor=", ".join(
-                    _present_text((_as_dict(citation) or {}).get("reference")) or "citation"
+                    _present_text((_as_dict(citation) or {}).get("reference"))
+                    or _ui_text("source_citation", "citation")
                     for citation in post_citations[:5]
                 ),
-                coverage_status="post-classification display only",
+                coverage_status=_ui_text(
+                    "post_classification_display_only",
+                    "post-classification display only",
+                ),
                 legal_weight="persuasive_precedent",
                 icon_cls="bi-link-45deg",
             )
@@ -2488,15 +2692,17 @@ def _render_classification_sources(data, classification, taric_url):
         for ruling in ecj_rulings[:5]:
             ruling_data = _as_dict(ruling) or {}
             case_labels.append(
-                _present_text(ruling_data.get("case_number")) or _present_text(ruling_data.get("title")) or "ECJ ruling"
+                _present_text(ruling_data.get("case_number"))
+                or _present_text(ruling_data.get("title"))
+                or _ui_text("ecj_ruling", "ECJ ruling")
             )
         rows.append(
             _compact_source_row(
-                "ECJ rulings",
-                detail=f"{len(ecj_rulings)} reference(s): {', '.join(case_labels)}",
+                _ui_text("ecj_rulings", "ECJ rulings"),
+                detail=f"{_ui_text('references', '{count} reference(s)', count=len(ecj_rulings))}: {', '.join(case_labels)}",
                 source_family="ecj_case_law",
                 citation_anchor=", ".join(case_labels),
-                coverage_status=f"{len(ecj_rulings)} references",
+                coverage_status=_ui_text("references", "{count} references", count=len(ecj_rulings)),
                 icon_cls="bi-bank",
             )
         )
@@ -2507,12 +2713,12 @@ def _render_classification_sources(data, classification, taric_url):
                 _source_card_from_value(
                     source,
                     default_source_family="classification_source",
-                    default_title="Citation",
+                    default_title=_ui_text("source_citation", "Citation"),
                     icon_cls="bi-link-45deg",
                 )
             )
 
-    return _source_section("Sources & checks", "sec-classification-sources", rows)
+    return _source_section(_ui_text("sources_checks", "Sources & checks"), "sec-classification-sources", rows)
 
 
 def _render_valuation_sources(data, valuation):
@@ -2523,12 +2729,12 @@ def _render_valuation_sources(data, valuation):
     if method:
         rows.append(
             _compact_source_row(
-                "UCC valuation method",
+                _ui_text("ucc_valuation_method", "UCC valuation method"),
                 detail=method,
                 source_family="ucc_valuation",
                 citation_anchor=v.get("valuation_article") or method,
                 effective_date=v.get("effective_date") or v.get("ucc_effective_date"),
-                coverage_status=v.get("coverage_status") or "official",
+                coverage_status=v.get("coverage_status") or _ui_text("official", "official"),
                 icon_cls="bi-journal-check",
             )
         )
@@ -2538,9 +2744,12 @@ def _render_valuation_sources(data, valuation):
         currency = _present_text(v.get("currency"))
         rows.append(
             _compact_source_row(
-                "Currency conversion",
-                detail=f"Exchange rate used: {exchange_rate}." + (f" Currency: {currency}." if currency else ""),
-                meta="ECB reference rate where available",
+                _ui_text("currency_conversion", "Currency conversion"),
+                detail=(
+                    f"{_ui_text('exchange_rate_used', 'Exchange rate used')}: {exchange_rate}."
+                    + (f" {_ui_text('currency', 'Currency')}: {currency}." if currency else "")
+                ),
+                meta=_ui_text("ecb_reference_rate_where_available", "ECB reference rate where available"),
                 source_family="ecb_reference_rate",
                 citation_anchor=v.get("exchange_rate_source") or "ECB reference rate",
                 effective_date=v.get("exchange_rate_date"),
@@ -2554,20 +2763,21 @@ def _render_valuation_sources(data, valuation):
     if _present_text(taric_code):
         duty_parts = []
         if v.get("duty_rate") is not None:
-            duty_parts.append(f"Duty rate: {v.get('duty_rate')}%.")
+            duty_parts.append(f"{_ui_text('duty_rate', 'Duty rate')}: {v.get('duty_rate')}%.")
         duty_expression = v.get("duty_expression")
         if duty_expression:
-            duty_parts.append(f"Duty expression: {duty_expression}.")
+            duty_parts.append(f"{_ui_text('duty_expression', 'Duty expression')}: {duty_expression}.")
         rows.append(
             _compact_source_row(
-                "TARIC duty and measures",
-                detail=" ".join(duty_parts) or f"EU TARIC source for {taric_code}.",
+                _ui_text("taric_duty_measures", "TARIC duty and measures"),
+                detail=" ".join(duty_parts)
+                or _ui_text("eu_taric_source_for", "EU TARIC source for {value}.", value=taric_code),
                 url=get_taric_url(taric_code),
                 source_family="taric_official_measures",
                 citation_anchor=taric_code,
                 effective_date=v.get("taric_effective_date") or v.get("effective_date"),
                 confidence=v.get("duty_rate_confidence"),
-                coverage_status=v.get("taric_coverage_status") or "official",
+                coverage_status=v.get("taric_coverage_status") or _ui_text("official", "official"),
                 icon_cls="bi-box-arrow-up-right",
             )
         )
@@ -2578,12 +2788,12 @@ def _render_valuation_sources(data, valuation):
                 _source_card_from_value(
                     source,
                     default_source_family="valuation_source",
-                    default_title="Valuation citation",
+                    default_title=_ui_text("valuation_citation", "Valuation citation"),
                     icon_cls="bi-link-45deg",
                 )
             )
 
-    return _source_section("Valuation sources", "sec-valuation-sources", rows)
+    return _source_section(_ui_text("valuation_sources", "Valuation sources"), "sec-valuation-sources", rows)
 
 
 def _render_valuation_regulatory_warnings(data, valuation):
@@ -2592,7 +2802,7 @@ def _render_valuation_regulatory_warnings(data, valuation):
         data,
         valuation,
         "sec-valuation-regulatory",
-        section_title="Regulatory measures",
+        section_title=_ui_text("regulatory_measures", "Regulatory measures"),
     )
 
 
@@ -2614,7 +2824,7 @@ def _review_status_badge(status, *, muted: bool = False):
             "skipped": ("#F1F5F9", "#475569"),
         }.get(status_text, ("#F1F5F9", "#475569"))
     return Span(
-        status_text.replace("_", " ").title(),
+        _localized_status_text(status_text),
         style=(
             f"background:{color[0]}; color:{color[1]}; border-radius:6px; "
             "padding:8px; font-size:12px; font-weight:600;"
@@ -3429,22 +3639,22 @@ def ClassificationState(data, include_header: bool = True):
         hier_descs = _get_hierarchy_descriptions(clean_taric)
         hierarchy_items = [
             HierarchyItem(
-                f"Chapter {clean_taric[:2]}",
-                description=hier_descs.get("chapter"),
+                f"{_ui_text('chapter', 'Chapter')} {clean_taric[:2]}",
+                description=_hide_unlocalized_hierarchy_description(hier_descs.get("chapter")),
                 is_last=False,
             ),
             HierarchyItem(
-                f"Heading {clean_taric[:2]}.{clean_taric[2:4]}",
-                description=hier_descs.get("heading"),
+                f"{_ui_text('heading', 'Heading')} {clean_taric[:2]}.{clean_taric[2:4]}",
+                description=_hide_unlocalized_hierarchy_description(hier_descs.get("heading")),
                 is_last=False,
             ),
             HierarchyItem(
-                f"Subheading {clean_taric[:4]}.{clean_taric[4:6]}",
-                description=hier_descs.get("subheading"),
+                f"{_ui_text('subheading', 'Subheading')} {clean_taric[:4]}.{clean_taric[4:6]}",
+                description=_hide_unlocalized_hierarchy_description(hier_descs.get("subheading")),
                 is_last=False,
             ),
             HierarchyItem(
-                f"CN Code {clean_taric[:4]}.{clean_taric[4:6]}.{clean_taric[6:8]}",
+                f"{_ui_text('cn_code', 'CN Code')} {clean_taric[:4]}.{clean_taric[4:6]}.{clean_taric[6:8]}",
                 description=desc,
                 is_last=len(clean_taric) < 10,
             ),
@@ -3452,7 +3662,7 @@ def ClassificationState(data, include_header: bool = True):
         if len(clean_taric) >= 10:
             hierarchy_items.append(HierarchyItem(f"TARIC {taric}", description=desc, is_last=True))
     else:
-        hierarchy_items = [HierarchyItem("Awaiting full code...", is_last=True)]
+        hierarchy_items = [HierarchyItem(_ui_text("awaiting_full_code", "Awaiting full code..."), is_last=True)]
 
     taric_url = get_taric_url(taric)
     regulatory_summary, regulatory_section = _render_regulatory_warnings_surface(
@@ -3483,11 +3693,11 @@ def ClassificationState(data, include_header: bool = True):
                         cls="vibe-legal-link",
                     ),
                     Div(
-                        Span("Relevance", cls="vibe-evidence-meta-label"),
-                        Span(r.get("relevance"), cls="vibe-evidence-meta-value"),
+                        Span(_ui_text("relevance", "Relevance"), cls="vibe-evidence-meta-label"),
+                        Span(_localized_relevance_text(r.get("relevance")), cls="vibe-evidence-meta-value"),
                         cls="vibe-evidence-meta-row",
                     ),
-                    P(r.get("summary"), cls="vibe-evidence-body"),
+                    P(_localized_source_excerpt(r.get("summary")), cls="vibe-evidence-body"),
                     cls="vibe-evidence-card-lite vibe-precedent-card",
                 )
                 for r in ecj_rulings[:5]
@@ -3516,7 +3726,7 @@ def ClassificationState(data, include_header: bool = True):
                     ),
                     Div(
                         Div(
-                            Span("Country", cls="vibe-evidence-meta-label"),
+                            Span(_ui_text("country", "Country"), cls="vibe-evidence-meta-label"),
                             Span(
                                 f"{r.get('issuing_country', 'N/A')}",
                                 cls="vibe-evidence-meta-value",
@@ -3526,7 +3736,7 @@ def ClassificationState(data, include_header: bool = True):
                         if r.get("issuing_country")
                         else None,
                         Div(
-                            Span("Code", cls="vibe-evidence-meta-label"),
+                            Span(_ui_text("code", "Code"), cls="vibe-evidence-meta-label"),
                             Span(
                                 format_taric_code(r.get("nomenclature_code", "")),
                                 cls="vibe-evidence-meta-value vibe-taric-inline-code",
@@ -3543,7 +3753,7 @@ def ClassificationState(data, include_header: bool = True):
                         cls="vibe-bti-status-badge",
                     ),
                     P(
-                        r.get("description_of_goods", "")[:200],
+                        _localized_source_excerpt(r.get("description_of_goods", "")[:200]),
                         cls="vibe-evidence-body",
                     ),
                     P(
@@ -3551,8 +3761,8 @@ def ClassificationState(data, include_header: bool = True):
                         cls="vibe-bti-disclaimer",
                     ),
                     P(
-                        Strong("Justification: "),
-                        r.get("classification_justification", "N/A")[:300],
+                        Strong(_ui_text("justification", "Justification: ")),
+                        _localized_source_excerpt(r.get("classification_justification", "N/A")[:300]),
                         cls="vibe-bti-justification",
                     )
                     if r.get("classification_justification")
@@ -3609,7 +3819,7 @@ def ClassificationState(data, include_header: bool = True):
         if alternatives
         else [
             P(
-                "No alternatives recorded.",
+                _ui_text("no_alternatives_recorded", "No alternatives recorded."),
                 style="padding:16px; font-size:14px; color:#64748B; font-style:italic;",
             )
         ]
@@ -3619,7 +3829,7 @@ def ClassificationState(data, include_header: bool = True):
     if confidence_label == "HIGH":
         confidence_pill = Div(
             I(cls=f"bi {conf_icon}"),
-            f"{confidence_label} CONFIDENCE",
+            _confidence_title(confidence_label),
             cls=f"vibe-conf-pill {conf_cls}",
         )
 
@@ -3636,13 +3846,13 @@ def ClassificationState(data, include_header: bool = True):
                             href=taric_url,
                             target="_blank",
                             cls="vibe-taric-ext-link",
-                            title="View on EU TARIC database",
+                            title=_ui_text("view_taric_database", "View on EU TARIC database"),
                         ),
                         Button(
                             I(cls="bi bi-clipboard vibe-taric-action-icon"),
                             type="button",
                             cls="vibe-taric-copy-btn",
-                            title="Copy TARIC code",
+                            title=_ui_text("copy_taric_code", "Copy TARIC code"),
                             onclick=f"vibeCopyTaric(this, '{taric}')",
                         ),
                         cls="vibe-taric-actions",
@@ -3792,7 +4002,10 @@ def _origin_missing_summary(o: dict) -> str:
             for item in _as_list(evidence.get("missing_evidence"))
             if _display_name(item).strip()
         ]
-    return "; ".join(missing) if missing else "Additional origin evidence"
+    return "; ".join(missing) if missing else _ui_text(
+        "additional_origin_evidence",
+        "Additional origin evidence",
+    )
 
 
 def _OriginPanelSummary(o: dict, status: str | None, qual_text: str):
@@ -3800,13 +4013,16 @@ def _OriginPanelSummary(o: dict, status: str | None, qual_text: str):
 
     if status == "requires_more_info":
         return Div(
-            P(f"Status: {qual_text}", cls="text-slate-700 mb-2"),
-            P(f"Missing: {_origin_missing_summary(o)}", cls="text-slate-700 mb-0"),
+            P(f"{_ui_text('status', 'Status')}: {qual_text}", cls="text-slate-700 mb-2"),
+            P(
+                f"{_ui_text('missing', 'Missing')}: {_origin_missing_summary(o)}",
+                cls="text-slate-700 mb-0",
+            ),
             cls="vibe-origin-panel-summary mb-4",
         )
 
     return P(
-        o.get("explanation", "No explanation provided."),
+        o.get("explanation", _ui_text("no_explanation", "No explanation provided.")),
         cls="text-slate-700 mb-4",
     )
 
@@ -3865,7 +4081,7 @@ def OriginState(data, include_header: bool = True):
                 *[
                     Div(
                         P(
-                            f"Agreement: {r.get('agreement')}",
+                            f"{_ui_text('agreement', 'Agreement')}: {r.get('agreement')}",
                             cls="small fw-bold mb-1",
                         ),
                         P(r.get("rule_text"), cls="small text-muted"),
@@ -3924,7 +4140,7 @@ def ValuationState(data, include_header: bool = True):
     requires_input = finality in {"requires_input", "blocked"} or valuation_method.casefold() == "requires more information"
     customs_value_is_pending = requires_input and _valuation_has_zero_value(v.get("customs_value"))
     customs_value_text = (
-        "Pending"
+        _ui_text("pending", "Pending")
         if customs_value_is_pending
         else _format_valuation_amount(v.get("customs_value"), fallback="N/A")
     )
@@ -3976,7 +4192,7 @@ def ValuationState(data, include_header: bool = True):
                         Tr(
                             Th(t("lbl.description")),
                             Th(t("table.status")),
-                            Th("Amount (EUR)", cls="text-end"),
+                            Th(_ui_text("amount_eur", "Amount (EUR)"), cls="text-end"),
                             cls="text-slate-500 small uppercase",
                         )
                     ),
@@ -4003,23 +4219,32 @@ def ValuationState(data, include_header: bool = True):
                 cls="vibe-audit-trail-table-wrap",
             )
             if steps
-            else P("No calculation steps recorded.", cls="text-muted small italic"),
+            else P(
+                _ui_text("no_calculation_steps", "No calculation steps recorded."),
+                cls="text-muted small italic",
+            ),
             source_panel,
             regulatory_summary,
             Div(
                 Div(
                     (
-                        f"Duty Rate: {duty_rate}"
+                        f"{_ui_text('duty_rate', 'Duty Rate')}: {duty_rate}"
                         if duty_rate
-                        else "Duty Rate: Pending - Duty Rate Unavailable"
+                        else _ui_text(
+                            "duty_rate_pending",
+                            "Duty Rate: Pending - Duty Rate Unavailable",
+                        )
                     ),
                     cls="text-sm font-semibold text-slate-700",
                 ),
                 Div(
                     (
-                        f"Estimated Duty: {duty_amount}"
+                        f"{_ui_text('estimated_duty', 'Estimated Duty')}: {duty_amount}"
                         if duty_amount
-                        else "Duty Amount: Pending - Duty Rate Unavailable"
+                        else _ui_text(
+                            "duty_amount_pending",
+                            "Duty Amount: Pending - Duty Rate Unavailable",
+                        )
                     ),
                     cls="text-sm font-bold text-green-800"
                     if duty_amount

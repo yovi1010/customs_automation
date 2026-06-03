@@ -715,7 +715,10 @@ class TaricDutyService:
             return None
 
     async def get_valid_children(
-        self, prefix: str, max_results: int = 10
+        self,
+        prefix: str,
+        max_results: int = 10,
+        language: str | None = None,
     ) -> list[tuple[str, str]]:
         """
         Get valid 10-digit TARIC codes under a given prefix from the local cache.
@@ -723,12 +726,16 @@ class TaricDutyService:
         Args:
             prefix: TARIC code prefix (e.g., "330210" for heading 3302.10)
             max_results: Maximum number of codes to return
+            language: Optional UI language for user-facing descriptions.
 
         Returns:
             List of valid 10-digit TARIC codes that are declarable
         """
         chapter = prefix[:2]
-        cache_file = TARIC_CACHE_DIR / f"{chapter}_en.json"
+        language_code = taric_web_language(language)
+        cache_file = TARIC_CACHE_DIR / f"{chapter}_{language_code}.json"
+        if not cache_file.exists() and language_code != "en":
+            cache_file = TARIC_CACHE_DIR / f"{chapter}_en.json"
 
         if not cache_file.exists():
             logger.warning(f"No cache file found for chapter {chapter}")

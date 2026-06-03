@@ -180,7 +180,7 @@ async def test_children_cached_within_session(classifier, item_8528_72):
     ]
     call_count = 0
 
-    async def mock_get_valid_children(prefix, max_results=10):
+    async def mock_get_valid_children(prefix, max_results=10, language=None):
         nonlocal call_count
         call_count += 1
         return children
