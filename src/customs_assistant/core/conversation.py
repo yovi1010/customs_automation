@@ -22,17 +22,20 @@ from customs_assistant.core.models import (
     OriginSubStage,
     PendingClassificationRevision,
     PendingOriginEvidence,
+    PendingValuationDocuments,
     ProofOfOriginInfo,
     RevisionDomain,
     RevisionIntent,
     RevisionOutcome,
     SessionStage,
     SessionState,
+    SharedShipmentDocument,
+    SharedShipmentDocumentContext,
     SuggestedAction,
     ValuationResult,
     ValuationSubStage,
 )
-from customs_assistant.core.fact_builders import OriginCanonicalFacts, ValuationCanonicalFacts
+from customs_assistant.core.fact_builders import OriginCanonicalFacts, ValuationCanonicalFacts, parse_valuation_date
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.localization import localized_message, prompt_response_instruction
 from customs_assistant.core.services import OriginService, ValuationService
@@ -4061,6 +4064,7 @@ class ConversationHandler:
             "start fresh origin",
             "check origin",
             "check the origin",
+            "провери преференциален произход",
             "провери произхода",
         ]
         is_fresh_intent = any(
@@ -4083,7 +4087,7 @@ class ConversationHandler:
             taric_code = taric_match.group("code") if taric_match else ""
             if session.language == "bg":
                 taric_ack = (
-                    f"TARIC code {taric_code} will be used for this origin assessment.\n\n"
+                    f"Ще използвам ТАРИК код {taric_code} за тази оценка на произхода.\n\n"
                     if taric_code
                     else ""
                 )
@@ -4715,33 +4719,730 @@ class ConversationHandler:
         """Ensure valuation has an item object for origin and duty lookups."""
 
         if session.item is None:
-            session.item = Item(description="Valuation item", language=session.language)
+            session.item = Item(
+                description=(
+                    session.classification.description
+                    if session.classification
+                    else "Valuation item"
+                ),
+                taric_code=session.classification.taric_code if session.classification else None,
+                language=session.language,
+            )
+        elif session.classification and not session.item.taric_code:
+            session.item.taric_code = session.classification.taric_code
+        if session.classification and not session.item.description:
+            session.item.description = session.classification.description
+
+    def _valuation_taric_for_session(self, session: SessionState) -> str | None:
+        """Return the active TARIC code for Valuation carryover copy."""
+
+        if session.item and session.item.taric_code:
+            return session.item.taric_code
+        if session.classification and session.classification.taric_code:
+            return session.classification.taric_code
+        return None
+
+    def _valuation_document_type_label(
+        self,
+        document: SharedShipmentDocument,
+        language: str,
+    ) -> str:
+        """Return a readable Valuation document label."""
+
+        doc_type = document.document_type.casefold()
+        role = document.role.casefold()
+        if language == "bg":
+            if doc_type == "commercial_invoice" or role == "primary_goods_invoice":
+                return "търговска фактура"
+            if doc_type == "freight_invoice":
+                return "фактура за транспорт"
+            if doc_type in {"transport_document", "bill_of_lading", "cmr", "air_waybill"}:
+                return "транспортен документ"
+            if doc_type == "packing_list":
+                return "опаковъчен лист"
+            if doc_type in {"proof_of_origin", "supplier_declaration"}:
+                return "документ за произход"
+            return document.document_type_label or document.title or "документ"
+        if doc_type == "commercial_invoice" or role == "primary_goods_invoice":
+            return "commercial invoice"
+        if doc_type == "freight_invoice":
+            return "freight/transport invoice"
+        if doc_type in {"transport_document", "bill_of_lading", "cmr", "air_waybill"}:
+            return "transport document"
+        if doc_type == "packing_list":
+            return "packing list"
+        if doc_type in {"proof_of_origin", "supplier_declaration"}:
+            return "origin document"
+        return document.document_type_label or document.title or "document"
+
+    def _valuation_document_filename_list(
+        self,
+        documents: list[SharedShipmentDocument],
+    ) -> str:
+        """Return a markdown-safe filename list for Valuation prompts."""
+
+        filenames: list[str] = []
+        for document in documents:
+            if document.filename and document.filename not in filenames:
+                filenames.append(document.filename)
+        return ", ".join(f"`{filename}`" for filename in filenames)
+
+    def _valuation_document_type_list(
+        self,
+        documents: list[SharedShipmentDocument],
+        language: str,
+    ) -> str:
+        """Return a compact natural-language list of detected document types."""
+
+        labels: list[str] = []
+        for document in documents:
+            if document.document_type.casefold() in {"unknown", "other"} and document.role.casefold() == "unknown":
+                continue
+            label = self._valuation_document_type_label(document, language)
+            if label and label not in labels:
+                labels.append(label)
+        if not labels:
+            return ""
+        if len(labels) == 1:
+            return labels[0]
+        connector = " и " if language == "bg" else " and "
+        return ", ".join(labels[:-1]) + connector + labels[-1]
+
+    def _valuation_document_context_summary(
+        self,
+        pending: PendingValuationDocuments,
+        language: str,
+    ) -> str:
+        """Return a short summary of pending Valuation documents."""
+
+        parts: list[str] = []
+        filenames = self._valuation_document_filename_list(pending.documents)
+        if filenames:
+            parts.append(("Качени документи: " if language == "bg" else "Uploaded documents: ") + filenames)
+        doc_types = self._valuation_document_type_list(pending.documents, language)
+        if doc_types:
+            parts.append(("Разпознати типове: " if language == "bg" else "Detected types: ") + doc_types)
+        if pending.warnings:
+            warning_label = "Предупреждения: " if language == "bg" else "Warnings: "
+            parts.append(warning_label + "; ".join(pending.warnings[:3]))
+        return "\n".join(parts)
+
+    def _valuation_pending_from_shared(
+        self,
+        session: SessionState,
+    ) -> PendingValuationDocuments | None:
+        """Build pending Valuation intake from shared shipment documents."""
+
+        context = session.shared_document_context
+        if not context.documents and not context.source_text.strip():
+            return None
+        filenames = []
+        for document in context.documents:
+            if document.filename and document.filename not in filenames:
+                filenames.append(document.filename)
+        return PendingValuationDocuments(
+            filenames=filenames,
+            documents=list(context.documents),
+            source_text=context.source_text,
+        )
+
+    def _valuation_shared_context_without_module(
+        self,
+        context: SharedShipmentDocumentContext,
+        source_module: str,
+    ) -> SharedShipmentDocumentContext:
+        """Return shared evidence after removing one module's documents."""
+
+        documents = [
+            document
+            for document in context.documents
+            if document.source_module != source_module
+        ]
+        filenames = {document.filename for document in documents}
+        source_blocks: list[str] = []
+        for block in context.source_text.split("\n\n"):
+            first_line = block.splitlines()[0] if block.splitlines() else ""
+            if not (first_line.startswith("--- ") and first_line.endswith(" ---")):
+                continue
+            filename = first_line[4:-4].strip()
+            if filename in filenames:
+                source_blocks.append(block)
+        return SharedShipmentDocumentContext(
+            documents=documents,
+            source_text="\n\n".join(source_blocks)[:16000],
+        )
+
+    def _valuation_goods_tokens(self, text: str) -> set[str]:
+        """Return comparable goods tokens for valuation/classification checks."""
+
+        synonyms = {
+            "accumulator": "battery",
+            "accumulators": "battery",
+            "batteries": "battery",
+            "battery": "battery",
+            "cars": "vehicle",
+            "car": "vehicle",
+            "automobile": "vehicle",
+            "automobiles": "vehicle",
+            "vehicles": "vehicle",
+            "vehicle": "vehicle",
+            "laptops": "computer",
+            "laptop": "computer",
+            "notebook": "computer",
+            "notebooks": "computer",
+            "computers": "computer",
+            "computer": "computer",
+        }
+        stop_words = {
+            "and",
+            "for",
+            "from",
+            "goods",
+            "invoice",
+            "item",
+            "items",
+            "new",
+            "old",
+            "pcs",
+            "piece",
+            "pieces",
+            "product",
+            "products",
+            "quantity",
+            "total",
+            "unit",
+            "used",
+            "with",
+        }
+        tokens: set[str] = set()
+        for raw_token in re.findall(r"[A-Za-zА-Яа-я0-9]+", text.casefold()):
+            if raw_token in stop_words or len(raw_token) < 3:
+                continue
+            token = synonyms.get(raw_token, raw_token)
+            if token.endswith("ies") and len(token) > 4:
+                token = f"{token[:-3]}y"
+            elif token.endswith("s") and len(token) > 4:
+                token = token[:-1]
+            tokens.add(synonyms.get(token, token))
+        return tokens
+
+    def _valuation_document_mismatch(
+        self,
+        session: SessionState,
+        pending: PendingValuationDocuments,
+    ) -> tuple[str, str] | None:
+        """Return invoice/classification goods labels when they clearly conflict."""
+
+        if not pending.goods_descriptions:
+            return None
+        classified_goods = ""
+        if session.classification and session.classification.description:
+            classified_goods = session.classification.description
+        elif session.item and session.item.description:
+            classified_goods = session.item.description
+        if not classified_goods:
+            return None
+
+        classified_tokens = self._valuation_goods_tokens(classified_goods)
+        if not classified_tokens:
+            return None
+        for invoice_goods in pending.goods_descriptions[:3]:
+            invoice_tokens = self._valuation_goods_tokens(invoice_goods)
+            if not invoice_tokens:
+                continue
+            if invoice_tokens.isdisjoint(classified_tokens):
+                return invoice_goods, classified_goods
+        return None
+
+    def _valuation_mismatch_actions(self, session: SessionState) -> list[SuggestedAction]:
+        """Return quick replies for a Valuation evidence mismatch warning."""
+
+        if session.language == "bg":
+            return [
+                SuggestedAction(
+                    id="valuation_continue_mismatch",
+                    label="Продължи въпреки това",
+                    target_tab="valuation",
+                    message="Продължи с тези документи за митническа стойност",
+                ),
+                SuggestedAction(
+                    id="valuation_upload_correct",
+                    label="Ще кача правилния документ",
+                    target_tab="valuation",
+                    message="Ще кача още документи за митническа стойност",
+                ),
+                SuggestedAction(
+                    id="valuation_start_fresh",
+                    label="Нов старт",
+                    target_tab="valuation",
+                    message="Започни нова митническа стойност",
+                ),
+            ]
+        return [
+            SuggestedAction(
+                id="valuation_continue_mismatch",
+                label="Continue anyway",
+                target_tab="valuation",
+                message="Continue with these valuation documents",
+            ),
+            SuggestedAction(
+                id="valuation_upload_correct",
+                label="Upload correct document",
+                target_tab="valuation",
+                message="I will upload more valuation documents",
+            ),
+            SuggestedAction(
+                id="valuation_start_fresh",
+                label="Start fresh",
+                target_tab="valuation",
+                message="Start fresh valuation",
+            ),
+        ]
+
+    def _valuation_document_mismatch_response(
+        self,
+        session: SessionState,
+        pending: PendingValuationDocuments,
+        mismatch: tuple[str, str],
+    ) -> AssistantResponse:
+        """Pause Valuation when uploaded evidence conflicts with classification."""
+
+        session.pending_valuation_documents = pending
+        invoice_goods, classified_goods = mismatch
+        taric = self._valuation_taric_for_session(session)
+        if session.language == "bg":
+            taric_part = f" ({taric})" if taric else ""
+            message = (
+                f"Предупреждение: качената фактура изглежда е за `{invoice_goods}`, "
+                f"но текущата класификация е `{classified_goods}`{taric_part}. "
+                "Сигурни ли сте, че това е правилният документ?"
+            )
+        else:
+            taric_part = f" ({taric})" if taric else ""
+            message = (
+                f"Warning: The uploaded invoice appears to be for `{invoice_goods}`, "
+                f"but the current classification is `{classified_goods}`{taric_part}. "
+                "Are you sure this is the correct document?"
+            )
+        return AssistantResponse(
+            stage=SessionStage.VALUATION,
+            message=message,
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            origin=session.origin,
+            needs_input=True,
+            input_prompt=None,
+            suggested_actions=self._valuation_mismatch_actions(session),
+        )
+
+    def _valuation_document_actions(
+        self,
+        session: SessionState,
+        *,
+        can_use_documents: bool,
+    ) -> list[SuggestedAction]:
+        """Return ordered quick replies for Valuation document intake."""
+
+        if session.language == "bg":
+            actions: list[SuggestedAction] = []
+            if can_use_documents:
+                actions.append(
+                    SuggestedAction(
+                        id="valuation_use_documents",
+                        label="Използвай качените документи",
+                        target_tab="valuation",
+                        message="Използвай качените документи за митническа стойност",
+                    )
+                )
+            actions.extend(
+                [
+                    SuggestedAction(
+                        id="valuation_upload_more",
+                        label="Ще кача още документи",
+                        target_tab="valuation",
+                        message="Ще кача още документи за митническа стойност",
+                    ),
+                    SuggestedAction(
+                        id="valuation_start_fresh",
+                        label="Нов старт",
+                        target_tab="valuation",
+                        message="Започни нова митническа стойност",
+                    ),
+                ]
+            )
+            return actions
+        actions = []
+        if can_use_documents:
+            actions.append(
+                SuggestedAction(
+                    id="valuation_use_documents",
+                    label="Use uploaded documents",
+                    target_tab="valuation",
+                    message="Use the uploaded documents for valuation",
+                )
+            )
+        actions.extend(
+            [
+                SuggestedAction(
+                    id="valuation_upload_more",
+                    label="I'll upload more documents",
+                    target_tab="valuation",
+                    message="I will upload more valuation documents",
+                ),
+                SuggestedAction(
+                    id="valuation_start_fresh",
+                    label="Start fresh",
+                    target_tab="valuation",
+                    message="Start fresh valuation",
+                ),
+            ]
+        )
+        return actions
+
+    def _valuation_document_intake_response(
+        self,
+        session: SessionState,
+        pending: PendingValuationDocuments,
+    ) -> AssistantResponse:
+        """Acknowledge carried-over Valuation evidence and ask for next step."""
+
+        session.pending_valuation_documents = pending
+        session.stage = SessionStage.VALUATION
+        session.valuation_substage = ValuationSubStage.ASK_VALUE
+        language = session.language
+        filenames = self._valuation_document_filename_list(pending.documents)
+        doc_types = self._valuation_document_type_list(pending.documents, language)
+        has_source_text = bool(pending.source_text.strip())
+
+        if language == "bg":
+            if filenames and doc_types:
+                evidence_line = f"Вече качихте {filenames}. Разпознах {doc_types}."
+            elif filenames:
+                evidence_line = f"Вече качихте {filenames}."
+            else:
+                evidence_line = "Не виждам качени документи, които мога да използвам за митническата стойност."
+            missing_line = (
+                "За митническата стойност са полезни и застрахователни документи, "
+                "разбивка на транспорта до границата на ЕС, данни за assists/инструменти, "
+                "роялти или лицензионни такси и подкрепа при свързани лица."
+            )
+            baton = "Имате ли още документи за добавяне преди изчислението?"
+            message = f"{evidence_line}\n\n{missing_line} {baton}"
+        else:
+            if filenames and doc_types:
+                evidence_line = f"You already uploaded {filenames}. I identified {doc_types}."
+            elif filenames:
+                evidence_line = f"You already uploaded {filenames}."
+            else:
+                evidence_line = "I do not see uploaded documents that I can use for valuation yet."
+            missing_line = (
+                "For customs value, I need the invoice value and currency from a commercial invoice "
+                "or manual entry. Useful additional evidence includes insurance documents, freight "
+                "or route allocation to the EU border, assists or tooling, royalties or licence fees, "
+                "and related-party price support."
+            )
+            baton = "Do you have more supporting documents to add before I calculate?"
+            message = f"{evidence_line}\n\n{missing_line} {baton}"
+
+        return AssistantResponse(
+            stage=SessionStage.VALUATION,
+            message=message,
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            origin=session.origin,
+            needs_input=True,
+            input_prompt=None,
+            suggested_actions=self._valuation_document_actions(
+                session,
+                can_use_documents=has_source_text,
+            ),
+        )
+
+    def _valuation_upload_more_response(self, session: SessionState) -> AssistantResponse:
+        """Ask the user to upload more Valuation documents."""
+
+        if session.language == "bg":
+            message = (
+                "Разбира се. Качете търговската фактура и, ако са налични, "
+                "фактура за транспорт/CMR/товарителница, застрахователен документ, "
+                "опаковъчен лист и документи за assists, роялти или свързани лица. "
+                "Ще ги разпозная и ще ви покажа какво липсва преди изчислението."
+            )
+        else:
+            message = (
+                "Of course. Upload the commercial invoice and, if available, "
+                "the freight invoice, CMR or bill of lading, insurance document, "
+                "packing list, and any assists, royalties, or related-party support. "
+                "I will identify what each document is and tell you what is still missing before calculation."
+            )
+        return AssistantResponse(
+            stage=SessionStage.VALUATION,
+            message=message,
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            origin=session.origin,
+            needs_input=True,
+            input_prompt=None,
+            suggested_actions=self._valuation_document_actions(
+                session,
+                can_use_documents=bool(
+                    session.pending_valuation_documents
+                    and session.pending_valuation_documents.source_text.strip()
+                ),
+            ),
+        )
+
+    def _valuation_fresh_start_response(self, session: SessionState) -> AssistantResponse:
+        """Reset Valuation intake and ask for fresh documents."""
+
+        session.valuation = None
+        session.invoice_analysis = None
+        session.pending_valuation_documents = None
+        session.shared_document_context = self._valuation_shared_context_without_module(
+            session.shared_document_context,
+            "valuation",
+        )
+        session.valuation_substage = ValuationSubStage.ASK_VALUE
+        ctx = session.conversation_context
+        ctx.invoice_value = None
+        ctx.incoterm = None
+        if session.language == "bg":
+            message = (
+                "Започваме митническата стойност на чисто. Качете търговската фактура "
+                "и всички документи за транспорт до границата на ЕС, застраховка, "
+                "опаковка, assists/инструменти, роялти или свързани лица. "
+                "Ако предпочитате ръчно, напишете стойност по фактура, валута, дата, Incoterm и държава на произход."
+            )
+        else:
+            message = (
+                "Fresh valuation started. Please upload the commercial invoice and any documents for freight "
+                "to the EU border, insurance, packing, assists or tooling, royalties, or related-party support. "
+                "If you prefer manual entry, provide the invoice value, currency, invoice date, Incoterm, and country of origin."
+            )
+        return AssistantResponse(
+            stage=SessionStage.VALUATION,
+            message=message,
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            origin=session.origin,
+            needs_input=True,
+            input_prompt=None,
+        )
+
+    def _is_valuation_carryover_request(self, message: str) -> bool:
+        """Return whether the user is starting Valuation from carried-over TARIC data."""
+
+        normalized = _normalize_turn_text(message)
+        return (
+            "calculate customs value for taric code" in normalized
+            or "calculate value for taric code" in normalized
+            or "митническа стойност" in normalized and "тарик" in normalized
+        )
+
+    def _is_valuation_document_continue(self, message: str) -> bool:
+        """Return whether the user wants to calculate from uploaded documents."""
+
+        normalized = _normalize_turn_text(message)
+        return any(
+            phrase in normalized
+            for phrase in (
+                "use the uploaded documents",
+                "use uploaded documents",
+                "use existing documents",
+                "continue with these documents",
+                "continue with these valuation documents",
+                "continue anyway",
+                "continue with uploaded documents",
+                "no more documents",
+                "no more supporting documents",
+                "nothing else to upload",
+                "използвай качените документи",
+                "използвай документите",
+                "няма повече документи",
+                "продължи с тези документи",
+                "продължи въпреки това",
+            )
+        )
+
+    def _is_valuation_mismatch_override(self, message: str) -> bool:
+        """Return whether the user accepted a Valuation evidence mismatch."""
+
+        normalized = _normalize_turn_text(message)
+        return any(
+            phrase in normalized
+            for phrase in (
+                "continue anyway",
+                "continue with these valuation documents",
+                "use this document anyway",
+                "yes this is correct",
+                "продължи въпреки това",
+                "продължи с тези документи",
+            )
+        )
+
+    def _is_valuation_upload_more(self, message: str) -> bool:
+        """Return whether the user intends to upload more Valuation documents."""
+
+        normalized = _normalize_turn_text(message)
+        return any(
+            phrase in normalized
+            for phrase in (
+                "upload more valuation documents",
+                "upload more documents",
+                "i will upload more",
+                "i'll upload more",
+                "add more documents",
+                "ще кача още документи",
+                "качи още документи",
+                "добавя още документи",
+            )
+        )
+
+    def _is_valuation_fresh_start(self, message: str) -> bool:
+        """Return whether the user wants a fresh Valuation intake."""
+
+        normalized = _normalize_turn_text(message)
+        return any(
+            phrase in normalized
+            for phrase in (
+                "start fresh valuation",
+                "fresh valuation",
+                "start over valuation",
+                "new valuation",
+                "започни нова митническа стойност",
+                "нова митническа стойност",
+                "нов старт",
+            )
+        )
+
+    async def _analyze_pending_valuation_documents(
+        self,
+        session: SessionState,
+        pending: PendingValuationDocuments,
+    ) -> AssistantResponse:
+        """Analyze confirmed Valuation document text and continue the cascade."""
+
+        if not pending.source_text.strip():
+            return self._valuation_upload_more_response(session)
+
+        mismatch = self._valuation_document_mismatch(session, pending)
+        if mismatch is not None and not pending.mismatch_acknowledged:
+            return self._valuation_document_mismatch_response(session, pending, mismatch)
+
+        context_summary = self._valuation_document_context_summary(
+            pending,
+            session.language,
+        )
+        analysis_text = "\n\n".join(
+            part
+            for part in (
+                context_summary,
+                f"TARIC code: {self._valuation_taric_for_session(session) or 'unknown'}",
+                f"Product: {session.item.description if session.item else 'unknown'}",
+                "=== Uploaded document text ===",
+                pending.source_text,
+            )
+            if part
+        )
+        analysis = await self.valuation_service.analyze_invoice(
+            analysis_text,
+            language=session.language,
+        )
+        session.invoice_analysis = analysis
+        session.pending_valuation_documents = None
+
+        if not analysis.missing_fields:
+            if not session.item.country_of_origin:
+                return self._ask_for_origin(session)
+            return await self._run_valuation_calculation(session)
+
+        question = await self.valuation_service.generate_clarification_question(
+            analysis,
+            context_summary=context_summary,
+            language=session.language,
+        )
+        if not session.item.country_of_origin:
+            if session.language == "bg":
+                question += "\n\nМоля, посочете и **държавата на произход** (напр. Китай, САЩ)."
+            else:
+                question += "\n\nAlso, please specify the **Country of Origin** (e.g., China, USA)."
+        return AssistantResponse(
+            stage=SessionStage.VALUATION,
+            message=question,
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            origin=session.origin,
+            needs_input=True,
+            input_prompt=question,
+        )
 
     async def _handle_valuation_revision(
         self,
         session: SessionState,
         message: str,
         intent: RevisionIntent,
+        *,
+        country_changed: bool = False,
     ) -> AssistantResponse | None:
         """Merge valuation corrections and recalculate from updated inputs."""
 
         if session.invoice_analysis is None:
             return None
 
+        if not country_changed:
+            country_changed = self._apply_valuation_country_hint(session, message)
         updated_analysis, changed_fields = self._merge_invoice_analysis_correction(
             session.invoice_analysis,
             message,
         )
+        if country_changed:
+            changed_fields.append("country_of_origin")
+            updated_analysis = updated_analysis.model_copy(
+                update={
+                    "missing_fields": self._clear_invoice_missing_fields(
+                        updated_analysis.missing_fields,
+                        ["country_of_origin"],
+                    )
+                }
+            )
         if not changed_fields:
-            return None
+            if not country_changed:
+                return None
+            session.invoice_analysis = updated_analysis
+            return await self._run_valuation_calculation(session)
 
         session.invoice_analysis = updated_analysis
+        previous_valuation = session.valuation
+        previous_substage = session.valuation_substage
+        try:
+            val_input = self.valuation_service.create_valuation_input(updated_analysis)
+        except ValueError as exc:
+            prompt = self._valuation_structural_prompt(exc, session.language)
+            session.valuation = previous_valuation
+            session.valuation_substage = previous_substage
+            return AssistantResponse(
+                stage=SessionStage.VALUATION,
+                message=prompt,
+                classification=session.classification,
+                ecj_rulings=session.ecj_rulings,
+                origin=session.origin,
+                valuation=session.valuation,
+                needs_input=True,
+                input_prompt=prompt,
+                revision_intent=intent,
+            )
+
         session.valuation = None
         session.valuation_substage = None
-        val_input = self.valuation_service.create_valuation_input(updated_analysis)
+        self._sync_invoice_analysis_missing_fields(session)
         response = await self._run_valuation_calculation(session, val_input)
-        changed_text = ", ".join(changed_fields)
-        summary = f"I changed {changed_text} and recalculated the customs value and duty assumptions."
+        if response.needs_input and response.valuation is None:
+            response.revision_intent = intent
+            return response
+        changed_text = self._format_valuation_changed_fields(changed_fields, session.language)
+        summary = f"I updated {changed_text} and recalculated the customs value and duty assumptions."
+        if session.language == "bg":
+            summary = f"Актуализирах {changed_text} и преизчислих митническата стойност и предположенията за мито."
         outcome = RevisionOutcome(
             intent=intent,
             domain="valuation",
@@ -4759,6 +5460,154 @@ class ConversationHandler:
         response.revision_outcome = outcome
         response.stale_domains = []
         return response
+
+    def _sync_invoice_analysis_missing_fields(self, session: SessionState) -> None:
+        """Clear invoice-analysis missing fields satisfied by current structured facts."""
+
+        analysis = session.invoice_analysis
+        if analysis is None:
+            return
+        satisfied: list[str] = []
+        if analysis.base_price is not None and float(analysis.base_price) > 0:
+            satisfied.append("invoice_value")
+        if analysis.currency:
+            satisfied.append("currency")
+        if parse_valuation_date(analysis.invoice_date) is not None:
+            satisfied.append("invoice_date")
+        if analysis.incoterm:
+            satisfied.append("incoterm")
+        if analysis.incoterm_named_place:
+            satisfied.append("incoterm_named_place")
+        if session.item is not None and session.item.country_of_origin:
+            satisfied.append("country_of_origin")
+        if analysis.commercial_level:
+            satisfied.append("commercial_level")
+        if analysis.is_related_party is not None:
+            satisfied.append("related_party")
+        if not satisfied:
+            return
+        missing_fields = self._clear_invoice_missing_fields(analysis.missing_fields, satisfied)
+        if missing_fields != analysis.missing_fields:
+            session.invoice_analysis = analysis.model_copy(update={"missing_fields": missing_fields})
+
+    def _format_valuation_changed_fields(self, fields: list[str], language: str) -> str:
+        """Return a localized, user-facing list of changed Valuation fields."""
+
+        is_bg = (language or "").lower() == "bg"
+        labels = {
+            "invoice_value": "стойността по фактурата" if is_bg else "invoice value",
+            "currency": "валутата" if is_bg else "currency",
+            "invoice_date": "датата на фактурата" if is_bg else "invoice date",
+            "incoterm": "Incoterm" if is_bg else "Incoterm",
+            "incoterm_named_place": "мястото по Incoterm" if is_bg else "Incoterm destination place",
+            "country_of_origin": "държавата на произход" if is_bg else "country of origin",
+            "freight": "транспорта" if is_bg else "freight",
+            "insurance": "застраховката" if is_bg else "insurance",
+            "assists": "assists" if is_bg else "assists",
+            "royalties": "роялтите" if is_bg else "royalties",
+            "related_party": "свързаните лица" if is_bg else "related-party status",
+        }
+        values = [labels.get(field, field.replace("_", " ")) for field in fields]
+        return ", ".join(dict.fromkeys(values))
+
+    def _valuation_structural_prompt(self, error: ValueError, language: str) -> str:
+        """Return a user-facing prompt for missing Valuation facts."""
+
+        text = str(error).replace("BLOCKED:", "").strip()
+        lowered = text.casefold()
+        if language == "bg":
+            if "incoterm_named_place" in lowered or "named place" in lowered:
+                return (
+                    "Виждам Incoterm, но ми липсва мястото по него. "
+                    "Кое е пристанището или мястото на доставка, посочено към Incoterm?"
+                )
+            if "invoice date" in lowered:
+                return (
+                    "Все още ми липсва датата на фактурата за изчисляване на митническата "
+                    "стойност. Можете да я напишете като `2026-05-24`, `24.05.2026` "
+                    "или `24 май 2026`."
+                )
+            if "currency" in lowered:
+                return "Все още ми липсва валутата на фактурата. Моля, посочете я, например `EUR`, `USD` или `JPY`."
+            if "base price" in lowered or "invoice value" in lowered:
+                return "Все още ми липсва общата стойност по фактурата. Моля, посочете сумата и валутата."
+            if "country_of_origin" in lowered or "country of origin" in lowered:
+                return "Все още ми липсва държавата на произход за изчисляване на митото. Къде са произведени стоките?"
+            return f"Все още ми липсват данни за митническата стойност: {self._clean_valuation_internal_text(text)}"
+
+        if "incoterm_named_place" in lowered or "named place" in lowered:
+            return (
+                "I see the Incoterm. What is the destination port or place named in the Incoterm? "
+                "This tells me whether freight and insurance reach the EU border."
+            )
+        if "invoice date" in lowered:
+            return (
+                "I still need the invoice date to continue the customs value calculation. "
+                "You can write it as `2026-05-24`, `24/05/2026`, or `24 May 2026`."
+            )
+        if "currency" in lowered:
+            return "I still need the invoice currency. Please provide it, for example `EUR`, `USD`, or `JPY`."
+        if "base price" in lowered or "invoice value" in lowered:
+            return "I still need the total invoice value. Please provide the amount and currency."
+        if "country_of_origin" in lowered or "country of origin" in lowered:
+            return "I still need the country of origin for duty calculation. Which country were the goods made in?"
+        return f"I still need more valuation data: {self._clean_valuation_internal_text(text)}"
+
+    def _clean_valuation_internal_text(self, text: str) -> str:
+        """Remove internal Valuation status codes and field keys from UI text."""
+
+        cleaned = re.sub(r"\b(?:BLOCKED|REQUIRES_MORE_INFO)\s*:\s*", "", text, flags=re.IGNORECASE)
+        replacements = {
+            "incoterm_named_place": "destination port or place",
+            "country_of_origin": "country of origin",
+            "invoice_date": "invoice date",
+            "invoice_value": "invoice value",
+            "base_price": "invoice value",
+            "method_d_data": "Method D data",
+            "method_e_data": "Method E data",
+            "related_party_justification": "related-party justification",
+            "freight_to_eu_border": "freight to the EU border",
+        }
+        for raw, friendly in replacements.items():
+            cleaned = re.sub(raw, friendly, cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\b[a-z]+(?:_[a-z0-9]+)+\b", lambda m: m.group(0).replace("_", " "), cleaned)
+        return re.sub(r"\s+", " ", cleaned).strip()
+
+    def _apply_valuation_country_hint(
+        self,
+        session: SessionState,
+        message: str,
+    ) -> bool:
+        """Apply an explicit country-of-origin fact during Valuation chat."""
+
+        if session.item is None:
+            return False
+        match = re.search(
+            (
+                r"\b(?:country of origin|origin country|coo|държава на произход|страна на произход)"
+                r"\s+(?:is|е|=|:)\s+([A-Za-zА-Яа-я][A-Za-zА-Яа-я\s.'-]+?)(?=$|[.;]|\s+\d+\.)"
+            ),
+            message,
+            flags=re.IGNORECASE,
+        )
+        if not match:
+            match = re.search(
+                (
+                    r"\b([A-Za-zА-Яа-я][A-Za-zА-Яа-я\s.'-]+?)\s+(?:is|е)\s+"
+                    r"(?:the\s+)?(?:country of origin|origin country|държава на произход|страна на произход)"
+                    r"(?=$|[.;,]|\s+\d+\.)"
+                ),
+                message,
+                flags=re.IGNORECASE,
+            )
+        if not match:
+            return False
+        country = match.group(1).strip(" \t\r\n'\".,;:")
+        if country == session.item.country_of_origin:
+            return False
+        session.item.country_of_origin = country
+        session.conversation_context.source_country = country
+        return True
 
     def _merge_invoice_analysis_correction(
         self,
@@ -4788,6 +5637,14 @@ class ConversationHandler:
             update_data["incoterm"] = incoterm
             changed_fields.append("incoterm")
 
+        named_place = self._parse_incoterm_named_place(
+            message,
+            incoterm or analysis.incoterm,
+        )
+        if named_place is not None and named_place != analysis.incoterm_named_place:
+            update_data["incoterm_named_place"] = named_place
+            changed_fields.append("incoterm_named_place")
+
         additions = dict(analysis.detected_additions)
         for source_key, target_key in (
             ("freight", "transport_to_border"),
@@ -4807,6 +5664,11 @@ class ConversationHandler:
             update_data["is_related_party"] = related_party
             changed_fields.append("related_party")
 
+        commercial_level = self._parse_commercial_level(message)
+        if commercial_level is not None and commercial_level != analysis.commercial_level:
+            update_data["commercial_level"] = commercial_level
+            changed_fields.append("commercial_level")
+
         if changed_fields:
             missing_fields = self._clear_invoice_missing_fields(
                 analysis.missing_fields,
@@ -4822,9 +5684,22 @@ class ConversationHandler:
         """Parse invoice amount and currency from a correction turn."""
 
         upper = message.upper().replace(",", "")
+        currency_aliases = {
+            "EURO": "EUR",
+            "EUROS": "EUR",
+            "€": "EUR",
+            "DOLLAR": "USD",
+            "DOLLARS": "USD",
+            "$": "USD",
+            "LEV": "BGN",
+            "LEVA": "BGN",
+        }
         currency_pattern = "|".join(CURRENCY_CODES)
+        currency_or_alias_pattern = "|".join(
+            [*CURRENCY_CODES, *[re.escape(alias) for alias in currency_aliases]]
+        )
         money_match = re.search(
-            rf"(?P<amount>\d+(?:\.\d+)?)\s*(?P<currency>{currency_pattern})\b",
+            rf"(?P<amount>\d+(?:\.\d+)?)\s*(?P<currency>{currency_or_alias_pattern})(?=$|\W)",
             upper,
         )
         amount = float(money_match.group("amount")) if money_match else None
@@ -4833,11 +5708,12 @@ class ConversationHandler:
         currencies = [
             cur for cur in re.findall(rf"\b({currency_pattern})\b", upper) if cur not in negated
         ]
-        currency = money_match.group("currency") if money_match else (currencies[0] if currencies else None)
+        raw_currency = money_match.group("currency") if money_match else (currencies[0] if currencies else None)
+        currency = currency_aliases.get(raw_currency or "", raw_currency)
         return amount, currency
 
     def _parse_invoice_date(self, message: str) -> str | None:
-        """Parse an invoice date in ISO or slash-separated form."""
+        """Parse an invoice date in common numeric or natural-language forms."""
 
         iso = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", message)
         if iso:
@@ -4846,6 +5722,9 @@ class ConversationHandler:
         if slash:
             day, month, year = slash.groups()
             return f"{year}-{month}-{day}"
+        parsed = parse_valuation_date(message)
+        if parsed is not None:
+            return parsed.isoformat()
         return None
 
     def _parse_incoterm(self, message: str) -> str | None:
@@ -4856,6 +5735,52 @@ class ConversationHandler:
             if re.search(rf"\b{incoterm}\b", upper):
                 return incoterm
         return None
+
+    def _parse_incoterm_named_place(
+        self,
+        message: str,
+        incoterm: str | None = None,
+    ) -> str | None:
+        """Parse a destination port/place named with the Incoterm."""
+
+        label_patterns = (
+            r"(?:i?n?coterm[_\s-]*named[_\s-]*place|named\s+place)",
+            r"(?:destination\s+(?:port|place|airport|city)|port\s+of\s+destination)",
+            r"(?:място\s+по\s+incoterm|пристанище\s+на\s+доставка|място\s+на\s+доставка)",
+        )
+        for label in label_patterns:
+            match = re.search(
+                rf"\b{label}\s*(?:is|е|=|:)?\s+([A-Za-zА-Яа-я][A-Za-zА-Яа-я\s.'/-]+?)(?=$|[.;]|\s+\d+\.)",
+                message,
+                flags=re.IGNORECASE,
+            )
+            if match:
+                return self._clean_incoterm_place(match.group(1))
+
+        if incoterm:
+            match = re.search(
+                rf"\b{re.escape(incoterm)}\b\s+(?:to\s+|до\s+)?([A-Za-zА-Яа-я][A-Za-zА-Яа-я\s.'/-]+?)(?=$|[.;,]|\s+\d+\.)",
+                message,
+                flags=re.IGNORECASE,
+            )
+            if match:
+                return self._clean_incoterm_place(match.group(1))
+        return None
+
+    def _clean_incoterm_place(self, value: str) -> str | None:
+        """Return a normalized Incoterm named place, or None for non-place text."""
+
+        cleaned = re.sub(
+            r"\b(?:country of origin|origin country|invoice date|incoterm|currency)\b.*$",
+            "",
+            value,
+            flags=re.IGNORECASE,
+        ).strip(" \t\r\n'\".,;:")
+        if not cleaned:
+            return None
+        if cleaned.upper() in INCOTERMS or cleaned.upper() in CURRENCY_CODES:
+            return None
+        return cleaned
 
     def _parse_amount_for_terms(
         self,
@@ -4885,6 +5810,28 @@ class ConversationHandler:
             return True
         return None
 
+    def _parse_commercial_level(self, message: str) -> str | None:
+        """Parse transaction commercial level from broker shorthand."""
+
+        normalized = _normalize_turn_text(message)
+        if re.search(r"\b(end[\s-]?user|consumer)\b", normalized):
+            return "end_user"
+        if re.search(r"\b(retailer|retail|retailer sale|retail sale)\b", normalized):
+            return "retail"
+        if re.search(r"\b(distributor|distribution)\b", normalized):
+            return "distributor"
+        if re.search(r"\b(wholesaler|wholesale)\b", normalized):
+            return "wholesale"
+        if "краен потребител" in normalized:
+            return "end_user"
+        if "търговец на дребно" in normalized or "продажба на дребно" in normalized:
+            return "retail"
+        if "дистрибутор" in normalized:
+            return "distributor"
+        if "търговец на едро" in normalized or "продажба на едро" in normalized:
+            return "wholesale"
+        return None
+
     def _clear_invoice_missing_fields(
         self,
         missing_fields: list[str],
@@ -4897,6 +5844,9 @@ class ConversationHandler:
             "currency": ("currency",),
             "invoice_date": ("invoice date", "date"),
             "incoterm": ("incoterm",),
+            "incoterm_named_place": ("incoterm named place", "named place", "destination port", "destination place"),
+            "country_of_origin": ("country of origin", "origin country"),
+            "commercial_level": ("commercial level", "market level", "sale level", "retail", "wholesale", "distributor", "end user"),
             "freight": ("freight", "transport"),
             "insurance": ("insurance",),
             "related_party": ("relationship", "related"),
@@ -4960,13 +5910,69 @@ class ConversationHandler:
         message: str,
     ) -> AssistantResponse:
         self._ensure_valuation_item(session)
+        country_changed = self._apply_valuation_country_hint(session, message)
+        if country_changed and session.invoice_analysis is not None:
+            session.invoice_analysis = session.invoice_analysis.model_copy(
+                update={
+                    "missing_fields": self._clear_invoice_missing_fields(
+                        session.invoice_analysis.missing_fields,
+                        ["country_of_origin"],
+                    )
+                }
+            )
         intent = _current_turn_intent(session, message, "valuation")
+        if self._is_valuation_fresh_start(message):
+            return self._valuation_fresh_start_response(session)
         if intent.turn_type == "disagreement_only" and session.valuation is not None:
             return self._build_valuation_disagreement_response(session, intent)
-        if intent.turn_type == "factual_correction":
-            revised_response = await self._handle_valuation_revision(session, message, intent)
+        if session.invoice_analysis is not None and intent.turn_type != "disagreement_only":
+            revised_response = await self._handle_valuation_revision(
+                session,
+                message,
+                intent,
+                country_changed=country_changed,
+            )
             if revised_response is not None:
                 return revised_response
+
+        pending_documents = (
+            session.pending_valuation_documents
+            or self._valuation_pending_from_shared(session)
+        )
+        if self._is_valuation_upload_more(message):
+            if pending_documents is not None:
+                session.pending_valuation_documents = pending_documents
+            return self._valuation_upload_more_response(session)
+        if pending_documents is not None and not session.invoice_analysis:
+            if (
+                self._is_valuation_document_continue(message)
+                or message.strip().casefold() in {"continue", "proceed", "calculate", "продължи"}
+            ):
+                if self._is_valuation_mismatch_override(message):
+                    pending_documents = pending_documents.model_copy(
+                        update={"mismatch_acknowledged": True}
+                    )
+                return await self._analyze_pending_valuation_documents(
+                    session,
+                    pending_documents,
+                )
+            if (
+                self._is_valuation_carryover_request(message)
+                or "Uploaded valuation documents:" in message
+            ):
+                return self._valuation_document_intake_response(
+                    session,
+                    pending_documents,
+                )
+        if (
+            pending_documents is None
+            and not session.invoice_analysis
+            and self._is_valuation_carryover_request(message)
+        ):
+            return self._valuation_document_intake_response(
+                session,
+                PendingValuationDocuments(),
+            )
 
         # --- Handle Method D/E substage data collection ---
         current_substage = session.valuation_substage
@@ -5045,24 +6051,26 @@ class ConversationHandler:
         except TransferPricingRequiredError as e:
             session.valuation_substage = ValuationSubStage.ASK_TRANSFER_PRICING
             session.pending_transfer_pricing_input = e.valuation_input
+            prompt = self._valuation_structural_prompt(ValueError(str(e)), session.language)
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
-                message=str(e),
+                message=prompt,
                 classification=session.classification,
                 ecj_rulings=session.ecj_rulings,
                 origin=session.origin,
                 needs_input=True,
-                input_prompt=str(e),
+                input_prompt=prompt,
             )
         except ValueError as e:
+            prompt = self._valuation_structural_prompt(e, session.language)
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
-                message=str(e),
+                message=prompt,
                 classification=session.classification,
                 ecj_rulings=session.ecj_rulings,
                 origin=session.origin,
                 needs_input=True,
-                input_prompt=str(e),
+                input_prompt=prompt,
             )
 
         if not session.item.country_of_origin:
@@ -5078,9 +6086,9 @@ class ConversationHandler:
                 raw_price = session.invoice_analysis.base_price
                 # VAL-106: Block if base price is missing or zero
                 if raw_price is None or float(raw_price) <= 0:
-                    msg = (
-                        "BLOCKED: Invoice base price could not be determined from the document. "
-                        "Please provide the total invoice value manually."
+                    msg = self._valuation_structural_prompt(
+                        ValueError("invoice value could not be determined from the document"),
+                        session.language,
                     )
                     return AssistantResponse(
                         stage=SessionStage.VALUATION,
@@ -5092,9 +6100,9 @@ class ConversationHandler:
                         input_prompt=msg,
                     )
                 if not session.invoice_analysis.currency:
-                    msg = (
-                        "BLOCKED: Invoice currency could not be determined from the document. "
-                        "Please provide the invoice currency."
+                    msg = self._valuation_structural_prompt(
+                        ValueError("invoice currency could not be determined from the document"),
+                        session.language,
                     )
                     return AssistantResponse(
                         stage=SessionStage.VALUATION,
@@ -5113,9 +6121,9 @@ class ConversationHandler:
                     else None
                 )
                 if invoice_date is None:
-                    msg = (
-                        "BLOCKED: Invoice date could not be determined from the document. "
-                        "Please provide the invoice date (YYYY-MM-DD)."
+                    msg = self._valuation_structural_prompt(
+                        ValueError("invoice date could not be determined from the document"),
+                        session.language,
                     )
                     return AssistantResponse(
                         stage=SessionStage.VALUATION,
@@ -5143,9 +6151,9 @@ class ConversationHandler:
                 ).to_input()
             else:
                 # No analysis at all — ask for the invoice value
-                msg = (
-                    "BLOCKED: Invoice base price could not be determined from the document. "
-                    "Please provide the total invoice value manually."
+                msg = self._valuation_structural_prompt(
+                    ValueError("invoice value could not be determined from the document"),
+                    session.language,
                 )
                 return AssistantResponse(
                     stage=SessionStage.VALUATION,
@@ -5167,6 +6175,7 @@ class ConversationHandler:
         session.conversation_context.invoice_value = float(val_input.base_price)
         session.conversation_context.currency = val_input.currency
         session.conversation_context.incoterm = val_input.incoterm
+        self._sync_invoice_analysis_missing_fields(session)
 
         # Apply D/E reversal if requested
         if session.conversation_context.method_d_e_reversal_requested:
@@ -5179,14 +6188,15 @@ class ConversationHandler:
                 strict_missing_data=True,
             )
         except ValueError as e:
+            prompt = self._valuation_structural_prompt(e, session.language)
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
-                message=str(e),
+                message=prompt,
                 classification=session.classification,
                 ecj_rulings=session.ecj_rulings,
                 origin=session.origin,
                 needs_input=True,
-                input_prompt=str(e),
+                input_prompt=prompt,
             )
         val_result.correlation_id = session.session_id
 
@@ -5200,7 +6210,7 @@ class ConversationHandler:
             prompt = self._build_method_d_question(session.language)
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
-                message=val_result.fallback_reason or "",
+                message=self._valuation_result_prompt(val_result, session.language),
                 classification=session.classification,
                 ecj_rulings=session.ecj_rulings,
                 origin=session.origin,
@@ -5213,7 +6223,7 @@ class ConversationHandler:
             prompt = self._build_method_e_question(session.language)
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
-                message=val_result.fallback_reason or "",
+                message=self._valuation_result_prompt(val_result, session.language),
                 classification=session.classification,
                 ecj_rulings=session.ecj_rulings,
                 origin=session.origin,
@@ -5277,9 +6287,7 @@ class ConversationHandler:
             *val_result.calculation_blockers,
         ]))
         detail_text = "; ".join(details)
-        prompt = val_result.fallback_reason or detail_text or (
-            "This valuation needs review before a filing-ready customs value can be finalised."
-        )
+        prompt = self._valuation_result_prompt(val_result, session.language, detail_text=detail_text)
         return AssistantResponse(
             stage=SessionStage.VALUATION,
             message=prompt,
@@ -5290,3 +6298,19 @@ class ConversationHandler:
             needs_input=True,
             input_prompt=prompt,
         )
+
+    def _valuation_result_prompt(
+        self,
+        val_result: ValuationResult,
+        language: str,
+        *,
+        detail_text: str = "",
+    ) -> str:
+        """Return a natural chat prompt for a non-final valuation result."""
+
+        raw_prompt = val_result.fallback_reason or detail_text
+        if raw_prompt:
+            return self._valuation_structural_prompt(ValueError(raw_prompt), language)
+        if (language or "").lower() == "bg":
+            return "Тази митническа стойност има нужда от преглед, преди да бъде готова за подаване."
+        return "This valuation needs review before a filing-ready customs value can be finalised."

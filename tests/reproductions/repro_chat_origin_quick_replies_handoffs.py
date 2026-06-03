@@ -109,7 +109,7 @@ def test_user_attachment_card_shows_filename_and_extension_meta() -> None:
     assert "PNG" in html
     assert "Uploaded origin evidence:" not in html
     assert "background: #FFFFFF !important;" in card
-    assert "border: 1px solid #2563EB !important;" in card
+    assert "border: 1px solid #E2E8F0 !important;" in card
     assert "border-radius: 6px !important;" in card
     assert "padding: 8px 12px !important;" in card
     assert "display: flex !important;" in card

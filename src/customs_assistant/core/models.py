@@ -65,6 +65,7 @@ class OriginSubStage(StrEnum):
 CitationLegalWeight: TypeAlias = Literal[
     "binding_law",
     "binding_user_bti",
+    "official_source",
     "persuasive_precedent",
     "document_evidence",
     "llm_inferred",
@@ -289,7 +290,9 @@ class Citation(BaseModel):
             return self
 
         source = self.source_type.strip().lower().replace("-", "_")
-        if any(
+        if any(token in source for token in ("ecb_reference_rate", "taric_official_measures", "official_measures")):
+            self.legal_weight = "official_source"
+        elif any(
             token in source
             for token in (
                 "ucc",
@@ -781,6 +784,84 @@ class PendingOriginEvidence(BaseModel):
     draft: OriginEvidenceDraft
     evidence: OriginEvidenceBundle = Field(default_factory=OriginEvidenceBundle)
     source_text: str = ""
+
+
+class SharedShipmentDocument(BaseModel):
+    """Reusable shipment document summary shared between chat modules.
+
+    Args:
+        filename: Uploaded source filename shown to the user.
+        document_type: Detected document family, such as commercial_invoice.
+        document_type_label: Human-readable document family label.
+        role: Recommended downstream role, such as primary_goods_invoice.
+        title: Display title produced by document intelligence.
+        source_module: Chat module where the document was uploaded.
+        source_type: Text extraction source, such as docx or ocr.
+        confidence: Detection confidence from 0.0 to 1.0.
+        summary: Short reviewer-facing summary.
+        warnings: Non-blocking document warnings.
+
+    Returns:
+        A normalized document summary safe to carry across chat modules.
+
+    Raises:
+        pydantic.ValidationError: If field types are invalid.
+    """
+
+    filename: str
+    document_type: str = "unknown"
+    document_type_label: str = "Uploaded document"
+    role: str = "unknown"
+    title: str = ""
+    source_module: Literal["classification", "origin", "valuation", "batch", "unknown"] = "unknown"
+    source_type: str = ""
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    summary: str = ""
+    warnings: list[str] = Field(default_factory=list)
+
+
+class SharedShipmentDocumentContext(BaseModel):
+    """Shipment document context reusable across Classification, Origin, and Valuation.
+
+    Args:
+        documents: Document summaries collected during the current chat session.
+        source_text: Extracted document text retained for downstream Valuation intake.
+
+    Returns:
+        A typed context object shared by chat workflows.
+
+    Raises:
+        pydantic.ValidationError: If nested document summaries are invalid.
+    """
+
+    documents: list[SharedShipmentDocument] = Field(default_factory=list)
+    source_text: str = ""
+
+
+class PendingValuationDocuments(BaseModel):
+    """Valuation document upload or carryover waiting for user confirmation.
+
+    Args:
+        filenames: Uploaded source filenames represented by this pending intake.
+        documents: Detected document summaries from batch document intelligence.
+        source_text: Extracted text used only after the user chooses to calculate.
+        goods_descriptions: Goods descriptions extracted from commercial invoice evidence.
+        mismatch_acknowledged: Whether the user confirmed a classification/evidence mismatch.
+        warnings: Extraction warnings that require user review.
+
+    Returns:
+        Pending Valuation document intake state for a chat session.
+
+    Raises:
+        pydantic.ValidationError: If nested fields are invalid.
+    """
+
+    filenames: list[str] = Field(default_factory=list)
+    documents: list[SharedShipmentDocument] = Field(default_factory=list)
+    source_text: str = ""
+    goods_descriptions: list[str] = Field(default_factory=list)
+    mismatch_acknowledged: bool = False
+    warnings: list[str] = Field(default_factory=list)
 
 
 class OriginEvidenceChecklistViewItem(BaseModel):
@@ -2947,6 +3028,8 @@ class SessionState(BaseModel):
     stale_domains: list[RevisionDomain] = Field(default_factory=list)
     pending_classification_revision: PendingClassificationRevision | None = None
     pending_origin_evidence: PendingOriginEvidence | None = None
+    shared_document_context: SharedShipmentDocumentContext = Field(default_factory=SharedShipmentDocumentContext)
+    pending_valuation_documents: PendingValuationDocuments | None = None
 
 
 # ============================================================================

@@ -142,7 +142,7 @@ def test_chat_bubble_markdown_attachment_and_progress_badge_css_contract() -> No
     assert "color: #0F172A !important;" in h2
     assert "letter-spacing: -0.01em !important;" in h2
     assert "background: #FFFFFF !important;" in attachment
-    assert "border: 1px solid #2563EB !important;" in attachment
+    assert "border: 1px solid #E2E8F0 !important;" in attachment
     assert "border-radius: 6px !important;" in attachment
     assert "background-color: #FEF9C3 !important;" in badge
     assert "color: #854D0E !important;" in badge

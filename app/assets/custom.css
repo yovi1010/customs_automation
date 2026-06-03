@@ -1080,13 +1080,23 @@ a.navbar-brand-custom {
 }
 
 .vibe-bubble p:last-child,
-.vibe-bubble ul:last-child {
+.vibe-bubble ul:last-child,
+.vibe-bubble ol:last-child {
     margin-bottom: 0 !important;
 }
 
-.vibe-bubble ul {
+.vibe-bubble ul,
+.vibe-bubble ol {
     margin: 0 0 8px 18px !important;
     padding: 0 !important;
+}
+
+.vibe-bubble li {
+    margin-bottom: 8px !important;
+}
+
+.vibe-bubble li:last-child {
+    margin-bottom: 0 !important;
 }
 
 .vibe-assistant-bubble {
@@ -1109,6 +1119,26 @@ a.navbar-brand-custom {
     max-width: 85% !important;
 }
 
+.vibe-error-bubble {
+    background: #FEE2E2 !important;
+    border-color: #FECACA !important;
+    color: #991B1B !important;
+}
+
+.vibe-error-bubble p,
+.vibe-error-bubble strong {
+    color: #991B1B !important;
+}
+
+.vibe-user-caption {
+    color: #FFFFFF !important;
+    margin-bottom: 8px !important;
+}
+
+.vibe-user-caption:empty {
+    display: none !important;
+}
+
 .vibe-attachment-list {
     display: flex !important;
     flex-direction: column !important;
@@ -1118,7 +1148,7 @@ a.navbar-brand-custom {
 .vibe-attachment-card {
     align-items: center !important;
     background: #FFFFFF !important;
-    border: 1px solid #2563EB !important;
+    border: 1px solid #E2E8F0 !important;
     border-radius: 6px !important;
     color: #0F172A !important;
     display: flex !important;
@@ -1211,6 +1241,53 @@ a.navbar-brand-custom {
     font-size: 14px !important;
     line-height: 1.5 !important;
     margin: -8px 0 0 0 !important;
+}
+
+.vibe-carryover-doc-block {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 8px !important;
+    margin-top: -8px !important;
+}
+
+.vibe-carryover-doc-intro {
+    color: #475569 !important;
+    font-size: 13px !important;
+    font-weight: 500 !important;
+    line-height: 1.5 !important;
+    margin: 0 !important;
+}
+
+.vibe-carryover-docs {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 8px !important;
+}
+
+.vibe-carryover-doc-row {
+    align-items: center !important;
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+}
+
+.vibe-carryover-doc-name {
+    color: #0F172A !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+    line-height: 1.4 !important;
+    overflow-wrap: anywhere !important;
+}
+
+.vibe-carryover-doc-type {
+    background: #F8FAFC !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 6px !important;
+    color: #475569 !important;
+    font-size: 12px !important;
+    font-weight: 500 !important;
+    line-height: 1.4 !important;
+    padding: 4px 8px !important;
 }
 
 .vibe-carryover-taric {
@@ -2176,6 +2253,93 @@ a.navbar-brand-custom {
     border: 1px solid var(--vibe-error-border) !important;
 }
 
+.vibe-critical-error-card {
+    align-items: flex-start !important;
+    background: #FEE2E2 !important;
+    border: 1px solid #FECACA !important;
+    border-radius: 8px !important;
+    color: #991B1B !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 16px !important;
+    padding: 16px !important;
+}
+
+.vibe-critical-error-icon {
+    color: #991B1B !important;
+    font-size: 20px !important;
+}
+
+.vibe-critical-error-title {
+    color: #991B1B !important;
+    font-size: 16px !important;
+    font-weight: 700 !important;
+    line-height: 1.4 !important;
+    margin: 0 !important;
+}
+
+.vibe-critical-error-text {
+    color: #991B1B !important;
+    font-size: 14px !important;
+    line-height: 1.5 !important;
+    margin: 0 !important;
+}
+
+.vibe-error-code {
+    background: rgba(255, 255, 255, 0.48) !important;
+    border: 1px solid #FECACA !important;
+    border-radius: 6px !important;
+    padding: 8px !important;
+    width: 100% !important;
+}
+
+.vibe-error-code-row {
+    display: flex !important;
+    gap: 8px !important;
+    margin: 0 !important;
+}
+
+.vibe-error-code-label,
+.vibe-error-code-value {
+    color: #991B1B !important;
+    font-size: 12px !important;
+    line-height: 1.4 !important;
+}
+
+.vibe-error-code-label {
+    font-weight: 700 !important;
+    text-transform: uppercase !important;
+}
+
+.vibe-error-code-value {
+    font-family: var(--font-mono) !important;
+    font-weight: 700 !important;
+}
+
+.vibe-critical-error-actions {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+}
+
+.vibe-error-action {
+    align-items: center !important;
+    background: #FFFFFF !important;
+    border: 1px solid #FECACA !important;
+    border-radius: 6px !important;
+    color: #991B1B !important;
+    cursor: pointer !important;
+    display: inline-flex !important;
+    font-size: 13px !important;
+    font-weight: 700 !important;
+    gap: 8px !important;
+    padding: 8px 12px !important;
+}
+
+.vibe-error-action-primary {
+    border-color: #991B1B !important;
+}
+
 .vibe-confidence-alert {
     background: #FEF9C3 !important;
     border: 1px solid rgba(133, 77, 14, 0.2) !important;
@@ -2720,6 +2884,166 @@ button.vibe-collapsible-header {
 }
 
 /* Valuation Tab Styles */
+.vibe-session-evidence-card,
+.vibe-draft-valuation-card {
+    background: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    margin-bottom: 16px !important;
+    padding: 16px !important;
+}
+
+.vibe-session-card-heading {
+    align-items: center !important;
+    display: flex !important;
+    gap: 8px !important;
+    margin-bottom: 16px !important;
+}
+
+.vibe-session-evidence-title-icon {
+    color: #64748B !important;
+    font-size: 16px !important;
+}
+
+.vibe-session-card-title {
+    color: #0F172A !important;
+    font-size: 14px !important;
+    font-weight: 700 !important;
+    line-height: 1.4 !important;
+    margin: 0 !important;
+}
+
+.vibe-session-evidence-group {
+    border-top: 1px solid #E2E8F0 !important;
+    padding-top: 12px !important;
+}
+
+.vibe-session-evidence-group + .vibe-session-evidence-group {
+    margin-top: 12px !important;
+}
+
+.vibe-session-evidence-group-title {
+    color: #64748B !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    letter-spacing: 0 !important;
+    line-height: 1.4 !important;
+    margin-bottom: 8px !important;
+    text-transform: uppercase !important;
+}
+
+.vibe-session-evidence-row {
+    align-items: center !important;
+    display: grid !important;
+    gap: 8px !important;
+    grid-template-columns: 16px minmax(0, 1fr) auto !important;
+    padding: 8px 0 !important;
+}
+
+.vibe-session-evidence-row + .vibe-session-evidence-row {
+    border-top: 1px solid #F1F5F9 !important;
+}
+
+.vibe-session-evidence-icon {
+    color: #2563EB !important;
+    font-size: 14px !important;
+}
+
+.vibe-session-evidence-main {
+    min-width: 0 !important;
+}
+
+.vibe-session-evidence-file {
+    color: #0F172A !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+    line-height: 1.4 !important;
+    overflow-wrap: anywhere !important;
+}
+
+.vibe-session-evidence-type,
+.vibe-session-evidence-meta {
+    color: #64748B !important;
+    align-items: center !important;
+    align-self: center !important;
+    display: inline-flex !important;
+    font-size: 12px !important;
+    font-weight: 500 !important;
+    justify-self: end !important;
+    line-height: 1.4 !important;
+}
+
+.vibe-draft-ledger {
+    border-top: 1px solid #E2E8F0 !important;
+}
+
+.vibe-draft-ledger-row {
+    align-items: baseline !important;
+    border-bottom: 1px solid #F1F5F9 !important;
+    display: grid !important;
+    gap: 8px !important;
+    grid-template-columns: minmax(0, 1fr) auto !important;
+    padding: 10px 0 !important;
+}
+
+.vibe-draft-ledger-label {
+    color: #64748B !important;
+    font-size: 12px !important;
+    font-weight: 500 !important;
+    line-height: 1.4 !important;
+    text-transform: uppercase !important;
+}
+
+.vibe-draft-ledger-value {
+    color: #0F172A !important;
+    font-family: var(--font-mono) !important;
+    font-size: 13px !important;
+    font-weight: 700 !important;
+    line-height: 1.4 !important;
+    overflow-wrap: anywhere !important;
+    text-align: right !important;
+}
+
+.vibe-draft-ledger-pending {
+    color: #854D0E !important;
+}
+
+.vibe-draft-ledger-deduction {
+    color: #334155 !important;
+}
+
+.vibe-draft-missing {
+    background: #FEF9C3 !important;
+    border: 1px solid #FDE68A !important;
+    border-radius: 6px !important;
+    margin-top: 16px !important;
+    padding: 12px !important;
+}
+
+.vibe-draft-missing-title {
+    color: #854D0E !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    margin-bottom: 8px !important;
+    text-transform: uppercase !important;
+}
+
+.vibe-draft-missing-list {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+}
+
+.vibe-draft-missing-chip {
+    background: #FFFFFF !important;
+    border: 1px solid #854D0E !important;
+    border-radius: 4px !important;
+    color: #854D0E !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    padding: 4px 8px !important;
+}
+
 .vibe-valuation-grid {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
@@ -2736,11 +3060,13 @@ button.vibe-collapsible-header {
 }
 
 .vibe-valuation-label {
-    font-size: 0.75rem;
-    font-weight: 600;
-    color: var(--vibe-slate-500);
-    text-transform: uppercase;
-    margin-bottom: 0.5rem;
+    color: #0F172A !important;
+    font-family: var(--font-sans) !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    line-height: 1.4 !important;
+    margin-bottom: 8px !important;
+    text-transform: uppercase !important;
 }
 
 .vibe-valuation-value {
@@ -2755,6 +3081,17 @@ button.vibe-collapsible-header {
 .vibe-valuation-table {
     border-color: #E2E8F0 !important;
     margin-bottom: 16px !important;
+}
+
+.vibe-audit-trail-table-wrap {
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    margin-bottom: 16px !important;
+    overflow: hidden !important;
+}
+
+.vibe-audit-trail-table-wrap .vibe-valuation-table {
+    margin-bottom: 0 !important;
 }
 
 .vibe-valuation-table thead th {
@@ -2792,6 +3129,19 @@ button.vibe-collapsible-header {
     font-weight: 400 !important;
     line-height: 1.5 !important;
     padding: 0 !important;
+}
+
+.vibe-duty-summary-box {
+    align-items: center !important;
+    background-color: #F8FAFC !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    color: #334155 !important;
+    display: flex !important;
+    font-weight: 500 !important;
+    justify-content: space-between !important;
+    margin-top: 24px !important;
+    padding: 16px !important;
 }
 
 .vibe-section-header {

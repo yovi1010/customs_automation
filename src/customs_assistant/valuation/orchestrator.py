@@ -9,6 +9,7 @@ Orchestrates the customs valuation process, handling:
 import hashlib
 import inspect
 import logging
+import re
 from contextvars import ContextVar
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -19,7 +20,7 @@ from customs_assistant.core.duty_service import (
     DutyResult,
     TaricDutyService,
 )
-from customs_assistant.core.fact_builders import ValuationCanonicalFacts
+from customs_assistant.core.fact_builders import ValuationCanonicalFacts, parse_valuation_date
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.localization import localized_message
@@ -60,7 +61,10 @@ from customs_assistant.valuation.method_6_fallback import (
     FallbackValueCalculator,
     append_origin_mismatch_warning,
 )
-from customs_assistant.valuation.method_common import ValuationMethodMetadata
+from customs_assistant.valuation.method_common import (
+    ValuationMethodMetadata,
+    normalize_country_of_origin as _normalize_country_name_or_code,
+)
 from customs_assistant.valuation.models import (
     Additions,
     ComputedValueInput,
@@ -140,12 +144,7 @@ def _item_text(item_info: object, attr_name: str) -> str | None:
 def _normalize_country_of_origin(value: object) -> str | None:
     """Return a normalized country of origin or None for missing placeholders."""
 
-    if not isinstance(value, str):
-        return None
-    normalized = value.strip()
-    if not normalized or normalized.lower() in {"unknown", "none", "null", "n/a", "na"}:
-        return None
-    return normalized.upper() if len(normalized) == 2 else normalized
+    return _normalize_country_name_or_code(value)
 
 
 async def _call_duty_rate_with_warnings(
@@ -477,12 +476,7 @@ class ValuationOrchestrator:
     @staticmethod
     def _try_parse_date(date_str: str) -> date | None:
         """Attempt to parse a date string in common formats."""
-        for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"):
-            try:
-                return datetime.strptime(date_str, fmt).date()
-            except ValueError:
-                continue
-        return None
+        return parse_valuation_date(date_str)
 
     async def assess_relationship_justification(
         self,
@@ -529,7 +523,10 @@ class ValuationOrchestrator:
 
         prompt = with_language_instruction(
             CLARIFICATION_PROMPT.format(
-                missing_fields=", ".join(analysis.missing_fields),
+                missing_fields=", ".join(
+                    self._friendly_missing_field(field, language)
+                    for field in analysis.missing_fields
+                ),
                 context_summary=context_summary,
             ),
             language,
@@ -539,9 +536,39 @@ class ValuationOrchestrator:
             return await self.llm_provider.generate(prompt, temperature=0.0)
         except Exception as e:
             logger.error(f"Clarification generation failed: {e}")
+            missing = ", ".join(
+                self._friendly_missing_field(field, language)
+                for field in analysis.missing_fields
+            )
             if (language or "").lower() == "bg":
-                return f"Моля, предоставете следната липсваща информация: {', '.join(analysis.missing_fields)}"
-            return f"Please provide the following missing information: {', '.join(analysis.missing_fields)}"
+                return f"Моля, предоставете следната липсваща информация: {missing}"
+            return f"Please provide the following missing information: {missing}"
+
+    @staticmethod
+    def _friendly_missing_field(field: str, language: str = "en") -> str:
+        """Return a user-facing missing-field label for Valuation chat."""
+
+        is_bg = (language or "").lower() == "bg"
+        text = str(field or "")
+        lowered = text.casefold()
+        mappings = (
+            ("incoterm_named_place", "място/пристанище по Incoterm" if is_bg else "destination port or place named in the Incoterm"),
+            ("country_of_origin", "държава на произход" if is_bg else "country of origin"),
+            ("invoice_date", "дата на фактурата" if is_bg else "invoice date"),
+            ("invoice date", "дата на фактурата" if is_bg else "invoice date"),
+            ("invoice_value", "стойност по фактурата" if is_bg else "invoice value"),
+            ("total invoice value", "стойност по фактурата" if is_bg else "invoice value"),
+            ("base_price", "стойност по фактурата" if is_bg else "invoice value"),
+            ("currency", "валута" if is_bg else "currency"),
+            ("related_party_justification", "обосновка за свързани лица" if is_bg else "related-party price support"),
+            ("method_d_data", "данни за Метод D" if is_bg else "Method D data"),
+            ("method_e_data", "данни за Метод E" if is_bg else "Method E data"),
+        )
+        for token, label in mappings:
+            if token in lowered:
+                return label
+        cleaned = re.sub(r"\b(?:REQUIRES_MORE_INFO|BLOCKED)\s*:\s*", "", text, flags=re.IGNORECASE)
+        return cleaned.replace("_", " ").strip()
 
     async def collect_missing_data(
         self,

@@ -275,6 +275,43 @@ async def test_calculate_includes_duty(orchestrator, mock_calculator, mock_duty_
 
 
 @pytest.mark.asyncio
+async def test_calculate_normalizes_country_name_before_duty_lookup(
+    orchestrator,
+    mock_calculator,
+    mock_duty_service,
+):
+    """Country names collected in chat should be converted to TARIC ISO country codes."""
+    input_data = ValuationInput(base_price=Decimal("9100"), currency="CAD", invoice_date=date(2019, 6, 11))
+    item_info = MagicMock()
+    item_info.taric_code = "8507600048"
+    item_info.country_of_origin = "Canada"
+
+    mock_calculator.calculate.return_value = ValuationResult(
+        transaction_value=Decimal("6986.14"),
+        currency="EUR",
+        customs_value=Decimal("6986.14"),
+        valuation_method="Transaction Value",
+        exchange_rate_used=Decimal("1.4952"),
+        breakdown=ValuationBreakdown(
+            base_eur=Decimal("6986.14"),
+            additions_eur=Decimal("0.0"),
+            deductions_eur=Decimal("0.0"),
+            total_eur=Decimal("6986.14"),
+        ),
+    )
+    mock_duty_service.get_duty_rate_with_warnings.return_value = DutyResult(rate=0.0, warnings=[])
+
+    result = await orchestrator.calculate(input_data, item_info)
+
+    assert result.duty_rate == Decimal("0.0")
+    assert result.duty_amount == Decimal("0.000")
+    assert result.total_landed_cost == Decimal("6986.140")
+    mock_duty_service.get_duty_rate_with_warnings.assert_called_with("8507600048", "CA")
+    assert result.landed_cost_confidence is not None
+    assert result.landed_cost_confidence.duty_rate_source.origin_country == "CA"
+
+
+@pytest.mark.asyncio
 async def test_calculate_missing_origin_blocks_duty(orchestrator, mock_calculator):
     """When country_of_origin is missing, duty must be None (not 0) with a BLOCKED note."""
     input_data = ValuationInput(base_price=Decimal("100"), currency="EUR", invoice_date=date.today())

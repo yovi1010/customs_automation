@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fasthtml.common import *
 
-from app.i18n import t
+from app.i18n import get_lang, t
 from app.pages.shared.citations import (
     SourceCitationCard,
     coerce_source_citation,
@@ -75,6 +75,7 @@ def _render_markdown(text):
     blocks: list[str] = []
     paragraph_lines: list[str] = []
     list_items: list[str] = []
+    list_kind = "ul"
 
     def flush_paragraph() -> None:
         if paragraph_lines:
@@ -82,9 +83,11 @@ def _render_markdown(text):
             paragraph_lines.clear()
 
     def flush_list() -> None:
+        nonlocal list_kind
         if list_items:
-            blocks.append(f"<ul>{''.join(list_items)}</ul>")
+            blocks.append(f"<{list_kind}>{''.join(list_items)}</{list_kind}>")
             list_items.clear()
+        list_kind = "ul"
 
     for raw_line in str(text).splitlines():
         line = raw_line.strip()
@@ -104,7 +107,20 @@ def _render_markdown(text):
             continue
         if line.startswith("- "):
             flush_paragraph()
+            if list_items and list_kind != "ul":
+                flush_list()
+            list_kind = "ul"
             list_items.append(f"<li>{_render_inline_markdown(line[2:].strip())}</li>")
+            continue
+        ordered_match = re.match(r"^\d+\.\s+(.+)$", line)
+        if ordered_match:
+            flush_paragraph()
+            if list_items and list_kind != "ol":
+                flush_list()
+            list_kind = "ol"
+            list_items.append(
+                f"<li>{_render_inline_markdown(ordered_match.group(1).strip())}</li>"
+            )
             continue
         flush_list()
         paragraph_lines.append(_render_inline_markdown(line))
@@ -121,6 +137,7 @@ def _attachment_filenames_from_message(content: object) -> list[str]:
     lowered = text.lower()
     prefixes = (
         "uploaded origin evidence:",
+        "uploaded valuation documents:",
         "uploaded file:",
         "uploaded files:",
     )
@@ -133,6 +150,37 @@ def _attachment_filenames_from_message(content: object) -> list[str]:
         if part.strip()
     ]
     return filenames
+
+
+def _attachment_filenames_from_data(data: dict | None) -> list[str]:
+    """Extract attachment filenames from structured message data."""
+
+    filenames: list[str] = []
+    for attachment in _as_list((data or {}).get("attachments")):
+        attachment_data = _as_dict(attachment) or {}
+        filename = str(attachment_data.get("filename") or "").strip()
+        if filename and filename not in filenames:
+            filenames.append(filename)
+    return filenames
+
+
+def _visible_user_text(content: object) -> str:
+    """Return user text without backend-only upload routing markers."""
+
+    lines: list[str] = []
+    for line in str(content or "").splitlines():
+        lowered = line.strip().lower()
+        if lowered.startswith(
+            (
+                "uploaded origin evidence:",
+                "uploaded valuation documents:",
+                "uploaded file:",
+                "uploaded files:",
+            )
+        ):
+            continue
+        lines.append(line)
+    return "\n".join(lines).strip()
 
 
 def _attachment_meta(filename: str) -> str:
@@ -802,10 +850,13 @@ def ChatMessage(msg, *, show_suggested_actions: bool = False):
         return WelcomeCard()
 
     if is_user:
-        attachment_filenames = _attachment_filenames_from_message(msg["content"])
+        attachment_filenames = _attachment_filenames_from_data(data) or _attachment_filenames_from_message(msg["content"])
+        visible_text = _visible_user_text(msg["content"])
+        attachment_cards = [_AttachmentCard(filename) for filename in attachment_filenames]
         content = (
             Div(
-                *[_AttachmentCard(filename) for filename in attachment_filenames],
+                Div(NotStr(_render_markdown(visible_text)), cls="vibe-user-caption") if visible_text else None,
+                *attachment_cards,
                 cls="vibe-attachment-list",
             )
             if attachment_filenames
@@ -878,10 +929,16 @@ def ChatMessage(msg, *, show_suggested_actions: bool = False):
         return card
 
     # Default Bot Message — render markdown for rich formatting
+    is_error_message = bool((data or {}).get("error")) or "error code:" in str(msg["content"]).casefold()
+    bubble_cls = (
+        "vibe-bubble vibe-assistant-bubble vibe-error-bubble animate-in"
+        if is_error_message
+        else "vibe-bubble vibe-assistant-bubble animate-in"
+    )
     return Div(
         Div(
             NotStr(_render_markdown(msg["content"])),
-            cls="vibe-bubble vibe-assistant-bubble animate-in",
+            cls=bubble_cls,
         ),
         SuggestedActionChips(data) if show_suggested_actions else None,
         cls="vibe-msg animate-in slide-in-from-left-4",
@@ -945,6 +1002,20 @@ def _tab_placeholder(tab: str) -> str:
     """Return localized input placeholder text for a chat tab."""
 
     return t(_TAB_PLACEHOLDER_KEYS.get(tab, "chat.placeholder"))
+
+
+def _carryover_submit_prefixes() -> dict[str, str]:
+    """Return localized command prefixes used by inline carryover buttons."""
+
+    if get_lang() == "bg":
+        return {
+            "origin": "Провери преференциален произход за ТАРИК код ",
+            "valuation": "Изчисли митническа стойност за ТАРИК код ",
+        }
+    return {
+        "origin": "Check preferential origin for TARIC code ",
+        "valuation": "Calculate customs value for TARIC code ",
+    }
 
 
 def TabButton(label, icon_cls, active=False, url=None, target=None, swap=None):
@@ -1014,13 +1085,54 @@ def ResultsPanelShell(tab_content: object, active_tab: str = "classification") -
     )
 
 
-def CarryoverInlinePrompt(tab: str, taric: str, desc: str = ""):
+def _carryover_document_rows(documents: list[dict[str, object]] | None) -> list[object]:
+    """Return compact document rows for the Valuation carryover prompt."""
+
+    rows: list[object] = []
+    is_bg = get_lang() == "bg"
+    label_map_bg = {
+        "commercial_invoice": "Търговска фактура",
+        "freight_invoice": "Фактура за транспорт",
+        "transport_document": "Транспортен документ",
+        "insurance_document": "Застрахователен документ",
+        "packing_list": "Опаковъчен лист",
+        "origin_certificate": "Сертификат за произход",
+        "supplier_declaration": "Декларация от доставчик",
+    }
+    for document in (documents or [])[:4]:
+        filename = str(document.get("filename") or "").strip()
+        if not filename:
+            continue
+        doc_type = str(document.get("document_type") or "").strip().casefold()
+        role = str(document.get("role") or "").strip().casefold()
+        label = str(document.get("document_type_label") or "").strip()
+        if is_bg:
+            label = label_map_bg.get(doc_type, label)
+        if doc_type in {"unknown", "other"} and role == "unknown":
+            label = ""
+        rows.append(
+            Div(
+                Span(filename, cls="vibe-carryover-doc-name"),
+                Span(label, cls="vibe-carryover-doc-type") if label else None,
+                cls="vibe-carryover-doc-row",
+            )
+        )
+    return rows
+
+
+def CarryoverInlinePrompt(
+    tab: str,
+    taric: str,
+    desc: str = "",
+    documents: list[dict[str, object]] | None = None,
+):
     """Chat prompt shown when switching tabs with existing classification data.
 
     Args:
         tab: Destination workflow tab.
         taric: Active TARIC code to offer for reuse.
         desc: Optional product description paired with the TARIC code.
+        documents: Optional shared shipment document summaries for Valuation.
 
     Returns:
         FastHTML assistant bubble with quick-reply actions.
@@ -1032,16 +1144,34 @@ def CarryoverInlinePrompt(tab: str, taric: str, desc: str = ""):
     tab_label = tab_labels.get(tab, tab)
 
     formatted_taric = format_taric_code(taric)
+    language = get_lang()
+    if language == "bg":
+        tab_phrase = "оценката на митническата стойност" if tab == "valuation" else "оценката на произхода"
+        question = "Искате ли да използваме класификация "
+        suffix = f" за {tab_phrase}?"
+        doc_intro = "Мога да пренеса и тези качени документи:"
+    else:
+        question = "Do you want to use classification "
+        suffix = f" for this {tab_label} assessment?"
+        doc_intro = "I can also carry over these uploaded documents:"
+    document_rows = _carryover_document_rows(documents) if tab == "valuation" else []
 
     return Div(
         Div(
             P(
-                "Do you want to use classification ",
+                question,
                 Span(formatted_taric, cls="vibe-carryover-taric"),
-                f" for this {tab_label} assessment?",
+                suffix,
                 cls="vibe-carryover-text",
             ),
             P(desc, cls="vibe-carryover-desc") if desc else None,
+            Div(
+                P(doc_intro, cls="vibe-carryover-doc-intro"),
+                Div(*document_rows, cls="vibe-carryover-docs"),
+                cls="vibe-carryover-doc-block",
+            )
+            if document_rows
+            else None,
             Div(
                 Button(
                     t("btn.use_taric"),
@@ -1153,41 +1283,88 @@ def CollapsibleSection(title, content_id, content, initially_open=True):
     )
 
 
-def ErrorState(error_message: str, correlation_id: str = ""):
+def ErrorState(
+    error_message: str,
+    correlation_id: str = "",
+    *,
+    module: str = "classification",
+    retry_message: str = "Retry",
+):
     """Component to show a friendly error state in the results panel.
 
     Args:
         error_message: Already-sanitized user-facing message.
         correlation_id: Short ID the user can quote when reporting the issue.
+        module: Active chat module used by retry/start-fresh actions.
+        retry_message: Message sent when the user chooses retry.
     """
+    active_module = module if module in {"classification", "origin", "valuation"} else "classification"
+    is_bg = get_lang() == "bg"
+    retry_label = "Опитай отново" if is_bg else "Retry"
+    start_fresh_label = "Започни отначало" if is_bg else "Start fresh"
+    action_title = "Нужно е действие" if is_bg else "Action needed"
+    error_code_label = "Код на грешка: " if is_bg else "Error code: "
+    retry_payload = str(retry_message or "").strip()
+    if not retry_payload or retry_payload == "Retry":
+        retry_payload = retry_label
+    start_fresh_message = {
+        "classification": "Започни нова класификация" if is_bg else "Start fresh classification",
+        "origin": "Започни нов произход" if is_bg else "Start fresh origin",
+        "valuation": "Започни нова митническа стойност" if is_bg else "Start fresh valuation",
+    }[active_module]
     correlation_block = None
     if correlation_id:
         correlation_block = Div(
             P(
-                Span("Error code: ", cls="text-xs text-red-800 uppercase mb-1 text-start"),
-                Span(correlation_id, cls="text-xs font-monospace fw-bold text-red-900"),
-                cls="text-start mb-2",
+                Span(error_code_label, cls="vibe-error-code-label"),
+                Span(correlation_id, cls="vibe-error-code-value"),
+                cls="vibe-error-code-row",
             ),
-            cls="mb-4 w-100",
+            cls="vibe-error-code",
         )
 
     return Div(
         Div(
             I(
-                cls="bi bi-exclamation-triangle-fill text-red-500 mb-4",
-                style="font-size: 3rem;",
+                cls="bi bi-exclamation-triangle-fill vibe-critical-error-icon",
             ),
-            H3("Something went wrong", cls="fw-bold text-slate-900 mb-2"),
+            H3(action_title, cls="vibe-critical-error-title"),
             P(
                 error_message,
-                cls="text-slate-600 mb-4",
+                cls="vibe-critical-error-text",
             ),
             correlation_block,
-            Button("Try Again", cls="vibe-details-btn", onclick="window.location.reload()"),
-            cls="d-flex flex-column align-items-center text-center p-4 bg-white border border-slate-200 shadow-sm",
+            Div(
+                Button(
+                    I(cls="bi bi-arrow-clockwise"),
+                    Span(retry_label),
+                    cls="vibe-error-action vibe-error-action-primary",
+                    type="button",
+                    title=retry_label,
+                    onclick=(
+                        "vibeSendSuggestedAction("
+                        f"{json.dumps(retry_payload)}, {json.dumps(active_module)}"
+                        ")"
+                    ),
+                ),
+                Button(
+                    I(cls="bi bi-arrow-counterclockwise"),
+                    Span(start_fresh_label),
+                    cls="vibe-error-action",
+                    type="button",
+                    title=start_fresh_label,
+                    onclick=(
+                        "vibeSendSuggestedAction("
+                        f"{json.dumps(start_fresh_message)}, {json.dumps(active_module)}"
+                        ")"
+                    ),
+                ),
+                cls="vibe-critical-error-actions",
+            ),
+            cls="vibe-critical-error-card",
         ),
         id="result-content",
-        cls="vibe-panel-content p-8 animate-in fade-in",
+        cls="vibe-panel-content animate-in fade-in",
     )
 
 
@@ -2419,20 +2596,23 @@ def _render_valuation_regulatory_warnings(data, valuation):
     )
 
 
-def _review_status_badge(status):
+def _review_status_badge(status, *, muted: bool = False):
     """Render a compact review status badge."""
     status_text = _present_text(status) or "not_applicable"
-    color = {
-        "selected": ("#DCFCE7", "#166534"),
-        "present": ("#DCFCE7", "#166534"),
-        "attempted": ("#EFF6FF", "#1D4ED8"),
-        "awaiting_data": ("#FEF9C3", "#854D0E"),
-        "needs_review": ("#FEF9C3", "#854D0E"),
-        "missing": ("#FEE2E2", "#991B1B"),
-        "blocked": ("#FEE2E2", "#991B1B"),
-        "not_applicable": ("#F1F5F9", "#475569"),
-        "skipped": ("#F1F5F9", "#475569"),
-    }.get(status_text, ("#F1F5F9", "#475569"))
+    if muted:
+        color = ("#F1F5F9", "#64748B")
+    else:
+        color = {
+            "selected": ("#DCFCE7", "#166534"),
+            "present": ("#DCFCE7", "#166534"),
+            "attempted": ("#EFF6FF", "#1D4ED8"),
+            "awaiting_data": ("#FEF9C3", "#854D0E"),
+            "needs_review": ("#FEF9C3", "#854D0E"),
+            "missing": ("#FEE2E2", "#991B1B"),
+            "blocked": ("#FEE2E2", "#991B1B"),
+            "not_applicable": ("#F1F5F9", "#475569"),
+            "skipped": ("#F1F5F9", "#475569"),
+        }.get(status_text, ("#F1F5F9", "#475569"))
     return Span(
         status_text.replace("_", " ").title(),
         style=(
@@ -2482,6 +2662,7 @@ def _render_valuation_cascade_review(valuation):
     currency_rate = _as_dict(review.get("currency_rate")) or {}
     incoterm = _as_dict(review.get("incoterm")) or {}
     related_party = _as_dict(review.get("related_party")) or {}
+    active_manual_method = _active_manual_method_code(review)
     visible_adjustments = [
         item for item in additions + deductions if item.get("status") in {"present", "missing", "needs_review"}
     ]
@@ -2595,10 +2776,23 @@ def _render_valuation_cascade_review(valuation):
                     Div(
                         Div(
                             Span(manual_input.get("label"), style="font-size:13px; font-weight:600; color:#0F172A;"),
-                            _review_status_badge("present" if manual_input.get("provided") else "needs_review"),
+                            _review_status_badge(
+                                "present" if manual_input.get("provided") else "needs_review",
+                                muted=bool(
+                                    not manual_input.get("provided")
+                                    and _present_text(manual_input.get("method_code")).upper() != active_manual_method
+                                ),
+                            ),
                             style="display:flex; justify-content:space-between; align-items:center;",
                         ),
-                        *_render_requirement_rows(manual_input.get("required_fields")),
+                        *(
+                            _render_requirement_rows(manual_input.get("required_fields"))
+                            if (
+                                manual_input.get("provided")
+                                or _present_text(manual_input.get("method_code")).upper() == active_manual_method
+                            )
+                            else []
+                        ),
                         style="padding:12px 0; border-bottom:1px solid #F1F5F9;",
                     )
                     for manual_input in manual_inputs
@@ -2609,6 +2803,393 @@ def _render_valuation_cascade_review(valuation):
             style="border:1px solid #E2E8F0; border-radius:8px; background:#FFFFFF;",
         ),
         initially_open=True,
+    )
+
+
+def _format_valuation_amount(value, fallback: str = "Pending") -> str:
+    """Format an optional EUR amount for the valuation panel."""
+
+    if value is None:
+        return fallback
+    try:
+        return f"€{float(value):,.2f}"
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _format_valuation_rate(value) -> str | None:
+    """Format an optional percentage rate for the valuation panel."""
+
+    if value is None:
+        return None
+    try:
+        return f"{float(value):.2f}%"
+    except (TypeError, ValueError):
+        return None
+
+
+def _valuation_step_amount_text(step) -> str:
+    """Return the audit-trail amount text without implying zero-value adjustments."""
+
+    item = _as_dict(step) or {}
+    label = _present_text(item.get("label")).casefold()
+    category = _present_text(item.get("category")).casefold()
+    is_informational = (
+        category in {"info", "informational", "metadata", "conversion", "rate"}
+        or "currency conversion" in label
+        or "exchange rate" in label
+    )
+    eur_amount = item.get("eur_amount")
+    if is_informational and _valuation_has_zero_value(eur_amount):
+        running_total = item.get("running_total")
+        if not _valuation_has_zero_value(running_total):
+            return _format_valuation_amount(running_total, fallback="-")
+        return "-"
+    return _format_valuation_amount(eur_amount, fallback="-")
+
+
+def _format_valuation_draft_amount(value, currency: str = "") -> str:
+    """Format a draft valuation amount in its source currency."""
+
+    if value is None:
+        return "Pending"
+    try:
+        formatted = f"{float(value):,.2f}"
+    except (TypeError, ValueError):
+        return "Pending"
+    clean_currency = _present_text(currency)
+    return f"{formatted} {clean_currency}".strip()
+
+
+def _valuation_has_zero_value(value) -> bool:
+    """Return whether a customs-value result is effectively zero."""
+
+    if value is None:
+        return True
+    try:
+        return float(value) == 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _valuation_pending_panel(valuation):
+    """Render missing valuation facts when the method cascade needs more input."""
+
+    v = _as_dict(valuation) or {}
+    items = []
+    seen = set()
+    for raw_item in _as_list(v.get("missing_information")) + _as_list(v.get("calculation_blockers")):
+        text = _humanize_valuation_panel_item(raw_item)
+        if not text or text.lower() in seen:
+            continue
+        seen.add(text.lower())
+        items.append(text)
+
+    if not items:
+        return None
+
+    is_bg = get_lang() == "bg"
+    title = "Необходима е още информация" if is_bg else "Information still needed"
+    body = (
+        "Попълнете тези факти, за да продължим с митническата стойност."
+        if is_bg
+        else "Provide these facts so the customs value can be completed."
+    )
+    return Div(
+        Div(
+            I(cls="bi bi-info-circle", style="color:#64748B; font-size:1rem;"),
+            Div(
+                Div(title, style="font-weight:600; color:#0F172A; font-size:0.875rem;"),
+                Div(body, style="color:#334155; font-size:0.875rem; line-height:1.5;"),
+                Ul(
+                    *[Li(item, style="margin-bottom:4px;") for item in items],
+                    style="margin:8px 0 0; padding-left:18px; color:#334155; font-size:0.875rem;",
+                ),
+                style="min-width:0;",
+            ),
+            style="display:flex; gap:0.75rem; align-items:flex-start;",
+        ),
+        cls="vibe-origin-banner vibe-origin-banner-info",
+    )
+
+
+def _humanize_valuation_panel_item(value) -> str:
+    """Return a user-facing Valuation missing-fact label."""
+
+    text = _present_text(value)
+    if not text:
+        return ""
+    lowered = text.casefold()
+    replacements = {
+        "requires_more_info:": "",
+        "blocked:": "",
+        "incoterm_named_place": "destination port or place",
+        "country_of_origin": "country of origin",
+        "invoice_date": "invoice date",
+        "invoice_value": "invoice value",
+        "method_d_data": "Method D data",
+        "method_e_data": "Method E data",
+        "related_party_justification": "related-party justification",
+        "freight_to_eu_border": "freight to the EU border",
+    }
+    cleaned = text
+    for raw, friendly in replacements.items():
+        cleaned = re.sub(raw, friendly, cleaned, flags=re.IGNORECASE)
+    cleaned = cleaned.replace("_", " ")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .;:")
+    if "valuation flow still needs explicit" in lowered and "destination port or place" in cleaned:
+        return "Destination port or place named in the Incoterm"
+    return cleaned
+
+
+def _session_evidence_module_label(module: str) -> str:
+    """Return a localized document-module label."""
+
+    is_bg = get_lang() == "bg"
+    labels = {
+        "classification": "Документи за класификация" if is_bg else "Classification Docs",
+        "origin": "Документи за произход" if is_bg else "Origin Docs",
+        "valuation": "Документи за митническа стойност" if is_bg else "Valuation Docs",
+        "batch": "Batch документи" if is_bg else "Batch Docs",
+        "unknown": "Други документи" if is_bg else "Other Docs",
+    }
+    return labels.get(module, labels["unknown"])
+
+
+def _session_evidence_status_label(source_type: object) -> str:
+    """Map extraction implementation labels to user-facing document status."""
+
+    raw = _present_text(source_type).casefold()
+    if not raw:
+        return ""
+    if raw in {"mistral_ocr", "ocr", "ocr_verified", "ocr_cache", "docx", "image", "pdf"}:
+        return "Извлечено" if get_lang() == "bg" else "Extracted"
+    if raw in {"user", "user_upload", "manual"}:
+        return "Добавено" if get_lang() == "bg" else "Added"
+    return "Извлечено" if get_lang() == "bg" else "Extracted"
+
+
+def _render_session_evidence_card(data):
+    """Render uploaded session documents grouped by workflow module."""
+
+    page_data = _as_dict(data) or {}
+    documents = [
+        document
+        for document in (_as_dict(raw_document) for raw_document in _as_list(page_data.get("session_documents")))
+        if document and _present_text(document.get("filename"))
+    ]
+    if not documents:
+        return None
+
+    is_bg = get_lang() == "bg"
+    module_order = ["classification", "origin", "valuation", "batch", "unknown"]
+    groups = []
+    for module in module_order:
+        module_documents = [
+            document
+            for document in documents
+            if (_present_text(document.get("source_module")) or "unknown") == module
+        ]
+        if not module_documents:
+            continue
+        rows = []
+        for document in module_documents:
+            doc_label = (
+                _present_text(document.get("document_type_label"))
+                or _display_name(document.get("document_type"))
+                or ("Документ" if is_bg else "Document")
+            )
+            meta = _session_evidence_status_label(document.get("source_type"))
+            rows.append(
+                Div(
+                    I(cls="bi bi-paperclip vibe-session-evidence-icon"),
+                    Div(
+                        Div(_present_text(document.get("filename")), cls="vibe-session-evidence-file"),
+                        Div(doc_label, cls="vibe-session-evidence-type"),
+                        cls="vibe-session-evidence-main",
+                    ),
+                    Span(meta, cls="vibe-session-evidence-meta") if meta else None,
+                    cls="vibe-session-evidence-row",
+                )
+            )
+        groups.append(
+            Div(
+                Div(_session_evidence_module_label(module), cls="vibe-session-evidence-group-title"),
+                *rows,
+                cls="vibe-session-evidence-group",
+            )
+        )
+
+    if not groups:
+        return None
+
+    return Div(
+        Div(
+            I(cls="bi bi-folder2-open vibe-session-evidence-title-icon"),
+            H6("Доказателства в сесията" if is_bg else "Session Evidence", cls="vibe-session-card-title"),
+            cls="vibe-session-card-heading",
+        ),
+        *groups,
+        cls="vibe-session-evidence-card",
+    )
+
+
+def _draft_valuation_rows(invoice_analysis, valuation):
+    """Return visible rows for the draft valuation ledger."""
+
+    analysis = _as_dict(invoice_analysis) or {}
+    valuation_data = _as_dict(valuation) or {}
+    if not analysis:
+        return []
+
+    is_bg = get_lang() == "bg"
+    currency = _present_text(analysis.get("currency"))
+    rows: list[tuple[str, str, str]] = []
+
+    def add_row(label_en: str, label_bg: str, value: object, state: str = "present") -> None:
+        text = _present_text(value)
+        if not text:
+            return
+        rows.append((label_bg if is_bg else label_en, text, state))
+
+    add_row(
+        "Commercial Value",
+        "Търговска стойност",
+        _format_valuation_draft_amount(analysis.get("base_price"), currency)
+        if analysis.get("base_price") is not None
+        else "",
+    )
+    add_row("Currency", "Валута", currency)
+    add_row("Invoice Date", "Дата на фактура", analysis.get("invoice_date"))
+
+    incoterm = _present_text(analysis.get("incoterm"))
+    named_place = _present_text(analysis.get("incoterm_named_place"))
+    add_row(
+        "Incoterm",
+        "Incoterm",
+        f"{incoterm} - {named_place}" if incoterm and named_place else incoterm,
+    )
+    quantity = analysis.get("quantity")
+    unit = _present_text(analysis.get("unit"))
+    add_row(
+        "Quantity",
+        "Количество",
+        f"{quantity:g} {unit}".strip() if isinstance(quantity, (int, float)) else "",
+    )
+
+    addition_labels = {
+        "transport_to_border": ("Freight to EU Border", "Транспорт до границата на ЕС"),
+        "insurance": ("Insurance", "Застраховка"),
+        "commissions": ("Commissions", "Комисиони"),
+        "royalties": ("Royalties", "Роялти"),
+        "packaging": ("Packing", "Опаковка"),
+        "assists": ("Assists", "Assists/инструменти"),
+    }
+    for key, (label_en, label_bg) in addition_labels.items():
+        value = (_as_dict(analysis.get("detected_additions")) or {}).get(key)
+        if value in (None, "", 0, 0.0):
+            continue
+        add_row(label_en, label_bg, _format_valuation_draft_amount(value, currency))
+
+    deduction_labels = {
+        "transport_internal_eu": ("Internal EU Transport", "Вътрешен транспорт в ЕС"),
+        "installation_costs": ("Installation Costs", "Монтаж след внос"),
+        "buying_commissions": ("Buying Commissions", "Комисиони за покупка"),
+        "eu_duties_taxes": ("EU Duties/Taxes", "Мита/данъци в ЕС"),
+    }
+    for key, (label_en, label_bg) in deduction_labels.items():
+        value = (_as_dict(analysis.get("detected_deductions")) or {}).get(key)
+        if value in (None, "", 0, 0.0):
+            continue
+        add_row(label_en, label_bg, _format_valuation_draft_amount(value, currency), "deduction")
+
+    related_party = analysis.get("is_related_party")
+    if related_party is not None:
+        add_row(
+            "Related Party",
+            "Свързани лица",
+            ("Yes" if related_party else "No") if not is_bg else ("Да" if related_party else "Не"),
+        )
+
+    customs_value = valuation_data.get("customs_value")
+    finality = _present_text(valuation_data.get("finality")).lower()
+    pending_value = (
+        not valuation_data
+        or finality in {"requires_input", "blocked"}
+        or _valuation_has_zero_value(customs_value)
+    )
+    customs_value_label = "Митническа стойност" if is_bg else "Customs " + "Value"
+    rows.append(
+        (
+            customs_value_label,
+            "Pending" if pending_value and not is_bg else ("Предстои" if pending_value else _format_valuation_amount(customs_value)),
+            "pending" if pending_value else "present",
+        )
+    )
+    return rows
+
+
+def _active_manual_method_code(review: dict) -> str | None:
+    """Return the currently active manual valuation method, if any."""
+
+    next_method = _present_text(review.get("next_required_method")).upper()
+    if next_method in {"D", "E", "F"}:
+        return next_method
+    selected_method = _present_text(review.get("selected_method_code")).upper()
+    if selected_method in {"D", "E", "F"}:
+        return selected_method
+    for manual_input in _as_list(review.get("manual_inputs")):
+        item = _as_dict(manual_input) or {}
+        if _present_text(item.get("note")).casefold() == "active manual input step.":
+            code = _present_text(item.get("method_code")).upper()
+            return code if code in {"D", "E", "F"} else None
+    return None
+
+
+def _render_draft_valuation_card(data, valuation):
+    """Render live extracted valuation facts before final calculation."""
+
+    page_data = _as_dict(data) or {}
+    analysis = _as_dict(page_data.get("invoice_analysis")) or {}
+    rows = _draft_valuation_rows(analysis, valuation)
+    if not rows:
+        return None
+
+    is_bg = get_lang() == "bg"
+    missing_fields = [
+        _display_name(field)
+        for field in _as_list(analysis.get("missing_fields"))
+        if _display_name(field)
+    ]
+
+    return Div(
+        Div(
+            I(cls="bi bi-calculator vibe-session-evidence-title-icon"),
+            H6("Чернова митническа стойност" if is_bg else "Draft Valuation", cls="vibe-session-card-title"),
+            cls="vibe-session-card-heading",
+        ),
+        Div(
+            *[
+                Div(
+                    Span(label, cls="vibe-draft-ledger-label"),
+                    Span(value, cls=f"vibe-draft-ledger-value vibe-draft-ledger-{state}"),
+                    cls="vibe-draft-ledger-row",
+                )
+                for label, value, state in rows
+            ],
+            cls="vibe-draft-ledger",
+        ),
+        Div(
+            Div("Липсва" if is_bg else "Missing", cls="vibe-draft-missing-title"),
+            Div(
+                *[Span(field, cls="vibe-draft-missing-chip") for field in missing_fields[:6]],
+                cls="vibe-draft-missing-list",
+            ),
+            cls="vibe-draft-missing",
+        )
+        if missing_fields
+        else None,
+        cls="vibe-draft-valuation-card",
     )
 
 
@@ -3313,9 +3894,24 @@ def OriginState(data, include_header: bool = True):
 
 
 def ValuationState(data, include_header: bool = True):
-    v = data.get("valuation")
+    page_data = _as_dict(data) or {}
+    v = _as_dict(page_data.get("valuation")) or {}
+    evidence_card = _render_session_evidence_card(page_data)
+    draft_card = _render_draft_valuation_card(page_data, v)
     if not v:
-        return EmptyPanelContent("valuation")
+        if not evidence_card and not draft_card:
+            return EmptyPanelContent("valuation", include_header=include_header)
+        return Div(
+            PanelHeader("valuation") if include_header else None,
+            Div(
+                evidence_card,
+                draft_card,
+                EmptyState("valuation") if not draft_card else None,
+                cls="vibe-result-inner animate-in",
+            ),
+            id="result-content",
+            cls="vibe-panel-content",
+        )
 
     model_id = v.get("model_id", "") or ""
     taric_version = v.get("taric_version", "") or ""
@@ -3323,65 +3919,88 @@ def ValuationState(data, include_header: bool = True):
     decided_at_raw = v.get("decided_at", "") or ""
     decided_at = str(decided_at_raw)[:19] if decided_at_raw else ""
 
-    breakdown = v.get("breakdown", {})
-    steps = breakdown.get("steps", [])
-    regulatory_summary, regulatory_section = _render_valuation_regulatory_warnings(data, v)
-    source_panel = _render_valuation_sources(data, v)
+    valuation_method = _present_text(v.get("valuation_method")) or "N/A"
+    finality = _present_text(v.get("finality")).lower()
+    requires_input = finality in {"requires_input", "blocked"} or valuation_method.casefold() == "requires more information"
+    customs_value_is_pending = requires_input and _valuation_has_zero_value(v.get("customs_value"))
+    customs_value_text = (
+        "Pending"
+        if customs_value_is_pending
+        else _format_valuation_amount(v.get("customs_value"), fallback="N/A")
+    )
+    customs_value_cls = (
+        "vibe-valuation-value text-amber-700"
+        if customs_value_is_pending
+        else "vibe-valuation-value text-blue-600"
+    )
+    breakdown = _as_dict(v.get("breakdown")) or {}
+    steps = [_as_dict(step) or {} for step in _as_list(breakdown.get("steps")) if _as_dict(step)]
+    pending_panel = _valuation_pending_panel(v) if requires_input else None
+    regulatory_summary, regulatory_section = _render_valuation_regulatory_warnings(page_data, v)
+    source_panel = _render_valuation_sources(page_data, v)
     cascade_review = _render_valuation_cascade_review(v)
+    duty_rate = _format_valuation_rate(v.get("duty_rate"))
+    duty_amount = _format_valuation_amount(v.get("duty_amount"), fallback="")
 
     return Div(
         PanelHeader("valuation") if include_header else None,
         Div(
+            evidence_card,
+            draft_card,
             Div(
                 Div(
                     Div(t("panel.valuation_method_label"), cls="vibe-valuation-label"),
-                    Div(v.get("valuation_method", "N/A"), cls="vibe-valuation-value"),
+                    Div(valuation_method, cls="vibe-valuation-value"),
                     cls="vibe-valuation-card",
                 ),
                 Div(
                     Div(t("panel.final_customs_value"), cls="vibe-valuation-label"),
                     Div(
-                        f"€{v.get('customs_value', 0):,.2f}",
-                        cls="vibe-valuation-value text-blue-600",
+                        customs_value_text,
+                        cls=customs_value_cls,
                     ),
                     cls="vibe-valuation-card",
                 ),
                 cls="vibe-valuation-grid",
             ),
+            pending_panel,
             Hr(),
             cascade_review,
             H6(
                 t("panel.audit_trail"),
                 cls="font-semibold text-slate-800 mb-3",
             ),
-            Table(
-                Thead(
-                    Tr(
-                        Th(t("lbl.description")),
-                        Th(t("table.status")),
-                        Th("Amount (EUR)", cls="text-end"),
-                        cls="text-slate-500 small uppercase",
-                    )
-                ),
-                Tbody(
-                    *[
+            Div(
+                Table(
+                    Thead(
                         Tr(
-                            Td(s.get("label"), cls="small"),
-                            Td(
-                                Span(
-                                    s.get("category"),
-                                    cls=f"badge bg-{'blue-100 text-blue-700' if s.get('category') == 'addition' else 'slate-100 text-slate-700'}",
-                                )
-                            ),
-                            Td(
-                                f"€{s.get('eur_amount', 0):,.2f}",
-                                cls="text-end font-monospace",
-                            ),
+                            Th(t("lbl.description")),
+                            Th(t("table.status")),
+                            Th("Amount (EUR)", cls="text-end"),
+                            cls="text-slate-500 small uppercase",
                         )
-                        for s in steps
-                    ]
+                    ),
+                    Tbody(
+                        *[
+                            Tr(
+                                Td(s.get("label"), cls="small"),
+                                Td(
+                                    Span(
+                                        s.get("category"),
+                                        cls=f"badge bg-{'blue-100 text-blue-700' if s.get('category') == 'addition' else 'slate-100 text-slate-700'}",
+                                    )
+                                ),
+                                Td(
+                                    _valuation_step_amount_text(s),
+                                    cls="text-end font-monospace",
+                                ),
+                            )
+                            for s in steps
+                        ]
+                    ),
+                    cls="table table-sm vibe-valuation-table",
                 ),
-                cls="table table-sm vibe-valuation-table",
+                cls="vibe-audit-trail-table-wrap",
             )
             if steps
             else P("No calculation steps recorded.", cls="text-muted small italic"),
@@ -3390,27 +4009,23 @@ def ValuationState(data, include_header: bool = True):
             Div(
                 Div(
                     (
-                        f"Duty Rate: {v.get('duty_rate'):.2f}%"
-                        if v.get("duty_rate") is not None
-                        else "⚠️ Duty Rate: Pending — Duty Rate Unavailable"
+                        f"Duty Rate: {duty_rate}"
+                        if duty_rate
+                        else "Duty Rate: Pending - Duty Rate Unavailable"
                     ),
                     cls="text-sm font-semibold text-slate-700",
                 ),
                 Div(
                     (
-                        f"Estimated Duty: €{v.get('duty_amount'):,.2f}"
-                        if v.get("duty_amount") is not None
-                        else "⚠️ Duty Amount: Pending — Duty Rate Unavailable"
+                        f"Estimated Duty: {duty_amount}"
+                        if duty_amount
+                        else "Duty Amount: Pending - Duty Rate Unavailable"
                     ),
                     cls="text-sm font-bold text-green-800"
-                    if v.get("duty_amount") is not None
+                    if duty_amount
                     else "text-sm font-bold text-amber-700",
                 ),
-                cls=(
-                    "mt-6 p-4 bg-green-50 border border-green-200 rounded-lg flex justify-between items-center"
-                    if v.get("duty_rate") is not None
-                    else "mt-6 p-4 bg-amber-50 border border-amber-200 rounded-lg flex justify-between items-center"
-                ),
+                cls="vibe-duty-summary-box",
             ),
             regulatory_section,
             FeedbackWidget(
@@ -3580,6 +4195,7 @@ def render_chat_page(session_id: str = ""):
                 f"origin: {_tab_placeholder('origin')!r},"
                 f"valuation: {_tab_placeholder('valuation')!r}"
                 f"}};"
+                f"window._vibeCarryoverMessages = {json.dumps(_carryover_submit_prefixes(), ensure_ascii=False)};"
             )
         ),
         # Auto-scroll + attachment management + inline prompt JS
@@ -3636,9 +4252,11 @@ def render_chat_page(session_id: str = ""):
                 for (var i = 0; i < fileList.length; i++) {
                     if (!vibeAttachmentAllowed(fileList[i], activeTab)) {
                         if (errEl) {
-                            errEl.textContent = activeTab === 'origin'
-                                ? 'Origin evidence accepts PDF, DOCX, PNG, JPG, or JPEG files.'
-                                : 'Classification chat accepts image uploads only.';
+                            errEl.textContent = activeTab === 'classification'
+                                ? 'Classification chat accepts image uploads only.'
+                                : (activeTab === 'valuation'
+                                    ? 'Valuation evidence accepts PDF, DOCX, PNG, JPG, or JPEG files.'
+                                    : 'Origin evidence accepts PDF, DOCX, PNG, JPG, or JPEG files.');
                             errEl.style.display = '';
                         }
                         continue;
@@ -3662,12 +4280,12 @@ def render_chat_page(session_id: str = ""):
                 var type = file.type || '';
                 var isImage = type.indexOf('image/') === 0;
                 if (activeTab === 'classification') return isImage;
-                if (activeTab === 'origin') {
-                    var supportedOriginImage = name.endsWith('.png')
+                if (activeTab === 'origin' || activeTab === 'valuation') {
+                    var supportedEvidenceImage = name.endsWith('.png')
                         || name.endsWith('.jpg')
                         || name.endsWith('.jpeg');
                     return isImage
-                        && supportedOriginImage
+                        && supportedEvidenceImage
                         || type === 'application/pdf'
                         || type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
                         || name.endsWith('.pdf')
@@ -3679,7 +4297,7 @@ def render_chat_page(session_id: str = ""):
             function vibeRefreshAttachmentMode(tabKey) {
                 var fileInput = document.getElementById('chat-file-input');
                 if (fileInput) {
-                    fileInput.accept = tabKey === 'origin'
+                    fileInput.accept = tabKey === 'origin' || tabKey === 'valuation'
                         ? 'image/*,.pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document'
                         : 'image/*';
                 }
@@ -3866,6 +4484,7 @@ def render_chat_page(session_id: str = ""):
                     );
                     if (!hasProcessingBubble) vibeSetMessageBusy(false);
                 }
+                vibeRememberClassificationFromPanel();
                 vibeUpdateMobileResultsTrigger();
             });
 
@@ -3879,6 +4498,7 @@ def render_chat_page(session_id: str = ""):
             (function() {
                 var chatArea = document.getElementById('chat-area');
                 if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;
+                vibeRememberClassificationFromPanel();
                 vibeUpdateMobileResultsTrigger();
                 vibeAutosizeInput();
                 vibeRefreshAttachmentMode('classification');
@@ -3897,6 +4517,25 @@ def render_chat_page(session_id: str = ""):
                     evt.preventDefault();
                 }
             });
+
+            document.body.addEventListener('htmx:oobAfterSwap', function(evt) {
+                var detail = evt.detail || {};
+                var target = detail.target;
+                if (target && target.id === 'results-panel') {
+                    vibeRememberClassificationFromPanel();
+                }
+            });
+
+            function vibeRememberClassificationFromPanel() {
+                var result = document.getElementById('result-content');
+                if (!result) return;
+                var taricCode = result.dataset.taricCode || result.getAttribute('data-taric-code');
+                if (!taricCode) return;
+                window._vibeLatestClassification = {
+                    taricCode: taricCode,
+                    taricDesc: result.dataset.taricDesc || result.getAttribute('data-taric-desc') || ''
+                };
+            }
 
             function vibeHasGeneratedResults() {
                 var result = document.getElementById('result-content');
@@ -4051,6 +4690,10 @@ def render_chat_page(session_id: str = ""):
                     taricCode = rc.dataset.taricCode || rc.getAttribute('data-taric-code');
                     taricDesc = rc.dataset.taricDesc || rc.getAttribute('data-taric-desc') || '';
                 }
+                if (!taricCode && window._vibeLatestClassification) {
+                    taricCode = window._vibeLatestClassification.taricCode;
+                    taricDesc = window._vibeLatestClassification.taricDesc || '';
+                }
 
                 // Prompt whenever the current panel carries a reusable TARIC code.
                 var needsPrompt = taricCode && tabKey !== 'classification';
@@ -4086,9 +4729,10 @@ def render_chat_page(session_id: str = ""):
                 var inp = document.getElementById('active-tab');
                 if (inp) inp.value = tabKey;
 
+                var carryoverMessages = window._vibeCarryoverMessages || {};
                 var contentMap = {
-                    origin: 'Check preferential origin for TARIC code ' + taricCode,
-                    valuation: 'Calculate customs value for TARIC code ' + taricCode
+                    origin: (carryoverMessages.origin || 'Check preferential origin for TARIC code ') + taricCode,
+                    valuation: (carryoverMessages.valuation || 'Calculate customs value for TARIC code ') + taricCode
                 };
                 var content = contentMap[tabKey];
                 if (content) {

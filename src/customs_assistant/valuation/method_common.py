@@ -14,6 +14,62 @@ MISSING_METHOD_B_C_ORIGIN = (
 )
 
 _MONEY = Decimal("0.01")
+_COUNTRY_NAME_TO_ISO2: dict[str, str] = {
+    "australia": "AU",
+    "austria": "AT",
+    "bangladesh": "BD",
+    "belgium": "BE",
+    "brazil": "BR",
+    "bulgaria": "BG",
+    "canada": "CA",
+    "canadian": "CA",
+    "china": "CN",
+    "chinese": "CN",
+    "czech republic": "CZ",
+    "czechia": "CZ",
+    "denmark": "DK",
+    "finland": "FI",
+    "france": "FR",
+    "germany": "DE",
+    "great britain": "GB",
+    "greece": "GR",
+    "hong kong": "HK",
+    "hungary": "HU",
+    "india": "IN",
+    "indonesia": "ID",
+    "ireland": "IE",
+    "italy": "IT",
+    "japan": "JP",
+    "japanese": "JP",
+    "malaysia": "MY",
+    "mexico": "MX",
+    "morocco": "MA",
+    "netherlands": "NL",
+    "norway": "NO",
+    "poland": "PL",
+    "portugal": "PT",
+    "republic of korea": "KR",
+    "romania": "RO",
+    "south africa": "ZA",
+    "south korea": "KR",
+    "spain": "ES",
+    "sweden": "SE",
+    "switzerland": "CH",
+    "taiwan": "TW",
+    "thailand": "TH",
+    "turkey": "TR",
+    "turkiye": "TR",
+    "uk": "GB",
+    "united kingdom": "GB",
+    "united states": "US",
+    "united states of america": "US",
+    "us": "US",
+    "usa": "US",
+    "u s": "US",
+    "u s a": "US",
+    "vietnam": "VN",
+    "viet nam": "VN",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,9 +137,19 @@ def normalize_country_of_origin(value: object) -> str | None:
 
     if not isinstance(value, str):
         return None
-    normalized = value.strip()
+    normalized = value.strip().strip(".,;:")
     if not normalized or normalized.lower() in {"unknown", "none", "null", "n/a", "na"}:
         return None
+    lookup_key = " ".join(
+        normalized.replace("_", " ")
+        .replace("-", " ")
+        .replace(".", "")
+        .replace(",", " ")
+        .split()
+    ).lower()
+    mapped_code = _COUNTRY_NAME_TO_ISO2.get(lookup_key)
+    if mapped_code:
+        return mapped_code
     return normalized.upper() if len(normalized) == 2 else normalized
 
 

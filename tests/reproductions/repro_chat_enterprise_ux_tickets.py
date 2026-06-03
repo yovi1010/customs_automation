@@ -189,6 +189,8 @@ def test_carryover_prompt_uses_current_taric_data_not_transient_flag() -> None:
     source = CHAT_ROUTES.read_text(encoding="utf-8")
 
     assert "var needsPrompt = taricCode && tabKey !== 'classification';" in source
+    assert "window._vibeLatestClassification" in source
+    assert "vibeRememberClassificationFromPanel();" in source
     assert "window._vibeClassificationReady && taricCode" not in source
     assert "htmx.ajax('GET', '/chat/history?module='" in source
     assert "target: '#chat-area'" in source

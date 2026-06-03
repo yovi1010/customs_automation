@@ -143,6 +143,9 @@ from customs_assistant.core.models import (
     OriginEvidenceBundle,
     OriginEvidenceDraft,
     PendingOriginEvidence,
+    PendingValuationDocuments,
+    SharedShipmentDocument,
+    SharedShipmentDocumentContext,
 )
 from customs_assistant.core.startup_diagnostics import build_startup_diagnostics_sync
 from customs_assistant.observability import (
@@ -346,6 +349,16 @@ def _chat_extract_docx_text_fallback(upload: ValidatedUpload) -> str:
 async def _chat_extract_origin_upload_text(upload: ValidatedUpload) -> tuple[str, str]:
     """Extract text from a chat Origin evidence upload."""
 
+    return await _chat_extract_document_upload_text(upload, module_label="Origin evidence")
+
+
+async def _chat_extract_document_upload_text(
+    upload: ValidatedUpload,
+    *,
+    module_label: str,
+) -> tuple[str, str]:
+    """Extract text from a chat document upload for evidence-based modules."""
+
     ext = _chat_upload_extension(upload.filename)
     if ext == "docx":
         return _chat_extract_docx_text(upload), "docx"
@@ -362,10 +375,10 @@ async def _chat_extract_origin_upload_text(upload: ValidatedUpload) -> tuple[str
         )
     if ext == "webp" or ext == "gif":
         raise UploadValidationError(
-            f"Origin evidence OCR does not currently support {ext.upper()} images."
+            f"{module_label} OCR does not currently support {ext.upper()} images."
         )
     raise UploadValidationError(
-        f"Origin evidence uploads support PDF, image, and DOCX files; got .{ext or 'unknown'}."
+        f"{module_label} uploads support PDF, image, and DOCX files; got .{ext or 'unknown'}."
     )
 
 
@@ -488,19 +501,194 @@ def _build_pending_origin_evidence_from_context(
     )
 
 
-async def _build_chat_origin_evidence_upload(
+def _chat_document_type_label(document_type: object) -> str:
+    """Return a human-readable document type label for shared chat context."""
+
+    value = getattr(document_type, "value", str(document_type or "unknown"))
+    if value == "commercial_invoice":
+        return "Commercial invoice"
+    if value == "freight_invoice":
+        return "Freight/transport invoice"
+    if value == "transport_document":
+        return "Transport document"
+    if value == "bill_of_lading":
+        return "Bill of lading"
+    if value == "cmr":
+        return "CMR"
+    if value == "air_waybill":
+        return "Air waybill"
+    if value == "packing_list":
+        return "Packing list"
+    if value == "proof_of_origin":
+        return "Proof of origin"
+    if value == "supplier_declaration":
+        return "Supplier declaration"
+    if value in {"unknown", "other"}:
+        return "Uploaded document"
+    return value.replace("_", " ").title()
+
+
+def _shared_documents_from_bundle(
+    *,
+    filenames: list[str],
+    bundle: DocumentBundle,
+    source_module: str,
+    source_type: str,
+) -> list[SharedShipmentDocument]:
+    """Convert batch document intelligence records into shared chat summaries."""
+
+    shared: list[SharedShipmentDocument] = []
+    seen: set[str] = set()
+    for record in bundle.documents:
+        filename = record.filename or ""
+        if not filename:
+            continue
+        seen.add(filename)
+        fact_summaries = [
+            f"{fact.label or fact.key}: {fact.value}"
+            for fact in record.facts[:3]
+            if fact.value is not None
+        ]
+        shared.append(
+            SharedShipmentDocument(
+                filename=filename,
+                document_type=getattr(record.document_type, "value", str(record.document_type)),
+                document_type_label=_chat_document_type_label(record.document_type),
+                role=getattr(record.role, "value", str(record.role)),
+                title=record.title,
+                source_module=source_module,  # type: ignore[arg-type]
+                source_type=source_type,
+                confidence=record.confidence,
+                summary="; ".join(fact_summaries),
+                warnings=list(record.warnings),
+            )
+        )
+    for filename in filenames:
+        if filename in seen:
+            continue
+        shared.append(
+            SharedShipmentDocument(
+                filename=filename,
+                document_type="unknown",
+                document_type_label="Uploaded document",
+                role="unknown",
+                source_module=source_module,  # type: ignore[arg-type]
+                source_type=source_type,
+            )
+        )
+    return shared
+
+
+def _goods_descriptions_from_bundle(bundle: DocumentBundle) -> list[str]:
+    """Return unique goods descriptions extracted from a document bundle."""
+
+    descriptions: list[str] = []
+    for candidate in bundle.merged_goods_candidates or bundle.goods_candidates:
+        description = str(candidate.description or "").strip()
+        if description and description not in descriptions:
+            descriptions.append(description)
+    return descriptions
+
+
+def _filter_source_text_for_filenames(source_text: str, filenames: set[str]) -> str:
+    """Keep extracted-text blocks that belong to retained filenames."""
+
+    if not source_text.strip() or not filenames:
+        return ""
+    retained_blocks: list[str] = []
+    for block in source_text.split("\n\n"):
+        first_line = block.splitlines()[0] if block.splitlines() else ""
+        if first_line.startswith("--- ") and first_line.endswith(" ---"):
+            filename = first_line[4:-4].strip()
+            if filename in filenames:
+                retained_blocks.append(block)
+    return "\n\n".join(retained_blocks)[:16000]
+
+
+def _shared_document_context_without_module(
+    current: SharedShipmentDocumentContext,
+    source_module: str,
+) -> SharedShipmentDocumentContext:
+    """Return shared documents with one module's evidence removed."""
+
+    retained_documents = [
+        document
+        for document in current.documents
+        if document.source_module != source_module
+    ]
+    retained_filenames = {document.filename for document in retained_documents}
+    return SharedShipmentDocumentContext(
+        documents=retained_documents,
+        source_text=_filter_source_text_for_filenames(
+            current.source_text,
+            retained_filenames,
+        ),
+    )
+
+
+def _merge_shared_document_context(
+    current: SharedShipmentDocumentContext,
+    *,
+    documents: list[SharedShipmentDocument],
+    source_text: str = "",
+) -> SharedShipmentDocumentContext:
+    """Merge shared document summaries into the chat session context."""
+
+    merged_by_filename: dict[str, SharedShipmentDocument] = {
+        document.filename: document for document in current.documents
+    }
+    for document in documents:
+        merged_by_filename[document.filename] = document
+
+    text_parts = [current.source_text.strip()] if current.source_text.strip() else []
+    clean_text = source_text.strip()
+    if clean_text and clean_text not in text_parts:
+        text_parts.append(clean_text)
+
+    return SharedShipmentDocumentContext(
+        documents=list(merged_by_filename.values()),
+        source_text="\n\n".join(text_parts)[:16000],
+    )
+
+
+def _remember_chat_documents(
+    session_id: str,
+    *,
+    documents: list[SharedShipmentDocument],
+    source_text: str = "",
+) -> None:
+    """Store shared document context on the assistant session."""
+
+    if not documents and not source_text.strip():
+        return
+    assistant_session = assistant.ensure_session(session_id)
+    assistant_session.shared_document_context = _merge_shared_document_context(
+        assistant_session.shared_document_context,
+        documents=documents,
+        source_text=source_text,
+    )
+
+
+async def _build_chat_document_upload_bundle(
     uploads: list[ValidatedUpload],
-) -> PendingOriginEvidence:
-    """Extract pending Origin evidence from validated chat uploads."""
+    *,
+    module_label: str,
+) -> tuple[list[str], DocumentBundle, str, list[str], str]:
+    """Extract and reconcile uploaded chat documents."""
 
     document_inputs: list[DocumentInput] = []
     source_parts: list[str] = []
     warnings: list[str] = []
     filenames: list[str] = []
+    source_types: list[str] = []
 
     for upload in uploads:
         filenames.append(upload.filename)
-        text, source_type = await _chat_extract_origin_upload_text(upload)
+        text, source_type = await _chat_extract_document_upload_text(
+            upload,
+            module_label=module_label,
+        )
+        source_types.append(source_type)
         normalized = normalize_ocr_review_text(text)
         if not normalized:
             warnings.append(f"No readable text extracted from {upload.filename}.")
@@ -515,10 +703,63 @@ async def _build_chat_origin_evidence_upload(
         )
 
     bundle = DocumentReconciler().reconcile_documents(document_inputs)
-    return _build_pending_origin_evidence_from_context(
+    source_type_label = "/".join(dict.fromkeys(source_types)) if source_types else "upload"
+    return filenames, bundle, "\n\n".join(source_parts), warnings, source_type_label
+
+
+async def _build_chat_origin_evidence_upload_with_context(
+    uploads: list[ValidatedUpload],
+) -> tuple[PendingOriginEvidence, list[SharedShipmentDocument], str]:
+    """Extract Origin evidence and reusable shipment document context."""
+
+    filenames, bundle, source_text, warnings, source_type_label = await _build_chat_document_upload_bundle(
+        uploads,
+        module_label="Origin evidence",
+    )
+    pending = _build_pending_origin_evidence_from_context(
         filenames=filenames,
         bundle=bundle,
-        source_text="\n\n".join(source_parts),
+        source_text=source_text,
+        warnings=warnings,
+    )
+    shared_documents = _shared_documents_from_bundle(
+        filenames=filenames,
+        bundle=bundle,
+        source_module="origin",
+        source_type=source_type_label,
+    )
+    return pending, shared_documents, source_text
+
+
+async def _build_chat_origin_evidence_upload(
+    uploads: list[ValidatedUpload],
+) -> PendingOriginEvidence:
+    """Extract pending Origin evidence from validated chat uploads."""
+
+    pending, _, _ = await _build_chat_origin_evidence_upload_with_context(uploads)
+    return pending
+
+
+async def _build_chat_valuation_document_upload(
+    uploads: list[ValidatedUpload],
+) -> PendingValuationDocuments:
+    """Extract pending Valuation documents from validated chat uploads."""
+
+    filenames, bundle, source_text, warnings, source_type_label = await _build_chat_document_upload_bundle(
+        uploads,
+        module_label="Valuation evidence",
+    )
+    shared_documents = _shared_documents_from_bundle(
+        filenames=filenames,
+        bundle=bundle,
+        source_module="valuation",
+        source_type=source_type_label,
+    )
+    return PendingValuationDocuments(
+        filenames=filenames,
+        documents=shared_documents,
+        source_text=source_text[:16000],
+        goods_descriptions=_goods_descriptions_from_bundle(bundle),
         warnings=warnings,
     )
 
@@ -543,16 +784,13 @@ async def _validate_chat_uploads(
                 "Classification chat accepts image uploads only. "
                 "Use the Origin tab for PDF or DOCX evidence."
             )
-        if active_tab == "origin":
+        if active_tab in {"origin", "valuation"}:
             ext = _chat_upload_extension(upload.filename)
             if ext not in {"pdf", "docx", "png", "jpg", "jpeg"}:
+                label = "Origin evidence" if active_tab == "origin" else "Valuation evidence"
                 raise UploadValidationError(
-                    "Origin evidence uploads support PDF, DOCX, PNG, JPG, and JPEG files."
+                    f"{label} uploads support PDF, DOCX, PNG, JPG, and JPEG files."
                 )
-        if active_tab == "valuation":
-            raise UploadValidationError(
-                "Valuation chat uploads are not enabled yet."
-            )
         uploads.append(upload)
     return uploads
 
@@ -573,6 +811,95 @@ def _chat_upload_error_response(
         session_id=session_id,
     )
     return ChatMessage(error_msg), SuggestedActionDock(None, oob=True)
+
+
+def _chat_upload_message_data(
+    *,
+    module: str,
+    filenames: list[str],
+) -> str:
+    """Return structured data for rendering chat upload attachments."""
+
+    payload = {
+        "stage": module,
+        "attachments": [{"filename": filename} for filename in filenames if filename],
+    }
+    return json.dumps(payload, default=str)
+
+
+def _chat_error_response_data(
+    *,
+    module: str,
+    retry_message: str,
+) -> str:
+    """Return structured chat data for recoverable error replies."""
+
+    is_bg = get_lang() == "bg"
+    retry_label = "Опитай отново" if is_bg else "Retry"
+    start_fresh_label = "Започни отначало" if is_bg else "Start fresh"
+    retry_payload = str(retry_message or "").strip()
+    if not retry_payload or retry_payload == "Retry":
+        retry_payload = retry_label
+    start_fresh_message = {
+        "classification": "Започни нова класификация" if is_bg else "Start fresh classification",
+        "origin": "Започни нов произход" if is_bg else "Start fresh origin",
+        "valuation": "Започни нова митническа стойност" if is_bg else "Start fresh valuation",
+    }.get(module, start_fresh_label)
+    payload = {
+        "stage": module,
+        "error": True,
+        "suggested_actions": [
+            {
+                "id": "retry",
+                "label": retry_label,
+                "message": retry_payload,
+                "target_tab": module,
+            },
+            {
+                "id": "start_fresh",
+                "label": start_fresh_label,
+                "message": start_fresh_message,
+                "target_tab": module,
+            },
+        ],
+    }
+    return json.dumps(payload, default=str)
+
+
+def _session_documents_payload(session_id: str) -> list[dict[str, object]]:
+    """Return shared document summaries for right-panel rendering."""
+
+    assistant_session = assistant.get_session(session_id)
+    if assistant_session is None:
+        return []
+    return [
+        document.model_dump() if hasattr(document, "model_dump") else document.dict()
+        for document in assistant_session.shared_document_context.documents
+    ]
+
+
+def _invoice_analysis_payload(session_id: str) -> dict[str, object] | None:
+    """Return current invoice-analysis facts for draft Valuation rendering."""
+
+    assistant_session = assistant.get_session(session_id)
+    if assistant_session is None or assistant_session.invoice_analysis is None:
+        return None
+    analysis = assistant_session.invoice_analysis
+    return analysis.model_dump() if hasattr(analysis, "model_dump") else analysis.dict()
+
+
+def _augment_chat_response_data(
+    data: dict[str, object],
+    session_id: str,
+) -> dict[str, object]:
+    """Attach UI-only session context to a chat response payload."""
+
+    augmented = dict(data)
+    augmented["session_documents"] = _session_documents_payload(session_id)
+    invoice_analysis = _invoice_analysis_payload(session_id)
+    if invoice_analysis is not None:
+        augmented["invoice_analysis"] = invoice_analysis
+    return augmented
 
 
 # -- Language Detection Hook --
@@ -1539,9 +1866,12 @@ async def post(request, session):
         )
 
     image_base64_list: list[str] = []
+    upload_filenames = [upload.filename for upload in uploads]
     if active_tab == "origin" and uploads:
         try:
-            pending_evidence = await _build_chat_origin_evidence_upload(uploads)
+            pending_evidence, shared_documents, source_text = (
+                await _build_chat_origin_evidence_upload_with_context(uploads)
+            )
         except UploadValidationError as exc:
             return _chat_upload_error_response(
                 message=str(exc),
@@ -1549,9 +1879,35 @@ async def post(request, session):
                 session_id=session_id,
             )
         assistant.ensure_session(session_id).pending_origin_evidence = pending_evidence
+        _remember_chat_documents(
+            session_id,
+            documents=shared_documents,
+            source_text=source_text,
+        )
         if not content:
             filenames = ", ".join(upload.filename for upload in uploads)
             content = f"Uploaded origin evidence: {filenames}"
+    elif active_tab == "valuation" and uploads:
+        try:
+            pending_documents = await _build_chat_valuation_document_upload(uploads)
+        except UploadValidationError as exc:
+            return _chat_upload_error_response(
+                message=str(exc),
+                module=active_tab,
+                session_id=session_id,
+            )
+        assistant.ensure_session(session_id).pending_valuation_documents = pending_documents
+        _remember_chat_documents(
+            session_id,
+            documents=pending_documents.documents,
+            source_text=pending_documents.source_text,
+        )
+        filenames = ", ".join(upload.filename for upload in uploads)
+        upload_marker = f"Uploaded valuation documents: {filenames}"
+        if content:
+            content = f"{content}\n\n{upload_marker}"
+        else:
+            content = f"Uploaded valuation documents: {filenames}"
     else:
         for upload in uploads:
             if _chat_upload_is_image(upload):
@@ -1559,6 +1915,21 @@ async def post(request, session):
                 image_base64_list.append(b64)
             if not content:
                 content = f"Uploaded file: {upload.filename}"
+        if active_tab == "classification" and uploads:
+            _remember_chat_documents(
+                session_id,
+                documents=[
+                    SharedShipmentDocument(
+                        filename=upload.filename,
+                        document_type="unknown",
+                        document_type_label="Uploaded image",
+                        role="unknown",
+                        source_module="classification",
+                        source_type="image",
+                    )
+                    for upload in uploads
+                ],
+            )
 
     if not content:
         content = " "
@@ -1566,6 +1937,7 @@ async def post(request, session):
     user_msg = messages.insert(
         role="user",
         content=content,
+        data=_chat_upload_message_data(module=active_tab, filenames=upload_filenames) if upload_filenames else None,
         image_base64=image_base64_list[0] if image_base64_list else None,
         timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
         module=active_tab,
@@ -1587,6 +1959,8 @@ async def post(request, session):
 
 @rt("/chat/process/{msg_id}")
 async def get(msg_id: int, session):
+    active_tab = _validated_chat_tab(session.get("active_tab", "classification"))
+    retry_message = "Retry"
     try:
         http_session_id = session.get("session_id") or ""
         # Find the placeholder message
@@ -1616,6 +1990,7 @@ async def get(msg_id: int, session):
             )
 
         session_id = http_session_id
+        retry_message = str(user_msg.get("content") or "Retry")
 
         # Process message via Assistant LLM
         active_tab = (
@@ -1647,6 +2022,7 @@ async def get(msg_id: int, session):
             if hasattr(response, "model_dump")
             else response.dict()
         )
+        resp_data = _augment_chat_response_data(resp_data, session_id)
         # Handle non-serializable objects (like Decimal or datetime) if any
         resp_json = json.dumps(resp_data, default=str)
 
@@ -1722,11 +2098,25 @@ async def get(msg_id: int, session):
         error_msg, cid = friendly_error(
             e, extra_context="/chat/process/{msg_id}"
         )
-        messages.update({"content": error_msg}, msg_id)
+        messages.update(
+            {
+                "content": error_msg,
+                "data": _chat_error_response_data(
+                    module=active_tab,
+                    retry_message=retry_message,
+                ),
+            },
+            msg_id,
+        )
         return (
-            ChatMessage(messages.get(msg_id)),
+            ChatMessage(messages.get(msg_id), show_suggested_actions=True),
             SuggestedActionDock(None, oob=True),
-            ErrorState(error_msg, cid),
+            ErrorState(
+                error_msg,
+                cid,
+                module=active_tab,
+                retry_message=retry_message,
+            ),
         )
 
 
@@ -1755,12 +2145,41 @@ async def post(file: UploadFile, session, active_tab: str = ""):
         uploads = await _validate_chat_uploads([file], upload_module)
         upload = uploads[0]
         if upload_module == "origin":
-            pending_evidence = await _build_chat_origin_evidence_upload(uploads)
+            pending_evidence, shared_documents, source_text = (
+                await _build_chat_origin_evidence_upload_with_context(uploads)
+            )
             assistant.ensure_session(session_id).pending_origin_evidence = pending_evidence
+            _remember_chat_documents(
+                session_id,
+                documents=shared_documents,
+                source_text=source_text,
+            )
             user_text = f"Uploaded origin evidence: {upload.filename}"
+        elif upload_module == "valuation":
+            pending_documents = await _build_chat_valuation_document_upload(uploads)
+            assistant.ensure_session(session_id).pending_valuation_documents = pending_documents
+            _remember_chat_documents(
+                session_id,
+                documents=pending_documents.documents,
+                source_text=pending_documents.source_text,
+            )
+            user_text = f"Uploaded valuation documents: {upload.filename}"
         else:
             if _chat_upload_is_image(upload):
                 image_base64 = base64.b64encode(upload.content).decode("utf-8")
+            _remember_chat_documents(
+                session_id,
+                documents=[
+                    SharedShipmentDocument(
+                        filename=upload.filename,
+                        document_type="unknown",
+                        document_type_label="Uploaded image",
+                        role="unknown",
+                        source_module="classification",
+                        source_type="image",
+                    )
+                ],
+            )
             user_text = f"Uploaded file: {upload.filename}"
     except UploadValidationError as exc:
         return _chat_upload_error_response(
@@ -1773,6 +2192,7 @@ async def post(file: UploadFile, session, active_tab: str = ""):
     user_msg = messages.insert(
         role="user",
         content=user_text,
+        data=_chat_upload_message_data(module=upload_module, filenames=[upload.filename]),
         image_base64=image_base64,
         timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
         module=upload_module,
@@ -1799,8 +2219,22 @@ def get():
 
 # -- Inline Carryover Prompt --
 @rt("/chat/carryover-prompt")
-def get(tab: str, taric: str, desc: str = ""):
-    return CarryoverInlinePrompt(tab=tab, taric=taric, desc=desc)
+def get(tab: str, taric: str, desc: str = "", session=None):
+    session_id = (session or {}).get("session_id", "") if session else ""
+    shared_documents: list[dict[str, object]] = []
+    if tab == "valuation" and session_id:
+        assistant_session = assistant.get_session(session_id)
+        if assistant_session is not None:
+            shared_documents = [
+                document.model_dump()
+                for document in assistant_session.shared_document_context.documents
+            ]
+    return CarryoverInlinePrompt(
+        tab=tab,
+        taric=taric,
+        desc=desc,
+        documents=shared_documents,
+    )
 
 
 _VALID_MODULES = {"classification", "origin", "valuation"}
@@ -1826,6 +2260,36 @@ async def post(module: str = "classification", session=None):
     if module not in _VALID_MODULES:
         module = "classification"
     safe_delete(messages, session_id or "legacy", ("module = ?", [module]))
+    if module == "valuation" and session_id:
+        assistant_session = assistant.ensure_session(session_id)
+        assistant_session.valuation = None
+        assistant_session.invoice_analysis = None
+        assistant_session.pending_valuation_documents = None
+        assistant_session.shared_document_context = _shared_document_context_without_module(
+            assistant_session.shared_document_context,
+            "valuation",
+        )
+        assistant_session.valuation_substage = None
+        assistant_session.conversation_context.invoice_value = None
+        assistant_session.conversation_context.incoterm = None
+        if get_lang() == "bg":
+            prompt = (
+                "Започваме митническата стойност на чисто. Качете търговската фактура "
+                "и документи за транспорт, застраховка, опаковка, assists/инструменти, "
+                "роялти или свързани лица, ако са налични."
+            )
+        else:
+            prompt = (
+                "Fresh valuation started. Upload the commercial invoice and any freight, "
+                "insurance, packing, assists/tooling, royalties, or related-party documents you have."
+            )
+        messages.insert(
+            role="assistant",
+            content=prompt,
+            timestamp=datetime.datetime.now().strftime("%H:%M:%S"),
+            module=module,
+            session_id=session_id or "legacy",
+        )
     return ChatHistoryContent(module, session_id=session_id), SuggestedActionDock(None, oob=True)
 
 
@@ -1884,16 +2348,24 @@ def get(session=None):
     session_id = (session or {}).get("session_id", "") if session else ""
     all_msgs = list(get_session_messages(session_id or "legacy"))
 
+    latest_data: dict[str, object] = {}
     for m in reversed(all_msgs):
         if m.get("data") and m["role"] == "assistant":
             data = json.loads(m["data"])
-            if data.get("valuation"):
+            if data.get("valuation") or data.get("invoice_analysis") or data.get("session_documents"):
+                latest_data = data
                 return _build_panel_inner(
-                    ValuationState(data, include_header=False),
+                    ValuationState(
+                        _augment_chat_response_data(latest_data, session_id)
+                        if session_id
+                        else latest_data,
+                        include_header=False,
+                    ),
                     "valuation",
                 )
 
-    return _build_panel_inner(ValuationState({}, include_header=False), "valuation")
+    panel_data = _augment_chat_response_data(latest_data, session_id) if session_id else latest_data
+    return _build_panel_inner(ValuationState(panel_data, include_header=False), "valuation")
 
 
 @rt("/chat/export")

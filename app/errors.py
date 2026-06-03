@@ -17,12 +17,33 @@ logger = logging.getLogger(__name__)
 #: User-facing messages keyed by exception type.
 #: The lookup walks the exception's MRO and returns the first match.
 _ERROR_MAP: dict[type[Exception], str] = {
-    TimeoutError: "The classifier is busy — please retry in a few seconds.",
-    ConnectionError: "A network error occurred — please check your connection and retry.",
+    TimeoutError: "The processing service is busy and timed out. Retry the same input in a few seconds.",
+    ConnectionError: "A network request failed. Retry once, then contact support if it repeats.",
     ValueError: "We couldn't process this input. Please check your data and try again.",
     RuntimeError: "A processing error occurred. Please try again in a moment.",
     Exception: "Something went wrong. We're looking into it.",
 }
+
+
+def _specific_error_message(exc: BaseException) -> str | None:
+    """Return a more actionable sanitized message for common failure classes."""
+
+    text = str(exc).casefold()
+    if isinstance(exc, ValueError):
+        if "invoice date" in text or "date" in text:
+            return "Could not parse the invoice date. Re-enter it as YYYY-MM-DD, DD.MM.YYYY, or a clear written date."
+        if "currency" in text:
+            return "Could not identify the invoice currency. Provide a three-letter code such as EUR, USD, or JPY."
+        if "base price" in text or "invoice value" in text or "total invoice value" in text:
+            return "Could not identify the invoice value. Provide the total amount and currency."
+        if "document" in text or "ocr" in text or "parse" in text:
+            return "Could not parse the uploaded document. Retry, upload a clearer document, or enter the key values manually."
+    if isinstance(exc, TimeoutError):
+        if "valuation" in text:
+            return "The valuation engine timed out. Retry the same input in a few seconds."
+        if "document" in text or "ocr" in text:
+            return "Document parsing timed out. Retry the upload or use a smaller file."
+    return None
 
 
 def generate_correlation_id() -> str:
@@ -49,6 +70,10 @@ def friendly_message(exc: BaseException | None = None) -> str:
     """
     if exc is None:
         return _ERROR_MAP[Exception]
+
+    specific_message = _specific_error_message(exc)
+    if specific_message:
+        return specific_message
 
     for klass in type(exc).__mro__:
         if klass in _ERROR_MAP:

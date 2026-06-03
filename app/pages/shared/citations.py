@@ -17,6 +17,7 @@ from app.pages.shared.design_system import (
 CitationLegalWeight = Literal[
     "binding_law",
     "binding_user_bti",
+    "official_source",
     "persuasive_precedent",
     "document_evidence",
     "llm_inferred",
@@ -408,13 +409,16 @@ def _normalize_legal_weight(value: str | None) -> CitationLegalWeight | None:
     if text in {
         "binding_law",
         "binding_user_bti",
+        "official_source",
         "persuasive_precedent",
         "document_evidence",
         "llm_inferred",
         "unknown",
     }:
         return text  # type: ignore[return-value]
-    if text in {"binding", "law", "authoritative", "case_law"}:
+    if text in {"official", "official_source", "authoritative"}:
+        return "official_source"
+    if text in {"binding", "law", "case_law"}:
         return "binding_law"
     if text in {"persuasive", "third_party_bti"}:
         return "persuasive_precedent"
@@ -427,6 +431,8 @@ def _normalize_legal_weight(value: str | None) -> CitationLegalWeight | None:
 
 def _legal_weight_for_source(source_family: str | None) -> CitationLegalWeight:
     source = _present_text(source_family).lower().replace("-", "_")
+    if any(token in source for token in ("ecb_reference_rate", "taric_official_measures", "official_measures")):
+        return "official_source"
     if any(token in source for token in ("ucc", "regulation", "taric_measure", "origin_treaty", "origin_psr")):
         return "binding_law"
     if any(token in source for token in ("cjeu", "ecj", "court")):
@@ -446,6 +452,7 @@ def _legal_weight_label(value: CitationLegalWeight) -> str:
     labels: dict[CitationLegalWeight, str] = {
         "binding_law": "Binding Law",
         "binding_user_bti": "Binding User BTI",
+        "official_source": "Official Source",
         "persuasive_precedent": "Persuasive Precedent",
         "document_evidence": "Document Evidence",
         "llm_inferred": "LLM-Inferred",
@@ -455,7 +462,7 @@ def _legal_weight_label(value: CitationLegalWeight) -> str:
 
 
 def _legal_weight_tone(value: CitationLegalWeight) -> str:
-    if value in {"binding_law", "binding_user_bti"}:
+    if value in {"binding_law", "binding_user_bti", "official_source"}:
         return "success"
     if value in {"persuasive_precedent", "document_evidence"}:
         return "info"

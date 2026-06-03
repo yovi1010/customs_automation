@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
@@ -25,6 +26,53 @@ FREIGHT_ADDITION_KEYS: set[str] = {
     "freight",
     "transport",
     "transport_cost",
+}
+
+MONTH_NAME_ALIASES: dict[str, int] = {
+    "jan": 1,
+    "january": 1,
+    "feb": 2,
+    "february": 2,
+    "mar": 3,
+    "march": 3,
+    "apr": 4,
+    "april": 4,
+    "may": 5,
+    "jun": 6,
+    "june": 6,
+    "jul": 7,
+    "july": 7,
+    "aug": 8,
+    "august": 8,
+    "sep": 9,
+    "sept": 9,
+    "september": 9,
+    "oct": 10,
+    "october": 10,
+    "nov": 11,
+    "november": 11,
+    "dec": 12,
+    "december": 12,
+    "ян": 1,
+    "януари": 1,
+    "фев": 2,
+    "февруари": 2,
+    "март": 3,
+    "апр": 4,
+    "април": 4,
+    "май": 5,
+    "юни": 6,
+    "юли": 7,
+    "авг": 8,
+    "август": 8,
+    "сеп": 9,
+    "септември": 9,
+    "окт": 10,
+    "октомври": 10,
+    "ное": 11,
+    "ноември": 11,
+    "дек": 12,
+    "декември": 12,
 }
 
 
@@ -264,6 +312,22 @@ class ValuationCanonicalFacts(BaseModel):
         )
 
 
+def _date_from_parts(year: object, month: object, day: object) -> date | None:
+    """Build a date from loose regex groups."""
+
+    try:
+        return date(int(str(year)), int(str(month)), int(str(day)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _month_number(value: object) -> int | None:
+    """Return a month number from English or Bulgarian month text."""
+
+    key = str(value).strip(" \t\r\n.,").casefold()
+    return MONTH_NAME_ALIASES.get(key)
+
+
 def parse_valuation_date(value: object) -> date | None:
     """Parse common invoice-date text into a date.
 
@@ -289,6 +353,52 @@ def parse_valuation_date(value: object) -> date | None:
             return datetime.strptime(text, fmt).date()
         except ValueError:
             continue
+
+    for pattern, order in (
+        (r"\b(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b", "ymd"),
+        (r"\b(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})\b", "dmy"),
+    ):
+        match = re.search(pattern, text)
+        if match:
+            first, second, third = match.groups()
+            if order == "ymd":
+                parsed = _date_from_parts(first, second, third)
+            else:
+                parsed = _date_from_parts(third, second, first)
+            if parsed is not None:
+                return parsed
+
+    month_token = r"[A-Za-zА-Яа-я]+"
+    natural_patterns = (
+        rf"\b(?P<day>\d{{1,2}})(?:st|nd|rd|th)?(?:\s+of)?\s+(?P<month>{month_token})[,]?\s+(?P<year>20\d{{2}})\b",
+        rf"\b(?P<month>{month_token})\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?[,]?\s+(?P<year>20\d{{2}})\b",
+    )
+    for pattern in natural_patterns:
+        match = re.search(pattern, text, flags=re.IGNORECASE)
+        if not match:
+            continue
+        month = _month_number(match.group("month"))
+        if month is None:
+            continue
+        parsed = _date_from_parts(match.group("year"), month, match.group("day"))
+        if parsed is not None:
+            return parsed
+
+    yearless_patterns = (
+        rf"\b(?P<day>\d{{1,2}})(?:st|nd|rd|th)?(?:\s+of)?\s+(?P<month>{month_token})\b",
+        rf"\b(?P<month>{month_token})\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\b",
+    )
+    for pattern in yearless_patterns:
+        match = re.search(pattern, text, flags=re.IGNORECASE)
+        if not match:
+            continue
+        month = _month_number(match.group("month"))
+        if month is None:
+            continue
+        parsed = _date_from_parts(date.today().year, month, match.group("day"))
+        if parsed is not None:
+            return parsed
+
     try:
         return date.fromisoformat(text)
     except ValueError:
