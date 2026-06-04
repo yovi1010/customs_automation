@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import date, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, cast
 
 from customs_assistant.core.fact_builders import ValuationCanonicalFacts, parse_valuation_date
 from customs_assistant.core.models import (
@@ -34,6 +34,19 @@ class ValuationCalculationEngine(Protocol):
         strict_missing_data: bool = False,
     ) -> ValuationResult:
         """Return a valuation result for canonical valuation input."""
+
+
+class CurrencyConversionService(Protocol):
+    """Protocol for currency conversion services used by valuation."""
+
+    async def convert(
+        self,
+        amount: Decimal,
+        from_currency: str,
+        to_currency: str,
+        date: date,
+    ) -> Decimal:
+        """Convert an amount between currencies."""
 
 
 class ValuationService:
@@ -140,6 +153,43 @@ class ValuationService:
         """
 
         return self.orchestrator.apply_transport_data(val_input, transport)
+
+    async def convert_amount(
+        self,
+        amount: Decimal,
+        from_currency: str,
+        to_currency: str,
+        invoice_date: date,
+    ) -> Decimal:
+        """Convert an amount using the configured valuation currency service.
+
+        Args:
+            amount: Amount to convert.
+            from_currency: Source ISO 4217 currency code.
+            to_currency: Target ISO 4217 currency code.
+            invoice_date: Customs valuation reference date.
+
+        Returns:
+            Converted amount.
+
+        Raises:
+            Exception: If the configured currency service cannot convert.
+        """
+
+        source_currency = from_currency.upper()
+        target_currency = to_currency.upper()
+        if source_currency == target_currency:
+            return amount
+
+        calculator = getattr(self.orchestrator, "calculator", None)
+        currency_service = getattr(calculator, "currency_service", None)
+        if currency_service is None:
+            from customs_assistant.valuation.currency_service import CurrencyService
+
+            currency_service = CurrencyService()
+
+        converter = cast(CurrencyConversionService, currency_service)
+        return await converter.convert(amount, source_currency, target_currency, invoice_date)
 
     def create_valuation_input(self, analysis: InvoiceAnalysis) -> ValuationInput:
         """Create canonical valuation input from invoice analysis.

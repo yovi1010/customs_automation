@@ -140,6 +140,7 @@ from customs_assistant.core.declaration_intake import (
     declaration_intake_job_id,
     declaration_upload_actor,
 )
+from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.logging_config import setup_logging
 from customs_assistant.core.models import (
     OriginEvidence,
@@ -3768,15 +3769,12 @@ def _parse_optional_float(value: str | None) -> float | None:
 
 
 def _normalize_iso2(value: str | None) -> str | None:
-    """Normalize an optional ISO alpha-2 country code."""
+    """Normalize optional country text to an ISO alpha-2 country code."""
 
     cleaned = _clean_optional_text(value)
     if cleaned is None:
         return None
-    normalized = cleaned.upper()
-    if len(normalized) == 2 and normalized.isalpha():
-        return normalized
-    return None
+    return normalize_country_code(cleaned)
 
 
 def _parse_optional_date(value: str | None) -> datetime.date | None:
@@ -3960,7 +3958,24 @@ async def post(request, job_id: str, idx: int, session=None):
         item,
         "Reviewer saved manual side-sheet overrides for this declaration line.",
     )
-    _recalculate_override_dependencies(item)
+    refresh_origin = getattr(getattr(batch_processor, "classifier", None), "refresh_origin_for_item", None)
+    if callable(refresh_origin):
+        item = await refresh_origin(
+            item,
+            job,
+            language=get_lang(),
+        )
+        job.items[idx] = item
+    valuate_item = getattr(getattr(batch_processor, "valuator", None), "valuate_item", None)
+    if callable(valuate_item) and item.invoice_value and item.currency and job.invoice_date:
+        item = await valuate_item(
+            item,
+            job=job,
+            language=get_lang(),
+        )
+        job.items[idx] = item
+    else:
+        _recalculate_override_dependencies(item)
 
     logger.info("Saved batch item override for job=%s idx=%s", job_id, idx)
     _emit_manual_correction_analytics(
