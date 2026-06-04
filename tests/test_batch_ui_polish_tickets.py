@@ -843,17 +843,17 @@ def test_detail_review_actions_are_outside_warning_container() -> None:
     """Accept and add-detail actions should live in the sticky footer."""
 
     set_lang("en")
-    item = ProcessedLineItem(
-        line_number=1,
-        description="Ford Fusion 2017 accidented vehicle",
-        taric_code="8703249090",
-        origin_country="",
-        invoice_value=2100.0,
-        currency="CAD",
-        status=ItemStatus.SUCCESS,
-        classification_confidence="medium",
-        clarification="Confirm whether the vehicle has a hybrid powertrain.",
-    )
+    item = {
+        "line_number": 1,
+        "description": "Ford Fusion 2017 accidented vehicle",
+        "taric_code": "8703249090",
+        "origin_country": "",
+        "invoice_value": 2100.0,
+        "currency": "CAD",
+        "status": "success",
+        "classification_confidence": "medium",
+        "clarification": "Confirm whether the vehicle has a hybrid powertrain.",
+    }
 
     panel_html = to_xml(ItemDetailPanel("detail-actions", 0, item))
     summary_index = panel_html.index("review-decision-summary")
@@ -906,7 +906,7 @@ def test_item_detail_panel_uses_tabbed_domain_architecture() -> None:
     assert "vibe-detail-tab-panel-origin" in panel_html
     assert "vibe-detail-tab-panel-valuation" in panel_html
     assert "vibe-detail-override-card" not in panel_html
-    assert "vibe-domain-override-classification" in panel_html
+    assert "vibe-domain-override-classification" not in panel_html
     assert "vibe-domain-override-origin" in panel_html
     assert "vibe-domain-override-valuation" in panel_html
     classification_tab = panel_html.split("vibe-detail-tab-panel-classification", 1)[1].split(
@@ -921,7 +921,13 @@ def test_item_detail_panel_uses_tabbed_domain_architecture() -> None:
         "vibe-batch-detail-action-footer",
         1,
     )[0]
+    assert "vibe-taric-inline-editor" in classification_tab
+    assert "vibe-taric-edit-button" in classification_tab
+    assert "vibe-taric-inline-input" in classification_tab
+    assert "vibe-taric-inline-save" in classification_tab
+    assert "vibe-taric-inline-cancel" in classification_tab
     assert 'name="taric_code"' in classification_tab
+    assert "vibe-detail-subtitle mt-2" not in classification_tab
     assert 'name="origin_country"' in origin_tab
     assert 'name="invoice_value"' in valuation_tab
     assert 'name="duty_amount"' in valuation_tab
@@ -941,6 +947,7 @@ def test_item_detail_panel_uses_tabbed_domain_architecture() -> None:
     assert "padding: 16px !important;" in footer_rule
     assert ".vibe-batch-action-ghost" in css
     assert ".vibe-domain-override-card" in css
+    assert ".vibe-taric-inline-editor" in css
 
 
 def test_item_detail_panel_final_polish_contract() -> None:
@@ -1001,9 +1008,12 @@ def test_item_detail_panel_final_polish_contract() -> None:
         1,
     )[0]
     assert "review-decision-summary" not in classification_tab
-    assert classification_tab.index("vibe-classification-candidate-card") < classification_tab.index(
-        "vibe-domain-override-classification"
+    assert "vibe-domain-override-classification" not in classification_tab
+    assert classification_tab.index("vibe-detail-primary-code") < classification_tab.index(
+        "vibe-classification-candidate-card"
     )
+    assert "vibe-taric-inline-editor" in classification_tab
+    assert "vibe-detail-subtitle mt-2" not in classification_tab
     assert 'name="taric_code"' in classification_tab
     assert "vibe-classification-candidate-code taric-code" in classification_tab
     assert "<strong>Medium confidence</strong>" in panel_html
@@ -1026,6 +1036,32 @@ def test_item_detail_panel_final_polish_contract() -> None:
     )
     assert "text-align: right !important;" in valuation_value_rule
     assert ".vibe-confidence-markdown-text strong" in css
+    summary_rule = _css_rule(css, ".vibe-detail-global-summary .vibe-detail-summary-card")
+    assert "padding: 8px 16px !important;" in summary_rule
+    low_conf_rule = _css_rule(css, ".vibe-conf-low")
+    assert "background: #FEE2E2 !important;" in low_conf_rule
+    assert "color: #991B1B !important;" in low_conf_rule
+
+
+def test_item_detail_panel_does_not_render_empty_clarification_warning() -> None:
+    """Empty clarification text should not produce a blank yellow warning box."""
+
+    set_lang("en")
+    item_data = {
+        "line_number": 1,
+        "description": "Ford Fusion 2017 accidented vehicle",
+        "taric_code": "8703239000",
+        "origin_country": "",
+        "invoice_value": 2100.0,
+        "currency": "CAD",
+        "status": "success",
+        "classification_confidence": "low",
+        "clarification": "",
+    }
+
+    panel_html = to_xml(ItemDetailPanel("empty-clarification", 0, item_data))
+
+    assert "vibe-batch-clarification-alert" not in panel_html
 
 
 def test_review_layout_refinements_have_sticky_footer_and_stable_grid() -> None:

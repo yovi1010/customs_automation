@@ -82,7 +82,7 @@ def main() -> None:
     assert "vibe-detail-tab-panel-valuation" in html
     assert html.index("review-decision-summary") < html.index("vibe-detail-tab-nav")
     assert "vibe-detail-override-card" not in html
-    assert "vibe-domain-override-classification" in html
+    assert "vibe-domain-override-classification" not in html
     assert "vibe-domain-override-origin" in html
     assert "vibe-domain-override-valuation" in html
     classification_tab = html.split("vibe-detail-tab-panel-classification", 1)[1].split(
@@ -90,9 +90,15 @@ def main() -> None:
         1,
     )[0]
     assert "review-decision-summary" not in classification_tab
-    assert classification_tab.index("vibe-classification-candidate-card") < classification_tab.index(
-        "vibe-domain-override-classification"
+    assert classification_tab.index("vibe-detail-primary-code") < classification_tab.index(
+        "vibe-classification-candidate-card"
     )
+    assert "vibe-taric-inline-editor" in classification_tab
+    assert "vibe-taric-edit-button" in classification_tab
+    assert "vibe-taric-inline-input" in classification_tab
+    assert "vibe-taric-inline-save" in classification_tab
+    assert "vibe-taric-inline-cancel" in classification_tab
+    assert "vibe-detail-subtitle mt-2" not in classification_tab
     assert "vibe-classification-candidate-code taric-code" in html
     assert "<strong>Medium confidence</strong>" in html
     assert "<strong>passenger vehicle design</strong>" in html

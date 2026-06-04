@@ -1446,15 +1446,19 @@ def _clarification_review_card(
     job_id: str,
     idx: int,
     clarification_text: object,
-) -> object:
+) -> object | None:
     """Render either parsed origin review details or plain clarification copy."""
+
+    clean_text = _humanize_snake_case_display(clarification_text)
+    if not clean_text:
+        return None
 
     origin_payload = _origin_review_payload_from_text(clarification_text)
     if origin_payload is not None:
         return _origin_review_card(job_id, idx, origin_payload)
 
     return Div(
-        P(str(clarification_text or "")),
+        P(clean_text),
         cls="vibe-batch-clarification-alert",
     )
 
@@ -1700,30 +1704,87 @@ def _domain_override_card(domain: str, title: str, *fields: object) -> object:
     )
 
 
-def _classification_override_card(form_id: str, taric_code: str) -> object:
-    """Render the TARIC override below the primary classification code."""
+def _classification_inline_taric_editor(
+    form_id: str,
+    job_id: str,
+    idx: int,
+    taric_code: str,
+) -> object:
+    """Render inline TARIC editing beside the primary classification code."""
 
     value = "" if taric_code == "N/A" else taric_code
-    return _domain_override_card(
-        "classification",
-        t("batch.override_taric"),
-        _review_field(
-            t("batch.override_taric"),
+    display_value = value or "—"
+    editor_id = f"taric-inline-editor-{job_id}-{idx}"
+    input_id = f"taric-inline-input-{job_id}-{idx}"
+    save_button_id = f"save-override-{job_id}-{idx}"
+    edit_onclick = (
+        f"const editor=document.getElementById('{editor_id}');"
+        f"const input=document.getElementById('{input_id}');"
+        "if(editor){editor.classList.add('is-editing');}"
+        "if(input){input.focus();input.select();}"
+    )
+    cancel_onclick = (
+        f"const editor=document.getElementById('{editor_id}');"
+        f"const input=document.getElementById('{input_id}');"
+        "if(input){input.value=input.dataset.original||'';"
+        "input.dispatchEvent(new Event('input',{bubbles:true}));}"
+        "if(editor){editor.classList.remove('is-editing');}"
+    )
+    save_onclick = (
+        f"const input=document.getElementById('{input_id}');"
+        "if(input){input.dispatchEvent(new Event('input',{bubbles:true}));"
+        "if(!input.reportValidity()){return false;}}"
+        f"const button=document.getElementById('{save_button_id}');"
+        "if(button&&!button.disabled){button.click();}"
+        "return false;"
+    )
+    return Div(
+        Div(
+            Span(display_value, cls="vibe-detail-taric-code taric-code"),
+            Button(
+                I(cls="bi bi-pencil-square"),
+                type="button",
+                cls="vibe-taric-icon-button vibe-taric-edit-button",
+                title="Edit TARIC code",
+                aria_label="Edit TARIC code",
+                onclick=edit_onclick,
+            ),
+            cls="vibe-taric-display-row",
+        ),
+        Div(
             Input(
                 type="text",
+                id=input_id,
                 name="taric_code",
                 value=value,
-                cls="form-control vibe-override-input",
+                cls="form-control vibe-override-input vibe-taric-inline-input taric-code",
                 pattern=r"\d{10}",
                 maxlength="10",
                 inputmode="numeric",
-                required=True,
                 data_original=value,
                 title=t("batch.override_taric_help"),
                 form=form_id,
             ),
-            helper=t("batch.override_taric_help"),
+            Button(
+                I(cls="bi bi-check-lg"),
+                type="button",
+                cls="vibe-taric-icon-button vibe-taric-inline-save",
+                title="Save TARIC override",
+                aria_label="Save TARIC override",
+                onclick=save_onclick,
+            ),
+            Button(
+                I(cls="bi bi-x-lg"),
+                type="button",
+                cls="vibe-taric-icon-button vibe-taric-inline-cancel",
+                title=t("btn.cancel"),
+                aria_label=t("btn.cancel"),
+                onclick=cancel_onclick,
+            ),
+            cls="vibe-taric-edit-row",
         ),
+        id=editor_id,
+        cls="vibe-taric-inline-editor",
     )
 
 
@@ -1935,16 +1996,16 @@ def _manual_override_script(job_id: str, idx: int) -> object:
     if (!form || !button) return;
     const controls = Array.from(document.querySelectorAll('.vibe-override-input[form="{form_id}"]'));
 
+    function isDirty(input) {{
+        return String(input.value || '').trim() !== String(input.dataset.original || '').trim();
+    }}
+
     function validateTaric(input) {{
         if (!input) return true;
         const value = String(input.value || '').trim();
-        const valid = /^\\d{{10}}$/.test(value);
+        const valid = (!value && !isDirty(input)) || /^\\d{{10}}$/.test(value);
         input.setCustomValidity(valid ? '' : 'TARIC must be exactly 10 digits.');
         return valid;
-    }}
-
-    function isDirty(input) {{
-        return String(input.value || '').trim() !== String(input.dataset.original || '').trim();
     }}
 
     function syncSaveOverrideState() {{
@@ -2115,11 +2176,7 @@ def _ecj_references_from_item_data(item_data: dict[str, object]) -> list[str]:
     return references
 
 
-def _classification_workbench_panel(
-    item_data: dict[str, object],
-    *,
-    override_card: object | None = None,
-) -> object | None:
+def _classification_workbench_panel(item_data: dict[str, object]) -> object | None:
     """Render the declaration classification workbench summary."""
 
     workbench = _classification_workbench_data(item_data)
@@ -2240,12 +2297,6 @@ def _classification_workbench_panel(
                 )
             )
 
-    candidate_nodes: list[object] = []
-    for position, candidate_card in enumerate(candidate_cards):
-        candidate_nodes.append(candidate_card)
-        if position == 0 and override_card is not None:
-            candidate_nodes.append(override_card)
-
     legal_notes = _string_list(workbench.get("legal_notes"))
     bti_refs = _string_list(workbench.get("bti_references"))
     ecj_refs = _string_list(workbench.get("ecj_references"))
@@ -2283,11 +2334,10 @@ def _classification_workbench_panel(
             style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;",
         ),
         _confidence_explanation_panel(confidence_explanation),
-        Div(*candidate_nodes)
-        if candidate_nodes
+        Div(*candidate_cards)
+        if candidate_cards
         else Div(
             P("No candidate codes available.", style="font-size:13px; color:#64748B;"),
-            override_card,
         ),
         Div(
             Div("GIR reasoning", style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase;"),
@@ -2988,22 +3038,21 @@ def ItemDetailPanel(
         if default_open_section == "origin"
         else "classification"
     )
-    classification_override_card = _classification_override_card(override_form_id, taric_code)
-    classification_workbench_content = _classification_workbench_panel(
-        d,
-        override_card=classification_override_card,
-    )
+    classification_workbench_content = _classification_workbench_panel(d)
 
     classification_summary_card = Div(
         Div(
             Div("TARIC code", cls="vibe-review-field-label"),
-            Div(taric_code, cls="vibe-detail-taric-code"),
-            Div(taric_desc, cls="vibe-detail-subtitle mt-2") if taric_desc else None,
+            _classification_inline_taric_editor(
+                override_form_id,
+                job_id,
+                idx,
+                taric_code,
+            ),
             cls="vibe-detail-primary-code",
         )
         if taric_code != "N/A"
         else None,
-        classification_override_card if not classification_workbench_content else None,
         Div(
             Div("Additional TARIC code(s)", cls="vibe-review-field-label"),
             Div(

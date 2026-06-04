@@ -2252,9 +2252,9 @@ a.navbar-brand-custom {
 }
 
 .vibe-conf-low {
-    background: var(--vibe-error-surface) !important;
-    color: var(--vibe-error-text) !important;
-    border: 1px solid var(--vibe-error-border) !important;
+    background: #FEE2E2 !important;
+    color: #991B1B !important;
+    border: 1px solid #FECACA !important;
 }
 
 .vibe-critical-error-card {
@@ -4251,6 +4251,20 @@ button.vibe-collapsible-header {
 
 .vibe-detail-global-summary .vibe-detail-summary-card {
     border-bottom: 0 !important;
+    padding: 8px 16px !important;
+}
+
+.vibe-detail-global-summary .vibe-detail-summary-grid {
+    margin-top: 8px !important;
+    row-gap: 8px !important;
+}
+
+.vibe-detail-global-summary .vibe-detail-review-reason-list {
+    align-items: center !important;
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 4px !important;
+    justify-content: flex-end !important;
 }
 
 .vibe-detail-tab-nav {
@@ -4347,6 +4361,65 @@ button.vibe-collapsible-header {
 .vibe-batch-detail-panel input[name="taric_code"] {
     font-family: "JetBrains Mono", "SF Mono", monospace !important;
     letter-spacing: 0 !important;
+}
+
+.vibe-taric-inline-editor {
+    display: block !important;
+    width: 100% !important;
+}
+
+.vibe-taric-display-row,
+.vibe-taric-edit-row {
+    align-items: center !important;
+    display: flex !important;
+    gap: 8px !important;
+    min-width: 0 !important;
+}
+
+.vibe-taric-inline-editor:not(.is-editing) .vibe-taric-edit-row {
+    display: none !important;
+}
+
+.vibe-taric-inline-editor.is-editing .vibe-taric-display-row {
+    display: none !important;
+}
+
+.vibe-taric-inline-input {
+    flex: 1 1 auto !important;
+    font-size: 18px !important;
+    font-weight: 600 !important;
+    height: 40px !important;
+    min-width: 0 !important;
+}
+
+.vibe-taric-icon-button {
+    align-items: center !important;
+    background: transparent !important;
+    border: 1px solid transparent !important;
+    border-radius: 6px !important;
+    color: #64748B !important;
+    cursor: pointer !important;
+    display: inline-flex !important;
+    flex: 0 0 32px !important;
+    height: 32px !important;
+    justify-content: center !important;
+    padding: 0 !important;
+    width: 32px !important;
+}
+
+.vibe-taric-icon-button:hover,
+.vibe-taric-icon-button:focus-visible {
+    background: #EFF6FF !important;
+    border-color: #BFDBFE !important;
+    color: #2563EB !important;
+}
+
+.vibe-taric-inline-save {
+    color: #2563EB !important;
+}
+
+.vibe-taric-inline-cancel {
+    color: #64748B !important;
 }
 
 .vibe-classification-candidate-card {
