@@ -10,6 +10,7 @@ from fasthtml.core import to_xml
 import app.pages.batch.fasthtml_routes as batch_routes
 from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import (
+    BatchOriginControls,
     DocumentEvidencePanel,
     FileQueueItem,
     ItemDetailPanel,
@@ -18,6 +19,7 @@ from app.pages.batch.fasthtml_routes import (
     ProgressiveReviewTable,
     UploadGuidanceCard,
     WorkflowHeader,
+    _build_review_grid_script,
     render_batch_page,
 )
 from customs_assistant.batch.document_intelligence import (
@@ -198,6 +200,30 @@ def test_uploaded_file_rows_use_minimal_badges_and_typography() -> None:
     assert "border-radius: 6px !important;" in css
 
 
+def test_uploaded_file_delete_is_row_scoped_and_optimistic() -> None:
+    """Deleting one upload row should not repaint the full upload card."""
+
+    set_lang("en")
+    html = to_xml(
+        FileQueueItem(
+            {
+                "id": 99,
+                "filename": "inv_1.pdf",
+                "is_primary": False,
+                "size_bytes": 2048,
+                "source_type": "invoice",
+            }
+        )
+    )
+
+    assert 'id="file-item-99"' in html
+    assert 'hx-delete="/batch/file/99/delete"' in html
+    assert 'hx-target="#file-item-99"' in html
+    assert 'hx-swap="delete"' in html
+    assert "file-item-removing" in html
+    assert 'hx-target="#file-queue-container"' not in html
+
+
 def test_upload_context_and_primary_action_polish() -> None:
     """Bottom context controls should use design tokens and a directional CTA hover."""
 
@@ -212,6 +238,24 @@ def test_upload_context_and_primary_action_polish() -> None:
     assert "font-size: 12px !important;" in css
     assert ".vibe-btn-primary:hover i.bi-arrow-right" in css
     assert "transform: translateX(2px) !important;" in css
+
+
+def test_trade_direction_is_inherited_disabled_and_submitted() -> None:
+    """Trade direction should display session state without allowing edits."""
+
+    set_lang("en")
+    html = to_xml(BatchOriginControls(trade_direction="export"))
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert 'type="hidden" name="trade_direction" value="export"' in html
+    assert 'class="form-select vibe-inherited-control"' in html
+    assert "Inherited from session settings." in html
+    assert "selected" in html and 'value="export"' in html
+    assert ".vibe-inherited-control" in css
+    assert "opacity: 0.5 !important;" in css
+    assert "pointer-events: none !important;" in css
+    assert "cursor: not-allowed !important;" in css
+    assert ".vibe-inherited-helper" in css
 
 
 def test_ocr_verification_uses_scalable_document_select(monkeypatch) -> None:
@@ -248,6 +292,30 @@ def test_ocr_verification_uses_scalable_document_select(monkeypatch) -> None:
     assert "vibe-doc-evidence-origin-settings" not in html
     assert "batch-origin-controls" not in html
     assert "verification-review-panels" in html
+
+
+def test_ocr_verification_renders_main_invoice_required_warning(monkeypatch) -> None:
+    """The confirmation blocker should keep the reviewer in OCR verification."""
+
+    set_lang("en")
+    monkeypatch.setattr(
+        batch_routes,
+        "get_session_batch_files",
+        lambda _session_id: [{"id": 1, "filename": "freight.pdf", "is_primary": True}],
+    )
+
+    html = to_xml(
+        OcrVerificationPanel(
+            active_file_id=1,
+            extracted_text="Freight invoice",
+            session_id="main-invoice-warning",
+            warning_message="A main commercial invoice is required before batch classification.",
+        )
+    )
+
+    assert 'role="alert"' in html
+    assert "A main commercial invoice is required before batch classification." in html
+    assert "verification-container" in html
 
 
 def test_ocr_empty_goods_state_explains_unstructured_raw_text() -> None:
@@ -519,6 +587,31 @@ def test_ocr_totals_reconciliation_uses_design_system_typography() -> None:
     assert "vibe-doc-totals-value" not in mono_group
 
 
+def test_ocr_totals_difference_can_be_acknowledged() -> None:
+    """A totals mismatch should expose a reviewer escape hatch that persists."""
+
+    set_lang("en")
+    html = to_xml(
+        DocumentEvidencePanel(
+            "COMMERCIAL INVOICE\n"
+            "Currency CAD\n"
+            "Item: Ford Fusion 2017 accidented vehicle\n"
+            "Value: 2100.00 CAD\n"
+            "Invoice Total, CAD 2400.00\n",
+            filename="inv_1.pdf",
+        )
+    )
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert "vibe-doc-totals-reconciliation error" in html
+    assert "Difference found" in html
+    assert "Acknowledge difference" in html
+    assert 'name="field_totals_difference_acknowledged"' in html
+    assert "acknowledgeBatchTotalsDifference" in html
+    assert ".vibe-doc-totals-reconciliation.acknowledged" in css
+    assert ".vibe-doc-totals-ack-btn" in css
+
+
 def test_ocr_summary_seller_buyer_use_textareas() -> None:
     """Seller and buyer summary fields should preserve address visibility."""
 
@@ -668,8 +761,14 @@ def test_review_status_and_detail_actions_have_visible_states() -> None:
     assert "batch-review-queue-filters" not in html
     assert "batch-review-secondary-actions" in html
     assert "vibe-batch-detail-action-footer" in panel_html
-    assert "vibe-batch-action-outline" in panel_html
     assert "vibe-batch-action-approve" in panel_html
+    assert "Mark as Reviewed" not in panel_html
+    assert "vibe-domain-override-card" in panel_html
+    assert "vibe-save-override-btn" in panel_html
+    assert 'pattern="\\d{10}"' in panel_html
+    assert 'step="0.01"' in panel_html
+    assert 'name="origin_country"' in panel_html
+    assert "Save Changes" in panel_html
     assert 'aria-label="Close item details"' in panel_html
     assert "Method D - Deductive Value" in panel_html
     assert "UCC Article 74(2)(c)" in panel_html
@@ -682,13 +781,28 @@ def test_review_status_and_detail_actions_have_visible_states() -> None:
     assert "headerClass: 'batch-review-header-right'" in grid_source
     assert "headerName: i18n.status" in grid_source
     assert "batch-review-status-cell" in grid_source
+    assert "batch-review-status-stack" not in grid_source
+    assert "batch-review-status-reason" not in grid_source
+    assert "title=\"" in grid_source
     assert "batch-review-confidence" in grid_source
     assert "cellClass: 'cell-monospace'" in grid_source
-    assert "cellClass: 'cell-numeric'" in grid_source
+    assert "batch-review-description-inline" in grid_source
+    assert "batch-review-row-detail-icon" in grid_source
+    assert "bi bi-eye" in grid_source
+    assert "batch-review-native-checkbox" in grid_source
+    assert "checkboxSelection: true" not in grid_source
+    assert "headerCheckboxSelection: true" not in grid_source
+    assert "cell-numeric" in grid_source
+    assert "cellClass: 'cell-numeric batch-review-value-cell'" in grid_source
+    assert "cellClass: 'cell-numeric font-weight-semibold batch-review-duty-cell'" in grid_source
     assert "suppressRowClickSelection: true" in grid_source
+    assert "isRowSelectable:" not in grid_source
+    assert "window.closeBatchItemDetails" in grid_source
+    assert "event.key === 'Escape'" in grid_source
+    assert "window.updateBatchReviewRow" in grid_source
     assert "batch-review-active-row" in grid_source
     assert "window.refreshBatchReviewActiveRow" in grid_source
-    selection_section = grid_source.split("onSelectionChanged", 1)[1].split(
+    selection_section = grid_source.split("onSelectionChanged: function(event)", 1)[1].split(
         "onGridReady", 1
     )[0]
     assert "lastSelectedRowIdx = null" not in selection_section
@@ -697,9 +811,491 @@ def test_review_status_and_detail_actions_have_visible_states() -> None:
     assert ".ag-row.batch-review-active-row::before" in css
     assert "background-color: #EFF6FF !important;" in css
     assert "box-shadow: 0 -1px 2px 0 rgba(0, 0, 0, 0.05) !important;" in css
+    assert ".batch-review-secondary-actions" in css
+    assert ".batch-review-native-checkbox" in css
+    assert "accent-color: #2563EB !important;" in css
+    checkbox_disabled_rule = _css_rule(
+        css,
+        ".ag-grid-container .ag-theme-alpine .batch-review-native-checkbox:disabled",
+    )
+    assert "opacity: 0.5 !important;" in checkbox_disabled_rule
+    assert "outline: 1px solid #64748B !important;" in checkbox_disabled_rule
+    assert ".batch-review-row-detail-icon" in css
+    assert "color: #64748B !important;" in css
+    eye_rule = _css_rule(
+        css,
+        ".ag-grid-container .ag-theme-alpine .batch-review-row-detail-icon",
+    )
+    assert "margin-right: 8px !important;" in eye_rule
+    assert "opacity: 0 !important;" in eye_rule
+    assert ".ag-row:hover .batch-review-row-detail-icon" in css
+    assert "border-right: 1px solid #E2E8F0 !important;" in css
+    assert ".vibe-domain-override-card" in css
     assert ".vibe-detail-summary-label" in css and "font-size: 12px !important;" in css
+    assert "text-align: left !important;" in css
     assert ".vibe-detail-summary-value" in css and "font-size: 14px !important;" in css
     assert ".vibe-batch-detail-title" in css and "font-size: 16px !important;" in css
+    assert ".vibe-detail-taric-code" in css
+    assert "font-size: 18px !important;" in css
+
+
+def test_detail_review_actions_are_outside_warning_container() -> None:
+    """Accept and add-detail actions should live in the sticky footer."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Ford Fusion 2017 accidented vehicle",
+        taric_code="8703249090",
+        origin_country="",
+        invoice_value=2100.0,
+        currency="CAD",
+        status=ItemStatus.SUCCESS,
+        classification_confidence="medium",
+        clarification="Confirm whether the vehicle has a hybrid powertrain.",
+    )
+
+    panel_html = to_xml(ItemDetailPanel("detail-actions", 0, item))
+    summary_index = panel_html.index("review-decision-summary")
+    clarification_index = panel_html.index("vibe-batch-clarification-alert")
+    warning_block = panel_html.split("vibe-batch-clarification-alert", 1)[1].split(
+        "vibe-batch-detail-action-footer", 1
+    )[0]
+    footer_index = panel_html.index("vibe-batch-detail-action-footer")
+
+    assert footer_index > summary_index
+    assert footer_index > clarification_index
+    assert "vibe-batch-action-ghost" in panel_html
+    assert "vibe-save-override-btn" in panel_html
+    assert "vibe-batch-action-approve" in panel_html
+    assert "vibe-batch-clarification-actions" not in panel_html
+    assert "vibe-origin-review-actions" not in panel_html
+    assert "vibe-detail-review-actions" not in panel_html
+    assert "Accept as-is" not in warning_block
+    assert "Add Details" not in warning_block
+
+
+def test_item_detail_panel_uses_tabbed_domain_architecture() -> None:
+    """Batch side sheet should use chat-style domain tabs with contextual overrides."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Ford Fusion 2017 accidented vehicle",
+        taric_code="8703249090",
+        origin_country="",
+        invoice_value=2100.0,
+        currency="CAD",
+        status=ItemStatus.SUCCESS,
+        classification_confidence="medium",
+        clarification="Confirm whether this is a passenger vehicle or another goods type.",
+    )
+
+    panel_html = to_xml(ItemDetailPanel("tabbed-detail", 0, item, show_add_details=True))
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert "vibe-detail-persistent-header" in panel_html
+    assert "batch-review-workflow-chip batch-review-workflow-" in panel_html
+    assert "Ford Fusion 2017 accidented vehicle" in panel_html
+    assert "vibe-detail-tab-nav" in panel_html
+    assert 'role="tablist"' in panel_html
+    assert "Classification" in panel_html
+    assert "Origin" in panel_html
+    assert "Valuation" in panel_html
+    assert "vibe-detail-tab-panel-classification" in panel_html
+    assert "vibe-detail-tab-panel-origin" in panel_html
+    assert "vibe-detail-tab-panel-valuation" in panel_html
+    assert "vibe-detail-override-card" not in panel_html
+    assert "vibe-domain-override-classification" in panel_html
+    assert "vibe-domain-override-origin" in panel_html
+    assert "vibe-domain-override-valuation" in panel_html
+    classification_tab = panel_html.split("vibe-detail-tab-panel-classification", 1)[1].split(
+        "vibe-detail-tab-panel-origin",
+        1,
+    )[0]
+    origin_tab = panel_html.split("vibe-detail-tab-panel-origin", 1)[1].split(
+        "vibe-detail-tab-panel-valuation",
+        1,
+    )[0]
+    valuation_tab = panel_html.split("vibe-detail-tab-panel-valuation", 1)[1].split(
+        "vibe-batch-detail-action-footer",
+        1,
+    )[0]
+    assert 'name="taric_code"' in classification_tab
+    assert 'name="origin_country"' in origin_tab
+    assert 'name="invoice_value"' in valuation_tab
+    assert 'name="duty_amount"' in valuation_tab
+    assert "Cancel" in panel_html
+    assert "Save Changes" in panel_html
+    assert "Approve Item" in panel_html
+
+    header_rule = _css_rule(css, ".vibe-detail-persistent-header")
+    assert "background: #FFFFFF !important;" in header_rule
+    assert "border-bottom: 1px solid #E2E8F0 !important;" in header_rule
+    tab_nav_rule = _css_rule(css, ".vibe-detail-tab-nav")
+    assert "position: sticky !important;" in tab_nav_rule
+    assert "border-bottom: 1px solid #E2E8F0 !important;" in tab_nav_rule
+    footer_rule = _css_rule(css, ".vibe-batch-detail-action-footer")
+    assert "justify-content: space-between !important;" in footer_rule
+    assert "align-items: center !important;" in footer_rule
+    assert "padding: 16px !important;" in footer_rule
+    assert ".vibe-batch-action-ghost" in css
+    assert ".vibe-domain-override-card" in css
+
+
+def test_item_detail_panel_final_polish_contract() -> None:
+    """Side-sheet summary, overrides, citations, and codes should stay premium and scannable."""
+
+    set_lang("en")
+    item_data = {
+        "line_number": 1,
+        "description": "Ford Fusion 2017 accidented vehicle",
+        "taric_code": "8703239000",
+        "origin_country": "",
+        "invoice_value": 2100.0,
+        "currency": "CAD",
+        "status": "success",
+        "classification_confidence": "medium",
+        "classification_workbench": {
+            "confidence": "medium",
+            "confidence_explanation": {
+                "source": "model",
+                "calibrated_meaning": "**Medium confidence** because vehicle attributes need confirmation.",
+                "explanation": "Confirm **passenger vehicle design** before declaration approval.",
+            },
+            "candidates": [
+                {
+                    "rank": 1,
+                    "taric_code": "8703239000",
+                    "description": "Passenger vehicle with spark-ignition engine.",
+                    "source": "model_primary",
+                    "reasoning": "Primary suggestion based on vehicle description.",
+                    "selected": True,
+                },
+                {
+                    "rank": 2,
+                    "taric_code": "8704311000",
+                    "description": "Goods transport vehicle.",
+                    "source": "model_alternative",
+                    "reasoning": "Rejected because the item is designed for passengers, not goods.",
+                    "selected": False,
+                },
+            ],
+        },
+        "origin_citations": [
+            {
+                "title": "Origin citation",
+                "excerpt": "No preferential origin proof was declared on the invoice.",
+                "source_family": "origin_treaty",
+                "legal_weight": "document_evidence",
+            }
+        ],
+    }
+
+    panel_html = to_xml(ItemDetailPanel("final-polish", 0, item_data))
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert panel_html.index("review-decision-summary") < panel_html.index("vibe-detail-tab-nav")
+    classification_tab = panel_html.split("vibe-detail-tab-panel-classification", 1)[1].split(
+        "vibe-detail-tab-panel-origin",
+        1,
+    )[0]
+    assert "review-decision-summary" not in classification_tab
+    assert classification_tab.index("vibe-classification-candidate-card") < classification_tab.index(
+        "vibe-domain-override-classification"
+    )
+    assert 'name="taric_code"' in classification_tab
+    assert "vibe-classification-candidate-code taric-code" in classification_tab
+    assert "<strong>Medium confidence</strong>" in panel_html
+    assert "<strong>passenger vehicle design</strong>" in panel_html
+    assert "Pending - duty rate unavailable" in panel_html
+
+    taric_rule = _css_rule(css, ".vibe-batch-detail-panel .taric-code,")
+    assert "JetBrains Mono" in taric_rule
+    assert "SF Mono" in taric_rule
+    origin_citation_rule = _css_rule(
+        css,
+        ".vibe-batch-detail-panel .vibe-detail-tab-panel-origin .source-citation-card",
+    )
+    assert "border: 0 !important;" in origin_citation_rule
+    assert "border-bottom: 1px solid #E2E8F0 !important;" in origin_citation_rule
+    assert "border-radius: 0 !important;" in origin_citation_rule
+    valuation_value_rule = _css_rule(
+        css,
+        ".vibe-batch-detail-panel .vibe-detail-kv-row .vibe-detail-summary-value",
+    )
+    assert "text-align: right !important;" in valuation_value_rule
+    assert ".vibe-confidence-markdown-text strong" in css
+
+
+def test_review_layout_refinements_have_sticky_footer_and_stable_grid() -> None:
+    """Review grid and side-sheet controls should remain scanable under compression."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Ford Fusion 2017 accidented vehicle",
+        taric_code="8703249090",
+        origin_country="",
+        invoice_value=2100.0,
+        currency="CAD",
+        status=ItemStatus.SUCCESS,
+        classification_confidence="medium",
+        clarification="Confirm whether this is a passenger vehicle or another goods type.",
+    )
+
+    grid_source = _build_review_grid_script("layout-refinements", [item])
+    panel_html = to_xml(ItemDetailPanel("layout-refinements", 0, item, show_add_details=True))
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert "cellRenderer: NativeCheckboxRenderer" in grid_source
+    assert "headerComponent: NativeCheckboxHeader" in grid_source
+    assert "checkboxSelection: true" not in grid_source
+    assert "headerCheckboxSelection: true" not in grid_source
+    assert "minWidth: 128" in grid_source
+    assert "event.api.refreshCells({ columns: ['select'], force: true })" in grid_source
+    assert "window.reviewGridApi = params.api || window.reviewGridApi || null" in grid_source
+    assert ".ag-header-cell-text" in css
+    assert "white-space: nowrap !important;" in css
+    assert "text-overflow: ellipsis !important;" in css
+    assert ".vibe-batch-detail-action-footer" in css
+    footer_rule = _css_rule(css, ".vibe-batch-detail-action-footer")
+    assert "position: sticky !important;" in footer_rule
+    assert "bottom: 0 !important;" in footer_rule
+    assert "z-index: 10 !important;" in footer_rule
+    add_details_rule = _css_rule(css, ".vibe-batch-add-details-alert")
+    assert "background-color: #FFFFFF !important;" in add_details_rule
+    assert "border: 1px solid #E2E8F0 !important;" in add_details_rule
+    assert "background-color: #FEF9C3 !important;" not in add_details_rule
+    assert "vibe-batch-detail-action-footer" in panel_html
+    assert "hx-include=\"#add-details-form-layout-refinements-0\"" in panel_html
+    assert "hx-post=\"/batch/item/layout-refinements/0/override\"" in panel_html
+    assert panel_html.index("vibe-batch-detail-action-footer") > panel_html.index(
+        "vibe-batch-add-details-alert"
+    )
+    assert "vibe-batch-action-warning-primary" not in panel_html
+
+
+def test_detail_panel_progressive_disclosure_and_display_sanitization() -> None:
+    """Alternatives and review reasons should be compact and human-readable."""
+
+    set_lang("en")
+    item_data = {
+        "line_number": 1,
+        "description": "Ford Fusion 2017 accidented vehicle",
+        "taric_code": "8703249090",
+        "origin_country": "",
+        "invoice_value": 2100.0,
+        "currency": "CAD",
+        "status": "success",
+        "classification_confidence": "medium",
+        "missing_information": ["country_of_origin", "valuation_data"],
+        "alternatives": [
+            {
+                "code": "8704311000",
+                "description": "Motor vehicles for the transport of goods",
+                "reason_rejected": (
+                    "The model considered this goods-transport code because the invoice says "
+                    "vehicle for export, but rejected it because the description identifies a "
+                    "passenger Ford Fusion rather than a cargo vehicle with goods-transport design."
+                ),
+            }
+        ],
+    }
+
+    panel_html = to_xml(ItemDetailPanel("progressive-disclosure", 0, item_data))
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert "vibe-detail-review-reason-list" in panel_html
+    assert "vibe-detail-review-reason-pill" in panel_html
+    assert "Country of origin" in panel_html
+    assert "Valuation data" in panel_html
+    assert "country_of_origin" not in panel_html
+    assert "vibe-alt-reason-text" in panel_html
+    assert "vibe-alt-show-more" in panel_html
+    assert "Show more" in panel_html
+    assert "-webkit-line-clamp: 2 !important;" in css
+    assert ".vibe-alt-reason-text.is-expanded" in css
+
+
+def test_provisional_valuation_inputs_have_persistent_labels() -> None:
+    """Provisional valuation form should not rely on placeholders for meaning."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Ford Fusion 2017 accidented vehicle",
+        taric_code="8703249090",
+        invoice_value=2100.0,
+        currency="CAD",
+        status=ItemStatus.SUCCESS,
+        classification_confidence="high",
+    )
+
+    panel_html = to_xml(ItemDetailPanel("valuation-labels", 0, item))
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    for label in [
+        "Reason",
+        "Adjustment Type",
+        "Follow-up Date",
+        "Min Value",
+        "Max Value",
+        "Currency",
+        "Guarantee Required",
+        "Guarantee Amount",
+        "Supporting Evidence",
+    ]:
+        assert label in panel_html
+    assert "vibe-review-field-label" in panel_html
+    label_rule = _css_rule(css, ".vibe-review-field-label")
+    assert "font-size: 12px !important;" in label_rule
+    assert "font-weight: 500 !important;" in label_rule
+    assert "color: #64748B !important;" in label_rule
+    assert "text-transform: uppercase !important;" in label_rule
+    assert 'placeholder="Min value"' not in panel_html
+    assert 'placeholder="Currency"' not in panel_html
+    assert 'placeholder="Guarantee amount"' not in panel_html
+
+
+def test_progressive_review_table_processing_script_renders_progress_placeholders() -> None:
+    """Processing table script should keep JS placeholders out of Python f-string scope."""
+
+    set_lang("en")
+    job = BatchJob(
+        job_id="batch-processing",
+        status=JobStatus.PROCESSING,
+        total_items=4,
+        processed_items=1,
+        items=[
+            ProcessedLineItem(
+                line_number=1,
+                description="Ford Fusion 2017 Accidented Vehicle for Export",
+                invoice_value=2100.0,
+                currency="CAD",
+                status=ItemStatus.SUCCESS,
+            )
+        ],
+    )
+
+    html = to_xml(ProgressiveReviewTable("batch-processing", job))
+
+    assert "new EventSource(`/batch/stream/${jobId}`)" in html
+    assert ".replace('{processed}', processed)" in html
+    assert ".replace('{total}', total)" in html
+
+
+def test_pending_progressive_rows_render_processing_not_ready() -> None:
+    """Pending rows should not look ready while batch classification is still loading."""
+
+    set_lang("en")
+    pending_item = ProcessedLineItem(
+        line_number=1,
+        description="Ford Fusion 2017 Accidented Vehicle for Export",
+        invoice_value=2100.0,
+        currency="CAD",
+        status=ItemStatus.PENDING,
+    )
+
+    script = _build_review_grid_script("pending-status", [pending_item], is_progressive=True)
+    job = BatchJob(
+        job_id="pending-status",
+        status=JobStatus.PROCESSING,
+        total_items=1,
+        processed_items=0,
+        items=[pending_item],
+    )
+    html = to_xml(ProgressiveReviewTable("pending-status", job))
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    assert '"workflow_key": "processing"' in script
+    assert '"workflow_label": "Processing"' in script
+    assert '"approval_blocked": true' in script
+    assert '"review_reason_summary": "Processing"' in script
+    assert '"workflow_key": "ready"' not in script
+    assert "workflow_processing" in html
+    assert "processingItemStatus(item)" in html
+    assert ".batch-review-workflow-processing" in css
+    assert "background: #F1F5F9 !important;" in css
+    assert "color: #64748B !important;" in css
+
+
+def test_review_values_preserve_invoice_currency_and_eur_duty() -> None:
+    """Invoice values display source currency while customs amounts stay EUR."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Артикул 1",
+        taric_code="0805900020",
+        origin_country="TR",
+        invoice_value=2340.0,
+        currency="BGN",
+        customs_value=1196.42,
+        duty_amount=28.08,
+        status=ItemStatus.SUCCESS,
+        classification_confidence="medium",
+    )
+
+    script = _build_review_grid_script("currency-display", [item])
+    panel_html = to_xml(ItemDetailPanel("currency-display", 0, item))
+
+    assert "2,340.00 BGN" in script
+    assert "\\u20ac 28.08" in script
+    assert "2,340.00 BGN" in panel_html
+    assert "€ 1,196.42" in panel_html
+    assert "€ 28.08" in panel_html
+
+
+def test_numeric_grid_cells_preserve_ag_grid_column_widths() -> None:
+    """Numeric cells must not override AG Grid inline widths and overlap columns."""
+
+    set_lang("en")
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Ford Fusion 2017 Accidented Vehicle for Export",
+        taric_code="8703239000",
+        invoice_value=2100.0,
+        currency="CAD",
+        duty_amount=0.0,
+        status=ItemStatus.SUCCESS,
+        classification_confidence="medium",
+    )
+
+    grid_source = _build_review_grid_script("numeric-widths", [item])
+    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
+
+    value_column = grid_source.split("field: 'invoice_value_display'", 1)[1].split(
+        "field: 'duty_amount_display'",
+        1,
+    )[0]
+    duty_column = grid_source.split("field: 'duty_amount_display'", 1)[1].split(
+        "const rowData",
+        1,
+    )[0]
+    numeric_cell_rule = _css_rule(
+        css,
+        ".ag-grid-container .ag-theme-alpine .ag-cell.cell-numeric {",
+    )
+    numeric_value_rule = _css_rule(
+        css,
+        ".ag-grid-container .ag-theme-alpine .ag-cell.cell-numeric .ag-cell-value",
+    )
+
+    assert "2,100.00 CAD" in grid_source
+    assert "minWidth: 160" in value_column
+    assert "minWidth: 128" in duty_column
+    assert "autoSizeFinancialColumns" in grid_source
+    assert "api.autoSizeColumns(['invoice_value_display', 'duty_amount_display'], false)" in grid_source
+    assert "onFirstDataRendered: function(params)" in grid_source
+    assert "width: 100%" not in numeric_cell_rule
+    assert "width: 100% !important;" in numeric_value_rule
+    assert "text-overflow: ellipsis !important;" in numeric_value_rule
+    numeric_padding_rule = _css_rule(
+        css,
+        ".ag-grid-container .ag-theme-alpine .ag-cell.batch-review-value-cell {",
+    )
+    assert "padding-right: 16px !important;" in numeric_padding_rule
 
 
 def test_batch_css_enforces_design_system_tokens() -> None:
@@ -709,12 +1305,42 @@ def test_batch_css_enforces_design_system_tokens() -> None:
 
     assert ".vibe-upload-guidance-card" in css
     assert ".batch-review-secondary-menu-btn" in css and "border-radius: 6px !important;" in css
+    assert ".vibe-approve-selected-btn" in css and "height: 36px;" in css
+    approve_rule = _css_rule(css, ".vibe-approve-selected-btn,")
+    assert "background: #2563EB !important;" in approve_rule
+    assert "border: 1px solid #2563EB !important;" in approve_rule
+    assert "color: #FFFFFF !important;" in approve_rule
+    approve_icon_rule = _css_rule(css, ".vibe-approve-selected-btn i")
+    assert "align-items: center;" in approve_icon_rule
+    assert "transform: translateY(1px);" in approve_icon_rule
+    approve_disabled_rule = _css_rule(css, ".vibe-approve-selected-btn:disabled")
+    assert "background: #2563EB !important;" in approve_disabled_rule
+    assert "color: #FFFFFF !important;" in approve_disabled_rule
+    assert "opacity: 1 !important;" in approve_disabled_rule
+    assert ".batch-review-secondary-menu-btn" in css and "height: 36px !important;" in css
+    summary_actions_rule = _css_rule(css, ".summary-bar-right .vibe-approve-selected-btn")
+    assert "align-self: center !important;" in summary_actions_rule
+    assert "vertical-align: middle !important;" in summary_actions_rule
+    summary_right_rule = _css_rule(css, ".summary-bar-right")
+    assert "min-height: 36px !important;" in summary_right_rule
+    numeric_border_rule = _css_rule(
+        css,
+        ".ag-grid-container .ag-theme-alpine .ag-header-cell.batch-review-header-right",
+    )
+    assert "border-right: 1px solid #E2E8F0 !important;" in numeric_border_rule
+    assert "padding-right: 16px !important;" in numeric_border_rule
     assert ".batch-review-secondary-menu-btn:focus-visible" in css
     assert "box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25) !important;" in css
-    assert ".batch-review-status-reason" in css and "font-size: 12px !important;" in css
+    assert ".batch-review-status-reason" not in css
     assert ".batch-review-confidence-dot" in css
     assert ".vibe-batch-action-btn" in css and "border-radius: 6px !important;" in css
     assert ".vibe-batch-reviewed-badge" in css and "background: #DCFCE7 !important;" in css
+    assert ".batch-review-workflow-reviewed" not in css
+    assert ".batch-review-workflow-processing" in css and "background: #F1F5F9 !important;" in css
+    assert ".batch-review-workflow-blocked" in css and "background: #FEF9C3 !important;" in css
+    assert ".batch-review-workflow-blocked" in css and "color: #854D0E !important;" in css
+    assert ".batch-review-workflow-needs_review" in css and "background: #FEF9C3 !important;" in css
+    assert ".batch-review-workflow-approved" in css and "background: #DBEAFE !important;" in css
     assert ".vibe-ocr-warning-accordion" in css and "background: #FEF9C3 !important;" in css
     assert ".vibe-batch-detail-panel .vibe-accordion-item" in css
     assert ".ag-grid-container .ag-theme-alpine .ag-header-cell-text" in css

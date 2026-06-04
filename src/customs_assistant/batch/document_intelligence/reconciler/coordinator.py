@@ -669,7 +669,11 @@ class DocumentReconciler(
         for conflict in declaration_facts.conflicts:
             if conflict not in conflicts:
                 conflicts.append(conflict)
-        document_links = self._build_document_links(document_records, primary_record)
+        document_links = self._build_document_links(
+            document_records,
+            primary_record,
+            child_bundles,
+        )
 
         if primary_record is None and merged_goods and "commercial_invoice_value" not in missing_information:
             missing_information.append("commercial_invoice_value")

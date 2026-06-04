@@ -157,7 +157,7 @@ class BatchClassifier:
             for spec in (sup.material_specs or []):
                 prod = (spec.get("product") or "").lower()
                 desc_lower = (item.description or "").lower()
-                if prod in desc_lower or desc_lower in prod or len(sup.material_specs) == 1:
+                if prod and (prod in desc_lower or desc_lower in prod):
                     item_context_parts.append(f"Material: {spec.get('material', '')}")
             for note in (sup.intended_use_notes or []):
                 item_context_parts.append(f"Intended use: {note}")
@@ -293,7 +293,7 @@ class BatchClassifier:
         logger.debug(
             f"Item {item.line_number} -> Batch origin: "
             f"trade_direction={job.trade_direction}, hs_code={hs_code}, "
-            f"partner_country={ocr_fields.country_of_dispatch or ocr_fields.seller_country}, "
+            f"partner_country={ocr_fields.claimed_origin_country or ocr_fields.manufacturer_country or ''}, "
             f"proof_type={ocr_fields.proof_type_detected}"
         )
 
@@ -321,7 +321,9 @@ class BatchClassifier:
         # Map OriginFlowResult to ProcessedLineItem fields
         item.origin_flow_status = flow_result.status
         item.origin_country = item.origin_country or (
-            ocr_fields.country_of_dispatch or ocr_fields.seller_country or ""
+            ocr_fields.claimed_origin_country
+            or ocr_fields.manufacturer_country
+            or ""
         )
         for missing_field in batch_result.missing_information:
             if missing_field not in item.missing_information:

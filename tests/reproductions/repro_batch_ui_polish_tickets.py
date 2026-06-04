@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT_DIR / "src"))
 import app.pages.batch.fasthtml_routes as batch_routes
 from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import (
+    BatchOriginControls,
     DocumentEvidencePanel,
     FileQueueItem,
     ItemDetailPanel,
@@ -198,11 +199,21 @@ def _batch_file_list_contract() -> None:
     assert ".file-delete-btn:hover" in css
     assert "background-color: #F1F5F9 !important;" in css
     assert "border-radius: 6px !important;" in css
+    assert 'hx-target="#file-item-99"' in html
+    assert 'hx-swap="delete"' in html
+    assert "file-item-removing" in html
 
 
 def _batch_context_and_primary_action_contract() -> None:
+    html = to_xml(BatchOriginControls(trade_direction="export"))
     css = CUSTOM_CSS.read_text(encoding="utf-8")
 
+    assert 'type="hidden" name="trade_direction" value="export"' in html
+    assert "Inherited from session settings." in html
+    assert ".vibe-inherited-control" in css
+    assert "opacity: 0.5 !important;" in css
+    assert "pointer-events: none !important;" in css
+    assert "cursor: not-allowed !important;" in css
     assert ".upload-context-textarea" in css
     assert "border: 1px solid #E2E8F0 !important;" in css
     assert "border-radius: 6px !important;" in css
@@ -386,9 +397,11 @@ def _review_detail_contract() -> None:
     assert "headerClass: 'batch-review-header-right'" in grid_source
     assert "headerName: i18n.status" in grid_source
     assert "batch-review-status-cell" in grid_source
+    assert "batch-review-status-stack" not in grid_source
+    assert "batch-review-status-reason" not in grid_source
     assert "batch-review-confidence" in grid_source
     assert "cellClass: 'cell-monospace'" in grid_source
-    assert "cellClass: 'cell-numeric'" in grid_source
+    assert "cell-numeric" in grid_source
     assert "suppressRowClickSelection: true" in grid_source
     assert "batch-review-active-row" in grid_source
     assert "window.refreshBatchReviewActiveRow" in grid_source
@@ -404,6 +417,7 @@ def _review_detail_contract() -> None:
     assert ".vibe-detail-summary-label" in css and "font-size: 12px !important;" in css
     assert ".vibe-detail-summary-value" in css and "font-size: 14px !important;" in css
     assert ".vibe-batch-detail-title" in css and "font-size: 16px !important;" in css
+    assert ".vibe-detail-taric-code" in css and "font-size: 18px !important;" in css
 
 
 def _css_design_contract() -> None:
@@ -415,7 +429,7 @@ def _css_design_contract() -> None:
     assert "border-radius: 6px !important;" in css
     assert ".batch-review-secondary-menu-btn:focus-visible" in css
     assert "box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25) !important;" in css
-    assert ".batch-review-status-reason" in css
+    assert ".batch-review-status-reason" not in css
     assert "font-size: 12px !important;" in css
     assert ".batch-review-confidence-dot" in css
     assert ".vibe-batch-action-btn" in css

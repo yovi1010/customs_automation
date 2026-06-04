@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 from fasthtml.core import to_xml
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT_DIR))
+sys.path.insert(0, str(ROOT_DIR / "src"))
 
 from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import ItemDetailPanel, ProgressiveReviewTable
 from customs_assistant.batch.models import BatchJob, ItemStatus, JobStatus, ProcessedLineItem
 from customs_assistant.core.models import ConfidenceLevel
-
-ROOT_DIR = Path(__file__).resolve().parents[2]
 
 
 def _origin_review_json() -> str:
@@ -41,6 +44,7 @@ def _detail_item() -> dict[str, object]:
         "classification_candidate_confirmed": True,
         "clarification": _origin_review_json(),
         "invoice_value": 2.1,
+        "currency": "EUR",
         "duty_rate": 0.0,
         "duty_amount": 0.0,
         "origin_country": "",
@@ -85,7 +89,7 @@ def _detail_item() -> dict[str, object]:
 
 
 def test_ticket_2_origin_json_renders_as_structured_card() -> None:
-    """Raw origin JSON should become readable copy with anchored actions."""
+    """Raw origin JSON should become readable copy without embedded actions."""
 
     set_lang("en")
     html = to_xml(ItemDetailPanel("side-sheet", 0, _detail_item()))
@@ -100,8 +104,11 @@ def test_ticket_2_origin_json_renders_as_structured_card() -> None:
     assert "Next Steps:" in html
     assert "Attach proof before final declaration." in html
     assert "vibe-origin-review-card" in html
-    assert "vibe-origin-review-actions" in html
-    assert html.index("vibe-origin-review-actions") > html.index("Attach proof before final declaration.")
+    assert "vibe-origin-review-actions" not in html
+    assert "vibe-detail-review-actions" not in html
+    assert "vibe-save-override-btn" in html
+    assert "vibe-batch-action-approve" in html
+    assert html.index("vibe-batch-detail-action-footer") > html.index("vibe-origin-review-card")
 
 
 def test_ticket_3_decision_summary_uses_aligned_grid_typography() -> None:
@@ -114,11 +121,11 @@ def test_ticket_3_decision_summary_uses_aligned_grid_typography() -> None:
     assert "vibe-detail-summary-grid" in html
     assert "vibe-detail-summary-row" not in html
     assert ">—<" in html
-    assert "€ 2.1" in html
+    assert "2.10 EUR" in html
     assert ".vibe-detail-summary-grid" in css
     assert "grid-template-columns: max-content minmax(0, 1fr)" in css
     assert ".vibe-detail-summary-label" in css
-    assert "text-align: right !important;" in css
+    assert "text-align: left !important;" in css
     assert ".vibe-detail-summary-value" in css
     assert "color: #0F172A !important;" in css
     assert "font-family: \"JetBrains Mono\"" in css

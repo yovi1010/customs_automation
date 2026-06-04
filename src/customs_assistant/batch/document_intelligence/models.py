@@ -47,6 +47,32 @@ class DocumentRole(StrEnum):
     UNKNOWN = "unknown"
 
 
+class DocumentLinkApplicability(StrEnum):
+    """Whether a document can support the primary commercial invoice."""
+
+    LINKED = "linked"
+    UNLINKED = "unlinked"
+    NEEDS_REVIEW = "needs_review"
+
+
+class DocumentLinkScope(StrEnum):
+    """Scope where a supporting document applies."""
+
+    SHIPMENT = "shipment"
+    ITEM = "item"
+    UNKNOWN = "unknown"
+
+
+class DocumentEvidenceUse(StrEnum):
+    """Customs workflows allowed to consume a linked supporting document."""
+
+    CLASSIFICATION = "classification"
+    ORIGIN = "origin"
+    VALUATION = "valuation"
+    TRANSPORT = "transport"
+    REVIEW_ONLY = "review_only"
+
+
 class ExtractionProfile(StrEnum):
     """Recommended document-specific extraction workflow."""
 
@@ -220,6 +246,12 @@ class DocumentLink(BaseModel):
         relation: Relationship label.
         confidence: Link confidence.
         evidence: Source evidence supporting the link.
+        applicability: Whether the source document may be used as evidence for
+            the target document.
+        scope: Whether the relationship applies to the whole shipment or a
+            particular item.
+        usable_for: Domain workflows allowed to consume the evidence.
+        exclusion_reasons: Reviewer-facing reasons the document was not used.
     """
 
     source_filename: str
@@ -227,6 +259,10 @@ class DocumentLink(BaseModel):
     relation: str
     confidence: float = Field(default=0.7, ge=0.0, le=1.0)
     evidence: list[EvidenceProvenance] = Field(default_factory=list)
+    applicability: DocumentLinkApplicability = DocumentLinkApplicability.LINKED
+    scope: DocumentLinkScope = DocumentLinkScope.SHIPMENT
+    usable_for: list[DocumentEvidenceUse] = Field(default_factory=list)
+    exclusion_reasons: list[str] = Field(default_factory=list)
 
 
 class DocumentRecord(BaseModel):
@@ -1151,6 +1187,39 @@ class DocumentBundle(BaseModel):
     conflicts: list[EvidenceConflict] = Field(default_factory=list)
     confirmation_requests: list[ConfirmationRequest] = Field(default_factory=list)
 
+    def primary_extraction_candidates(self) -> list[GoodsLineCandidate]:
+        """Return goods candidates that are authoritative for declaration rows.
+
+        Returns:
+            Goods candidates from the selected primary goods document when one is
+            available; otherwise all shipment-level candidates so single
+            support-document fallback review remains possible.
+        """
+
+        source_candidates = self.merged_goods_candidates or self.goods_candidates
+        if not self.primary_goods_document:
+            return list(source_candidates)
+
+        primary_candidates = [
+            candidate
+            for candidate in source_candidates
+            if any(
+                provenance.source_document == self.primary_goods_document
+                for provenance in candidate.provenance
+            )
+        ]
+        if primary_candidates:
+            return primary_candidates
+
+        return [
+            candidate
+            for candidate in self.goods_candidates
+            if any(
+                provenance.source_document == self.primary_goods_document
+                for provenance in candidate.provenance
+            )
+        ]
+
     def extraction_items(self) -> list[dict[str, object]]:
         """Convert goods candidates to legacy extraction item dictionaries.
 
@@ -1159,7 +1228,7 @@ class DocumentBundle(BaseModel):
         """
 
         items: list[dict[str, object]] = []
-        source_candidates = self.merged_goods_candidates or self.goods_candidates
+        source_candidates = self.primary_extraction_candidates()
         for candidate in source_candidates:
             items.append(
                 {
@@ -1183,12 +1252,91 @@ class DocumentBundle(BaseModel):
             customs_assistant.batch.origin.build_ocr_fields_from_context().
         """
 
+        return self._origin_supporting_context_for_sources(None)
+
+    def origin_supporting_context_for_primary(self) -> dict[str, object]:
+        """Return origin context limited to primary-linked evidence.
+
+        Returns:
+            Dictionary accepted by the batch origin bridge. When no primary
+            commercial invoice is known, falls back to the full context so
+            single-document review behavior is preserved.
+        """
+
+        if not self.primary_goods_document:
+            return self.origin_supporting_context()
+        source_documents = {
+            self.primary_goods_document,
+            *self.linked_supporting_documents(DocumentEvidenceUse.ORIGIN),
+            *self.linked_supporting_documents(DocumentEvidenceUse.TRANSPORT),
+        }
+        context = self._origin_supporting_context_for_sources(source_documents)
+        excluded_notes = self.excluded_supporting_document_notes()
+        if excluded_notes:
+            context["excluded_supporting_documents"] = excluded_notes
+        return context
+
+    def linked_supporting_documents(
+        self,
+        usable_for: DocumentEvidenceUse | None = None,
+    ) -> list[str]:
+        """Return linked supporting document names for optional workflow use.
+
+        Args:
+            usable_for: Optional workflow filter.
+
+        Returns:
+            File names for supporting documents linked to the primary goods
+            document and usable by the requested workflow.
+        """
+
+        if not self.primary_goods_document:
+            return list(self.supporting_documents)
+        documents: list[str] = []
+        for link in self.document_links:
+            if link.target_filename != self.primary_goods_document:
+                continue
+            if link.applicability != DocumentLinkApplicability.LINKED:
+                continue
+            if usable_for is not None and usable_for not in link.usable_for:
+                continue
+            if link.source_filename not in documents:
+                documents.append(link.source_filename)
+        return documents
+
+    def excluded_supporting_document_notes(self) -> list[str]:
+        """Return reviewer-facing notes for excluded support documents.
+
+        Returns:
+            Short notes explaining why uploaded documents were not consumed by
+            classification, origin, or valuation.
+        """
+
+        notes: list[str] = []
+        for link in self.document_links:
+            if link.applicability == DocumentLinkApplicability.LINKED:
+                continue
+            reason = (
+                "; ".join(link.exclusion_reasons)
+                or "no shared shipment reference with the primary commercial invoice"
+            )
+            notes.append(f"{link.source_filename} was not applied: {reason}.")
+        return notes
+
+    def _origin_supporting_context_for_sources(
+        self,
+        source_documents: set[str] | None,
+    ) -> dict[str, object]:
+        """Build origin context from evidence filtered by source document."""
+
         context: dict[str, object] = {}
         origin_facts = self.origin_evidence
         origin_evidence: list[str] = []
         origin_citations: list[str] = []
 
         def add_fact_evidence(label: str, fact: EvidenceFact | None) -> None:
+            if not self._fact_has_allowed_source(fact, source_documents):
+                return
             value = self._fact_value_text(fact)
             if not value:
                 return
@@ -1200,19 +1348,28 @@ class DocumentBundle(BaseModel):
                 origin_citations.append(citation)
 
         claimed_origin = self._fact_value_text(origin_facts.claimed_origin)
-        if claimed_origin:
+        if claimed_origin and self._fact_has_allowed_source(
+            origin_facts.claimed_origin,
+            source_documents,
+        ):
             context["claimed_origin_country"] = claimed_origin
             context["country_of_origin"] = claimed_origin
             add_fact_evidence("Claimed origin country", origin_facts.claimed_origin)
 
         dispatch_country = self._fact_value_text(origin_facts.dispatch_country)
-        if dispatch_country:
+        if dispatch_country and self._fact_has_allowed_source(
+            origin_facts.dispatch_country,
+            source_documents,
+        ):
             context["country_of_dispatch"] = dispatch_country
             context["dispatch_country"] = dispatch_country
             add_fact_evidence("Country of dispatch", origin_facts.dispatch_country)
 
         proof_type = self._fact_value_text(origin_facts.proof_type)
-        if proof_type:
+        if proof_type and self._fact_has_allowed_source(
+            origin_facts.proof_type,
+            source_documents,
+        ):
             certificate: dict[str, object] = {"cert_type": proof_type}
             details = self._fact_excerpt(origin_facts.proof_type)
             citation = self._fact_citation(origin_facts.proof_type)
@@ -1224,7 +1381,10 @@ class DocumentBundle(BaseModel):
             add_fact_evidence("Proof of origin", origin_facts.proof_type)
 
         supplier_declaration = self._fact_value_text(origin_facts.supplier_declaration)
-        if supplier_declaration:
+        if supplier_declaration and self._fact_has_allowed_source(
+            origin_facts.supplier_declaration,
+            source_documents,
+        ):
             context["supplier_declarations"] = [supplier_declaration]
             add_fact_evidence(
                 "Supplier declaration",
@@ -1234,6 +1394,8 @@ class DocumentBundle(BaseModel):
         bom_components: list[object] = []
         input_hs_codes: list[str] = []
         for fact in origin_facts.bom_facts:
+            if not self._fact_has_allowed_source(fact, source_documents):
+                continue
             component: object
             if isinstance(fact.value, dict):
                 component_dict = dict(fact.value)
@@ -1256,6 +1418,8 @@ class DocumentBundle(BaseModel):
 
         direct_transport_evidence: list[str] = []
         for fact in self.transport_evidence.direct_transport_hints:
+            if not self._fact_has_allowed_source(fact, source_documents):
+                continue
             value = self._fact_value_text(fact)
             if value and value not in direct_transport_evidence:
                 direct_transport_evidence.append(value)
@@ -1267,8 +1431,18 @@ class DocumentBundle(BaseModel):
             context["direct_transport_evidence"] = direct_transport_evidence
 
         route_parts = [
-            self._fact_value_text(self.transport_evidence.route_from),
-            self._fact_value_text(self.transport_evidence.route_to),
+            self._fact_value_text(self.transport_evidence.route_from)
+            if self._fact_has_allowed_source(
+                self.transport_evidence.route_from,
+                source_documents,
+            )
+            else None,
+            self._fact_value_text(self.transport_evidence.route_to)
+            if self._fact_has_allowed_source(
+                self.transport_evidence.route_to,
+                source_documents,
+            )
+            else None,
         ]
         route = " -> ".join(part for part in route_parts if part)
         if route:
@@ -1285,6 +1459,24 @@ class DocumentBundle(BaseModel):
                 [*origin_evidence, *direct_transport_evidence]
             )[:3000]
         return context
+
+    @staticmethod
+    def _fact_has_allowed_source(
+        fact: EvidenceFact | None,
+        source_documents: set[str] | None,
+    ) -> bool:
+        """Return whether a fact belongs to one of the allowed sources."""
+
+        if source_documents is None:
+            return True
+        if fact is None:
+            return False
+        if not fact.provenance:
+            return False
+        return any(
+            provenance.source_document in source_documents
+            for provenance in fact.provenance
+        )
 
     @staticmethod
     def _fact_value_text(fact: EvidenceFact | None) -> str | None:

@@ -777,6 +777,7 @@ class GoodsExtractorMixin:
                 source_type=source_type,
                 currency=currency,
                 has_unit_price=has_unit_price,
+                header=header,
                 table_id=table.table_id,
             )
             if candidate is not None:
@@ -795,6 +796,7 @@ class GoodsExtractorMixin:
         source_type: str,
         currency: str,
         has_unit_price: bool,
+        header: str,
         table_id: str,
     ) -> GoodsLineCandidate | None:
         """Build one goods candidate from a plain OCR table row."""
@@ -802,6 +804,18 @@ class GoodsExtractorMixin:
         text = row.excerpt.strip()
         if not text or self._non_goods_description(text):
             return None
+        flat_bg_candidate = self._candidate_from_bulgarian_plain_invoice_row(
+            text,
+            header=header,
+            document_type=document_type,
+            filename=filename,
+            source_type=source_type,
+            currency=currency,
+            row=row,
+            table_id=table_id,
+        )
+        if flat_bg_candidate is not None:
+            return flat_bg_candidate
         vehicle = self._vehicle_goods_candidate_from_line(text)
         if vehicle is not None:
             description, value = vehicle
@@ -854,6 +868,90 @@ class GoodsExtractorMixin:
             excerpt=row.excerpt,
             line_number=row.line_number or row.row_number or 1,
             confidence=0.78 if document_type == DocumentType.COMMERCIAL_INVOICE else 0.72,
+            table_id=table_id,
+        )
+
+    def _candidate_from_bulgarian_plain_invoice_row(
+        self,
+        text: str,
+        *,
+        header: str,
+        document_type: DocumentType,
+        filename: str,
+        source_type: str,
+        currency: str,
+        row: OcrTableRow,
+        table_id: str,
+    ) -> GoodsLineCandidate | None:
+        """Build a candidate from a flattened Bulgarian invoice table row."""
+
+        header_text = re.sub(r"\s+", " ", header.casefold())
+        if not all(
+            token in header_text
+            for token in ("наименование", "кол", "цена", "стойност")
+        ):
+            return None
+
+        amount = r"\d+(?:[.,]\d+)?"
+        base = (
+            r"^\s*\d+\s+\S+\s+"
+            r"(?P<description>.+?)\s+"
+            r"(?P<unit>[^\W\d_]+)\s+"
+            rf"(?P<quantity>{amount})\s+"
+            rf"(?P<unit_price>{amount})\s+"
+        )
+        patterns = (
+            re.compile(
+                base
+                + rf"(?P<discount_percent>{amount})\s+"
+                + rf"(?P<discount_value>{amount})\s+"
+                + rf"(?P<line_value>{amount})\s+"
+                + rf"(?P<vat_percent>{amount})\s+"
+                + rf"(?P<vat_value>{amount})\s+"
+                + rf"(?P<gross_value>{amount})(?:\s+[A-Z]{{3}})?\s*$",
+                re.IGNORECASE,
+            ),
+            re.compile(
+                base
+                + rf"(?P<line_value>{amount})\s+"
+                + rf"(?P<vat_percent>{amount})\s+"
+                + rf"(?P<vat_value>{amount})\s+"
+                + rf"(?P<gross_value>{amount})(?:\s+[A-Z]{{3}})?\s*$",
+                re.IGNORECASE,
+            ),
+        )
+
+        match: re.Match[str] | None = None
+        for pattern in patterns:
+            match = pattern.match(text)
+            if match is not None:
+                break
+        if match is None:
+            return None
+
+        description = self._clean_product_description(match.group("description"))
+        if description is None or self._non_goods_description(description):
+            return None
+        quantity = self._parse_decimal_amount(match.group("quantity"))
+        value = self._parse_decimal_amount(match.group("line_value"))
+        if value is None and quantity is not None:
+            unit_price = self._parse_decimal_amount(match.group("unit_price"))
+            value = unit_price * quantity if unit_price is not None else None
+        if value is None:
+            return None
+
+        return self._build_goods_candidate(
+            description=description,
+            value=value,
+            quantity=quantity,
+            unit=match.group("unit"),
+            currency=self._currency_from_text(text) or currency,
+            document_type=document_type,
+            filename=filename,
+            source_type=source_type,
+            excerpt=row.excerpt,
+            line_number=row.line_number or row.row_number or 1,
+            confidence=0.82 if document_type == DocumentType.COMMERCIAL_INVOICE else 0.72,
             table_id=table_id,
         )
 
@@ -1074,6 +1172,12 @@ class GoodsExtractorMixin:
             "terms",
             "container",
             "tax",
+            "стойност на сделката",
+            "сума за плащане",
+            "данъчна основа",
+            "ддс",
+            "словом",
+            "общо",
         )
         return any(term in lowered for term in blocked_terms)
 

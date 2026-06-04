@@ -67,7 +67,9 @@ def test_ticket_1_batch_results_workspace_is_decluttered() -> None:
     assert '"status": t("batch.status_header").upper()' in source
     assert "headerName: i18n.status" in source
     assert "batch-review-status-cell" in source
-    assert "batch-review-status-reason" in source
+    assert "batch-review-status-reason" not in source
+    assert "batch-review-status-stack" not in source
+    assert "title=\"" in source
     assert "headerName: i18n.review_reason" not in source
     assert "headerName: i18n.owner" not in source
     assert "field: 'assigned_owner'" not in source
@@ -75,4 +77,4 @@ def test_ticket_1_batch_results_workspace_is_decluttered() -> None:
     assert "conf-badge" not in source
     assert "batch-review-confidence" in source
     assert ".batch-review-confidence-dot" in css
-    assert ".batch-review-status-reason" in css
+    assert ".batch-review-status-reason" not in css

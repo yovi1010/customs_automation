@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -26,10 +27,9 @@ class ReviewQueueIssue(StrEnum):
 class ReviewQueueApprovalStatus(StrEnum):
     """Derived approval states used by batch queue filters."""
 
-    ALL = "all"
-    PENDING = "pending"
     BLOCKED = "blocked"
-    REVIEWED = "reviewed"
+    NEEDS_REVIEW = "needs_review"
+    READY = "ready"
     APPROVED = "approved"
 
 
@@ -52,7 +52,7 @@ class BatchReviewQueueFilters(BaseModel):
 
     issue: ReviewQueueIssue = ReviewQueueIssue.ALL
     assigned_owner: str | None = None
-    approval_status: ReviewQueueApprovalStatus = ReviewQueueApprovalStatus.ALL
+    approval_status: ReviewQueueApprovalStatus | Literal["all"] = "all"
 
 
 class BatchReviewQueueRow(BaseModel):
@@ -80,7 +80,7 @@ class BatchReviewQueueRow(BaseModel):
     line_number: int | None = None
     description: str = ""
     assigned_owner: str | None = None
-    approval_status: ReviewQueueApprovalStatus = ReviewQueueApprovalStatus.PENDING
+    approval_status: ReviewQueueApprovalStatus = ReviewQueueApprovalStatus.READY
     issue_keys: list[ReviewQueueIssue] = Field(default_factory=list)
     issue_labels: list[str] = Field(default_factory=list)
     duplicate_key: str | None = None
@@ -259,7 +259,7 @@ def review_queue_row_matches(
 
     if filters.issue != ReviewQueueIssue.ALL and filters.issue not in row.issue_keys:
         return False
-    if filters.approval_status != ReviewQueueApprovalStatus.ALL and row.approval_status != filters.approval_status:
+    if filters.approval_status != "all" and row.approval_status != filters.approval_status:
         return False
     owner_filter = (filters.assigned_owner or "").strip()
     if not owner_filter or owner_filter == "all":
@@ -432,12 +432,9 @@ def _approval_status(
         or ReviewQueueIssue.MISSING_VALUATION_DATA in issues
     ):
         return ReviewQueueApprovalStatus.BLOCKED
-    status = view.value("status")
-    if hasattr(status, "value"):
-        status = status.value
-    if status == ItemStatus.REVIEWED or str(status).lower() == ItemStatus.REVIEWED.value or view.value("reviewed_at"):
-        return ReviewQueueApprovalStatus.REVIEWED
-    return ReviewQueueApprovalStatus.PENDING
+    if issues:
+        return ReviewQueueApprovalStatus.NEEDS_REVIEW
+    return ReviewQueueApprovalStatus.READY
 
 
 def _explicit_approval_status(view: _QueueItemView) -> ReviewQueueApprovalStatus | None:
@@ -457,9 +454,12 @@ def _approval_status_from_text(value: str) -> ReviewQueueApprovalStatus | None:
         "needs_info": ReviewQueueApprovalStatus.BLOCKED,
         "needs_information": ReviewQueueApprovalStatus.BLOCKED,
         "blocked": ReviewQueueApprovalStatus.BLOCKED,
-        "prepared": ReviewQueueApprovalStatus.PENDING,
-        "pending": ReviewQueueApprovalStatus.PENDING,
-        "reviewed": ReviewQueueApprovalStatus.REVIEWED,
+        "needs_review": ReviewQueueApprovalStatus.NEEDS_REVIEW,
+        "review_required": ReviewQueueApprovalStatus.NEEDS_REVIEW,
+        "prepared": ReviewQueueApprovalStatus.READY,
+        "pending": ReviewQueueApprovalStatus.READY,
+        "ready": ReviewQueueApprovalStatus.READY,
+        "reviewed": ReviewQueueApprovalStatus.READY,
         "approved": ReviewQueueApprovalStatus.APPROVED,
     }
     return aliases.get(normalized)

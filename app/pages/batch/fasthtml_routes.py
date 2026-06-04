@@ -209,6 +209,29 @@ def _review_value_text(value: object) -> str:
     return text
 
 
+_SNAKE_CASE_DISPLAY_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
+
+
+def _humanize_snake_case_display(value: object) -> str:
+    """Return reviewer-facing copy with raw snake_case tokens cleaned up."""
+
+    text = _review_value_text(value)
+    if not text:
+        return ""
+
+    def _replace(match: re.Match[str]) -> str:
+        words = match.group(0).replace("_", " ").lower()
+        return words[:1].upper() + words[1:]
+
+    return _SNAKE_CASE_DISPLAY_RE.sub(_replace, text)
+
+
+def _display_string_list(value: object) -> list[str]:
+    """Normalize UI list values and humanize machine-style field keys."""
+
+    return [_humanize_snake_case_display(item) for item in _string_list(value)]
+
+
 def _render_batch_source_cards(
     value: object,
     *,
@@ -861,13 +884,28 @@ def _review_queue_status_label(status: ReviewQueueApprovalStatus) -> str:
     """Return a localized workflow filter label."""
 
     labels = {
-        ReviewQueueApprovalStatus.ALL: t("batch.workflow_all"),
-        ReviewQueueApprovalStatus.PENDING: t("batch.workflow_pending"),
         ReviewQueueApprovalStatus.BLOCKED: t("batch.workflow_blocked"),
-        ReviewQueueApprovalStatus.REVIEWED: t("batch.workflow_reviewed"),
+        ReviewQueueApprovalStatus.NEEDS_REVIEW: t("batch.workflow_needs_review"),
+        ReviewQueueApprovalStatus.READY: t("batch.workflow_ready"),
         ReviewQueueApprovalStatus.APPROVED: t("batch.workflow_approved"),
     }
     return labels.get(status, status.value.replace("_", " ").title())
+
+
+def _status_token(value: object) -> str:
+    """Return a normalized status token for enum or string values."""
+
+    if hasattr(value, "value"):
+        value = getattr(value, "value")
+    elif hasattr(value, "name"):
+        value = getattr(value, "name")
+    return str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+
+def _is_processing_item(item_data: dict[str, object]) -> bool:
+    """Return whether a row still represents an in-flight processing item."""
+
+    return _status_token(item_data.get("status")) in {"pending", "processing"}
 
 
 def _workflow_state(
@@ -878,12 +916,15 @@ def _workflow_state(
 
     if bool(item_data.get("approved")):
         return "approved", t("batch.workflow_approved")
+    if _is_processing_item(item_data):
+        return "processing", t("batch.workflow_processing")
     if queue_row.approval_status == ReviewQueueApprovalStatus.BLOCKED:
         return "blocked", t("batch.workflow_blocked")
-    if queue_row.approval_status == ReviewQueueApprovalStatus.REVIEWED:
-        return "reviewed", t("batch.workflow_reviewed")
     clarification = item_data.get("clarification") or item_data.get("clarification_needed")
-    if clarification:
+    if (
+        queue_row.approval_status == ReviewQueueApprovalStatus.NEEDS_REVIEW
+        or (clarification and item_data.get("resolution_status") != "resolved")
+    ):
         return "needs_review", t("batch.workflow_needs_review")
     return "ready", t("batch.workflow_ready")
 
@@ -899,7 +940,7 @@ def _review_reason_labels(
     if clarification and item_data.get("resolution_status") != "resolved":
         reasons.append(t("batch.review_reason_clarification"))
     for issue in queue_row.issue_keys:
-        label = _review_issue_display_label(issue)
+        label = _humanize_snake_case_display(_review_issue_display_label(issue))
         if label not in reasons:
             reasons.append(label)
     if not reasons:
@@ -908,7 +949,7 @@ def _review_reason_labels(
             if bool(item_data.get("approved"))
             else t("batch.review_reason_ready")
         )
-    return reasons
+    return [_humanize_snake_case_display(reason) for reason in reasons]
 
 
 def _review_focus_counts(items: list[object]) -> dict[str, int]:
@@ -1069,7 +1110,7 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
         default_source_family="origin_treaty",
         default_title="Origin citation",
     )
-    missing_information = _string_list(item_data.get("missing_information"))
+    missing_information = _display_string_list(item_data.get("missing_information"))
 
     if agreement_conditions_met is True or preference_eligible is True:
         conditions_indicator = Div(
@@ -1103,7 +1144,7 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
                 ),
                 Ul(
                     *[
-                        Li(warning, style="font-size:0.8125rem; color:#854D0E;")
+                        Li(_humanize_snake_case_display(warning), style="font-size:0.8125rem; color:#854D0E;")
                         for warning in annex_warnings
                     ],
                     style="padding-left:1rem; margin-bottom:0;",
@@ -1122,7 +1163,7 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
                 ),
                 Ul(
                     *[
-                        Li(warning, style="font-size:0.8125rem; color:#854D0E;")
+                        Li(_humanize_snake_case_display(warning), style="font-size:0.8125rem; color:#854D0E;")
                         for warning in certificate_warnings
                     ],
                     style="padding-left:1rem; margin-bottom:0;",
@@ -1168,7 +1209,7 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
         Div(
             Div("Origin Evidence & Diagnostics", style=label_style),
             Ul(
-                *[Li(item, style=value_style) for item in origin_diagnostics],
+                *[Li(_humanize_snake_case_display(item), style=value_style) for item in origin_diagnostics],
                 style="padding-left:1rem; margin-bottom:0;",
             ),
             style="margin-bottom:1rem;",
@@ -1367,7 +1408,7 @@ def _origin_review_payload_from_text(text: object) -> dict[str, object] | None:
 
 
 def _origin_review_card(job_id: str, idx: int, payload: dict[str, object]) -> object:
-    """Render a parsed origin-review card with actions anchored at the bottom."""
+    """Render a parsed origin-review card as structured review copy."""
 
     required_evidence = _string_list(payload.get("required_evidence"))
     evidence_text = ", ".join(required_evidence) if required_evidence else "—"
@@ -1397,23 +1438,6 @@ def _origin_review_card(job_id: str, idx: int, payload: dict[str, object]) -> ob
             ),
             cls="vibe-origin-review-content",
         ),
-        Div(
-            Button(
-                I(cls="bi bi-check-circle me-1"),
-                t("panel.accept_as_is"),
-                cls="vibe-batch-action-btn vibe-batch-action-secondary",
-                hx_post=f"/batch/item/{job_id}/{idx}/accept",
-                hx_target="#detail-panel-container",
-            ),
-            Button(
-                I(cls="bi bi-plus-circle me-1"),
-                t("panel.add_details"),
-                cls="vibe-batch-action-btn vibe-batch-action-warning-primary",
-                hx_post=f"/batch/item/{job_id}/{idx}/add-details",
-                hx_target="#detail-panel-container",
-            ),
-            cls="vibe-origin-review-actions",
-        ),
         cls="vibe-origin-review-card",
     )
 
@@ -1431,23 +1455,6 @@ def _clarification_review_card(
 
     return Div(
         P(str(clarification_text or "")),
-        Div(
-            Button(
-                I(cls="bi bi-check-circle me-1"),
-                t("panel.accept_as_is"),
-                cls="vibe-batch-action-btn vibe-batch-action-secondary",
-                hx_post=f"/batch/item/{job_id}/{idx}/accept",
-                hx_target="#detail-panel-container",
-            ),
-            Button(
-                I(cls="bi bi-plus-circle me-1"),
-                t("panel.add_details"),
-                cls="vibe-batch-action-btn vibe-batch-action-warning-primary",
-                hx_post=f"/batch/item/{job_id}/{idx}/add-details",
-                hx_target="#detail-panel-container",
-            ),
-            cls="vibe-batch-clarification-actions",
-        ),
         cls="vibe-batch-clarification-alert",
     )
 
@@ -1455,7 +1462,7 @@ def _clarification_review_card(
 def _detail_summary_value(value: object, *, monospace: bool = False) -> object:
     """Render one Decision Summary value cell."""
 
-    text = _review_value_text(value) or "—"
+    text = _humanize_snake_case_display(value) or "—"
     classes = "vibe-detail-summary-value"
     if monospace:
         classes += " font-monospace"
@@ -1471,13 +1478,614 @@ def _detail_summary_item(label: str, value: object, *, monospace: bool = False) 
     )
 
 
+def _detail_summary_reason_pills(label: str, reasons: list[str]) -> tuple[object, object]:
+    """Return Decision Summary cells with review reasons as compact pills."""
+
+    clean_reasons = [
+        _humanize_snake_case_display(reason)
+        for reason in reasons
+        if _humanize_snake_case_display(reason)
+    ]
+    if not clean_reasons:
+        clean_reasons = ["—"]
+    return (
+        Span(label, cls="vibe-detail-summary-label"),
+        Div(
+            *[
+                Span(reason, cls="vibe-detail-review-reason-pill")
+                for reason in clean_reasons
+            ],
+            cls="vibe-detail-review-reason-list",
+        ),
+    )
+
+
+def _markdown_bold_inline_nodes(value: object) -> list[object]:
+    """Return inline nodes with basic ``**bold**`` markdown rendered."""
+
+    text = _humanize_snake_case_display(value)
+    if not text:
+        return []
+    nodes: list[object] = []
+    for part in re.split(r"(\*\*[^*]+\*\*)", text):
+        if not part:
+            continue
+        if part.startswith("**") and part.endswith("**") and len(part) > 4:
+            nodes.append(Strong(part[2:-2]))
+        else:
+            nodes.append(part)
+    return nodes
+
+
+def _review_field(
+    label: str,
+    control: object,
+    *,
+    helper: str | None = None,
+) -> object:
+    """Render a labeled review form field using the detail panel label style."""
+
+    return Div(
+        Label(label, cls="vibe-review-field-label"),
+        control,
+        Div(helper, cls="vibe-review-field-helper") if helper else None,
+        cls="vibe-review-field",
+    )
+
+
+_BATCH_REVIEW_ORIGIN_COUNTRIES: tuple[tuple[str, str], ...] = (
+    ("", "—"),
+    ("AT", "AT - Austria"),
+    ("BE", "BE - Belgium"),
+    ("BG", "BG - Bulgaria"),
+    ("CA", "CA - Canada"),
+    ("CH", "CH - Switzerland"),
+    ("CN", "CN - China"),
+    ("CZ", "CZ - Czechia"),
+    ("DE", "DE - Germany"),
+    ("DK", "DK - Denmark"),
+    ("EE", "EE - Estonia"),
+    ("ES", "ES - Spain"),
+    ("FI", "FI - Finland"),
+    ("FR", "FR - France"),
+    ("GB", "GB - United Kingdom"),
+    ("GR", "GR - Greece"),
+    ("HU", "HU - Hungary"),
+    ("IE", "IE - Ireland"),
+    ("IT", "IT - Italy"),
+    ("JP", "JP - Japan"),
+    ("KR", "KR - South Korea"),
+    ("LT", "LT - Lithuania"),
+    ("LV", "LV - Latvia"),
+    ("MX", "MX - Mexico"),
+    ("NL", "NL - Netherlands"),
+    ("NO", "NO - Norway"),
+    ("PL", "PL - Poland"),
+    ("PT", "PT - Portugal"),
+    ("RO", "RO - Romania"),
+    ("SE", "SE - Sweden"),
+    ("TR", "TR - Turkey"),
+    ("UA", "UA - Ukraine"),
+    ("US", "US - United States"),
+)
+
+
+def _origin_country_options(selected: object) -> list[object]:
+    """Return ISO country options for the manual origin override select."""
+
+    selected_text = _review_value_text(selected).upper()
+    known_codes = {code for code, _label in _BATCH_REVIEW_ORIGIN_COUNTRIES}
+    options = [
+        Option(label, value=code, selected=(code == selected_text))
+        for code, label in _BATCH_REVIEW_ORIGIN_COUNTRIES
+    ]
+    if selected_text and selected_text not in known_codes:
+        options.append(
+            Option(
+                f"{selected_text} - Current value",
+                value=selected_text,
+                selected=True,
+            )
+        )
+    return options
+
+
+def _manual_override_panel(
+    job_id: str,
+    idx: int,
+    *,
+    taric_code: str,
+    invoice_value: object,
+    currency: object,
+    duty_amount: object,
+    origin_country: object,
+) -> object:
+    """Render editable side-sheet override fields for one batch item."""
+
+    form_id = f"item-override-form-{job_id}-{idx}"
+    return Form(
+        Div(
+            _review_field(
+                t("batch.override_taric"),
+                Input(
+                    type="text",
+                    name="taric_code",
+                    value="" if taric_code == "N/A" else taric_code,
+                    cls="form-control vibe-override-input",
+                    pattern=r"\d{10}",
+                    maxlength="10",
+                    inputmode="numeric",
+                    required=True,
+                    data_original="" if taric_code == "N/A" else taric_code,
+                    title=t("batch.override_taric_help"),
+                ),
+                helper=t("batch.override_taric_help"),
+            ),
+            _review_field(
+                t("batch.override_value"),
+                Input(
+                    type="number",
+                    name="invoice_value",
+                    value=_formatted_amount_text(invoice_value).replace(",", ""),
+                    cls="form-control vibe-override-input",
+                    step="0.01",
+                    min="0",
+                    data_original=_formatted_amount_text(invoice_value).replace(",", ""),
+                ),
+            ),
+            _review_field(
+                t("batch.override_duty"),
+                Input(
+                    type="number",
+                    name="duty_amount",
+                    value=_formatted_amount_text(duty_amount).replace(",", ""),
+                    cls="form-control vibe-override-input",
+                    step="0.01",
+                    min="0",
+                    data_original=_formatted_amount_text(duty_amount).replace(",", ""),
+                ),
+            ),
+            _review_field(
+                t("batch.override_origin"),
+                Select(
+                    *_origin_country_options(origin_country),
+                    name="origin_country",
+                    cls="form-select vibe-override-input",
+                    data_original=_review_value_text(origin_country).upper(),
+                ),
+            ),
+            Input(
+                type="hidden",
+                name="currency",
+                value=_review_value_text(currency).upper(),
+            ),
+            cls="vibe-detail-override-grid",
+        ),
+        id=form_id,
+        cls="vibe-detail-override-form",
+        data_job_id=job_id,
+        data_idx=str(idx),
+    )
+
+
+def _manual_override_form_shell(
+    job_id: str,
+    idx: int,
+    *,
+    currency: object,
+) -> object:
+    """Return the form target used by domain-scoped override controls."""
+
+    form_id = f"item-override-form-{job_id}-{idx}"
+    return Form(
+        Input(
+            type="hidden",
+            name="currency",
+            value=_review_value_text(currency).upper(),
+        ),
+        id=form_id,
+        cls="vibe-detail-override-form-shell",
+        data_job_id=job_id,
+        data_idx=str(idx),
+    )
+
+
+def _domain_override_card(domain: str, title: str, *fields: object) -> object:
+    """Render a contextual override card inside one side-panel domain tab."""
+
+    return Div(
+        Div(title, cls="vibe-domain-override-title"),
+        *fields,
+        cls=f"vibe-domain-override-card vibe-domain-override-{domain}",
+    )
+
+
+def _classification_override_card(form_id: str, taric_code: str) -> object:
+    """Render the TARIC override below the primary classification code."""
+
+    value = "" if taric_code == "N/A" else taric_code
+    return _domain_override_card(
+        "classification",
+        t("batch.override_taric"),
+        _review_field(
+            t("batch.override_taric"),
+            Input(
+                type="text",
+                name="taric_code",
+                value=value,
+                cls="form-control vibe-override-input",
+                pattern=r"\d{10}",
+                maxlength="10",
+                inputmode="numeric",
+                required=True,
+                data_original=value,
+                title=t("batch.override_taric_help"),
+                form=form_id,
+            ),
+            helper=t("batch.override_taric_help"),
+        ),
+    )
+
+
+def _valuation_override_card(
+    form_id: str,
+    *,
+    invoice_value: object,
+    duty_amount: object,
+) -> object:
+    """Render valuation override fields below the valuation summary."""
+
+    invoice_text = _formatted_amount_text(invoice_value).replace(",", "")
+    duty_text = _formatted_amount_text(duty_amount).replace(",", "")
+    return _domain_override_card(
+        "valuation",
+        t("batch.valuation_overrides"),
+        _review_field(
+            t("batch.override_value"),
+            Input(
+                type="number",
+                name="invoice_value",
+                value=invoice_text,
+                cls="form-control vibe-override-input",
+                step="0.01",
+                min="0",
+                data_original=invoice_text,
+                form=form_id,
+            ),
+        ),
+        _review_field(
+            t("batch.override_duty"),
+            Input(
+                type="number",
+                name="duty_amount",
+                value=duty_text,
+                cls="form-control vibe-override-input",
+                step="0.01",
+                min="0",
+                data_original=duty_text,
+                form=form_id,
+            ),
+        ),
+    )
+
+
+def _origin_override_card(form_id: str, origin_country: object) -> object:
+    """Render origin override control inside the origin assumptions tab."""
+
+    return _domain_override_card(
+        "origin",
+        t("batch.override_origin"),
+        _review_field(
+            t("batch.override_origin"),
+            Select(
+                *_origin_country_options(origin_country),
+                name="origin_country",
+                cls="form-select vibe-override-input",
+                data_original=_review_value_text(origin_country).upper(),
+                form=form_id,
+            ),
+        ),
+    )
+
+
+def _detail_save_override_actions(job_id: str, idx: int) -> object:
+    """Render the persistent footer save action for manual overrides."""
+
+    form_id = f"item-override-form-{job_id}-{idx}"
+    button_id = f"save-override-{job_id}-{idx}"
+    return Button(
+        I(cls="bi bi-save me-1"),
+        t("batch.save_changes"),
+        id=button_id,
+        cls="vibe-batch-action-btn vibe-batch-action-outline vibe-save-override-btn",
+        hx_post=f"/batch/item/{job_id}/{idx}/override",
+        hx_include=f"#{form_id}",
+        hx_target="#detail-panel-container",
+        disabled=True,
+    )
+
+
+def _detail_cancel_action() -> object:
+    """Render the persistent side-panel cancel/close action."""
+
+    return Button(
+        t("btn.cancel"),
+        type="button",
+        cls="vibe-batch-action-btn vibe-batch-action-ghost",
+        hx_get="/batch/item/clear-detail",
+        hx_target="#detail-panel-container",
+        onclick=(
+            "if (window.closeBatchItemDetails) { "
+            "window.closeBatchItemDetails(); return false; "
+            "} window.lastSelectedRowIdx = null; "
+            "if (window.refreshBatchReviewActiveRow) window.refreshBatchReviewActiveRow();"
+        ),
+    )
+
+
+def _detail_approve_action(
+    job_id: str,
+    idx: int,
+    *,
+    is_approved: bool,
+    approval_blocked: bool,
+    approval_title: str,
+) -> object:
+    """Render the persistent item approval action."""
+
+    return Button(
+        I(cls="bi bi-check-all me-1"),
+        t("batch.approved_item") if is_approved else t("batch.approve_item"),
+        cls=(
+            "vibe-batch-action-btn "
+            f"{'vibe-batch-action-approved' if is_approved else 'vibe-batch-action-approve'}"
+        ),
+        hx_post=f"/batch/item/{job_id}/{idx}/approve",
+        hx_target="#detail-panel-container",
+        disabled=is_approved or approval_blocked,
+        title=approval_title,
+    )
+
+
+def _detail_tab_button(
+    job_id: str,
+    idx: int,
+    tab_key: str,
+    label: str,
+    *,
+    active: bool = False,
+) -> object:
+    """Render one side-panel domain tab button."""
+
+    return Button(
+        label,
+        type="button",
+        role="tab",
+        aria_selected="true" if active else "false",
+        aria_controls=f"detail-tab-{job_id}-{idx}-{tab_key}",
+        data_detail_tab=tab_key,
+        cls=f"vibe-detail-tab-button{' is-active' if active else ''}",
+    )
+
+
+def _detail_tab_panel(
+    job_id: str,
+    idx: int,
+    tab_key: str,
+    *content: object,
+    active: bool = False,
+) -> object:
+    """Render one side-panel domain tab panel."""
+
+    return Div(
+        *content,
+        id=f"detail-tab-{job_id}-{idx}-{tab_key}",
+        role="tabpanel",
+        data_detail_tab_panel=tab_key,
+        hidden=None if active else "hidden",
+        cls=(
+            f"vibe-detail-tab-panel vibe-detail-tab-panel-{tab_key}"
+            f"{' is-active' if active else ''}"
+        ),
+    )
+
+
+def _detail_tabs_script(job_id: str, idx: int) -> object:
+    """Return isolated tab switching behavior for one side-panel instance."""
+
+    root_id = f"detail-tabs-{job_id}-{idx}"
+    return Script(f"""
+(function() {{
+    const root = document.getElementById('{root_id}');
+    if (!root) return;
+    const buttons = Array.from(root.querySelectorAll('[data-detail-tab]'));
+    const panels = Array.from(root.querySelectorAll('[data-detail-tab-panel]'));
+
+    function activate(tab) {{
+        buttons.forEach(function(button) {{
+            const active = button.dataset.detailTab === tab;
+            button.classList.toggle('is-active', active);
+            button.setAttribute('aria-selected', active ? 'true' : 'false');
+        }});
+        panels.forEach(function(panel) {{
+            const active = panel.dataset.detailTabPanel === tab;
+            panel.classList.toggle('is-active', active);
+            panel.hidden = !active;
+        }});
+    }}
+
+    buttons.forEach(function(button) {{
+        button.addEventListener('click', function() {{
+            activate(button.dataset.detailTab);
+        }});
+    }});
+}})();
+""")
+
+
+def _manual_override_script(job_id: str, idx: int) -> object:
+    """Return client validation and dirty-state wiring for override fields."""
+
+    form_id = f"item-override-form-{job_id}-{idx}"
+    button_id = f"save-override-{job_id}-{idx}"
+    return Script(f"""
+(function() {{
+    const form = document.getElementById('{form_id}');
+    const button = document.getElementById('{button_id}');
+    if (!form || !button) return;
+    const controls = Array.from(document.querySelectorAll('.vibe-override-input[form="{form_id}"]'));
+
+    function validateTaric(input) {{
+        if (!input) return true;
+        const value = String(input.value || '').trim();
+        const valid = /^\\d{{10}}$/.test(value);
+        input.setCustomValidity(valid ? '' : 'TARIC must be exactly 10 digits.');
+        return valid;
+    }}
+
+    function isDirty(input) {{
+        return String(input.value || '').trim() !== String(input.dataset.original || '').trim();
+    }}
+
+    function syncSaveOverrideState() {{
+        const taric = document.querySelector('[name="taric_code"][form="{form_id}"]');
+        const dirty = controls.some(isDirty);
+        const valid = validateTaric(taric) && controls.every(function(input) {{
+            return input.checkValidity();
+        }});
+        button.disabled = !(dirty && valid);
+    }}
+
+    controls.forEach(function(input) {{
+        input.addEventListener('input', syncSaveOverrideState);
+        input.addEventListener('change', syncSaveOverrideState);
+    }});
+    syncSaveOverrideState();
+}})();
+""")
+
+
 def _detail_summary_currency_value(value: object) -> str:
-    """Return a Decision Summary currency value, or empty text for missing data."""
+    """Return a legacy amount display value, or empty text for missing data."""
+
+    return _source_currency_value_display(value, "")
+
+
+def _formatted_amount_text(value: object) -> str:
+    """Return a two-decimal reviewer-facing amount string."""
 
     text = _review_value_text(value)
     if not text:
         return ""
-    return f"€ {text}"
+    try:
+        amount = value if isinstance(value, Decimal) else Decimal(text.replace(",", ""))
+    except (InvalidOperation, ValueError):
+        return text
+    return f"{amount:,.2f}"
+
+
+def _source_currency_value_display(value: object, currency: object) -> str:
+    """Return invoice-value display text in the source transaction currency."""
+
+    text = _formatted_amount_text(value)
+    if not text:
+        return ""
+    currency_text = _review_value_text(currency).upper()
+    return f"{text} {currency_text}" if currency_text else text
+
+
+def _eur_currency_value_display(value: object) -> str:
+    """Return customs value or duty display text in EUR."""
+
+    text = _formatted_amount_text(value)
+    return f"€ {text}" if text else ""
+
+
+def _review_grid_money_payload(item_data: dict[str, object]) -> dict[str, str]:
+    """Return preformatted money fields used by AG Grid and SSE updates."""
+
+    return {
+        "invoice_value_display": _source_currency_value_display(
+            item_data.get("invoice_value"),
+            item_data.get("currency"),
+        )
+        or "—",
+        "customs_value_display": _eur_currency_value_display(
+            item_data.get("customs_value")
+        )
+        or "—",
+        "duty_amount_display": _eur_currency_value_display(
+            item_data.get("duty_amount")
+        )
+        or "—",
+    }
+
+
+def review_grid_row_payload(idx: int, item: object) -> dict[str, object]:
+    """Return one AG Grid row payload for a batch review item.
+
+    Args:
+        idx: Zero-based item index in the batch job.
+        item: Processed line item or serialized item mapping.
+
+    Returns:
+        Row data with server-formatted display values and workflow metadata.
+    """
+
+    d = _item_to_dict(item)
+    queue_row = build_review_queue_rows([d])[0]
+    conf_value = d.get("classification_confidence", "medium")
+    if hasattr(conf_value, "name"):
+        conf = str(conf_value.name).lower()
+    elif hasattr(conf_value, "value"):
+        conf = str(conf_value.value).lower()
+    else:
+        conf = str(conf_value or "medium").lower()
+    missing_regulatory_fields = _missing_regulatory_review_fields_for_data(d)
+    classification_confirmation_missing = _classification_confirmation_missing_for_data(d)
+    is_processing_item = _is_processing_item(d)
+    workflow_key, workflow_label = _workflow_state(d, queue_row)
+    reason_labels = (
+        [t("batch.workflow_processing")]
+        if is_processing_item
+        else _review_reason_labels(d, queue_row)
+    )
+    approval_missing = _field_labels(missing_regulatory_fields)
+    if classification_confirmation_missing:
+        approval_missing = (
+            f"{approval_missing}; {_classification_confirmation_blocker_text(d)}"
+            if approval_missing
+            else _classification_confirmation_blocker_text(d)
+        )
+    if is_processing_item:
+        approval_missing = t("batch.workflow_processing")
+    return {
+        "select": bool(d.get("approved", False)) and not is_processing_item,
+        "description": d.get("description", ""),
+        "taric_code": d.get("taric_code", ""),
+        "clarification": "Resolved"
+        if d.get("resolution_status") == "resolved"
+        else (d.get("clarification") or d.get("clarification_needed") or ""),
+        "classification_confidence": conf,
+        "regulatory_review": _regulatory_review_status(d),
+        "approval_blocked": bool(missing_regulatory_fields)
+        or classification_confirmation_missing
+        or is_processing_item,
+        "approval_missing": approval_missing,
+        "review_issue_labels": ", ".join(reason_labels),
+        "review_reason_labels": reason_labels,
+        "review_reason_summary": " • ".join(reason_labels),
+        "workflow_key": workflow_key,
+        "workflow_label": workflow_label,
+        "origin_country": d.get("origin_country") or "—",
+        "invoice_value": d.get("invoice_value"),
+        "currency": d.get("currency"),
+        "customs_value": d.get("customs_value"),
+        "duty_amount": d.get("duty_amount"),
+        **_review_grid_money_payload(d),
+        "approved": d.get("approved", False),
+        "idx": idx,
+    }
 
 
 def _dedupe_strings(values: list[str]) -> list[str]:
@@ -1507,7 +2115,11 @@ def _ecj_references_from_item_data(item_data: dict[str, object]) -> list[str]:
     return references
 
 
-def _classification_workbench_panel(item_data: dict[str, object]) -> object | None:
+def _classification_workbench_panel(
+    item_data: dict[str, object],
+    *,
+    override_card: object | None = None,
+) -> object | None:
     """Render the declaration classification workbench summary."""
 
     workbench = _classification_workbench_data(item_data)
@@ -1524,6 +2136,8 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
             if not display_code:
                 continue
             selected = bool(candidate.get("selected"))
+            source = str(candidate.get("source") or "candidate")
+            reasoning = _humanize_snake_case_display(_text_value(candidate, "reasoning"))
             candidate_additional_codes = _additional_codes_from_data(
                 candidate.get("additional_codes")
             )
@@ -1540,13 +2154,10 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
                         ),
                         Span(
                             display_code,
-                            style=(
-                                "font-family:'JetBrains Mono', monospace; font-size:13px; "
-                                "font-weight:600; color:#0F172A;"
-                            ),
+                            cls="vibe-classification-candidate-code taric-code",
                         ),
                         Span(
-                            "Selected" if selected else str(candidate.get("source") or "Candidate").replace("_", " ").title(),
+                            "Selected" if selected else source.replace("_", " ").title(),
                             style=(
                                 "font-size:11px; font-weight:600; color:#166534; background:#DCFCE7; "
                                 "border-radius:6px; padding:8px;"
@@ -1577,16 +2188,41 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
                     if candidate_additional_codes
                     else None,
                     Div(
-                        _text_value(candidate, "reasoning"),
-                        style="font-size:12px; color:#64748B;",
+                        P(
+                            reasoning,
+                            cls=(
+                                "vibe-alt-reason-text"
+                                if source == "model_alternative"
+                                else "vibe-candidate-reason-text"
+                            ),
+                        ),
+                        Button(
+                            "Show more",
+                            type="button",
+                            cls="vibe-alt-show-more",
+                            onclick=(
+                                "const p=this.previousElementSibling;"
+                                "const expanded=p.classList.toggle('is-expanded');"
+                                "this.textContent=expanded ? 'Show less' : 'Show more';"
+                            ),
+                        )
+                        if source == "model_alternative"
+                        else None,
+                        cls=(
+                            "vibe-alt-reason-wrap"
+                            if source == "model_alternative"
+                            else "vibe-candidate-reason-wrap"
+                        ),
                     )
-                    if _text_value(candidate, "reasoning")
+                    if reasoning
                     else None,
                     Div(
                         Span("Duty", style="font-size:12px; font-weight:600; color:#64748B;"),
                         Span(f"{duty_rate}%" if duty_rate else "Not surfaced", style="font-size:12px; color:#334155;"),
                         style="display:flex; justify-content:space-between; gap:8px; margin-top:8px;",
-                    ),
+                    )
+                    if selected or duty_rate
+                    else None,
                     Div(
                         Span("Regulatory exposure", style="font-size:12px; font-weight:600; color:#64748B;"),
                         Span(regulatory_exposure or "No regulatory exposure surfaced.", style="font-size:12px; color:#334155; text-align:right;"),
@@ -1599,9 +2235,16 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
                     )
                     if bti_refs or ecj_refs
                     else None,
+                    cls="vibe-classification-candidate-card",
                     style="border:1px solid #E2E8F0; border-radius:8px; padding:12px; margin-bottom:8px;",
                 )
             )
+
+    candidate_nodes: list[object] = []
+    for position, candidate_card in enumerate(candidate_cards):
+        candidate_nodes.append(candidate_card)
+        if position == 0 and override_card is not None:
+            candidate_nodes.append(override_card)
 
     legal_notes = _string_list(workbench.get("legal_notes"))
     bti_refs = _string_list(workbench.get("bti_references"))
@@ -1640,7 +2283,12 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
             style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;",
         ),
         _confidence_explanation_panel(confidence_explanation),
-        Div(*candidate_cards) if candidate_cards else P("No candidate codes available.", style="font-size:13px; color:#64748B;"),
+        Div(*candidate_nodes)
+        if candidate_nodes
+        else Div(
+            P("No candidate codes available.", style="font-size:13px; color:#64748B;"),
+            override_card,
+        ),
         Div(
             Div("GIR reasoning", style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase;"),
             P(str(workbench.get("gir_reasoning") or "No reasoning supplied."), style="font-size:13px; color:#334155; margin:4px 0 0;"),
@@ -1671,12 +2319,23 @@ def _confidence_explanation_panel(explanation: dict[str, object]) -> object | No
             Span(str(explanation.get("source") or "mixed").replace("_", " ").title(), style="font-size:12px; color:#334155;"),
             style="display:flex; justify-content:space-between; gap:8px;",
         ),
-        P(str(explanation.get("calibrated_meaning") or ""), style="font-size:13px; color:#334155; margin:4px 0;"),
-        P(str(explanation.get("explanation") or ""), style="font-size:12px; color:#64748B; margin:0 0 4px;")
+        P(
+            Strong("Meaning: "),
+            *_markdown_bold_inline_nodes(explanation.get("calibrated_meaning")),
+            cls="vibe-confidence-markdown-text",
+        ),
+        P(
+            Strong("Why: "),
+            *_markdown_bold_inline_nodes(explanation.get("explanation")),
+            cls="vibe-confidence-markdown-text vibe-confidence-markdown-muted",
+        )
         if explanation.get("explanation")
         else None,
         Ul(
-            *[Li(reason, style="font-size:12px; color:#854D0E;") for reason in downgrade_reasons],
+            *[
+                Li(_humanize_snake_case_display(reason), style="font-size:12px; color:#854D0E;")
+                for reason in downgrade_reasons
+            ],
             style="margin:4px 0 0; padding-left:18px;",
         )
         if downgrade_reasons
@@ -1691,7 +2350,10 @@ def _classification_context_section(title: str, rows: list[str]) -> object:
     return Div(
         Div(title, style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase;"),
         Ul(
-            *[Li(row, style="font-size:13px; color:#334155; margin-bottom:4px;") for row in rows],
+            *[
+                Li(_humanize_snake_case_display(row), style="font-size:13px; color:#334155; margin-bottom:4px;")
+                for row in rows
+            ],
             style="padding-left:18px; margin:4px 0 0;",
         )
         if rows
@@ -1723,75 +2385,98 @@ def ProvisionalValuationPanel(
 
     return Form(
         Div("Provisional valuation", style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase;"),
-        Textarea(
-            name="provisional_reason",
-            rows="2",
-            placeholder="Reason, e.g. royalty true-up or transfer-pricing adjustment",
-            cls="form-control form-control-sm mt-2",
-            style="font-size:13px;",
-        ),
-        Div(
-            Select(
-                Option("Unknown adjustment", value="unknown"),
-                Option("Royalty", value="royalty"),
-                Option("True-up", value="true_up"),
-                Option("Post-import adjustment", value="post_import_adjustment"),
-                Option("Transfer pricing", value="transfer_pricing"),
-                name="expected_adjustment_type",
-                cls="form-select form-select-sm",
-                style="font-size:13px;",
-            ),
-            Input(
-                type="date",
-                name="follow_up_date",
+        _review_field(
+            "Reason",
+            Textarea(
+                name="provisional_reason",
+                rows="2",
                 cls="form-control form-control-sm",
                 style="font-size:13px;",
+            ),
+            helper="E.g. royalty true-up or transfer-pricing adjustment.",
+        ),
+        Div(
+            _review_field(
+                "Adjustment Type",
+                Select(
+                    Option("Unknown adjustment", value="unknown"),
+                    Option("Royalty", value="royalty"),
+                    Option("True-up", value="true_up"),
+                    Option("Post-import adjustment", value="post_import_adjustment"),
+                    Option("Transfer pricing", value="transfer_pricing"),
+                    name="expected_adjustment_type",
+                    cls="form-select form-select-sm",
+                    style="font-size:13px;",
+                ),
+            ),
+            _review_field(
+                "Follow-up Date",
+                Input(
+                    type="date",
+                    name="follow_up_date",
+                    cls="form-control form-control-sm",
+                    style="font-size:13px;",
+                ),
             ),
             style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;",
         ),
         Div(
-            Input(
-                name="estimated_value_min",
-                placeholder="Min value",
-                cls="form-control form-control-sm",
-                style="font-size:13px;",
+            _review_field(
+                "Min Value",
+                Input(
+                    name="estimated_value_min",
+                    cls="form-control form-control-sm",
+                    style="font-size:13px;",
+                ),
             ),
-            Input(
-                name="estimated_value_max",
-                placeholder="Max value",
-                cls="form-control form-control-sm",
-                style="font-size:13px;",
+            _review_field(
+                "Max Value",
+                Input(
+                    name="estimated_value_max",
+                    cls="form-control form-control-sm",
+                    style="font-size:13px;",
+                ),
             ),
-            Input(
-                name="provisional_currency",
-                placeholder="Currency",
-                value=str(item_data.get("currency") or "EUR"),
-                cls="form-control form-control-sm",
-                style="font-size:13px;",
+            _review_field(
+                "Currency",
+                Input(
+                    name="provisional_currency",
+                    value=str(item_data.get("currency") or "EUR"),
+                    cls="form-control form-control-sm",
+                    style="font-size:13px;",
+                ),
             ),
             style="display:grid; grid-template-columns:1fr 1fr 0.7fr; gap:8px; margin-top:8px;",
         ),
         Div(
-            _boolean_review_select(
-                "guarantee_required",
-                f"guarantee-required-{job_id}-{idx}",
-                None,
-                "Guarantee required",
-                "No guarantee",
+            _review_field(
+                "Guarantee Required",
+                _boolean_review_select(
+                    "guarantee_required",
+                    f"guarantee-required-{job_id}-{idx}",
+                    None,
+                    "Guarantee required",
+                    "No guarantee",
+                ),
             ),
-            Input(
-                name="guarantee_amount",
-                placeholder="Guarantee amount",
-                cls="form-control form-control-sm",
-                style="font-size:13px;",
+            _review_field(
+                "Guarantee Amount",
+                Input(
+                    name="guarantee_amount",
+                    cls="form-control form-control-sm",
+                    style="font-size:13px;",
+                ),
             ),
             style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;",
         ),
-        Input(
-            name="supporting_evidence",
-            placeholder="Evidence reference",
-            cls="form-control form-control-sm mt-2",
-            style="font-size:13px;",
+        _review_field(
+            "Supporting Evidence",
+            Input(
+                name="supporting_evidence",
+                cls="form-control form-control-sm",
+                style="font-size:13px;",
+            ),
+            helper="Reference the invoice, contract, note, or reviewer evidence used.",
         ),
         Button(
             I(cls="bi bi-flag me-1"),
@@ -2050,6 +2735,8 @@ def ItemDetailPanel(
     )
 
     invoice_value = d.get("invoice_value", 0)
+    invoice_currency = d.get("currency")
+    customs_value = d.get("customs_value")
     duty_rate = d.get("duty_rate")
     duty_amount = d.get("duty_amount")
     origin_country = d.get("origin_country", "N/A")
@@ -2074,16 +2761,17 @@ def ItemDetailPanel(
     )
 
     # Format duty values — None means duty lookup was blocked
-    invoice_value_display = _detail_summary_currency_value(invoice_value) or "—"
+    invoice_value_display = (
+        _source_currency_value_display(invoice_value, invoice_currency) or "—"
+    )
+    customs_value_display = _eur_currency_value_display(customs_value) or "—"
     duty_rate_display = (
         f"{duty_rate:.2f}%"
         if duty_rate is not None
         else t("batch.duty_rate_pending")
     )
     duty_amount_display = (
-        f"€ {duty_amount:,.2f}"
-        if duty_amount is not None
-        else t("batch.duty_rate_pending")
+        _eur_currency_value_display(duty_amount) or t("batch.duty_rate_pending")
     )
 
     is_reviewed = d.get("status") == "reviewed" or d.get("reviewed_at") is not None
@@ -2095,6 +2783,8 @@ def ItemDetailPanel(
     queue_row = build_review_queue_rows([d])[0]
     workflow_key, workflow_label = _workflow_state(d, queue_row)
     review_reasons = _review_reason_labels(d, queue_row)
+    missing_information_labels = _display_string_list(d.get("missing_information"))
+    detail_reason_labels = _dedupe_strings([*review_reasons, *missing_information_labels])
     recommendation_label = (
         t("batch.decision_finish_regulatory")
         if approval_blocked
@@ -2118,6 +2808,27 @@ def ItemDetailPanel(
         if classification_confirmation_missing
         else ""
     )
+    origin_decision_display = (
+        _review_value_text(origin_country)
+        if _review_value_text(origin_country) and _review_value_text(origin_country) != "N/A"
+        else "—"
+    )
+    taric_decision_display = taric_code if taric_code != "N/A" else "—"
+    missing_decision_display = (
+        ", ".join(missing_information_labels)
+        if missing_information_labels
+        else t("batch.none_pending")
+    )
+    decision_summary_cells: list[object] = []
+    for label_cell, value_cell in [
+        _detail_summary_item(t("batch.decision_recommendation"), recommendation_label),
+        _detail_summary_reason_pills(t("batch.decision_reasons"), detail_reason_labels),
+        _detail_summary_item(t("batch.decision_origin"), origin_decision_display),
+        _detail_summary_item(t("batch.decision_value"), invoice_value_display, monospace=True),
+        _detail_summary_item(t("batch.decision_taric"), taric_decision_display, monospace=True),
+        _detail_summary_item(t("batch.decision_missing_info"), missing_decision_display),
+    ]:
+        decision_summary_cells.extend([label_cell, value_cell])
 
     def make_flush_accordion(title, content, acc_id, *, initially_open=False):
         return render_flush_accordion(title, acc_id, content, initially_open=initially_open)
@@ -2182,6 +2893,11 @@ def ItemDetailPanel(
             style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #F1F5F9;"
         ),
         Div(
+            Div(t("panel.final_customs_value"), style="font-size:12px; font-weight:500; color:#64748B;"),
+            Div(customs_value_display, style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace; text-align:right;"),
+            style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #F1F5F9;"
+        ),
+        Div(
             Div(t("panel.duty_rate"), style="font-size:12px; font-weight:500; color:#64748B;"),
             Div(duty_rate_display, style="font-size:14px; font-weight:400; color:#334155; font-family:'JetBrains Mono', monospace; text-align:right;"),
             style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #F1F5F9;"
@@ -2199,7 +2915,7 @@ def ItemDetailPanel(
             Ul(
                 *[
                     Li(
-                        warning,
+                        _humanize_snake_case_display(warning),
                         style="font-size:13px; color:#854D0E; margin-bottom:0.25rem;",
                     )
                     for warning in regulatory_warnings
@@ -2264,12 +2980,270 @@ def ItemDetailPanel(
             style="padding:0.25rem 0;"
         )
     )
-    classification_workbench_content = _classification_workbench_panel(d)
+    override_form_id = f"item-override-form-{job_id}-{idx}"
+    active_tab = (
+        "valuation"
+        if default_open_section == "valuation"
+        else "origin"
+        if default_open_section == "origin"
+        else "classification"
+    )
+    classification_override_card = _classification_override_card(override_form_id, taric_code)
+    classification_workbench_content = _classification_workbench_panel(
+        d,
+        override_card=classification_override_card,
+    )
+
+    classification_summary_card = Div(
+        Div(
+            Div("TARIC code", cls="vibe-review-field-label"),
+            Div(taric_code, cls="vibe-detail-taric-code"),
+            Div(taric_desc, cls="vibe-detail-subtitle mt-2") if taric_desc else None,
+            cls="vibe-detail-primary-code",
+        )
+        if taric_code != "N/A"
+        else None,
+        classification_override_card if not classification_workbench_content else None,
+        Div(
+            Div("Additional TARIC code(s)", cls="vibe-review-field-label"),
+            Div(
+                ", ".join(additional_taric_codes),
+                cls="vibe-detail-taric-inline-code",
+            ),
+            cls="mt-3",
+        )
+        if additional_taric_codes
+        else None,
+        cls="vibe-detail-domain-card",
+    )
+
+    decision_summary_card = Div(
+        Div(t("batch.decision_summary_title"), cls="vibe-detail-summary-title"),
+        Div(*decision_summary_cells, cls="vibe-detail-summary-grid"),
+        id="review-decision-summary",
+        cls="vibe-detail-summary-card vibe-detail-domain-card",
+    )
+
+    add_details_form = (
+        Div(
+            P(t("panel.add_details")),
+            Textarea(
+                name="additional_details",
+                placeholder=t("panel.add_details_placeholder"),
+                cls="vibe-batch-details-textarea",
+                rows="4",
+            ),
+            Input(
+                name="reviewer_candidate_code",
+                placeholder="Reviewer candidate TARIC code",
+                cls="form-control form-control-sm mt-2",
+                style="font-size:13px;",
+            ),
+            Input(
+                name="reviewer_candidate_description",
+                placeholder="Reviewer candidate description",
+                cls="form-control form-control-sm mt-2",
+                style="font-size:13px;",
+            ),
+            Textarea(
+                name="reviewer_candidate_reasoning",
+                placeholder="Why this reviewer candidate should be considered",
+                cls="form-control form-control-sm mt-2",
+                rows="2",
+                style="font-size:13px;",
+            ),
+            Button(
+                I(cls="bi bi-check-circle me-1"),
+                t("btn.submit"),
+                cls="vibe-batch-action-btn vibe-batch-action-primary mt-3",
+                hx_post=f"/batch/item/{job_id}/{idx}/submit-details",
+                hx_include=f"#add-details-form-{job_id}-{idx}",
+                hx_target="#detail-panel-container",
+            ),
+            id=f"add-details-form-{job_id}-{idx}",
+            cls="vibe-batch-add-details-alert",
+        )
+        if needs_clarification
+        and not is_reviewed
+        and not is_resolved
+        and show_add_details
+        else None
+    )
+
+    resolved_card = (
+        Div(
+            Div(
+                I(cls="bi bi-check-circle-fill me-2"),
+                Span(t("table.status_success"), cls="fw-semibold"),
+                style="color:#166534; font-weight:600;",
+            ),
+            P(
+                t("panel.item_accepted"),
+                style="font-size:0.8125rem; color:#64748B; margin:0;",
+            ),
+            cls="text-center py-3",
+            style="background:#DCFCE7; border:1px solid #bbf7d0; border-radius:8px; padding:1rem;",
+        )
+        if is_resolved
+        else None
+    )
+
+    classification_tab_content = [
+        classification_summary_card,
+        Div(
+            Span(
+                I(cls="bi bi-shield-check me-1"),
+                f"{t(f'table.{conf}')} {t('lbl.confidence')}",
+                cls=f"vibe-conf-pill vibe-conf-{conf}",
+            ),
+            cls="mb-3",
+        )
+        if not is_reviewed
+        else None,
+        _clarification_review_card(job_id, idx, clarification_text)
+        if needs_clarification
+        and not is_reviewed
+        and not is_resolved
+        and not show_add_details
+        else None,
+        add_details_form,
+        resolved_card,
+        RegulatoryReviewPanel(
+            job_id,
+            idx,
+            d,
+            approval_guard_fields=approval_guard_fields,
+        ),
+        make_flush_accordion(
+            t("batch.classification_workbench"),
+            classification_workbench_content,
+            f"classification-workbench-{job_id}-{idx}",
+            initially_open=True,
+        )
+        if classification_workbench_content
+        else None,
+        make_flush_accordion(
+            t("panel.classification_hierarchy"),
+            hierarchy_content,
+            f"hierarchy-{job_id}-{idx}",
+            initially_open=not classification_workbench_content,
+        )
+        if hierarchy_content
+        else None,
+        Div(
+            Div("Regulatory measures", cls="vibe-review-field-label"),
+            _regulatory_measure_risk_cards(measure_risks),
+            Ul(
+                *[
+                    Li(
+                        _humanize_snake_case_display(warning),
+                        style="font-size:13px; color:#854D0E; margin-bottom:0.25rem;",
+                    )
+                    for warning in regulatory_warnings
+                ],
+                style="padding-left:1rem; margin-bottom:0.5rem;",
+            )
+            if regulatory_warnings and not measure_risks
+            else P(t("batch.no_regulatory_measures"), cls="vibe-detail-subtitle")
+            if not measure_risks
+            else None,
+            Div(regulatory_citation_cards, style="margin-bottom:0.5rem;")
+            if regulatory_citation_cards
+            else None,
+            A(
+                t("batch.open_taric_measures"),
+                href=taric_measures_url,
+                target="_blank",
+                rel="noopener",
+                style="font-size:12px; color:#2563EB; font-weight:500;",
+            )
+            if taric_measures_url and (regulatory_warnings or measure_risks)
+            else None,
+            cls="vibe-detail-domain-card",
+        ),
+    ]
+
+    origin_assumptions_card = Div(
+        Div("Current assumptions", cls="vibe-detail-summary-title"),
+        Div(
+            Div(qual_text, cls=f"vibe-origin-badge {qual_cls}"),
+            cls="mb-3",
+        )
+        if origin_status
+        else Div(
+            Div(t("origin.no_analysis"), cls="vibe-detail-subtitle"),
+            cls="mb-3",
+        ),
+        Div(
+            Div(t("batch.origin_country_label"), cls="vibe-detail-summary-label"),
+            Div(origin_country, cls="vibe-detail-summary-value"),
+            cls="vibe-detail-kv-row",
+        )
+        if origin_country and origin_country != "N/A"
+        else None,
+        Div(
+            Div(t("batch.preference_status"), cls="vibe-detail-summary-label"),
+            Div(origin_preference or t("batch.not_determined"), cls="vibe-detail-summary-value"),
+            cls="vibe-detail-kv-row",
+        )
+        if origin_preference
+        else None,
+        Div(
+            Div(t("lbl.confidence"), cls="vibe-detail-summary-label"),
+            Div(origin_confidence.upper(), cls="vibe-detail-summary-value font-monospace"),
+            cls="vibe-detail-kv-row",
+        )
+        if origin_status
+        else None,
+        _origin_override_card(override_form_id, origin_country),
+        cls="vibe-detail-domain-card",
+    )
+
+    valuation_summary_card = Div(
+        Div("Draft valuation", cls="vibe-detail-summary-title"),
+        Div(
+            Div(t("panel.invoice_value"), cls="vibe-detail-summary-label"),
+            Div(invoice_value_display, cls="vibe-detail-summary-value font-monospace"),
+            cls="vibe-detail-kv-row",
+        ),
+        Div(
+            Div(t("panel.final_customs_value"), cls="vibe-detail-summary-label"),
+            Div(customs_value_display, cls="vibe-detail-summary-value font-monospace"),
+            cls="vibe-detail-kv-row",
+        ),
+        Div(
+            Div(t("panel.duty_rate"), cls="vibe-detail-summary-label"),
+            Div(duty_rate_display, cls="vibe-detail-summary-value font-monospace"),
+            cls="vibe-detail-kv-row",
+        ),
+        Div(
+            Div(t("panel.calc_duty"), cls="vibe-detail-summary-label"),
+            Div(duty_amount_display, cls="vibe-detail-summary-value font-monospace"),
+            cls="vibe-detail-kv-row",
+        ),
+        _valuation_override_card(
+            override_form_id,
+            invoice_value=invoice_value,
+            duty_amount=duty_amount,
+        ),
+        cls="vibe-draft-valuation-card",
+    )
 
     return Div(
         Div(
             Div(
-                H5(t("panel.item_details"), cls="vibe-batch-detail-title"),
+                Div(
+                    Div(
+                        H5(t("panel.item_details"), cls="vibe-batch-detail-title"),
+                        Span(
+                            workflow_label,
+                            cls=f"batch-review-workflow-chip batch-review-workflow-{workflow_key}",
+                        ),
+                        cls="vibe-detail-header-status-row",
+                    ),
+                    Div(taric_desc or taric_code, cls="vibe-detail-header-description"),
+                    cls="vibe-detail-header-copy",
+                ),
                 Button(
                     I(cls="bi bi-x"),
                     cls="vibe-batch-detail-close",
@@ -2277,255 +3251,96 @@ def ItemDetailPanel(
                     title="Close item details",
                     hx_get="/batch/item/clear-detail",
                     hx_target="#detail-panel-container",
-                    onclick="window.lastSelectedRowIdx = null; if (window.refreshBatchReviewActiveRow) window.refreshBatchReviewActiveRow();",
+                    onclick="if (window.closeBatchItemDetails) { window.closeBatchItemDetails(); return false; } window.lastSelectedRowIdx = null; if (window.refreshBatchReviewActiveRow) window.refreshBatchReviewActiveRow();",
                 ),
-                cls="vibe-batch-detail-header",
+                cls="vibe-batch-detail-header vibe-detail-persistent-header",
             ),
+            Div(decision_summary_card, cls="vibe-detail-global-summary"),
             Div(
-                Div(
-                    Div(
-                        Div("TARIC code", style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase; margin-bottom:0.25rem;"),
-                        taric_code,
-                        style=(
-                            "font-family:'JetBrains Mono', 'SF Mono', ui-monospace, monospace;"
-                            "font-size:16px; font-weight:500; color:#0F172A;"
-                        )
-                    ),
-                    Div(
-                        Div("Additional TARIC code(s)", style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase; margin-top:0.75rem; margin-bottom:0.25rem;"),
-                        Div(
-                            ", ".join(additional_taric_codes),
-                            style=(
-                                "font-family:'JetBrains Mono', 'SF Mono', ui-monospace, monospace;"
-                                "font-size:14px; font-weight:600; color:#0F172A;"
-                            ),
-                        ),
-                    )
-                    if additional_taric_codes
-                    else None,
-                    Div(taric_desc, style="font-size:0.8125rem; color:#64748B; margin-top:0.5rem;"),
-                    cls="mb-4"
-                )
-                if taric_code != "N/A"
-                else None,
-                Div(
-                    Div(
-                        Div(t("batch.decision_summary_title"), cls="vibe-detail-summary-title"),
-                        Span(
-                            workflow_label,
-                            cls=f"batch-review-workflow-chip batch-review-workflow-{workflow_key}",
-                        ),
-                        cls="d-flex align-items-center justify-content-between gap-2 flex-wrap",
-                    ),
-                    Div(
-                        *_detail_summary_item(
-                            t("batch.decision_recommendation"),
-                            recommendation_label,
-                        ),
-                        *_detail_summary_item(
-                            t("batch.decision_reasons"),
-                            " • ".join(review_reasons),
-                        ),
-                        *_detail_summary_item(
-                            t("batch.decision_origin"),
-                            origin_country,
-                        ),
-                        *_detail_summary_item(
-                            t("batch.decision_value"),
-                            _detail_summary_currency_value(invoice_value),
-                            monospace=True,
-                        ),
-                        *_detail_summary_item(
-                            t("batch.decision_taric"),
-                            taric_code,
-                            monospace=True,
-                        ),
-                        *(
-                            _detail_summary_item(
-                                "Additional TARIC code(s)",
-                                ", ".join(additional_taric_codes),
-                                monospace=True,
-                            )
-                            if additional_taric_codes
-                            else ()
-                        ),
-                        *_detail_summary_item(
-                            t("batch.decision_missing_info"),
-                            _field_labels(missing_regulatory_fields)
-                            if missing_regulatory_fields
-                            else _classification_confirmation_blocker_text(d)
-                            if classification_confirmation_missing
-                            else t("batch.none_pending"),
-                        ),
-                        cls="vibe-detail-summary-grid",
-                    ),
-                    id="review-decision-summary",
-                    cls="vibe-detail-summary-card mb-3",
-                ),
-                Div(
-                    Div(
-                        Span(
-                            I(cls="bi bi-shield-check me-1"),
-                            f"{t(f'table.{conf}')} {t('lbl.confidence')}",
-                            cls=f"vibe-conf-pill vibe-conf-{conf}",
-                        ),
-                        cls="mb-3"
-                    )
-                    if not is_reviewed
-                    else None
-                ),
-                Div(
-                    _clarification_review_card(job_id, idx, clarification_text)
-                    if needs_clarification
-                    and not is_reviewed
-                    and not is_resolved
-                    and not show_add_details
-                    else None
-                ),
-                Div(
-                    Div(
-                        P(
-                            t("panel.add_details"),
-                        ),
-                        Textarea(
-                            name="additional_details",
-                            placeholder=t("panel.add_details_placeholder"),
-                            cls="vibe-batch-details-textarea",
-                            rows="4",
-                        ),
-                        Input(
-                            name="reviewer_candidate_code",
-                            placeholder="Reviewer candidate TARIC code",
-                            cls="form-control form-control-sm mt-2",
-                            style="font-size:13px;",
-                        ),
-                        Input(
-                            name="reviewer_candidate_description",
-                            placeholder="Reviewer candidate description",
-                            cls="form-control form-control-sm mt-2",
-                            style="font-size:13px;",
-                        ),
-                        Textarea(
-                            name="reviewer_candidate_reasoning",
-                            placeholder="Why this reviewer candidate should be considered",
-                            cls="form-control form-control-sm mt-2",
-                            rows="2",
-                            style="font-size:13px;",
-                        ),
-                        Div(
-                            Button(
-                                t("btn.cancel"),
-                                cls="vibe-batch-action-btn vibe-batch-action-ghost",
-                                hx_post=f"/batch/item/{job_id}/{idx}/detail",
-                                hx_target="#detail-panel-container",
-                            ),
-                            Button(
-                                I(cls="bi bi-check-circle me-1"),
-                                t("btn.submit"),
-                                cls="vibe-batch-action-btn vibe-batch-action-warning-primary",
-                                hx_post=f"/batch/item/{job_id}/{idx}/submit-details",
-                                hx_target="#detail-panel-container",
-                            ),
-                            cls="d-flex gap-0.5rem mt-3"
-                        ),
-                        cls="vibe-batch-add-details-alert"
-                    ),
-                    cls="mb-4"
-                )
-                if needs_clarification
-                and not is_reviewed
-                and not is_resolved
-                and show_add_details
-                else None,
-                Div(
-                    Div(
-                        Div(
-                            I(cls="bi bi-check-circle-fill me-2"),
-                            Span(t("table.status_success"), cls="fw-semibold"),
-                            style="color:#166534; font-weight:600;"
-                        ),
-                        P(
-                            t("panel.item_accepted"),
-                            style="font-size:0.8125rem; color:#64748B; margin:0;"
-                        ),
-                        cls="text-center py-3"
-                    ),
-                    style="background:#DCFCE7; border:1px solid #bbf7d0; border-radius:8px; padding:1rem; margin-bottom:1rem;"
-                )
-                if is_resolved
-                else None,
-                RegulatoryReviewPanel(
+                _detail_tab_button(
                     job_id,
                     idx,
-                    d,
-                    approval_guard_fields=approval_guard_fields,
+                    "classification",
+                    "Classification",
+                    active=active_tab == "classification",
                 ),
-                make_flush_accordion(
-                    t("batch.classification_workbench"),
-                    classification_workbench_content,
-                    f"classification-workbench-{job_id}-{idx}",
-                    initially_open=default_open_section == "classification",
-                )
-                if classification_workbench_content
-                else None,
-                make_flush_accordion(
-                    t("panel.classification_hierarchy"),
-                    hierarchy_content,
-                    f"hierarchy-{job_id}-{idx}",
-                    initially_open=default_open_section == "hierarchy",
-                )
-                if hierarchy_content
-                else None,
-                make_flush_accordion(
-                    t("panel.valuation_duty"),
-                    valuation_content,
-                    f"valuation-{job_id}-{idx}",
-                    initially_open=default_open_section == "valuation",
+                _detail_tab_button(
+                    job_id,
+                    idx,
+                    "origin",
+                    "Origin",
+                    active=active_tab == "origin",
                 ),
-                make_flush_accordion(
-                    t("panel.origin"),
-                    origin_content,
-                    f"origin-{job_id}-{idx}",
-                    initially_open=default_open_section == "origin",
+                _detail_tab_button(
+                    job_id,
+                    idx,
+                    "valuation",
+                    "Valuation",
+                    active=active_tab == "valuation",
                 ),
-                _build_origin_assessment_accordion(d),
+                role="tablist",
+                cls="vibe-detail-tab-nav",
+            ),
+            Div(
+                _manual_override_form_shell(
+                    job_id,
+                    idx,
+                    currency=invoice_currency,
+                ),
+                _detail_tab_panel(
+                    job_id,
+                    idx,
+                    "classification",
+                    *[content for content in classification_tab_content if content is not None],
+                    active=active_tab == "classification",
+                ),
+                _detail_tab_panel(
+                    job_id,
+                    idx,
+                    "origin",
+                    origin_assumptions_card,
+                    _build_origin_assessment_accordion(d),
+                    active=active_tab == "origin",
+                ),
+                _detail_tab_panel(
+                    job_id,
+                    idx,
+                    "valuation",
+                    valuation_summary_card,
+                    valuation_cascade_review,
+                    ProvisionalValuationPanel(job_id, idx, d),
+                    active=active_tab == "valuation",
+                ),
                 Div(
                     Div(
                         I(cls="bi bi-check-circle-fill me-1"),
                         t("table.status_success"),
                         cls="vibe-batch-reviewed-badge",
                     ),
-                    cls="mb-3"
+                    cls="mb-3",
                 )
                 if is_reviewed
                 else None,
-                    Div(
-                        Button(
-                            I(cls="bi bi-check-circle me-1"),
-                            t("panel.mark_reviewed"),
-                            cls="vibe-batch-action-btn vibe-batch-action-outline",
-                            hx_post=f"/batch/item/{job_id}/{idx}/review",
-                            hx_target="#detail-panel-container",
-                        )
-                    if not is_reviewed
-                    else None,
-                    Button(
-                        I(cls="bi bi-check-all me-1"),
-                        t("table.approved")
-                        if is_approved
-                        else t("batch.complete_review_before_approval")
-                        if approval_blocked
-                        else t("table.approve"),
-                        cls=f"vibe-batch-action-btn {'vibe-batch-action-approved' if is_approved else 'vibe-batch-action-approve'}",
-                        hx_post=f"/batch/item/{job_id}/{idx}/approve",
-                        hx_target="#detail-panel-container",
-                        disabled=is_approved or approval_blocked,
-                        title=approval_title,
-                    ),
-                    cls="vibe-batch-detail-action-footer",
-                ),
                 cls="vibe-batch-detail-body",
             ),
+            Div(
+                _detail_cancel_action(),
+                Div(
+                    _detail_save_override_actions(job_id, idx),
+                    _detail_approve_action(
+                        job_id,
+                        idx,
+                        is_approved=is_approved,
+                        approval_blocked=approval_blocked,
+                        approval_title=approval_title,
+                    ),
+                    cls="vibe-detail-footer-actions",
+                ),
+                cls="vibe-batch-detail-action-footer",
+            ),
+            _manual_override_script(job_id, idx),
+            _detail_tabs_script(job_id, idx),
+            id=f"detail-tabs-{job_id}-{idx}",
             cls="vibe-batch-detail-panel",
         ),
         id="detail-panel-container",
@@ -2713,11 +3528,19 @@ def _build_review_rows(job_id: str, items: list, active_idx: int | None = None) 
                     Td(ConfidencePill(conf)),
                     Td(d.get("origin_country") or "—"),
                     Td(
-                        f"{d.get('invoice_value'):.2f}" if isinstance(d.get("invoice_value"), (int, float)) else (str(d.get("invoice_value") or "—")),
+                        _source_currency_value_display(
+                            d.get("invoice_value"),
+                            d.get("currency"),
+                        )
+                        or "—",
                         cls="text-end",
                     ),
                     Td(
-                        "⚠️ Pending" if d.get("duty_amount") is None else str(d.get("duty_amount") or "—"),
+                        (
+                            "⚠️ Pending"
+                            if d.get("duty_amount") is None
+                            else _eur_currency_value_display(d.get("duty_amount")) or "—"
+                        ),
                         cls="text-end",
                         style="font-weight: 600; color: #b45309;" if d.get("duty_amount") is None else "font-weight: 600;",
                     ),
@@ -2814,52 +3637,8 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
     event handlers, and filter helpers stay in one place.
     """
     row_data: list[dict[str, object]] = []
-    queue_rows = build_review_queue_rows(items)
     for idx, item in enumerate(items):
-        d = _item_to_dict(item)
-        queue_row = queue_rows[idx]
-        conf_value = d.get("classification_confidence", "medium")
-        if hasattr(conf_value, "name"):
-            conf = str(conf_value.name).lower()
-        elif hasattr(conf_value, "value"):
-            conf = str(conf_value.value).lower()
-        else:
-            conf = str(conf_value or "medium").lower()
-        missing_regulatory_fields = _missing_regulatory_review_fields_for_data(d)
-        classification_confirmation_missing = _classification_confirmation_missing_for_data(d)
-        workflow_key, workflow_label = _workflow_state(d, queue_row)
-        reason_labels = _review_reason_labels(d, queue_row)
-        approval_missing = _field_labels(missing_regulatory_fields)
-        if classification_confirmation_missing:
-            approval_missing = (
-                f"{approval_missing}; {_classification_confirmation_blocker_text(d)}"
-                if approval_missing
-                else _classification_confirmation_blocker_text(d)
-            )
-        row_data.append(
-            {
-                "select": False,
-                "description": d.get("description", ""),
-                "taric_code": d.get("taric_code", ""),
-                "clarification": "Resolved"
-                if d.get("resolution_status") == "resolved"
-                else (d.get("clarification") or d.get("clarification_needed") or ""),
-                "classification_confidence": conf,
-                "regulatory_review": _regulatory_review_status(d),
-                "approval_blocked": bool(missing_regulatory_fields) or classification_confirmation_missing,
-                "approval_missing": approval_missing,
-                "review_issue_labels": ", ".join(reason_labels),
-                "review_reason_labels": reason_labels,
-                "review_reason_summary": " • ".join(reason_labels),
-                "workflow_key": workflow_key,
-                "workflow_label": workflow_label,
-                "origin_country": d.get("origin_country") or "—",
-                "invoice_value": d.get("invoice_value"),
-                "duty_amount": d.get("duty_amount"),
-                "approved": d.get("approved", False),
-                "idx": idx,
-            }
-        )
+        row_data.append(review_grid_row_payload(idx, item))
     row_data_json = json.dumps(row_data)
     get_row_id = "getRowId: function(params) { return params.data.idx.toString(); }," if is_progressive else ""
     grid_i18n = json.dumps(
@@ -2888,22 +3667,110 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
     }}
 
     const i18n = {grid_i18n};
-    function chip(label, clsName) {{
-        return '<span class="' + clsName + '">' + escapeHtml(label) + '</span>';
+    function chip(label, clsName, title) {{
+        const titleAttr = title ? ' title="' + escapeHtml(title) + '"' : '';
+        return '<span class="' + clsName + '"' + titleAttr + '>' + escapeHtml(label) + '</span>';
     }}
+
+    function updateSelectAllCheckbox(input, api) {{
+        if (!input || !api) return;
+        let selectable = 0;
+        let selected = 0;
+        api.forEachNode(function(node) {{
+            if (!node.data || node.data.approval_blocked) return;
+            selectable += 1;
+            if (node.isSelected()) selected += 1;
+        }});
+        input.checked = selectable > 0 && selected === selectable;
+        input.indeterminate = selected > 0 && selected < selectable;
+        input.disabled = selectable === 0;
+    }}
+
+    function NativeCheckboxHeader() {{}}
+    NativeCheckboxHeader.prototype.init = function(params) {{
+        this.params = params;
+        this.eGui = document.createElement('input');
+        this.eGui.type = 'checkbox';
+        this.eGui.className = 'batch-review-native-checkbox batch-review-native-checkbox-header';
+        this.eGui.setAttribute('aria-label', 'Select all visible rows');
+        this.onClick = function(event) {{
+            event.stopPropagation();
+            const checked = event.currentTarget.checked;
+            params.api.forEachNode(function(node) {{
+                if (!node.data || node.data.approval_blocked) return;
+                node.setSelected(checked);
+            }});
+            updateSelectAllCheckbox(event.currentTarget, params.api);
+        }};
+        this.onSelectionChanged = () => updateSelectAllCheckbox(this.eGui, params.api);
+        this.eGui.addEventListener('click', this.onClick);
+        params.api.addEventListener('selectionChanged', this.onSelectionChanged);
+        params.api.addEventListener('modelUpdated', this.onSelectionChanged);
+        setTimeout(this.onSelectionChanged, 0);
+    }};
+    NativeCheckboxHeader.prototype.getGui = function() {{
+        return this.eGui;
+    }};
+    NativeCheckboxHeader.prototype.destroy = function() {{
+        if (this.eGui && this.onClick) this.eGui.removeEventListener('click', this.onClick);
+        if (this.params && this.onSelectionChanged) {{
+            this.params.api.removeEventListener('selectionChanged', this.onSelectionChanged);
+            this.params.api.removeEventListener('modelUpdated', this.onSelectionChanged);
+        }}
+    }};
+
+    function NativeCheckboxRenderer() {{}}
+    NativeCheckboxRenderer.prototype.init = function(params) {{
+        this.params = params;
+        this.eGui = document.createElement('input');
+        this.eGui.type = 'checkbox';
+        this.eGui.className = 'batch-review-native-checkbox batch-review-native-checkbox-row';
+        this.eGui.setAttribute('aria-label', 'Select row');
+        this.eGui.title = params.data && params.data.approval_missing ? params.data.approval_missing : '';
+        this.syncState = () => {{
+            this.eGui.checked = Boolean(params.node && params.node.isSelected());
+            this.eGui.disabled = Boolean(params.data && params.data.approval_blocked);
+        }};
+        this.onClick = function(event) {{
+            event.stopPropagation();
+            if (event.currentTarget.disabled) return;
+            params.node.setSelected(event.currentTarget.checked);
+        }};
+        this.eGui.addEventListener('click', this.onClick);
+        params.api.addEventListener('selectionChanged', this.syncState);
+        this.syncState();
+    }};
+    NativeCheckboxRenderer.prototype.getGui = function() {{
+        return this.eGui;
+    }};
+    NativeCheckboxRenderer.prototype.refresh = function(params) {{
+        this.params = params;
+        this.syncState();
+        return true;
+    }};
+    NativeCheckboxRenderer.prototype.destroy = function() {{
+        if (this.eGui && this.onClick) this.eGui.removeEventListener('click', this.onClick);
+        if (this.params && this.syncState) {{
+            this.params.api.removeEventListener('selectionChanged', this.syncState);
+        }}
+    }};
 
     const columnDefs = [
         {{
             headerName: '',
             field: 'select',
-            width: 36,
-            checkboxSelection: true,
-            headerCheckboxSelection: true,
+            width: 44,
+            minWidth: 44,
+            maxWidth: 44,
+            headerClass: 'batch-review-select-header',
+            cellClass: 'batch-review-select-cell',
             resizable: false,
             sortable: false,
             filter: false,
             suppressMenu: true,
-            pinned: 'left'
+            pinned: 'left',
+            headerComponent: NativeCheckboxHeader,
+            cellRenderer: NativeCheckboxRenderer
         }},
         {{
             headerName: i18n.description,
@@ -2914,9 +3781,11 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             sortable: true,
             filter: false,
             suppressMenu: true,
-            editable: true,
             tooltipField: 'description',
-            cellClass: 'cell-description'
+            cellClass: 'cell-description',
+            cellRenderer: function(params) {{
+                return '<span class="batch-review-description-inline"><i class="bi bi-eye batch-review-row-detail-icon" aria-hidden="true"></i><span class="batch-review-description-text">' + escapeHtml(params.value || '') + '</span></span>';
+            }}
         }},
         {{
             headerName: i18n.taric,
@@ -2946,17 +3815,15 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             }},
             cellRenderer: function(params) {{
                 const key = params.data && params.data.workflow_key ? params.data.workflow_key : 'ready';
-                const reason = params.data && params.data.review_reason_summary ? params.data.review_reason_summary : '';
-                const status = chip(params.value || '—', 'batch-review-workflow-chip batch-review-workflow-' + key);
-                const subtext = reason ? '<span class="batch-review-status-reason">' + escapeHtml(reason) + '</span>' : '';
-                return '<div class="batch-review-status-stack">' + status + subtext + '</div>';
+                const tooltip = params.data ? (params.data.approval_missing || params.data.review_reason_summary || '') : '';
+                return chip(params.value || '—', 'batch-review-workflow-chip batch-review-workflow-' + key, tooltip);
             }}
         }},
         {{
             headerName: i18n.confidence,
             field: 'classification_confidence',
             flex: 0.8,
-            minWidth: 72,
+            minWidth: 128,
             resizable: true,
             sortable: true,
             filter: false,
@@ -2975,42 +3842,36 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             resizable: true,
             sortable: true,
             filter: false,
-            suppressMenu: true,
-            editable: true
+            suppressMenu: true
         }},
         {{
             headerName: i18n.value,
-            field: 'invoice_value',
-            flex: 0.7,
-            minWidth: 64,
+            field: 'invoice_value_display',
+            flex: 0.85,
+            minWidth: 160,
             headerClass: 'batch-review-header-right',
             resizable: true,
             sortable: true,
             filter: false,
             suppressMenu: true,
-            editable: true,
-            type: 'numericColumn',
-            cellClass: 'cell-numeric',
+            cellClass: 'cell-numeric batch-review-value-cell',
             valueFormatter: function(params) {{
-                if (params.value === null || params.value === undefined) return '—';
-                return params.value.toFixed(2);
+                return params.value || '—';
             }}
         }},
         {{
             headerName: i18n.duty,
-            field: 'duty_amount',
-            flex: 0.7,
-            minWidth: 64,
+            field: 'duty_amount_display',
+            flex: 0.75,
+            minWidth: 128,
             headerClass: 'batch-review-header-right',
             resizable: true,
             sortable: true,
             filter: false,
             suppressMenu: true,
-            type: 'numericColumn',
-            cellClass: 'cell-numeric font-weight-semibold',
+            cellClass: 'cell-numeric font-weight-semibold batch-review-duty-cell',
             valueFormatter: function(params) {{
-                if (params.value === null || params.value === undefined) return '—';
-                return params.value.toFixed(2);
+                return params.value || '—';
             }}
         }}
     ];
@@ -3023,6 +3884,17 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
         }}
     }}
     window.refreshBatchReviewActiveRow = refreshBatchReviewActiveRow;
+
+    function autoSizeFinancialColumns(api) {{
+        if (!api || typeof api.autoSizeColumns !== 'function') return;
+        window.setTimeout(function() {{
+            try {{
+                api.autoSizeColumns(['invoice_value_display', 'duty_amount_display'], false);
+            }} catch (error) {{
+                // Older AG Grid builds may not expose column auto-size in the loaded bundle.
+            }}
+        }}, 0);
+    }}
 
     const gridOptions = {{
         columnDefs: columnDefs,
@@ -3040,9 +3912,6 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
         tooltipHideDelay: 2000,
         rowSelection: 'multiple',
         suppressRowClickSelection: true,
-        isRowSelectable: function(rowNode) {{
-            return !(rowNode.data && rowNode.data.workflow_key === 'blocked');
-        }},
         rowClassRules: {{
             'batch-review-active-row': function(params) {{
                 return Boolean(params.data && window.lastSelectedRowIdx === params.data.idx);
@@ -3065,29 +3934,86 @@ def _build_review_grid_script(job_id: str, items: list, is_progressive: bool = F
             }}
         }},
         onSelectionChanged: function(event) {{
-            const selectedRows = window.reviewGridApi ? window.reviewGridApi.getSelectedRows().filter(function(row) {{ return !row.approval_blocked; }}) : [];
-            const btn = document.getElementById('approve-selected-btn');
-            if (btn) btn.disabled = selectedRows.length === 0;
-            document.querySelectorAll('input[name="approve_idx"]').forEach(function(el) {{ el.remove(); }});
-            selectedRows.forEach(function(row) {{
-                const hidden = document.createElement('input');
-                hidden.type = 'hidden';
-                hidden.name = 'approve_idx';
-                hidden.value = row.idx;
-                if (btn && btn.parentNode) btn.parentNode.appendChild(hidden);
-            }});
+            if (event.api) {{
+                window.reviewGridApi = event.api;
+            }}
+            if (event.api && typeof event.api.refreshCells === 'function') {{
+                event.api.refreshCells({{ columns: ['select'], force: true }});
+            }}
+            syncApproveSelectedButton(event.api || window.reviewGridApi);
         }},
         onGridReady: function(params) {{
+            window.reviewGridApi = params.api || window.reviewGridApi || null;
             window.lastSelectedRowIdx = null;
             params.api.refreshHeader();
             refreshBatchReviewActiveRow(params.api);
+            autoSizeFinancialColumns(params.api);
+        }},
+        onFirstDataRendered: function(params) {{
+            autoSizeFinancialColumns(params.api);
         }}
     }};
+
+    function syncApproveSelectedButton(api) {{
+        const gridApi = api || window.reviewGridApi;
+        const selectedRows = gridApi ? gridApi.getSelectedRows().filter(function(row) {{ return !row.approval_blocked; }}) : [];
+        const btn = document.getElementById('approve-selected-btn');
+        if (btn) btn.disabled = selectedRows.length === 0;
+        document.querySelectorAll('input[name="approve_idx"]').forEach(function(el) {{ el.remove(); }});
+        selectedRows.forEach(function(row) {{
+            const hidden = document.createElement('input');
+            hidden.type = 'hidden';
+            hidden.name = 'approve_idx';
+            hidden.value = row.idx;
+            if (btn && btn.parentNode) btn.parentNode.appendChild(hidden);
+        }});
+    }}
+
+    function updateBatchReviewRow(rowData) {{
+        const gridApi = window.reviewGridApi;
+        if (!gridApi || !rowData || rowData.idx === undefined || rowData.idx === null) return;
+        const rowNode = gridApi.getRowNode(String(rowData.idx));
+        if (rowNode) {{
+            rowNode.setData(Object.assign({{}}, rowNode.data || {{}}, rowData));
+            gridApi.flashCells({{ rowNodes: [rowNode] }});
+        }} else if (typeof gridApi.applyTransaction === 'function') {{
+            gridApi.applyTransaction({{ update: [rowData] }});
+        }}
+        if (typeof gridApi.refreshCells === 'function') {{
+            gridApi.refreshCells({{ force: true }});
+        }}
+        autoSizeFinancialColumns(gridApi);
+        syncApproveSelectedButton(gridApi);
+        refreshBatchReviewActiveRow(gridApi);
+    }}
+    window.updateBatchReviewRow = updateBatchReviewRow;
+
+    function closeBatchItemDetails() {{
+        window.lastSelectedRowIdx = null;
+        refreshBatchReviewActiveRow(window.reviewGridApi);
+        const target = document.getElementById('detail-panel-container');
+        if (target && window.htmx && typeof window.htmx.ajax === 'function') {{
+            window.htmx.ajax('GET', '/batch/item/clear-detail', '#detail-panel-container');
+        }} else if (target) {{
+            target.style.display = 'none';
+            target.innerHTML = '';
+        }}
+    }}
+    window.closeBatchItemDetails = closeBatchItemDetails;
+    if (!window.batchReviewEscCloseBound) {{
+        window.batchReviewEscCloseBound = true;
+        window.addEventListener('keydown', function(event) {{
+            if (event.key === 'Escape') {{
+                closeBatchItemDetails();
+            }}
+        }});
+    }}
 
     const gridDiv = document.getElementById('review-ag-grid');
     if (gridDiv && typeof agGrid !== 'undefined') {{
         if (typeof agGrid.createGrid === 'function') {{
-            window.reviewGridApi = agGrid.createGrid(gridDiv, gridOptions);
+            const createdApi = agGrid.createGrid(gridDiv, gridOptions);
+            window.reviewGridApi = createdApi || gridOptions.api || null;
         }} else {{
             new agGrid.Grid(gridDiv, gridOptions);
             window.reviewGridApi = gridOptions.api;
@@ -3531,6 +4457,36 @@ def OcrTextPanel(
         if (marker) marker.value = value ? 'true' : '';
     }};
 
+    window.applyBatchTotalsAcknowledgement = function(panel) {{
+        var root = panel || document.getElementById('document-evidence-panel');
+        if (!root) return;
+        var input = root.querySelector('[name="field_totals_difference_acknowledged"]');
+        if (!input || input.value !== 'true') return;
+        var card = input.closest('.vibe-doc-totals-reconciliation');
+        var button = card && card.querySelector('.vibe-doc-totals-ack-btn');
+        var badge = card && card.querySelector('.vibe-doc-totals-badge');
+        var label = button ? (button.getAttribute('data-ack-label') || button.textContent || '') : '';
+        if (card) {{
+            card.classList.remove('error');
+            card.classList.add('acknowledged', 'success');
+        }}
+        if (badge && label) {{
+            badge.textContent = label;
+            badge.classList.remove('error');
+            badge.classList.add('success');
+        }}
+        if (button) button.disabled = true;
+    }};
+
+    window.acknowledgeBatchTotalsDifference = function(button) {{
+        var card = button && button.closest('.vibe-doc-totals-reconciliation');
+        var input = card && card.querySelector('[name="field_totals_difference_acknowledged"]');
+        if (input) input.value = 'true';
+        window.applyBatchTotalsAcknowledgement(card || document.getElementById('document-evidence-panel'));
+        window.cacheBatchReviewFields && window.cacheBatchReviewFields();
+        window.setBatchOcrConfirmBusy && window.setBatchOcrConfirmBusy(false);
+    }};
+
     window.renumberBatchOcrGoodsCandidates = function() {{
         var panel = document.getElementById('document-evidence-panel');
         if (!panel) return;
@@ -3766,6 +4722,7 @@ def OcrTextPanel(
             }}
         }});
         window.syncBatchGoodsSummary && window.syncBatchGoodsSummary();
+        window.applyBatchTotalsAcknowledgement && window.applyBatchTotalsAcknowledgement(panel);
         window.flushBatchReviewState();
     }};
 
@@ -3786,6 +4743,7 @@ def OcrTextPanel(
 
     renderMd(hidden ? hidden.value : '');
     window.restoreBatchReviewFields(currentFileId());
+    window.applyBatchTotalsAcknowledgement(document.getElementById('document-evidence-panel'));
     window.applyBatchVerifyMode(window.__batchVerifyMode);
 
     if (preview) {{
@@ -4705,6 +5663,7 @@ def _totals_reconciliation(bundle: DocumentBundle) -> object:
         if matches
         else t("batch.math_difference") if difference is not None else t("batch.total_not_detected")
     )
+    can_acknowledge_difference = difference is not None and not matches
     rows = [
         (t("batch.line_total"), _money_text(line_total, currency)),
         (t("batch.subtotal"), _money_text(goods_value, currency) if goods_value is not None else t("batch.not_detected")),
@@ -4716,6 +5675,14 @@ def _totals_reconciliation(bundle: DocumentBundle) -> object:
         (t("batch.difference"), _money_text(difference, currency) if difference is not None else t("batch.not_detected")),
     ]
     return Div(
+        Input(
+            type="hidden",
+            name="field_totals_difference_acknowledged",
+            value="",
+            data_totals_ack_input="true",
+        )
+        if can_acknowledge_difference
+        else None,
         Div(
             Div(t("batch.totals_reconciliation"), cls="vibe-doc-evidence-section-title"),
             Span(status_label, cls=f"vibe-doc-totals-badge {status_cls}"),
@@ -4732,6 +5699,15 @@ def _totals_reconciliation(bundle: DocumentBundle) -> object:
             ],
             cls="vibe-doc-totals-list",
         ),
+        Button(
+            t("batch.acknowledge_difference"),
+            type="button",
+            cls="vibe-doc-totals-ack-btn",
+            data_ack_label=t("batch.difference_acknowledged"),
+            onclick="window.acknowledgeBatchTotalsDifference && window.acknowledgeBatchTotalsDifference(this)",
+        )
+        if can_acknowledge_difference
+        else None,
         cls=f"vibe-doc-totals-reconciliation {status_cls}",
     )
 
@@ -4948,6 +5924,14 @@ def DocumentEvidencePanel(
                 cls="vibe-doc-evidence-issue",
             )
         )
+    for note in bundle.excluded_supporting_document_notes():
+        issue_rows.append(
+            Div(
+                I(cls="bi bi-shield-exclamation me-1"),
+                note,
+                cls="vibe-doc-evidence-issue",
+            )
+        )
 
     hidden_fields = [
         Input(
@@ -5019,6 +6003,7 @@ def OcrVerificationPanel(
     extracted_text: str = "",
     session_id: str = "",
     evidence_bundle: DocumentBundle | None = None,
+    warning_message: str | None = None,
 ) -> object:
     """Side-by-side verification panel with file tabs.
 
@@ -5330,6 +6315,14 @@ if (!window.__pdfDragHandlers[{fid}]) {{
                 ),
                 cls="verification-header",
             ),
+            Div(
+                I(cls="bi bi-exclamation-triangle-fill"),
+                Span(warning_message),
+                cls="alert alert-warning d-flex align-items-center gap-2 mx-4 mt-3 mb-0",
+                role="alert",
+            )
+            if warning_message
+            else None,
             # Split View — left holds all pre-rendered PDF panes; JS shows/hides them
             # instantly on tab click. Only the right (OCR text) panel is swapped via HTMX.
             Div(
@@ -5564,6 +6557,7 @@ def FileQueueItem(f):
     icon = get_file_icon(f["filename"])
     is_primary = f["is_primary"]
     source_type = _source_type_label(f.get("source_type"))
+    file_id = f["id"]
 
     badge_cls = "file-badge-primary" if is_primary else "file-badge-supporting"
     badge_text = (
@@ -5602,19 +6596,24 @@ def FileQueueItem(f):
                 I(cls="bi bi-x", style="font-size: 1rem;"),
                 cls="file-delete-btn",
                 type="button",
-                hx_delete=f"/batch/file/{f['id']}/delete",
-                hx_target="#file-queue-container",
-                hx_swap="outerHTML",
+                hx_delete=f"/batch/file/{file_id}/delete",
+                hx_target=f"#file-item-{file_id}",
+                hx_swap="delete",
+                onclick=(
+                    "var row=this.closest('.file-item');"
+                    "if(row){row.classList.add('file-item-removing');row.setAttribute('aria-busy','true');}"
+                ),
             ),
             cls="file-actions",
         ),
         cls="file-item",
-        id=f"file-item-{f['id']}",
+        id=f"file-item-{file_id}",
     )
 
 
-def BatchOriginControls() -> object:
+def BatchOriginControls(trade_direction: str = "import") -> object:
     """Controls for reviewing optional batch preferential origin assumptions."""
+    inherited_direction = trade_direction if trade_direction in {"import", "export"} else "import"
     return Div(
         Input(type="hidden", name="check_origin", value="true"),
         Div(
@@ -5664,11 +6663,28 @@ def BatchOriginControls() -> object:
         Div(
             Div(
                 Label(t("batch.trade_direction"), cls="upload-context-label"),
-                Select(
-                    Option(t("batch.trade_import"), value="import", selected=True),
-                    Option(t("batch.trade_export"), value="export"),
-                    name="trade_direction",
-                    cls="form-select",
+                Input(type="hidden", name="trade_direction", value=inherited_direction),
+                Div(
+                    Select(
+                        Option(
+                            t("batch.trade_import"),
+                            value="import",
+                            selected=inherited_direction == "import",
+                        ),
+                        Option(
+                            t("batch.trade_export"),
+                            value="export",
+                            selected=inherited_direction == "export",
+                        ),
+                        cls="form-select vibe-inherited-control",
+                        disabled=True,
+                        aria_disabled="true",
+                    ),
+                    cls="vibe-inherited-control-wrap",
+                ),
+                P(
+                    t("batch.inherited_from_session"),
+                    cls="vibe-inherited-helper",
                 ),
                 cls="col-md-6",
             ),
@@ -5711,6 +6727,19 @@ def BatchOriginControls() -> object:
     )
 
 
+def FileQueueSummary(files: list[object], *, oob: bool = False) -> object:
+    """Render the uploaded-file count label."""
+
+    return Span(
+        t("upload.queue_summary_multiple").format(supporting=len(files) - 1)
+        if len(files) > 1
+        else t("upload.queue_summary_single"),
+        id="file-queue-summary",
+        cls="small text-slate-500",
+        hx_swap_oob="outerHTML:#file-queue-summary" if oob else None,
+    )
+
+
 def UploadGuidanceCard() -> object:
     """Render a compact upload helper to reduce empty landing space."""
 
@@ -5742,7 +6771,7 @@ def UploadGuidanceCard() -> object:
     )
 
 
-def FileQueueList(session_id: str = ""):
+def FileQueueList(session_id: str = "", trade_direction: str = "import"):
     """Component rendering the entire queue of uploaded files."""
     files = list(get_session_batch_files(session_id or "legacy"))
     submit_disabled = len(files) == 0
@@ -5755,12 +6784,7 @@ def FileQueueList(session_id: str = ""):
             Div(
                 Div(
                     H4(t("upload.uploaded_files"), cls="h6 font-bold mb-0 text-slate-900"),
-                    Span(
-                        t("upload.queue_summary_multiple").format(supporting=len(files) - 1)
-                        if len(files) > 1
-                        else t("upload.queue_summary_single"),
-                        cls="small text-slate-500",
-                    ),
+                    FileQueueSummary(files),
                     cls="file-list-header",
                 ),
                 FileQueueItemsList(session_id=session_id, files=files),
@@ -5774,7 +6798,7 @@ def FileQueueList(session_id: str = ""):
                         cls="upload-context-textarea",
                         defaultValue="",
                     ),
-                    BatchOriginControls(),
+                    BatchOriginControls(trade_direction=trade_direction),
                     Div(
                         Button(
                             t("upload.start_processing"),
@@ -5802,11 +6826,16 @@ def FileQueueList(session_id: str = ""):
 def FileQueueItemsList(
     session_id: str = "",
     files: list[object] | None = None,
+    oob: bool = False,
 ) -> object:
     """Render only the uploaded-file rows for low-disruption queue updates."""
 
     queue_files = files if files is not None else list(get_session_batch_files(session_id or "legacy"))
-    return Div(*[FileQueueItem(f) for f in queue_files], id="file-queue-list")
+    return Div(
+        *[FileQueueItem(f) for f in queue_files],
+        id="file-queue-list",
+        hx_swap_oob="outerHTML:#file-queue-list" if oob else None,
+    )
 
 
 def UploadZone():
@@ -5905,9 +6934,9 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             "reason_approved": t("batch.review_reason_approved"),
             "workflow_approved": t("batch.workflow_approved"),
             "workflow_blocked": t("batch.workflow_blocked"),
-            "workflow_reviewed": t("batch.workflow_reviewed"),
             "workflow_needs_review": t("batch.workflow_needs_review"),
             "workflow_ready": t("batch.workflow_ready"),
+            "workflow_processing": t("batch.workflow_processing"),
             "processing_progress": t("batch.processing_progress"),
             "processing_items": t("batch.processing_items"),
         },
@@ -5980,6 +7009,11 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         return Boolean(item.taric_code) && !item.classification_candidate_confirmed;
     }}
 
+    function processingItemStatus(item) {{
+        const status = String(item.status || '').toLowerCase().replace(/[-\\s]+/g, '_');
+        return status === 'pending' || status === 'processing';
+    }}
+
     function reviewQueueState(item, regulatoryState) {{
         const issues = [];
         const labels = [];
@@ -6014,7 +7048,16 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
         ) {{
             addIssue('missing_valuation_data', sseI18n.issue_missing_valuation);
         }}
-        const approvalStatus = item.approval_status || (item.approved ? 'approved' : (issues.length ? 'blocked' : 'pending'));
+        const hasBlockingIssue = issues.some(function(issue) {{
+            return ['blocked_regulatory_risk', 'missing_origin_proof', 'missing_valuation_data'].includes(issue);
+        }});
+        const explicitStatus = String(item.approval_status || '').toLowerCase().replace(/[-\\s]+/g, '_');
+        const normalizedStatus = explicitStatus === 'reviewed' || explicitStatus === 'prepared'
+            ? 'ready'
+            : (explicitStatus === 'pending' || explicitStatus === 'processing' ? 'processing' : explicitStatus);
+        const approvalStatus = normalizedStatus || (
+            item.approved ? 'approved' : (processingItemStatus(item) ? 'processing' : (hasBlockingIssue ? 'blocked' : (issues.length ? 'needs_review' : 'ready')))
+        );
         return {{
             issueKeys: issues,
             issueLabelsArray: labels,
@@ -6026,13 +7069,16 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     function workflowState(item, queueState) {{
         const clarification = item.clarification || item.clarification_needed || '';
         if (item.approved) return {{ key: 'approved', label: sseI18n.workflow_approved }};
+        if (queueState.approvalStatus === 'processing' || processingItemStatus(item)) return {{ key: 'processing', label: sseI18n.workflow_processing }};
         if (queueState.approvalStatus === 'blocked') return {{ key: 'blocked', label: sseI18n.workflow_blocked }};
-        if (queueState.approvalStatus === 'reviewed') return {{ key: 'reviewed', label: sseI18n.workflow_reviewed }};
-        if (clarification && item.resolution_status !== 'resolved') return {{ key: 'needs_review', label: sseI18n.workflow_needs_review }};
+        if (queueState.approvalStatus === 'needs_review' || (clarification && item.resolution_status !== 'resolved')) return {{ key: 'needs_review', label: sseI18n.workflow_needs_review }};
         return {{ key: 'ready', label: sseI18n.workflow_ready }};
     }}
 
     function reviewReasonLabels(item, queueState) {{
+        if (queueState.approvalStatus === 'processing' || processingItemStatus(item)) {{
+            return [sseI18n.workflow_processing];
+        }}
         const reasons = [];
         const clarification = item.clarification || item.clarification_needed || '';
         if (clarification && item.resolution_status !== 'resolved') {{
@@ -6061,10 +7107,12 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                 if (rowNode) {{
                     const regulatoryState = regulatoryReviewState(item);
                     const classificationBlocked = classificationConfirmationMissing(item);
-                    const approvalMissing = [regulatoryState.missing, classificationBlocked ? 'Classification candidate confirmation' : ''].filter(Boolean).join('; ');
                     const queueState = reviewQueueState(item, regulatoryState);
                     const workflowStateValue = workflowState(item, queueState);
                     const reviewReasons = reviewReasonLabels(item, queueState);
+                    const approvalMissing = queueState.approvalStatus === 'processing'
+                        ? sseI18n.workflow_processing
+                        : [regulatoryState.missing, classificationBlocked ? 'Classification candidate confirmation' : ''].filter(Boolean).join('; ');
                     // Prepare the row data
                     const rowData = {{
                         select: item.approved || false,
@@ -6073,7 +7121,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                         clarification: item.resolution_status === 'resolved' ? 'Resolved' : (item.clarification || item.clarification_needed || ''),
                         classification_confidence: (item.classification_confidence || 'medium').toLowerCase(),
                         regulatory_review: regulatoryState.status,
-                        approval_blocked: regulatoryState.blocked || classificationBlocked,
+                        approval_blocked: regulatoryState.blocked || classificationBlocked || queueState.approvalStatus === 'processing',
                         approval_missing: approvalMissing,
                         review_issue_labels: queueState.issueLabels,
                         review_reason_labels: reviewReasons,
@@ -6082,7 +7130,12 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
                         workflow_label: workflowStateValue.label,
                         origin_country: item.origin_country || '—',
                         invoice_value: item.invoice_value,
+                        currency: item.currency,
+                        customs_value: item.customs_value,
+                        invoice_value_display: item.invoice_value_display || '—',
+                        customs_value_display: item.customs_value_display || '—',
                         duty_amount: item.duty_amount,
+                        duty_amount_display: item.duty_amount_display || '—',
                         approved: item.approved || false,
                         idx: index
                     }};
@@ -6114,8 +7167,8 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
             const statusSpan = document.querySelector('.vibe-header-processing-text');
             if (statusSpan) {{
                 statusSpan.textContent = sseI18n.processing_progress
-                    .replace('{processed}', processed)
-                    .replace('{total}', total);
+                    .replace('{{processed}}', processed)
+                    .replace('{{total}}', total);
             }}
 
             // Update header count
@@ -6217,7 +7270,7 @@ def ProgressiveReviewTable(job_id: str, job: BatchJob) -> object:
     )
 
 
-def render_batch_page(session_id: str = ""):
+def render_batch_page(session_id: str = "", trade_direction: str = "import"):
     return Div(
         WorkflowHeader("upload"),
         Div(
@@ -6226,7 +7279,7 @@ def render_batch_page(session_id: str = ""):
                 UploadGuidanceCard(),
                 id="upload-section",
             ),
-            FileQueueList(session_id=session_id),
+            FileQueueList(session_id=session_id, trade_direction=trade_direction),
             id="batch-view",
             cls="workflow-content",
         ),

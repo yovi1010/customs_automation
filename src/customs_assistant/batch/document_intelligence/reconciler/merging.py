@@ -21,8 +21,11 @@ from customs_assistant.batch.document_intelligence.models import (
     DeclarationMissingSourceWarning,
     DeclarationSourceAnchor,
     DocumentBundle,
+    DocumentEvidenceUse,
     DocumentInput,
     DocumentLink,
+    DocumentLinkApplicability,
+    DocumentLinkScope,
     DocumentOriginEvidence,
     DocumentRecord,
     DocumentRole,
@@ -65,6 +68,10 @@ logger = logging.getLogger(__name__)
 
 class ReconcilerMergingMixin:
     """Mixin for shipment-level merge and primary document selection helpers."""
+
+    _VIN_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b", re.IGNORECASE)
+    _REFERENCE_TOKEN_RE = re.compile(r"\b(?=[A-Z0-9/-]*\d)(?=[A-Z0-9/-]*[A-Z])[A-Z0-9][A-Z0-9/-]{4,}\b", re.IGNORECASE)
+    _WORD_TOKEN_RE = re.compile(r"[^\W\d_]{4,}", re.UNICODE)
 
     def _bundle_id(self, filenames: list[str]) -> str:
         """Return stable short bundle id from source filenames."""
@@ -407,22 +414,298 @@ class ReconcilerMergingMixin:
         self,
         records: list[DocumentRecord],
         primary_record: DocumentRecord | None,
+        child_bundles: list[DocumentBundle] | None = None,
     ) -> list[DocumentLink]:
-        """Build simple supporting-document links to the primary document."""
+        """Build evidence-scored links to the primary commercial invoice."""
 
         if primary_record is None:
             return []
+        bundles_by_filename: dict[str, DocumentBundle] = {}
+        for bundle in child_bundles or []:
+            for record in bundle.documents:
+                if record.filename:
+                    bundles_by_filename[record.filename] = bundle
+        primary_bundle = bundles_by_filename.get(primary_record.filename)
         links: list[DocumentLink] = []
         for record in records:
             if record.filename == primary_record.filename:
                 continue
+            support_bundle = bundles_by_filename.get(record.filename)
             links.append(
-                DocumentLink(
-                    source_filename=record.filename,
-                    target_filename=primary_record.filename,
-                    relation="supports_primary_goods_document",
-                    confidence=min(record.confidence, primary_record.confidence),
-                    evidence=record.provenance,
+                self._assess_document_link(
+                    primary_record,
+                    record,
+                    primary_bundle=primary_bundle,
+                    support_bundle=support_bundle,
                 )
             )
         return links
+
+    def _assess_document_link(
+        self,
+        primary_record: DocumentRecord,
+        support_record: DocumentRecord,
+        *,
+        primary_bundle: DocumentBundle | None,
+        support_bundle: DocumentBundle | None,
+    ) -> DocumentLink:
+        """Score whether one support document applies to the primary invoice."""
+
+        primary_refs = self._bundle_reference_tokens(primary_bundle)
+        support_refs = self._bundle_reference_tokens(support_bundle)
+        shared_refs = sorted(primary_refs & support_refs)
+
+        primary_ids = self._bundle_item_identifiers(primary_bundle)
+        support_ids = self._bundle_item_identifiers(support_bundle)
+        shared_ids = sorted(primary_ids & support_ids)
+
+        primary_goods = self._bundle_goods_tokens(primary_bundle)
+        support_goods = self._bundle_goods_tokens(support_bundle)
+        shared_goods = sorted(primary_goods & support_goods)
+        product_mismatch = bool(primary_goods and support_goods and not shared_goods)
+
+        party_overlap = self._bundle_party_tokens(primary_bundle) & self._bundle_party_tokens(support_bundle)
+        date_overlap = self._bundle_date_tokens(primary_bundle) & self._bundle_date_tokens(support_bundle)
+        weak_score = int(bool(party_overlap)) + int(bool(date_overlap)) + int(bool(shared_goods))
+
+        reasons: list[str] = []
+        evidence: list[EvidenceProvenance] = []
+        if shared_refs:
+            reasons.append(f"shared shipment reference: {', '.join(shared_refs[:3])}")
+            evidence.extend(self._link_evidence(support_record, "document_link.shared_reference"))
+        if shared_ids:
+            reasons.append(f"shared item identifier: {', '.join(shared_ids[:3])}")
+            evidence.extend(self._link_evidence(support_record, "document_link.shared_item_identifier"))
+        if shared_goods:
+            reasons.append(f"matching goods terms: {', '.join(shared_goods[:3])}")
+        if party_overlap:
+            reasons.append("shared party details")
+        if date_overlap:
+            reasons.append("matching document date")
+
+        has_strong_link = bool(shared_refs or shared_ids)
+        if has_strong_link and not product_mismatch:
+            applicability = DocumentLinkApplicability.LINKED
+            relation = "supports_primary_goods_document"
+            confidence = min(0.95, max(0.75, min(primary_record.confidence, support_record.confidence) + 0.1))
+            scope = DocumentLinkScope.ITEM if shared_ids else DocumentLinkScope.SHIPMENT
+            usable_for = self._evidence_uses_for_document(support_record)
+            exclusion_reasons: list[str] = []
+        elif has_strong_link or weak_score >= 2:
+            applicability = DocumentLinkApplicability.NEEDS_REVIEW
+            relation = "possible_supporting_document"
+            confidence = 0.55 if has_strong_link else 0.45
+            scope = DocumentLinkScope.ITEM if shared_ids else DocumentLinkScope.UNKNOWN
+            usable_for = [DocumentEvidenceUse.REVIEW_ONLY]
+            exclusion_reasons = [
+                "supporting document requires reviewer confirmation before it can affect customs decisions"
+            ]
+            if product_mismatch:
+                exclusion_reasons.append("goods description differs from the primary commercial invoice")
+        else:
+            applicability = DocumentLinkApplicability.UNLINKED
+            relation = "uploaded_with_unrelated_primary"
+            confidence = 0.2
+            scope = DocumentLinkScope.UNKNOWN
+            usable_for = [DocumentEvidenceUse.REVIEW_ONLY]
+            exclusion_reasons = [
+                "no shared shipment reference with the primary commercial invoice"
+            ]
+            if product_mismatch:
+                exclusion_reasons.append("goods description differs from the primary commercial invoice")
+
+        return DocumentLink(
+            source_filename=support_record.filename,
+            target_filename=primary_record.filename,
+            relation=relation,
+            confidence=confidence,
+            evidence=evidence or support_record.provenance,
+            applicability=applicability,
+            scope=scope,
+            usable_for=usable_for,
+            exclusion_reasons=exclusion_reasons,
+        )
+
+    def _evidence_uses_for_document(
+        self,
+        record: DocumentRecord,
+    ) -> list[DocumentEvidenceUse]:
+        """Return workflow evidence uses for a linked document role."""
+
+        uses: list[DocumentEvidenceUse] = []
+        if record.role in {
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+            DocumentRole.SUPPORTING_PACKING,
+        }:
+            uses.append(DocumentEvidenceUse.CLASSIFICATION)
+        if record.role in {
+            DocumentRole.SUPPORTING_ORIGIN,
+            DocumentRole.SUPPORTING_GOODS_DETAIL,
+        }:
+            uses.append(DocumentEvidenceUse.ORIGIN)
+        if record.role in {
+            DocumentRole.SUPPORTING_VALUATION,
+            DocumentRole.SUPPORTING_TRANSPORT,
+        }:
+            uses.append(DocumentEvidenceUse.VALUATION)
+        if record.role in {
+            DocumentRole.SUPPORTING_TRANSPORT,
+            DocumentRole.SUPPORTING_ORIGIN,
+        }:
+            uses.append(DocumentEvidenceUse.TRANSPORT)
+        if record.document_type in {
+            DocumentType.PROOF_OF_ORIGIN,
+            DocumentType.SUPPLIER_DECLARATION,
+            DocumentType.CERTIFICATE,
+        } and DocumentEvidenceUse.ORIGIN not in uses:
+            uses.append(DocumentEvidenceUse.ORIGIN)
+        if record.document_type in {
+            DocumentType.FREIGHT_INVOICE,
+            DocumentType.TRANSPORT_DOCUMENT,
+            DocumentType.BILL_OF_LADING,
+            DocumentType.CMR,
+            DocumentType.AIR_WAYBILL,
+        } and DocumentEvidenceUse.TRANSPORT not in uses:
+            uses.append(DocumentEvidenceUse.TRANSPORT)
+        if record.document_type == DocumentType.FREIGHT_INVOICE and DocumentEvidenceUse.VALUATION not in uses:
+            uses.append(DocumentEvidenceUse.VALUATION)
+        return uses or [DocumentEvidenceUse.REVIEW_ONLY]
+
+    def _link_evidence(
+        self,
+        record: DocumentRecord,
+        field_path: str,
+    ) -> list[EvidenceProvenance]:
+        """Return compact provenance for document-link decisions."""
+
+        if record.provenance:
+            return [
+                provenance.model_copy(update={"field_path": field_path})
+                for provenance in record.provenance[:3]
+            ]
+        return [
+            EvidenceProvenance(
+                source_document=record.filename,
+                source_type="document_reconciliation",
+                field_path=field_path,
+                excerpt=record.title or record.document_type.value,
+                confidence=record.confidence,
+            )
+        ]
+
+    def _bundle_reference_tokens(self, bundle: DocumentBundle | None) -> set[str]:
+        """Return normalized shared-reference candidates from one bundle."""
+
+        tokens: set[str] = set()
+        for text in self._bundle_text_values(bundle):
+            for match in self._REFERENCE_TOKEN_RE.finditer(text.upper()):
+                token = self._normalise_reference_token(match.group(0))
+                if token:
+                    tokens.add(token)
+        return tokens
+
+    def _bundle_item_identifiers(self, bundle: DocumentBundle | None) -> set[str]:
+        """Return item-level identifiers such as VINs or serials."""
+
+        identifiers: set[str] = set()
+        for text in self._bundle_text_values(bundle):
+            for match in self._VIN_RE.finditer(text.upper()):
+                identifiers.add(match.group(0).upper())
+        return identifiers
+
+    def _bundle_goods_tokens(self, bundle: DocumentBundle | None) -> set[str]:
+        """Return significant goods-description tokens from one bundle."""
+
+        if bundle is None:
+            return set()
+        tokens: set[str] = set()
+        for candidate in bundle.goods_candidates:
+            tokens.update(self._significant_word_tokens(candidate.description))
+        for line in bundle.declaration_facts.goods.lines:
+            if line.description is not None:
+                tokens.update(self._significant_word_tokens(str(line.description.value or "")))
+        return tokens
+
+    def _bundle_party_tokens(self, bundle: DocumentBundle | None) -> set[str]:
+        """Return significant party-name tokens from one bundle."""
+
+        if bundle is None:
+            return set()
+        tokens: set[str] = set()
+        for fact in bundle.declaration_facts.parties.facts():
+            tokens.update(self._significant_word_tokens(str(fact.value or "")))
+        return tokens
+
+    def _bundle_date_tokens(self, bundle: DocumentBundle | None) -> set[str]:
+        """Return normalized invoice/shipment date tokens from one bundle."""
+
+        if bundle is None:
+            return set()
+        dates: set[str] = set()
+        for fact in (
+            bundle.declaration_facts.invoice.invoice_date,
+            bundle.declaration_facts.shipment.shipment_date,
+        ):
+            if fact is not None and fact.value:
+                dates.add(re.sub(r"\D", "", str(fact.value)))
+        return {date for date in dates if len(date) >= 6}
+
+    def _bundle_text_values(self, bundle: DocumentBundle | None) -> list[str]:
+        """Collect concise text values and excerpts from a document bundle."""
+
+        if bundle is None:
+            return []
+        values: list[str] = []
+        for record in bundle.documents:
+            values.extend([record.filename, record.title])
+            for provenance in record.provenance:
+                values.append(provenance.excerpt)
+            for fact in record.facts:
+                values.append(str(fact.value or ""))
+                values.extend(provenance.excerpt for provenance in fact.provenance)
+        for candidate in bundle.goods_candidates:
+            values.append(candidate.description)
+            values.extend(provenance.excerpt for provenance in candidate.provenance)
+        for fact in bundle.declaration_facts.all_facts():
+            values.append(str(fact.value or ""))
+            values.extend(anchor.excerpt for anchor in fact.anchors)
+        return [value for value in values if value]
+
+    def _normalise_reference_token(self, token: str) -> str | None:
+        """Normalize a candidate shipment reference token."""
+
+        normalized = re.sub(r"[^A-Z0-9]", "", token.upper())
+        if len(normalized) < 6:
+            return None
+        if normalized.isdigit() or normalized.isalpha():
+            return None
+        if normalized in {"INVOICE", "COMMERCIAL", "ORIGINAL", "PAYMENT"}:
+            return None
+        return normalized
+
+    def _significant_word_tokens(self, text: str) -> set[str]:
+        """Return normalized non-generic word tokens."""
+
+        stop_words = {
+            "commercial",
+            "invoice",
+            "original",
+            "export",
+            "import",
+            "goods",
+            "product",
+            "details",
+            "amount",
+            "value",
+            "party",
+            "seller",
+            "buyer",
+            "transport",
+            "freight",
+            "rechnung",
+        }
+        return {
+            token.casefold()
+            for token in self._WORD_TOKEN_RE.findall(text)
+            if token.casefold() not in stop_words
+        }

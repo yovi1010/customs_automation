@@ -124,7 +124,7 @@ def test_review_queue_filters_consume_future_assignment_and_approval_fields() ->
 
     assert available_review_queue_owners(rows) == ["Mira"]
     assert rows[0].approval_status == ReviewQueueApprovalStatus.APPROVED
-    assert rows[1].approval_status == ReviewQueueApprovalStatus.PENDING
+    assert rows[1].approval_status == ReviewQueueApprovalStatus.READY
     assert [
         row.idx
         for row in filter_review_queue_rows(

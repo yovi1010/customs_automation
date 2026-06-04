@@ -315,6 +315,7 @@ class SupportingDocContext(BaseModel):
     shipping_route: str | None = None  # From Bill of Lading
     direct_transport_hint: bool | None = None
     direct_transport_evidence: list[str] = Field(default_factory=list)
+    excluded_supporting_documents: list[str] = Field(default_factory=list)
 
     # Material & technical info
     material_specs: list[dict[str, str]] = Field(default_factory=list, description="e.g. [{product: '...', material: '95% polyester, 5% elastane'}]")

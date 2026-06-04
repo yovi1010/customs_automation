@@ -343,9 +343,9 @@ class BatchProcessor:
                     invoice.filename,
                 )
 
-            # 1b. Extract structured context from supporting documents (one-time)
-            # Use supporting_docs_context (full text incl. transport invoices) for freight split detection;
-            # fall back to additional_context (goods-only) if not available
+            # 1b. Extract structured context from linked supporting documents.
+            # ``supporting_docs_context`` is scoped before submission so unrelated
+            # uploads cannot add freight/origin/classification evidence.
             ctx_for_support = (
                 invoice.supporting_docs_context or invoice.additional_context
             )

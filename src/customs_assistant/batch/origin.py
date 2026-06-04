@@ -411,8 +411,9 @@ def map_ocr_to_origin_request(
 ) -> OriginRequest:
     """Map OCR-extracted document fields to an OriginRequest.
 
-    For ``partner_country``, prefers ``country_of_dispatch`` (more specific
-    for origin determination) over ``seller_country``.
+    For import flows, ``partner_country`` is populated only from explicit
+    origin/manufacturing evidence. Dispatch and route countries remain direct
+    transport evidence and are not treated as country of origin.
 
     For ``manufacturing_description``, concatenates ``invoice_description``
     and ``manufacturing_notes`` if both are present.
@@ -428,15 +429,21 @@ def map_ocr_to_origin_request(
         agreement_slug: Optional explicit agreement override
         language: Optional language code for PSR analysis (defaults to "en")
     """
-    # partner_country: prefer country_of_dispatch (more specific for origin)
-    partner_country = (
-        ocr_fields.country_of_dispatch
-        or ocr_fields.claimed_origin_country
-        or ocr_fields.exporter_country
-        or ocr_fields.seller_country
-        or ocr_fields.manufacturer_country
-        or ""
-    )
+    if trade_direction == "import":
+        partner_country = (
+            ocr_fields.claimed_origin_country
+            or ocr_fields.manufacturer_country
+            or ""
+        )
+    else:
+        partner_country = (
+            ocr_fields.country_of_dispatch
+            or ocr_fields.claimed_origin_country
+            or ocr_fields.exporter_country
+            or ocr_fields.seller_country
+            or ocr_fields.manufacturer_country
+            or ""
+        )
 
     # proof_of_origin_available:
     #   True  = proof document detected in OCR
@@ -1081,33 +1088,26 @@ def build_ocr_fields_from_context(
     Returns:
         OcrDocumentFields populated from available data
     """
-    # Seller country: prefer explicit origin_country, then header/supporting context.
-    seller_country = origin_country or ""
+    # Explicit line-level origin is origin evidence, not seller/dispatch evidence.
+    explicit_origin_country = _clean_text(origin_country)
+    seller_country = ""
     country_of_dispatch = None
     if invoice_header:
         seller_country = seller_country or invoice_header.get("seller_country", "")
-        country_of_dispatch = invoice_header.get("seller_country") or None
     if supporting_context:
-        seller_country = (
-            seller_country
-            or _clean_text(supporting_context.get("seller_country"))
-            or _clean_text(supporting_context.get("exporter_country"))
-            or _clean_text(supporting_context.get("manufacturer_country"))
-            or _clean_text(supporting_context.get("country_of_origin"))
-            or _clean_text(supporting_context.get("claimed_origin_country"))
-            or ""
-        )
+        seller_country = seller_country or _clean_text(
+            supporting_context.get("seller_country")
+        ) or ""
         country_of_dispatch = (
             _clean_text(supporting_context.get("country_of_dispatch"))
             or _clean_text(supporting_context.get("dispatch_country"))
             or country_of_dispatch
-            or _clean_text(supporting_context.get("country_of_origin"))
         )
     exporter_country = _clean_text(supporting_context.get("exporter_country")) if supporting_context else None
     manufacturer_country = _clean_text(supporting_context.get("manufacturer_country")) if supporting_context else None
-    claimed_origin_country = None
+    claimed_origin_country = explicit_origin_country
     if supporting_context:
-        claimed_origin_country = _first_text(
+        claimed_origin_country = claimed_origin_country or _first_text(
             supporting_context.get("claimed_origin_country"),
             supporting_context.get("country_of_origin"),
         )
@@ -1226,6 +1226,10 @@ def build_ocr_fields_from_context(
             text = _clean_text(value)
             if text:
                 citations.append(text)
+        for value in supporting_context.get("excluded_supporting_documents", []) or []:
+            text = _clean_text(value)
+            if text:
+                add_evidence(f"Excluded supporting document: {text}")
         for cert in supporting_context.get("origin_certificates", []) or []:
             if isinstance(cert, dict):
                 details = _first_text(cert.get("details"), cert.get("cert_type"), cert.get("number"))

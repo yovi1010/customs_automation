@@ -72,6 +72,7 @@ class TestImportBatchEUR1Detected:
 
         ocr_fields = OcrDocumentFields(
             proof_type_detected="EUR.1",
+            claimed_origin_country="Norway",
             seller_country="Norway",
         )
 
@@ -97,6 +98,7 @@ class TestImportBatchEUR1Detected:
 
         ocr_fields = OcrDocumentFields(
             proof_type_detected="EUR.1",
+            claimed_origin_country="Norway",
             seller_country="Norway",
         )
 
@@ -521,20 +523,39 @@ class TestBatchMixedResults:
 class TestOcrFieldMapping:
     """Unit tests for map_ocr_to_origin_request field priority and transforms."""
 
-    def test_country_of_dispatch_preferred_over_seller_country(self):
-        """country_of_dispatch takes priority over seller_country for partner_country."""
+    def test_import_dispatch_country_is_not_origin_partner(self):
+        """Import partner country is not inferred from dispatch/seller country."""
         ocr = OcrDocumentFields(
             country_of_dispatch="Norway",
             seller_country="Sweden",
         )
         req = map_ocr_to_origin_request(ocr, trade_direction="import", hs_code="8471.30")
+        assert req.partner_country == ""
+
+    def test_import_claimed_origin_used_as_partner_country(self):
+        """Claimed origin remains the import partner country."""
+        ocr = OcrDocumentFields(
+            country_of_dispatch="Turkey",
+            claimed_origin_country="Canada",
+            seller_country="Sweden",
+        )
+        req = map_ocr_to_origin_request(ocr, trade_direction="import", hs_code="8703.24")
+        assert req.partner_country == "Canada"
+
+    def test_export_dispatch_country_remains_partner_country(self):
+        """Export flows can still use dispatch/target country for partner context."""
+        ocr = OcrDocumentFields(
+            country_of_dispatch="Norway",
+            seller_country="Sweden",
+        )
+        req = map_ocr_to_origin_request(ocr, trade_direction="export", hs_code="8471.30")
         assert req.partner_country == "Norway"
 
-    def test_seller_country_used_when_no_dispatch(self):
-        """Falls back to seller_country when country_of_dispatch is absent."""
+    def test_import_seller_country_not_used_as_origin_partner(self):
+        """Seller country alone is not country of origin for imports."""
         ocr = OcrDocumentFields(seller_country="Japan")
         req = map_ocr_to_origin_request(ocr, trade_direction="import", hs_code="6204.42")
-        assert req.partner_country == "Japan"
+        assert req.partner_country == ""
 
     def test_manufacturing_notes_concatenated_with_invoice_description(self):
         """Both invoice_description and manufacturing_notes are joined with '; '."""
@@ -896,25 +917,28 @@ class TestAutoResolveLoop:
 class TestBuildOcrFieldsFromContext:
     """Integration tests for build_ocr_fields_from_context bridge function."""
 
-    def test_origin_country_maps_to_seller_country(self):
-        """Explicit origin_country goes into seller_country."""
+    def test_origin_country_maps_to_claimed_origin(self):
+        """Explicit origin_country is treated as origin evidence."""
         fields = build_ocr_fields_from_context(origin_country="Germany")
-        assert fields.seller_country == "Germany"
+        assert fields.claimed_origin_country == "Germany"
+        assert fields.seller_country is None
 
     def test_invoice_header_seller_country_used(self):
-        """seller_country from invoice_header populates both seller_country and country_of_dispatch."""
+        """seller_country from invoice_header does not imply dispatch."""
         fields = build_ocr_fields_from_context(
             invoice_header={"seller_country": "France"}
         )
-        assert fields.country_of_dispatch == "France"
+        assert fields.seller_country == "France"
+        assert fields.country_of_dispatch is None
 
-    def test_origin_country_preferred_over_header(self):
-        """origin_country argument takes priority over invoice_header.seller_country."""
+    def test_origin_country_preserved_separately_from_header(self):
+        """Line origin and seller country remain separate facts."""
         fields = build_ocr_fields_from_context(
             origin_country="Italy",
             invoice_header={"seller_country": "France"},
         )
-        assert fields.seller_country == "Italy"
+        assert fields.claimed_origin_country == "Italy"
+        assert fields.seller_country == "France"
 
     def test_cert_type_dict_extracted_from_supporting_context(self):
         """Certificate type from supporting_context.origin_certificates is mapped to proof_type."""
@@ -964,7 +988,8 @@ class TestBuildOcrFieldsFromContext:
             }
         )
         assert fields.country_of_dispatch == "Japan"
-        assert fields.seller_country == "JP"
+        assert fields.claimed_origin_country == "JP"
+        assert fields.seller_country is None
         assert fields.bom_component_list is not None
         assert "850110" in fields.bom_component_list
         assert fields.input_hs_codes == ["854231", "850110"]
@@ -1088,6 +1113,22 @@ class TestBuildOcrFieldsFromContext:
         assert req.proof_of_origin_available is True
         assert req.proof_of_origin_type == "EUR.1"
         assert req.manufacturing_description == "Electronic component"
+
+    def test_excluded_supporting_documents_surface_as_evidence_only(self):
+        """Excluded documents are reviewer evidence, not manufacturing notes."""
+        fields = build_ocr_fields_from_context(
+            supporting_context={
+                "excluded_supporting_documents": [
+                    "turkish_freight.pdf was not applied: no shared shipment reference."
+                ]
+            }
+        )
+
+        assert fields.manufacturing_notes is None
+        assert (
+            "Excluded supporting document: turkish_freight.pdf was not applied: "
+            "no shared shipment reference."
+        ) in fields.evidence
 
     def test_map_ocr_to_origin_request_includes_input_hs_codes(self):
         """Input HS codes extracted from OCR are passed into OriginRequest."""
@@ -1482,6 +1523,103 @@ async def test_classification_maps_annex_guardrail_to_origin_review_required():
     assert result.origin_confidence == ConfidenceLevel.MEDIUM
     assert "annex_22_01_list_rule" in result.missing_information
     assert any("Annex 22-01 list rules apply" in item for item in result.origin_evidence)
+
+
+@pytest.mark.asyncio
+async def test_classification_import_origin_does_not_inherit_dispatch_country():
+    """Dispatch country from support context is not imported as origin."""
+    from customs_assistant.batch.classification import BatchClassifier
+    from customs_assistant.batch.models import (
+        BatchJob,
+        ProcessedLineItem,
+        SupportingDocContext,
+    )
+    from customs_assistant.core.models import ClassificationResult, ConfidenceLevel
+
+    fake_assistant = MagicMock()
+    fake_assistant.classifier.classify = AsyncMock(return_value=ClassificationResult(
+        taric_code="8703249000",
+        taric_code_formatted="8703.24.90.00",
+        description="Motor vehicle",
+        confidence=ConfidenceLevel.LOW,
+        reasoning="Test",
+    ))
+    classifier = BatchClassifier(assistant=fake_assistant)
+    engine = _make_engine()
+    captured_requests: list[OriginRequest] = []
+
+    async def capture_request(req: OriginRequest) -> OriginFlowResult:
+        captured_requests.append(req.model_copy(deep=True))
+        return _flow_result(
+            "requires_more_info",
+            trade_direction="import",
+            next_field="origin_country",
+            explanation="Origin evidence is missing.",
+        )
+
+    engine.determine_origin = capture_request
+    job = BatchJob(
+        job_id="dispatch-not-origin",
+        check_origin=True,
+        trade_direction="import",
+        supporting_context=SupportingDocContext(
+            country_of_dispatch="TR",
+            direct_transport_evidence=["TR to BG route from freight invoice"],
+        ),
+    )
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Ford Fusion 2017 Accidented Vehicle for Export",
+    )
+
+    with patch.object(classifier, "_get_origin_processor", return_value=OriginBatchProcessor(engine)):
+        result = await classifier.classify_item(item, job=job, language="en")
+
+    assert captured_requests[0].partner_country == ""
+    assert result.origin_country == ""
+    assert any("Country of dispatch: TR" in note for note in result.origin_evidence)
+
+
+@pytest.mark.asyncio
+async def test_classification_does_not_apply_single_unmatched_material_spec():
+    """One support material spec must not contaminate every invoice row."""
+    from customs_assistant.batch.classification import BatchClassifier
+    from customs_assistant.batch.models import (
+        BatchJob,
+        ProcessedLineItem,
+        SupportingDocContext,
+    )
+    from customs_assistant.core.models import ClassificationResult, ConfidenceLevel
+
+    fake_assistant = MagicMock()
+    fake_assistant.classifier.classify = AsyncMock(return_value=ClassificationResult(
+        taric_code="8703249000",
+        taric_code_formatted="8703.24.90.00",
+        description="Motor vehicle",
+        confidence=ConfidenceLevel.LOW,
+        reasoning="Test",
+    ))
+    classifier = BatchClassifier(assistant=fake_assistant)
+    job = BatchJob(
+        job_id="material-contamination",
+        check_origin=False,
+        supporting_context=SupportingDocContext(
+            material_specs=[
+                {"product": "Zitrusfrüchte", "material": "Citrus fruit"}
+            ],
+            technical_details=["ISO 9001 / 2000"],
+        ),
+    )
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Ford Fusion 2017 Accidented Vehicle for Export",
+    )
+
+    await classifier.classify_item(item, job=job, language="en")
+
+    classified_item = fake_assistant.classifier.classify.call_args.args[0]
+    assert classified_item.material is None
+    assert "Zitrus" not in str(classified_item.additional_context)
 
 
 @pytest.mark.asyncio

@@ -244,3 +244,68 @@ def test_approval_endpoint_blocks_until_regulatory_review_complete():
             sys.modules["app.state"] = previous_state
         else:
             sys.modules.pop("app.state", None)
+
+
+def test_side_sheet_override_endpoint_updates_item_and_grid_payload():
+    """Manual side-sheet overrides should update the item and patch AG Grid."""
+
+    fake_state = ModuleType("app.state")
+    fake_state.assistant = object()
+    fake_state.batch_processor = _FakeBatchProcessor()
+    previous_main = sys.modules.pop("app.main", None)
+    previous_state = sys.modules.get("app.state")
+    sys.modules["app.state"] = fake_state
+
+    try:
+        from app.main import app, batch_processor
+
+        batch_processor.clear_jobs()
+        item = ProcessedLineItem(
+            line_number=1,
+            description="Ford Fusion 2017 accidented vehicle",
+            taric_code="8703249090",
+            origin_country="",
+            invoice_value=2100.0,
+            currency="CAD",
+            duty_amount=None,
+            status=ItemStatus.SUCCESS,
+            classification_confidence="medium",
+        )
+        job = BatchJob(
+            job_id="side-sheet-override",
+            status=JobStatus.COMPLETE,
+            total_items=1,
+            processed_items=1,
+            items=[item],
+        )
+        batch_processor.jobs[job.job_id] = job
+
+        client = TestClient(app)
+        response = client.post(
+            f"/batch/item/{job.job_id}/0/override",
+            data={
+                "taric_code": "8703809000",
+                "invoice_value": "2600.50",
+                "duty_amount": "104.02",
+                "origin_country": "CA",
+                "currency": "CAD",
+            },
+        )
+
+        assert response.status_code == 200
+        assert job.items[0].taric_code == "8703809000"
+        assert job.items[0].invoice_value == 2600.5
+        assert job.items[0].duty_amount == 104.02
+        assert job.items[0].origin_country == "CA"
+        assert job.items[0].user_edited is True
+        assert job.items[0].classification_candidate_confirmed is True
+        assert "window.updateBatchReviewRow" in response.text
+        assert "2,600.50 CAD" in response.text
+    finally:
+        sys.modules.pop("app.main", None)
+        if previous_main is not None:
+            sys.modules["app.main"] = previous_main
+        if previous_state is not None:
+            sys.modules["app.state"] = previous_state
+        else:
+            sys.modules.pop("app.state", None)

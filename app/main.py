@@ -53,6 +53,7 @@ from app.pages.batch.fasthtml_routes import (
     DocumentEvidencePanel,
     FileQueueItemsList,
     FileQueueList,
+    FileQueueSummary,
     ItemDetailPanel,
     OcrLoadingContainer,
     OcrTextPanel,
@@ -63,9 +64,11 @@ from app.pages.batch.fasthtml_routes import (
     VerifyContextStrip,
     WorkflowHeader,
     _build_review_rows,
+    _review_grid_money_payload,
     batch_files,
     get_session_batch_files,
     normalize_ocr_review_text,
+    review_grid_row_payload,
     render_batch_page,
 )
 from app.pages.chat.fasthtml_routes import (
@@ -1510,6 +1513,119 @@ def _build_verified_documents_context(
 
     return "\n\n".join(sections), active_file_id, shipment_bundle
 
+
+def _verified_ocr_text_for_file(
+    file_record: dict,
+    *,
+    active_file_id: int | None,
+    active_ocr_text: str,
+    ocr_cache: dict[int, str],
+) -> str:
+    """Return normalized verified OCR text for one uploaded file."""
+
+    file_id = int(file_record["id"])
+    text = active_ocr_text if file_id == active_file_id else ocr_cache.get(file_id, "")
+    return normalize_ocr_review_text(text or "")
+
+
+def _primary_verified_invoice_text(
+    files: list[dict],
+    *,
+    active_file_id: int | None,
+    active_ocr_text: str,
+    ocr_cache: dict[int, str],
+    shipment_bundle: DocumentBundle,
+) -> str:
+    """Return the primary goods document OCR text for batch item extraction.
+
+    Args:
+        files: Uploaded batch file records.
+        active_file_id: File id currently posted from the verification panel.
+        active_ocr_text: Verified OCR text for the active file.
+        ocr_cache: Server-side OCR cache keyed by file id.
+        shipment_bundle: Reconciled shipment document intelligence bundle.
+
+    Returns:
+        Normalized OCR text for the primary goods document, or an empty string
+        when no primary goods document is available.
+    """
+
+    primary_name = shipment_bundle.primary_goods_document
+    if primary_name:
+        for file_record in files:
+            if str(file_record["filename"]) == primary_name:
+                return _verified_ocr_text_for_file(
+                    file_record,
+                    active_file_id=active_file_id,
+                    active_ocr_text=active_ocr_text,
+                    ocr_cache=ocr_cache,
+                )
+
+    user_primary = next(
+        (file_record for file_record in files if file_record.get("is_primary")),
+        None,
+    )
+    if user_primary is None and len(files) == 1:
+        user_primary = files[0]
+    if user_primary is None:
+        return ""
+    return _verified_ocr_text_for_file(
+        user_primary,
+        active_file_id=active_file_id,
+        active_ocr_text=active_ocr_text,
+        ocr_cache=ocr_cache,
+    )
+
+
+def _linked_supporting_verified_text(
+    files: list[dict],
+    *,
+    active_file_id: int | None,
+    active_ocr_text: str,
+    ocr_cache: dict[int, str],
+    shipment_bundle: DocumentBundle,
+) -> str:
+    """Return verified OCR text for support documents linked to the primary.
+
+    Args:
+        files: Uploaded batch file records.
+        active_file_id: File id currently posted from the verification panel.
+        active_ocr_text: Verified OCR text for the active file.
+        ocr_cache: Server-side OCR cache keyed by file id.
+        shipment_bundle: Reconciled shipment document intelligence bundle.
+
+    Returns:
+        Normalized OCR text for linked supporting documents only.
+    """
+
+    linked_filenames = set(shipment_bundle.linked_supporting_documents())
+    if not linked_filenames:
+        return ""
+
+    sections: list[str] = []
+    for file_record in files:
+        filename = str(file_record["filename"])
+        if filename not in linked_filenames:
+            continue
+        text = _verified_ocr_text_for_file(
+            file_record,
+            active_file_id=active_file_id,
+            active_ocr_text=active_ocr_text,
+            ocr_cache=ocr_cache,
+        )
+        if text:
+            sections.append(f"--- {filename} ---\n{text}")
+    return "\n\n".join(sections)
+
+
+def _shipment_has_commercial_invoice(bundle: DocumentBundle) -> bool:
+    """Return whether a shipment bundle contains a detected commercial invoice."""
+
+    return any(
+        document.document_type == DocumentType.COMMERCIAL_INVOICE
+        for document in bundle.documents
+    )
+
 # Initialize FastHTML app.
 # live=False prevents the common Starlette/Uvicorn WebSocket disconnect RuntimeError on Windows.
 app, rt = create_app(
@@ -2465,7 +2581,11 @@ def get(session=None):
 @rt("/batch")
 async def get_batch(session):
     session_id = session.get("session_id") or ""
-    return layout(render_batch_page(session_id=session_id), show_demo_banner=False)
+    trade_direction = _validated_trade_direction(session.get("trade_direction")) or "import"
+    return layout(
+        render_batch_page(session_id=session_id, trade_direction=trade_direction),
+        show_demo_banner=False,
+    )
 
 
 def _batch_row_value(row: object, key: str, default: object = None) -> object:
@@ -3062,7 +3182,10 @@ async def post(files: list[UploadFile], session):
                 files=list(get_session_batch_files(session_id)),
                 upload_count=uploaded_count,
             )
-        return FileQueueList(session_id=session_id)
+        return FileQueueList(
+            session_id=session_id,
+            trade_direction=_validated_trade_direction(session.get("trade_direction")) or "import",
+        )
     except Exception as e:
         user_msg, cid = friendly_error(e, extra_context="/batch/upload")
         return ErrorState(user_msg, cid)
@@ -3071,14 +3194,19 @@ async def post(files: list[UploadFile], session):
 @rt("/batch/file/{id}/delete")
 def delete(id: int, session):
     session_id = session.get("session_id") or ""
+    deleted_row = _get_session_batch_file(session_id, id)
+    deleted_was_primary = bool(_batch_row_value(deleted_row, "is_primary", False))
     _ocr_cache.pop(id, None)
     _triage_cache.pop(id, None)
     _document_bundle_cache.pop(id, None)
     _session_file_map.pop(id, None)
     safe_delete(batch_files, session_id, ("id = ?", [id]))
     remaining = list(get_session_batch_files(session_id))
+    primary_reassigned = False
     if remaining and not any(f["is_primary"] for f in remaining):
         batch_files.update({"is_primary": True}, remaining[0]["id"])
+        primary_reassigned = True
+        remaining = list(get_session_batch_files(session_id))
     if not remaining:
         _emit_broker_event(
             build_broker_workflow_event(
@@ -3088,7 +3216,14 @@ def delete(id: int, session):
                 metadata={"deleted_last_file": True},
             )
         )
-    return FileQueueList(session_id=session_id)
+        return Div(
+            Div(id="file-queue-container", hx_swap_oob="outerHTML:#file-queue-container")
+        )
+
+    fragments: list[object] = [FileQueueSummary(remaining, oob=True)]
+    if deleted_was_primary or primary_reassigned:
+        fragments.append(FileQueueItemsList(session_id=session_id, files=remaining, oob=True))
+    return Div(*fragments)
 
 
 @rt("/batch/file/{id}/primary")
@@ -3221,21 +3356,45 @@ async def post(request, session):
         text_for_file = ocr_text if file_id == active_file_id else _ocr_cache.get(file_id, "")
         if text_for_file:
             await _triage_ocr_text_for_file(file_record, text_for_file, None, session_id)
-    context_text, active_file_id, shipment_bundle = _build_verified_documents_context(
+    _context_text, active_file_id, shipment_bundle = _build_verified_documents_context(
         files,
         form,
         ocr_text,
         _ocr_cache,
         _triage_cache,
     )
+    if len(files) > 1 and not _shipment_has_commercial_invoice(shipment_bundle):
+        active_file_id_for_panel = active_file_id or int(primary_file["id"])
+        return OcrVerificationPanel(
+            active_file_id_for_panel,
+            extracted_text=ocr_text,
+            session_id=session_id,
+            evidence_bundle=_document_bundle_cache.get(active_file_id_for_panel),
+            warning_message=t("batch.main_commercial_invoice_required"),
+        )
+
+    primary_extraction_text = _primary_verified_invoice_text(
+        files,
+        active_file_id=active_file_id,
+        active_ocr_text=ocr_text,
+        ocr_cache=_ocr_cache,
+        shipment_bundle=shipment_bundle,
+    )
+    linked_support_context_text = _linked_supporting_verified_text(
+        files,
+        active_file_id=active_file_id,
+        active_ocr_text=ocr_text,
+        ocr_cache=_ocr_cache,
+        shipment_bundle=shipment_bundle,
+    )
     invoice = UploadedInvoice(
         filename=primary_file["filename"],
         file_type=ext,
         raw_content=primary_file["content"],
-        additional_context=context_text,
-        supporting_docs_context=context_text,
+        additional_context=primary_extraction_text,
+        supporting_docs_context=linked_support_context_text,
         supporting_context=SupportingDocContext.model_validate(
-            shipment_bundle.origin_supporting_context()
+            shipment_bundle.origin_supporting_context_for_primary()
         ),
         ocr_verified=True,
         declaration_evidence_lineage=_declaration_lineage_for_files(files),
@@ -3476,6 +3635,7 @@ async def get(job_id: str):
                     for i in range(last_items_count, len(current_items)):
                         item = current_items[i]
                         item_dict = item.model_dump() if hasattr(item, "model_dump") else item.dict()
+                        item_dict.update(_review_grid_money_payload(item_dict))
                         try:
                             rows = _build_review_rows(job_id, [item])
                             row_html = str(rows[0]) if rows else ""
@@ -3600,6 +3760,25 @@ def _parse_optional_decimal(value: str | None) -> Decimal | None:
         return None
 
 
+def _parse_optional_float(value: str | None) -> float | None:
+    """Normalize optional decimal form values to floats for item models."""
+
+    parsed = _parse_optional_decimal(value)
+    return float(parsed) if parsed is not None else None
+
+
+def _normalize_iso2(value: str | None) -> str | None:
+    """Normalize an optional ISO alpha-2 country code."""
+
+    cleaned = _clean_optional_text(value)
+    if cleaned is None:
+        return None
+    normalized = cleaned.upper()
+    if len(normalized) == 2 and normalized.isalpha():
+        return normalized
+    return None
+
+
 def _parse_optional_date(value: str | None) -> datetime.date | None:
     """Normalize optional ISO date form values."""
 
@@ -3617,6 +3796,31 @@ def _mark_classification_confirmed(item: ProcessedLineItem, note: str) -> None:
 
     item.classification_candidate_confirmed = True
     item.classification_confirmation_notes = note
+
+
+def _recalculate_override_dependencies(item: ProcessedLineItem) -> None:
+    """Fill simple value dependencies after manual override edits."""
+
+    currency = (item.currency or "").upper()
+    if item.customs_value is None and item.invoice_value is not None and currency == "EUR":
+        item.customs_value = item.invoice_value
+    if item.duty_amount is not None or item.duty_rate is None:
+        return
+    duty_base = item.customs_value
+    if duty_base is None and currency == "EUR":
+        duty_base = item.invoice_value
+    if duty_base is not None:
+        item.duty_amount = round(float(duty_base) * float(item.duty_rate) / 100, 2)
+
+
+def _grid_row_update_script(idx: int, item: ProcessedLineItem) -> object:
+    """Return a script that patches the corresponding AG Grid row."""
+
+    payload = json.dumps(review_grid_row_payload(idx, item), ensure_ascii=False)
+    return Script(
+        "if (window.updateBatchReviewRow) "
+        f"window.updateBatchReviewRow({payload});"
+    )
 
 
 def _missing_regulatory_labels(item: ProcessedLineItem) -> str:
@@ -3711,6 +3915,65 @@ def post(job_id: str, idx: int):
         ItemDetailPanel(job_id, idx, item),
         Tbody(
             *_build_review_rows(job_id, job.items),
+            id="review-table-body",
+            hx_swap_oob="outerHTML:#review-table-body",
+        ),
+    )
+
+
+@rt("/batch/item/{job_id}/{idx}/override")
+async def post(request, job_id: str, idx: int, session=None):
+    """Save reviewer-entered side-sheet overrides for one batch line item."""
+    from fasthtml.common import Div, Tbody
+
+    job = batch_processor.get_job(job_id)
+    if not job or idx < 0 or idx >= len(job.items):
+        return ""
+
+    form = await request.form()
+    item = job.items[idx]
+
+    taric_code = _clean_optional_text(_form_text(form, "taric_code"))
+    if taric_code is None or not (taric_code.isdigit() and len(taric_code) == 10):
+        return Div(
+            ItemDetailPanel(job_id, idx, item),
+            Script("alert('TARIC must be exactly 10 digits.');"),
+        )
+
+    origin_country = _normalize_iso2(_form_text(form, "origin_country"))
+    raw_origin = _clean_optional_text(_form_text(form, "origin_country"))
+    if raw_origin and origin_country is None:
+        return Div(
+            ItemDetailPanel(job_id, idx, item),
+            Script("alert('Origin must be a valid ISO alpha-2 country code.');"),
+        )
+
+    item.taric_code = taric_code
+    item.invoice_value = _parse_optional_float(_form_text(form, "invoice_value"))
+    item.duty_amount = _parse_optional_float(_form_text(form, "duty_amount"))
+    currency = _clean_optional_text(_form_text(form, "currency"))
+    if currency:
+        item.currency = currency.upper()
+    item.origin_country = origin_country or ""
+    item.user_edited = True
+    _mark_classification_confirmed(
+        item,
+        "Reviewer saved manual side-sheet overrides for this declaration line.",
+    )
+    _recalculate_override_dependencies(item)
+
+    logger.info("Saved batch item override for job=%s idx=%s", job_id, idx)
+    _emit_manual_correction_analytics(
+        job_id=job_id,
+        session_id=_session_id_from_mapping(session),
+        fields=("classification.taric", "valuation.invoice_value", "valuation.duty", "origin.country"),
+    )
+
+    return Div(
+        ItemDetailPanel(job_id, idx, item),
+        _grid_row_update_script(idx, item),
+        Tbody(
+            *_build_review_rows(job_id, job.items, active_idx=idx),
             id="review-table-body",
             hx_swap_oob="outerHTML:#review-table-body",
         ),

@@ -3,7 +3,10 @@ from fasthtml.core import to_xml
 
 from app.i18n import set_lang
 from customs_assistant.batch.document_intelligence import (
+    DocumentEvidenceUse,
     DocumentInput,
+    DocumentLinkApplicability,
+    DocumentLinkScope,
     DocumentReconciler,
     DocumentRole,
     DocumentType,
@@ -393,7 +396,8 @@ def test_reconcile_documents_selects_primary_and_links_supporting_documents():
     reconciler = DocumentReconciler()
     commercial_invoice = """
     Commercial Invoice
-    Product Fresh oranges
+    Order number: O11190300291-1
+    Product Zitrusfrüchte
     Quantity 100 cartons
     Unit price 12.00 EUR
     Goods value 1.200,00 EUR
@@ -412,13 +416,134 @@ def test_reconcile_documents_selects_primary_and_links_supporting_documents():
 
     assert bundle.primary_goods_document == "commercial_invoice.pdf"
     assert bundle.supporting_documents == ["freight_invoice.pdf"]
-    assert bundle.document_links[0].source_filename == "freight_invoice.pdf"
-    assert bundle.document_links[0].target_filename == "commercial_invoice.pdf"
+    link = bundle.document_links[0]
+    assert link.source_filename == "freight_invoice.pdf"
+    assert link.target_filename == "commercial_invoice.pdf"
+    assert link.applicability == DocumentLinkApplicability.LINKED
+    assert link.scope == DocumentLinkScope.SHIPMENT
+    assert DocumentEvidenceUse.TRANSPORT in link.usable_for
+    assert DocumentEvidenceUse.VALUATION in link.usable_for
     assert {candidate.description for candidate in bundle.merged_goods_candidates} == {
-        "Fresh oranges",
         "Zitrusfrüchte",
     }
     assert bundle.transport_evidence.freight_amounts
+
+
+def test_reconcile_documents_marks_unrelated_support_documents_review_only():
+    """Uploaded together is not enough to use a document as customs evidence."""
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="inv_1.pdf",
+                text=VEHICLE_ORIGINAL_INVOICE_TEXT,
+                is_primary=True,
+            ),
+            DocumentInput(filename="turkish_freight.pdf", text=FREIGHT_INVOICE_TEXT),
+            DocumentInput(filename="orange_invoice.pdf", text=BG_INVOICE_TEXT),
+        ]
+    )
+
+    assert bundle.primary_goods_document == "inv_1.pdf"
+    assert {
+        link.source_filename: link.applicability
+        for link in bundle.document_links
+    } == {
+        "turkish_freight.pdf": DocumentLinkApplicability.UNLINKED,
+        "orange_invoice.pdf": DocumentLinkApplicability.UNLINKED,
+    }
+    assert all(
+        link.usable_for == [DocumentEvidenceUse.REVIEW_ONLY]
+        for link in bundle.document_links
+    )
+
+    scoped_context = bundle.origin_supporting_context_for_primary()
+    assert scoped_context.get("country_of_dispatch") is None
+    assert scoped_context.get("shipping_route") is None
+    assert "Zitrus" not in str(scoped_context)
+    assert any(
+        "turkish_freight.pdf was not applied" in note
+        for note in scoped_context["excluded_supporting_documents"]
+    )
+
+
+def test_reconcile_documents_extraction_items_use_only_primary_invoice():
+    """Batch extraction rows come from the commercial invoice, not support docs."""
+
+    main_invoice = """
+    # ФАКТУРА
+    № 0000000051
+    от дата: 26/02/2017 г.
+    Валута: BGN
+
+    № Код Наименование МЕ Кол-во Цена Отст. % Отст. ст-т Стойност ДДС % Стойност ДДС Обща стойност
+    1 001 Артикул 1 бр 4.00 650.00 10.00 65.0000 2340.00 20.00 468.00 2808.00
+    2 004 Артикул 4 бр 1.00 120.00 0.00 0.0000 120.00 20.00 24.00 144.00
+    3 005 Артикул 5 тон 1.25 300.00 20.00 60.0000 300.00 20.00 60.00 360.00
+    4 006 Артикул 6 бр 2.00 80.00 0.00 0.0000 160.00 20.00 32.00 192.00
+
+    Стойност на сделката: 2920.00
+    Сума за плащане: 3504.00
+    """
+    support_doc = """
+    Supporting document reference only
+    Jeep Wrangler 2015 1C4AJWAG9FL758474 Accidented Vehicle for Export 2,500.00 CAD
+    """
+
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="main_commercial_invoice.pdf",
+                text=main_invoice,
+                is_primary=True,
+            ),
+            DocumentInput(filename="supporting_reference.pdf", text=support_doc),
+        ]
+    )
+
+    assert bundle.primary_goods_document == "main_commercial_invoice.pdf"
+    assert any(
+        candidate.description == "Jeep Wrangler 2015 Accidented Vehicle for Export"
+        for candidate in bundle.merged_goods_candidates
+    )
+    assert bundle.extraction_items() == [
+        {
+            "description": "Артикул 1",
+            "value": 2340.0,
+            "currency": "BGN",
+            "incoterm": None,
+            "origin_country": None,
+            "missing_information": [],
+            "manual_signoff_required": False,
+        },
+        {
+            "description": "Артикул 4",
+            "value": 120.0,
+            "currency": "BGN",
+            "incoterm": None,
+            "origin_country": None,
+            "missing_information": [],
+            "manual_signoff_required": False,
+        },
+        {
+            "description": "Артикул 5",
+            "value": 300.0,
+            "currency": "BGN",
+            "incoterm": None,
+            "origin_country": None,
+            "missing_information": [],
+            "manual_signoff_required": False,
+        },
+        {
+            "description": "Артикул 6",
+            "value": 160.0,
+            "currency": "BGN",
+            "incoterm": None,
+            "origin_country": None,
+            "missing_information": [],
+            "manual_signoff_required": False,
+        },
+    ]
 
 
 def test_reconciler_extracts_origin_proof_and_direct_transport():
@@ -513,6 +638,33 @@ def test_document_evidence_panel_renders_review_contract():
     assert "vibe-doc-line-grid-row" in html
 
 
+def test_document_evidence_panel_renders_excluded_support_notes():
+    from app.pages.batch.fasthtml_routes import DocumentEvidencePanel
+
+    set_lang("en")
+    bundle = DocumentReconciler().reconcile_documents(
+        [
+            DocumentInput(
+                filename="inv_1.pdf",
+                text=VEHICLE_ORIGINAL_INVOICE_TEXT,
+                is_primary=True,
+            ),
+            DocumentInput(filename="turkish_freight.pdf", text=FREIGHT_INVOICE_TEXT),
+        ]
+    )
+
+    html = to_xml(
+        DocumentEvidencePanel(
+            VEHICLE_ORIGINAL_INVOICE_TEXT,
+            filename="inv_1.pdf",
+            evidence_bundle=bundle,
+        )
+    )
+
+    assert "turkish_freight.pdf was not applied" in html
+    assert "no shared shipment reference" in html
+
+
 def test_document_evidence_panel_renders_original_invoice_as_invoice():
     from app.pages.batch.fasthtml_routes import DocumentEvidencePanel
 
@@ -566,7 +718,11 @@ def test_ocr_text_panel_refreshes_document_evidence_after_edits():
 
 
 def test_confirmed_batch_context_includes_all_available_ocr_documents():
-    from app.main import _build_verified_documents_context
+    from app.main import (
+        _build_verified_documents_context,
+        _linked_supporting_verified_text,
+        _primary_verified_invoice_text,
+    )
 
     files = [
         {
@@ -621,6 +777,32 @@ def test_confirmed_batch_context_includes_all_available_ocr_documents():
     assert "GOODS CANDIDATE 1: Zitrusfrüchte" in context
     assert "GOODS CANDIDATE 1 DECISION: ignore" in context
     assert "ORIGIN CONTEXT:" not in context
+
+    primary_text = _primary_verified_invoice_text(
+        files,
+        active_file_id=active_file_id,
+        active_ocr_text=FREIGHT_INVOICE_TEXT,
+        ocr_cache={1: primary_ocr},
+        shipment_bundle=bundle,
+    )
+
+    assert "Fresh oranges" in primary_text
+    assert "Zitrusfrüchte" not in primary_text
+
+    linked_support_text = _linked_supporting_verified_text(
+        files,
+        active_file_id=active_file_id,
+        active_ocr_text=FREIGHT_INVOICE_TEXT,
+        ocr_cache={1: primary_ocr},
+        shipment_bundle=bundle,
+    )
+    assert linked_support_text == ""
+    scoped_context = bundle.origin_supporting_context_for_primary()
+    assert scoped_context.get("country_of_dispatch") is None
+    assert any(
+        "freight_invoice.pdf was not applied" in note
+        for note in scoped_context["excluded_supporting_documents"]
+    )
 
 
 def test_confirmed_batch_bundle_carries_origin_context_from_all_documents():
