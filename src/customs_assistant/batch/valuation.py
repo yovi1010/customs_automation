@@ -1,7 +1,7 @@
 import json
 import logging
-import re
 from contextlib import suppress
+from datetime import date
 from decimal import Decimal
 
 from app.i18n import t
@@ -17,6 +17,7 @@ from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.fact_builders import ValuationCanonicalFacts
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.localization import localized_message, prompt_response_instruction, taric_web_language
+from customs_assistant.core.money import parse_money_amount
 from customs_assistant.core.models import TaricMeasureRisk, ValuationCascadeReview, ValuationResult
 from customs_assistant.core.services import ValuationService
 from customs_assistant.core.services.valuation_service import ValuationCalculationEngine
@@ -481,6 +482,96 @@ JSON ONLY. No markdown."""
         except Exception:
             logger.debug("Could not attach declaration valuation worksheet", exc_info=True)
 
+    async def _parse_supporting_money(
+        self,
+        raw_value: str | None,
+        field_key: str,
+        invoice_currency: str,
+        invoice_date: date,
+    ) -> tuple[Decimal | None, str | None]:
+        """Parse and normalize a supporting-document money field.
+
+        Args:
+            raw_value: Raw supporting-document amount.
+            field_key: Field key used for missing-information reporting.
+            invoice_currency: Target invoice currency for valuation input.
+            invoice_date: Customs valuation reference date.
+
+        Returns:
+            Tuple of parsed amount in invoice currency and optional blocker key.
+
+        Raises:
+            None.
+        """
+
+        if not raw_value:
+            return None, None
+
+        parsed = parse_money_amount(raw_value, default_currency=invoice_currency)
+        if parsed is None:
+            logger.warning("Could not parse supporting-document money field %s", field_key)
+            return None, f"{field_key}_amount"
+
+        if not parsed.currency:
+            logger.warning("Supporting-document money field %s has ambiguous currency", field_key)
+            return None, f"{field_key}_currency"
+
+        source_currency = parsed.currency.upper()
+        target_currency = invoice_currency.upper()
+        if source_currency == target_currency:
+            return parsed.amount, None
+
+        try:
+            converted = await self.valuation_service.convert_amount(
+                parsed.amount,
+                source_currency,
+                target_currency,
+                invoice_date,
+            )
+        except Exception:
+            logger.warning(
+                "Could not convert supporting-document money field %s from %s to invoice currency",
+                field_key,
+                source_currency,
+                exc_info=True,
+            )
+            return None, f"{field_key}_currency"
+
+        return converted, None
+
+    @staticmethod
+    def _block_valuation_for_missing_money(
+        item: ProcessedLineItem,
+        missing_field: str,
+        language: str,
+    ) -> ProcessedLineItem:
+        """Mark valuation as requiring reviewer input for a money parsing blocker."""
+
+        item.status = ItemStatus.REQUIRES_INPUT
+        item.error_message = localized_message("valuation.currency_blocked", language)
+        item.valuation_confidence = ConfidenceLevel.LOW
+        item.customs_value = None
+        if missing_field not in item.missing_information:
+            item.missing_information.append(missing_field)
+        return item
+
+    @staticmethod
+    def _confidence_for_valuation_result(val_result: object) -> ConfidenceLevel:
+        """Return batch confidence calibrated to the valuation method cascade."""
+
+        valuation_method = str(getattr(val_result, "valuation_method", "") or "")
+        finality = getattr(val_result, "finality", None)
+        next_required_method = getattr(val_result, "next_required_method", None)
+        if valuation_method == "Failed" or next_required_method is not None:
+            return ConfidenceLevel.LOW
+        if finality not in {None, "final"}:
+            return ConfidenceLevel.LOW
+
+        method_text = valuation_method.casefold()
+        if "method a" in method_text or "transaction value" in method_text:
+            return ConfidenceLevel.HIGH
+        return ConfidenceLevel.MEDIUM
+
     async def valuate_item(self, item: ProcessedLineItem, job: BatchJob | None = None, language: str | None = None) -> ProcessedLineItem:
         """Process valuation natively for a classified item."""
         lang = language or (job.language if job else "en")
@@ -501,45 +592,6 @@ JSON ONLY. No markdown."""
         val_freight_split = False
         val_insurance = None
         val_related = False
-
-        if sup:
-            if not val_incoterm and sup.incoterm_mentioned:
-                val_incoterm = sup.incoterm_mentioned
-
-            # Parse split freight fields
-            if sup.freight_to_eu_border:
-                try:
-                    val_freight_to_eu = Decimal(re.sub(r'[^\d.]', '', sup.freight_to_eu_border))
-                except Exception:
-                    logger.warning(f"Could not parse freight_to_eu_border: {sup.freight_to_eu_border}")
-            if sup.freight_internal_eu:
-                try:
-                    val_freight_internal = Decimal(re.sub(r'[^\d.]', '', sup.freight_internal_eu))
-                except Exception:
-                    logger.warning(f"Could not parse freight_internal_eu: {sup.freight_internal_eu}")
-            val_freight_split = sup.freight_split_detected
-
-            # Fallback: if no split detected but a total freight was extracted,
-            # treat the entire amount as freight to EU border (conservative approach
-            # that may overstate customs value but avoids undervaluation risk)
-            if val_freight_to_eu is None and not val_freight_split and sup.freight_total:
-                try:
-                    val_freight_to_eu = Decimal(re.sub(r'[^\d.]', '', sup.freight_total))
-                    logger.info("No freight split detected — using total freight as freight_to_eu_border")
-                except Exception:
-                    logger.warning(f"Could not parse freight_total: {sup.freight_total}")
-
-            if sup.insurance_cost:
-                try:
-                    val_insurance = Decimal(re.sub(r'[^\d.]', '', sup.insurance_cost))
-                except Exception:
-                    logger.warning(f"Could not parse insurance cost: {sup.insurance_cost}")
-            if sup.buyer_seller_related is True:
-                val_related = True
-            if sup.royalties_or_license_fees:
-                item.clarification_needed = (item.clarification_needed or "") + f"; Royalties/license fees detected in supporting docs: {sup.royalties_or_license_fees} — verify if condition of sale"
-            if sup.assists_or_tooling:
-                item.clarification_needed = (item.clarification_needed or "") + f"; Assists/tooling detected: {sup.assists_or_tooling} — value must be added to customs value"
 
         if job is None or job.invoice_date is None:
             item.status = ItemStatus.REQUIRES_INPUT
@@ -566,6 +618,61 @@ JSON ONLY. No markdown."""
                 item.line_number,
             )
             return item
+
+        if sup:
+            if not val_incoterm and sup.incoterm_mentioned:
+                val_incoterm = sup.incoterm_mentioned
+
+            # Parse split freight fields
+            if sup.freight_to_eu_border:
+                val_freight_to_eu, blocker = await self._parse_supporting_money(
+                    sup.freight_to_eu_border,
+                    "freight_to_eu_border",
+                    item.currency,
+                    job.invoice_date,
+                )
+                if blocker:
+                    return self._block_valuation_for_missing_money(item, blocker, lang)
+            if sup.freight_internal_eu:
+                val_freight_internal, blocker = await self._parse_supporting_money(
+                    sup.freight_internal_eu,
+                    "freight_internal_eu",
+                    item.currency,
+                    job.invoice_date,
+                )
+                if blocker:
+                    return self._block_valuation_for_missing_money(item, blocker, lang)
+            val_freight_split = sup.freight_split_detected
+
+            # Fallback: if no split detected but a total freight was extracted,
+            # treat the entire amount as freight to EU border (conservative approach
+            # that may overstate customs value but avoids undervaluation risk)
+            if val_freight_to_eu is None and not val_freight_split and sup.freight_total:
+                val_freight_to_eu, blocker = await self._parse_supporting_money(
+                    sup.freight_total,
+                    "freight_total",
+                    item.currency,
+                    job.invoice_date,
+                )
+                if blocker:
+                    return self._block_valuation_for_missing_money(item, blocker, lang)
+                logger.info("No freight split detected; using total freight as freight_to_eu_border")
+
+            if sup.insurance_cost:
+                val_insurance, blocker = await self._parse_supporting_money(
+                    sup.insurance_cost,
+                    "insurance_cost",
+                    item.currency,
+                    job.invoice_date,
+                )
+                if blocker:
+                    return self._block_valuation_for_missing_money(item, blocker, lang)
+            if sup.buyer_seller_related is True:
+                val_related = True
+            if sup.royalties_or_license_fees:
+                item.clarification_needed = (item.clarification_needed or "") + f"; Royalties/license fees detected in supporting docs: {sup.royalties_or_license_fees} — verify if condition of sale"
+            if sup.assists_or_tooling:
+                item.clarification_needed = (item.clarification_needed or "") + f"; Assists/tooling detected: {sup.assists_or_tooling} — value must be added to customs value"
 
         val_input = ValuationCanonicalFacts(
             base_price=Decimal(str(item.invoice_value or 0)),
@@ -600,10 +707,25 @@ JSON ONLY. No markdown."""
                 self.description = i.description
                 self.language = lang
 
-        val_result = await self.valuation_service.calculate(
-            val_input,
-            BatchItemWrapper(item)
-        )
+        try:
+            val_result = await self.valuation_service.calculate(
+                val_input,
+                BatchItemWrapper(item),
+                strict_missing_data=True,
+            )
+        except ValueError as exc:
+            item.status = ItemStatus.REQUIRES_INPUT
+            item.error_message = str(exc)
+            item.customs_value = None
+            item.valuation_method_used = None
+            item.valuation_confidence = ConfidenceLevel.LOW
+            if "valuation_explicit_costs" not in item.missing_information:
+                item.missing_information.append("valuation_explicit_costs")
+            logger.warning(
+                "Item %s: strict batch valuation requires additional explicit cost data",
+                item.line_number,
+            )
+            return item
         self._attach_declaration_valuation_worksheet(item, job, val_input, val_result)
 
         if val_result.finality in {"blocked", "requires_input", "requires_review"}:
@@ -654,11 +776,7 @@ JSON ONLY. No markdown."""
 
         item.customs_value = float(val_result.customs_value)
         item.valuation_method_used = val_result.valuation_method
-        item.valuation_confidence = (
-            ConfidenceLevel.HIGH
-            if val_result.valuation_method != "Failed" and val_result.next_required_method is None
-            else ConfidenceLevel.LOW
-        )
+        item.valuation_confidence = self._confidence_for_valuation_result(val_result)
         item.valuation_decision_id = val_result.decision_id
         item.valuation_model_provider = val_result.model_provider
         item.valuation_model_id = val_result.model_id

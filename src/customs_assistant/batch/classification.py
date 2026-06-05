@@ -13,6 +13,18 @@ from customs_assistant.core.utils import retry_async
 
 logger = logging.getLogger(__name__)
 
+_ORIGIN_MISSING_INFORMATION_KEYS = {
+    "partner_country",
+    "proof_of_origin_available",
+    "proof_of_origin_type",
+    "direct_transport",
+    "manufacturing_description",
+    "bom_provided",
+    "input_hs_codes",
+    "exw_price",
+    "annex_22_01_list_rule",
+}
+
 
 async def generate_clarification_prompt_llm(item: ProcessedLineItem) -> str:
     """
@@ -144,6 +156,117 @@ class BatchClassifier:
 
         return docs
 
+    @staticmethod
+    def _reset_origin_outputs(item: ProcessedLineItem) -> None:
+        """Clear stale origin determination outputs while preserving origin country."""
+
+        item.preference_eligible = None
+        item.preference_agreement = None
+        item.origin_rule = None
+        item.origin_reasoning = None
+        item.required_documents = []
+        item.origin_confidence = None
+        item.origin_flow_status = None
+        item.requires_proof_review = False
+        item.origin_review_required = False
+        item.origin_evidence = []
+        item.origin_citations = []
+        item.origin_decision_id = None
+        item.origin_model_provider = None
+        item.origin_model_id = None
+        item.origin_prompt_sha = None
+        item.origin_taric_version = None
+        item.origin_agreement_version = None
+        item.origin_decided_at = None
+        item.origin_correlation_id = None
+        item.missing_information = [
+            key for key in item.missing_information if key not in _ORIGIN_MISSING_INFORMATION_KEYS
+        ]
+
+    @staticmethod
+    def _mark_origin_depends_on_provisional_classification(item: ProcessedLineItem) -> None:
+        """Surface that origin was calculated from a low-confidence HS-6 code."""
+
+        note = (
+            "Origin determination depends on a low-confidence provisional HS-6 "
+            "classification; classification reviewer confirmation is required."
+        )
+        if note not in item.origin_evidence:
+            item.origin_evidence.append(note)
+        item.origin_review_required = True
+        item.status = ItemStatus.REQUIRES_INPUT
+        if item.origin_confidence == ConfidenceLevel.HIGH:
+            item.origin_confidence = ConfidenceLevel.MEDIUM
+        if item.origin_reasoning and note not in item.origin_reasoning:
+            item.origin_reasoning = f"{item.origin_reasoning} {note}"
+        elif not item.origin_reasoning:
+            item.origin_reasoning = note
+
+    async def refresh_origin_for_item(
+        self,
+        item: ProcessedLineItem,
+        job: BatchJob,
+        language: str | None = None,
+    ) -> ProcessedLineItem:
+        """Re-run batch origin determination for an existing reviewed item.
+
+        Args:
+            item: Batch line item with current reviewer facts.
+            job: Owning batch job.
+            language: Optional response language code.
+
+        Returns:
+            Updated line item with fresh origin fields.
+
+        Raises:
+            None.
+        """
+
+        lang = language or job.language or "en"
+        self._reset_origin_outputs(item)
+        hs_code = item.taric_code[:6] if item.taric_code else ""
+        if not hs_code:
+            item.origin_confidence = ConfidenceLevel.LOW
+            item.origin_reasoning = localized_message("origin.no_hs_fallback", lang)
+            item.origin_flow_status = "review_required"
+            item.origin_review_required = True
+            item.status = ItemStatus.REQUIRES_INPUT
+            return item
+
+        try:
+            item = await self._process_origin_batch(item, job, hs_code, lang)
+        except Exception as exc:
+            logger.error("Item %s: Origin refresh failed: %s", item.line_number, exc)
+            item.origin_confidence = ConfidenceLevel.LOW
+            item.origin_reasoning = localized_message(
+                "origin.batch_failure",
+                lang,
+                error=str(exc),
+            )
+            item.origin_flow_status = "error"
+            item.preference_eligible = None
+            item.origin_review_required = True
+            item.status = ItemStatus.REQUIRES_INPUT
+
+        if item.classification_confidence == ConfidenceLevel.LOW:
+            self._mark_origin_depends_on_provisional_classification(item)
+
+        item.required_documents = self._get_required_documents(
+            item.preference_eligible or False,
+            item.preference_agreement or "",
+        )
+        return item
+
+    @staticmethod
+    def _material_from_context(item_context_parts: list[str]) -> str | None:
+        """Return clean material text from labelled item context."""
+
+        for part in item_context_parts:
+            if part.startswith("Material:"):
+                material = part.removeprefix("Material:").strip()
+                return material or None
+        return None
+
     async def classify_item(self, item: ProcessedLineItem, job: BatchJob | None = None, language: str | None = None) -> ProcessedLineItem:
         """Process classification and origin for a single item."""
         lang = language or (job.language if job else "en")
@@ -158,7 +281,9 @@ class BatchClassifier:
                 prod = (spec.get("product") or "").lower()
                 desc_lower = (item.description or "").lower()
                 if prod and (prod in desc_lower or desc_lower in prod):
-                    item_context_parts.append(f"Material: {spec.get('material', '')}")
+                    material = str(spec.get("material") or "").strip()
+                    if material:
+                        item_context_parts.append(f"Material: {material}")
             for note in (sup.intended_use_notes or []):
                 item_context_parts.append(f"Intended use: {note}")
             for detail in (sup.technical_details or []):
@@ -167,7 +292,7 @@ class BatchClassifier:
 
         classification_item = Item(
             description=item.description,
-            material=item.material_info or (item_context_parts[0] if item_context_parts and item_context_parts[0].startswith("Material:") else None),
+            material=item.material_info or self._material_from_context(item_context_parts),
             intended_use=item.intended_use_info,
             language=lang,
             additional_context=item_context_str,
@@ -240,6 +365,8 @@ class BatchClassifier:
                 )
                 job.trade_direction = "import"
             item = await self._process_origin_batch(item, job, hs_code, lang)
+            if item.classification_confidence == ConfidenceLevel.LOW:
+                self._mark_origin_depends_on_provisional_classification(item)
 
         item.required_documents = self._get_required_documents(
             item.preference_eligible or False,

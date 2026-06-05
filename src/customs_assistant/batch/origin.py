@@ -18,6 +18,7 @@ from decimal import Decimal
 
 from pydantic import BaseModel, Field
 
+from customs_assistant.core.countries import normalize_country_name
 from customs_assistant.core.fact_builders import OriginCanonicalFacts
 from customs_assistant.core.models import (
     OriginEvidence,
@@ -76,15 +77,10 @@ class OcrDocumentFields(BaseModel):
 # ---------------------------------------------------------------------------
 
 # Maps OriginRequest field names to their OCR source field names,
-# in priority order. Used by _try_fill_field() for auto-resolve.
+# in priority order. partner_country is flow-aware and handled by
+# _select_partner_country() to avoid dispatch-origin contamination.
 OCR_FIELD_PRIORITY: dict[str, list[str]] = {
-    "partner_country": [
-        "country_of_dispatch",
-        "claimed_origin_country",
-        "exporter_country",
-        "seller_country",
-        "manufacturer_country",
-    ],
+    "partner_country": ["claimed_origin_country", "manufacturer_country"],
     "manufacturing_description": ["manufacturing_notes", "invoice_description"],
     "bom_provided": ["bom_component_list"],
     "input_hs_codes": ["input_hs_codes", "bom_component_list"],
@@ -92,6 +88,40 @@ OCR_FIELD_PRIORITY: dict[str, list[str]] = {
     "proof_of_origin_type": ["proof_type_detected"],
     "direct_transport": ["direct_transport"],
 }
+
+
+def _canonical_country_text(value: str | None) -> str:
+    """Return a canonical country name when known, otherwise the original text."""
+
+    country_name = normalize_country_name(value)
+    return country_name or (value or "")
+
+
+def _select_partner_country(ocr_fields: "OcrDocumentFields", trade_direction: str) -> str:
+    """Select the flow-aware country used for agreement/origin determination.
+
+    Args:
+        ocr_fields: OCR-derived origin facts.
+        trade_direction: Import/export direction.
+
+    Returns:
+        Partner country text for ``OriginRequest``.
+
+    Raises:
+        None.
+    """
+
+    if trade_direction == "import":
+        value = ocr_fields.claimed_origin_country or ocr_fields.manufacturer_country
+    else:
+        value = (
+            ocr_fields.country_of_dispatch
+            or ocr_fields.claimed_origin_country
+            or ocr_fields.exporter_country
+            or ocr_fields.seller_country
+            or ocr_fields.manufacturer_country
+        )
+    return _canonical_country_text(value)
 
 
 def _proof_evidence_type(proof_type: str | None) -> str:
@@ -429,21 +459,7 @@ def map_ocr_to_origin_request(
         agreement_slug: Optional explicit agreement override
         language: Optional language code for PSR analysis (defaults to "en")
     """
-    if trade_direction == "import":
-        partner_country = (
-            ocr_fields.claimed_origin_country
-            or ocr_fields.manufacturer_country
-            or ""
-        )
-    else:
-        partner_country = (
-            ocr_fields.country_of_dispatch
-            or ocr_fields.claimed_origin_country
-            or ocr_fields.exporter_country
-            or ocr_fields.seller_country
-            or ocr_fields.manufacturer_country
-            or ""
-        )
+    partner_country = _select_partner_country(ocr_fields, trade_direction)
 
     # proof_of_origin_available:
     #   True  = proof document detected in OCR
@@ -772,13 +788,7 @@ class OriginBatchProcessor:
         Returns True if the field was filled, False if the data isn't available.
         """
         if field_name == "partner_country":
-            value = (
-                ocr_fields.country_of_dispatch
-                or ocr_fields.claimed_origin_country
-                or ocr_fields.exporter_country
-                or ocr_fields.seller_country
-                or ocr_fields.manufacturer_country
-            )
+            value = _select_partner_country(ocr_fields, request.trade_direction)
             if value:
                 request.partner_country = value
                 return True

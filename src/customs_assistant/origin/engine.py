@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from customs_assistant.core.countries import normalize_country_name
 from customs_assistant.core.config import get_config, get_origin_config
 from customs_assistant.core.content import ContentBundleNotFoundError, ContentRepository
 from customs_assistant.core.lineage import compute_decision_id
@@ -1440,7 +1441,8 @@ class OriginEngine:
             - primary_agreement_slug: The best match to use, or None if ambiguous/no match
             - warnings: List of disambiguation warning messages to show to user
         """
-        text_lower = text.lower()
+        country_name = normalize_country_name(text)
+        text_lower = f"{text} {country_name}".lower() if country_name else text.lower()
         warnings: list[str] = []
         matches: list[str] = []
 
