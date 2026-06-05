@@ -840,7 +840,7 @@ def test_review_status_and_detail_actions_have_visible_states() -> None:
 
 
 def test_detail_review_actions_are_outside_warning_container() -> None:
-    """Accept and add-detail actions should live in the sticky footer."""
+    """Accept and save actions should live in the sticky footer after warning consolidation."""
 
     set_lang("en")
     item = {
@@ -857,22 +857,21 @@ def test_detail_review_actions_are_outside_warning_container() -> None:
 
     panel_html = to_xml(ItemDetailPanel("detail-actions", 0, item))
     summary_index = panel_html.index("review-decision-summary")
-    clarification_index = panel_html.index("vibe-batch-clarification-alert")
-    warning_block = panel_html.split("vibe-batch-clarification-alert", 1)[1].split(
-        "vibe-batch-detail-action-footer", 1
+    classification_tab = panel_html.split("vibe-detail-tab-panel-classification", 1)[1].split(
+        "vibe-detail-tab-panel-origin",
+        1,
     )[0]
     footer_index = panel_html.index("vibe-batch-detail-action-footer")
 
     assert footer_index > summary_index
-    assert footer_index > clarification_index
+    assert "vibe-batch-clarification-alert" not in classification_tab
+    assert classification_tab.count("vibe-conf-pill vibe-conf-medium") == 1
     assert "vibe-batch-action-ghost" in panel_html
     assert "vibe-save-override-btn" in panel_html
     assert "vibe-batch-action-approve" in panel_html
     assert "vibe-batch-clarification-actions" not in panel_html
     assert "vibe-origin-review-actions" not in panel_html
     assert "vibe-detail-review-actions" not in panel_html
-    assert "Accept as-is" not in warning_block
-    assert "Add Details" not in warning_block
 
 
 def test_item_detail_panel_uses_tabbed_domain_architecture() -> None:

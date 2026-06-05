@@ -73,9 +73,15 @@ def main() -> None:
     assert "white-space: nowrap !important;" in css
     assert "text-overflow: ellipsis !important;" in css
 
+    summary_index = panel_html.index("review-decision-summary")
     footer_index = panel_html.index("vibe-batch-detail-action-footer")
-    alert_index = panel_html.index("vibe-batch-clarification-alert")
-    assert footer_index > alert_index
+    classification_tab = panel_html.split("vibe-detail-tab-panel-classification", 1)[1].split(
+        "vibe-detail-tab-panel-origin",
+        1,
+    )[0]
+    assert footer_index > summary_index
+    assert "vibe-batch-clarification-alert" not in classification_tab
+    assert classification_tab.count("vibe-conf-pill vibe-conf-medium") == 1
     assert "vibe-detail-review-actions" not in panel_html
     assert "vibe-save-override-btn" in panel_html
     assert "vibe-batch-action-approve" in panel_html

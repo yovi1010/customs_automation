@@ -4123,6 +4123,7 @@ button.vibe-collapsible-header {
     display: flex !important;
     flex-direction: column !important;
     height: 100% !important;
+    position: relative !important;
     animation: vibe-slide-in-right 0.3s cubic-bezier(0.4, 0, 0.2, 1) forwards !important;
 }
 
@@ -4250,7 +4251,11 @@ button.vibe-collapsible-header {
 }
 
 .vibe-detail-global-summary .vibe-detail-summary-card {
-    border-bottom: 0 !important;
+    background-color: #FFFFFF !important;
+    border: none !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
     padding: 8px 16px !important;
 }
 
@@ -4376,6 +4381,17 @@ button.vibe-collapsible-header {
     min-width: 0 !important;
 }
 
+.vibe-taric-display-row {
+    justify-content: space-between !important;
+}
+
+.vibe-taric-action-icons {
+    align-items: center !important;
+    display: inline-flex !important;
+    flex: 0 0 auto !important;
+    gap: 4px !important;
+}
+
 .vibe-taric-inline-editor:not(.is-editing) .vibe-taric-edit-row {
     display: none !important;
 }
@@ -4404,6 +4420,7 @@ button.vibe-collapsible-header {
     height: 32px !important;
     justify-content: center !important;
     padding: 0 !important;
+    text-decoration: none !important;
     width: 32px !important;
 }
 
@@ -4459,6 +4476,54 @@ button.vibe-collapsible-header {
     line-height: 1.4 !important;
     margin-bottom: 8px !important;
     text-transform: uppercase !important;
+}
+
+.vibe-domain-override-card.vibe-domain-override-valuation {
+    border-top: 1px solid #E2E8F0 !important;
+    margin-top: 24px !important;
+    padding-top: 16px !important;
+}
+
+.vibe-valuation-pending {
+    color: #64748B !important;
+}
+
+.vibe-detail-loading-overlay {
+    align-items: center !important;
+    background: rgba(255, 255, 255, 0.86) !important;
+    bottom: 0 !important;
+    color: #334155 !important;
+    display: none !important;
+    flex-direction: column !important;
+    gap: 8px !important;
+    justify-content: center !important;
+    left: 0 !important;
+    padding: 24px !important;
+    position: absolute !important;
+    right: 0 !important;
+    top: 0 !important;
+    z-index: 20 !important;
+}
+
+.vibe-detail-loading-overlay.htmx-request,
+.htmx-request .vibe-detail-loading-overlay {
+    display: flex !important;
+}
+
+.vibe-detail-loading-spinner {
+    animation: spin 0.8s linear infinite !important;
+    border: 3px solid #E2E8F0 !important;
+    border-radius: 50% !important;
+    border-top-color: #2563EB !important;
+    height: 32px !important;
+    width: 32px !important;
+}
+
+.vibe-detail-loading-text {
+    color: #64748B !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    line-height: 1.4 !important;
 }
 
 .vibe-detail-override-form-shell {
@@ -7854,6 +7919,10 @@ button.vibe-approve-selected-btn {
     font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace !important;
 }
 
+.vibe-detail-summary-value.vibe-valuation-pending {
+    color: #64748B !important;
+}
+
 .vibe-detail-override-card {
     background: #FFFFFF !important;
     border: 1px solid #E2E8F0 !important;
@@ -7901,15 +7970,15 @@ button.vibe-approve-selected-btn {
 }
 
 .vibe-detail-review-reason-pill {
-    background: #F8FAFC !important;
-    border: 1px solid #E2E8F0 !important;
+    background-color: #F1F5F9 !important;
+    border: 0 !important;
     border-radius: 4px !important;
-    color: #334155 !important;
+    color: #64748B !important;
     display: inline-flex !important;
     font-size: 12px !important;
     font-weight: 500 !important;
     line-height: 1.3 !important;
-    padding: 2px 6px !important;
+    padding: 2px 8px !important;
 }
 
 .vibe-review-field {
@@ -7960,6 +8029,34 @@ button.vibe-approve-selected-btn {
 }
 
 .vibe-confidence-markdown-text strong {
+    color: #0F172A !important;
+    font-weight: 700 !important;
+}
+
+.vibe-gir-reasoning-block {
+    border-top: 1px solid #F1F5F9 !important;
+    margin-top: 12px !important;
+    padding-top: 12px !important;
+}
+
+.vibe-gir-reasoning-label {
+    color: #64748B !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    margin-bottom: 8px !important;
+    text-transform: uppercase !important;
+}
+
+.vibe-gir-reasoning-text {
+    border-left: 3px solid #E2E8F0 !important;
+    color: #334155 !important;
+    font-size: 13px !important;
+    line-height: 1.6 !important;
+    margin: 0 !important;
+    padding-left: 16px !important;
+}
+
+.vibe-gir-reasoning-text strong {
     color: #0F172A !important;
     font-weight: 700 !important;
 }

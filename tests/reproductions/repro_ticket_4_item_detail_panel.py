@@ -10,9 +10,14 @@ Verify:
 5. Accordion content wraps within panel to avoid width expansion.
 """
 
+from pathlib import Path
+
 from fasthtml.core import to_xml
 
 from app.pages.batch.fasthtml_routes import ItemDetailPanel, _build_review_grid_script
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+CUSTOM_CSS = ROOT_DIR / "app" / "assets" / "custom.css"
 
 FAKE_ITEM = {
     "taric_code": "8517123456",
@@ -43,13 +48,21 @@ def _render_html(item: dict = FAKE_ITEM, show_add_details: bool = False, idx: in
     return html.lower()
 
 
+def _css_rule(selector: str) -> str:
+    css = CUSTOM_CSS.read_text(encoding="utf-8").lower()
+    start = css.find(selector.lower())
+    assert start >= 0, f"missing css selector: {selector}"
+    end = css.find("}", start)
+    assert end >= 0, f"malformed css selector: {selector}"
+    return css[start : end + 1]
+
+
 class TestStrictWidthFix:
     """AC1: The Item Detail Panel wrapper must be strictly restricted to 420px."""
 
     def test_detail_col_class_exists_in_css(self):
         """vibe-batch-detail-col is declared in custom.css; ItemDetailPanel lives inside it."""
-        from pathlib import Path
-        css = (Path(__file__).resolve().parents[2] / "app" / "assets" / "custom.css").read_text()
+        css = CUSTOM_CSS.read_text(encoding="utf-8")
         assert ".vibe-batch-detail-col {" in css
         assert "420px" in css
 
@@ -66,18 +79,18 @@ class TestFlushAccordionStyle:
     """AC3: Accordion headers must have no grey backgrounds / outer borders, only bottom hairline."""
 
     def test_accordion_background_is_transparent(self):
-        html = _render_html()
-        # The inline style for the accordion wrapper now includes background:transparent
-        assert "background:transparent" in html
+        rule = _css_rule(".vibe-batch-detail-panel .vibe-accordion-item,")
+        assert "background: #ffffff !important;" in rule
 
     def test_accordion_no_outer_border(self):
-        html = _render_html()
-        assert "border:none" in html
-        assert "border-bottom:1px solid #e2e8f0" in html
+        item_rule = _css_rule(".vibe-batch-detail-panel .vibe-accordion-item,")
+        header_rule = _css_rule(".vibe-batch-detail-panel .vibe-accordion-header,")
+        assert "border: none !important;" in item_rule
+        assert "border-bottom: 1px solid #e2e8f0 !important;" in header_rule
 
     def test_accordion_button_transparent_background(self):
-        html = _render_html()
-        assert "background:transparent" in html
+        rule = _css_rule(".vibe-batch-detail-panel .vibe-accordion-header,")
+        assert "background: #ffffff !important;" in rule
 
     def test_accordion_content_has_max_width_and_overflow_wrap(self):
         html = _render_html()
@@ -105,14 +118,17 @@ class TestTaricTypography:
 
     def test_no_background_pill_on_taric(self):
         html = _render_html()
-        taric_section = html.split("item details")[0]  # rough split before title
+        taric_section = html.split("vibe-taric-display-row", 1)[1].split(
+            "vibe-taric-edit-row",
+            1,
+        )[0]
         # The old grey pill included background:#f8fafc
-        assert "background:#f8fafc" not in html
-        assert "border:1px solid #e2e8f0" not in html
+        assert "background:#f8fafc" not in taric_section
+        assert "border:1px solid #e2e8f0" not in taric_section
 
     def test_monospace_font_present(self):
-        html = _render_html()
-        assert "'jetbrains mono'" in html or "jetbrains mono" in html
+        rule = _css_rule(".vibe-batch-detail-panel .taric-code,")
+        assert "jetbrains mono" in rule
 
     def test_standard_text_format_not_pill(self):
         html = _render_html()
@@ -121,17 +137,33 @@ class TestTaricTypography:
 
 
 class TestWarningBoxPolish:
-    """AC5: Warning box uses exact semantic warning hex codes, 16px padding, no heavy shadows."""
+    """AC5: Classification warning is consolidated into the workbench confidence badge."""
 
-    def test_warning_surface_color(self):
+    def test_duplicate_confidence_alert_is_removed(self):
         html = _render_html()
-        # vibe-batch-clarification-alert CSS sets background #FEF9C3
-        assert "vibe-batch-clarification-alert" in html
+        classification_tab = html.split("vibe-detail-tab-panel-classification", 1)[1].split(
+            "vibe-detail-tab-panel-origin",
+            1,
+        )[0]
+        assert "vibe-batch-clarification-alert" not in classification_tab
 
-    def test_clarification_alert_border_is_semantic(self):
-        html = _render_html()
-        # We can't assert CSS from HTML alone, but class is hooked to CSS
-        assert "vibe-batch-clarification-alert" in html
+    def test_workbench_confidence_badge_remains(self):
+        html = _render_html(
+            {
+                **FAKE_ITEM,
+                "classification_confidence": "medium",
+                "classification_workbench": {
+                    "confidence": "medium",
+                    "gir_reasoning": "GIR 1 applies under Heading 8517.",
+                    "candidates": [],
+                },
+            }
+        )
+        classification_tab = html.split("vibe-detail-tab-panel-classification", 1)[1].split(
+            "vibe-detail-tab-panel-origin",
+            1,
+        )[0]
+        assert classification_tab.count("vibe-conf-pill vibe-conf-medium") == 1
 
     def test_add_details_alert_class_exists(self):
         html = _render_html(show_add_details=True)

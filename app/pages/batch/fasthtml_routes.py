@@ -1077,7 +1077,7 @@ def FlushAccordion(title: str, content_id: str, content, initially_open: bool = 
     )
 
 
-def _build_origin_assessment_accordion(item_data: dict) -> object:
+def _build_origin_assessment_accordion(job_id: str, idx: int, item_data: dict) -> object:
     """Build origin assessment accordion: dispatching country, proof of origin, agreement status."""
     dispatching_country = (
         item_data.get("dispatching_country") or item_data.get("origin_country") or "—"
@@ -1110,6 +1110,9 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
         default_source_family="origin_treaty",
         default_title="Origin citation",
     )
+    origin_review_payload = _origin_review_payload_from_text(
+        item_data.get("clarification") or item_data.get("clarification_needed")
+    )
     missing_information = _display_string_list(item_data.get("missing_information"))
 
     if agreement_conditions_met is True or preference_eligible is True:
@@ -1135,6 +1138,9 @@ def _build_origin_assessment_accordion(item_data: dict) -> object:
     value_style = "font-size:0.875rem; color:#334155; font-weight:400;"
 
     accordion_content = Div(
+        _origin_review_card(job_id, idx, origin_review_payload)
+        if origin_review_payload
+        else None,
         Div(
             I(cls="bi bi-exclamation-triangle-fill", style="font-size:0.875rem; margin-top:2px;"),
             Div(
@@ -1521,6 +1527,43 @@ def _markdown_bold_inline_nodes(value: object) -> list[object]:
     return nodes
 
 
+_LEGAL_TERM_RE = re.compile(
+    r"\b(?:GIR|GRI)\s+\d(?:\([a-z]\))?"
+    r"|\bHeading\s+\d{4}\b"
+    r"|\bSubheading\s+\d{4}(?:\.\d{2})?\b",
+    re.IGNORECASE,
+)
+
+
+def _legal_term_bold_inline_nodes(value: object) -> list[object]:
+    """Return inline nodes with key customs legal references emphasized.
+
+    Args:
+        value: Raw reasoning copy from the classification workbench.
+
+    Returns:
+        Text and ``Strong`` nodes with GIR, heading, and subheading terms bolded.
+
+    Raises:
+        None.
+    """
+
+    text = _humanize_snake_case_display(value)
+    if not text:
+        return []
+
+    nodes: list[object] = []
+    cursor = 0
+    for match in _LEGAL_TERM_RE.finditer(text):
+        if match.start() > cursor:
+            nodes.append(text[cursor : match.start()])
+        nodes.append(Strong(match.group(0)))
+        cursor = match.end()
+    if cursor < len(text):
+        nodes.append(text[cursor:])
+    return nodes
+
+
 def _review_field(
     label: str,
     control: object,
@@ -1709,6 +1752,7 @@ def _classification_inline_taric_editor(
     job_id: str,
     idx: int,
     taric_code: str,
+    taric_url: str | None = None,
 ) -> object:
     """Render inline TARIC editing beside the primary classification code."""
 
@@ -1741,13 +1785,26 @@ def _classification_inline_taric_editor(
     return Div(
         Div(
             Span(display_value, cls="vibe-detail-taric-code taric-code"),
-            Button(
-                I(cls="bi bi-pencil-square"),
-                type="button",
-                cls="vibe-taric-icon-button vibe-taric-edit-button",
-                title="Edit TARIC code",
-                aria_label="Edit TARIC code",
-                onclick=edit_onclick,
+            Div(
+                A(
+                    I(cls="bi bi-box-arrow-up-right"),
+                    href=taric_url or "#",
+                    target="_blank" if taric_url else None,
+                    rel="noopener" if taric_url else None,
+                    cls="vibe-taric-icon-button vibe-taric-external-link",
+                    title="Open TARIC measures",
+                    aria_label="Open TARIC measures",
+                    tabindex="0" if taric_url else "-1",
+                ),
+                Button(
+                    I(cls="bi bi-pencil"),
+                    type="button",
+                    cls="vibe-taric-icon-button vibe-taric-edit-button",
+                    title="Edit TARIC code",
+                    aria_label="Edit TARIC code",
+                    onclick=edit_onclick,
+                ),
+                cls="vibe-taric-action-icons",
             ),
             cls="vibe-taric-display-row",
         ),
@@ -1854,6 +1911,7 @@ def _detail_save_override_actions(job_id: str, idx: int) -> object:
 
     form_id = f"item-override-form-{job_id}-{idx}"
     button_id = f"save-override-{job_id}-{idx}"
+    indicator_id = f"detail-panel-loading-{job_id}-{idx}"
     return Button(
         I(cls="bi bi-save me-1"),
         t("batch.save_changes"),
@@ -1862,6 +1920,8 @@ def _detail_save_override_actions(job_id: str, idx: int) -> object:
         hx_post=f"/batch/item/{job_id}/{idx}/override",
         hx_include=f"#{form_id}",
         hx_target="#detail-panel-container",
+        hx_indicator=f"#{indicator_id}",
+        hx_disabled_elt="this",
         disabled=True,
     )
 
@@ -2340,9 +2400,14 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
             P("No candidate codes available.", style="font-size:13px; color:#64748B;"),
         ),
         Div(
-            Div("GIR reasoning", style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase;"),
-            P(str(workbench.get("gir_reasoning") or "No reasoning supplied."), style="font-size:13px; color:#334155; margin:4px 0 0;"),
-            style="border-top:1px solid #F1F5F9; padding-top:12px; margin-top:12px;",
+            Div("GIR reasoning", cls="vibe-gir-reasoning-label"),
+            P(
+                *_legal_term_bold_inline_nodes(
+                    workbench.get("gir_reasoning") or "No reasoning supplied."
+                ),
+                cls="vibe-gir-reasoning-text",
+            ),
+            cls="vibe-gir-reasoning-block",
         ),
         _classification_context_section("Legal context", [*legal_notes[:5], *[f"BTI: {ref}" for ref in bti_refs[:3]], *[f"ECJ: {ref}" for ref in ecj_refs[:3]]]),
         _classification_context_section("Chapter attributes to verify", attribute_prompts[:6]),
@@ -3048,6 +3113,7 @@ def ItemDetailPanel(
                 job_id,
                 idx,
                 taric_code,
+                taric_measures_url,
             ),
             cls="vibe-detail-primary-code",
         )
@@ -3139,22 +3205,6 @@ def ItemDetailPanel(
 
     classification_tab_content = [
         classification_summary_card,
-        Div(
-            Span(
-                I(cls="bi bi-shield-check me-1"),
-                f"{t(f'table.{conf}')} {t('lbl.confidence')}",
-                cls=f"vibe-conf-pill vibe-conf-{conf}",
-            ),
-            cls="mb-3",
-        )
-        if not is_reviewed
-        else None,
-        _clarification_review_card(job_id, idx, clarification_text)
-        if needs_clarification
-        and not is_reviewed
-        and not is_resolved
-        and not show_add_details
-        else None,
         add_details_form,
         resolved_card,
         RegulatoryReviewPanel(
@@ -3262,12 +3312,24 @@ def ItemDetailPanel(
         ),
         Div(
             Div(t("panel.duty_rate"), cls="vibe-detail-summary-label"),
-            Div(duty_rate_display, cls="vibe-detail-summary-value font-monospace"),
+            Div(
+                duty_rate_display,
+                cls=(
+                    "vibe-detail-summary-value font-monospace"
+                    + (" vibe-valuation-pending" if duty_rate is None else "")
+                ),
+            ),
             cls="vibe-detail-kv-row",
         ),
         Div(
             Div(t("panel.calc_duty"), cls="vibe-detail-summary-label"),
-            Div(duty_amount_display, cls="vibe-detail-summary-value font-monospace"),
+            Div(
+                duty_amount_display,
+                cls=(
+                    "vibe-detail-summary-value font-monospace"
+                    + (" vibe-valuation-pending" if duty_amount is None else "")
+                ),
+            ),
             cls="vibe-detail-kv-row",
         ),
         _valuation_override_card(
@@ -3336,6 +3398,14 @@ def ItemDetailPanel(
                     idx,
                     currency=invoice_currency,
                 ),
+                Div(
+                    Div(cls="vibe-detail-loading-spinner"),
+                    Div("Recalculating duty and measures", cls="vibe-detail-loading-text"),
+                    id=f"detail-panel-loading-{job_id}-{idx}",
+                    cls="vibe-detail-loading-overlay htmx-indicator",
+                    role="status",
+                    aria_live="polite",
+                ),
                 _detail_tab_panel(
                     job_id,
                     idx,
@@ -3348,7 +3418,7 @@ def ItemDetailPanel(
                     idx,
                     "origin",
                     origin_assumptions_card,
-                    _build_origin_assessment_accordion(d),
+                    _build_origin_assessment_accordion(job_id, idx, d),
                     active=active_tab == "origin",
                 ),
                 _detail_tab_panel(
