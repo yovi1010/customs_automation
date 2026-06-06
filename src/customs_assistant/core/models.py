@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING, Any, Literal, Optional, Self, TypeAlias
 
 from pydantic import BaseModel, Field, computed_field, model_validator
 
+from customs_assistant.core.localization import localized_message
+
 if TYPE_CHECKING:
     from customs_assistant.core.duty_expression import DutyExpression
 
@@ -1213,11 +1215,11 @@ class BTIDecision(BaseModel):
         self.legal_weight = "unknown"
         return self
 
-    def legal_disclaimer(self) -> str:
+    def legal_disclaimer(self, language: str | None = None) -> str:
         """Return the user-facing legal disclaimer for this BTI.
 
         Args:
-            None.
+            language: Optional user-facing language code.
 
         Returns:
             Human-readable legal status disclaimer.
@@ -1227,14 +1229,12 @@ class BTIDecision(BaseModel):
         """
 
         if self.binding_status == "binding_on_user":
-            return "This BTI appears to match the importer and validity period, so it may bind customs authorities for these goods."
+            return localized_message("bti.legal.binding_on_user", language)
         if self.binding_status == "expired":
-            return (
-                "This BTI is expired and should not increase classification confidence without separate legal review."
-            )
+            return localized_message("bti.legal.expired", language)
         if self.binding_status == "persuasive_only":
-            return "This BTI is held by another party and is persuasive only. It does not bind customs authorities for your goods."
-        return "BTI binding status could not be determined from the available metadata."
+            return localized_message("bti.legal.persuasive_only", language)
+        return localized_message("bti.legal.unknown", language)
 
     @staticmethod
     def _parse_optional_date(value: str | date | None) -> date | None:

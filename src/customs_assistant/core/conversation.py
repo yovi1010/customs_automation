@@ -37,7 +37,11 @@ from customs_assistant.core.models import (
 )
 from customs_assistant.core.fact_builders import OriginCanonicalFacts, ValuationCanonicalFacts, parse_valuation_date
 from customs_assistant.core.llm_providers import get_llm_provider
-from customs_assistant.core.localization import localized_message, prompt_response_instruction
+from customs_assistant.core.localization import (
+    localized_message,
+    normalize_language_code,
+    prompt_response_instruction,
+)
 from customs_assistant.core.services import OriginService, ValuationService
 from customs_assistant.valuation.cascade_review import attach_valuation_cascade_review
 from customs_assistant.valuation.models import TransferPricingRequiredError, ValuationInput
@@ -322,6 +326,38 @@ def _classification_fact_fields(normalized: str) -> list[str]:
     if any(marker in normalized for marker in CLASSIFICATION_CORRECTION_MARKERS):
         return ["product_description"]
     return []
+
+
+def _localized_revision_field(field: str, language: str | None) -> str:
+    """Return a user-facing label for a revised field."""
+
+    if normalize_language_code(language) != "bg":
+        return field.replace("_", " ")
+    labels = {
+        "product_facts": "продуктовите факти",
+        "product_description": "описанието на продукта",
+        "product_recording_state": "състоянието на носителя",
+        "material": "материала",
+        "function": "функцията",
+        "intended_use": "предназначението",
+        "dimensions": "размерите",
+        "technical_state": "техническото състояние",
+    }
+    return labels.get(field, field.replace("_", " "))
+
+
+def _localized_revision_domains(domains: list[RevisionDomain], language: str | None) -> str:
+    """Return a user-facing list of stale downstream domains."""
+
+    if normalize_language_code(language) != "bg":
+        return ", ".join(domains)
+    labels: dict[RevisionDomain, str] = {
+        "classification": "класификация",
+        "origin": "произход",
+        "valuation": "стойност",
+        "unknown": "засегнатите области",
+    }
+    return ", ".join(labels.get(domain, str(domain)) for domain in domains)
 
 
 def _has_prior_domain_state(
@@ -3078,6 +3114,7 @@ class ConversationHandler:
     ) -> AssistantResponse:
         """Ask for a distinguishing product fact when a challenge has no facts."""
 
+        is_bg = normalize_language_code(session.language) == "bg"
         classification = session.classification
         alternatives = classification.alternatives if classification else []
         candidates = ""
@@ -3085,28 +3122,52 @@ class ConversationHandler:
             candidate_lines = [
                 f"- {alt.code}: {alt.description}" for alt in alternatives[:3]
             ]
-            candidates = "\n\nCandidate alternatives I can compare:\n" + "\n".join(candidate_lines)
+            heading = (
+                "Кандидатни алтернативи, които мога да сравня:"
+                if is_bg
+                else "Candidate alternatives I can compare:"
+            )
+            candidates = f"\n\n{heading}\n" + "\n".join(candidate_lines)
 
         issue = self._classification_consistency_issue(session)
         if issue:
-            prompt = (
-                "I found an objective consistency issue in the current classification. "
-                f"{issue} Please confirm the corrected product fact I should use."
-            )
+            if is_bg:
+                prompt = (
+                    "Открих обективно несъответствие в текущата класификация. "
+                    f"{issue} Моля, потвърдете коригирания продуктов факт, който да използвам."
+                )
+            else:
+                prompt = (
+                    "I found an objective consistency issue in the current classification. "
+                    f"{issue} Please confirm the corrected product fact I should use."
+                )
         else:
-            prompt = (
-                "I cannot change the result from disagreement alone. Please correct one distinguishing fact: "
-                "material, function, intended use, dimensions, technical state, or whether the media is recorded/blank."
-            )
+            if is_bg:
+                prompt = (
+                    "Не мога да променя резултата само въз основа на несъгласие. "
+                    "Моля, коригирайте един отличителен факт: материал, функция, предназначение, "
+                    "размери, техническо състояние или дали носителят е записан/празен."
+                )
+            else:
+                prompt = (
+                    "I cannot change the result from disagreement alone. Please correct one distinguishing fact: "
+                    "material, function, intended use, dimensions, technical state, or whether the media is recorded/blank."
+                )
 
+        label = "Класификацията изисква преглед" if is_bg else "Classification Needs Review"
+        summary = (
+            "Оспорването без нов факт изисква коригиран продуктов факт."
+            if is_bg
+            else "Disagreement-only challenge needs a corrected product fact."
+        )
         outcome = RevisionOutcome(
             intent=intent,
             domain="classification",
-            label="Classification Needs Review",
-            summary="Disagreement-only challenge needs a corrected product fact.",
+            label=label,
+            summary=summary,
         )
         session.last_revision_outcome = outcome
-        message = f"## Classification Needs Review\n\n{prompt}{candidates}"
+        message = f"## {label}\n\n{prompt}{candidates}"
         return AssistantResponse(
             stage=SessionStage.CLASSIFICATION,
             message=message,
@@ -3127,6 +3188,17 @@ class ConversationHandler:
         item_state = self._recording_state_from_text(session.item.description)
         result_state = self._recording_state_from_text(session.classification.description)
         if item_state and result_state and item_state != result_state:
+            if normalize_language_code(session.language) == "bg":
+                state_labels = {
+                    "recorded": "записан",
+                    "unrecorded": "празен/незаписан",
+                }
+                item_label = state_labels.get(item_state, item_state)
+                result_label = state_labels.get(result_state, result_state)
+                return (
+                    f"Продуктовите факти сочат, че носителят е {item_label}, "
+                    f"но избраното описание сочи {result_label}."
+                )
             return (
                 f"The product facts say {item_state}, but the selected child description says {result_state}."
             )
@@ -3150,24 +3222,46 @@ class ConversationHandler:
         previous_result: ClassificationResult | None,
         result: ClassificationResult,
         invalidated: list[RevisionDomain],
+        language: str | None = None,
     ) -> tuple[str, RevisionOutcome]:
         """Build user copy and outcome metadata for a classification revision."""
 
+        is_bg = normalize_language_code(language) == "bg"
         previous_code = previous_result.taric_code_formatted if previous_result else None
         result_changed = previous_result is None or previous_result.taric_code != result.taric_code
-        changed_text = ", ".join(intent.corrected_fields or ["product facts"])
-        invalidated_text = (
-            f" I also cleared stale {', '.join(invalidated)} results."
-            if invalidated
-            else ""
-        )
-        if previous_code and result_changed:
-            summary = (
-                f"I changed {changed_text} and recalculated from {previous_code} "
-                f"to {result.taric_code_formatted}.{invalidated_text}"
+        if is_bg:
+            changed_text = ", ".join(
+                _localized_revision_field(field, language)
+                for field in (intent.corrected_fields or ["product_facts"])
             )
+            invalidated_text = (
+                f" Изчистих и остарелите резултати за {_localized_revision_domains(invalidated, language)}."
+                if invalidated
+                else ""
+            )
+            if previous_code and result_changed:
+                summary = (
+                    f"Промених {changed_text} и преизчислих класификацията "
+                    f"от {previous_code} към {result.taric_code_formatted}.{invalidated_text}"
+                )
+            else:
+                summary = f"Промених {changed_text} и преизчислих класификацията.{invalidated_text}"
+            label = "Преразгледана класификация"
         else:
-            summary = f"I changed {changed_text} and recalculated the classification.{invalidated_text}"
+            changed_text = ", ".join(intent.corrected_fields or ["product facts"])
+            invalidated_text = (
+                f" I also cleared stale {', '.join(invalidated)} results."
+                if invalidated
+                else ""
+            )
+            if previous_code and result_changed:
+                summary = (
+                    f"I changed {changed_text} and recalculated from {previous_code} "
+                    f"to {result.taric_code_formatted}.{invalidated_text}"
+                )
+            else:
+                summary = f"I changed {changed_text} and recalculated the classification.{invalidated_text}"
+            label = "Classification Revised"
         outcome = RevisionOutcome(
             intent=intent,
             domain="classification",
@@ -3175,7 +3269,7 @@ class ConversationHandler:
             invalidated_domains=invalidated,
             result_changed=result_changed,
             recalculated=True,
-            label="Classification Revised",
+            label=label,
             summary=summary,
         )
         return summary, outcome
@@ -4008,6 +4102,7 @@ class ConversationHandler:
             result,
             ecj_rulings,
             title=title,
+            language=session.language,
         )
         if classification_revision:
             summary, outcome = self._classification_revision_summary(
@@ -4015,6 +4110,7 @@ class ConversationHandler:
                 previous_result,
                 result,
                 invalidated_domains,
+                session.language,
             )
             session.last_revision_outcome = outcome
             session.stale_domains = invalidated_domains
@@ -4185,16 +4281,28 @@ class ConversationHandler:
 
         if msg in ("yes", "y"):
             val_input.relationship_justified = True
-            val_input.warnings.append(
-                "User confirmed possession of a valid transfer pricing study. "
-                "Method A (Transaction Value) may proceed."
-            )
+            if normalize_language_code(session.language) == "bg":
+                val_input.warnings.append(
+                    "Потребителят потвърди наличие на валидно изследване за трансферно ценообразуване. "
+                    "Method A (Transaction Value) може да продължи."
+                )
+            else:
+                val_input.warnings.append(
+                    "User confirmed possession of a valid transfer pricing study. "
+                    "Method A (Transaction Value) may proceed."
+                )
         else:
             val_input.relationship_justified = False
-            val_input.warnings.append(
-                "User does not possess a valid transfer pricing study. "
-                "Transaction Value (Method A) is not applicable per Art. 70(3)(d)."
-            )
+            if normalize_language_code(session.language) == "bg":
+                val_input.warnings.append(
+                    "Потребителят няма валидно изследване за трансферно ценообразуване. "
+                    "Transaction Value (Method A) не е приложим съгласно Art. 70(3)(d)."
+                )
+            else:
+                val_input.warnings.append(
+                    "User does not possess a valid transfer pricing study. "
+                    "Transaction Value (Method A) is not applicable per Art. 70(3)(d)."
+                )
 
         session.valuation_substage = None
         session.pending_transfer_pricing_input = None
@@ -4356,14 +4464,26 @@ class ConversationHandler:
 
         ctx = session.conversation_context
         conditions: list[ValuationCondition] = []
+        is_bg = normalize_language_code(session.language) == "bg"
 
         if ctx.assists_applies is not None:
-            note = (
-                f"Assists {'apply' if ctx.assists_applies else 'do not apply'} "
-                f"(Art. 71(1)(b)(ii))."
-            )
+            if is_bg:
+                note = (
+                    f"Безплатно предоставените материали/услуги "
+                    f"{'се прилагат' if ctx.assists_applies else 'не се прилагат'} "
+                    f"(Art. 71(1)(b)(ii))."
+                )
+            else:
+                note = (
+                    f"Assists {'apply' if ctx.assists_applies else 'do not apply'} "
+                    f"(Art. 71(1)(b)(ii))."
+                )
             if ctx.assists_value:
-                note += f" Value: {ctx.assists_value} EUR."
+                note += (
+                    f" Стойност: {ctx.assists_value} EUR."
+                    if is_bg
+                    else f" Value: {ctx.assists_value} EUR."
+                )
             conditions.append(ValuationCondition(
                 condition_type="assists",
                 applies=ctx.assists_applies,
@@ -4372,12 +4492,22 @@ class ConversationHandler:
             ))
 
         if ctx.royalties_applies is not None:
-            note = (
-                f"Royalties {'are' if ctx.royalties_applies else 'are not'} "
-                f"a condition of sale (Art. 71(1)(c))."
-            )
+            if is_bg:
+                note = (
+                    f"Роялтите {'са' if ctx.royalties_applies else 'не са'} "
+                    f"условие за продажба (Art. 71(1)(c))."
+                )
+            else:
+                note = (
+                    f"Royalties {'are' if ctx.royalties_applies else 'are not'} "
+                    f"a condition of sale (Art. 71(1)(c))."
+                )
             if ctx.royalties_value:
-                note += f" Value: {ctx.royalties_value} EUR."
+                note += (
+                    f" Стойност: {ctx.royalties_value} EUR."
+                    if is_bg
+                    else f" Value: {ctx.royalties_value} EUR."
+                )
             conditions.append(ValuationCondition(
                 condition_type="royalties",
                 applies=ctx.royalties_applies,
@@ -4387,7 +4517,13 @@ class ConversationHandler:
 
         if ctx.related_party is not None:
             justified = ctx.related_party_justified
-            if ctx.related_party and justified:
+            if is_bg and ctx.related_party and justified:
+                note = "Потвърдена е свързаност и цената е обоснована. Method A може да се приложи (Art. 70(3)(a))."
+            elif is_bg and ctx.related_party and not justified:
+                note = "Потвърдена е свързаност, но цената НЕ е обоснована. Method A е блокиран (Art. 70(3)(a))."
+            elif is_bg:
+                note = "Страните не са свързани. Method A се прилага."
+            elif ctx.related_party and justified:
                 note = "Related-party relationship confirmed and price justified. Method A may apply (Art. 70(3)(a))."
             elif ctx.related_party and not justified:
                 note = "Related-party relationship confirmed but price NOT justified. Method A blocked (Art. 70(3)(a))."
@@ -4413,9 +4549,14 @@ class ConversationHandler:
             session.conversation_context.method_d_e_reversal_requested = True
             session.valuation_substage = ValuationSubStage.ASK_METHOD_E
             prompt = self._build_method_e_question(session.language)
+            response_message = (
+                "Поискано е обръщане на реда: прилагаме Method E преди Method D съгласно UCC Art. 74(1)."
+                if normalize_language_code(session.language) == "bg"
+                else "Reversal requested: applying Method E before Method D per UCC Art. 74(1)."
+            )
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
-                message="Reversal requested: applying Method E before Method D per UCC Art. 74(1).",
+                message=response_message,
                 classification=session.classification,
                 ecj_rulings=session.ecj_rulings,
                 origin=session.origin,
@@ -4431,9 +4572,14 @@ class ConversationHandler:
             # Standard order: skip D, try E
             session.valuation_substage = ValuationSubStage.ASK_METHOD_E
             prompt = self._build_method_e_question(session.language)
+            response_message = (
+                "Пропускаме Method D (Deductive Value)."
+                if normalize_language_code(session.language) == "bg"
+                else "Skipping Method D (Deductive Value)."
+            )
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
-                message="Skipping Method D (Deductive Value).",
+                message=response_message,
                 classification=session.classification,
                 ecj_rulings=session.ecj_rulings,
                 origin=session.origin,
@@ -4448,9 +4594,14 @@ class ConversationHandler:
                 language=session.language,
             )
         except Exception:
+            response_message = (
+                "Не успях да разчета данните за Method D. Моля, предоставете данните отново или напишете 'skip'."
+                if normalize_language_code(session.language) == "bg"
+                else "Could not parse Method D data. Please provide the data again or type 'skip'."
+            )
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
-                message="Could not parse Method D data. Please provide the data again or type 'skip'.",
+                message=response_message,
                 classification=session.classification,
                 ecj_rulings=session.ecj_rulings,
                 origin=session.origin,
@@ -4475,9 +4626,14 @@ class ConversationHandler:
         if val_result.valuation_method == "Failed":
             session.valuation_substage = ValuationSubStage.ASK_METHOD_E
             prompt = self._build_method_e_question(session.language)
+            response_message = (
+                f"Изчислението по Method D не успя: {val_result.fallback_reason}"
+                if normalize_language_code(session.language) == "bg"
+                else f"Method D calculation failed: {val_result.fallback_reason}"
+            )
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
-                message=f"Method D calculation failed: {val_result.fallback_reason}",
+                message=response_message,
                 classification=session.classification,
                 ecj_rulings=session.ecj_rulings,
                 origin=session.origin,
@@ -4511,9 +4667,14 @@ class ConversationHandler:
                 # Reversal mode: E was first; now try D
                 session.valuation_substage = ValuationSubStage.ASK_METHOD_D
                 prompt = self._build_method_d_question(session.language)
+                response_message = (
+                    "Пропускаме Method E (Computed Value). Следва Method D."
+                    if normalize_language_code(session.language) == "bg"
+                    else "Skipping Method E (Computed Value). Trying Method D next."
+                )
                 return AssistantResponse(
                     stage=SessionStage.VALUATION,
-                    message="Skipping Method E (Computed Value). Trying Method D next.",
+                    message=response_message,
                     classification=session.classification,
                     ecj_rulings=session.ecj_rulings,
                     origin=session.origin,
@@ -4529,9 +4690,14 @@ class ConversationHandler:
                 language=session.language,
             )
         except Exception:
+            response_message = (
+                "Не успях да разчета данните за Method E. Моля, предоставете данните отново или напишете 'skip'."
+                if normalize_language_code(session.language) == "bg"
+                else "Could not parse Method E data. Please provide the data again or type 'skip'."
+            )
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
-                message="Could not parse Method E data. Please provide the data again or type 'skip'.",
+                message=response_message,
                 classification=session.classification,
                 ecj_rulings=session.ecj_rulings,
                 origin=session.origin,
@@ -4557,9 +4723,14 @@ class ConversationHandler:
             if session.conversation_context.method_d_e_reversal_requested:
                 session.valuation_substage = ValuationSubStage.ASK_METHOD_D
                 prompt = self._build_method_d_question(session.language)
+                response_message = (
+                    f"Изчислението по Method E не успя: {val_result.fallback_reason}"
+                    if normalize_language_code(session.language) == "bg"
+                    else f"Method E calculation failed: {val_result.fallback_reason}"
+                )
                 return AssistantResponse(
                     stage=SessionStage.VALUATION,
-                    message=f"Method E calculation failed: {val_result.fallback_reason}",
+                    message=response_message,
                     classification=session.classification,
                     ecj_rulings=session.ecj_rulings,
                     origin=session.origin,
@@ -5441,8 +5612,10 @@ class ConversationHandler:
             return response
         changed_text = self._format_valuation_changed_fields(changed_fields, session.language)
         summary = f"I updated {changed_text} and recalculated the customs value and duty assumptions."
+        label = "Valuation Revised"
         if session.language == "bg":
             summary = f"Актуализирах {changed_text} и преизчислих митническата стойност и предположенията за мито."
+            label = "Преразгледана митническа стойност"
         outcome = RevisionOutcome(
             intent=intent,
             domain="valuation",
@@ -5450,12 +5623,12 @@ class ConversationHandler:
             invalidated_domains=["valuation"],
             result_changed=True,
             recalculated=True,
-            label="Valuation Revised",
+            label=label,
             summary=summary,
         )
         session.last_revision_outcome = outcome
         session.stale_domains = []
-        response.message = f"## Valuation Revised\n\n{summary}\n\n{response.message}"
+        response.message = f"## {label}\n\n{summary}\n\n{response.message}"
         response.revision_intent = intent
         response.revision_outcome = outcome
         response.stale_domains = []

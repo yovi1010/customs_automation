@@ -501,6 +501,7 @@ class TARICClassifier:
                     result.taric_code,
                     bti_decisions,
                     corpus_version=bti_corpus_version,
+                    language=item.language,
                 )
             )
             logger.info(f"Attached {len(bti_decisions)} BTI references for code {result.taric_code}")
@@ -1116,10 +1117,12 @@ class TARICClassifier:
             evidence_date=decision.date_of_issue or decision.valid_from,
             product_similarity_summary=similarity,
             legal_status=decision.binding_status,
-            reason_may_apply=(
-                f"The BTI describes goods with similar objective characteristics and assigns nomenclature code {code}."
+            reason_may_apply=localized_message(
+                "bti.reason_may_apply",
+                item.language,
+                code=code,
             ),
-            reason_may_not_apply=decision.legal_disclaimer(),
+            reason_may_not_apply=decision.legal_disclaimer(item.language),
             bti_decision=decision,
         )
 
@@ -1162,6 +1165,7 @@ class TARICClassifier:
         decisions: list[BTIDecision],
         *,
         corpus_version: str | None = None,
+        language: str | None = None,
     ) -> list[PostClassificationCitation]:
         retrieved_at = datetime.now(UTC)
         return [
@@ -1169,7 +1173,11 @@ class TARICClassifier:
                 source_type="bti",
                 reference=decision.bti_reference,
                 candidate_code=taric_code,
-                title=f"BTI decision {decision.bti_reference}",
+                title=(
+                    f"ОТИ решение {decision.bti_reference}"
+                    if normalize_language_code(language) == "bg"
+                    else f"BTI decision {decision.bti_reference}"
+                ),
                 legal_status=f"display_enrichment:{decision.binding_status}",
                 legal_weight=(
                     "binding_user_bti" if decision.binding_status == "binding_on_user" else "persuasive_precedent"
