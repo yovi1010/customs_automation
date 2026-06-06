@@ -394,27 +394,20 @@ def _hide_unlocalized_hierarchy_description(value: object) -> str:
 
 
 def _localized_source_excerpt(value: object) -> str:
-    """Return source excerpt text without leaking English-only detail in Bulgarian UI.
+    """Return source excerpt text for display.
 
     Args:
         value: Source excerpt, summary, or legal note text.
 
     Returns:
-        Original text when it is empty, non-Bulgarian UI, already Bulgarian, or
-        mostly code/numeric content; otherwise a Bulgarian availability note.
+        Original source text. In Bulgarian UI, official BTI/ECJ/legal excerpts
+        remain in their source language while surrounding chrome is localized.
 
     Raises:
         None.
     """
 
-    text = _present_text(value)
-    if not text or not _is_bg():
-        return text
-    if re.search(r"[\u0400-\u04FF]", text):
-        return text
-    if not re.search(r"[A-Za-z]", text):
-        return text
-    return _ui_text("source_excerpt_unavailable_bg", "Source summary is not available in Bulgarian.")
+    return _present_text(value)
 
 
 def _display_name_list(values: object) -> list[str]:

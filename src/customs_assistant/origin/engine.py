@@ -784,12 +784,7 @@ class OriginEngine:
             warnings.append(PEM_PARALLEL_WARNING.format(requested_rule=requested_rule))
 
         # Always add the preliminary assessment warning
-        warnings.append(
-            "This is a preliminary assessment. Final origin determination requires: "
-            "(1) complete bill of materials with origin/value breakdown, "
-            "(2) production process description, and "
-            "(3) supplier declarations for cumulation claims."
-        )
+        warnings.append(localized_message("origin.preliminary_assessment_warning", language))
 
         # ORIG-002: Map LLM response fields to the new tri-state schema.
         # The LLM now returns "status" directly; fall back to the legacy
@@ -2043,6 +2038,7 @@ class OriginEngine:
                 pem_rule_compatibility_confirmed=request.pem_rule_compatibility_confirmed,
                 long_term_supplier_declaration_available=request.long_term_supplier_declaration_available,
                 repeated_supplies=request.repeated_supplies,
+                language=request.language,
             )
         )
         return origin_evidence_checklist_to_view(checklist)

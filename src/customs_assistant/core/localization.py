@@ -97,6 +97,26 @@ LOCALIZED_MESSAGES: dict[str, dict[str, str]] = {
         "en": "I don't have authoritative data for that from the current evidence",
         "bg": "Нямам авторитетни данни за това в текущите доказателства",
     },
+    "bti.legal.binding_on_user": {
+        "en": "This BTI appears to match the importer and validity period, so it may bind customs authorities for these goods.",
+        "bg": "Тази ОТИ изглежда съответства на вносителя и срока на валидност, затова може да обвързва митническите органи за тези стоки.",
+    },
+    "bti.legal.expired": {
+        "en": "This BTI is expired and should not increase classification confidence without separate legal review.",
+        "bg": "Тази ОТИ е изтекла и не трябва да повишава увереността в класификацията без отделен правен преглед.",
+    },
+    "bti.legal.persuasive_only": {
+        "en": "This BTI is held by another party and is persuasive only. It does not bind customs authorities for your goods.",
+        "bg": "Тази ОТИ е издадена на друго лице и има само ориентировъчна стойност. Тя не обвързва митническите органи за вашите стоки.",
+    },
+    "bti.legal.unknown": {
+        "en": "BTI binding status could not be determined from the available metadata.",
+        "bg": "Обвързващият статус на ОТИ не може да бъде определен от наличните метаданни.",
+    },
+    "bti.reason_may_apply": {
+        "en": "The BTI describes goods with similar objective characteristics and assigns nomenclature code {code}.",
+        "bg": "ОТИ описва стоки с подобни обективни характеристики и определя номенклатурен код {code}.",
+    },
     "valuation.invoice_analysis_failed": {
         "en": "Failed to analyze invoice",
         "bg": "Анализът на фактурата е неуспешен",
@@ -164,6 +184,88 @@ LOCALIZED_MESSAGES: dict[str, dict[str, str]] = {
     "origin.batch_failure": {
         "en": "Origin determination failed: {error}",
         "bg": "Определянето на произхода е неуспешно: {error}",
+    },
+    "origin.annex_22_01_warning": {
+        "en": (
+            "Annex 22-01 list rules apply to HS/CN chapter {chapter}. "
+            "The simplified UCC Article 60 assessment is advisory only until the "
+            "applicable list rule is checked or manually confirmed; do not treat this "
+            "as a high-confidence final non-preferential origin determination."
+        ),
+        "bg": (
+            "За глава {chapter} по HS/CN се прилагат правилата от Приложение 22-01. "
+            "Опростената оценка по чл. 60 от МКС е само ориентировъчна, докато "
+            "приложимото списъчно правило не бъде проверено или ръчно потвърдено; "
+            "не я третирайте като окончателно определяне на непреференциален произход с висока увереност."
+        ),
+    },
+    "origin.annex_22_02_certificate_warning": {
+        "en": (
+            "Non-preferential origin may require a certificate of origin using the "
+            "Annex 22-02 model or equivalent documentary proof when TARIC measures, "
+            "quota/surveillance rules, or customs authorities require origin evidence. "
+            "Verify certificate requirements before lodging the declaration."
+        ),
+        "bg": (
+            "Непреференциалният произход може да изисква сертификат за произход по "
+            "образеца от Приложение 22-02 или равностойно документално доказателство, "
+            "когато TARIC мерки, квоти/наблюдение или митническите органи изискват "
+            "доказателство за произход. Проверете изискванията преди подаване на декларацията."
+        ),
+    },
+    "origin.preliminary_assessment_warning": {
+        "en": (
+            "This is a preliminary assessment. Final origin determination requires: "
+            "(1) complete bill of materials with origin/value breakdown, "
+            "(2) production process description, and "
+            "(3) supplier declarations for cumulation claims."
+        ),
+        "bg": (
+            "Това е предварителна оценка. Окончателното определяне на произход изисква: "
+            "(1) пълен списък на материалите с произход и стойности, "
+            "(2) описание на производствения процес и "
+            "(3) декларации от доставчици при претенции за кумулация."
+        ),
+    },
+    "origin.missing_origin_data": {
+        "en": "Missing origin data: {items}",
+        "bg": "Липсват данни за произход: {items}",
+    },
+    "origin.annex_22_01_review_required": {
+        "en": "Annex 22-01 list-rule review required",
+        "bg": "Нужна е проверка на списъчното правило по Приложение 22-01",
+    },
+    "origin.direct_transport_hint": {
+        "en": "Direct transport hint: {evidence}",
+        "bg": "Индикация за директен транспорт: {evidence}",
+    },
+    "batch.clarification.machine": {
+        "en": "Specify the machine/device this is intended for",
+        "bg": "Посочете за коя машина или устройство е предназначена стоката",
+    },
+    "batch.clarification.material_percent": {
+        "en": "Confirm primary material composition (%)",
+        "bg": "Потвърдете основния материален състав (%)",
+    },
+    "batch.clarification.material": {
+        "en": "Specify material composition",
+        "bg": "Посочете материалния състав",
+    },
+    "batch.clarification.function": {
+        "en": "Clarify primary function/purpose",
+        "bg": "Уточнете основната функция или предназначение",
+    },
+    "batch.clarification.use": {
+        "en": "Industrial or consumer use?",
+        "bg": "Промишлена или потребителска употреба?",
+    },
+    "batch.clarification.origin": {
+        "en": "Confirm country of origin with documentation",
+        "bg": "Потвърдете държавата на произход с документ",
+    },
+    "batch.clarification.details": {
+        "en": "Provide more detailed product specifications",
+        "bg": "Предоставете по-подробни продуктови спецификации",
     },
 }
 

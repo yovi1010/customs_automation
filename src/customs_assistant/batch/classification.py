@@ -6,7 +6,7 @@ from customs_assistant.batch.models import BatchJob, ConfidenceLevel, ItemStatus
 from customs_assistant.batch.origin import OriginBatchProcessor, build_ocr_fields_from_context
 from customs_assistant.core.config import get_valuation_config
 from customs_assistant.core.llm_providers import get_llm_provider
-from customs_assistant.core.localization import localized_message
+from customs_assistant.core.localization import localized_message, prompt_response_instruction
 from customs_assistant.core.models import Item
 from customs_assistant.core.session import CustomsAssistant
 from customs_assistant.core.utils import retry_async
@@ -26,19 +26,24 @@ _ORIGIN_MISSING_INFORMATION_KEYS = {
 }
 
 
-async def generate_clarification_prompt_llm(item: ProcessedLineItem) -> str:
+async def generate_clarification_prompt_llm(
+    item: ProcessedLineItem,
+    language: str | None = None,
+) -> str:
     """
     Generate targeted clarification questions using LLM based on the
     classification reasoning. Falls back to keyword-based if LLM fails.
     """
     reasoning = item.classification_reasoning or ""
     description = item.description or ""
+    lang = language or "en"
 
     # Only call LLM if we have reasoning to work with
     if reasoning and len(reasoning) > 20:
         try:
             config = get_valuation_config()
             provider = get_llm_provider(config)
+            language_instruction = prompt_response_instruction(lang)
             # Keep prompt short so the model has plenty of output token budget
             # Ask for exactly ONE question to avoid token limit truncation mid-sentence
             prompt = f"""Customs classification question generation:
@@ -46,12 +51,17 @@ async def generate_clarification_prompt_llm(item: ProcessedLineItem) -> str:
 Product: "{description[:200]}"
 Key ambiguity: "{reasoning[:300]}"
 
+Language instruction: {language_instruction}
+
 Write exactly ONE short, specific clarification question (a complete sentence ending with '?') that would resolve the most critical ambiguity.
 Return ONLY the question, nothing else."""
 
             response = await provider.generate(
                 prompt=prompt,
-                system="Generate a specific customs clarification question as a complete sentence.",
+                system=(
+                    "Generate a specific customs clarification question as a complete sentence. "
+                    f"{language_instruction}"
+                ),
                 temperature=0.2,
                 max_tokens=500,
             )
@@ -62,47 +72,55 @@ Return ONLY the question, nothing else."""
             logger.warning(f"LLM clarification generation failed, falling back to keyword-based: {e}")
 
     # Fallback: keyword-based (kept as safety net)
-    return generate_clarification_prompt_keyword(item)
+    return generate_clarification_prompt_keyword(item, lang)
 
 
-def generate_clarification_prompt_keyword(item: ProcessedLineItem) -> str:
+def generate_clarification_prompt_keyword(
+    item: ProcessedLineItem,
+    language: str | None = None,
+) -> str:
     """Keyword-based fallback for clarification prompt generation."""
     prompts = []
+    lang = language or "en"
 
     if item.classification_confidence == ConfidenceLevel.LOW:
         desc_lower = (item.description or "").lower()
 
         if any(w in desc_lower for w in ["part", "component", "accessory"]):
-            prompts.append("Specify the machine/device this is intended for")
+            prompts.append(localized_message("batch.clarification.machine", lang))
         if any(w in desc_lower for w in ["plastic", "metal", "rubber", "wood", "textile"]):
-            prompts.append("Confirm primary material composition (%)")
+            prompts.append(localized_message("batch.clarification.material_percent", lang))
         elif not any(w in desc_lower for w in ["steel", "iron", "aluminium", "copper", "leather", "cotton", "polyester"]):
-            prompts.append("Specify material composition")
+            prompts.append(localized_message("batch.clarification.material", lang))
 
         if any(w in desc_lower for w in ["device", "machine", "equipment", "tool"]):
-            prompts.append("Clarify primary function/purpose")
+            prompts.append(localized_message("batch.clarification.function", lang))
 
         if not any(w in desc_lower for w in ["industrial", "commercial", "consumer", "household"]):
-            prompts.append("Industrial or consumer use?")
+            prompts.append(localized_message("batch.clarification.use", lang))
 
     if item.origin_confidence == ConfidenceLevel.LOW:
-        prompts.append("Confirm country of origin with documentation")
+        prompts.append(localized_message("batch.clarification.origin", lang))
 
     if not prompts:
-        prompts.append("Provide more detailed product specifications")
+        prompts.append(localized_message("batch.clarification.details", lang))
 
     return "; ".join(prompts[:3])
 
 
-def generate_clarification_prompt(item: ProcessedLineItem) -> str:
+def generate_clarification_prompt(
+    item: ProcessedLineItem,
+    language: str | None = None,
+) -> str:
     """Sync wrapper — kept for backward compatibility. Prefers LLM-based."""
+    lang = language or "en"
     try:
         asyncio.get_running_loop()
         # Already in async context — can't await here, fall back to keyword-based
-        return generate_clarification_prompt_keyword(item)
+        return generate_clarification_prompt_keyword(item, lang)
     except RuntimeError:
         # No running loop — safe to run async
-        return asyncio.run(generate_clarification_prompt_llm(item))
+        return asyncio.run(generate_clarification_prompt_llm(item, lang))
 
 
 class BatchClassifier:
