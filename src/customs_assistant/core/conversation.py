@@ -2299,7 +2299,7 @@ class OriginConversationHandler:
         ctx = session.conversation_context
         hs_code = self._get_origin_hs_code(session)
 
-        return OriginCanonicalFacts(
+        request = OriginCanonicalFacts(
             trade_direction=ctx.trade_direction or "import",
             hs_code=hs_code,
             partner_country=ctx.source_country or ctx.target_market or "",
@@ -2317,6 +2317,8 @@ class OriginConversationHandler:
             evidence=ctx.origin_evidence,
             language=session.language,  # ORIG-018: Pass session language
         ).to_request()
+        request.origin_decision_channel = "chat_advisory"
+        return request
 
     def _map_result_to_response(
         self,
@@ -2440,6 +2442,13 @@ class OriginConversationHandler:
         if result.evidence_checklist is not None:
             origin.evidence_checklist = result.evidence_checklist
 
+        if result.origin_evidence_pack is not None:
+            origin.origin_evidence_pack = result.origin_evidence_pack
+
+        origin.advisory_origin_status = result.advisory_origin_status
+        origin.filing_readiness = result.filing_readiness
+        origin.filing_blocking_reasons = list(result.filing_blocking_reasons)
+        origin.filing_required_evidence = list(result.filing_required_evidence)
         origin.preference_eligible = result.preference_eligible
         origin.finality = result.finality
         origin.blocking_reasons = list(result.blocking_reasons)

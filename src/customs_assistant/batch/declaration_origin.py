@@ -13,6 +13,8 @@ from pydantic import BaseModel, Field, field_validator
 from customs_assistant.core.models import (
     Citation,
     DecisionFinality,
+    OriginClaimEvidencePack,
+    OriginClaimEvidencePackRequest,
     OriginFlowResult,
     OriginRequest,
     ReviewerOverride,
@@ -28,6 +30,7 @@ from customs_assistant.origin.deterministic_evaluator import (
     OriginMaterial,
     evaluate_origin_deterministically,
 )
+from customs_assistant.origin.filing_requirements import OriginClaimRequirementService
 from customs_assistant.origin.rules_data import (
     AGREEMENT_RULES,
     CumulationType,
@@ -238,6 +241,7 @@ class DeclarationOriginPreferenceResult(BaseModel):
         warnings: Non-blocking caveats.
         explanation: Detailed reviewer-facing explanation.
         summary: Compact line summary.
+        origin_evidence_pack: Filing-prep proof, authorization, and document pack.
     """
 
     line_id: str
@@ -266,6 +270,7 @@ class DeclarationOriginPreferenceResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     explanation: str = ""
     summary: str = ""
+    origin_evidence_pack: OriginClaimEvidencePack | None = None
 
     def to_origin_flow_result(self) -> OriginFlowResult:
         """Convert the declaration result to the shared origin flow contract.
@@ -303,6 +308,7 @@ class DeclarationOriginPreferenceResult(BaseModel):
             legal_basis=list(self.legal_basis),
             override_applied=self.override_applied,
             applied_override=self.applied_override,
+            origin_evidence_pack=self.origin_evidence_pack,
         )
 
 
@@ -373,17 +379,24 @@ async def determine_declaration_origin_preference(
     context: DeclarationOriginLineContext,
     *,
     rule_provider: DeclarationOriginRuleProvider | None = None,
+    content_repository: "ContentRepository | None" = None,
 ) -> DeclarationOriginPreferenceResult:
     """Determine preferential origin for one declaration line.
 
     Args:
         context: Approved declaration line and supporting origin evidence.
         rule_provider: Optional async provider used when context lacks PSR rows.
+        content_repository: Optional content repository used for filing evidence packs.
 
     Returns:
         Deterministic declaration origin preference result.
     """
 
+    if content_repository is None and isinstance(
+        rule_provider,
+        ContentRepositoryDeclarationOriginRuleProvider,
+    ):
+        content_repository = rule_provider.repository
     agreement_slug = _resolve_agreement_slug(context)
     agreement_name = _agreement_name(agreement_slug, context.agreement_name)
     accepted_proofs = _accepted_proofs(agreement_slug)
@@ -470,10 +483,21 @@ async def determine_declaration_origin_preference(
         )
 
     if evaluation.status == DeterministicOriginStatus.LIKELY_QUALIFIES:
+        evidence_pack = await OriginClaimRequirementService(
+            content_repository=content_repository,
+        ).build_evidence_pack(
+            _origin_claim_evidence_pack_request(
+                context,
+                agreement_slug=agreement_slug,
+                agreement_name=agreement_name,
+                accepted_proofs=accepted_proofs,
+            )
+        )
         proof_failure, proof_missing = _proof_evidence_state(context, accepted_proofs)
         transport_failure, transport_missing = _transport_evidence_state(context)
         missing.extend(proof_missing)
         missing.extend(transport_missing)
+        missing.extend(_missing_from_origin_evidence_pack(evidence_pack))
         if proof_failure or transport_failure:
             return _build_result(
                 context=context,
@@ -486,7 +510,23 @@ async def determine_declaration_origin_preference(
                 missing_evidence=[],
                 warnings=warnings + _dedupe([proof_failure, transport_failure]),
                 treaty_citations=citations,
+                origin_evidence_pack=evidence_pack,
                 explanation="Origin rule conditions are met, but claim formalities fail on supplied evidence.",
+            )
+        if evidence_pack.readiness == "blocked":
+            return _build_result(
+                context=context,
+                agreement_slug=agreement_slug,
+                agreement_name=agreement_name,
+                accepted_proofs=accepted_proofs,
+                status=DeclarationOriginPreferenceStatus.DOES_NOT_QUALIFY,
+                selected_rule=selected_rule,
+                evaluation=evaluation,
+                missing_evidence=[],
+                warnings=warnings + evidence_pack.blocking_reasons,
+                treaty_citations=citations,
+                origin_evidence_pack=evidence_pack,
+                explanation="Origin rule conditions are met, but the origin filing evidence pack has blocking gaps.",
             )
         if missing:
             return _build_result(
@@ -500,6 +540,7 @@ async def determine_declaration_origin_preference(
                 missing_evidence=missing,
                 warnings=warnings,
                 treaty_citations=citations,
+                origin_evidence_pack=evidence_pack,
                 explanation="Origin rule conditions appear met, but mandatory claim evidence is incomplete.",
             )
         return _build_result(
@@ -513,6 +554,7 @@ async def determine_declaration_origin_preference(
             missing_evidence=[],
             warnings=warnings,
             treaty_citations=citations,
+            origin_evidence_pack=evidence_pack,
             explanation="Preferential origin can be claimed on the supplied deterministic evidence.",
         )
 
@@ -928,6 +970,7 @@ def _build_result(
     selected_rule: DeclarationOriginPsrRule | None = None,
     evaluation: DeterministicOriginEvaluationResult | None = None,
     treaty_citations: list[Citation] | None = None,
+    origin_evidence_pack: OriginClaimEvidencePack | None = None,
 ) -> DeclarationOriginPreferenceResult:
     missing = _dedupe(missing_evidence)
     final_warnings = _dedupe(warnings)
@@ -959,6 +1002,7 @@ def _build_result(
         warnings=final_warnings,
         explanation=explanation,
         summary=summary,
+        origin_evidence_pack=origin_evidence_pack,
     )
     canonical_flow = OriginService.apply_finality_to_flow(
         result.to_origin_flow_result(),
@@ -1018,6 +1062,55 @@ def _origin_request_from_declaration_context(
         repeated_supplies=context.repeated_supplies,
         direct_transport=context.direct_transport,
     )
+
+
+def _origin_claim_evidence_pack_request(
+    context: DeclarationOriginLineContext,
+    *,
+    agreement_slug: str | None,
+    agreement_name: str,
+    accepted_proofs: list[str],
+) -> OriginClaimEvidencePackRequest:
+    """Map declaration-origin context to a filing evidence-pack request.
+
+    Args:
+        context: Declaration line facts used for origin review.
+        agreement_slug: Resolved agreement slug.
+        agreement_name: Human-readable agreement name.
+        accepted_proofs: Agreement proof types accepted for preference claims.
+
+    Returns:
+        Core filing-prep requirement request.
+    """
+
+    return OriginClaimEvidencePackRequest(
+        agreement_slug=agreement_slug,
+        agreement_name=agreement_name,
+        source_country=context.source_country,
+        destination_market=context.destination_market,
+        hs_code=context.taric_code,
+        accepted_proofs=accepted_proofs,
+        proof_available=context.proof_available,
+        proof_type=context.proof_type,
+        proof_citation=context.proof_citation,
+        direct_transport=context.direct_transport,
+        direct_transport_evidence=list(context.direct_transport_evidence),
+    )
+
+
+def _missing_from_origin_evidence_pack(
+    evidence_pack: OriginClaimEvidencePack,
+) -> list[str]:
+    """Return declaration review keys from an origin evidence pack.
+
+    Args:
+        evidence_pack: Filing-prep origin evidence pack.
+
+    Returns:
+        Canonical missing evidence keys used by declaration review actions.
+    """
+
+    return _dedupe(evidence_pack.missing_evidence)
 
 
 def _preference_flag(status: DeclarationOriginPreferenceStatus) -> bool | None:
@@ -1154,6 +1247,26 @@ def _append_missing_action(
             "proof_of_origin",
             "proof_or_licence_present",
         ),
+        "statement_on_origin": (
+            "Provide statement on origin",
+            "proof_of_origin",
+            "proof_or_licence_present",
+        ),
+        "exporter_authorization": (
+            "Confirm exporter authorization",
+            "proof_of_origin",
+            "proof_or_licence_present",
+        ),
+        "importer_knowledge_records": (
+            "Provide importer knowledge records",
+            "origin_evidence",
+            "proof_or_licence_present",
+        ),
+        "origin_corpus_coverage": (
+            "Review agreement corpus coverage",
+            "manual_origin_review",
+            "manual_signoff",
+        ),
         "direct_transport": (
             "Provide direct transport evidence",
             "transport",
@@ -1218,9 +1331,17 @@ def _proof_type_matches(proof_type: str, accepted_proofs: list[str]) -> bool:
         "originstatement",
         "statementoninvoice",
         "origindeclaration",
+        "declarationoforigin",
     }
     if proof_key in statement_keys and accepted_keys & statement_keys:
         return True
+    if any(statement_key in proof_key for statement_key in statement_keys):
+        return bool(accepted_keys & (statement_keys | {"rex"}))
+    if "rex" in proof_key and "rex" in accepted_keys:
+        return True
+    importer_knowledge_keys = {"importerknowledge", "importersknowledge"}
+    if any(key in proof_key for key in importer_knowledge_keys):
+        return bool(accepted_keys & importer_knowledge_keys)
     if proof_key == "eur1" and "eur1" in accepted_keys:
         return True
     return proof_key == "eurmed" and "eurmed" in accepted_keys

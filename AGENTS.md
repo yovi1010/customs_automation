@@ -77,6 +77,9 @@ Before working on specific areas, you MUST read the relevant sections of `DESIGN
 - RAG-based preferential origin assessment via `OriginEngine`.
 - Conversational sub-stages collect: target market -> source country -> trade agreement -> manufacturing details -> BOM.
 - Rules of origin are matched against the classified TARIC code.
+- Chat uses `origin_decision_channel="chat_advisory"` and is a consultant workflow: advisory likely-qualifies answers must stay conditional on valid proof, exporter identifier, transport/non-alteration evidence, and retained records.
+- Batch/declaration paths use strict `batch_filing` semantics: direct filing is blocked unless the deterministic PSR and `OriginClaimEvidencePack` are filing-ready.
+- Never treat REX as proof by itself; it is exporter authorization/identifier evidence that must be paired with a valid statement on origin or origin declaration where applicable.
 
 ### Valuation Module
 - Follows the UCC Article 70-74 method cascade: Transaction Value -> Identical Goods -> Similar Goods.
