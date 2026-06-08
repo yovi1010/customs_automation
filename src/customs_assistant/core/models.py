@@ -395,6 +395,8 @@ BTILegalWeight: TypeAlias = Literal[
     "expired",
     "unknown",
 ]
+BTIRetrievalChannel: TypeAlias = Literal["keyword", "vector"]
+BTIRetrievalGateOutcome: TypeAlias = Literal["display_grade", "warning_grade", "rejected"]
 ClassificationEvidenceSource: TypeAlias = Literal["bti", "ecj"]
 
 
@@ -1180,9 +1182,14 @@ class BTIDecision(BaseModel):
         today = date.today()
         status_text = (self.status or "").strip().lower()
         expired = (self.valid_to is not None and self.valid_to < today) or status_text in {
+            "cancelled",
+            "canceled",
             "expired",
             "invalid",
+            "invalidated",
             "not valid",
+            "outdated",
+            "revoked",
         }
         not_yet_valid = self.valid_from is not None and self.valid_from > today
         valid_now = status_text == "valid" or (
@@ -1251,6 +1258,32 @@ class BTIDecision(BaseModel):
         return None
 
 
+class BTIRetrievalResult(BaseModel):
+    """Internal BTI retrieval candidate with audit-only ranking metadata.
+
+    Args:
+        decision: BTI decision loaded from the local EBTI database.
+        retrieval_channels: Retrieval paths that produced the candidate.
+        keyword_score: Internal deterministic keyword ranking score.
+        semantic_score: Internal vector similarity score.
+        matched_terms: Product terms matched by keyword retrieval.
+        product_overlap_terms: Meaningful product terms shared with the user item.
+        product_overlap_score: Deterministic product comparability score.
+        relevance_reason: Plain-language explanation safe for audit trails.
+        gate_outcome: Deterministic retrieval gate outcome.
+    """
+
+    decision: BTIDecision
+    retrieval_channels: list[BTIRetrievalChannel] = Field(default_factory=list)
+    keyword_score: float | None = Field(default=None, exclude=True)
+    semantic_score: float | None = Field(default=None, exclude=True)
+    matched_terms: list[str] = Field(default_factory=list)
+    product_overlap_terms: list[str] = Field(default_factory=list)
+    product_overlap_score: float = Field(default=0.0, exclude=True)
+    relevance_reason: str = ""
+    gate_outcome: BTIRetrievalGateOutcome = "rejected"
+
+
 # ============================================================================
 # ECJ Ruling Models
 # ============================================================================
@@ -1267,7 +1300,42 @@ class ECJRuling(BaseModel):
     relevance: str = Field(description="Why this ruling is relevant (supports/contradicts)")
     legal_principle: str | None = Field(default=None, description="Legal principle or OPI rule applied")
     url: str | None = None
-    confidence_score: float = Field(default=0.0, description="Relevance score (0.0-1.0)")
+    confidence_score: float = Field(
+        default=0.0,
+        description="Backward-compatible display score. New ECJ results use relevance_score.",
+    )
+    semantic_score: float = Field(
+        default=0.0,
+        description="Embedding or discovery similarity score before deterministic ECJ gating.",
+    )
+    heading_match: bool = Field(
+        default=False,
+        description="Whether detected ECJ headings match the target or competing heading.",
+    )
+    classification_issue_match: bool = Field(
+        default=False,
+        description="Whether the official ECJ text discusses customs classification.",
+    )
+    product_overlap_score: float = Field(
+        default=0.0,
+        description="Deterministic overlap between product terms and ECJ context snippets.",
+    )
+    relevance_score: float = Field(
+        default=0.0,
+        description="Deterministic ECJ display relevance score after required gates.",
+    )
+    relevance_reason: str = Field(
+        default="",
+        description="Deterministic reason explaining why the ECJ case is displayable.",
+    )
+    detected_headings: list[str] = Field(
+        default_factory=list,
+        description="HS/CN/TARIC four-digit headings detected from official ECJ text.",
+    )
+    official_source_verified: bool = Field(
+        default=False,
+        description="Whether the ECJ case is backed by an official EUR-Lex/Cellar CELEX URL.",
+    )
 
 
 class PreClassificationEvidence(BaseModel):
@@ -1295,6 +1363,14 @@ class PreClassificationEvidence(BaseModel):
     member_state: str | None = None
     evidence_date: date | str | None = None
     product_similarity_summary: str
+    product_overlap_terms: list[str] = Field(
+        default_factory=list,
+        description="Meaningful user-product terms also found in the precedent goods.",
+    )
+    product_overlap_score: float = Field(
+        default=0.0,
+        description="Deterministic product-overlap score used for precedent warning precision.",
+    )
     legal_status: str = "unknown"
     reason_may_apply: str
     reason_may_not_apply: str

@@ -18,7 +18,8 @@ import asyncio
 import json
 import logging
 import os
-from dataclasses import asdict, dataclass
+import re
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,36 @@ CUSTOMS_SUBJECTS = [
 # Default data directory
 DEFAULT_DATA_DIR = Path(__file__).parent.parent / "data" / "ecj_index"
 
+CLASSIFICATION_SIGNAL_TERMS = (
+    "classification",
+    "tariff classification",
+    "customs classification",
+    "combined nomenclature",
+    "tariff heading",
+    "heading",
+    "subheading",
+    "objective characteristics",
+    "objective properties",
+    "general rules for the interpretation",
+    "general interpretative rules",
+    "gri",
+    "gir",
+    "cn code",
+    "hs code",
+    "taric",
+)
+
+HEADING_CONTEXT_CUES = (
+    "cn",
+    "hs",
+    "taric",
+    "heading",
+    "subheading",
+    "nomenclature",
+    "classification",
+    "tariff",
+)
+
 
 @dataclass
 class ECJCase:
@@ -53,6 +84,9 @@ class ECJCase:
     summary: str  # Extracted from ruling
     full_text_url: str
     embedding: list[float] | None = None
+    detected_headings: list[str] = field(default_factory=list)
+    classification_signals: list[str] = field(default_factory=list)
+    heading_context_snippets: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -63,7 +97,23 @@ class ECJCase:
 
     @classmethod
     def from_dict(cls, d: dict) -> 'ECJCase':
-        return cls(**d)
+        """Create an ECJ case from persisted metadata.
+
+        Args:
+            d: Raw JSON object from the local ECJ index.
+
+        Returns:
+            ECJCase with defaults for metadata absent from older indexes.
+
+        Raises:
+            TypeError: If required persisted ECJ fields are missing.
+        """
+
+        data = dict(d)
+        data.setdefault("detected_headings", [])
+        data.setdefault("classification_signals", [])
+        data.setdefault("heading_context_snippets", [])
+        return cls(**data)
 
 
 class ECJLocalSearch:
@@ -220,6 +270,16 @@ class ECJLocalSearch:
                 continue
 
             case = self._cases[idx]
+            metadata_text = f"{case.title}\n{case.summary}"
+            detected_headings = case.detected_headings or self.extract_tariff_headings(metadata_text)
+            classification_signals = (
+                case.classification_signals
+                or self.extract_classification_signals(metadata_text)
+            )
+            heading_context_snippets = (
+                case.heading_context_snippets
+                or self.extract_heading_context_snippets(metadata_text, detected_headings)
+            )
 
             # Avoid duplicate CELEXes from appearing
             if case.celex in seen_celex:
@@ -233,12 +293,156 @@ class ECJLocalSearch:
                 "summary": case.summary,
                 "url": case.full_text_url,
                 "similarity": float(similarities[idx]),
+                "detected_headings": detected_headings,
+                "classification_signals": classification_signals,
+                "heading_context_snippets": heading_context_snippets,
             })
 
             if len(results) >= top_k:
                 break
 
         return results
+
+    @staticmethod
+    def extract_tariff_headings(text: str) -> list[str]:
+        """Extract HS/CN/TARIC headings from tariff-aware text.
+
+        Args:
+            text: ECJ title, summary, or full official text.
+
+        Returns:
+            Unique four-digit headings detected near tariff/classification cues.
+
+        Raises:
+            None.
+        """
+
+        if not text:
+            return []
+
+        compact_text = re.sub(r"\s+", " ", text)
+        headings: list[str] = []
+        seen: set[str] = set()
+
+        # First pass: require an explicit tariff cue before the code.
+        cue_pattern = re.compile(
+            r"\b(?:CN|HS|TARIC|customs|tariff|nomenclature|heading|subheading|code)"
+            r"[\w\s,.;:/()'-]{0,80}?"
+            r"(\d{2}(?:[\s.]?\d{2})(?:[\s.]?\d{2})?(?:[\s.]?\d{2})?(?:[\s.]?\d{2})?)\b",
+            re.IGNORECASE,
+        )
+        for match in cue_pattern.finditer(compact_text):
+            clean = re.sub(r"\D", "", match.group(1))
+            if len(clean) < 4:
+                continue
+            heading = clean[:4]
+            if heading not in seen:
+                headings.append(heading)
+                seen.add(heading)
+
+        # Second pass: catch phrases such as "9503, 9504 and 9505" when the
+        # surrounding sentence is tariff-aware.
+        code_pattern = re.compile(r"\b(\d{4})(?:[\s.]\d{2}){0,3}\b")
+        lowered = compact_text.lower()
+        for match in code_pattern.finditer(compact_text):
+            sentence_start = max(
+                compact_text.rfind(".", 0, match.start()),
+                compact_text.rfind(";", 0, match.start()),
+                compact_text.rfind(":", 0, match.start()),
+            ) + 1
+            sentence_end_candidates = [
+                position
+                for position in (
+                    compact_text.find(".", match.end()),
+                    compact_text.find(";", match.end()),
+                    compact_text.find(":", match.end()),
+                )
+                if position != -1
+            ]
+            sentence_end = min(sentence_end_candidates) if sentence_end_candidates else len(compact_text)
+            start = max(sentence_start, match.start() - 90)
+            end = min(sentence_end, match.end() + 90)
+            window = lowered[start:end]
+            if not any(cue in window for cue in HEADING_CONTEXT_CUES):
+                continue
+            heading = match.group(1)
+            if heading not in seen:
+                headings.append(heading)
+                seen.add(heading)
+
+        return headings
+
+    @staticmethod
+    def extract_classification_signals(text: str) -> list[str]:
+        """Extract customs classification issue signals from ECJ text.
+
+        Args:
+            text: ECJ title, summary, or full official text.
+
+        Returns:
+            Matched classification terms in deterministic priority order.
+
+        Raises:
+            None.
+        """
+
+        lowered = text.lower()
+        signals: list[str] = []
+        for term in CLASSIFICATION_SIGNAL_TERMS:
+            if term in lowered and term not in signals:
+                signals.append(term)
+        return signals
+
+    @staticmethod
+    def extract_heading_context_snippets(
+        text: str,
+        headings: list[str],
+        *,
+        max_snippets: int = 5,
+        radius: int = 180,
+    ) -> list[str]:
+        """Extract compact snippets around detected headings and signals.
+
+        Args:
+            text: ECJ title, summary, or official text.
+            headings: Four-digit headings detected in the text.
+            max_snippets: Maximum snippets to return.
+            radius: Character radius around a match.
+
+        Returns:
+            Product/context snippets supporting the heading extraction.
+
+        Raises:
+            None.
+        """
+
+        compact_text = re.sub(r"\s+", " ", text).strip()
+        if not compact_text:
+            return []
+
+        snippets: list[str] = []
+        seen: set[str] = set()
+        patterns = [re.escape(heading) for heading in headings]
+        patterns.extend(
+            re.escape(term)
+            for term in CLASSIFICATION_SIGNAL_TERMS
+            if term in compact_text.lower()
+        )
+
+        for pattern in patterns:
+            match = re.search(pattern, compact_text, re.IGNORECASE)
+            if not match:
+                continue
+            start = max(0, match.start() - radius)
+            end = min(len(compact_text), match.end() + radius)
+            snippet = compact_text[start:end].strip(" ;,.-")
+            if snippet and snippet not in seen:
+                snippets.append(snippet)
+                seen.add(snippet)
+            if len(snippets) >= max_snippets:
+                break
+
+        return snippets
 
     async def _get_embedding(self, text: str) -> list[float] | None:
         """Get embedding from OpenAI."""
@@ -318,6 +522,13 @@ class ECJLocalSearch:
 
             # Extract summary (first ~500 chars of substantive text)
             summary = self._extract_summary(text)
+            metadata_text = f"{meta.get('title', '')}\n{text}"
+            detected_headings = self.extract_tariff_headings(metadata_text)
+            classification_signals = self.extract_classification_signals(metadata_text)
+            heading_context_snippets = self.extract_heading_context_snippets(
+                metadata_text,
+                detected_headings,
+            )
 
             # Create case object
             case = ECJCase(
@@ -327,6 +538,9 @@ class ECJLocalSearch:
                 subject_matter=meta.get('subjects', []),
                 summary=summary,
                 full_text_url=f"https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:{meta['celex']}",
+                detected_headings=detected_headings,
+                classification_signals=classification_signals,
+                heading_context_snippets=heading_context_snippets,
             )
 
             # Get embedding

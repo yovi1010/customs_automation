@@ -8,13 +8,14 @@ import asyncio
 import json
 import logging
 import re
+from dataclasses import dataclass
 
 import httpx
 
 from customs_assistant.core.config import ECJSearchMode, get_config, get_ecj_config
 from customs_assistant.core.llm_providers import BaseLLMProvider, get_llm_provider
 from customs_assistant.core.localization import prompt_response_instruction
-from customs_assistant.core.models import ConfidenceLevel, ECJRuling, LLMProvider
+from customs_assistant.core.models import ECJRuling, LLMProvider
 
 # Schema for structured output
 RULING_SCHEMA = {
@@ -45,8 +46,80 @@ RULING_SCHEMA = {
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_ECJ_MIN_CONFIDENCE_SCORE = 0.8
 
-ECJ_SEARCH_PROMPT = """You are a Legal Customs Expert. Search for European Court of Justice (CJEU/ECJ) case law and Binding Tariff Information (BTI/OTI) relevant to:
+OFFICIAL_EUR_LEX_URL_TEMPLATE = "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:{celex}"
+
+CUSTOMS_CLASSIFICATION_SIGNALS = (
+    "customs classification",
+    "tariff classification",
+    "classification of goods",
+    "classification under",
+    "combined nomenclature",
+    "cn code",
+    "hs code",
+    "taric code",
+    "tariff heading",
+    "tariff subheading",
+    "objective characteristics",
+    "objective properties",
+    "general rules for the interpretation",
+    "general interpretative rules",
+    "gri",
+    "gir",
+    "regulation (eec) no 2658/87",
+)
+
+GENERIC_PRODUCT_TERMS = {
+    "about",
+    "also",
+    "and",
+    "article",
+    "articles",
+    "classification",
+    "code",
+    "codes",
+    "combined",
+    "customs",
+    "described",
+    "description",
+    "for",
+    "from",
+    "goods",
+    "heading",
+    "import",
+    "item",
+    "made",
+    "nomenclature",
+    "product",
+    "products",
+    "taric",
+    "tariff",
+    "that",
+    "the",
+    "their",
+    "under",
+    "used",
+    "with",
+}
+
+
+@dataclass(frozen=True)
+class ECJRelevanceAssessment:
+    """Deterministic display assessment for one ECJ candidate."""
+
+    passed: bool
+    semantic_score: float
+    heading_match: bool
+    classification_issue_match: bool
+    product_overlap_score: float
+    relevance_score: float
+    relevance_reason: str
+    detected_headings: list[str]
+    matched_headings: list[str]
+
+
+ECJ_SEARCH_PROMPT = """You are a Legal Customs Expert. Search for European Court of Justice (CJEU/ECJ) case law relevant to:
 
 TARIC Code: {taric_code}
 Product: {product_description}
@@ -56,7 +129,7 @@ Search Criteria:
 1. Direct hits for HS Heading {hs_heading} and related Chapter Notes.
 2. Competing classifications (e.g., if the product is a mix, look for rulings on 'essential character' under GRI 3b).
 3. Cases where the 'objective characteristics and properties' were defined for similar goods.
-4. Include BTI (Binding Tariff Information) from the EBTI database if high-profile cases are absent.
+4. Only include official ECJ/CJEU case law that can be resolved to a CELEX document.
 
 Constraint: Ensure the "relevance" field explicitly mentions if the ruling supports or contradicts the user's proposed classification.
 
@@ -66,6 +139,8 @@ Assign a **Confidence Score** (0.0 to 1.0):
 - 0.7-0.8: Similar product + Heading match.
 - 0.4-0.6: Analogous product or different heading but relevant principle.
 - <0.4: Weak relevance.
+
+Only include rulings suitable for display as a legal precedent. Omit weak analogies with a confidence score below 0.8.
 
 Output JSON Format is enforced by schema. Ensure all fields are filled meaningfully."""
 
@@ -81,20 +156,39 @@ class ECJSearchEngine:
     - LLM mode: OpenAI/Anthropic with web search
     """
 
-    def __init__(self, llm_provider: BaseLLMProvider = None, mode: ECJSearchMode = None):
+    def __init__(
+        self,
+        llm_provider: BaseLLMProvider = None,
+        mode: ECJSearchMode = None,
+        min_confidence_score: float | None = None,
+    ):
         """
         Initialize the ECJ search engine.
 
         Args:
             llm_provider: LLM provider (auto-configured from config.py if not provided)
             mode: Search mode (LOCAL or LLM). If None, uses config setting.
+            min_confidence_score: Optional display threshold for ECJ relevance scores.
         """
+        active_config = get_config()
         self._provider = llm_provider
         self._config = None
-        self._mode = mode or get_config().ecj_search_mode
+        self._mode = mode or active_config.ecj_search_mode
+        configured_threshold = getattr(
+            active_config,
+            "ecj_min_confidence_score",
+            DEFAULT_ECJ_MIN_CONFIDENCE_SCORE,
+        )
+        self._min_confidence_score = self._coerce_min_confidence(
+            min_confidence_score if min_confidence_score is not None else configured_threshold
+        )
         self._local_searcher = None
 
-        logger.info(f"ECJ Search Engine initialized in {self._mode.value} mode")
+        logger.info(
+            "ECJ Search Engine initialized in %s mode with display threshold %.2f",
+            self._mode.value,
+            self._min_confidence_score,
+        )
 
     @property
     def provider(self) -> BaseLLMProvider:
@@ -118,6 +212,7 @@ class ECJSearchEngine:
         product_description: str,
         max_results: int = 5,
         language: str | None = None,
+        competing_headings: list[str] | None = None,
     ) -> list[ECJRuling]:
         """
         Search for relevant ECJ rulings.
@@ -127,13 +222,21 @@ class ECJSearchEngine:
             product_description: Description of the product
             max_results: Maximum number of rulings to return
             language: Preferred language for user-facing summaries.
+            competing_headings: Explicit alternative four-digit headings that
+                may make an ECJ case displayable even when it is not the final
+                heading.
 
         Returns:
             List of relevant ECJ rulings
         """
         # Route to local search if configured
         if self._mode == ECJSearchMode.LOCAL:
-            return await self._search_local(taric_code, product_description, max_results)
+            return await self._search_local(
+                taric_code,
+                product_description,
+                max_results,
+                competing_headings=competing_headings,
+            )
 
         # Extract HS heading (first 4 digits)
         hs_heading = taric_code[:4] if taric_code else ""
@@ -150,7 +253,7 @@ class ECJSearchEngine:
         try:
             # Use different search strategies based on provider
             if self.config.provider == LLMProvider.GOOGLE:
-                return await self._search_with_google(
+                rulings = await self._search_with_google(
                     prompt,
                     hs_heading,
                     max_results,
@@ -158,12 +261,19 @@ class ECJSearchEngine:
                 )
             else:
                 # OpenAI or Anthropic - use web search via LLM
-                return await self._search_with_llm(
+                rulings = await self._search_with_llm(
                     prompt,
                     hs_heading,
                     max_results,
                     language=language,
                 )
+            return await self._resolve_and_gate_official_rulings(
+                rulings,
+                taric_code=taric_code,
+                product_description=product_description,
+                max_results=max_results,
+                competing_headings=competing_headings,
+            )
 
         except Exception as e:
             logger.error(f"ECJ search failed: {e}")
@@ -200,6 +310,7 @@ class ECJSearchEngine:
                 product_description=product_description,
                 max_results=max_results,
                 language=language,
+                competing_headings=headings,
             )
 
         rulings: list[ECJRuling] = []
@@ -211,6 +322,7 @@ class ECJSearchEngine:
                 product_description=product_description,
                 max_results=max_results,
                 language=language,
+                competing_headings=headings,
             ):
                 key = ruling.case_number or ruling.title
                 if key in seen:
@@ -236,11 +348,547 @@ class ECJSearchEngine:
         config = self.config
         return f"ecj-llm:{config.provider.value}:{config.model}"
 
+    def filter_display_rulings(self, rulings: list[ECJRuling]) -> list[ECJRuling]:
+        """Return rulings that meet deterministic ECJ display requirements.
+
+        Args:
+            rulings: ECJ rulings from local or LLM-backed search.
+
+        Returns:
+            Rulings with a deterministic ``relevance_score`` greater than or
+            equal to the configured minimum score and all required gates set.
+
+        Raises:
+            None.
+        """
+
+        filtered: list[ECJRuling] = []
+        for ruling in rulings:
+            score = self._normalise_score(ruling.relevance_score)
+            gates_pass = (
+                ruling.heading_match
+                and ruling.classification_issue_match
+                and ruling.product_overlap_score > 0.0
+                and ruling.official_source_verified
+            )
+            if gates_pass and score >= self._min_confidence_score:
+                filtered.append(ruling)
+                continue
+            logger.info(
+                "Suppressing ECJ ruling %s below deterministic display threshold %.2f "
+                "(score %.2f, gates=%s)",
+                ruling.case_number or ruling.title,
+                self._min_confidence_score,
+                score,
+                gates_pass,
+            )
+        return filtered
+
+    def _assess_relevance(
+        self,
+        *,
+        taric_code: str,
+        product_description: str,
+        candidate_text: str,
+        semantic_score: float,
+        detected_headings: list[str],
+        classification_signals: list[str],
+        competing_headings: list[str] | None = None,
+    ) -> ECJRelevanceAssessment:
+        """Apply deterministic ECJ relevance gates.
+
+        Args:
+            taric_code: Final or candidate TARIC code being evaluated.
+            product_description: User item description.
+            candidate_text: Official ECJ title, summary, snippets, or full text.
+            semantic_score: Candidate retrieval similarity.
+            detected_headings: Headings extracted from official ECJ metadata/text.
+            classification_signals: Classification issue terms found in ECJ text.
+            competing_headings: Explicit alternative headings from the classifier.
+
+        Returns:
+            Deterministic relevance assessment for display eligibility.
+
+        Raises:
+            None.
+        """
+
+        allowed_headings = self._allowed_headings(taric_code, competing_headings)
+        normalised_headings = self._normalise_headings(detected_headings)
+        matched_headings = [
+            heading for heading in normalised_headings if heading in allowed_headings
+        ]
+        heading_match = bool(matched_headings)
+        classification_issue_match = self._classification_issue_detected(
+            candidate_text,
+            classification_signals,
+        )
+        product_overlap_score, overlap_terms = self._product_overlap_score(
+            product_description,
+            candidate_text,
+        )
+
+        passed = heading_match and classification_issue_match and product_overlap_score > 0.0
+        if passed:
+            relevance_score = min(
+                1.0,
+                0.5
+                + 0.25
+                + (0.15 * product_overlap_score)
+                + (0.10 * self._normalise_score(semantic_score)),
+            )
+            reason_parts = [
+                f"heading match {', '.join(matched_headings)}",
+                "official text discusses customs classification",
+                f"product overlap: {', '.join(overlap_terms[:5])}",
+            ]
+            relevance_reason = "; ".join(reason_parts)
+        else:
+            relevance_score = min(
+                0.79,
+                (0.35 if heading_match else 0.0)
+                + (0.25 if classification_issue_match else 0.0)
+                + (0.15 * product_overlap_score)
+                + (0.04 * self._normalise_score(semantic_score)),
+            )
+            missing: list[str] = []
+            if not normalised_headings:
+                missing.append("no heading evidence")
+            elif not heading_match:
+                missing.append(
+                    "heading mismatch "
+                    f"(detected {', '.join(normalised_headings)}; expected {', '.join(allowed_headings)})"
+                )
+            if not classification_issue_match:
+                missing.append("no customs classification issue")
+            if product_overlap_score <= 0.0:
+                missing.append("no meaningful product overlap")
+            relevance_reason = "; ".join(missing) or "deterministic relevance gate failed"
+
+        return ECJRelevanceAssessment(
+            passed=passed,
+            semantic_score=self._normalise_score(semantic_score),
+            heading_match=heading_match,
+            classification_issue_match=classification_issue_match,
+            product_overlap_score=product_overlap_score,
+            relevance_score=relevance_score,
+            relevance_reason=relevance_reason,
+            detected_headings=normalised_headings,
+            matched_headings=matched_headings,
+        )
+
+    async def _resolve_and_gate_official_rulings(
+        self,
+        rulings: list[ECJRuling],
+        *,
+        taric_code: str,
+        product_description: str,
+        max_results: int,
+        competing_headings: list[str] | None = None,
+    ) -> list[ECJRuling]:
+        """Resolve LLM-discovered cases to CELEX and apply deterministic gates.
+
+        Args:
+            rulings: LLM-discovered ECJ candidates.
+            taric_code: Final or candidate TARIC code.
+            product_description: User item description.
+            max_results: Maximum displayable rulings to return.
+            competing_headings: Explicit classifier alternatives.
+
+        Returns:
+            Official-source ECJ rulings that pass deterministic relevance gates.
+
+        Raises:
+            None.
+        """
+
+        gated: list[ECJRuling] = []
+        for ruling in rulings:
+            celex = self._celex_from_ruling(ruling)
+            if not celex:
+                logger.info(
+                    "Suppressing LLM-discovered ECJ %s without official CELEX resolution",
+                    ruling.case_number or ruling.title,
+                )
+                continue
+
+            official_text = await self._fetch_official_text_by_celex(celex)
+            if not official_text:
+                logger.info("Suppressing ECJ %s because official text could not be fetched", celex)
+                continue
+
+            candidate_text = "\n".join(
+                value for value in (ruling.title, ruling.summary, official_text[:8000]) if value
+            )
+            detected_headings = self._normalise_headings(
+                ruling.detected_headings
+                or ruling.taric_codes_discussed
+                or self._extract_tariff_headings(candidate_text)
+            )
+            assessment = self._assess_relevance(
+                taric_code=taric_code,
+                product_description=product_description,
+                candidate_text=candidate_text,
+                semantic_score=ruling.semantic_score or ruling.confidence_score,
+                detected_headings=detected_headings,
+                classification_signals=self._classification_signals(candidate_text),
+                competing_headings=competing_headings,
+            )
+            if not assessment.passed or assessment.relevance_score < self._min_confidence_score:
+                logger.info(
+                    "Suppressing ECJ %s after official-text gate: %s",
+                    celex,
+                    assessment.relevance_reason,
+                )
+                continue
+
+            gated.append(
+                ruling.model_copy(
+                    update={
+                        "case_number": celex,
+                        "url": self._official_url_for_celex(celex),
+                        "taric_codes_discussed": assessment.matched_headings,
+                        "confidence_score": assessment.relevance_score,
+                        "semantic_score": assessment.semantic_score,
+                        "heading_match": assessment.heading_match,
+                        "classification_issue_match": assessment.classification_issue_match,
+                        "product_overlap_score": assessment.product_overlap_score,
+                        "relevance_score": assessment.relevance_score,
+                        "relevance": assessment.relevance_reason,
+                        "relevance_reason": assessment.relevance_reason,
+                        "detected_headings": assessment.detected_headings,
+                        "official_source_verified": True,
+                    }
+                )
+            )
+            if len(gated) >= max_results:
+                break
+
+        return gated
+
+    async def _fetch_official_text_by_celex(self, celex: str) -> str | None:
+        """Fetch official EUR-Lex text for a CELEX document.
+
+        Args:
+            celex: CELEX identifier.
+
+        Returns:
+            Extracted official text when available, otherwise None.
+
+        Raises:
+            None.
+        """
+
+        url = self._official_url_for_celex(celex)
+        if not url:
+            return None
+        try:
+            async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+                response = await client.get(url)
+            if response.status_code >= 400:
+                return None
+            from bs4 import BeautifulSoup
+
+            soup = BeautifulSoup(response.text, "html.parser")
+            for element in soup(["script", "style", "nav", "header", "footer"]):
+                element.decompose()
+            return re.sub(r"\s+", " ", soup.get_text(separator=" ", strip=True))
+        except Exception as exc:
+            logger.warning("Failed to fetch official ECJ text for %s: %s", celex, exc)
+            return None
+
+    @classmethod
+    def _candidate_text(cls, row: dict[str, object]) -> str:
+        """Build the text used for deterministic ECJ relevance checks.
+
+        Args:
+            row: Local ECJ index search result.
+
+        Returns:
+            Concatenated title, summary, snippets, and metadata text.
+
+        Raises:
+            None.
+        """
+
+        snippets = cls._string_list(row.get("heading_context_snippets"))
+        fields = [
+            str(row.get("title", "") or ""),
+            str(row.get("summary", "") or ""),
+            *snippets,
+        ]
+        return "\n".join(field for field in fields if field)
+
+    @staticmethod
+    def _string_list(value: object) -> list[str]:
+        """Return a list of non-empty strings.
+
+        Args:
+            value: Raw value from model or local index metadata.
+
+        Returns:
+            Normalized list of strings.
+
+        Raises:
+            None.
+        """
+
+        if isinstance(value, list | tuple | set):
+            return [str(item).strip() for item in value if str(item).strip()]
+        if isinstance(value, str) and value.strip():
+            return [value.strip()]
+        return []
+
+    @classmethod
+    def _allowed_headings(
+        cls,
+        taric_code: str,
+        competing_headings: list[str] | None = None,
+    ) -> list[str]:
+        """Normalize target and explicitly competing headings.
+
+        Args:
+            taric_code: Final or candidate TARIC code.
+            competing_headings: Classifier alternative headings.
+
+        Returns:
+            Unique allowed four-digit headings.
+
+        Raises:
+            None.
+        """
+
+        headings = cls._normalise_headings([taric_code, *(competing_headings or [])])
+        if not taric_code:
+            return headings
+        final_heading = cls._normalise_headings([taric_code])
+        return [*final_heading, *(heading for heading in headings if heading not in final_heading)]
+
+    @staticmethod
+    def _normalise_headings(value: object) -> list[str]:
+        """Normalize heading-like values to unique four-digit strings.
+
+        Args:
+            value: String or iterable containing HS/CN/TARIC code-like values.
+
+        Returns:
+            Unique four-digit headings.
+
+        Raises:
+            None.
+        """
+
+        raw_values: list[object]
+        if isinstance(value, list | tuple | set):
+            raw_values = list(value)
+        else:
+            raw_values = [value]
+
+        headings: list[str] = []
+        seen: set[str] = set()
+        for raw in raw_values:
+            clean = re.sub(r"\D", "", str(raw or ""))
+            if len(clean) < 4:
+                continue
+            heading = clean[:4]
+            if heading in seen:
+                continue
+            headings.append(heading)
+            seen.add(heading)
+        return headings
+
+    @staticmethod
+    def _classification_signals(text: str) -> list[str]:
+        """Extract deterministic customs classification terms from text.
+
+        Args:
+            text: ECJ text to inspect.
+
+        Returns:
+            Matched customs classification terms.
+
+        Raises:
+            None.
+        """
+
+        lowered = text.lower()
+        return [term for term in CUSTOMS_CLASSIFICATION_SIGNALS if term in lowered]
+
+    @classmethod
+    def _classification_issue_detected(
+        cls,
+        candidate_text: str,
+        classification_signals: list[str],
+    ) -> bool:
+        """Determine whether a case discusses customs classification.
+
+        Args:
+            candidate_text: ECJ title, summary, snippets, or official text.
+            classification_signals: Pre-extracted classification signal terms.
+
+        Returns:
+            True when classification issue evidence is present.
+
+        Raises:
+            None.
+        """
+
+        lowered = candidate_text.lower()
+        signals = {
+            signal.lower()
+            for signal in classification_signals
+            if signal.lower() in CUSTOMS_CLASSIFICATION_SIGNALS
+        }
+        signals.update(cls._classification_signals(candidate_text))
+        if signals:
+            return True
+        return "classification" in {signal.lower() for signal in classification_signals} and any(
+            cue in lowered
+            for cue in (
+                "customs",
+                "tariff",
+                "combined nomenclature",
+                "cn heading",
+                "hs heading",
+                "taric",
+            )
+        )
+
+    @staticmethod
+    def _product_terms(text: str) -> set[str]:
+        """Extract meaningful product terms for overlap checks.
+
+        Args:
+            text: User product description or ECJ case context.
+
+        Returns:
+            Normalized product tokens with generic legal terms removed.
+
+        Raises:
+            None.
+        """
+
+        terms: set[str] = set()
+        for token in re.findall(r"[a-zA-Z][a-zA-Z0-9-]{2,}", text.lower()):
+            normalized = token.strip("-")
+            if normalized.endswith("s") and len(normalized) > 4:
+                normalized = normalized[:-1]
+            if normalized in GENERIC_PRODUCT_TERMS:
+                continue
+            terms.add(normalized)
+        return terms
+
+    @classmethod
+    def _product_overlap_score(cls, product_description: str, candidate_text: str) -> tuple[float, list[str]]:
+        """Score overlap between user product terms and ECJ context.
+
+        Args:
+            product_description: User item description.
+            candidate_text: ECJ title, summary, snippets, or official text.
+
+        Returns:
+            Tuple of score and overlapping terms.
+
+        Raises:
+            None.
+        """
+
+        product_terms = cls._product_terms(product_description)
+        if not product_terms:
+            return 0.0, []
+        candidate_terms = cls._product_terms(candidate_text)
+        overlap = sorted(product_terms & candidate_terms)
+        denominator = max(1, min(len(product_terms), 5))
+        return min(1.0, len(overlap) / denominator), overlap
+
+    @staticmethod
+    def _extract_tariff_headings(text: str) -> list[str]:
+        """Extract four-digit headings using the local index parser.
+
+        Args:
+            text: ECJ text to inspect.
+
+        Returns:
+            Detected four-digit headings.
+
+        Raises:
+            None.
+        """
+
+        from customs_assistant.classification.ecj_local_search import ECJLocalSearch
+
+        return ECJLocalSearch.extract_tariff_headings(text)
+
+    @classmethod
+    def _celex_from_ruling(cls, ruling: ECJRuling) -> str | None:
+        """Resolve a CELEX identifier from an ECJ ruling candidate.
+
+        Args:
+            ruling: Parsed ECJ candidate.
+
+        Returns:
+            CELEX identifier when present, otherwise None.
+
+        Raises:
+            None.
+        """
+
+        values = [ruling.case_number, ruling.url or "", ruling.title]
+        for value in values:
+            match = re.search(r"\b(6\d{4}[A-Z]{2}\d{4}[A-Z]?)\b", value or "", re.IGNORECASE)
+            if match:
+                return match.group(1).upper()
+            match = re.search(r"CELEX:?(6\d{4}[A-Z]{2}\d{4}[A-Z]?)", value or "", re.IGNORECASE)
+            if match:
+                return match.group(1).upper()
+        return None
+
+    @staticmethod
+    def _official_url_for_celex(celex: str | None) -> str | None:
+        """Build the canonical EUR-Lex URL for a CELEX document.
+
+        Args:
+            celex: CELEX identifier.
+
+        Returns:
+            Official EUR-Lex URL or None.
+
+        Raises:
+            None.
+        """
+
+        clean = str(celex or "").strip().upper()
+        if not re.fullmatch(r"6\d{4}[A-Z]{2}\d{4}[A-Z]?", clean):
+            return None
+        return OFFICIAL_EUR_LEX_URL_TEMPLATE.format(celex=clean)
+
+    @classmethod
+    def _is_official_source_verified(cls, celex: str, url: str | None) -> bool:
+        """Check whether a candidate has official CELEX/EUR-Lex provenance.
+
+        Args:
+            celex: CELEX identifier.
+            url: Candidate URL.
+
+        Returns:
+            True for official EUR-Lex/Cellar CELEX-backed candidates.
+
+        Raises:
+            None.
+        """
+
+        if not cls._official_url_for_celex(celex):
+            return False
+        lowered_url = (url or "").lower()
+        return "eur-lex.europa.eu" in lowered_url or "publications.europa.eu" in lowered_url
+
     async def _search_local(
         self,
         taric_code: str,
         product_description: str,
         max_results: int = 5,
+        *,
+        competing_headings: list[str] | None = None,
     ) -> list[ECJRuling]:
         """
         Search using local embeddings (cost-effective).
@@ -257,42 +905,76 @@ class ECJSearchEngine:
             # Pass HS code for hybrid search boosting
             results = await self._local_searcher.search(
                 search_query,
-                top_k=max_results,
+                top_k=max(max_results * 8, 20),
+                min_similarity=0.25,
                 hs_code=taric_code,  # Enable HS code boosting
             )
 
             # Convert local results to ECJRuling format
-            rulings = []
+            rulings: list[ECJRuling] = []
             for r in results:
+                similarity = self._normalise_score(r.get("similarity", 0.0))
+                text = self._candidate_text(r)
+                detected_headings = self._normalise_headings(
+                    r.get("detected_headings") or self._extract_tariff_headings(text)
+                )
+                assessment = self._assess_relevance(
+                    taric_code=taric_code,
+                    product_description=product_description,
+                    candidate_text=text,
+                    semantic_score=similarity,
+                    detected_headings=detected_headings,
+                    classification_signals=self._string_list(r.get("classification_signals")),
+                    competing_headings=competing_headings,
+                )
+                if not assessment.passed or assessment.relevance_score < self._min_confidence_score:
+                    logger.info(
+                        "Suppressing ECJ candidate %s: %s (score %.2f)",
+                        r.get("celex") or r.get("title"),
+                        assessment.relevance_reason,
+                        assessment.relevance_score,
+                    )
+                    continue
+
+                celex = str(r.get("celex", "") or "")
+                url = str(r.get("url", "") or "") or self._official_url_for_celex(celex)
                 ruling = ECJRuling(
-                    case_number=r.get('celex', ''),
-                    title=r.get('celex', ''),  # Use CELEX as title if no title
-                    date=r.get('date', ''),
-                    taric_codes_discussed=[taric_code[:4]] if taric_code else [],
+                    case_number=celex,
+                    title=str(r.get("title") or celex),
+                    date=str(r.get("date", "") or ""),
+                    taric_codes_discussed=assessment.matched_headings,
                     legal_principle="",
-                    summary=r.get('summary', '')[:500],
-                    relevance=f"Similarity score: {r.get('similarity', 0):.2f}",
-                    url=r.get('url', ''),
-                    confidence=self._similarity_to_confidence(r.get('similarity', 0)),
+                    summary=str(r.get("summary", "") or "")[:500],
+                    relevance=assessment.relevance_reason,
+                    url=url,
+                    confidence_score=assessment.relevance_score,
+                    semantic_score=assessment.semantic_score,
+                    heading_match=assessment.heading_match,
+                    classification_issue_match=assessment.classification_issue_match,
+                    product_overlap_score=assessment.product_overlap_score,
+                    relevance_score=assessment.relevance_score,
+                    relevance_reason=assessment.relevance_reason,
+                    detected_headings=assessment.detected_headings,
+                    official_source_verified=self._is_official_source_verified(celex, url),
                     gri_applied=None,
                 )
+                if not ruling.official_source_verified:
+                    logger.info("Suppressing ECJ candidate %s without official CELEX URL", celex)
+                    continue
                 rulings.append(ruling)
+                if len(rulings) >= max_results:
+                    break
 
-            logger.info(f"Local ECJ search returned {len(rulings)} results")
+            logger.info(
+                "Local ECJ search returned %s display-grade result(s) from %s candidate(s)",
+                len(rulings),
+                len(results),
+            )
             return rulings
 
         except Exception as e:
             logger.error(f"Local ECJ search failed: {e}")
             return []
-
-    def _similarity_to_confidence(self, similarity: float) -> ConfidenceLevel:
-        """Convert similarity score to confidence level."""
-        if similarity >= 0.5:
-            return ConfidenceLevel.HIGH
-        elif similarity >= 0.35:
-            return ConfidenceLevel.MEDIUM
-        else:
-            return ConfidenceLevel.LOW
 
     async def _search_with_google(
         self,
@@ -507,7 +1189,7 @@ If you don't have specific case information, provide general guidance on:
         )
 
         # Legacy parser handles unstructured but JSON-containing strings better
-        return self._parse_response(response_text, [])[:max_results]
+        return self._parse_response(response_text, [])
 
     def _format_taric(self, code: str) -> str:
         """Format TARIC code as XXXX.XX.XX.XX."""
@@ -584,10 +1266,49 @@ If you don't have specific case information, provide general guidance on:
                 rulings = await self._search_with_google(prompt, "", max_results)
             else:
                 rulings = await self._search_with_llm(prompt, "", max_results)
-            return rulings[:max_results]
+            return self.filter_display_rulings(rulings)[:max_results]
         except Exception as e:
             logger.error(f"ECJ keyword search failed: {e}")
             return []
+
+    @staticmethod
+    def _normalise_score(value: object) -> float:
+        """Return a bounded confidence score.
+
+        Args:
+            value: Raw numeric value from search metadata or LLM output.
+
+        Returns:
+            Float clamped to the inclusive range 0.0 to 1.0.
+
+        Raises:
+            None.
+        """
+
+        try:
+            score = float(value)
+        except (TypeError, ValueError):
+            return 0.0
+        return min(max(score, 0.0), 1.0)
+
+    @classmethod
+    def _coerce_min_confidence(cls, value: object) -> float:
+        """Return a safe ECJ display threshold.
+
+        Args:
+            value: Configured threshold value.
+
+        Returns:
+            Bounded threshold, defaulting to ``0.8`` when unavailable.
+
+        Raises:
+            None.
+        """
+
+        if not isinstance(value, str | int | float):
+            return DEFAULT_ECJ_MIN_CONFIDENCE_SCORE
+        score = cls._normalise_score(value)
+        return score if score > 0.0 else DEFAULT_ECJ_MIN_CONFIDENCE_SCORE
 
     def close(self, *, log: bool = True) -> None:
         """Close resources.
