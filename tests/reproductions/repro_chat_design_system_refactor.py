@@ -84,14 +84,27 @@ def test_classification_detail_formats_codes_and_error_surface() -> None:
                 "ecj_rulings": [
                     {
                         "case_number": "62017CJ0592",
-                        "title": "62017CJ0592",
-                        "url": "https://example.test/ecj",
-                        "summary": "The ruling discusses tariff headings.",
-                        "relevance": "Similarity score: 0.53",
+                        "title": "Classification of flat pallets under CN heading 4415",
+                        "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:62017CJ0592",
+                        "summary": (
+                            "The ruling discusses tariff classification of flat pallets "
+                            "under CN heading 4415."
+                        ),
+                        "relevance": "heading match 4415; product overlap: flat, pallet",
+                        "confidence_score": 0.91,
+                        "semantic_score": 0.83,
+                        "heading_match": True,
+                        "classification_issue_match": True,
+                        "product_overlap_score": 0.67,
+                        "relevance_score": 0.91,
+                        "relevance_reason": "heading match 4415; product overlap: flat, pallet",
+                        "taric_codes_discussed": ["4415"],
+                        "detected_headings": ["4415"],
+                        "official_source_verified": True,
                     }
                 ],
             }
-        )
+            )
     )
 
     assert "4415.20.20.00" in html

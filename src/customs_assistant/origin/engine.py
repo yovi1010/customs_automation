@@ -28,6 +28,8 @@ from customs_assistant.core.models import (
     EvidenceProvenance,
     HSRuleSource,
     NonPreferentialResult,
+    OriginClaimEvidencePack,
+    OriginClaimEvidencePackRequest,
     OriginEvidenceChecklistView,
     OriginFlowResult,
     OriginRequest,
@@ -54,6 +56,7 @@ from customs_assistant.origin.evidence_matcher import (
     build_origin_evidence_checklist,
     origin_evidence_checklist_to_view,
 )
+from customs_assistant.origin.filing_requirements import OriginClaimRequirementService
 from customs_assistant.origin.hybrid_retriever import OriginHybridRetriever
 from customs_assistant.origin.import_flow import import_flow_step
 from customs_assistant.origin.llm_query import build_origin_llm_prompt, parse_origin_llm_response
@@ -785,12 +788,7 @@ class OriginEngine:
             warnings.append(PEM_PARALLEL_WARNING.format(requested_rule=requested_rule))
 
         # Always add the preliminary assessment warning
-        warnings.append(
-            "This is a preliminary assessment. Final origin determination requires: "
-            "(1) complete bill of materials with origin/value breakdown, "
-            "(2) production process description, and "
-            "(3) supplier declarations for cumulation claims."
-        )
+        warnings.append(localized_message("origin.preliminary_assessment_warning", language))
 
         # ORIG-002: Map LLM response fields to the new tri-state schema.
         # The LLM now returns "status" directly; fall back to the legacy
@@ -2089,6 +2087,7 @@ class OriginEngine:
                 pem_rule_compatibility_confirmed=request.pem_rule_compatibility_confirmed,
                 long_term_supplier_declaration_available=request.long_term_supplier_declaration_available,
                 repeated_supplies=request.repeated_supplies,
+                language=request.language,
             )
         )
         return origin_evidence_checklist_to_view(checklist)
@@ -2107,6 +2106,44 @@ class OriginEngine:
         """
 
         return bool(checklist is not None and checklist.can_claim_preference is not True)
+
+    async def _build_request_evidence_pack(
+        self,
+        request: OriginRequest,
+        agreement_slug: str,
+        agreement_name: str,
+        accepted_proofs: list[str],
+    ) -> OriginClaimEvidencePack:
+        """Build filing-prep origin evidence requirements for a request.
+
+        Args:
+            request: Origin flow request.
+            agreement_slug: Resolved agreement slug.
+            agreement_name: Human-readable agreement name.
+            accepted_proofs: Accepted proof types for the agreement.
+
+        Returns:
+            Origin claim evidence pack for proof, authorization, and transport.
+        """
+
+        return await OriginClaimRequirementService(
+            content_repository=self.content_repo,
+        ).build_evidence_pack(
+            OriginClaimEvidencePackRequest(
+                agreement_slug=agreement_slug,
+                agreement_name=agreement_name,
+                source_country=request.partner_country,
+                destination_market="EU" if request.trade_direction == "import" else request.partner_country,
+                hs_code=request.hs_code,
+                accepted_proofs=accepted_proofs,
+                proof_available=request.proof_of_origin_available,
+                proof_type=request.proof_of_origin_type,
+                direct_transport=True
+                if has_confirmed_transport_or_non_manipulation_evidence(request)
+                else request.direct_transport,
+                direct_transport_evidence=_direct_transport_evidence_from_request(request),
+            )
+        )
 
     async def _run_non_pref_alongside(
         self,
@@ -2268,6 +2305,12 @@ class OriginEngine:
                 agreement_slug,
                 accepted_proofs,
             )
+            evidence_pack = await self._build_request_evidence_pack(
+                request,
+                agreement_slug,
+                agreement_name,
+                accepted_proofs,
+            )
 
             # Direct transport or confirmed non-manipulation evidence -> preferential
             if transport_requirement_satisfied:
@@ -2276,7 +2319,11 @@ class OriginEngine:
                         status="requires_more_info",
                         trade_direction="import",
                         agreement=agreement_name,
-                        next_field="origin_evidence",
+                        next_field=(
+                            evidence_pack.missing_evidence[0]
+                            if evidence_pack.missing_evidence
+                            else "origin_evidence"
+                        ),
                         next_question=(
                             "Provide the missing origin evidence before claiming "
                             f"preferential treatment under {agreement_name}."
@@ -2285,15 +2332,16 @@ class OriginEngine:
                         warnings=self._dedupe_warnings(
                             [
                                 *warnings,
-                                "Missing or review-required cumulation evidence prevents a confident preferential-origin claim."
+                                "Missing or review-required origin evidence prevents a confident preferential-origin claim."
                             ]
                         ),
                         explanation=(
                             "Proof and transport/non-manipulation evidence are present, but the origin evidence "
-                            "checklist still has blocking items."
+                            "pack or checklist still has blocking items."
                         ),
                         non_preferential_result=np_result,
                         evidence_checklist=evidence_checklist,
+                        origin_evidence_pack=evidence_pack,
                     )
                 transport_explanation = (
                     f"travelled directly from {request.partner_country}"
@@ -2313,6 +2361,7 @@ class OriginEngine:
                     ),
                     non_preferential_result=np_result,
                     evidence_checklist=evidence_checklist,
+                    origin_evidence_pack=evidence_pack,
                 )
 
             # Goods transited through third country -> non-manipulation evidence required
@@ -2340,6 +2389,7 @@ class OriginEngine:
                 ),
                 non_preferential_result=np_result,
                 evidence_checklist=evidence_checklist,
+                origin_evidence_pack=evidence_pack,
             )
 
         # Step 3b — No proof, consult not yet answered

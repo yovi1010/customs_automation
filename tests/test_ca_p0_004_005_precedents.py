@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fasthtml.core import to_xml
 
-from app.i18n import set_lang
+from app.i18n import get_lang, set_lang
 from app.pages.chat.fasthtml_routes import ClassificationState
 from customs_assistant.classification import classifier as classifier_module
 from customs_assistant.classification.candidate_workbench import build_candidate_workbench
@@ -164,8 +164,8 @@ async def test_conflicting_persuasive_btis_create_review_warning_and_downgrade()
     llm.generate = AsyncMock(return_value=_llm_response("3926909790"))
     bti_engine = MagicMock()
     bti_engine.search_by_product.return_value = [
-        _bti("DE-A", "3926909790", "plastic article"),
-        _bti("FR-B", "9503007001", "toy article"),
+        _bti("DE-A", "3926909790", "plastic toy-like article"),
+        _bti("FR-B", "9503007001", "plastic toy article for children"),
     ]
     bti_engine.search_by_code.return_value = []
     bti_engine.corpus_version.return_value = "bti-fixture-v2"
@@ -251,7 +251,7 @@ async def test_llm_ignoring_stronger_bti_evidence_requires_human_review() -> Non
     llm.generate = AsyncMock(return_value=_llm_response("3926909790"))
     bti_engine = MagicMock()
     bti_engine.search_by_product.return_value = [
-        _bti("DE-B", "9503007001", "toy article for children")
+        _bti("DE-B", "9503007001", "plastic toy figure for children")
     ]
     bti_engine.search_by_code.return_value = []
     bti_engine.corpus_version.return_value = "bti-fixture-v3"
@@ -379,6 +379,7 @@ def test_bti_search_by_code_marks_matching_holder_as_binding() -> None:
 def test_classification_state_renders_bti_legal_status_and_disclaimer() -> None:
     """BTI status badges and third-party disclaimer are visible in chat UI."""
 
+    previous_lang = get_lang()
     try:
         set_lang("en")
         html = to_xml(
@@ -398,7 +399,7 @@ def test_classification_state_renders_bti_legal_status_and_disclaimer() -> None:
             )
         ).lower()
     finally:
-        set_lang("bg")
+        set_lang(previous_lang)
 
     assert "persuasive only" in html
     assert "this bti is held by another party and is persuasive only" in html

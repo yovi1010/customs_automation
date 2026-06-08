@@ -395,6 +395,13 @@ class CustomsConfig(BaseModel):
         default=ECJSearchMode(os.getenv("CUSTOMS_ECJ_MODE", "local"))
     )
 
+    ecj_min_confidence_score: float = Field(
+        default_factory=lambda: _env_float("CUSTOMS_ECJ_MIN_CONFIDENCE_SCORE", 0.8),
+        ge=0.0,
+        le=1.0,
+        description="Minimum ECJ relevance score required for classification precedent display.",
+    )
+
     # ECJ LLM search config (only used when ecj_search_mode=LLM)
     # Google: uses native search grounding
     # OpenAI/Anthropic: uses manual URL fetching (fallback)
@@ -489,6 +496,26 @@ class CustomsConfig(BaseModel):
             "CUSTOMS_PRODUCT_MASTER_DB",
             os.path.join(self.data_path, "product_master.db"),
         )
+
+    @property
+    def bti_vector_index_path(self) -> str:
+        """Path to the optional BTI Chroma vector sidecar.
+
+        Returns:
+            Configured or default BTI vector index directory.
+        """
+
+        return os.getenv(
+            "CUSTOMS_BTI_VECTOR_INDEX_PATH",
+            os.path.join(self.data_path, "bti_vector_index"),
+        )
+
+    bti_vector_collection_name: str = Field(
+        default=os.getenv("CUSTOMS_BTI_VECTOR_COLLECTION_NAME", "bti_decisions")
+    )
+    bti_vector_retrieval_enabled: bool = Field(
+        default_factory=lambda: _env_bool("CUSTOMS_BTI_VECTOR_RETRIEVAL_ENABLED", True)
+    )
 
     # Optional embeddings for local vector indexes. Exact SQLite and FTS
     # retrieval remain mandatory and must work when this is disabled.

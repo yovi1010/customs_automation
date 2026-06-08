@@ -54,8 +54,8 @@ def test_bulgarian_classification_panel_uses_localized_chrome() -> None:
         assert "Heading 85.07" not in html
         assert "Subheading 8507.60" not in html
         assert "CN Code 8507.60.00" not in html
-        assert "Резюмето на източника не е налично на български." in html
-        assert "Summary of the Judgment" not in html
+        assert "Summary of the Judgment" in html
+        assert "Резюмето на източника не е налично на български." not in html
     finally:
         set_lang("en")
 

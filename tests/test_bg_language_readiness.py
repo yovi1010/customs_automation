@@ -13,22 +13,34 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from customs_assistant.batch.classification import BatchClassifier
+from customs_assistant.batch.classification import BatchClassifier, generate_clarification_prompt_keyword
 from customs_assistant.batch.models import BatchJob, ProcessedLineItem
 from customs_assistant.batch.valuation import _taric_measures_url
 from customs_assistant.classification.classifier import TARICClassifier
 from customs_assistant.core.conversation import ConversationHandler
 from customs_assistant.core.duty_service import DutyResult
 from customs_assistant.core.models import (
+    AssistantResponse,
+    BTIDecision,
     ClassificationResult,
     ClassificationTurnIntent,
     ConfidenceLevel,
+    InvoiceAnalysis,
     Item,
     OriginRequest,
+    RevisionIntent,
+    SessionStage,
     SessionState,
+    ValuationSubStage,
     ValuationResult,
 )
+from customs_assistant.origin.deterministic_evaluator import DeterministicOriginEvaluationRequest
 from customs_assistant.origin.engine import OriginEngine
+from customs_assistant.origin.evidence_matcher import (
+    OriginEvidenceChecklistRequest,
+    OriginEvidenceField,
+    build_origin_evidence_checklist,
+)
 from customs_assistant.origin.non_preferential_lite import determine_non_preferential_origin
 from customs_assistant.valuation.models import ValuationInput
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
@@ -258,6 +270,208 @@ def test_deterministic_classification_followup_missing_result_uses_bulgarian() -
 
     assert "Нужен ми е резултат" in response
     assert "I need" not in response
+
+
+def test_bti_legal_disclaimer_uses_bulgarian() -> None:
+    """BTI legal-weight disclaimers should respect Bulgarian mode."""
+
+    decision = BTIDecision(
+        bti_reference="DEBTI24594/23-1",
+        issuing_country="DE",
+        nomenclature_code="4415202000",
+        description_of_goods="Paletten aus Holz.",
+        classification_justification="Einreihung als Holzpaletten.",
+        status="valid",
+        start_date="2025-01-01",
+        end_date="2028-01-01",
+        holder_match=False,
+    )
+
+    disclaimer = decision.legal_disclaimer("bg")
+
+    assert "Тази ОТИ е издадена на друго лице" in disclaimer
+    assert "held by another party" not in disclaimer
+
+
+def test_origin_evidence_checklist_uses_bulgarian_labels_and_prompts() -> None:
+    """Origin evidence checklist chrome should localize reviewer-facing copy."""
+
+    result = build_origin_evidence_checklist(
+        OriginEvidenceChecklistRequest(
+            evaluation_request=DeterministicOriginEvaluationRequest(
+                hs_code="850110",
+                rule_text="CTH.",
+                bom_complete=False,
+                materials=[],
+                manufacturing_operations=[],
+            ),
+            language="bg",
+        )
+    )
+
+    prompts = {prompt.field: prompt.prompt for prompt in result.missing_field_prompts}
+    labels = {item.label for item in result.checklist_items}
+
+    assert OriginEvidenceField.BOM_COMPONENTS in prompts
+    assert "Предоставете пълен BOM" in prompts[OriginEvidenceField.BOM_COMPONENTS]
+    assert "PSR за промяна на тарифна позиция" in labels
+    assert "Change of tariff heading PSR" not in labels
+
+
+def test_batch_low_confidence_clarification_uses_bulgarian() -> None:
+    """Keyword fallback for batch low-confidence clarifications should localize."""
+
+    prompt = generate_clarification_prompt_keyword(
+        ProcessedLineItem(
+            line_number=1,
+            description="plastic component for device",
+            classification_confidence=ConfidenceLevel.LOW,
+        ),
+        language="bg",
+    )
+
+    assert "Посочете за коя машина" in prompt
+    assert "Confirm primary material" not in prompt
+
+
+def test_classification_disagreement_response_uses_bulgarian() -> None:
+    """Disagreement-only classification review prompt should stay localized."""
+
+    session = SessionState(
+        session_id="bg-classification-review",
+        language="bg",
+        item=Item(description="записан носител"),
+        classification=ClassificationResult(
+            taric_code="8523491000",
+            taric_code_formatted="8523.49.10.00",
+            description="Blank optical media",
+            confidence=ConfidenceLevel.MEDIUM,
+            reasoning="Classification based on media state.",
+        ),
+    )
+    response = _conversation_handler()._build_classification_disagreement_response(
+        session,
+        RevisionIntent(turn_type="disagreement_only", domain="classification"),
+    )
+
+    assert "## Класификацията изисква преглед" in response.message
+    assert "Продуктовите факти сочат" in response.message
+    assert "Classification Needs Review" not in response.message
+
+
+def test_classification_revision_summary_uses_bulgarian() -> None:
+    """Classification revision summary and metadata should be localized."""
+
+    previous = ClassificationResult(
+        taric_code="8523411000",
+        taric_code_formatted="8523.41.10.00",
+        description="Blank optical media",
+        confidence=ConfidenceLevel.MEDIUM,
+        reasoning="Previous reasoning.",
+    )
+    revised = ClassificationResult(
+        taric_code="8523492000",
+        taric_code_formatted="8523.49.20.00",
+        description="Recorded optical media",
+        confidence=ConfidenceLevel.MEDIUM,
+        reasoning="Revised reasoning.",
+    )
+
+    summary, outcome = _conversation_handler()._classification_revision_summary(
+        RevisionIntent(
+            turn_type="factual_correction",
+            domain="classification",
+            corrected_fields=["product_recording_state"],
+        ),
+        previous,
+        revised,
+        ["origin", "valuation"],
+        "bg",
+    )
+
+    assert "Промених състоянието на носителя" in summary
+    assert "Изчистих и остарелите резултати за произход, стойност" in summary
+    assert outcome.label == "Преразгледана класификация"
+    assert "I changed" not in summary
+
+
+@pytest.mark.asyncio
+async def test_valuation_method_parse_failures_use_bulgarian() -> None:
+    """Method D/E parse-failure prompts should localize surrounding prose."""
+
+    valuation_service = MagicMock()
+    valuation_service.extract_method_d_data = AsyncMock(side_effect=RuntimeError("bad method d"))
+    valuation_service.extract_method_e_data = AsyncMock(side_effect=RuntimeError("bad method e"))
+    handler = ConversationHandler(
+        classifier=MagicMock(),
+        ecj_search=MagicMock(),
+        origin_engine=MagicMock(),
+        valuation_orchestrator=MagicMock(),
+        context_extractor=MagicMock(),
+        response_formatter=MagicMock(),
+        valuation_service=valuation_service,
+    )
+    session = SessionState(
+        session_id="bg-valuation-methods",
+        language="bg",
+        valuation_substage=ValuationSubStage.ASK_METHOD_D,
+    )
+
+    method_d = await handler._handle_method_d_substage(session, "неясни данни")
+    method_e = await handler._handle_method_e_substage(session, "неясни данни")
+
+    assert "Не успях да разчета данните за Method D" in method_d.message
+    assert "Не успях да разчета данните за Method E" in method_e.message
+    assert "Could not parse" not in method_d.message
+    assert "Could not parse" not in method_e.message
+
+
+@pytest.mark.asyncio
+async def test_valuation_revision_heading_uses_bulgarian() -> None:
+    """Valuation revision response wrapper should localize its heading and summary."""
+
+    handler = _conversation_handler()
+    analysis = InvoiceAnalysis(
+        base_price=1000.0,
+        currency="EUR",
+        invoice_date="2026-05-01",
+        confidence=ConfidenceLevel.HIGH,
+    )
+    session = SessionState(
+        session_id="bg-valuation-revision",
+        language="bg",
+        invoice_analysis=analysis,
+    )
+    handler._merge_invoice_analysis_correction = MagicMock(
+        return_value=(analysis.model_copy(update={"base_price": 1200.0}), ["invoice_value"])
+    )
+    handler._run_valuation_calculation = AsyncMock(
+        return_value=AssistantResponse(
+            stage=SessionStage.COMPLETE,
+            message="Готово.",
+            valuation=ValuationResult(
+                transaction_value=Decimal("1200"),
+                currency="EUR",
+                customs_value=Decimal("1200"),
+                valuation_method="Method A - Transaction Value",
+            ),
+        )
+    )
+
+    response = await handler._handle_valuation_revision(
+        session,
+        "стойността е 1200 EUR",
+        RevisionIntent(
+            turn_type="factual_correction",
+            domain="valuation",
+            corrected_fields=["invoice_value"],
+        ),
+    )
+
+    assert response is not None
+    assert "## Преразгледана митническа стойност" in response.message
+    assert "Актуализирах стойността по фактурата" in response.message
+    assert "Valuation Revised" not in response.message
 
 
 @pytest.mark.asyncio

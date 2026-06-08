@@ -879,22 +879,81 @@ def classify_core_rule_type(
     haystack = " ".join(part for part in (rule_type, title, text[:500]) if part).lower()
     normalized = re.sub(r"[^a-z0-9]+", "_", haystack).strip("_")
 
-    if "proof" in normalized or "statement_on_origin" in normalized or "certificate" in normalized:
+    if _is_origin_proof_signal(normalized):
         return "proof_requirements"
-    if (
-        "direct_transport" in normalized
-        or "non_alteration" in normalized
-        or "non_manipulation" in normalized
-        or "transported_directly" in normalized
-    ):
+    if _is_direct_transport_signal(normalized):
         return "direct_transport"
-    if "insufficient" in normalized or "minimal_operations" in normalized:
+    if _is_insufficient_operations_signal(normalized):
         return "insufficient_operations"
-    if "cumulation" in normalized or "accumulation" in normalized:
+    if _has_normalized_token(normalized, "cumulation"):
         return "cumulation"
     if "tolerance" in normalized or "de_minimis" in normalized:
         return "tolerance"
     return "other"
+
+
+def _is_origin_proof_signal(normalized: str) -> bool:
+    proof_terms = (
+        "proof_of_origin",
+        "statement_on_origin",
+        "origin_declaration",
+        "certificate_of_origin",
+        "movement_certificate",
+        "importer_s_knowledge",
+        "importer_knowledge",
+        "claim_for_preferential_tariff_treatment",
+        "eur_1",
+        "eur_med",
+        "rex",
+    )
+    if any(term in normalized for term in proof_terms):
+        return True
+    if "proof" in normalized and (
+        "origin" in normalized or "preferential" in normalized
+    ):
+        return True
+    return "certificate" in normalized and "origin" in normalized
+
+
+def _has_normalized_token(normalized: str, token: str) -> bool:
+    return bool(re.search(rf"(?:^|_){re.escape(token)}(?:_|$)", normalized))
+
+
+def _is_direct_transport_signal(normalized: str) -> bool:
+    direct_terms = (
+        "direct_transport",
+        "transported_directly",
+        "non_alteration",
+        "non_manipulation",
+        "transport_through_a_third_country",
+        "transport_through_a_non_party",
+        "proof_related_to_transport",
+        "not_be_altered",
+        "not_be_transformed",
+        "altered_in_a_third_country",
+    )
+    if any(term in normalized for term in direct_terms):
+        return True
+    return "customs_control" in normalized and (
+        "transport" in normalized
+        or "third_country" in normalized
+        or "non_alteration" in normalized
+    )
+
+
+def _is_insufficient_operations_signal(normalized: str) -> bool:
+    return any(
+        term in normalized
+        for term in (
+            "insufficient_operations",
+            "minimal_operations",
+            "insufficient_production",
+            "insufficient_working",
+            "insufficient_processing",
+            "operations_are_insufficient",
+            "only_insufficient",
+        )
+    )
 
 
 def _fixtures_from_payload(payload: object) -> list[OriginTreatyFixture]:

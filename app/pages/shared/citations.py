@@ -7,6 +7,7 @@ from typing import Literal
 from fasthtml.common import A
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.i18n import get_lang
 from app.pages.shared.design_system import (
     render_evidence_card,
     render_evidence_excerpt,
@@ -271,7 +272,7 @@ def render_source_citation_card(
         FastHTML component for the citation card.
     """
 
-    source_label = _humanize_label(citation.source_family)
+    source_label = _source_family_label(citation.source_family)
     legal_weight = (
         citation.legal_weight
         if citation.legal_weight != "unknown"
@@ -279,7 +280,7 @@ def render_source_citation_card(
     )
     legal_weight_label = _legal_weight_label(legal_weight)
     confidence_text = _confidence_text(citation.confidence)
-    title = _present_text(citation.title) or "Source"
+    title = _localized_title(_present_text(citation.title) or "Source")
     source_path = _present_text(citation.official_url_or_path)
     title_element = (
         A(
@@ -293,25 +294,25 @@ def render_source_citation_card(
         else title
     )
     meta_rows = [
-        _meta_row("Source family", source_label),
-        _meta_row("Legal weight", legal_weight_label),
-        _meta_row("Citation anchor", citation.citation_anchor),
-        _meta_row("Effective date", citation.effective_date),
-        _meta_row("Corpus version", citation.corpus_version),
-        _meta_row("Retrieved", _date_text(citation.retrieved_at)),
-        _meta_row("Valid from", _date_text(citation.valid_from)),
-        _meta_row("Valid to", _date_text(citation.valid_to)),
-        _meta_row("Coverage", citation.coverage_status),
-        _meta_row("Legal status", citation.legal_status),
-        _meta_row("Legal disclaimer", citation.legal_disclaimer),
-        _meta_row("Confidence", confidence_text),
-        _meta_row("Official source", citation.official_url_or_path, link=True),
+        _meta_row(_ui_label("Source family"), source_label),
+        _meta_row(_ui_label("Legal weight"), legal_weight_label),
+        _meta_row(_ui_label("Citation anchor"), citation.citation_anchor),
+        _meta_row(_ui_label("Effective date"), citation.effective_date),
+        _meta_row(_ui_label("Corpus version"), citation.corpus_version),
+        _meta_row(_ui_label("Retrieved"), _date_text(citation.retrieved_at)),
+        _meta_row(_ui_label("Valid from"), _date_text(citation.valid_from)),
+        _meta_row(_ui_label("Valid to"), _date_text(citation.valid_to)),
+        _meta_row(_ui_label("Coverage"), _status_label(citation.coverage_status)),
+        _meta_row(_ui_label("Legal status"), _status_label(citation.legal_status)),
+        _meta_row(_ui_label("Legal disclaimer"), citation.legal_disclaimer),
+        _meta_row(_ui_label("Confidence"), confidence_text),
+        _meta_row(_ui_label("Official source"), citation.official_url_or_path, link=True),
     ]
     visible_meta_rows = [row for row in meta_rows if row is not None]
 
     return render_evidence_card(
         title_element,
-        render_evidence_excerpt("Excerpt", citation.excerpt or ""),
+        render_evidence_excerpt(_ui_label("Excerpt"), citation.excerpt or ""),
         badge=render_risk_badge(legal_weight_label, _legal_weight_tone(legal_weight)),
         icon_cls=icon_cls,
         meta_rows=visible_meta_rows,
@@ -404,6 +405,72 @@ def _humanize_label(value: str | None) -> str:
     return text.replace("_", " ").replace("-", " ").title() if text else ""
 
 
+def _is_bg() -> bool:
+    """Return whether the active request language is Bulgarian."""
+
+    return get_lang() == "bg"
+
+
+def _ui_label(english: str) -> str:
+    """Return localized source-card chrome labels."""
+
+    if not _is_bg():
+        return english
+    labels = {
+        "Citation anchor": "Цитат / препратка",
+        "Confidence": "Увереност",
+        "Corpus version": "Версия на корпуса",
+        "Coverage": "Покритие",
+        "Effective date": "Дата на действие",
+        "Excerpt": "Оригинален текст",
+        "Legal disclaimer": "Правна бележка",
+        "Legal status": "Правен статус",
+        "Legal weight": "Правна тежест",
+        "Official source": "Официален източник",
+        "Retrieved": "Извлечено на",
+        "Source family": "Тип източник",
+        "Valid from": "Валидно от",
+        "Valid to": "Валидно до",
+    }
+    return labels.get(english, english)
+
+
+def _localized_title(title: str) -> str:
+    """Localize generic source-card titles while preserving real source names."""
+
+    if not _is_bg():
+        return title
+    titles = {
+        "Citation": "Цитат",
+        "Source": "Източник",
+    }
+    return titles.get(title, title)
+
+
+def _source_family_label(value: str | None) -> str:
+    """Return localized source-family labels for known source types."""
+
+    text = _present_text(value)
+    if not text:
+        return ""
+    if not _is_bg():
+        return _humanize_label(text)
+    normalized = text.lower().replace("-", "_").replace(" ", "_")
+    labels = {
+        "bti": "ОТИ",
+        "bti_decision": "ОТИ решение",
+        "cjeu": "СЕС",
+        "ecj": "СЕС",
+        "origin_corpus": "Корпус за произход",
+        "origin_treaty": "Споразумение за произход",
+        "taric_measure": "TARIC мярка",
+        "taric_official_measures": "Официални TARIC мерки",
+        "ucc": "МКС",
+        "valuation": "Митническа стойност",
+    }
+    return labels.get(normalized, _humanize_label(text))
+
+
 def _normalize_legal_weight(value: str | None) -> CitationLegalWeight | None:
     text = _present_text(value).lower().replace("-", "_").replace(" ", "_")
     if text in {
@@ -458,7 +525,42 @@ def _legal_weight_label(value: CitationLegalWeight) -> str:
         "llm_inferred": "LLM-Inferred",
         "unknown": "Unknown Weight",
     }
+    if _is_bg():
+        bg_labels: dict[CitationLegalWeight, str] = {
+            "binding_law": "Обвързващо право",
+            "binding_user_bti": "Обвързваща ОТИ за потребителя",
+            "official_source": "Официален източник",
+            "persuasive_precedent": "Ориентировъчен прецедент",
+            "document_evidence": "Документално доказателство",
+            "llm_inferred": "Изведено от LLM",
+            "unknown": "Неизвестна тежест",
+        }
+        return bg_labels[value]
     return labels[value]
+
+
+def _status_label(value: str | None) -> str | None:
+    """Localize common citation status values."""
+
+    text = _present_text(value)
+    if not text or not _is_bg():
+        return text or None
+    labels = {
+        "binding_on_user": "обвързва потребителя",
+        "display_enrichment:case_law": "визуално обогатяване: съдебна практика",
+        "display_enrichment:expired": "визуално обогатяване: изтекла ОТИ",
+        "display_enrichment:persuasive_only": "визуално обогатяване: ориентировъчна ОТИ",
+        "expired": "изтекло",
+        "full": "пълно",
+        "metadata-only": "само метаданни",
+        "missing": "липсва",
+        "partial": "частично",
+        "persuasive_only": "само ориентировъчно",
+        "present": "налично",
+        "review_required": "нужен е преглед",
+        "unknown": "неизвестно",
+    }
+    return labels.get(text.lower(), text)
 
 
 def _legal_weight_tone(value: CitationLegalWeight) -> str:

@@ -104,3 +104,68 @@ def test_validate_content_bundle_flags_manifest_and_vector_mismatches(tmp_path: 
     assert any("origin_chunk_count" in error for error in diagnostics.errors)
     assert any("row_counts.taric_measures" in error for error in diagnostics.errors)
     assert any("vector index" in error for error in diagnostics.errors)
+
+
+def test_validate_content_bundle_reports_origin_filing_readiness_gaps(tmp_path: Path) -> None:
+    """Agreement diagnostics expose filing-prep coverage gaps."""
+
+    db_path, manifest_path, data_dir = _create_minimal_bundle(tmp_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        for table in (
+            "trade_agreements",
+            "agreement_articles",
+            "origin_psr_rules",
+            "origin_core_rules",
+            "origin_content_chunks",
+        ):
+            conn.execute(f"DROP TABLE {table}")
+        conn.executescript(
+            """
+            CREATE TABLE trade_agreements (
+                slug TEXT PRIMARY KEY,
+                display_name TEXT,
+                coverage_status TEXT
+            );
+            CREATE TABLE agreement_articles (
+                agreement_slug TEXT,
+                source_document_id INTEGER,
+                text TEXT
+            );
+            CREATE TABLE origin_psr_rules (
+                agreement_slug TEXT,
+                source_document_id INTEGER
+            );
+            CREATE TABLE origin_core_rules (
+                agreement_slug TEXT,
+                rule_type TEXT,
+                source_document_id INTEGER
+            );
+            CREATE TABLE origin_content_chunks (
+                agreement_slug TEXT,
+                title TEXT,
+                text TEXT,
+                source_document_id INTEGER
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO trade_agreements VALUES (?, ?, ?)",
+            ("eu_korea", "EU-Korea FTA", "metadata-only"),
+        )
+        conn.execute(
+            "INSERT INTO origin_core_rules VALUES (?, ?, ?)",
+            ("eu_korea", "proof_requirements", 1),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    diagnostics = validate_content_bundle(db_path, manifest_path, data_dir=data_dir)
+    coverage = diagnostics.agreement_coverage[0]
+
+    assert coverage.agreement_slug == "eu_korea"
+    assert coverage.filing_readiness_status == "review_required"
+    assert "psr_rules" in coverage.filing_missing_categories
+    assert "direct_transport" in coverage.filing_missing_categories
+    assert "record_keeping_verification" in coverage.filing_missing_categories

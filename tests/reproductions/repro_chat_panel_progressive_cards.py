@@ -61,10 +61,23 @@ def _classification_html(confidence: str = "medium") -> str:
                 "ecj_rulings": [
                     {
                         "case_number": "62008CJ0173",
-                        "title": "Kloosterboer Services",
-                        "url": "https://example.test/ecj",
-                        "summary": "The Court considered objective product characteristics.",
-                        "relevance": "Supports classification by objective characteristics.",
+                        "title": "Classification of lithium-ion batteries under CN heading 8507",
+                        "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:62008CJ0173",
+                        "summary": (
+                            "The Court considered objective product characteristics for "
+                            "tariff classification under CN heading 8507."
+                        ),
+                        "relevance": "heading match 8507; product overlap: lithium-ion, battery",
+                        "confidence_score": 0.9,
+                        "semantic_score": 0.82,
+                        "heading_match": True,
+                        "classification_issue_match": True,
+                        "product_overlap_score": 0.67,
+                        "relevance_score": 0.9,
+                        "relevance_reason": "heading match 8507; product overlap: lithium-ion, battery",
+                        "taric_codes_discussed": ["8507"],
+                        "detected_headings": ["8507"],
+                        "official_source_verified": True,
                     }
                 ],
             }

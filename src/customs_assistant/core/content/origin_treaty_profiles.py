@@ -287,6 +287,10 @@ PARSER_PROFILE_CONFIGS: dict[str, TreatyParserProfileConfig] = {
         psr_source_citation="EU-UK TCA Annex ORIG-2",
         psr_row_mode="uk_eu_nested",
         table_markers=("harmonised system", "harmonized system"),
+        article_number_patterns=(
+            r"(?i)^article\s+orig[.\s]\d+\b",
+            r"(?i)^article\s+(?:3[7-9]|[4-5]\d|6[0-8])\b",
+        ),
     ),
     "eu-japan": TreatyParserProfileConfig(
         profile="eu-japan",
@@ -852,25 +856,81 @@ def _table_rule_column_index(
 
 def _profile_core_rule_type(title: str, text: str) -> str | None:
     haystack = re.sub(r"[^a-z0-9]+", "_", f"{title} {text[:500]}".lower()).strip("_")
-    if "proof" in haystack or "statement_on_origin" in haystack or "certificate" in haystack:
+    if _profile_origin_proof_signal(haystack):
         return "proof_requirements"
-    if (
-        "direct_transport" in haystack
-        or "non_alteration" in haystack
-        or "non_manipulation" in haystack
-        or "transport_through_a_third_country" in haystack
-        or "transport_through_a_non_party" in haystack
-        or "proof_related_to_transport" in haystack
-        or "customs_control" in haystack
-    ):
+    if _profile_direct_transport_signal(haystack):
         return "direct_transport"
-    if "insufficient" in haystack or "minimal_operations" in haystack:
+    if _profile_insufficient_operations_signal(haystack):
         return "insufficient_operations"
-    if "cumulation" in haystack or "accumulation" in haystack:
+    if _profile_has_normalized_token(haystack, "cumulation"):
         return "cumulation"
     if "tolerance" in haystack or "de_minimis" in haystack:
         return "tolerance"
     return None
+
+
+def _profile_origin_proof_signal(normalized: str) -> bool:
+    proof_terms = (
+        "proof_of_origin",
+        "statement_on_origin",
+        "origin_declaration",
+        "certificate_of_origin",
+        "movement_certificate",
+        "importer_s_knowledge",
+        "importer_knowledge",
+        "claim_for_preferential_tariff_treatment",
+        "eur_1",
+        "eur_med",
+        "rex",
+    )
+    if any(term in normalized for term in proof_terms):
+        return True
+    if "proof" in normalized and (
+        "origin" in normalized or "preferential" in normalized
+    ):
+        return True
+    return "certificate" in normalized and "origin" in normalized
+
+
+def _profile_has_normalized_token(normalized: str, token: str) -> bool:
+    return bool(re.search(rf"(?:^|_){re.escape(token)}(?:_|$)", normalized))
+
+
+def _profile_direct_transport_signal(normalized: str) -> bool:
+    direct_terms = (
+        "direct_transport",
+        "transported_directly",
+        "non_alteration",
+        "non_manipulation",
+        "transport_through_a_third_country",
+        "transport_through_a_non_party",
+        "proof_related_to_transport",
+        "not_be_altered",
+        "not_be_transformed",
+        "altered_in_a_third_country",
+    )
+    if any(term in normalized for term in direct_terms):
+        return True
+    return "customs_control" in normalized and (
+        "transport" in normalized
+        or "third_country" in normalized
+        or "non_alteration" in normalized
+    )
+
+
+def _profile_insufficient_operations_signal(normalized: str) -> bool:
+    return any(
+        term in normalized
+        for term in (
+            "insufficient_operations",
+            "minimal_operations",
+            "insufficient_production",
+            "insufficient_working",
+            "insufficient_processing",
+            "operations_are_insufficient",
+            "only_insufficient",
+        )
+    )
 
 
 def _looks_like_hs_range(value: str) -> bool:

@@ -1037,23 +1037,47 @@ def _append_declaration_valuation_override_decision(
 
 
 def _unresolved_assumptions(context: _ExportContext) -> list[DeclarationUnresolvedAssumption]:
-    if context.completeness_resolution is None:
-        return []
     assumptions: list[DeclarationUnresolvedAssumption] = []
-    for index, field in enumerate(context.completeness_resolution.blockers, start=1):
-        assumptions.append(
-            DeclarationUnresolvedAssumption(
-                assumption_id=f"assumption:{index}",
-                field_key=field.field_key,
-                label=field.label,
-                line_id=field.line_id,
-                status=field.status.value,
-                responsible_role=field.responsible_role,
-                reason=field.reason,
-                follow_up_question=field.follow_up_question,
-                evidence_refs=tuple(field.evidence_refs),
+    if context.completeness_resolution is not None:
+        for index, field in enumerate(context.completeness_resolution.blockers, start=1):
+            assumptions.append(
+                DeclarationUnresolvedAssumption(
+                    assumption_id=f"assumption:{index}",
+                    field_key=field.field_key,
+                    label=field.label,
+                    line_id=field.line_id,
+                    status=field.status.value,
+                    responsible_role=field.responsible_role,
+                    reason=field.reason,
+                    follow_up_question=field.follow_up_question,
+                    evidence_refs=tuple(field.evidence_refs),
+                )
             )
-        )
+    assumption_offset = len(assumptions)
+    for origin_index, origin in enumerate(context.origin_preferences, start=1):
+        pack = getattr(origin, "origin_evidence_pack", None)
+        if pack is None or pack.readiness == "filing_ready":
+            continue
+        missing_values = pack.missing_evidence or origin.required_evidence or origin.missing_evidence
+        reasons = pack.review_reasons or pack.blocking_reasons or origin.blocking_reasons
+        for missing_index, missing_key in enumerate(missing_values or ["origin_evidence"], start=1):
+            reason = reasons[min(missing_index - 1, len(reasons) - 1)] if reasons else origin.summary
+            assumptions.append(
+                DeclarationUnresolvedAssumption(
+                    assumption_id=(
+                        f"assumption:{assumption_offset + origin_index}:"
+                        f"origin:{missing_index}"
+                    ),
+                    field_key=f"origin.{missing_key}",
+                    label=f"Origin evidence: {missing_key.replace('_', ' ')}",
+                    line_id=origin.line_id,
+                    status=pack.readiness,
+                    responsible_role=ReviewerRole.ORIGIN_REVIEWER,
+                    reason=reason,
+                    follow_up_question="Resolve the origin evidence requirement before filing.",
+                    evidence_refs=_origin_refs(origin),
+                )
+            )
     return assumptions
 
 
@@ -1368,6 +1392,11 @@ def _origin_refs(origin: DeclarationOriginPreferenceResult | None) -> tuple[str,
     refs = [citation.citation for citation in origin.treaty_citations if citation.citation]
     refs.extend(origin.missing_evidence)
     refs.extend(origin.accepted_proofs)
+    pack = getattr(origin, "origin_evidence_pack", None)
+    if pack is not None:
+        refs.extend(pack.missing_evidence)
+        refs.extend(hint.code for hint in pack.document_hints if hint.code)
+        refs.extend(hint.label for hint in pack.document_hints)
     override = origin.applied_override
     if override is not None:
         refs.append(f"override:{override.override_id}")

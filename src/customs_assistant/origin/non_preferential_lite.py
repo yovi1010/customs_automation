@@ -176,6 +176,21 @@ def _annex_22_01_warning(chapter: int | None) -> str | None:
     return ANNEX_22_01_WARNING_TEMPLATE.format(chapter=chapter)
 
 
+def _localized_annex_22_01_warning(
+    chapter: int | None,
+    language: str | None,
+) -> str | None:
+    """Return the localized Annex 22-01 warning for covered chapters."""
+
+    if chapter not in ANNEX_22_01_CHAPTERS:
+        return None
+    return localized_message(
+        "origin.annex_22_01_warning",
+        language,
+        chapter=f"{chapter:02d}",
+    )
+
+
 def _apply_annex_22_01_guardrail(
     result: NonPreferentialResult,
     annex_warning: str | None,
@@ -235,6 +250,7 @@ def _apply_annex_22_01_guardrail(
 
 def _apply_annex_22_02_certificate_acknowledgement(
     result: NonPreferentialResult,
+    language: str | None = None,
 ) -> NonPreferentialResult:
     """Add the Annex 22-02 certificate requirement acknowledgement.
 
@@ -253,7 +269,10 @@ def _apply_annex_22_02_certificate_acknowledgement(
     return result.model_copy(
         update={
             "non_preferential_certificate_may_be_required": True,
-            "certificate_warning": ANNEX_22_02_CERTIFICATE_WARNING,
+            "certificate_warning": localized_message(
+                "origin.annex_22_02_certificate_warning",
+                language,
+            ),
         }
     )
 
@@ -407,7 +426,7 @@ async def determine_non_preferential_origin(
         NonPreferentialResult with the origin assessment.
     """
     chapter = _extract_hs_chapter(hs_code)
-    annex_warning = _annex_22_01_warning(chapter)
+    annex_warning = _localized_annex_22_01_warning(chapter, language)
     config = get_origin_config()
 
     bom_section = f"**Bill of Materials:** {bom}" if bom else ""
@@ -453,7 +472,7 @@ async def determine_non_preferential_origin(
             annex_warning,
             list_rule_checked=annex_22_01_list_rule_checked,
         )
-        result = _apply_annex_22_02_certificate_acknowledgement(result)
+        result = _apply_annex_22_02_certificate_acknowledgement(result, language)
         logger.info(
             "Non-pref origin result: country=%s, confidence=%s, substantial=%s, manual_review=%s",
             result.origin_country,
@@ -488,7 +507,10 @@ async def determine_non_preferential_origin(
             annex_warning,
             list_rule_checked=annex_22_01_list_rule_checked,
         )
-        acknowledged_result = _apply_annex_22_02_certificate_acknowledgement(guarded_result)
+        acknowledged_result = _apply_annex_22_02_certificate_acknowledgement(
+            guarded_result,
+            language,
+        )
         return _stamp_non_preferential_lineage(
             acknowledged_result,
             product_description=product_description,

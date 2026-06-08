@@ -51,7 +51,7 @@ from customs_assistant.core.audit_evidence import (
     AuditSubject,
     build_audit_evidence_pack,
 )
-from customs_assistant.core.models import Citation, ReviewerOverride
+from customs_assistant.core.models import Citation, OriginClaimEvidencePack, ReviewerOverride
 
 DECIDED_AT = datetime(2026, 5, 22, 9, 30, tzinfo=UTC)
 
@@ -329,6 +329,42 @@ def test_declaration_export_dossier_carries_unresolved_assumptions() -> None:
     assert "Invoice value is required" in assumption.reason
     assert value_entry.status is DeclarationFieldStatus.BLOCKED
     assert "Invoice value is required" in package.csv_text
+
+
+def test_declaration_export_blocks_direct_filing_on_origin_evidence_pack_gaps() -> None:
+    """Origin evidence-pack blockers make the broker package non-fileable."""
+
+    origin = _origin().model_copy(
+        update={
+            "status": DeclarationOriginPreferenceStatus.MISSING_EVIDENCE,
+            "preference_eligible": None,
+            "missing_evidence": ["statement_on_origin"],
+            "origin_evidence_pack": OriginClaimEvidencePack(
+                agreement_slug="gsp_standard",
+                agreement_name="GSP Standard",
+                readiness="review_required",
+                missing_evidence=["statement_on_origin"],
+                review_reasons=[
+                    "REX registration must be paired with a statement on origin."
+                ],
+            ),
+        }
+    )
+
+    package = build_declaration_export_package(
+        declaration_id="decl-001",
+        lines=[_line()],
+        classifications=[_classification()],
+        taric_enrichments=[_taric()],
+        origin_preferences=[origin],
+        valuation_worksheet=_valuation(),
+    )
+
+    assert package.manifest.can_file is False
+    assert any(
+        assumption.field_key == "origin.statement_on_origin"
+        for assumption in package.evidence_dossier.unresolved_assumptions
+    )
 
 
 def test_declaration_export_surfaces_origin_and_valuation_overrides() -> None:

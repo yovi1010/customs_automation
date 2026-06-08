@@ -189,6 +189,7 @@ class OriginEvidenceChecklistRequest(BaseModel):
         pem_rule_compatibility_confirmed: Whether diagonal PEM rule compatibility was checked.
         long_term_supplier_declaration_available: Long-term supplier declaration for repeated supplies.
         repeated_supplies: Whether the origin claim covers repeated supplier deliveries.
+        language: Optional language for reviewer-facing labels and prompts.
     """
 
     evaluation_request: DeterministicOriginEvaluationRequest
@@ -204,6 +205,7 @@ class OriginEvidenceChecklistRequest(BaseModel):
     pem_rule_compatibility_confirmed: bool | None = None
     long_term_supplier_declaration_available: bool | None = None
     repeated_supplies: bool = False
+    language: str | None = None
 
     @field_validator("input_hs_codes")
     @classmethod
@@ -271,6 +273,7 @@ def build_origin_evidence_checklist(
     checklist_items.extend(_build_cumulation_items(request))
     checklist_items.append(_build_proof_item(request))
     checklist_items.append(_build_transport_item(request))
+    checklist_items = _localize_checklist_items(checklist_items, request.language)
 
     missing_field_prompts = _build_missing_prompts(request, checklist_items)
     missing_fields = _dedupe_fields(
@@ -1495,6 +1498,49 @@ def _prompt_for_field(
     field: OriginEvidenceField,
     request: OriginEvidenceChecklistRequest,
 ) -> str:
+    if _is_bg(request.language):
+        prompts_bg = {
+            OriginEvidenceField.PRODUCT_HS_CODE: "Посочете HS/CN/TARIC кода на готовия продукт.",
+            OriginEvidenceField.WHOLLY_OBTAINED_STATUS: "Потвърдете дали стоките са изцяло получени.",
+            OriginEvidenceField.BOM_COMPONENTS: (
+                "Предоставете пълен BOM/списък на материалите с описания на компонентите, "
+                "статус на произход, HS кодове и стойности."
+            ),
+            OriginEvidenceField.INPUT_HS_CODES: (
+                "Посочете HS кодове/позиции за всеки непреференциален входящ материал, използван в производството."
+            ),
+            OriginEvidenceField.MATERIAL_VALUES: (
+                "Посочете стойностите на всички непреференциални входящи материали на същата база като EXW."
+            ),
+            OriginEvidenceField.EXW_VALUE: "Посочете EXW стойността на готовия продукт.",
+            OriginEvidenceField.TOTAL_WEIGHT: (
+                "Посочете теглата на готовия продукт и входящите материали за проверката на текстилния толеранс."
+            ),
+            OriginEvidenceField.MANUFACTURING_NOTES: (
+                "Предоставете производствени бележки с етапите на обработка, мястото на производство, "
+                "конкретните земеделски процеси и дали операциите надхвърлят минимална обработка."
+            ),
+            OriginEvidenceField.SUPPLIER_DECLARATION: (
+                "Предоставете декларации от доставчици за материали с произход или кумулирани материали."
+            ),
+            OriginEvidenceField.PROOF_OF_ORIGIN: (
+                "Предоставете прието доказателство за произход"
+                + (
+                    f" ({', '.join(_accepted_proofs(request))})"
+                    if _accepted_proofs(request)
+                    else ""
+                )
+                + "."
+            ),
+            OriginEvidenceField.DIRECT_TRANSPORT: (
+                "Предоставете доказателство за директен транспорт или неманипулация, например "
+                "единен транспортен документ или сертификат за митнически контрол."
+            ),
+            OriginEvidenceField.MANUAL_LEGAL_REVIEW: (
+                "Насочете това изискване за произход към ръчен правен преглед."
+            ),
+        }
+        return prompts_bg[field]
     prompts = {
         OriginEvidenceField.PRODUCT_HS_CODE: "Provide the finished-product HS/CN/TARIC code.",
         OriginEvidenceField.WHOLLY_OBTAINED_STATUS: "Confirm whether the goods are wholly obtained.",
@@ -1531,6 +1577,181 @@ def _prompt_for_field(
         ),
     }
     return prompts[field]
+
+
+def _is_bg(language: str | None) -> bool:
+    """Return whether Bulgarian reviewer-facing copy was requested."""
+
+    return (language or "").strip().lower() == "bg"
+
+
+def _localize_checklist_items(
+    checklist_items: list[OriginEvidenceChecklistItem],
+    language: str | None,
+) -> list[OriginEvidenceChecklistItem]:
+    """Localize deterministic checklist item copy for reviewer surfaces."""
+
+    if not _is_bg(language):
+        return checklist_items
+    return [
+        item.model_copy(
+            update={
+                "label": _localized_checklist_label(item.label),
+                "prompt": _localized_checklist_prompt(item.prompt),
+                "rule_text": _localized_checklist_rule_text(item.rule_text),
+                "evidence_summary": _localized_checklist_summary(item.evidence_summary),
+                "failed_evidence": [
+                    _localized_checklist_summary(value) for value in item.failed_evidence
+                ],
+            }
+        )
+        for item in checklist_items
+    ]
+
+
+def _localized_checklist_label(value: str) -> str:
+    labels = {
+        "Bilateral cumulation supplier proof": "Доказателство от доставчик при двустранна кумулация",
+        "Cumulation type review": "Преглед на типа кумулация",
+        "Diagonal cumulation partner proof": "Доказателство от партньор при диагонална кумулация",
+        "Direct transport / non-alteration": "Директен транспорт / неманипулация",
+        "Full cumulation manufacturing evidence": "Производствени доказателства при пълна кумулация",
+        "Insufficient operations screen": "Проверка за недостатъчни операции",
+        "Long-term supplier declaration": "Дългосрочна декларация от доставчик",
+        "PEM rule compatibility": "Съвместимост на PEM правилата",
+        "Proof of origin": "Доказателство за произход",
+        "Supplier declarations for originating inputs": "Декларации от доставчици за материали с произход",
+        "Wholly obtained criterion": "Критерий за изцяло получени стоки",
+        "Change of chapter PSR": "PSR за промяна на глава",
+        "Change of tariff heading PSR": "PSR за промяна на тарифна позиция",
+        "Change of tariff subheading PSR": "PSR за промяна на тарифна подпозиция",
+        "Maximum non-originating materials PSR": "PSR за максимален дял непреференциални материали",
+        "Value-added content PSR": "PSR за добавена стойност",
+        "Specific manufacturing process PSR": "PSR за специфичен производствен процес",
+        "Textile processing PSR": "PSR за текстилна обработка",
+        "Unsupported PSR text": "Неподдържан текст на PSR",
+    }
+    return labels.get(value, value)
+
+
+def _localized_checklist_prompt(value: str) -> str:
+    prompts = {
+        "Confirm that the cumulating PEM partner applies compatible product-specific rules.": (
+            "Потвърдете, че кумулиращият PEM партньор прилага съвместими продуктово-специфични правила."
+        ),
+        "Confirm whether the claim uses bilateral, diagonal, or full cumulation.": (
+            "Потвърдете дали претенцията използва двустранна, диагонална или пълна кумулация."
+        ),
+        "Confirm whether the finished product is wholly obtained.": (
+            "Потвърдете дали готовият продукт е изцяло получен."
+        ),
+        "Identify the non-conforming non-originating materials before applying tolerance.": (
+            "Идентифицирайте несъответстващите непреференциални материали преди прилагане на толеранс."
+        ),
+        "Keep the PEM rule-compatibility evidence with the origin file.": (
+            "Запазете доказателството за съвместимост на PEM правилата в досието за произход."
+        ),
+        "PEM diagonal cumulation cannot be claimed until rule compatibility is confirmed.": (
+            "Диагонална PEM кумулация не може да се претендира, докато съвместимостта на правилата не бъде потвърдена."
+        ),
+        "PEM rule compatibility is not required for this non-PEM diagonal claim.": (
+            "Съвместимост на PEM правилата не е необходима за тази непемска диагонална претенция."
+        ),
+        "Provide a complete BOM with HS codes for all non-originating input materials.": (
+            "Предоставете пълен BOM/списък на материалите с HS кодове за всички непреференциални входящи материали."
+        ),
+        "Provide EXW value plus values for all non-originating input materials.": (
+            "Предоставете EXW стойност и стойностите на всички непреференциални входящи материали."
+        ),
+        "Provide manufacturing notes showing the process required by the PSR.": (
+            "Предоставете производствени бележки, показващи процеса, изискван от PSR."
+        ),
+        "Provide manufacturing notes showing the processing steps and production location.": (
+            "Предоставете производствени бележки с етапите на обработка и мястото на производство."
+        ),
+        "Provide product and non-conforming material values on an EXW basis.": (
+            "Предоставете стойности на продукта и несъответстващите материали на база EXW."
+        ),
+        "Provide supplier declarations for originating or cumulated input materials.": (
+            "Предоставете декларации от доставчици за материали с произход или кумулирани входящи материали."
+        ),
+        "Provide the evidence needed for this origin rule requirement.": (
+            "Предоставете доказателството, необходимо за това изискване за произход."
+        ),
+        "Provide the finished product EXW value.": "Посочете EXW стойността на готовия продукт.",
+        "Provide the values or weights needed to test the applicable origin tolerance.": (
+            "Предоставете стойностите или теглата, необходими за проверка на приложимия толеранс за произход."
+        ),
+        "Route the threshold-boundary result to manual legal review before claiming preference.": (
+            "Насочете граничния резултат към ръчен правен преглед преди претенция за преференция."
+        ),
+        "Route the threshold-boundary result to manual legal review before claiming tolerance.": (
+            "Насочете граничния резултат към ръчен правен преглед преди прилагане на толеранс."
+        ),
+        "Route this PSR text to manual legal review.": (
+            "Насочете този текст на PSR към ръчен правен преглед."
+        ),
+    }
+    if value.startswith("Provide accepted proof of origin"):
+        return "Предоставете прието доказателство за произход."
+    return prompts.get(value, value)
+
+
+def _localized_checklist_rule_text(value: str) -> str:
+    rules = {
+        "Bilateral cumulation requires proof that partner inputs are originating.": (
+            "Двустранната кумулация изисква доказателство, че материалите от партньора са с произход."
+        ),
+        "Core origin requirement: processing must not be limited to insufficient operations.": (
+            "Основно изискване за произход: обработката не трябва да се ограничава до недостатъчни операции."
+        ),
+        "Cumulation requirements depend on the agreement and cumulation type.": (
+            "Изискванията за кумулация зависят от споразумението и типа кумулация."
+        ),
+        "Diagonal PEM cumulation requires compatible origin rules across cumulating partners.": (
+            "Диагоналната PEM кумулация изисква съвместими правила за произход между кумулиращите партньори."
+        ),
+        "Diagonal cumulation requires proof of origin from the cumulating partner.": (
+            "Диагоналната кумулация изисква доказателство за произход от кумулиращия партньор."
+        ),
+        "Full cumulation requires evidence of manufacturing operations in the cumulation zone.": (
+            "Пълната кумулация изисква доказателства за производствени операции в зоната на кумулация."
+        ),
+        "Preference claims require direct transport or non-alteration evidence.": (
+            "Преференциалните претенции изискват доказателство за директен транспорт или неманипулация."
+        ),
+        "Preference claims require valid proof of origin.": (
+            "Преференциалните претенции изискват валидно доказателство за произход."
+        ),
+        "Repeated supplies should be supported by a long-term supplier declaration.": (
+            "Повтарящите се доставки следва да бъдат подкрепени с дългосрочна декларация от доставчик."
+        ),
+        "Supplier declarations support originating status and cumulation claims.": (
+            "Декларациите от доставчици подкрепят статуса на произход и претенциите за кумулация."
+        ),
+    }
+    return rules.get(value, value)
+
+
+def _localized_checklist_summary(value: str) -> str:
+    summaries = {
+        "Direct transport or non-alteration is not evidenced.": (
+            "Няма доказателство за директен транспорт или неманипулация."
+        ),
+        "No cumulated materials supplied.": "Не са посочени кумулирани материали.",
+        "No direct transport evidence supplied.": "Не е предоставено доказателство за директен транспорт.",
+        "No manufacturing evidence supplied.": "Не са предоставени производствени доказателства.",
+        "No supplier declarations supplied.": "Не са предоставени декларации от доставчици.",
+        "PEM rule compatibility was marked not confirmed.": (
+            "Съвместимостта на PEM правилата е отбелязана като непотвърдена."
+        ),
+        "Proof of origin is absent.": "Липсва доказателство за произход.",
+        "Rule text is outside deterministic coverage.": (
+            "Текстът на правилото е извън детерминистичното покритие."
+        ),
+        "Wholly obtained status: missing.": "Статусът за изцяло получени стоки липсва.",
+    }
+    return summaries.get(value, value)
 
 
 def _claim_preference_state(

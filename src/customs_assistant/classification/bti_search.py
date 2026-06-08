@@ -3,13 +3,21 @@ BTI Search Engine
 Search for relevant Binding Tariff Information decisions.
 """
 
+import asyncio
 import hashlib
 import logging
 import re
 from datetime import date, timedelta
+from pathlib import Path
 
+from customs_assistant.classification.bti_vector_index import BTI_VECTOR_COLLECTION
 from customs_assistant.classification.bti_loader import BTIDatabase
-from customs_assistant.core.models import BTIDecision
+from customs_assistant.core.config import EmbeddingProvider, get_config
+from customs_assistant.core.embedding_providers import (
+    EmbeddingProviderError,
+    get_embedding_provider,
+)
+from customs_assistant.core.models import BTIDecision, BTIRetrievalChannel, BTIRetrievalResult
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +40,36 @@ _STOPWORDS = {
     "use",
     "used",
     "with",
+}
+_ACTIVE_STATUS_VALUE = "valid"
+_INACTIVE_STATUS_VALUES = {
+    "cancelled",
+    "canceled",
+    "expired",
+    "invalid",
+    "invalidated",
+    "not valid",
+    "outdated",
+    "revoked",
+}
+_PRODUCT_SYNONYMS = {
+    "accumulator": "battery",
+    "accumulators": "battery",
+    "battery": "battery",
+    "batteries": "battery",
+    "cell": "battery",
+    "cells": "battery",
+    "cycle": "bike",
+    "cycles": "bike",
+    "e-bike": "bike",
+    "ebike": "bike",
+    "li-ion": "lithium",
+    "lithium-ion": "lithium",
+    "module": "pack",
+    "modules": "pack",
+    "pack": "pack",
+    "packs": "pack",
+    "rechargeable": "battery",
 }
 
 
@@ -132,15 +170,39 @@ def match_quality_for_bti_decision(
 class BTISearchEngine:
     """Search engine for BTI decisions."""
 
-    def __init__(self, db_path: str = "data/bti.duckdb", read_only: bool = True):
+    def __init__(
+        self,
+        db_path: str = "data/bti.duckdb",
+        read_only: bool = True,
+        *,
+        vector_index_path: str | None = None,
+        vector_collection_name: str | None = None,
+        vector_retrieval_enabled: bool | None = None,
+    ):
         """
         Initialize BTI search engine.
 
         Args:
             db_path: Path to BTI DuckDB database
             read_only: Open database in read-only mode
+            vector_index_path: Optional Chroma BTI vector sidecar path.
+            vector_collection_name: Optional Chroma collection name override.
+            vector_retrieval_enabled: Optional runtime vector retrieval override.
         """
         self.db = BTIDatabase(db_path, read_only=read_only)
+        config = get_config()
+        self.vector_index_path = Path(vector_index_path or config.bti_vector_index_path)
+        self.vector_collection_name = (
+            vector_collection_name
+            or config.bti_vector_collection_name
+            or BTI_VECTOR_COLLECTION
+        )
+        self.vector_retrieval_enabled = (
+            config.bti_vector_retrieval_enabled
+            if vector_retrieval_enabled is None
+            else vector_retrieval_enabled
+        )
+        self.vector_diagnostics: list[str] = []
 
     def search_by_code(
         self,
@@ -205,14 +267,14 @@ class BTISearchEngine:
             params = [f"{code}%"]
 
             if only_valid:
-                query += " AND STATUS = 'VALID'"
+                query += self._active_status_where_clause()
 
             if effective_min_date:
                 query += " AND DATE_OF_ISSUE >= ?"
                 params.append(effective_min_date)
 
             query += " ORDER BY DATE_OF_ISSUE DESC LIMIT ?"
-            params.append(limit)
+            params.append(max(limit * 5, limit) if only_valid else limit)
 
             try:
                 results = self.db.conn.execute(query, params).fetchall()
@@ -230,7 +292,10 @@ class BTISearchEngine:
                             )
                         except Exception as e:
                             logger.error(f"Error mapping BTI row {row}: {e}")
-                    return bti_list
+                    if only_valid:
+                        bti_list = self.filter_active_decisions(bti_list)
+                    if bti_list:
+                        return bti_list[:limit]
 
             except Exception as e:
                 logger.warning(f"Error querying BTI table: {e}")
@@ -253,7 +318,7 @@ class BTISearchEngine:
         only_valid: bool = True,
         min_issue_date: str | None = "auto",
     ) -> list[BTIDecision]:
-        """Search BTI decisions by product similarity before code selection.
+        """Search active BTI decisions by product similarity before code selection.
 
         Args:
             description: User-supplied product description.
@@ -271,9 +336,128 @@ class BTISearchEngine:
             Ranked BTI decisions across multiple candidate codes.
         """
 
+        return [
+            candidate.decision
+            for candidate in self.search_by_product_candidates(
+                description,
+                material=material,
+                intended_use=intended_use,
+                chapter_hints=chapter_hints,
+                country=country,
+                language=language,
+                importer_eori=importer_eori,
+                limit=limit,
+                only_valid=only_valid,
+                min_issue_date=min_issue_date,
+            )
+        ]
+
+    def search_by_product_candidates(
+        self,
+        description: str,
+        *,
+        material: str | None = None,
+        intended_use: str | None = None,
+        chapter_hints: list[str] | None = None,
+        country: str | None = None,
+        language: str | None = None,
+        importer_eori: str | None = None,
+        limit: int = 10,
+        only_valid: bool = True,
+        min_issue_date: str | None = "auto",
+    ) -> list[BTIRetrievalResult]:
+        """Search BTI decisions with internal hybrid retrieval metadata.
+
+        Args:
+            description: User-supplied product description.
+            material: Optional material details.
+            intended_use: Optional intended-use details.
+            chapter_hints: Optional HS chapter hints from the context engine.
+            country: Optional country context used as a weak ranking boost.
+            language: Optional preferred BTI language used as a weak ranking boost.
+            importer_eori: Optional importer EORI for own-BTI binding checks.
+            limit: Maximum number of retrieval candidates returned.
+            only_valid: Whether to restrict to currently valid BTIs.
+            min_issue_date: Minimum issue date, ``"auto"`` for the default window.
+
+        Returns:
+            Gated BTI candidates with audit-only retrieval metadata.
+        """
+
         terms = self._extract_search_terms(description, material, intended_use)
         if not terms:
             return []
+
+        keyword_candidates = self._search_by_product_keyword_candidates(
+            description,
+            material=material,
+            intended_use=intended_use,
+            terms=terms,
+            chapter_hints=chapter_hints or [],
+            country=country,
+            language=language,
+            importer_eori=importer_eori,
+            limit=limit,
+            only_valid=only_valid,
+            min_issue_date=min_issue_date,
+        )
+        vector_candidates = self._search_vector_candidates_sync(
+            description,
+            material=material,
+            intended_use=intended_use,
+            importer_eori=importer_eori,
+            limit=max(limit * 3, limit),
+            only_valid=only_valid,
+        )
+        merged = self._merge_retrieval_candidates(
+            keyword_candidates,
+            vector_candidates,
+            terms=terms,
+            chapter_hints=chapter_hints or [],
+            country=country,
+            language=language,
+            limit=limit,
+        )
+
+        logger.info(
+            "Found %s pre-classification BTI candidate(s) for hybrid product search",
+            len(merged),
+        )
+        return merged
+
+    def _search_by_product_keyword_candidates(
+        self,
+        description: str,
+        *,
+        material: str | None,
+        intended_use: str | None,
+        terms: list[str],
+        chapter_hints: list[str],
+        country: str | None,
+        language: str | None,
+        importer_eori: str | None,
+        limit: int,
+        only_valid: bool,
+        min_issue_date: str | None,
+    ) -> list[BTIRetrievalResult]:
+        """Run deterministic keyword BTI retrieval.
+
+        Args:
+            description: User-supplied product description.
+            material: Optional material details.
+            intended_use: Optional intended-use details.
+            terms: Extracted keyword terms.
+            chapter_hints: Candidate HS chapters for a weak boost.
+            country: Optional country boost.
+            language: Optional language boost.
+            importer_eori: Optional importer EORI.
+            limit: Maximum number of keyword candidates to retain before merge.
+            only_valid: Whether to restrict to active source rows.
+            min_issue_date: Minimum issue date filter.
+
+        Returns:
+            Keyword candidates with internal ranking metadata.
+        """
 
         effective_min_date = self._resolve_min_date(min_issue_date)
         text_conditions = " OR ".join(
@@ -309,7 +493,7 @@ class BTISearchEngine:
         """
 
         if only_valid:
-            query += " AND STATUS = 'VALID'"
+            query += self._active_status_where_clause()
         if effective_min_date:
             query += " AND DATE_OF_ISSUE >= ?"
             params.append(effective_min_date)
@@ -323,42 +507,409 @@ class BTISearchEngine:
             logger.warning(f"Error querying BTI product similarity table: {e}")
             return []
 
+        decisions = [self._row_to_decision(row, importer_eori=importer_eori) for row in rows]
+        if only_valid:
+            decisions = self.filter_active_decisions(decisions)
         decisions = [
             decision
-            for decision in (self._row_to_decision(row, importer_eori=importer_eori) for row in rows)
+            for decision in decisions
             if self._decision_has_relevant_product_match(
                 decision,
                 terms=terms,
                 chapter_hints=chapter_hints or [],
             )
         ]
-        ranked = sorted(
-            decisions,
-            key=lambda decision: self._product_similarity_score(
+        candidates = [
+            self._decision_to_retrieval_result(
                 decision,
+                channel="keyword",
                 terms=terms,
-                chapter_hints=chapter_hints or [],
-                country=country,
-                language=language,
+                keyword_score=float(
+                    self._product_similarity_score(
+                        decision,
+                        terms=terms,
+                        chapter_hints=chapter_hints,
+                        country=country,
+                        language=language,
+                    )
+                ),
+            )
+            for decision in decisions
+        ]
+        ranked = sorted(
+            candidates,
+            key=lambda candidate: candidate.keyword_score or 0.0,
+            reverse=True,
+        )
+        unique: list[BTIRetrievalResult] = []
+        seen_refs: set[str] = set()
+        for candidate in ranked:
+            decision = candidate.decision
+            ref_key = self._decision_key(decision)
+            if ref_key in seen_refs:
+                continue
+            unique.append(candidate)
+            seen_refs.add(ref_key)
+            if len(unique) >= max(limit * 3, limit):
+                break
+
+        return unique
+
+    def _search_vector_candidates_sync(
+        self,
+        description: str,
+        *,
+        material: str | None,
+        intended_use: str | None,
+        importer_eori: str | None,
+        limit: int,
+        only_valid: bool,
+    ) -> list[BTIRetrievalResult]:
+        """Run optional vector retrieval from sync callers.
+
+        Args:
+            description: User-supplied product description.
+            material: Optional material details.
+            intended_use: Optional intended-use details.
+            importer_eori: Optional importer EORI.
+            limit: Maximum vector candidates to request.
+            only_valid: Whether inactive BTIs should be discarded.
+
+        Returns:
+            Vector candidates or an empty list when the sidecar is unavailable.
+        """
+
+        if not self.vector_retrieval_enabled:
+            return []
+        if get_config().embedding_provider == EmbeddingProvider.DISABLED:
+            return []
+        if not self.vector_index_path.exists():
+            self.vector_diagnostics.append(
+                f"BTI vector index configured but missing: {self.vector_index_path}"
+            )
+            return []
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            self.vector_diagnostics.append(
+                "BTI vector retrieval skipped inside an active event loop; use keyword retrieval."
+            )
+            return []
+
+        try:
+            return asyncio.run(
+                self._search_vector_candidates(
+                    description,
+                    material=material,
+                    intended_use=intended_use,
+                    importer_eori=importer_eori,
+                    limit=limit,
+                    only_valid=only_valid,
+                )
+            )
+        except Exception as exc:
+            self.vector_diagnostics.append("BTI vector retrieval unavailable; using keyword retrieval.")
+            logger.warning("BTI vector retrieval unavailable: %s", exc)
+            return []
+
+    async def _search_vector_candidates(
+        self,
+        description: str,
+        *,
+        material: str | None,
+        intended_use: str | None,
+        importer_eori: str | None,
+        limit: int,
+        only_valid: bool,
+    ) -> list[BTIRetrievalResult]:
+        """Run optional Chroma vector BTI retrieval.
+
+        Args:
+            description: User-supplied product description.
+            material: Optional material details.
+            intended_use: Optional intended-use details.
+            importer_eori: Optional importer EORI.
+            limit: Maximum vector candidates.
+            only_valid: Whether inactive BTIs should be discarded.
+
+        Returns:
+            Vector retrieval candidates.
+        """
+
+        query_text = self._embedding_query_text(description, material, intended_use)
+        if not query_text:
+            return []
+
+        try:
+            import chromadb
+
+            embedding = (await get_embedding_provider().embed_texts([query_text]))[0]
+            client = chromadb.PersistentClient(path=str(self.vector_index_path))
+            collection = client.get_collection(self.vector_collection_name)
+            result = collection.query(
+                query_embeddings=[embedding],
+                n_results=limit,
+            )
+        except (EmbeddingProviderError, Exception) as exc:
+            self.vector_diagnostics.append("BTI vector retrieval unavailable; using keyword retrieval.")
+            logger.warning("BTI vector retrieval unavailable: %s", exc)
+            return []
+
+        terms = self._extract_search_terms(description, material, intended_use)
+        ids = result.get("ids", [[]])[0] if isinstance(result, dict) else []
+        distances = result.get("distances", [[]])[0] if isinstance(result, dict) else []
+        metadatas = result.get("metadatas", [[]])[0] if isinstance(result, dict) else []
+        candidates: list[BTIRetrievalResult] = []
+        for index, raw_id in enumerate(ids):
+            reference = str(raw_id) if raw_id is not None else ""
+            if not reference and index < len(metadatas) and isinstance(metadatas[index], dict):
+                raw_ref = metadatas[index].get("bti_reference")
+                reference = str(raw_ref) if raw_ref is not None else ""
+            if not reference:
+                continue
+            decision = self.get_by_reference(reference, importer_eori=importer_eori)
+            if decision is None:
+                continue
+            if only_valid and not self.is_active_decision(decision):
+                continue
+            distance = distances[index] if index < len(distances) else None
+            semantic_score = self._semantic_score_from_distance(distance)
+            candidates.append(
+                self._decision_to_retrieval_result(
+                    decision,
+                    channel="vector",
+                    terms=terms,
+                    semantic_score=semantic_score,
+                )
+            )
+        return candidates
+
+    def _merge_retrieval_candidates(
+        self,
+        keyword_candidates: list[BTIRetrievalResult],
+        vector_candidates: list[BTIRetrievalResult],
+        *,
+        terms: list[str],
+        chapter_hints: list[str],
+        country: str | None,
+        language: str | None,
+        limit: int,
+    ) -> list[BTIRetrievalResult]:
+        """Merge keyword and vector BTI candidates by BTI reference.
+
+        Args:
+            keyword_candidates: Candidates from deterministic keyword retrieval.
+            vector_candidates: Candidates from optional vector retrieval.
+            terms: Query terms for deterministic product gates.
+            chapter_hints: HS chapter hints used for ordering.
+            country: Optional country boost.
+            language: Optional language boost.
+            limit: Maximum candidates returned after gating.
+
+        Returns:
+            Gated, deduplicated retrieval candidates.
+        """
+
+        merged_by_key: dict[str, BTIRetrievalResult] = {}
+        for candidate in [*keyword_candidates, *vector_candidates]:
+            key = self._decision_key(candidate.decision)
+            existing = merged_by_key.get(key)
+            if existing is None:
+                merged_by_key[key] = candidate
+                continue
+            existing.retrieval_channels = sorted(
+                {*existing.retrieval_channels, *candidate.retrieval_channels}
+            )
+            if candidate.keyword_score is not None:
+                existing.keyword_score = max(existing.keyword_score or 0.0, candidate.keyword_score)
+            if candidate.semantic_score is not None:
+                existing.semantic_score = max(existing.semantic_score or 0.0, candidate.semantic_score)
+            existing.matched_terms = sorted({*existing.matched_terms, *candidate.matched_terms})
+
+        assessed = [
+            self._assess_retrieval_candidate(candidate, terms=terms)
+            for candidate in merged_by_key.values()
+        ]
+        gated = [
+            candidate
+            for candidate in assessed
+            if candidate.gate_outcome != "rejected"
+        ]
+        ranked = sorted(
+            gated,
+            key=lambda candidate: (
+                candidate.product_overlap_score,
+                1 if "keyword" in candidate.retrieval_channels else 0,
+                candidate.keyword_score or 0.0,
+                candidate.semantic_score or 0.0,
+                self._product_similarity_score(
+                    candidate.decision,
+                    terms=terms,
+                    chapter_hints=chapter_hints,
+                    country=country,
+                    language=language,
+                ),
             ),
             reverse=True,
         )
-        unique: list[BTIDecision] = []
-        seen_refs: set[str] = set()
-        for decision in ranked:
-            ref_key = decision.bti_reference or f"{decision.nomenclature_code}:{decision.description_of_goods}"
-            if ref_key in seen_refs:
-                continue
-            unique.append(decision)
-            seen_refs.add(ref_key)
-            if len(unique) >= limit:
-                break
+        return ranked[:limit]
 
-        logger.info(
-            "Found %s pre-classification BTI candidate(s) for product search",
-            len(unique),
+    def _decision_to_retrieval_result(
+        self,
+        decision: BTIDecision,
+        *,
+        channel: BTIRetrievalChannel,
+        terms: list[str],
+        keyword_score: float | None = None,
+        semantic_score: float | None = None,
+    ) -> BTIRetrievalResult:
+        """Convert a BTI decision to an internal retrieval candidate.
+
+        Args:
+            decision: BTI decision.
+            channel: Retrieval channel that produced the decision.
+            terms: Query terms.
+            keyword_score: Internal keyword score.
+            semantic_score: Internal semantic score.
+
+        Returns:
+            Retrieval candidate with deterministic overlap metadata.
+        """
+
+        matched_terms = self._raw_matched_terms(terms, decision)
+        overlap_terms, overlap_score = self._product_overlap_terms(terms, decision)
+        return BTIRetrievalResult(
+            decision=decision,
+            retrieval_channels=[channel],
+            keyword_score=keyword_score,
+            semantic_score=semantic_score,
+            matched_terms=matched_terms,
+            product_overlap_terms=overlap_terms,
+            product_overlap_score=overlap_score,
         )
-        return unique
+
+    def _assess_retrieval_candidate(
+        self,
+        candidate: BTIRetrievalResult,
+        *,
+        terms: list[str],
+    ) -> BTIRetrievalResult:
+        """Apply deterministic BTI product-comparability gates.
+
+        Args:
+            candidate: Retrieval candidate to assess.
+            terms: Query terms from the user product.
+
+        Returns:
+            Candidate with gate outcome and reason populated.
+        """
+
+        decision = candidate.decision
+        overlap_terms, overlap_score = self._product_overlap_terms(terms, decision)
+        candidate.product_overlap_terms = overlap_terms
+        candidate.product_overlap_score = overlap_score
+
+        code = self._code_digits(decision.nomenclature_code)
+        if not self.is_active_decision(decision):
+            candidate.gate_outcome = "rejected"
+            candidate.relevance_reason = "Rejected because the BTI is not active."
+            return candidate
+        if len(code) < 6:
+            candidate.gate_outcome = "rejected"
+            candidate.relevance_reason = "Rejected because the BTI has no usable candidate code."
+            return candidate
+        if not (len(overlap_terms) >= 2 or overlap_score >= 0.5):
+            candidate.gate_outcome = "rejected"
+            candidate.relevance_reason = "Rejected because product comparability was not deterministically supported."
+            return candidate
+
+        candidate.gate_outcome = "warning_grade"
+        candidate.relevance_reason = (
+            "Active BTI for comparable goods/material/use based on matched product terms: "
+            f"{', '.join(overlap_terms[:6])}."
+        )
+        return candidate
+
+    @staticmethod
+    def _embedding_query_text(
+        description: str,
+        material: str | None,
+        intended_use: str | None,
+    ) -> str:
+        parts = []
+        if description:
+            parts.append(f"Goods: {description}")
+        if material:
+            parts.append(f"Material: {material}")
+        if intended_use:
+            parts.append(f"Intended use: {intended_use}")
+        return "\n".join(parts)
+
+    @staticmethod
+    def _semantic_score_from_distance(distance: object) -> float | None:
+        try:
+            value = float(distance)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None
+        return max(0.0, min(1.0, 1.0 - value))
+
+    @staticmethod
+    def _decision_key(decision: BTIDecision) -> str:
+        return decision.bti_reference or f"{decision.nomenclature_code}:{decision.description_of_goods}"
+
+    @classmethod
+    def _raw_matched_terms(cls, terms: list[str], decision: BTIDecision) -> list[str]:
+        searchable = cls._decision_search_text(decision).lower()
+        return sorted({term for term in terms if term.lower() in searchable})
+
+    @classmethod
+    def _product_overlap_terms(
+        cls,
+        terms: list[str],
+        decision: BTIDecision,
+    ) -> tuple[list[str], float]:
+        query_terms = cls._canonical_product_terms(" ".join(terms))
+        if not query_terms:
+            return [], 0.0
+        source_terms = cls._canonical_product_terms(cls._decision_search_text(decision))
+        overlap_terms = sorted(query_terms & source_terms)
+        denominator = max(1, min(len(query_terms), 4))
+        return overlap_terms, min(1.0, len(overlap_terms) / denominator)
+
+    @staticmethod
+    def _decision_search_text(decision: BTIDecision) -> str:
+        return " ".join(
+            part
+            for part in (
+                decision.description_of_goods,
+                decision.keywords or "",
+                decision.classification_justification,
+            )
+            if part
+        )
+
+    @classmethod
+    def _canonical_product_terms(cls, text: str) -> set[str]:
+        terms: set[str] = set()
+        for raw in re.findall(r"[A-Za-z0-9][A-Za-z0-9\-]{2,}", text.lower()):
+            parts = [raw]
+            if "-" in raw:
+                parts.extend(part for part in raw.split("-") if len(part) >= 3)
+            for token in parts:
+                normalized = cls._canonical_product_token(token)
+                if normalized and normalized not in _STOPWORDS:
+                    terms.add(normalized)
+        return terms
+
+    @staticmethod
+    def _canonical_product_token(token: str) -> str:
+        normalized = token.strip("-").lower()
+        if normalized.endswith("s") and len(normalized) > 4:
+            normalized = normalized[:-1]
+        return _PRODUCT_SYNONYMS.get(normalized, normalized)
 
     def corpus_version(self) -> str:
         """Return a compact BTI corpus version for lineage.
@@ -474,7 +1025,7 @@ class BTISearchEngine:
             params.append(f"{clean_prefix}%")
 
         if only_valid:
-            query += " AND STATUS = 'VALID'"
+            query += self._active_status_where_clause()
 
         if effective_min_date:
             query += " AND DATE_OF_ISSUE >= ?"
@@ -498,7 +1049,10 @@ class BTISearchEngine:
             except Exception as e:
                 logger.error(f"Error mapping BTI row {row}: {e}")
 
-        return bti_list
+        if only_valid:
+            bti_list = self.filter_active_decisions(bti_list)
+
+        return bti_list[:limit]
 
     def get_by_reference(
         self,
@@ -550,6 +1104,93 @@ class BTISearchEngine:
     def close(self):
         """Close the underlying database connection."""
         self.db.close()
+
+    @staticmethod
+    def filter_active_decisions(decisions: list[BTIDecision]) -> list[BTIDecision]:
+        """Return BTI decisions that are active for display.
+
+        Args:
+            decisions: BTI decisions loaded from the local EBTI database.
+
+        Returns:
+            Decisions with valid source status and a current validity window.
+
+        Raises:
+            None.
+        """
+
+        return [decision for decision in decisions if BTISearchEngine.is_active_decision(decision)]
+
+    @staticmethod
+    def filter_code_compatible_decisions(
+        decisions: list[BTIDecision],
+        hs_code: str,
+        *,
+        min_match_digits: int = 8,
+    ) -> list[BTIDecision]:
+        """Return BTIs compatible with the selected final classification code.
+
+        Args:
+            decisions: BTI decisions loaded from the local EBTI database.
+            hs_code: Selected HS/CN/TARIC code.
+            min_match_digits: Minimum BTI code specificity required for display.
+
+        Returns:
+            Decisions whose nomenclature code matches the selected code at the
+            BTI's available specificity, normally CN 8 or TARIC 10.
+
+        Raises:
+            None.
+        """
+
+        target = BTISearchEngine._code_digits(hs_code)
+        if len(target) < min_match_digits:
+            return []
+
+        compatible: list[BTIDecision] = []
+        for decision in decisions:
+            candidate = BTISearchEngine._code_digits(decision.nomenclature_code)
+            comparison_length = min(len(target), len(candidate), 10)
+            if comparison_length < min_match_digits:
+                continue
+            if target[:comparison_length] == candidate[:comparison_length]:
+                compatible.append(decision)
+        return compatible
+
+    @staticmethod
+    def is_active_decision(decision: BTIDecision) -> bool:
+        """Return whether a BTI decision is currently active.
+
+        Args:
+            decision: BTI decision to evaluate.
+
+        Returns:
+            ``True`` when the decision should be displayed as active precedent.
+
+        Raises:
+            None.
+        """
+
+        status_text = (decision.status or "").strip().lower()
+        if status_text in _INACTIVE_STATUS_VALUES:
+            return False
+        if status_text and status_text != _ACTIVE_STATUS_VALUE:
+            return False
+        if decision.binding_status == "expired":
+            return False
+
+        today = date.today()
+        if decision.valid_from is not None and decision.valid_from > today:
+            return False
+        if decision.valid_to is not None and decision.valid_to < today:
+            return False
+
+        return (
+            status_text == _ACTIVE_STATUS_VALUE
+            or decision.binding_status in {"binding_on_user", "persuasive_only"}
+            or decision.valid_from is not None
+            or decision.valid_to is not None
+        )
 
     @staticmethod
     def _extract_search_terms(
@@ -640,6 +1281,14 @@ class BTISearchEngine:
         if matched_terms:
             return "weak"
         return "unknown"
+
+    @staticmethod
+    def _code_digits(value: str | None) -> str:
+        return "".join(character for character in str(value or "") if character.isdigit())
+
+    @staticmethod
+    def _active_status_where_clause() -> str:
+        return " AND UPPER(TRIM(COALESCE(STATUS, ''))) = 'VALID'"
 
     @staticmethod
     def _row_to_decision(

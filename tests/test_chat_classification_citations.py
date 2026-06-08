@@ -42,7 +42,15 @@ def test_classification_state_renders_sources_and_regulatory_exposures() -> None
                             "case_number": "C-123/20",
                             "title": "Classification reference",
                             "summary": "Relevant classification principle.",
-                            "relevance": "supports",
+                            "relevance": "heading match 7213; product overlap: concrete",
+                            "relevance_reason": "heading match 7213; product overlap: concrete",
+                            "taric_codes_discussed": ["7213"],
+                            "detected_headings": ["7213"],
+                            "heading_match": True,
+                            "classification_issue_match": True,
+                            "product_overlap_score": 0.5,
+                            "relevance_score": 0.9,
+                            "official_source_verified": True,
                         }
                     ],
                 }
@@ -60,7 +68,7 @@ def test_classification_state_renders_sources_and_regulatory_exposures() -> None
     assert "sources &amp; decisions" in html
     assert "taric measures and nomenclature" in html
     assert "chapter 72 note 1(m)" in html
-    assert "ecj rulings" in html
+    assert "ecj classification precedent" in html
     assert "measures.jsp?taric=7213911000" in html
 
 

@@ -113,33 +113,65 @@ _Start a new session to analyze another product._
         result: ClassificationResult,
         ecj_rulings: list[ECJRuling],
         title: str = "Classification Result",
+        language: str | None = None,
     ) -> str:
         """Format classification result for display."""
+        is_bg = (language or "").lower() == "bg"
+        if is_bg:
+            title = {
+                "Classification Result": "Резултат от класификацията",
+                "Classification Revised": "Преразгледана класификация",
+            }.get(title, title)
+            confidence = {
+                "high": "висока",
+                "medium": "средна",
+                "low": "ниска",
+            }.get(result.confidence.value, result.confidence.value)
+            labels = {
+                "taric": "TARIC код",
+                "description": "Описание",
+                "confidence": "Увереност",
+                "reasoning": "Обосновка",
+                "alternatives": "Разгледани алтернативи",
+                "ecj": "Релевантни решения на СЕС",
+                "read_more": "Прочети още",
+            }
+        else:
+            confidence = result.confidence.value
+            labels = {
+                "taric": "TARIC Code",
+                "description": "Description",
+                "confidence": "Confidence",
+                "reasoning": "Reasoning",
+                "alternatives": "Alternatives Considered",
+                "ecj": "Relevant ECJ Rulings",
+                "read_more": "Read more",
+            }
         lines = [
             f"## {title}",
             "",
-            f"**TARIC Code:** {result.taric_code_formatted}",
-            f"**Description:** {result.description}",
-            f"**Confidence:** {result.confidence.value}",
+            f"**{labels['taric']}:** {result.taric_code_formatted}",
+            f"**{labels['description']}:** {result.description}",
+            f"**{labels['confidence']}:** {confidence}",
             "",
-            "### Reasoning",
+            f"### {labels['reasoning']}",
             result.reasoning,
         ]
 
         if result.alternatives:
             lines.append("")
-            lines.append("### Alternatives Considered")
+            lines.append(f"### {labels['alternatives']}")
             for alt in result.alternatives:
                 lines.append(f"- {alt.code}: {alt.description} - {alt.reason_rejected}")
 
         if ecj_rulings:
             lines.append("")
-            lines.append("### Relevant ECJ Rulings")
+            lines.append(f"### {labels['ecj']}")
             for ruling in ecj_rulings[:3]:  # Top 3
                 lines.append(f"- **{ruling.case_number}**: {ruling.title}")
                 lines.append(f"  {ruling.summary[:200]}...")
                 if ruling.url:
-                    lines.append(f"  [Read more]({ruling.url})")
+                    lines.append(f"  [{labels['read_more']}]({ruling.url})")
         return "\n".join(lines)
 
     def format_origin_result(self, result: OriginResult) -> str:
