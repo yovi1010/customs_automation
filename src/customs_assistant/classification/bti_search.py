@@ -15,6 +15,10 @@ logger = logging.getLogger(__name__)
 
 
 BTI_SOURCE_CORPUS = "ebti-daily-publications"
+BTI_RETRIEVAL_ALGORITHM_VERSION = "bti-relevance-v2"
+WEAK_PRODUCT_TERMS = {
+    "permanent",
+}
 _STOPWORDS = {
     "and",
     "are",
@@ -29,6 +33,100 @@ _STOPWORDS = {
     "used",
     "with",
 }
+
+
+def normalize_bti_nomenclature_code(value: str | None) -> str:
+    """Normalize an eBTI nomenclature code to its visible HS/CN/TARIC digits.
+
+    Args:
+        value: Raw eBTI nomenclature code, possibly with ``*`` placeholders.
+
+    Returns:
+        The visible code, capped at the 10-digit TARIC nomenclature length.
+
+    Raises:
+        None.
+    """
+
+    text = str(value or "").strip().replace(" ", "").replace(".", "")
+    if not text:
+        return ""
+
+    masked_match = re.match(r"^(\d{4,10})\*+", text)
+    if masked_match:
+        return masked_match.group(1)
+
+    digits = "".join(character for character in text if character.isdigit())
+    return digits[:10]
+
+
+def extract_bti_search_terms(
+    description: str,
+    material: str | None,
+    intended_use: str | None,
+) -> list[str]:
+    """Extract normalized BTI product search terms.
+
+    Args:
+        description: Product description.
+        material: Optional material text.
+        intended_use: Optional intended-use text.
+
+    Returns:
+        Search terms in priority order.
+
+    Raises:
+        None.
+    """
+
+    return BTISearchEngine._extract_search_terms(description, material, intended_use)
+
+
+def matched_terms_for_bti_decision(
+    decision: BTIDecision,
+    terms: list[str],
+) -> list[str]:
+    """Return query terms found in a BTI decision.
+
+    Args:
+        decision: BTI decision to inspect.
+        terms: Query terms extracted from the product.
+
+    Returns:
+        Matched terms in input order.
+
+    Raises:
+        None.
+    """
+
+    return BTISearchEngine.matched_terms_for_decision(decision, terms)
+
+
+def match_quality_for_bti_decision(
+    decision: BTIDecision,
+    *,
+    terms: list[str],
+    chapter_hints: list[str],
+) -> str:
+    """Return the retrieval match quality for a BTI candidate.
+
+    Args:
+        decision: BTI decision to inspect.
+        terms: Query terms extracted from the product.
+        chapter_hints: Chapter hints from legal context retrieval.
+
+    Returns:
+        ``strong``, ``weak``, ``chapter_hint``, or ``unknown``.
+
+    Raises:
+        None.
+    """
+
+    return BTISearchEngine.match_quality_for_decision(
+        decision,
+        terms=terms,
+        chapter_hints=chapter_hints,
+    )
 
 
 class BTISearchEngine:
@@ -225,7 +323,15 @@ class BTISearchEngine:
             logger.warning(f"Error querying BTI product similarity table: {e}")
             return []
 
-        decisions = [self._row_to_decision(row, importer_eori=importer_eori) for row in rows]
+        decisions = [
+            decision
+            for decision in (self._row_to_decision(row, importer_eori=importer_eori) for row in rows)
+            if self._decision_has_relevant_product_match(
+                decision,
+                terms=terms,
+                chapter_hints=chapter_hints or [],
+            )
+        ]
         ranked = sorted(
             decisions,
             key=lambda decision: self._product_similarity_score(
@@ -464,6 +570,78 @@ class BTISearchEngine:
         return unique[:8]
 
     @staticmethod
+    def _strong_search_terms(terms: list[str]) -> list[str]:
+        strong_terms = [term for term in terms if term not in WEAK_PRODUCT_TERMS]
+        return strong_terms or list(terms)
+
+    @staticmethod
+    def _term_variants(term: str) -> set[str]:
+        variants = {term}
+        if term.endswith("s") and len(term) > 3:
+            variants.add(term[:-1])
+        elif len(term) > 2:
+            variants.add(f"{term}s")
+        return variants
+
+    @classmethod
+    def _term_matches(cls, term: str, searchable: str) -> bool:
+        return any(variant in searchable for variant in cls._term_variants(term))
+
+    @classmethod
+    def matched_terms_for_decision(
+        cls,
+        decision: BTIDecision,
+        terms: list[str],
+    ) -> list[str]:
+        """Return query terms found in a BTI decision's searchable text.
+
+        Args:
+            decision: BTI decision to inspect.
+            terms: Query terms extracted from the product.
+
+        Returns:
+            Matched query terms in input order.
+
+        Raises:
+            None.
+        """
+
+        searchable = cls._decision_searchable_text(decision)
+        return [term for term in terms if cls._term_matches(term, searchable)]
+
+    @classmethod
+    def match_quality_for_decision(
+        cls,
+        decision: BTIDecision,
+        *,
+        terms: list[str],
+        chapter_hints: list[str],
+    ) -> str:
+        """Return the retrieval match quality for a BTI candidate.
+
+        Args:
+            decision: BTI decision to inspect.
+            terms: Query terms extracted from the product.
+            chapter_hints: Chapter hints from legal context retrieval.
+
+        Returns:
+            ``strong``, ``weak``, ``chapter_hint``, or ``unknown``.
+
+        Raises:
+            None.
+        """
+
+        matched_terms = cls.matched_terms_for_decision(decision, terms)
+        strong_terms = set(cls._strong_search_terms(terms))
+        if any(term in strong_terms for term in matched_terms):
+            return "strong"
+        if cls._matches_chapter_hint(decision, chapter_hints):
+            return "chapter_hint"
+        if matched_terms:
+            return "weak"
+        return "unknown"
+
+    @staticmethod
     def _row_to_decision(
         row: tuple,
         *,
@@ -480,7 +658,7 @@ class BTISearchEngine:
         return BTIDecision(
             bti_reference=str(row[0]) if row[0] else "",
             issuing_country=str(row[1]) if row[1] else "",
-            nomenclature_code=str(row[2]) if row[2] else "",
+            nomenclature_code=normalize_bti_nomenclature_code(str(row[2]) if row[2] else ""),
             description_of_goods=str(row[3]) if row[3] else "",
             classification_justification=str(row[4]) if row[4] else "",
             keywords=str(row[5]) if row[5] else None,
@@ -504,7 +682,22 @@ class BTISearchEngine:
         country: str | None,
         language: str | None,
     ) -> int:
-        searchable = " ".join(
+        matched_terms = BTISearchEngine.matched_terms_for_decision(decision, terms)
+        strong_terms = set(BTISearchEngine._strong_search_terms(terms))
+        score = sum(4 if term in strong_terms else 1 for term in matched_terms)
+        if BTISearchEngine._matches_chapter_hint(decision, chapter_hints):
+            score += 2
+        if language and decision.language and language.lower() == decision.language.lower():
+            score += 1
+        if country and decision.issuing_country and country.upper() == decision.issuing_country.upper():
+            score += 1
+        if decision.binding_status == "expired":
+            score -= 2
+        return score
+
+    @staticmethod
+    def _decision_searchable_text(decision: BTIDecision) -> str:
+        return " ".join(
             part
             for part in (
                 decision.description_of_goods,
@@ -513,19 +706,35 @@ class BTISearchEngine:
             )
             if part
         ).lower()
-        score = sum(3 for term in terms if term in searchable)
-        clean_code = decision.nomenclature_code.replace(".", "").replace(" ", "")
+
+    @classmethod
+    def _matches_chapter_hint(
+        cls,
+        decision: BTIDecision,
+        chapter_hints: list[str],
+    ) -> bool:
+        clean_code = normalize_bti_nomenclature_code(decision.nomenclature_code)
         for hint in chapter_hints:
-            clean_hint = hint.replace(".", "").replace(" ", "")
+            clean_hint = normalize_bti_nomenclature_code(hint).zfill(2)
             if clean_hint and clean_code.startswith(clean_hint):
-                score += 2
-        if language and decision.language and language.lower() == decision.language.lower():
-            score += 1
-        if country and decision.issuing_country and country.upper() == decision.issuing_country.upper():
-            score += 1
-        if decision.binding_status == "expired":
-            score -= 2
-        return score
+                return True
+        return False
+
+    @classmethod
+    def _decision_has_relevant_product_match(
+        cls,
+        decision: BTIDecision,
+        *,
+        terms: list[str],
+        chapter_hints: list[str],
+    ) -> bool:
+        if not terms:
+            return False
+        matched_terms = cls.matched_terms_for_decision(decision, terms)
+        strong_terms = set(cls._strong_search_terms(terms))
+        if any(term in strong_terms for term in matched_terms):
+            return True
+        return cls._matches_chapter_hint(decision, chapter_hints) and bool(matched_terms)
 
     @staticmethod
     def _extract_eori(value: str | None) -> str | None:

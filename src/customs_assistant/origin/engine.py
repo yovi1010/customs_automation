@@ -13,9 +13,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from customs_assistant.core.countries import normalize_country_name
 from customs_assistant.core.config import get_config, get_origin_config
 from customs_assistant.core.content import ContentBundleNotFoundError, ContentRepository
+from customs_assistant.core.countries import normalize_country_name
 from customs_assistant.core.lineage import compute_decision_id
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.localization import localized_message
@@ -42,8 +42,8 @@ from customs_assistant.observability import record_metric_tag
 from customs_assistant.origin.core_article_store import CoreArticleStore
 from customs_assistant.origin.deterministic_evaluator import (
     CumulationClaim,
-    DeterministicOriginEvaluationResult,
     DeterministicOriginEvaluationRequest,
+    DeterministicOriginEvaluationResult,
     DeterministicOriginStatus,
     MaterialOriginStatus,
     OriginMaterial,
@@ -59,6 +59,7 @@ from customs_assistant.origin.import_flow import import_flow_step
 from customs_assistant.origin.llm_query import build_origin_llm_prompt, parse_origin_llm_response
 from customs_assistant.origin.non_preferential_lite import determine_non_preferential_origin
 from customs_assistant.origin.rules_data import (
+    AGREEMENT_RULES,
     PEM_PARALLEL_SLUGS,
     PEM_PARALLEL_WARNING,
     AgreementRules,
@@ -1490,6 +1491,20 @@ class OriginEngine:
                 if len(matches) >= 3:
                     break
 
+        if not matches:
+            for slug, rules in AGREEMENT_RULES.items():
+                if slug in seen_slugs:
+                    continue
+                if any(
+                    candidate in text_lower
+                    for partner_country in rules.cumulation.partner_countries
+                    for candidate in self._partner_country_match_candidates(partner_country)
+                ):
+                    matches.append(slug)
+                    seen_slugs.add(slug)
+                    if len(matches) >= 3:
+                        break
+
         if not matches and self._hybrid_retriever is not None:
             resolved = self._hybrid_retriever.resolve_agreement_alias(text_lower)
             if resolved is not None:
@@ -1498,6 +1513,37 @@ class OriginEngine:
         # Return primary match (first one) or None if no matches
         primary = matches[0] if matches else None
         return (primary, warnings)
+
+    @staticmethod
+    def _partner_country_match_candidates(partner_country: str) -> tuple[str, ...]:
+        """Return country-name candidates for agreement partner matching.
+
+        Args:
+            partner_country: Country label from an agreement's cumulation rules.
+
+        Returns:
+            Casefolded country names that can be matched in normalized user text.
+
+        Raises:
+            None.
+        """
+
+        partner_text = partner_country.strip()
+        partner_lower = partner_text.casefold()
+        if (
+            not partner_text
+            or partner_lower == "eu"
+            or "(" in partner_text
+            or "countries" in partner_lower
+            or "beneficiary" in partner_lower
+        ):
+            return ()
+
+        candidates = {partner_lower}
+        canonical_name = normalize_country_name(partner_text)
+        if canonical_name:
+            candidates.add(canonical_name.casefold())
+        return tuple(sorted(candidates, key=len, reverse=True))
 
     def _query_hs_rules(
         self,

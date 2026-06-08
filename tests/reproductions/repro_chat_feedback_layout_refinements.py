@@ -187,6 +187,14 @@ def test_medium_confidence_alert_is_collapsed_progressive_disclosure() -> None:
                     "description": "Lithium-ion batteries",
                     "confidence": "medium",
                     "reasoning": "Candidate codes overlap.",
+                    "classification_warnings": [
+                        {
+                            "message": (
+                                "Similar BTI precedents point to different candidate codes. "
+                                "Manual review is recommended."
+                            )
+                        }
+                    ],
                 }
             }
         )

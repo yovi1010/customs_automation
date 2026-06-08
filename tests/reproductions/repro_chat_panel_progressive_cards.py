@@ -38,6 +38,14 @@ def _classification_html(confidence: str = "medium") -> str:
                     "description": "Lithium-ion batteries",
                     "confidence": confidence,
                     "reasoning": "Candidate codes overlap.",
+                    "classification_warnings": [
+                        {
+                            "message": (
+                                "Similar BTI precedents point to different candidate codes. "
+                                "Manual review is recommended."
+                            )
+                        }
+                    ],
                     "alternatives": [],
                     "bti_references": [
                         {

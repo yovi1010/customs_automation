@@ -298,15 +298,18 @@ _BG_UI_TEXT: dict[str, str] = {
     "official": "официален",
     "pending": "Чака се",
     "post_classification_display_only": "само визуално обогатяване след класификация",
+    "pre_classification_candidate_search": "Предварително търсене на кандидат-кодове",
     "pre_classification_evidence": "Предварителни доказателства за класификация",
-    "precedent_items_before_reasoning": "{count} прецедент(а), извлечени преди обосновката",
-    "precedent_items_across": " за кодове {codes}.",
+    "precedent_items_before_reasoning": "{count} кандидат-елемент(а), извлечени преди обосновката",
+    "candidate_search_not_final_support": "Използва се като вход към обосновката, не като окончателна правна опора.",
+    "precedent_items_across": " Кандидат-кодове: {codes}.",
     "references": "{count} източника",
     "relevance": "Релевантност",
     "regulatory_measures": "Регулаторни мерки",
     "source_citation": "Цитат",
     "source_excerpt_unavailable_bg": "Резюмето на източника не е налично на български.",
-    "sources_checks": "Източници и проверки",
+    "source_references": "Източници",
+    "sources_checks": "Източници и решения",
     "status": "Статус",
     "subheading": "Подпозиция",
     "taric_duty_measures": "TARIC мита и мерки",
@@ -382,8 +385,20 @@ def _localized_relevance_text(value: object) -> str:
     )
 
 
+_BG_HIERARCHY_DESCRIPTION_OVERRIDES: dict[str, str] = {
+    "44": "Дървен материал и изделия от дървен материал; дървени въглища",
+    "4415": (
+        "Опаковъчни каси, кутии, щайги, барабани и подобни опаковки от дърво; "
+        "макари за кабели от дърво; палети, бокс-палети и други товарни платформи "
+        "от дърво; палетни надставки от дърво"
+    ),
+    "4415.20": "Палети, бокс-палети и други товарни платформи; палетни надставки",
+    "441520": "Палети, бокс-палети и други товарни платформи; палетни надставки",
+}
+
+
 def _hide_unlocalized_hierarchy_description(value: object) -> str:
-    """Suppress English-only hierarchy descriptions in Bulgarian UI."""
+    """Return hierarchy descriptions without showing English-only text in Bulgarian UI."""
 
     text = _present_text(value)
     if not text or not _is_bg():
@@ -391,6 +406,61 @@ def _hide_unlocalized_hierarchy_description(value: object) -> str:
     if re.search(r"[\u0400-\u04FF]", text):
         return text
     return ""
+
+
+def _localized_hierarchy_value(node: object, field: str) -> str:
+    """Return a Bulgarian hierarchy field from common localized data shapes."""
+
+    if not isinstance(node, dict):
+        return ""
+
+    direct_keys = (
+        f"{field}_bg",
+        f"bg_{field}",
+        f"{field}_bulgarian",
+        f"bulgarian_{field}",
+    )
+    for key in direct_keys:
+        text = _present_text(node.get(key))
+        if text:
+            return text.rstrip(".")
+
+    for key in (f"{field}_i18n", f"{field}_translations", "translations", "localized", "i18n"):
+        localized = node.get(key)
+        if not isinstance(localized, dict):
+            continue
+        bg_value = localized.get("bg") or localized.get("bg-BG") or localized.get("bulgarian")
+        if isinstance(bg_value, dict):
+            for bg_key in (field, "text", "description", "title", "label"):
+                text = _present_text(bg_value.get(bg_key))
+                if text:
+                    return text.rstrip(".")
+        else:
+            text = _present_text(bg_value)
+            if text:
+                return text.rstrip(".")
+
+    return ""
+
+
+def _hierarchy_display_description(code: str, english_value: object, node: object, field: str) -> str:
+    """Return hierarchy description text, bilingual for Bulgarian UI when possible."""
+
+    english = _present_text(english_value).rstrip(".")
+    if not _is_bg():
+        return english
+
+    normalized_code = code.replace(".", "")
+    bulgarian = (
+        _localized_hierarchy_value(node, field)
+        or _BG_HIERARCHY_DESCRIPTION_OVERRIDES.get(code)
+        or _BG_HIERARCHY_DESCRIPTION_OVERRIDES.get(normalized_code)
+    )
+    if not bulgarian:
+        return english
+    if not english or english.casefold() == bulgarian.casefold():
+        return bulgarian
+    return f"{bulgarian} / {english}"
 
 
 def _localized_source_excerpt(value: object) -> str:
@@ -741,14 +811,33 @@ def _get_hierarchy_descriptions(clean_taric):
                     raw_title = raw_title.split(_sep)[0].strip()
                     break
             if raw_title and "chapter" not in descs:
-                descs["chapter"] = raw_title
+                descs["chapter"] = _hierarchy_display_description(
+                    chapter_padded,
+                    raw_title,
+                    chapter,
+                    "title",
+                )
 
             for heading in chapter.get("headings", []):
                 if heading.get("code", "") == heading_code:
-                    descs["heading"] = heading.get("description", "").rstrip(".")
+                    heading_description = heading.get("description", "").rstrip(".")
+                    descs["heading"] = _hierarchy_display_description(
+                        heading_code,
+                        heading_description,
+                        heading,
+                        "description",
+                    )
                     for sub in heading.get("subheadings", []):
                         if sub.get("code", "") == sub_code:
-                            descs["subheading"] = sub.get("description", "").strip().lstrip("- ").rstrip(".")
+                            subheading_description = (
+                                sub.get("description", "").strip().lstrip("- ").rstrip(".")
+                            )
+                            descs["subheading"] = _hierarchy_display_description(
+                                sub_code,
+                                subheading_description,
+                                sub,
+                                "description",
+                            )
                             break
                     break  # found the heading we need
 
@@ -961,22 +1050,24 @@ def ExamplePrompts(tab: str = "classification") -> object | None:
     )
 
 
-def WelcomeCard(tab: str = "classification", oob: bool = False):
+def WelcomeCard(
+    tab: str = "classification",
+    oob: bool = False,
+    compact: bool = False,
+):
     """Tab-aware welcome message rendered in the left chat panel."""
     title, body, prompt = _tab_welcome_copy(tab)
-    markdown = "\n\n".join(
-        (
-            f"👋 **{title}**",
-            body,
-            f"**{prompt}**",
-            t("chat.ask_describe"),
-        )
-    )
+    markdown_parts = [f"👋 **{title}**", body, f"**{prompt}**"]
+    compact_classification = compact and tab == "classification"
+    if not compact_classification:
+        markdown_parts.append(t("chat.ask_describe"))
+    markdown = "\n\n".join(markdown_parts)
+    examples = None if compact_classification else ExamplePrompts(tab)
 
     card = Div(
         Div(
             Div(NotStr(_render_markdown(markdown)), cls="vibe-welcome-content"),
-            ExamplePrompts(tab),
+            examples,
             cls="vibe-welcome-card",
         ),
         cls="vibe-msg animate-in",
@@ -998,8 +1089,9 @@ def ChatHistoryContent(module: str = "classification", session_id: str = ""):
             m for m in messages() if (m.get("module") or "classification") == module and m.get("content") != "welcome"
         ]
     module_msgs = [m for m in module_msgs if m.get("content") != "welcome"]
+    has_user_turn = any(m.get("role") == "user" for m in module_msgs)
     return Div(
-        WelcomeCard(module),
+        WelcomeCard(module, compact=has_user_turn),
         *ChatMessages(module_msgs),
         id="chat-area",
         cls="vibe-chat-area",
@@ -1117,7 +1209,7 @@ def ChatMessage(msg, *, show_suggested_actions: bool = False):
     )
 
 
-def ChatLoading(msg_id):
+def ChatLoading(msg_id: int, active_tab: str = "classification") -> tuple[object, object]:
     """Component to render a loading state for the assistant."""
     # Return tuple: main bubble + OOB panel update (not nested!)
     bubble = Div(
@@ -1138,10 +1230,17 @@ def ChatLoading(msg_id):
         hx_swap="outerHTML",
     )
 
-    oob_panel = Div(
+    loading_content = Div(
         LoadingState(),
         id="result-content",
         cls="vibe-panel-content",
+        data_panel_tab=active_tab,
+    )
+    oob_panel = Div(
+        ResultsPanelShell(loading_content, active_tab),
+        id="results-panel",
+        cls="vibe-panel vibe-results-panel",
+        data_panel_tab=active_tab,
         hx_swap_oob="true",
     )
 
@@ -1205,6 +1304,7 @@ def TabButton(label, icon_cls, active=False, url=None, target=None, swap=None):
         I(cls=f"bi {icon_cls}"),
         label,
         cls=cls,
+        data_tab_key=tab_key,
         onclick=f"vibeTabClick(event, this, '{tab_key}', '{url}', '{target}', '{swap}', {placeholder})",
     )
 
@@ -1849,6 +1949,15 @@ def _classification_warning_messages(classification):
     for warning in warnings:
         message = _present_text(warning.get("message"))
         if message:
+            source_refs = [
+                ref
+                for ref in (_present_text(ref) for ref in _as_list(warning.get("source_references")))
+                if ref
+            ]
+            if source_refs:
+                refs = ", ".join(dict.fromkeys(source_refs[:5]))
+                if refs and refs not in message:
+                    message = f"{message} {_ui_text('source_references', 'Source references')}: {refs}."
             messages.append(message)
     return messages
 
@@ -1859,20 +1968,12 @@ def _render_confidence_alert(classification, confidence_label):
         return None
 
     messages = _classification_warning_messages(classification)
-    default_body = (
-        _ui_text(
-            "manual_review_recommended",
-            "Similar BTI precedents point to different candidate codes. Manual review is recommended.",
-        )
-    )
-    body_messages = [default_body]
-    for message in messages:
-        if message and message not in body_messages:
-            body_messages.append(message)
+    if not messages:
+        return None
 
     title = _confidence_title(confidence_label)
     extra_cls = "vibe-low-confidence-alert" if confidence_label == "LOW" else ""
-    body_message = " ".join(body_messages)
+    body_message = " ".join(dict.fromkeys(messages))
     body_id = f"vibe-confidence-alert-body-{confidence_label.lower()}"
     toggle_js = (
         f"var b=document.getElementById('{body_id}');"
@@ -2635,22 +2736,31 @@ def _render_classification_sources(data, classification, taric_url):
         candidate_codes = []
         for evidence in pre_evidence[:8]:
             evidence_data = _as_dict(evidence) or {}
-            code = _present_text(evidence_data.get("candidate_code"))
+            code = (
+                _present_text(evidence_data.get("normalized_candidate_code"))
+                or _present_text(evidence_data.get("candidate_code"))
+            )
             if code:
                 candidate_codes.append(code)
+        unique_candidate_codes = list(dict.fromkeys(candidate_codes))
         rows.append(
             _compact_source_row(
-                _ui_text("pre_classification_evidence", "Pre-classification evidence"),
+                _ui_text("pre_classification_candidate_search", "Pre-classification candidate search"),
                 detail=(
                     _ui_text(
                         "precedent_items_before_reasoning",
-                        "{count} precedent item(s) retrieved before reasoning",
+                        "{count} candidate item(s) retrieved before reasoning",
                         count=len(pre_evidence),
+                    )
+                    + ". "
+                    + _ui_text(
+                        "candidate_search_not_final_support",
+                        "Used as input to reasoning, not as final legal support.",
                     )
                     + _ui_text(
                         "precedent_items_across",
-                        " across {codes}.",
-                        codes=", ".join(dict.fromkeys(candidate_codes[:5])),
+                        " Candidate codes: {codes}.",
+                        codes=", ".join(unique_candidate_codes),
                     )
                 ),
                 source_family="classification_precedent",
@@ -2658,31 +2768,6 @@ def _render_classification_sources(data, classification, taric_url):
                 corpus_version=c.get("pre_classification_retrieval_corpus_version"),
                 legal_weight="persuasive_precedent",
                 icon_cls="bi-diagram-3",
-            )
-        )
-
-    post_citations = _as_list(c.get("post_classification_citations"))
-    if post_citations:
-        rows.append(
-            _compact_source_row(
-                _ui_text("display_enrichment_citations", "Display enrichment citations"),
-                detail=_ui_text(
-                    "display_enrichment_detail",
-                    "{count} citation(s) attached after the classification decision for display.",
-                    count=len(post_citations),
-                ),
-                source_family="classification_display_enrichment",
-                citation_anchor=", ".join(
-                    _present_text((_as_dict(citation) or {}).get("reference"))
-                    or _ui_text("source_citation", "citation")
-                    for citation in post_citations[:5]
-                ),
-                coverage_status=_ui_text(
-                    "post_classification_display_only",
-                    "post-classification display only",
-                ),
-                legal_weight="persuasive_precedent",
-                icon_cls="bi-link-45deg",
             )
         )
 
@@ -2718,7 +2803,7 @@ def _render_classification_sources(data, classification, taric_url):
                 )
             )
 
-    return _source_section(_ui_text("sources_checks", "Sources & checks"), "sec-classification-sources", rows)
+    return _source_section(_ui_text("sources_checks", "Sources & decisions"), "sec-classification-sources", rows)
 
 
 def _render_valuation_sources(data, valuation):
@@ -3640,17 +3725,17 @@ def ClassificationState(data, include_header: bool = True):
         hierarchy_items = [
             HierarchyItem(
                 f"{_ui_text('chapter', 'Chapter')} {clean_taric[:2]}",
-                description=_hide_unlocalized_hierarchy_description(hier_descs.get("chapter")),
+                description=hier_descs.get("chapter"),
                 is_last=False,
             ),
             HierarchyItem(
                 f"{_ui_text('heading', 'Heading')} {clean_taric[:2]}.{clean_taric[2:4]}",
-                description=_hide_unlocalized_hierarchy_description(hier_descs.get("heading")),
+                description=hier_descs.get("heading"),
                 is_last=False,
             ),
             HierarchyItem(
                 f"{_ui_text('subheading', 'Subheading')} {clean_taric[:4]}.{clean_taric[4:6]}",
-                description=_hide_unlocalized_hierarchy_description(hier_descs.get("subheading")),
+                description=hier_descs.get("subheading"),
                 is_last=False,
             ),
             HierarchyItem(
@@ -3679,8 +3764,9 @@ def ClassificationState(data, include_header: bool = True):
     )
     source_panel = _render_classification_sources(data, c, taric_url)
 
-    # Accordions (ECJ + BTI)
-    accordions = []
+    # Accordions (BTI + ECJ)
+    bti_accordions = []
+    ecj_accordions = []
     if ecj_rulings:
         ecj_content = Div(
             *[
@@ -3704,7 +3790,7 @@ def ClassificationState(data, include_header: bool = True):
             ],
             cls="vibe-evidence-list",
         )
-        accordions.append(
+        ecj_accordions.append(
             Accordion(
                 f"{t('results.legal_precedents_ecj')} — {len(ecj_rulings)}",
                 ecj_content,
@@ -3773,7 +3859,7 @@ def ClassificationState(data, include_header: bool = True):
             ],
             cls="vibe-evidence-list",
         )
-        accordions.append(
+        bti_accordions.append(
             Accordion(
                 f"{t('results.bti_decisions')} — {len(bti_refs)}",
                 bti_content,
@@ -3868,8 +3954,6 @@ def ClassificationState(data, include_header: bool = True):
             # Confidence badge — Ticket 9: own block, 16px below description via CSS
             confidence_pill,
             classification_warning_panel,
-            source_panel,
-            regulatory_section,
             # Collapsible: Classification Reasoning
             CollapsibleSection(t("results.classification_reasoning"), "sec-reasoning", reasoning_body)
             if reasoning
@@ -3881,7 +3965,14 @@ def ClassificationState(data, include_header: bool = True):
             if alternatives
             else None,
             # ECJ / BTI accordions
-            Div(*accordions, cls="vibe-accordion") if accordions else None,
+            Div(
+                *(bti_accordions + ecj_accordions),
+                cls="vibe-accordion",
+            )
+            if bti_accordions or ecj_accordions
+            else None,
+            regulatory_section,
+            source_panel,
             FeedbackWidget(decision_id=decision_id, decision_type="classification"),
             LineageDetails(c, "Developer Logs", "sec-classification-lineage"),
             MetadataFooter(model_id, taric_version, decided_at),
@@ -4282,6 +4373,7 @@ def render_chat_page(session_id: str = ""):
             if (m.get("module") or "classification") == "classification" and m.get("content") != "welcome"
         ]
     history = [m for m in history if m.get("content") != "welcome"]
+    has_user_turn = any(m.get("role") == "user" for m in history)
 
     return Div(
         # Split View
@@ -4303,7 +4395,7 @@ def render_chat_page(session_id: str = ""):
                 ),
                 # Messages Area
                 Div(
-                    WelcomeCard("classification"),
+                    WelcomeCard("classification", compact=has_user_turn),
                     *ChatMessages(history),
                     id="chat-area",
                     cls="vibe-chat-area",
@@ -4420,6 +4512,7 @@ def render_chat_page(session_id: str = ""):
                 f"origin: {_tab_placeholder('origin')!r},"
                 f"valuation: {_tab_placeholder('valuation')!r}"
                 f"}};"
+                f"window._vibeTabLabels = {json.dumps({key: _tab_label(key) for key in ('classification', 'origin', 'valuation')}, ensure_ascii=False)};"
                 f"window._vibeCarryoverMessages = {json.dumps(_carryover_submit_prefixes(), ensure_ascii=False)};"
             )
         ),
@@ -4616,7 +4709,7 @@ def render_chat_page(session_id: str = ""):
                 vibeRenderAttachments();
 
                 // Immediately show skeleton loader in the right panel
-                vibeShowSkeleton();
+                vibeShowSkeleton(tab);
 
                 fetch('/chat/message', { method: 'POST', body: formData })
                     .then(function(r) { return r.text(); })
@@ -4658,10 +4751,31 @@ def render_chat_page(session_id: str = ""):
                     });
             }
 
-            // Show skeleton loader in the right panel immediately
-            function vibeShowSkeleton() {
+            // Keep tabs, placeholders, and attachment mode in sync.
+            function vibeSwitchResultTab(tabKey, placeholder) {
+                if (!tabKey) tabKey = 'classification';
+                document.querySelectorAll('.vibe-tab-btn').forEach(function(btn) {
+                    btn.classList.toggle('active', btn.getAttribute('data-tab-key') === tabKey);
+                });
+                var active = document.getElementById('active-tab');
+                if (active) active.value = tabKey;
+                var resultsPanel = document.getElementById('results-panel');
+                if (resultsPanel) resultsPanel.setAttribute('data-panel-tab', tabKey);
+                var labels = window._vibeTabLabels || {};
+                var title = document.querySelector('#results-panel .vibe-result-header .vibe-section-header');
+                if (title && labels[tabKey]) title.textContent = labels[tabKey];
+                var input = document.getElementById('user-input');
+                var placeholders = window._vibeTabPlaceholders || {};
+                if (input) input.placeholder = placeholder || placeholders[tabKey] || placeholders.classification || '';
+                vibeRefreshAttachmentMode(tabKey);
+                vibeUpdateMobileResultsTrigger();
+            }
+
+            function vibeShowSkeleton(tabKey) {
+                if (tabKey) vibeSwitchResultTab(tabKey);
                 var panel = document.getElementById('result-content');
                 if (!panel) return;
+                if (tabKey) panel.setAttribute('data-panel-tab', tabKey);
                 panel.innerHTML = '<div class="vibe-skeleton-container">'
                     + '<div class="vibe-skeleton-bar vibe-skeleton-bar-sm" style="width: 55%; margin-bottom: 0.75rem;"></div>'
                     + '<div class="vibe-skeleton-bar vibe-skeleton-bar-xs" style="width: 80%; margin-bottom: 1.25rem;"></div>'
@@ -4685,7 +4799,11 @@ def render_chat_page(session_id: str = ""):
                 if (window._vibeMessageInFlight) return;
                 var input = document.getElementById('user-input');
                 var activeTab = document.getElementById('active-tab');
-                if (activeTab && tab) activeTab.value = tab;
+                if (tab) {
+                    vibeSwitchResultTab(tab);
+                } else if (activeTab) {
+                    tab = activeTab.value || 'classification';
+                }
                 if (input) {
                     input.value = message || '';
                     vibeAutosizeInput();
@@ -4828,15 +4946,14 @@ def render_chat_page(session_id: str = ""):
                     };
                     document.body.addEventListener('htmx:afterSwap', afterSwap);
                     htmx.ajax('GET', '/chat/tabs/' + tabKey, { target: '#results-panel', swap: 'innerHTML' });
-                    if (active) active.value = tabKey;
+                    vibeSwitchResultTab(tabKey);
                     return;
                 }
                 vibeRunPanelFocus(sectionId);
             }
 
             function vibeRevealResultsPanel(tabKey) {
-                var active = document.getElementById('active-tab');
-                if (active && tabKey) active.value = tabKey;
+                if (tabKey) vibeSwitchResultTab(tabKey);
                 setTimeout(function() { vibeRunPanelFocus('result-content'); }, 50);
             }
 
@@ -4878,6 +4995,7 @@ def render_chat_page(session_id: str = ""):
             }
 
             function vibePreparePanelForTab(tabKey) {
+                vibeSwitchResultTab(tabKey);
                 var content = document.getElementById('result-content');
                 if (!content) return;
                 content.removeAttribute('data-taric-code');
@@ -4899,14 +5017,7 @@ def render_chat_page(session_id: str = ""):
                 event.stopPropagation();
 
                 // Update active state immediately
-                document.querySelectorAll('.vibe-tab-btn').forEach(function(b) { b.classList.remove('active'); });
-                btn.classList.add('active');
-
-                var inp = document.getElementById('active-tab');
-                if (inp) inp.value = tabKey;
-                var userInp = document.getElementById('user-input');
-                if (userInp) userInp.placeholder = placeholder;
-                vibeRefreshAttachmentMode(tabKey);
+                vibeSwitchResultTab(tabKey, placeholder);
 
                 // Read classification data from the result panel's data attributes
                 var taricCode = null, taricDesc = '';
@@ -4964,7 +5075,7 @@ def render_chat_page(session_id: str = ""):
                     // Show skeleton loader in right panel immediately
                     vibeClearInlineSuggestedActions();
                     vibeSetMessageBusy(true);
-                    vibeShowSkeleton();
+                    vibeShowSkeleton(tabKey);
                     vibeInlinePromptClose();
 
                     // Post the carry-over message

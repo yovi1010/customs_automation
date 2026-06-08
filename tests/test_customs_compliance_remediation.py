@@ -101,9 +101,19 @@ def test_country_normalization_supports_iso2_names_and_aliases() -> None:
     assert normalize_country_code("ca") == "CA"
     assert normalize_country_code("United Kingdom") == "GB"
     assert normalize_country_code("UK") == "GB"
+    assert normalize_country_code("Япония") == "JP"
+    assert normalize_country_code("Канада") == "CA"
+    assert normalize_country_code("Обединено кралство") == "GB"
+    assert normalize_country_code("Южна Корея") == "KR"
+    assert normalize_country_code("САЩ") == "US"
+    assert normalize_country_code("Мароко") == "MA"
+    assert normalize_country_code("Сърбия") == "RS"
     assert normalize_country_name("CA") == "Canada"
+    assert normalize_country_name("Япония") == "Japan"
     assert normalize_country_name("NO") == "Norway"
     assert normalize_country_name("no") is None
+    assert normalize_country_name("in") is None
+    assert normalize_country_name("me") is None
 
 
 def test_origin_agreement_resolution_accepts_iso2_partner_country() -> None:
@@ -113,6 +123,28 @@ def test_origin_agreement_resolution_accepts_iso2_partner_country() -> None:
     assert engine._extract_agreement("CA")[0] == "ceta"
     assert engine._extract_agreement("JP")[0] == "eu_japan"
     assert engine._extract_agreement("NO")[0] == "eu_switzerland"
+
+
+def test_origin_agreement_resolution_accepts_localized_partner_country() -> None:
+    engine = OriginEngine()
+
+    assert engine._extract_agreement("Япония")[0] == "eu_japan"
+    assert engine._extract_agreement("Канада")[0] == "ceta"
+    assert engine._extract_agreement("Обединено кралство")[0] == "uk_eu"
+    assert engine._extract_agreement("Виетнам")[0] == "evfta"
+    assert engine._extract_agreement("Южна Корея")[0] == "eu_korea"
+    assert engine._extract_agreement("Сингапур")[0] == "eusfta"
+    assert engine._extract_agreement("Турция")[0] == "eu_turkey"
+    assert engine._extract_agreement("Швейцария")[0] == "eu_switzerland"
+    assert engine._extract_agreement("Мароко")[0] == "pem_2023"
+    assert engine._extract_agreement("Сърбия")[0] == "pem_2023"
+
+
+def test_origin_agreement_resolution_accepts_generic_partner_country() -> None:
+    engine = OriginEngine()
+
+    assert engine._extract_agreement("Morocco")[0] == "pem_2023"
+    assert engine._extract_agreement("Serbia")[0] == "pem_2023"
 
 
 @pytest.mark.asyncio

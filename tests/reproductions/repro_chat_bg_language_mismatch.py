@@ -25,6 +25,9 @@ def test_bulgarian_classification_panel_uses_localized_chrome() -> None:
                         "description": "Литиево-йонна батерия за лаптоп",
                         "confidence": "medium",
                         "reasoning": "Класифицирано по характеристиките на стоката.",
+                        "classification_warnings": [
+                            {"message": "Нужен е преглед на приложимите бележки."}
+                        ],
                     },
                     "ecj_rulings": [
                         {
@@ -40,13 +43,13 @@ def test_bulgarian_classification_panel_uses_localized_chrome() -> None:
         )
 
         assert "Средна увереност" in html
-        assert "Източници и проверки" in html
+        assert "Източници и решения" in html
         assert "Глава 85" in html
         assert "Позиция 85.07" in html
         assert "Подпозиция 8507.60" in html
         assert "КН код 8507.60.00" in html
         assert "Medium Confidence" not in html
-        assert "Sources &amp; checks" not in html
+        assert "Sources &amp; decisions" not in html
         assert "Chapter 85" not in html
         assert "Heading 85.07" not in html
         assert "Subheading 8507.60" not in html

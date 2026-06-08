@@ -12,7 +12,14 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Literal
 
-from customs_assistant.classification.bti_search import BTISearchEngine
+from customs_assistant.classification.bti_search import (
+    BTI_RETRIEVAL_ALGORITHM_VERSION,
+    BTISearchEngine,
+    extract_bti_search_terms,
+    match_quality_for_bti_decision,
+    matched_terms_for_bti_decision,
+    normalize_bti_nomenclature_code,
+)
 from customs_assistant.classification.context import ContextEngine
 from customs_assistant.classification.ecj_search import ECJSearchEngine
 from customs_assistant.core.config import get_classification_config, get_config
@@ -272,6 +279,26 @@ RECORDED_MEDIA_TERMS = (
     "записано",
 )
 
+DISTINGUISHABLE_PART_TERMS = (
+    "part",
+    "parts",
+    "tip",
+    "tips",
+    "refill",
+    "refills",
+    "cartridge",
+    "cartridges",
+    "mine",
+    "mines",
+    "minen",
+    "patrone",
+    "patronen",
+    "spitze",
+    "spitzen",
+    "hrot",
+    "hroty",
+)
+
 UNRECORDED_MEDIA_TERMS = (
     "unrecorded",
     "not recorded",
@@ -324,6 +351,7 @@ class TARICClassifier:
             self._model_provider = "mock"
             self._model_id = str(getattr(self.llm, "model", "mock") or "mock")
         self._taric_version = get_config().taric_version
+        self._classification_cache_version = f"{self._taric_version}|{BTI_RETRIEVAL_ALGORITHM_VERSION}"
         self._closed = False
         self._prompt_sha = hashlib.sha256(CLASSIFICATION_SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
         logger.info(f"Initialized classifier with {config.provider.value}/{config.model}")
@@ -345,7 +373,7 @@ class TARICClassifier:
             material=item.material,
             intended_use=item.intended_use,
             chapter_hint=chapter_hint,
-            taric_version=self._taric_version,
+            taric_version=self._classification_cache_version,
             country_of_origin=item.country_of_origin,
             additional_context=item.additional_context,
             image_fingerprint=self._image_fingerprint(item.image_base64),
@@ -671,6 +699,7 @@ class TARICClassifier:
             "country": item.country_of_origin,
             "language": item.language,
             "chapter_hints": chapter_hints,
+            "retrieval_algorithm_version": BTI_RETRIEVAL_ALGORITHM_VERSION,
         }
         retrieval_query_hash = hashlib.sha256(
             json.dumps(query_payload, sort_keys=True, default=str).encode("utf-8")
@@ -704,11 +733,19 @@ class TARICClassifier:
         except Exception as exc:
             logger.warning("Pre-classification ECJ retrieval failed: %s", exc)
 
-        evidence = [self._bti_to_pre_evidence(decision, item) for decision in bti_decisions]
+        evidence = [
+            self._bti_to_pre_evidence(
+                decision,
+                item,
+                chapter_hints=chapter_hints,
+            )
+            for decision in bti_decisions
+        ]
         evidence.extend(self._ecj_to_pre_evidence(ruling, item) for ruling in ecj_rulings)
         corpus_version = "|".join(
             version
             for version in (
+                BTI_RETRIEVAL_ALGORITHM_VERSION,
                 self._safe_corpus_version(self.bti_search),
                 self._safe_corpus_version(self.ecj_search),
             )
@@ -740,12 +777,15 @@ class TARICClassifier:
             "Use it as selection evidence when comparing candidate codes.",
         ]
         for index, record in enumerate(evidence[:8], start=1):
+            candidate_code = self._evidence_code(record)
             lines.extend(
                 [
                     f"\nEvidence {index}",
-                    f"- Candidate code: {record.candidate_code}",
+                    f"- Candidate code: {candidate_code}",
                     f"- Source type: {record.source_type.upper()}",
                     f"- Source reference: {record.source_reference}",
+                    f"- Match quality: {record.match_quality}",
+                    f"- Matched terms: {', '.join(record.matched_terms) if record.matched_terms else 'N/A'}",
                     f"- Jurisdiction/member state/date: "
                     f"{record.jurisdiction or 'N/A'} / {record.member_state or 'N/A'} / "
                     f"{record.evidence_date or 'N/A'}",
@@ -755,7 +795,7 @@ class TARICClassifier:
                     f"- Reason it may not apply: {record.reason_may_not_apply}",
                 ]
             )
-        candidate_count = len({record.candidate_code for record in evidence if record.candidate_code})
+        candidate_count = len({self._evidence_code(record) for record in evidence if self._evidence_code(record)})
         if candidate_count >= 3:
             lines.append(
                 "\nAt least three precedent-backed candidate codes are available; compare the top 3 explicitly."
@@ -920,18 +960,20 @@ class TARICClassifier:
             None.
         """
 
+        selected_code = self._digits(result.taric_code)
         bti_evidence = [
             evidence
             for evidence in result.pre_classification_evidence
             if evidence.source_type == "bti"
             and evidence.bti_decision is not None
             and evidence.bti_decision.legal_weight != "expired"
+            and self._is_conflict_relevant_bti_evidence(evidence, selected_code)
         ]
         if not bti_evidence:
             return
 
         codes = [
-            self._digits(evidence.candidate_code) for evidence in bti_evidence if self._digits(evidence.candidate_code)
+            self._evidence_code(evidence) for evidence in bti_evidence if self._evidence_code(evidence)
         ]
         conflicting = (
             len({code[:6] for code in codes if len(code) >= 6}) > 1
@@ -1006,7 +1048,7 @@ class TARICClassifier:
                     source_references=[
                         evidence.source_reference
                         for evidence in result.pre_classification_evidence
-                        if self._codes_compatible(strongest_code, evidence.candidate_code)
+                        if self._codes_compatible(strongest_code, self._evidence_code(evidence))
                     ],
                 )
             )
@@ -1028,7 +1070,7 @@ class TARICClassifier:
     ) -> list[str]:
         scores: dict[str, int] = {}
         for evidence in evidence_items:
-            code = cls._digits(evidence.candidate_code)
+            code = cls._evidence_code(evidence)
             if len(code) < 4:
                 continue
             weight = cls._precedent_weight(evidence)
@@ -1041,8 +1083,102 @@ class TARICClassifier:
         top_score = max(scores.values())
         return sorted(code for code, score in scores.items() if score == top_score)
 
+    @classmethod
+    def _evidence_code(cls, evidence: PreClassificationEvidence) -> str:
+        """Return the normalized candidate code for a precedent evidence item.
+
+        Args:
+            evidence: Pre-classification evidence record.
+
+        Returns:
+            Normalized HS/CN/TARIC code.
+
+        Raises:
+            None.
+        """
+
+        return evidence.normalized_candidate_code or normalize_bti_nomenclature_code(evidence.candidate_code)
+
+    @classmethod
+    def _is_conflict_relevant_bti_evidence(
+        cls,
+        evidence: PreClassificationEvidence,
+        selected_code: str,
+    ) -> bool:
+        """Return whether BTI evidence should participate in conflict warnings.
+
+        Args:
+            evidence: Pre-classification BTI evidence.
+            selected_code: Final selected TARIC code digits.
+
+        Returns:
+            True when the evidence is comparable enough to drive a warning.
+
+        Raises:
+            None.
+        """
+
+        if evidence.match_quality == "weak":
+            return False
+        if not selected_code:
+            return True
+        candidate_code = cls._evidence_code(evidence)
+        if cls._codes_compatible(selected_code, candidate_code):
+            return True
+        return not cls._is_distinguishable_same_heading_part(
+            selected_code,
+            candidate_code,
+            evidence,
+        )
+
+    @classmethod
+    def _is_distinguishable_same_heading_part(
+        cls,
+        selected_code: str,
+        candidate_code: str,
+        evidence: PreClassificationEvidence,
+    ) -> bool:
+        """Return whether a same-heading precedent is a distinguishable part.
+
+        Args:
+            selected_code: Final selected TARIC code digits.
+            candidate_code: Candidate evidence code digits.
+            evidence: Pre-classification evidence record.
+
+        Returns:
+            True for same-heading parts, tips, refills, or cartridges.
+
+        Raises:
+            None.
+        """
+
+        selected_digits = cls._digits(selected_code)
+        candidate_digits = cls._digits(candidate_code)
+        if len(selected_digits) < 4 or len(candidate_digits) < 4:
+            return False
+        if selected_digits[:4] != candidate_digits[:4]:
+            return False
+        if cls._codes_compatible(selected_digits, candidate_digits):
+            return False
+
+        decision = evidence.bti_decision
+        source_text = " ".join(
+            part
+            for part in (
+                evidence.product_similarity_summary,
+                evidence.reason_may_apply,
+                decision.description_of_goods if decision else "",
+                decision.keywords if decision and decision.keywords else "",
+                decision.classification_justification if decision else "",
+            )
+            if part
+        ).lower()
+        return any(term in source_text for term in DISTINGUISHABLE_PART_TERMS)
+
     @staticmethod
     def _precedent_weight(evidence: PreClassificationEvidence) -> int:
+        if evidence.match_quality == "weak":
+            return 0
         if evidence.source_type == "bti":
             if evidence.bti_decision is not None:
                 if evidence.bti_decision.legal_weight == "binding":
@@ -1087,7 +1223,7 @@ class TARICClassifier:
     ) -> list[str]:
         headings: list[str] = []
         for decision in bti_decisions:
-            code = TARICClassifier._digits(decision.nomenclature_code)
+            code = normalize_bti_nomenclature_code(decision.nomenclature_code)
             if len(code) >= 4 and code[:4] not in headings:
                 headings.append(code[:4])
         for chapter in chapter_hints:
@@ -1100,8 +1236,21 @@ class TARICClassifier:
     def _bti_to_pre_evidence(
         decision: BTIDecision,
         item: Item,
+        *,
+        chapter_hints: list[str] | None = None,
     ) -> PreClassificationEvidence:
-        code = TARICClassifier._digits(decision.nomenclature_code)
+        code = normalize_bti_nomenclature_code(decision.nomenclature_code)
+        query_terms = extract_bti_search_terms(
+            item.description,
+            item.material,
+            item.intended_use,
+        )
+        matched_terms = matched_terms_for_bti_decision(decision, query_terms)
+        match_quality = match_quality_for_bti_decision(
+            decision,
+            terms=query_terms,
+            chapter_hints=chapter_hints or [],
+        )
         similarity = TARICClassifier._similarity_summary(
             item,
             decision.description_of_goods,
@@ -1120,6 +1269,9 @@ class TARICClassifier:
                 f"The BTI describes goods with similar objective characteristics and assigns nomenclature code {code}."
             ),
             reason_may_not_apply=decision.legal_disclaimer(),
+            matched_terms=matched_terms,
+            match_quality=match_quality,
+            normalized_candidate_code=code,
             bti_decision=decision,
         )
 

@@ -4,7 +4,7 @@ import csv
 import pytest
 
 from customs_assistant.classification.bti_loader import BTIDatabase
-from customs_assistant.classification.bti_search import BTISearchEngine
+from customs_assistant.classification.bti_search import BTISearchEngine, normalize_bti_nomenclature_code
 
 
 class TestBTILogic:
@@ -138,5 +138,84 @@ class TestBTILogic:
             bti = engine.get_by_reference("XX000")
             assert bti is None
 
+        finally:
+            engine.close()
+
+    def test_masked_nomenclature_code_normalizes_to_visible_taric_digits(self):
+        """Masked eBTI codes should not become overlong TARIC codes."""
+
+        assert normalize_bti_nomenclature_code("9608200000********0***") == "9608200000"
+        assert normalize_bti_nomenclature_code("96082000**************") == "96082000"
+        assert normalize_bti_nomenclature_code("8505191090********0***") == "8505191090"
+
+    def test_product_search_excludes_weak_only_permanent_matches(self, tmp_path):
+        """Permanent markers should not retrieve permanent-magnet BTIs."""
+
+        csv_dir = tmp_path / "csvs"
+        csv_dir.mkdir()
+        csv_file = csv_dir / "bti_noise.csv"
+        headers = [
+            "BTI_REFERENCE", "ISSUING_COUNTRY", "START_DATE_OF_VALIDITY", "END_DATE_OF_VALIDITY",
+            "NOMENCLATURE_CODE", "CLASSIFICATION_JUSTIFICATION", "STATUS", "INVALIDATION_REASON",
+            "INVALIDATION_JUSTIFICATION", "LANGUAGE", "PLACE_OF_ISSUE", "DATE_OF _ISSUE",
+            "NAME_AND_ADDRESS", "DESCRIPTION_OF_GOODS", "KEYWORDS"
+        ]
+        rows = [
+            [
+                "MARKER", "DE", "2026-01-01", "", "9608200000********0***",
+                "Permanent marker under heading 9608.", "VALID", "", "", "en", "Berlin",
+                "2026-01-10", "", "Permanent marker with porous tip.", "permanent markers",
+            ],
+            [
+                "TIPS", "CZ", "2026-01-01", "", "9608910020************",
+                "Marker tips under heading 9608.", "VALID", "", "", "en", "Prague",
+                "2026-01-09", "", "Porous tips for markers.", "markers tips",
+            ],
+            [
+                "MAGNET", "FR", "2026-01-01", "", "8505111028************",
+                "Permanent magnet under heading 8505.", "VALID", "", "", "en", "Paris",
+                "2026-01-12", "", "Permanent magnet component.", "permanent magnet",
+            ],
+            [
+                "MOTOR", "CZ", "2026-01-01", "", "85015230**************",
+                "Motor with permanent magnets.", "VALID", "", "", "en", "Prague",
+                "2026-01-11", "", "AC motor with permanent magnets.", "permanent magnet motor",
+            ],
+        ]
+        with open(csv_file, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(headers)
+            writer.writerows(rows)
+
+        db_path = str(tmp_path / "bti.duckdb")
+        db = BTIDatabase(db_path)
+        db.load_csvs(str(csv_dir))
+        db.close()
+
+        engine = BTISearchEngine(db_path)
+        try:
+            marker_results = engine.search_by_product(
+                "permanent markers",
+                chapter_hints=["96"],
+                limit=8,
+                min_issue_date=None,
+            )
+            marker_refs = {result.bti_reference for result in marker_results}
+            assert "MARKER" in marker_refs
+            assert "TIPS" in marker_refs
+            assert "MAGNET" not in marker_refs
+            assert "MOTOR" not in marker_refs
+            assert all(not result.nomenclature_code.startswith("85") for result in marker_results)
+            assert all(len(result.nomenclature_code) <= 10 for result in marker_results)
+
+            magnet_results = engine.search_by_product(
+                "permanent magnet",
+                chapter_hints=["85"],
+                limit=8,
+                min_issue_date=None,
+            )
+            magnet_refs = {result.bti_reference for result in magnet_results}
+            assert "MAGNET" in magnet_refs
+            assert "MOTOR" in magnet_refs
         finally:
             engine.close()
