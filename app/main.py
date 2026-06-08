@@ -2071,7 +2071,7 @@ async def post(request, session):
     )
 
     # Return user bubble and a loading state for the assistant
-    return user_bubble, ChatLoading(assistant_placeholder["id"]), SuggestedActionDock(None, oob=True)
+    return user_bubble, ChatLoading(assistant_placeholder["id"], active_tab), SuggestedActionDock(None, oob=True)
 
 
 @rt("/chat/process/{msg_id}")
@@ -2194,6 +2194,17 @@ async def get(msg_id: int, session):
                 hx_swap_oob="true",
             )
             updates.append(results_panel_oob)
+        elif active_tab == "classification" and response.classification:
+            panel_content = ClassificationState(resp_data, include_header=False)
+            updates.append(
+                Div(
+                    _build_panel_inner(panel_content, "classification"),
+                    id="results-panel",
+                    cls="vibe-panel vibe-results-panel",
+                    data_panel_tab="classification",
+                    hx_swap_oob="true",
+                )
+            )
         elif active_tab in {"origin", "valuation"}:
             panel_content = (
                 OriginState(resp_data, include_header=False)
@@ -2326,7 +2337,7 @@ async def post(file: UploadFile, session, active_tab: str = ""):
         session_id=session_id,
     )
 
-    return user_bubble, ChatLoading(assistant_placeholder["id"]), SuggestedActionDock(None, oob=True)
+    return user_bubble, ChatLoading(assistant_placeholder["id"], upload_module), SuggestedActionDock(None, oob=True)
 
 
 @rt("/chat/loading")

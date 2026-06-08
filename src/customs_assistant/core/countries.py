@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Final
 
 from pydantic import BaseModel, Field
@@ -29,49 +30,113 @@ class CountryReference(BaseModel):
 
 
 _COUNTRIES: Final[tuple[CountryReference, ...]] = (
-    CountryReference(code="AT", name="Austria"),
-    CountryReference(code="BE", name="Belgium"),
-    CountryReference(code="BG", name="Bulgaria"),
-    CountryReference(code="CA", name="Canada", aliases=("Canadian",)),
-    CountryReference(code="CH", name="Switzerland", aliases=("Swiss",)),
-    CountryReference(code="CN", name="China", aliases=("People's Republic of China", "PRC")),
-    CountryReference(code="CZ", name="Czechia", aliases=("Czech Republic",)),
-    CountryReference(code="DE", name="Germany"),
-    CountryReference(code="DK", name="Denmark"),
-    CountryReference(code="EE", name="Estonia"),
-    CountryReference(code="ES", name="Spain"),
-    CountryReference(code="FI", name="Finland"),
-    CountryReference(code="FR", name="France"),
-    CountryReference(code="GB", name="United Kingdom", aliases=("UK", "Britain", "Great Britain")),
-    CountryReference(code="GR", name="Greece"),
-    CountryReference(code="HU", name="Hungary"),
-    CountryReference(code="IE", name="Ireland"),
-    CountryReference(code="IS", name="Iceland"),
-    CountryReference(code="IT", name="Italy"),
-    CountryReference(code="JP", name="Japan", aliases=("Japanese",)),
-    CountryReference(code="KR", name="South Korea", aliases=("Korea", "Republic of Korea", "Korean")),
-    CountryReference(code="LI", name="Liechtenstein"),
-    CountryReference(code="LT", name="Lithuania"),
-    CountryReference(code="LV", name="Latvia"),
-    CountryReference(code="MX", name="Mexico"),
-    CountryReference(code="NL", name="Netherlands", aliases=("The Netherlands", "Holland")),
-    CountryReference(code="NO", name="Norway", aliases=("Norwegian",)),
-    CountryReference(code="PL", name="Poland"),
-    CountryReference(code="PT", name="Portugal"),
-    CountryReference(code="RO", name="Romania"),
-    CountryReference(code="SE", name="Sweden"),
-    CountryReference(code="SG", name="Singapore"),
-    CountryReference(code="TR", name="Turkey", aliases=("Turkiye",)),
-    CountryReference(code="UA", name="Ukraine"),
-    CountryReference(code="US", name="United States", aliases=("USA", "U.S.", "U.S.A.", "United States of America")),
-    CountryReference(code="VN", name="Vietnam", aliases=("Viet Nam",)),
+    CountryReference(code="AT", name="Austria", aliases=("Австрия",)),
+    CountryReference(code="AL", name="Albania", aliases=("Албания",)),
+    CountryReference(code="DZ", name="Algeria", aliases=("Алжир",)),
+    CountryReference(code="AU", name="Australia", aliases=("Австралия",)),
+    CountryReference(code="BA", name="Bosnia and Herzegovina", aliases=("Босна и Херцеговина",)),
+    CountryReference(code="BD", name="Bangladesh", aliases=("Бангладеш",)),
+    CountryReference(code="BE", name="Belgium", aliases=("Белгия",)),
+    CountryReference(code="BG", name="Bulgaria", aliases=("България",)),
+    CountryReference(code="BR", name="Brazil", aliases=("Бразилия",)),
+    CountryReference(code="CA", name="Canada", aliases=("Canadian", "Канада")),
+    CountryReference(code="CH", name="Switzerland", aliases=("Swiss", "Швейцария")),
+    CountryReference(code="CN", name="China", aliases=("People's Republic of China", "PRC", "Китай")),
+    CountryReference(code="CZ", name="Czechia", aliases=("Czech Republic", "Чехия", "Чешка република")),
+    CountryReference(code="DE", name="Germany", aliases=("Германия",)),
+    CountryReference(code="DK", name="Denmark", aliases=("Дания",)),
+    CountryReference(code="EE", name="Estonia", aliases=("Естония",)),
+    CountryReference(code="EG", name="Egypt", aliases=("Египет",)),
+    CountryReference(code="ES", name="Spain", aliases=("Испания",)),
+    CountryReference(code="FI", name="Finland", aliases=("Финландия",)),
+    CountryReference(code="FO", name="Faroe Islands", aliases=("Фарьорски острови",)),
+    CountryReference(code="FR", name="France", aliases=("Франция",)),
+    CountryReference(
+        code="GB",
+        name="United Kingdom",
+        aliases=(
+            "UK",
+            "Britain",
+            "Great Britain",
+            "Обединено кралство",
+            "Обединеното кралство",
+            "Великобритания",
+        ),
+    ),
+    CountryReference(code="GE", name="Georgia", aliases=("Грузия",)),
+    CountryReference(code="GR", name="Greece", aliases=("Гърция",)),
+    CountryReference(code="HK", name="Hong Kong", aliases=("Хонконг",)),
+    CountryReference(code="HU", name="Hungary", aliases=("Унгария",)),
+    CountryReference(code="ID", name="Indonesia", aliases=("Индонезия",)),
+    CountryReference(code="IE", name="Ireland", aliases=("Ирландия",)),
+    CountryReference(code="IL", name="Israel", aliases=("Израел",)),
+    CountryReference(code="IN", name="India", aliases=("Индия",)),
+    CountryReference(code="IS", name="Iceland", aliases=("Исландия",)),
+    CountryReference(code="IT", name="Italy", aliases=("Италия",)),
+    CountryReference(code="JO", name="Jordan", aliases=("Йордания",)),
+    CountryReference(code="JP", name="Japan", aliases=("Japanese", "Япония")),
+    CountryReference(
+        code="KR",
+        name="South Korea",
+        aliases=("Korea", "Republic of Korea", "Korean", "Южна Корея", "Република Корея", "Корея"),
+    ),
+    CountryReference(code="LB", name="Lebanon", aliases=("Ливан",)),
+    CountryReference(code="LI", name="Liechtenstein", aliases=("Лихтенщайн",)),
+    CountryReference(code="LT", name="Lithuania", aliases=("Литва",)),
+    CountryReference(code="LV", name="Latvia", aliases=("Латвия",)),
+    CountryReference(code="MA", name="Morocco", aliases=("Мароко",)),
+    CountryReference(code="MD", name="Moldova", aliases=("Молдова",)),
+    CountryReference(code="ME", name="Montenegro", aliases=("Черна гора",)),  # noqa: RUF001
+    CountryReference(code="MK", name="North Macedonia", aliases=("Северна Македония",)),
+    CountryReference(code="MX", name="Mexico", aliases=("Мексико",)),
+    CountryReference(code="MY", name="Malaysia", aliases=("Малайзия",)),
+    CountryReference(code="NL", name="Netherlands", aliases=("The Netherlands", "Holland", "Нидерландия", "Холандия")),
+    CountryReference(code="NO", name="Norway", aliases=("Norwegian", "Норвегия")),
+    CountryReference(code="PL", name="Poland", aliases=("Полша",)),
+    CountryReference(code="PS", name="Palestine", aliases=("Палестина",)),
+    CountryReference(code="PT", name="Portugal", aliases=("Португалия",)),
+    CountryReference(code="RO", name="Romania", aliases=("Румъния",)),
+    CountryReference(code="RS", name="Serbia", aliases=("Сърбия",)),
+    CountryReference(code="SE", name="Sweden", aliases=("Швеция",)),
+    CountryReference(code="SG", name="Singapore", aliases=("Сингапур",)),
+    CountryReference(code="TH", name="Thailand", aliases=("Тайланд",)),
+    CountryReference(code="TN", name="Tunisia", aliases=("Тунис",)),
+    CountryReference(code="TR", name="Turkey", aliases=("Turkiye", "Türkiye", "Турция")),
+    CountryReference(code="TW", name="Taiwan", aliases=("Тайван",)),
+    CountryReference(code="UA", name="Ukraine", aliases=("Украйна",)),
+    CountryReference(
+        code="US",
+        name="United States",
+        aliases=(
+            "USA",
+            "U.S.",
+            "U.S.A.",
+            "United States of America",
+            "САЩ",
+            "Съединени щати",
+            "Съединените щати",
+            "Америка",
+        ),
+    ),
+    CountryReference(code="VN", name="Vietnam", aliases=("Viet Nam", "Виетнам")),
+    CountryReference(code="ZA", name="South Africa", aliases=("Южна Африка",)),
+    CountryReference(code="XK", name="Kosovo", aliases=("Косово",)),
 )
+
+
+_AMBIGUOUS_LOWERCASE_CODES: Final[frozenset[str]] = frozenset({"in", "is", "me", "no"})
 
 
 def _country_key(value: str) -> str:
     """Return a normalized lookup key for country names and aliases."""
 
-    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", value.casefold())).strip()
+    normalized = unicodedata.normalize("NFKD", value.casefold())
+    keyed_chars = [
+        char if char.isalnum() else " "
+        for char in normalized
+        if not unicodedata.combining(char)
+    ]
+    return re.sub(r"\s+", " ", "".join(keyed_chars)).strip()
 
 
 _COUNTRY_BY_CODE: Final[dict[str, CountryReference]] = {
@@ -85,7 +150,10 @@ _COUNTRY_BY_ALIAS: Final[dict[str, CountryReference]] = {
         _country_key(country.name),
         *(_country_key(alias) for alias in country.aliases),
     )
-    if not (country.code in {"IS", "NO"} and alias_key == _country_key(country.code))
+    if not (
+        country.code.casefold() in _AMBIGUOUS_LOWERCASE_CODES
+        and alias_key == _country_key(country.code)
+    )
 }
 
 
@@ -108,7 +176,7 @@ def resolve_country_reference(value: str | None) -> CountryReference | None:
 
     upper_value = raw_value.upper()
     if upper_value in _COUNTRY_BY_CODE and (
-        raw_value.isupper() or raw_value.casefold() not in {"is", "no"}
+        raw_value.isupper() or raw_value.casefold() not in _AMBIGUOUS_LOWERCASE_CODES
     ):
         return _COUNTRY_BY_CODE[upper_value]
 

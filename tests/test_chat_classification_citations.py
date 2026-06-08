@@ -65,8 +65,93 @@ def test_classification_state_renders_sources_and_regulatory_exposures() -> None
     assert "quota exposure" in html
     assert "restriction/licence exposure" in html
     assert "manufacturer-specific review is required" in html
-    assert "sources &amp; checks" in html
+    assert "sources &amp; decisions" in html
     assert "taric measures and nomenclature" in html
     assert "chapter 72 note 1(m)" in html
     assert "ecj classification precedent" in html
     assert "measures.jsp?taric=7213911000" in html
+
+
+def test_classification_sources_label_pre_classification_as_candidate_search() -> None:
+    """Pre-classification sources should read as candidate-search metadata."""
+    try:
+        set_lang("en")
+        html = to_xml(
+            ClassificationState(
+                {
+                    "classification": {
+                        "taric_code": "9608200000",
+                        "taric_code_formatted": "9608.20.00.00",
+                        "description": "Felt-tipped and other porous-tipped pens and markers",
+                        "confidence": "high",
+                        "reasoning": "GIR 1 applies.",
+                        "pre_classification_evidence": [
+                            {
+                                "candidate_code": "96082000000",
+                                "normalized_candidate_code": "9608200000",
+                                "source_type": "bti",
+                                "source_reference": "DE-MARKER",
+                                "product_similarity_summary": "Matched product terms: markers.",
+                                "reason_may_apply": "Similar marker.",
+                                "reason_may_not_apply": "Persuasive only.",
+                                "match_quality": "strong",
+                            }
+                        ],
+                        "post_classification_citations": [
+                            {
+                                "source_type": "bti",
+                                "reference": "DE-MARKER",
+                                "candidate_code": "9608200000",
+                                "summary": "Display enrichment only.",
+                            }
+                        ],
+                    }
+                }
+            )
+        )
+    finally:
+        set_lang("bg")
+    html = html.lower()
+
+    assert "pre-classification candidate search" in html
+    assert "used as input to reasoning, not as final legal support" in html
+    assert "9608200000" in html
+    assert "96082000000" not in html
+    assert "display enrichment citations" not in html
+
+
+def test_classification_confidence_alert_uses_actual_warning_without_generic_duplicate() -> None:
+    """Confidence alerts should not prepend unrelated generic BTI warning copy."""
+    try:
+        set_lang("en")
+        html = to_xml(
+            ClassificationState(
+                {
+                    "classification": {
+                        "taric_code": "3926909790",
+                        "taric_code_formatted": "3926.90.97.90",
+                        "description": "Plastic article",
+                        "confidence": "medium",
+                        "reasoning": "BTI precedents conflict.",
+                        "classification_warnings": [
+                            {
+                                "message": (
+                                    "Similar BTI precedents point to different candidate codes "
+                                    "(3926909790, 9503007001). Manual review or an own BTI "
+                                    "application is recommended."
+                                ),
+                                "source_references": ["DE-A", "FR-B"],
+                            }
+                        ],
+                    }
+                }
+            )
+        )
+    finally:
+        set_lang("bg")
+    html = html.lower()
+
+    assert html.count("similar bti precedents point to different candidate codes") == 1
+    assert "source references" in html
+    assert "de-a" in html
+    assert "fr-b" in html

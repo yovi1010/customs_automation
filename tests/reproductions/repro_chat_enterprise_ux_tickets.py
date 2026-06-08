@@ -81,8 +81,8 @@ def test_low_confidence_uses_one_primary_alert() -> None:
     assert "classification-warning-panel" not in html
 
 
-def test_low_confidence_always_keeps_manual_review_guidance() -> None:
-    """Low-confidence alerts should not be replaced by unrelated warning copy."""
+def test_low_confidence_uses_specific_warning_without_generic_guidance() -> None:
+    """Low-confidence alerts should not prepend unrelated warning copy."""
     html = to_xml(
         ClassificationState(
             {
@@ -99,9 +99,9 @@ def test_low_confidence_always_keeps_manual_review_guidance() -> None:
         )
     )
 
-    assert "Similar BTI precedents point to different candidate codes." in html
-    assert "Manual review is recommended." in html
     assert "Specificity score is below the review threshold." in html
+    assert "Similar BTI precedents point to different candidate codes." not in html
+    assert "Manual review is recommended." not in html
     assert html.count("vibe-low-confidence-alert") == 1
 
 

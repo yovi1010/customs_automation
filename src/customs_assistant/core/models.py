@@ -451,6 +451,7 @@ BTILegalWeight: TypeAlias = Literal[
 BTIRetrievalChannel: TypeAlias = Literal["keyword", "vector"]
 BTIRetrievalGateOutcome: TypeAlias = Literal["display_grade", "warning_grade", "rejected"]
 ClassificationEvidenceSource: TypeAlias = Literal["bti", "ecj"]
+PreClassificationMatchQuality: TypeAlias = Literal["strong", "weak", "chapter_hint", "unknown"]
 
 
 class EvidenceProvenance(BaseModel):
@@ -1521,6 +1522,11 @@ class PreClassificationEvidence(BaseModel):
         legal_status: Binding, persuasive, expired, or case-law status.
         reason_may_apply: Why this precedent might support the candidate.
         reason_may_not_apply: Why this precedent may be distinguishable.
+        matched_terms: Product query terms matched by the retrieval candidate.
+        match_quality: Whether the retrieval candidate had a strong, weak, or
+            chapter-hint match.
+        normalized_candidate_code: Normalized TARIC/CN/HS code used for conflict
+            checks and display.
         bti_decision: Original BTI decision, when the source is BTI.
         ecj_ruling: Original ECJ ruling, when the source is ECJ.
     """
@@ -1543,6 +1549,9 @@ class PreClassificationEvidence(BaseModel):
     legal_status: str = "unknown"
     reason_may_apply: str
     reason_may_not_apply: str
+    matched_terms: list[str] = Field(default_factory=list)
+    match_quality: PreClassificationMatchQuality = "unknown"
+    normalized_candidate_code: str = ""
     bti_decision: BTIDecision | None = None
     ecj_ruling: ECJRuling | None = None
 

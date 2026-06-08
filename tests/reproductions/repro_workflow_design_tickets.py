@@ -86,6 +86,9 @@ def test_welcome_bubble_markdown_examples_and_input_specs() -> None:
     assert "<em>Describe it in detail" in welcome_html
     assert "Wooden Pallets" in welcome_html
     assert "vibeSubmitSuggestion" in welcome_html
+    assert "Let's classify your product." in welcome_html
+    assert "I'll find the correct TARIC / CN code based on your description." in welcome_html
+    assert "What are you looking to classify?" in welcome_html
     assert "<textarea" in page_html
     assert "Describe product materials and manufacturing location..." in page_html
     assert "Provide value details or invoice amount..." in page_html

@@ -41,6 +41,15 @@ def test_context_listener_switches_to_classification_for_new_classification_resu
     assert 'placeholder_msg.get("module")' in source
 
 
+def test_classification_followup_restores_right_panel_after_loading_state() -> None:
+    """Classification follow-ups should refresh the panel even without a new result."""
+    source = _source(MAIN_APP)
+
+    assert 'elif active_tab == "classification" and response.classification:' in source
+    assert 'panel_content = ClassificationState(resp_data, include_header=False)' in source
+    assert '_build_panel_inner(panel_content, "classification")' in source
+
+
 def test_classification_result_omits_sidebar_focus_action() -> None:
     """Compact classification cards should not render the old sidebar action."""
     html = to_xml(

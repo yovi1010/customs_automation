@@ -193,6 +193,57 @@ async def test_conflicting_persuasive_btis_create_review_warning_and_downgrade()
 
 
 @pytest.mark.asyncio
+async def test_weak_and_distinguishable_btis_do_not_create_conflict_warning() -> None:
+    """Noisy adjective matches and marker-part precedents should not downgrade markers."""
+
+    llm = MagicMock()
+    llm.generate = AsyncMock(
+        return_value=_llm_response("9608200000").replace(
+            '"Final precedent-backed code"',
+            '"Felt-tipped and other porous-tipped pens and markers"',
+        )
+    )
+    bti_engine = MagicMock()
+    bti_engine.search_by_product.return_value = [
+        _bti("DE-MARKER", "9608200000********0***", "permanent marker with porous tip"),
+        _bti("PL-MARKER", "96082000**************", "permanent markers"),
+        _bti("CZ-TIPS", "9608910020************", "tips for markers"),
+        _bti("FR-MAGNET", "8505111028************", "permanent magnet"),
+    ]
+    bti_engine.search_by_code.return_value = [
+        _bti("DE-MARKER", "9608200000********0***", "permanent marker with porous tip")
+    ]
+    bti_engine.corpus_version.return_value = "bti-fixture-v-noise"
+    ecj_engine = MagicMock()
+    ecj_engine.search_pre_classification = AsyncMock(return_value=[])
+    ecj_engine.search = AsyncMock(return_value=[])
+    ecj_engine.corpus_version.return_value = "ecj-fixture-v1"
+
+    with (
+        patch("customs_assistant.classification.classifier.BTISearchEngine", return_value=bti_engine),
+        patch("customs_assistant.classification.classifier.ECJSearchEngine", return_value=ecj_engine),
+        patch("customs_assistant.classification.classifier.TaricDutyService") as duty_service_cls,
+    ):
+        duty_service_cls.return_value.check_declarable = AsyncMock(return_value=True)
+        duty_service_cls.return_value.get_valid_children = AsyncMock(return_value=[])
+        classifier = TARICClassifier(llm_provider=llm)
+        classifier.context_engine.get_classification_context = AsyncMock(return_value="## Chapter 96")
+
+        result = await classifier.classify(Item(description="permanent markers"))
+
+    assert result.confidence == ConfidenceLevel.HIGH
+    assert not any(warning.warning_type == "conflicting_bti" for warning in result.classification_warnings)
+    assert {evidence.normalized_candidate_code for evidence in result.pre_classification_evidence} == {
+        "9608200000",
+        "96082000",
+        "9608910020",
+        "8505111028",
+    }
+    magnet = next(evidence for evidence in result.pre_classification_evidence if evidence.source_reference == "FR-MAGNET")
+    assert magnet.match_quality == "weak"
+
+
+@pytest.mark.asyncio
 async def test_llm_ignoring_stronger_bti_evidence_requires_human_review() -> None:
     """A final code outside the strongest BTI-backed candidate cannot pass silently."""
 

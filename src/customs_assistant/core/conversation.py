@@ -3602,19 +3602,113 @@ class ConversationHandler:
 
         if session.language == "bg":
             return [
-                SuggestedAction(id="explain_classification", label="Обясни класификацията", target_tab="classification", message="Защо избра този код?"),
-                SuggestedAction(id="compare_code", label="Сравни друг код", target_tab="classification", message="Защо не "),
-                SuggestedAction(id="check_origin", label="Провери произход", target_tab="origin", message="Провери преференциален произход"),
-                SuggestedAction(id="calculate_valuation", label="Изчисли стойност", target_tab="valuation", message="Изчисли митническа стойност"),
-                SuggestedAction(id="add_product_detail", label="Добави детайл", target_tab="classification", message="Искам да добавя детайл за продукта: "),
+                SuggestedAction(
+                    id="explain_code_choice",
+                    label="Защо този код?",
+                    target_tab="classification",
+                    message="Защо избра този код?",
+                ),
+                SuggestedAction(
+                    id="check_origin",
+                    label="Провери произход",
+                    target_tab="origin",
+                    message="Провери преференциален произход",
+                ),
+                SuggestedAction(
+                    id="calculate_valuation",
+                    label="Изчисли стойност",
+                    target_tab="valuation",
+                    message="Изчисли митническа стойност",
+                ),
+                SuggestedAction(
+                    id="add_product_detail",
+                    label="Добави детайл",
+                    target_tab="classification",
+                    message="Искам да добавя детайл за продукта: ",
+                ),
             ]
         return [
-            SuggestedAction(id="explain_classification", label="Explain this", target_tab="classification", message="Why did you choose this code?"),
-            SuggestedAction(id="compare_code", label="Compare code", target_tab="classification", message="Why not "),
-            SuggestedAction(id="check_origin", label="Check origin", target_tab="origin", message="Check preferential origin"),
-            SuggestedAction(id="calculate_valuation", label="Calculate value", target_tab="valuation", message="Calculate customs value"),
-            SuggestedAction(id="add_product_detail", label="Add detail", target_tab="classification", message="I want to add a product detail: "),
+            SuggestedAction(
+                id="explain_code_choice",
+                label="Why this code?",
+                target_tab="classification",
+                message="Why did you choose this code?",
+            ),
+            SuggestedAction(
+                id="check_origin",
+                label="Check origin",
+                target_tab="origin",
+                message="Check preferential origin",
+            ),
+            SuggestedAction(
+                id="calculate_valuation",
+                label="Calculate value",
+                target_tab="valuation",
+                message="Calculate customs value",
+            ),
+            SuggestedAction(
+                id="add_product_detail",
+                label="Add detail",
+                target_tab="classification",
+                message="I want to add a product detail: ",
+            ),
         ]
+
+    def _is_origin_start_action(self, message: str) -> bool:
+        """Return whether a chat action is starting a fresh Origin intake."""
+
+        normalized = re.sub(
+            r"\s+",
+            " ",
+            re.sub(r"[^\w\s.]", " ", message.casefold()).replace("_", " "),
+        ).strip()
+        exact_phrases = {
+            "check preferential origin",
+            "check origin",
+            "check the origin",
+            "start fresh origin",
+            "i want to check preferential origin",
+            "check preferential origin for a new product",
+            "провери преференциален произход",
+            "провери произхода",
+            "започни нов произход",
+        }
+        if normalized in exact_phrases:
+            return True
+
+        taric_patterns = (
+            r"^check preferential origin for taric code \d{4}(?:[.\s]?\d{2}){1,3}$",
+            r"^check origin for taric code \d{4}(?:[.\s]?\d{2}){1,3}$",
+            r"^провери преференциален произход за тарик код \d{4}(?:[.\s]?\d{2}){1,3}$",
+            r"^провери произход за тарик код \d{4}(?:[.\s]?\d{2}){1,3}$",
+        )
+        return any(re.match(pattern, normalized) for pattern in taric_patterns)
+
+    def _reset_origin_intake_state(self, session: SessionState) -> None:
+        """Clear stale Origin answers before asking the first intake question."""
+
+        ctx = session.conversation_context
+        trade_direction = ctx.trade_direction
+        ctx.target_market = None
+        ctx.source_country = None
+        ctx.trade_agreement = None
+        ctx.manufacturing_location = None
+        ctx.bill_of_materials = None
+        ctx.manufacturing_operations = None
+        ctx.proof_of_origin_available = None
+        ctx.proof_of_origin_type = None
+        ctx.consult_if_no_proof = None
+        ctx.direct_transport = None
+        ctx.origin_evidence = OriginEvidenceBundle()
+        ctx.input_hs_codes = None
+        ctx.exw_price = None
+        ctx.origin_last_prompt_field = None
+        ctx.origin_last_prompt_text = None
+        ctx.origin_repeat_count = 0
+        ctx.trade_direction = trade_direction
+        session.origin = None
+        session.pending_origin_evidence = None
+        session.origin_substage = OriginSubStage.ASK_TARGET_MARKET
 
     def _classification_close(self, session: SessionState, result_index: int) -> str:
         """Return compact non-factual close copy for a new classification result."""
@@ -4160,31 +4254,12 @@ class ConversationHandler:
         }:
             return self.origin_conversation._transition_to_valuation(session)
 
-        # Detect "fresh start" intent messages — these are triggers from UI
-        # buttons that should initialize the origin flow.
-        _fresh_intent_phrases = [
-            "i want to check preferential origin",
-            "check preferential origin for a new product",
-            "check preferential origin for taric code",
-            "start fresh origin",
-            "check origin",
-            "check the origin",
-            "провери преференциален произход",
-            "провери произхода",
-        ]
-        is_fresh_intent = any(
-            phrase in message.lower() for phrase in _fresh_intent_phrases
-        )
+        is_fresh_intent = self._is_origin_start_action(message)
 
-        substage = session.origin_substage
-
-        # If this is a fresh-start intent and we haven't begun the origin
-        # substage flow yet, respond with the origin welcome prompt.
-        if is_fresh_intent and (
-            substage is None or substage == OriginSubStage.ASK_TARGET_MARKET
-        ):
-            # Reset origin context for fresh start
-            session.origin_substage = OriginSubStage.ASK_TARGET_MARKET
+        # Explicit action chips start Origin intake from the beginning instead
+        # of treating the chip label as an answer to an old Origin question.
+        if is_fresh_intent:
+            self._reset_origin_intake_state(session)
             taric_match = re.search(
                 r"\b(?P<code>\d{4}(?:[.\s]?\d{2}){1,3})\b",
                 message,
