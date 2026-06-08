@@ -2,7 +2,9 @@ import ast
 import html
 import json
 import re
+from datetime import date, datetime
 from pathlib import Path
+from urllib.parse import urlencode
 
 from fasthtml.common import *
 
@@ -15,12 +17,67 @@ from app.pages.shared.citations import (
 from app.pages.shared.design_system import render_flush_accordion
 from customs_assistant.core.localization import taric_web_language
 
+ECJ_DISPLAY_MIN_SCORE = 0.8
+BTI_INACTIVE_STATUSES = {
+    "cancelled",
+    "canceled",
+    "expired",
+    "invalid",
+    "invalidated",
+    "not valid",
+    "outdated",
+    "revoked",
+}
+
 
 def get_taric_url(taric_code, lang=None):
     """Build a link to the EU TARIC measures page for a given code."""
     clean = "".join(filter(str.isdigit, taric_code))
     lang = taric_web_language(lang or get_lang())
     return f"https://ec.europa.eu/taxation_customs/dds2/taric/measures.jsp?Taric={clean}&Lang={lang}&GoodsText=&Domain=TARIC&MeasType=&StartPub=&EndPub=&MeasExpr=&DatePicker="
+
+
+def get_bti_url(bti_reference, lang=None):
+    """Build a link to the EU EBTI consultation page for a BTI reference."""
+    reference = str(bti_reference or "").strip()
+    if not reference:
+        return ""
+    web_lang = taric_web_language(lang or get_lang())
+    params = [
+        ("Lang", web_lang),
+        ("Lang", web_lang),
+        ("refcountry", ""),
+        ("reference", reference),
+        ("valstartdate1", ""),
+        ("valstartdate", ""),
+        ("valstartdateto1", ""),
+        ("valstartdateto", ""),
+        ("valenddate1", ""),
+        ("valenddate", ""),
+        ("valenddateto1", ""),
+        ("valenddateto", ""),
+        ("suppldate1", ""),
+        ("suppldate", ""),
+        ("nomenc", ""),
+        ("nomencto", ""),
+        ("keywordsearch1", ""),
+        ("keywordsearch", ""),
+        ("specialkeyword", ""),
+        ("keywordmatchrule", "OR"),
+        ("excludekeywordsearch1", ""),
+        ("excludekeywordsearch", ""),
+        ("excludespecialkeyword", ""),
+        ("descript", ""),
+        ("orderby", "0"),
+        ("Expand", "true"),
+        ("offset", "1"),
+        ("viewVal", ""),
+        ("isVisitedRef", "true"),
+        ("allRecords", "0"),
+        ("showProgressBar", "false"),
+    ]
+    query = urlencode(params)
+    return f"https://ec.europa.eu/taxation_customs/dds2/ebti/ebti_consultation.jsp?{query}"
 
 
 def format_taric_code(value: object) -> str:
@@ -284,6 +341,7 @@ _BG_UI_TEXT: dict[str, str] = {
     "estimated_duty": "Прогнозно мито",
     "eu_taric_source_for": "Официален източник TARIC на ЕС за {value}.",
     "exchange_rate_used": "Използван обменен курс",
+    "final_code_bti_decisions": "ОТИ решения за крайния код",
     "heading": "Позиция",
     "high_confidence": "Висока увереност",
     "justification": "Обосновка: ",
@@ -298,6 +356,7 @@ _BG_UI_TEXT: dict[str, str] = {
     "official": "официален",
     "pending": "Чака се",
     "post_classification_display_only": "само визуално обогатяване след класификация",
+    "pre_classification_bti_candidates": "ОТИ кандидати преди класификацията",
     "pre_classification_evidence": "Предварителни доказателства за класификация",
     "precedent_items_before_reasoning": "{count} прецедент(а), извлечени преди обосновката",
     "precedent_items_across": " за кодове {codes}.",
@@ -1778,6 +1837,111 @@ def _bti_legal_status_label(status):
     return _localized_status_text(status_text)
 
 
+def _parse_iso_date(value):
+    text = _present_text(value)
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(text[:10], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _active_bti_references(refs):
+    active_refs = []
+    today = date.today()
+    for ref in _as_list(refs):
+        ref_data = _as_dict(ref) or {}
+        binding_status = (_present_text(ref_data.get("binding_status")) or "").strip().lower()
+        source_status = (_present_text(ref_data.get("status")) or "").strip().lower()
+        if binding_status == "expired" or source_status in BTI_INACTIVE_STATUSES:
+            continue
+        if source_status and source_status != "valid":
+            continue
+        valid_from = _parse_iso_date(ref_data.get("valid_from") or ref_data.get("start_date"))
+        valid_to = _parse_iso_date(ref_data.get("valid_to") or ref_data.get("end_date"))
+        if valid_from is not None and valid_from > today:
+            continue
+        if valid_to is not None and valid_to < today:
+            continue
+        if source_status == "valid" or binding_status in {"binding_on_user", "persuasive_only"} or valid_from or valid_to:
+            active_refs.append(ref_data)
+    return active_refs
+
+
+def _pre_classification_bti_candidates(evidence_items):
+    """Return BTI candidate evidence retrieved before final code selection."""
+
+    candidates = []
+    seen = set()
+    for evidence in _as_list(evidence_items):
+        evidence_data = _as_dict(evidence) or {}
+        source_type = (_present_text(evidence_data.get("source_type")) or "").lower()
+        if source_type != "bti":
+            continue
+        reference = _present_text(evidence_data.get("source_reference"))
+        code = _present_text(evidence_data.get("candidate_code"))
+        key = (reference or "", code or "")
+        if key in seen:
+            continue
+        seen.add(key)
+        bti_data = _as_dict(evidence_data.get("bti_decision")) or {}
+        candidate = {
+            "bti_reference": reference or _present_text(bti_data.get("bti_reference")),
+            "issuing_country": (
+                _present_text(evidence_data.get("member_state"))
+                or _present_text(bti_data.get("issuing_country"))
+            ),
+            "nomenclature_code": code or _present_text(bti_data.get("nomenclature_code")),
+            "binding_status": (
+                _present_text(bti_data.get("binding_status"))
+                or _present_text(evidence_data.get("legal_status"))
+                or "persuasive_only"
+            ),
+            "description_of_goods": (
+                _present_text(evidence_data.get("product_similarity_summary"))
+                or _present_text(bti_data.get("description_of_goods"))
+            ),
+            "classification_justification": (
+                _present_text(evidence_data.get("reason_may_apply"))
+                or _present_text(bti_data.get("classification_justification"))
+            ),
+            "distinguishing_note": _present_text(evidence_data.get("reason_may_not_apply")),
+        }
+        candidates.append(candidate)
+    return candidates
+
+
+def _displayable_ecj_rulings(rulings):
+    display_rulings = []
+    for ruling in _as_list(rulings):
+        ruling_data = _as_dict(ruling) or {}
+        raw_score = ruling_data.get("relevance_score")
+        score = None
+        if raw_score not in (None, ""):
+            try:
+                score = float(raw_score)
+            except (TypeError, ValueError):
+                score = None
+        gates_pass = (
+            ruling_data.get("heading_match") is True
+            and ruling_data.get("classification_issue_match") is True
+            and bool(ruling_data.get("official_source_verified"))
+        )
+        try:
+            product_overlap = float(ruling_data.get("product_overlap_score") or 0.0)
+        except (TypeError, ValueError):
+            product_overlap = 0.0
+        if not gates_pass or product_overlap <= 0.0:
+            continue
+        if score is None or score < ECJ_DISPLAY_MIN_SCORE:
+            continue
+        display_rulings.append(ruling_data)
+    return display_rulings
+
+
 def _bti_legal_disclaimer(ref_data):
     status = _present_text(ref_data.get("binding_status")) or "unknown"
     explicit = _present_text(ref_data.get("legal_disclaimer"))
@@ -1853,6 +2017,15 @@ def _classification_warning_messages(classification):
     return messages
 
 
+def _warning_message_contains_default_bti_conflict(message):
+    """Return whether a warning already contains the default BTI conflict wording."""
+
+    text = (_present_text(message) or "").casefold()
+    return "similar bti precedents point to different candidate codes" in text or (
+        "подобни оти прецеденти" in text and "различни кандидат-кодове" in text
+    )
+
+
 def _render_confidence_alert(classification, confidence_label):
     """Render the single consolidated confidence alert for review states."""
     if confidence_label not in {"MEDIUM", "LOW"}:
@@ -1865,7 +2038,8 @@ def _render_confidence_alert(classification, confidence_label):
             "Similar BTI precedents point to different candidate codes. Manual review is recommended.",
         )
     )
-    body_messages = [default_body]
+    include_default = not any(_warning_message_contains_default_bti_conflict(message) for message in messages)
+    body_messages = [default_body] if include_default else []
     for message in messages:
         if message and message not in body_messages:
             body_messages.append(message)
@@ -2601,26 +2775,30 @@ def _render_classification_sources(data, classification, taric_url):
             )
         )
 
-    bti_refs = _as_list(c.get("bti_references"))
+    bti_refs = _active_bti_references(c.get("bti_references"))
     if bti_refs:
         ref_labels = []
+        ref_urls = []
         legal_statuses = []
         legal_disclaimers = []
         for ref in bti_refs[:5]:
             ref_data = _as_dict(ref) or {}
-            ref_labels.append(
+            reference = (
                 _present_text(ref_data.get("bti_reference"))
                 or _present_text(ref_data.get("reference"))
-                or _ui_text("bti_decision", "BTI decision")
             )
+            ref_labels.append(reference or _ui_text("bti_decision", "BTI decision"))
+            if reference:
+                ref_urls.append(get_bti_url(reference))
             status = _present_text(ref_data.get("binding_status"))
             if status:
                 legal_statuses.append(_bti_legal_status_label(status))
             legal_disclaimers.append(_bti_legal_disclaimer(ref_data))
         rows.append(
             _compact_source_row(
-                t("results.bti_decisions"),
+                _ui_text("final_code_bti_decisions", "Final-code BTI decisions"),
                 detail=f"{_ui_text('references', '{count} reference(s)', count=len(bti_refs))}: {', '.join(ref_labels)}",
+                url=ref_urls[0] if ref_urls else None,
                 source_family="bti_decision",
                 citation_anchor=", ".join(ref_labels),
                 coverage_status=_ui_text("references", "{count} references", count=len(bti_refs)),
@@ -2631,6 +2809,41 @@ def _render_classification_sources(data, classification, taric_url):
         )
 
     pre_evidence = _as_list(c.get("pre_classification_evidence"))
+    pre_bti_candidates = _pre_classification_bti_candidates(pre_evidence)
+    if pre_bti_candidates:
+        candidate_refs = [
+            _present_text(candidate.get("bti_reference")) or _ui_text("bti_decision", "BTI decision")
+            for candidate in pre_bti_candidates[:5]
+        ]
+        candidate_codes = [
+            format_taric_code(candidate.get("nomenclature_code"))
+            for candidate in pre_bti_candidates[:8]
+            if _present_text(candidate.get("nomenclature_code"))
+        ]
+        rows.append(
+            _compact_source_row(
+                _ui_text("pre_classification_bti_candidates", "Pre-classification BTI candidates"),
+                detail=(
+                    f"{_ui_text('references', '{count} reference(s)', count=len(pre_bti_candidates))}: "
+                    f"{', '.join(candidate_refs)}"
+                    + (
+                        f" ({', '.join(dict.fromkeys(candidate_codes[:5]))})"
+                        if candidate_codes
+                        else ""
+                    )
+                ),
+                url=get_bti_url(candidate_refs[0]) if candidate_refs else None,
+                source_family="classification_precedent",
+                citation_anchor=", ".join(candidate_refs),
+                coverage_status=_ui_text(
+                    "precedent_items_before_reasoning",
+                    "{count} precedent item(s) retrieved before reasoning",
+                    count=len(pre_bti_candidates),
+                ),
+                legal_weight="persuasive_precedent",
+                icon_cls="bi-diagram-3",
+            )
+        )
     if pre_evidence:
         candidate_codes = []
         for evidence in pre_evidence[:8]:
@@ -2686,7 +2899,7 @@ def _render_classification_sources(data, classification, taric_url):
             )
         )
 
-    ecj_rulings = _as_list(page_data.get("ecj_rulings") or c.get("ecj_rulings"))
+    ecj_rulings = _displayable_ecj_rulings(page_data.get("ecj_rulings") or c.get("ecj_rulings"))
     if ecj_rulings:
         case_labels = []
         for ruling in ecj_rulings[:5]:
@@ -2698,7 +2911,7 @@ def _render_classification_sources(data, classification, taric_url):
             )
         rows.append(
             _compact_source_row(
-                _ui_text("ecj_rulings", "ECJ rulings"),
+                _ui_text("ecj_classification_precedents", "ECJ classification precedent(s)"),
                 detail=f"{_ui_text('references', '{count} reference(s)', count=len(ecj_rulings))}: {', '.join(case_labels)}",
                 source_family="ecj_case_law",
                 citation_anchor=", ".join(case_labels),
@@ -3604,8 +3817,9 @@ def FeedbackWidget(decision_id: str, decision_type: str):
 
 def ClassificationState(data, include_header: bool = True):
     c = data.get("classification", {})
-    ecj_rulings = data.get("ecj_rulings", [])
-    bti_refs = c.get("bti_references", [])
+    ecj_rulings = _displayable_ecj_rulings(data.get("ecj_rulings", []))
+    bti_refs = _active_bti_references(c.get("bti_references", []))
+    pre_bti_candidates = _pre_classification_bti_candidates(c.get("pre_classification_evidence", []))
 
     raw_taric = c.get("taric_code_formatted") or c.get("taric_code", "N/A")
     taric = format_taric_code(raw_taric) or "N/A"
@@ -3694,7 +3908,25 @@ def ClassificationState(data, include_header: bool = True):
                     ),
                     Div(
                         Span(_ui_text("relevance", "Relevance"), cls="vibe-evidence-meta-label"),
-                        Span(_localized_relevance_text(r.get("relevance")), cls="vibe-evidence-meta-value"),
+                        Span(
+                            _localized_relevance_text(
+                                r.get("relevance_reason") or r.get("relevance")
+                            ),
+                            cls="vibe-evidence-meta-value",
+                        ),
+                        cls="vibe-evidence-meta-row",
+                    ),
+                    Div(
+                        Span(_ui_text("heading_match", "Heading match"), cls="vibe-evidence-meta-label"),
+                        Span(
+                            ", ".join(
+                                _present_text(value) or ""
+                                for value in _as_list(
+                                    r.get("taric_codes_discussed") or r.get("detected_headings")
+                                )
+                            ),
+                            cls="vibe-evidence-meta-value",
+                        ),
                         cls="vibe-evidence-meta-row",
                     ),
                     P(_localized_source_excerpt(r.get("summary")), cls="vibe-evidence-body"),
@@ -3706,7 +3938,7 @@ def ClassificationState(data, include_header: bool = True):
         )
         accordions.append(
             Accordion(
-                f"{t('results.legal_precedents_ecj')} — {len(ecj_rulings)}",
+                f"{_ui_text('ecj_classification_precedents', 'ECJ classification precedent(s)')} — {len(ecj_rulings)}",
                 ecj_content,
                 "acc-ecj",
                 icon=NotStr(
@@ -3721,7 +3953,9 @@ def ClassificationState(data, include_header: bool = True):
                 Div(
                     A(
                         r.get("bti_reference"),
-                        href="#",
+                        href=get_bti_url(r.get("bti_reference")) or "#",
+                        target="_blank",
+                        rel="noopener",
                         cls="vibe-bti-link",
                     ),
                     Div(
@@ -3775,11 +4009,89 @@ def ClassificationState(data, include_header: bool = True):
         )
         accordions.append(
             Accordion(
-                f"{t('results.bti_decisions')} — {len(bti_refs)}",
+                f"{_ui_text('final_code_bti_decisions', 'Final-code BTI decisions')} — {len(bti_refs)}",
                 bti_content,
                 "acc-bti",
                 icon=NotStr(
                     '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg>'
+                ),
+            )
+        )
+
+    if pre_bti_candidates:
+        pre_bti_content = Div(
+            *[
+                Div(
+                    A(
+                        r.get("bti_reference"),
+                        href=get_bti_url(r.get("bti_reference")) or "#",
+                        target="_blank",
+                        rel="noopener",
+                        cls="vibe-bti-link",
+                    )
+                    if r.get("bti_reference")
+                    else Span(_ui_text("bti_decision", "BTI decision"), cls="vibe-bti-link"),
+                    Div(
+                        Div(
+                            Span(_ui_text("country", "Country"), cls="vibe-evidence-meta-label"),
+                            Span(
+                                f"{r.get('issuing_country', 'N/A')}",
+                                cls="vibe-evidence-meta-value",
+                            ),
+                            cls="vibe-evidence-meta-row",
+                        )
+                        if r.get("issuing_country")
+                        else None,
+                        Div(
+                            Span(_ui_text("code", "Code"), cls="vibe-evidence-meta-label"),
+                            Span(
+                                format_taric_code(r.get("nomenclature_code", "")),
+                                cls="vibe-evidence-meta-value vibe-taric-inline-code",
+                            ),
+                            cls="vibe-evidence-meta-row",
+                        ),
+                        cls="vibe-evidence-meta-strip",
+                    ),
+                    Span(
+                        _bti_legal_status_label(r.get("binding_status")),
+                        style=f"{_bti_status_style(r.get('binding_status'))}",
+                        cls="vibe-bti-status-badge",
+                    ),
+                    P(
+                        _localized_source_excerpt(r.get("description_of_goods", "")[:200]),
+                        cls="vibe-evidence-body",
+                    )
+                    if r.get("description_of_goods")
+                    else None,
+                    P(
+                        Strong(_ui_text("justification", "Justification: ")),
+                        _localized_source_excerpt(r.get("classification_justification", "N/A")[:300]),
+                        cls="vibe-bti-justification",
+                    )
+                    if r.get("classification_justification")
+                    else None,
+                    P(
+                        _localized_source_excerpt(r.get("distinguishing_note", "")[:240]),
+                        cls="vibe-bti-disclaimer",
+                    )
+                    if r.get("distinguishing_note")
+                    else None,
+                    cls="vibe-evidence-card-lite vibe-bti-card",
+                )
+                for r in pre_bti_candidates
+            ],
+            cls="vibe-evidence-list",
+        )
+        accordions.append(
+            Accordion(
+                (
+                    f"{_ui_text('pre_classification_bti_candidates', 'Pre-classification BTI candidates')} "
+                    f"— {len(pre_bti_candidates)}"
+                ),
+                pre_bti_content,
+                "acc-pre-bti",
+                icon=NotStr(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>'
                 ),
             )
         )

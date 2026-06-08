@@ -50,6 +50,44 @@ from customs_assistant.observability import DecisionTelemetry, emit_decision_eve
 
 logger = logging.getLogger(__name__)
 
+_PRECEDENT_PRODUCT_STOPWORDS = {
+    "and",
+    "are",
+    "article",
+    "articles",
+    "for",
+    "from",
+    "goods",
+    "into",
+    "like",
+    "not",
+    "product",
+    "products",
+    "the",
+    "use",
+    "used",
+    "with",
+}
+_PRECEDENT_PRODUCT_SYNONYMS = {
+    "accumulator": "battery",
+    "accumulators": "battery",
+    "battery": "battery",
+    "batteries": "battery",
+    "cell": "battery",
+    "cells": "battery",
+    "cycle": "bike",
+    "cycles": "bike",
+    "e-bike": "bike",
+    "ebike": "bike",
+    "li-ion": "lithium",
+    "lithium-ion": "lithium",
+    "module": "pack",
+    "modules": "pack",
+    "pack": "pack",
+    "packs": "pack",
+    "rechargeable": "battery",
+}
+
 
 CLASSIFICATION_SYSTEM_PROMPT = """You are an expert EU Customs Classification Specialist with deep knowledge of:
 - The Harmonized System (HS) nomenclature
@@ -355,6 +393,7 @@ class TARICClassifier:
         cached_result = decision_cache.get_classification(cache_key)
         if isinstance(cached_result, ClassificationResult):
             cached_copy = cached_result.model_copy(deep=True)
+            self._filter_display_precedents(cached_copy)
             emit_decision_event(
                 "classification.decision.cache_hit",
                 telemetry=DecisionTelemetry(
@@ -494,6 +533,12 @@ class TARICClassifier:
                     importer_eori=item.importer_eori,
                 )
                 decision_cache.set_retrieval(bti_cache_key, bti_decisions)
+            bti_decisions = self.bti_search.filter_active_decisions(bti_decisions)
+            bti_decisions = self.bti_search.filter_code_compatible_decisions(
+                bti_decisions,
+                result.taric_code,
+                min_match_digits=8,
+            )
             result.bti_references = bti_decisions
             bti_corpus_version = self._safe_corpus_version(self.bti_search)
             result.post_classification_citations.extend(
@@ -517,13 +562,20 @@ class TARICClassifier:
             if isinstance(cached_ecj, list):
                 ecj_rulings = cached_ecj
             else:
+                competing_headings = [
+                    "".join(character for character in alternative.code if character.isdigit())[:4]
+                    for alternative in result.alternatives
+                    if "".join(character for character in alternative.code if character.isdigit())[:4]
+                ]
                 ecj_rulings = await self.ecj_search.search(
                     taric_code=result.taric_code,
                     product_description=item.description,
                     max_results=3,
                     language=item.language,
+                    competing_headings=competing_headings,
                 )
                 decision_cache.set_retrieval(ecj_cache_key, ecj_rulings)
+            ecj_rulings = self.ecj_search.filter_display_rulings(ecj_rulings)
             result.ecj_rulings = ecj_rulings
             ecj_corpus_version = self._safe_corpus_version(self.ecj_search)
             result.post_classification_citations.extend(
@@ -926,6 +978,7 @@ class TARICClassifier:
             if evidence.source_type == "bti"
             and evidence.bti_decision is not None
             and evidence.bti_decision.legal_weight != "expired"
+            and self._bti_evidence_is_warning_grade(evidence)
         ]
         if not bti_evidence:
             return
@@ -1044,6 +1097,8 @@ class TARICClassifier:
     @staticmethod
     def _precedent_weight(evidence: PreClassificationEvidence) -> int:
         if evidence.source_type == "bti":
+            if not TARICClassifier._bti_evidence_is_warning_grade(evidence):
+                return 0
             if evidence.bti_decision is not None:
                 if evidence.bti_decision.legal_weight == "binding":
                     return 6
@@ -1061,6 +1116,43 @@ class TARICClassifier:
         if evidence.source_type == "ecj":
             return 2
         return 0
+
+    @staticmethod
+    def _bti_evidence_is_warning_grade(evidence: PreClassificationEvidence) -> bool:
+        """Return whether BTI evidence is strong enough to drive warnings.
+
+        Args:
+            evidence: Pre-classification evidence candidate.
+
+        Returns:
+            True for active BTI evidence with meaningful product overlap.
+
+        Raises:
+            None.
+        """
+
+        code = TARICClassifier._digits(evidence.candidate_code)
+        if len(code) < 6:
+            return False
+        if evidence.bti_decision is not None and evidence.bti_decision.legal_weight == "expired":
+            return False
+        if evidence.legal_status == "expired":
+            return False
+        overlap_terms = evidence.product_overlap_terms or TARICClassifier._overlap_terms_from_summary(
+            evidence.product_similarity_summary
+        )
+        return len(overlap_terms) >= 2 or evidence.product_overlap_score >= 0.5
+
+    @staticmethod
+    def _overlap_terms_from_summary(summary: str) -> list[str]:
+        match = re.search(r"matched product terms:\s*([^.]+)", summary or "", re.IGNORECASE)
+        if not match:
+            return []
+        return [
+            term.strip().lower()
+            for term in match.group(1).split(",")
+            if term.strip()
+        ]
 
     @classmethod
     def _codes_compatible(cls, left: str, right: str) -> bool:
@@ -1102,6 +1194,11 @@ class TARICClassifier:
         item: Item,
     ) -> PreClassificationEvidence:
         code = TARICClassifier._digits(decision.nomenclature_code)
+        overlap_terms, overlap_score = TARICClassifier._product_overlap(
+            item,
+            decision.description_of_goods,
+            decision.keywords,
+        )
         similarity = TARICClassifier._similarity_summary(
             item,
             decision.description_of_goods,
@@ -1115,6 +1212,8 @@ class TARICClassifier:
             member_state=decision.issuing_country or None,
             evidence_date=decision.date_of_issue or decision.valid_from,
             product_similarity_summary=similarity,
+            product_overlap_terms=overlap_terms,
+            product_overlap_score=overlap_score,
             legal_status=decision.binding_status,
             reason_may_apply=(
                 f"The BTI describes goods with similar objective characteristics and assigns nomenclature code {code}."
@@ -1218,32 +1317,117 @@ class TARICClassifier:
             return ""
         return str(version) if version else ""
 
+    def _filter_display_precedents(self, result: ClassificationResult) -> None:
+        """Remove non-display BTI and ECJ precedents from a cached result.
+
+        Args:
+            result: Classification result being prepared for UI display.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+
+        result.bti_references = self.bti_search.filter_active_decisions(result.bti_references)
+        result.ecj_rulings = self.ecj_search.filter_display_rulings(result.ecj_rulings)
+
+        active_bti_refs = {
+            decision.bti_reference
+            for decision in result.bti_references
+            if decision.bti_reference
+        }
+        active_ecj_refs = {
+            ruling.case_number
+            for ruling in result.ecj_rulings
+            if ruling.case_number
+        }
+        filtered_citations: list[PostClassificationCitation] = []
+        for citation in result.post_classification_citations:
+            if citation.source_type == "bti" and citation.reference not in active_bti_refs:
+                continue
+            if citation.source_type == "ecj" and citation.reference not in active_ecj_refs:
+                continue
+            filtered_citations.append(citation)
+        result.post_classification_citations = filtered_citations
+
+        filtered_evidence: list[PreClassificationEvidence] = []
+        for evidence in result.pre_classification_evidence:
+            if evidence.source_type == "bti" and evidence.bti_decision is not None:
+                if not self.bti_search.is_active_decision(evidence.bti_decision):
+                    continue
+            if evidence.source_type == "ecj" and evidence.ecj_ruling is not None:
+                if not self.ecj_search.filter_display_rulings([evidence.ecj_ruling]):
+                    continue
+            filtered_evidence.append(evidence)
+        result.pre_classification_evidence = filtered_evidence
+
     @staticmethod
     def _similarity_summary(
         item: Item,
         text: str,
         keywords: str | None = None,
     ) -> str:
-        query_terms = {
-            term.lower()
-            for term in re.findall(
-                r"[A-Za-z0-9][A-Za-z0-9\-]{2,}",
-                " ".join(
-                    part
-                    for part in (
-                        item.description,
-                        item.material or "",
-                        item.intended_use or "",
-                    )
-                    if part
-                ),
-            )
-        }
-        source_text = f"{text} {keywords or ''}".lower()
-        matched_terms = sorted(term for term in query_terms if term in source_text)
+        matched_terms, _score = TARICClassifier._product_overlap(item, text, keywords)
         if matched_terms:
             return f"Matched product terms: {', '.join(matched_terms[:6])}."
         return "Retrieved as a product-description or candidate-heading precedent; verify product comparability."
+
+    @staticmethod
+    def _product_overlap(
+        item: Item,
+        text: str,
+        keywords: str | None = None,
+    ) -> tuple[list[str], float]:
+        """Return deterministic product-term overlap between item and precedent.
+
+        Args:
+            item: User product input.
+            text: Precedent goods description.
+            keywords: Optional precedent keywords.
+
+        Returns:
+            Matched terms and a bounded overlap score.
+
+        Raises:
+            None.
+        """
+
+        query_terms = TARICClassifier._product_terms(
+            " ".join(
+                part
+                for part in (
+                    item.description,
+                    item.material or "",
+                    item.intended_use or "",
+                )
+                if part
+            )
+        )
+        if not query_terms:
+            return [], 0.0
+        source_terms = TARICClassifier._product_terms(f"{text} {keywords or ''}")
+        matched_terms = sorted(query_terms & source_terms)
+        denominator = max(1, min(len(query_terms), 4))
+        return matched_terms, min(1.0, len(matched_terms) / denominator)
+
+    @staticmethod
+    def _product_terms(text: str) -> set[str]:
+        terms: set[str] = set()
+        for raw in re.findall(r"[A-Za-z0-9][A-Za-z0-9\-]{2,}", text.lower()):
+            parts = [raw]
+            if "-" in raw:
+                parts.extend(part for part in raw.split("-") if len(part) >= 3)
+            for token in parts:
+                normalized = token.strip("-")
+                if normalized.endswith("s") and len(normalized) > 4:
+                    normalized = normalized[:-1]
+                normalized = _PRECEDENT_PRODUCT_SYNONYMS.get(normalized, normalized)
+                if normalized in _PRECEDENT_PRODUCT_STOPWORDS:
+                    continue
+                terms.add(normalized)
+        return terms
 
     @staticmethod
     def _digits(value: str) -> str:

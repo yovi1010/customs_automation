@@ -9,8 +9,8 @@ End-to-end AI-powered customs classification, origin determination, and valuatio
 - **TARIC Classification**: One-shot classification with clarification flow (4-8 seconds vs 60s)
 - **Live TARIC Integration**: Real-time duty rate fetching via the official EU SOAP API.
 - **Declarability Check**: Automatic validation to ensure TARIC codes are valid leaf nodes (headings are rejected).
-- **ECJ Rulings**: Automatic search for relevant European Court of Justice decisions.
-- **BTI Search**: Integration with Binding Tariff Information database for precedent lookup.
+- **ECJ Rulings**: Official-source ECJ classification precedent retrieval with deterministic relevance gating.
+- **BTI Search**: Hybrid BTI retrieval with active-only display and deterministic warning gates.
 - **Audit Trail Export**: Generate exhaustive JSON/Markdown reports of classification decisions including legal context.
 - **Origin Determination**: RAG-based preferential origin assessment.
 - **Customs Valuation**: Automated customs value calculation based on Incoterms (CIF, FOB, EXW, etc.) and invoice extractions.
@@ -50,6 +50,9 @@ CUSTOMS_USE_MOCK_LLM=true python app/main.py
 
 # Setup BTI Database (One-time)
 python setup_bti_database.py --csv-dir data/bti_csvs
+
+# Optional: build BTI vector sidecar for hybrid product retrieval
+python setup_bti_database.py --csv-dir data/bti_csvs --build-vector-index
 
 # Setup ECJ Local Search Index (One-time, see below)
 python setup_ecj_index.py
@@ -218,7 +221,22 @@ src/customs_assistant/
     └── extractor.py        ← Uses config.valuation
 ```
 
-Note: <https://ec.europa.eu/taxation_customs/dds2/ebti/daily_publications.jsp?Lang=en> --> to extract new BTI data
+## Precedent Retrieval
+
+High-level retrieval behavior is documented in [docs/precedent_retrieval.md](docs/precedent_retrieval.md).
+
+In short:
+
+- **ECJ** retrieval may use embeddings or LLM/web discovery to find candidates,
+  but only official EUR-Lex-backed customs-classification cases that pass the
+  deterministic relevance gate are displayed.
+- **BTI** retrieval is split between pre-classification evidence and final-code
+  display. Pre-classification BTIs can lower confidence when strong comparable
+  active BTIs point to incompatible codes. Final displayed BTIs must remain
+  active and code-compatible with the selected TARIC/CN code.
+- Numeric retrieval scores remain internal and are not shown to end users.
+
+Note: <https://ec.europa.eu/taxation_customs/dds2/ebti/daily_publications.jsp?Lang=en> remains the official BTI daily publication source used for local BTI refresh.
 
 ---
 
@@ -234,7 +252,8 @@ The **ECJ Local Search** module provides a free alternative using:
 
 1. **One-time build**: Downloads all ECJ customs tariff cases (~1,700 cases) via SPARQL, extracts text, and generates embeddings
 2. **Periodic updates**: Re-run to add new cases (ECJ publishes ~10-30 customs cases/year)
-3. **At query time**: Embed the product description, find similar cases via cosine similarity
+3. **At query time**: Use embeddings to retrieve a broad candidate set, then
+   apply deterministic gates before any case is shown
 
 ### Cost Comparison
 
@@ -282,6 +301,11 @@ for r in results:
     print(f"[{r['similarity']:.2f}] {r['celex']}: {r['title']}")
     print(f"  URL: {r['url']}")
 ```
+
+The local search layer is candidate retrieval only. Runtime display in the app
+still requires official-source verification, same/competing heading evidence,
+classification-issue detection, product overlap, and a deterministic relevance
+score of at least `0.8`.
 
 ### CLI Search
 
