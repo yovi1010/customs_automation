@@ -359,6 +359,14 @@ OriginEvidenceType: TypeAlias = Literal[
     "eur_med",
     "rex",
     "statement_on_origin",
+    "origin_declaration",
+    "statement_on_invoice",
+    "form_a",
+    "atr",
+    "importer_knowledge",
+    "exporter_authorization",
+    "importer_knowledge_records",
+    "origin_records",
     "supplier_declaration",
     "long_term_supplier_declaration",
     "bom_component",
@@ -367,6 +375,51 @@ OriginEvidenceType: TypeAlias = Literal[
     "manufacturing_statement",
     "direct_transport",
     "non_alteration",
+    "other",
+]
+OriginClaimBasis: TypeAlias = Literal[
+    "statement_on_origin",
+    "origin_declaration",
+    "statement_on_invoice",
+    "eur1",
+    "eur_med",
+    "form_a",
+    "atr",
+    "importers_knowledge",
+    "other",
+]
+ExporterAuthorizationType: TypeAlias = Literal[
+    "rex",
+    "approved_exporter",
+    "japan_corporate_number",
+    "authority_certificate",
+    "not_required",
+    "unknown",
+]
+OriginFilingReadiness: TypeAlias = Literal[
+    "filing_ready",
+    "review_required",
+    "blocked",
+    "not_applicable",
+]
+OriginDecisionChannel: TypeAlias = Literal["batch_filing", "chat_advisory"]
+AdvisoryOriginStatus: TypeAlias = Literal[
+    "likely_qualifies",
+    "does_not_qualify",
+    "needs_more_facts",
+]
+OriginDocumentRequirementCategory: TypeAlias = Literal[
+    "proof_basis",
+    "exporter_authorization",
+    "supporting_records",
+    "transport",
+    "origin_corpus",
+    "supporting_evidence",
+]
+DeclarationDocumentHintType: TypeAlias = Literal[
+    "additional_reference",
+    "document_code",
+    "supporting_document",
     "other",
 ]
 TaricRiskCategory: TypeAlias = Literal[
@@ -904,6 +957,122 @@ class OriginEvidenceChecklistView(BaseModel):
     missing_fields: list[str] = Field(default_factory=list)
     review_required: bool = False
     can_claim_preference: bool | None = None
+
+
+class DeclarationDocumentHint(BaseModel):
+    """Declaration-facing document or additional-reference hint.
+
+    Args:
+        code: Optional declaration code, such as an EUCDM additional-reference code.
+        code_type: Kind of declaration hint.
+        label: Human-readable document or reference label.
+        applies_when: Condition under which the hint applies.
+        citation: Source citation supporting the hint.
+        source_backed: Whether the code came from ingested official source context.
+    """
+
+    code: str | None = None
+    code_type: DeclarationDocumentHintType = "other"
+    label: str
+    applies_when: str = ""
+    citation: Citation | None = None
+    source_backed: bool = False
+
+
+class OriginDocumentRequirement(BaseModel):
+    """Single filing-prep origin document requirement.
+
+    Args:
+        requirement_id: Stable requirement key used by review and export layers.
+        label: Human-readable requirement label.
+        category: Requirement family.
+        status: Evidence status for the requirement.
+        blocking: Whether unresolved evidence blocks filing readiness.
+        prompt: Reviewer-facing collection prompt.
+        supplied_value: Evidence value supplied by the caller, if any.
+        missing_evidence: Canonical missing evidence keys.
+        citation: Legal or source citation supporting the requirement.
+        document_hints: Declaration hints attached to this requirement.
+    """
+
+    requirement_id: str
+    label: str
+    category: OriginDocumentRequirementCategory
+    status: EvidenceStatus = "missing"
+    blocking: bool = True
+    prompt: str = ""
+    supplied_value: str | None = None
+    missing_evidence: list[str] = Field(default_factory=list)
+    citation: Citation | None = None
+    document_hints: list[DeclarationDocumentHint] = Field(default_factory=list)
+
+
+class OriginClaimEvidencePackRequest(BaseModel):
+    """Input contract for origin claim document requirement retrieval.
+
+    Args:
+        agreement_slug: Canonical agreement slug.
+        agreement_name: Human-readable agreement name.
+        source_country: Claimed preferential origin or exporting country.
+        destination_market: Destination market for the claim.
+        hs_code: Finished-product HS/CN/TARIC code.
+        accepted_proofs: Accepted proof descriptions from agreement metadata.
+        proof_available: Whether formal proof evidence is present.
+        proof_type: Proof or authorization text supplied by OCR/user review.
+        proof_citation: Source citation or document reference for the proof.
+        direct_transport: Direct transport/non-alteration evidence state.
+        direct_transport_evidence: Transport evidence snippets.
+        coverage_status: Agreement corpus coverage status.
+        missing_corpus_categories: Missing content categories from the corpus.
+        checked_at: Optional timestamp for deterministic tests and audit output.
+    """
+
+    agreement_slug: str | None = None
+    agreement_name: str = ""
+    source_country: str | None = None
+    destination_market: str | None = None
+    hs_code: str | None = None
+    accepted_proofs: list[str] = Field(default_factory=list)
+    proof_available: bool | None = None
+    proof_type: str | None = None
+    proof_citation: str | None = None
+    direct_transport: bool | None = None
+    direct_transport_evidence: list[str] = Field(default_factory=list)
+    coverage_status: ContentCoverageStatus | None = None
+    missing_corpus_categories: list[str] = Field(default_factory=list)
+    checked_at: datetime = Field(default_factory=datetime.now)
+
+
+class OriginClaimEvidencePack(BaseModel):
+    """Filing-prep evidence pack for a preferential-origin claim.
+
+    Args:
+        agreement_slug: Canonical agreement slug.
+        agreement_name: Human-readable agreement name.
+        claim_basis: Formal proof basis used for the claim.
+        exporter_authorization_type: Exporter identifier/authorization family.
+        readiness: Filing-readiness state for the origin claim.
+        requirements: Requirement rows that explain the readiness decision.
+        document_hints: Declaration-facing document/additional-reference hints.
+        missing_evidence: Canonical missing evidence keys.
+        blocking_reasons: Reasons that block relying on the claim.
+        review_reasons: Reasons that require broker/customs review.
+        citations: Legal/source citations used by the pack.
+        source_quality: Agreement corpus quality used for the pack.
+    """
+
+    agreement_slug: str | None = None
+    agreement_name: str = ""
+    claim_basis: OriginClaimBasis | None = None
+    exporter_authorization_type: ExporterAuthorizationType = "unknown"
+    readiness: OriginFilingReadiness = "review_required"
+    requirements: list[OriginDocumentRequirement] = Field(default_factory=list)
+    document_hints: list[DeclarationDocumentHint] = Field(default_factory=list)
+    missing_evidence: list[str] = Field(default_factory=list)
+    blocking_reasons: list[str] = Field(default_factory=list)
+    review_reasons: list[str] = Field(default_factory=list)
+    citations: list[Citation] = Field(default_factory=list)
+    source_quality: ContentCoverageStatus | Literal["unknown"] = "unknown"
 
 
 class AgreementCoverageReport(BaseModel):
@@ -1593,6 +1762,26 @@ class OriginResult(BaseModel):
         default=None,
         description="Reviewable origin evidence checklist rendered in chat/batch surfaces.",
     )
+    origin_evidence_pack: OriginClaimEvidencePack | None = Field(
+        default=None,
+        description="Filing-prep proof, authorization, and support document requirements.",
+    )
+    advisory_origin_status: AdvisoryOriginStatus | None = Field(
+        default=None,
+        description="Chat-oriented advisory conclusion separate from declaration filing readiness.",
+    )
+    filing_readiness: OriginFilingReadiness | None = Field(
+        default=None,
+        description="Declaration-filing readiness derived from the origin evidence pack.",
+    )
+    filing_blocking_reasons: list[str] = Field(
+        default_factory=list,
+        description="Strict declaration-filing blockers even when Chat remains advisory.",
+    )
+    filing_required_evidence: list[str] = Field(
+        default_factory=list,
+        description="Strict declaration-filing evidence still required.",
+    )
     preference_eligible: bool | None = Field(
         default=None,
         description="Production eligibility for preferential duty after proof, transport, and review gates.",
@@ -1708,6 +1897,7 @@ class OriginRequest(BaseModel):
         consult_if_no_proof: Import-only opt-in to consult despite no proof.
         direct_transport: Direct transport or non-alteration evidence state.
         evidence: Structured origin evidence bundle.
+        origin_decision_channel: Decision context for advisory chat or strict filing.
         language: Language for PSR analysis.
     """
 
@@ -1730,6 +1920,7 @@ class OriginRequest(BaseModel):
     consult_if_no_proof: bool | None = None  # Import only: user chose "Consult"
     direct_transport: bool | None = None  # MVP-205: Direct transport from partner country to EU
     evidence: OriginEvidenceBundle | None = None
+    origin_decision_channel: OriginDecisionChannel = "batch_filing"
     language: str | None = None  # Language for PSR analysis (defaults to "en")
 
 
@@ -1766,6 +1957,26 @@ class OriginFlowResult(BaseModel):
     evidence_checklist: OriginEvidenceChecklistView | None = Field(
         default=None,
         description="Reviewable origin evidence checklist for the current workflow result.",
+    )
+    origin_evidence_pack: OriginClaimEvidencePack | None = Field(
+        default=None,
+        description="Filing-prep origin claim evidence pack for this workflow result.",
+    )
+    advisory_origin_status: AdvisoryOriginStatus | None = Field(
+        default=None,
+        description="Chat-oriented advisory conclusion separate from declaration filing readiness.",
+    )
+    filing_readiness: OriginFilingReadiness | None = Field(
+        default=None,
+        description="Declaration-filing readiness derived from the origin evidence pack.",
+    )
+    filing_blocking_reasons: list[str] = Field(
+        default_factory=list,
+        description="Strict declaration-filing blockers even when Chat remains advisory.",
+    )
+    filing_required_evidence: list[str] = Field(
+        default_factory=list,
+        description="Strict declaration-filing evidence still required.",
     )
     preference_eligible: bool | None = Field(
         default=None,

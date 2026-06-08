@@ -97,6 +97,8 @@ class AgreementCoverageDiagnostic(BaseModel):
         chunk_count: Number of searchable origin chunks.
         source_count: Number of source documents referenced by the agreement.
         missing_categories: Missing categories that make coverage partial.
+        filing_readiness_status: Whether filing-prep origin retrieval is source-ready.
+        filing_missing_categories: Filing-prep categories absent from the corpus.
     """
 
     agreement_slug: str
@@ -108,6 +110,8 @@ class AgreementCoverageDiagnostic(BaseModel):
     chunk_count: int = 0
     source_count: int = 0
     missing_categories: list[str] = Field(default_factory=list)
+    filing_readiness_status: str = "review_required"
+    filing_missing_categories: list[str] = Field(default_factory=list)
 
 
 class TaricMeasureCoverageDiagnostic(BaseModel):
@@ -443,6 +447,14 @@ def _validate_agreement_coverage(db_path: Path) -> list[AgreementCoverageDiagnos
             core_count = _count_where(conn, "origin_core_rules", "agreement_slug", slug)
             chunk_count = _count_where(conn, "origin_content_chunks", "agreement_slug", slug)
             source_count = _count_distinct_sources(conn, slug)
+            filing_missing = _filing_missing_categories(
+                conn,
+                slug,
+                article_count=article_count,
+                psr_count=psr_count,
+                chunk_count=chunk_count,
+            )
+            filing_status = "filing_ready" if not filing_missing else "review_required"
             missing = []
             if article_count == 0:
                 missing.append("articles")
@@ -472,6 +484,8 @@ def _validate_agreement_coverage(db_path: Path) -> list[AgreementCoverageDiagnos
                     chunk_count=chunk_count,
                     source_count=source_count,
                     missing_categories=missing,
+                    filing_readiness_status=filing_status,
+                    filing_missing_categories=filing_missing,
                 )
             )
         return diagnostics
@@ -536,6 +550,82 @@ def _validate_taric_measure_coverage(db_path: Path) -> TaricMeasureCoverageDiagn
     coverage.code_count = len(code_values)
     coverage.origin_country_count = len(origin_values)
     return coverage
+
+
+def _filing_missing_categories(
+    conn: sqlite3.Connection,
+    slug: str,
+    *,
+    article_count: int,
+    psr_count: int,
+    chunk_count: int,
+) -> list[str]:
+    missing: list[str] = []
+    if article_count == 0:
+        missing.append("articles")
+    if psr_count == 0:
+        missing.append("psr_rules")
+    core_types = {
+        str(row["rule_type"])
+        for row in conn.execute(
+            "SELECT DISTINCT rule_type FROM origin_core_rules WHERE agreement_slug = ?",
+            (slug,),
+        ).fetchall()
+    }
+    for rule_type in (
+        "proof_requirements",
+        "direct_transport",
+        "cumulation",
+        "insufficient_operations",
+        "tolerance",
+    ):
+        if rule_type not in core_types:
+            missing.append(rule_type)
+    if chunk_count == 0:
+        missing.append("origin_content_chunks")
+    if not _has_record_keeping_or_verification_text(conn, slug):
+        missing.append("record_keeping_verification")
+    return missing
+
+
+def _has_record_keeping_or_verification_text(
+    conn: sqlite3.Connection,
+    slug: str,
+) -> bool:
+    terms = (
+        "%record%",
+        "%verification%",
+        "%verify%",
+        "%preserve%",
+        "%keeping%",
+    )
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM origin_content_chunks "
+            "WHERE agreement_slug = ? AND ("
+            "lower(title) LIKE ? OR lower(text) LIKE ? OR "
+            "lower(title) LIKE ? OR lower(text) LIKE ? OR "
+            "lower(title) LIKE ? OR lower(text) LIKE ? OR "
+            "lower(title) LIKE ? OR lower(text) LIKE ? OR "
+            "lower(title) LIKE ? OR lower(text) LIKE ?) "
+            "LIMIT 1",
+            (
+                slug,
+                terms[0],
+                terms[0],
+                terms[1],
+                terms[1],
+                terms[2],
+                terms[2],
+                terms[3],
+                terms[3],
+                terms[4],
+                terms[4],
+            ),
+        ).fetchone()
+    except sqlite3.Error:
+        return False
+    return row is not None
 
 
 def _validate_manifest_count_consistency(

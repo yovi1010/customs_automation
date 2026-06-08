@@ -196,7 +196,8 @@ def test_origin_treaty_range_and_core_rule_normalizers() -> None:
     )
     assert normalize_hs_range("HS 8504") == ("8504", False)
     assert classify_core_rule_type(None, "Non-manipulation", "") == "direct_transport"
-    assert classify_core_rule_type("certificate", "", "") == "proof_requirements"
+    assert classify_core_rule_type("certificate of origin", "", "") == "proof_requirements"
+    assert classify_core_rule_type("certificate", "", "") == "other"
 
     coverage = calculate_origin_treaty_coverage(
         article_count=1,

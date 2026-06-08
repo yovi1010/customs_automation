@@ -12,7 +12,7 @@ End-to-end AI-powered customs classification, origin determination, and valuatio
 - **ECJ Rulings**: Official-source ECJ classification precedent retrieval with deterministic relevance gating.
 - **BTI Search**: Hybrid BTI retrieval with active-only display and deterministic warning gates.
 - **Audit Trail Export**: Generate exhaustive JSON/Markdown reports of classification decisions including legal context.
-- **Origin Determination**: RAG-based preferential origin assessment.
+- **Origin Determination**: Preferential origin assessment with separate Chat advisory and Batch filing-readiness semantics.
 - **Customs Valuation**: Automated customs value calculation based on Incoterms (CIF, FOB, EXW, etc.) and invoice extractions.
 
 ## Architecture
@@ -79,6 +79,15 @@ origin = await assistant.query_origin(
     question="Can I get preferential treatment if beef is from UK?"
 )
 ```
+
+### Origin: Chat Advisory vs Batch Filing
+
+Origin has two operating modes:
+
+- **Chat advisory** is a consultant workflow. It may say a product likely qualifies when the user confirms the accepted proof basis and transport facts, but the answer remains conditional on the documents being valid and retained.
+- **Batch filing** is declaration-preparation logic. It stays strict and blocks direct filing unless the PSR and origin evidence pack are filing-ready.
+
+See [Origin Advisory vs Filing Readiness](docs/origin_advisory_vs_filing.md) for the full flow diagrams, behavior matrix, and testing contract.
 
 ### Live Duty Rate & Valuation
 

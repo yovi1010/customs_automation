@@ -232,6 +232,118 @@ async def test_missing_proof_and_transport_keep_line_in_review_state() -> None:
     }
 
 
+async def test_rex_alone_does_not_make_declaration_origin_filing_ready() -> None:
+    """REX registration alone does not satisfy a filing-ready origin proof."""
+
+    context = _base_context(
+        rule=DeclarationOriginPsrRule(
+            agreement_slug="gsp_standard",
+            agreement_name="GSP Standard",
+            hs_range="8501",
+            rule_text="CTH.",
+            source_citation="GSP origin rules, row 8501",
+        ),
+        source_country="Bangladesh",
+        proof_type="REX BDREX12345",
+    )
+    context.agreement_slug = "gsp_standard"
+    context.agreement_name = "GSP Standard"
+
+    result = await determine_declaration_origin_preference(context)
+
+    assert result.status == DeclarationOriginPreferenceStatus.MISSING_EVIDENCE
+    assert result.preference_eligible is None
+    assert result.origin_evidence_pack is not None
+    assert result.origin_evidence_pack.readiness == "review_required"
+    assert "statement_on_origin" in result.missing_evidence
+
+
+async def test_statement_on_origin_with_rex_can_be_filing_ready_for_gsp() -> None:
+    """A REX-backed statement can satisfy GSP proof and authorization layers."""
+
+    context = _base_context(
+        rule=DeclarationOriginPsrRule(
+            agreement_slug="gsp_standard",
+            agreement_name="GSP Standard",
+            hs_range="8501",
+            rule_text="CTH.",
+            source_citation="GSP origin rules, row 8501",
+        ),
+        source_country="Bangladesh",
+        proof_type="Statement on origin with REX BDREX12345",
+    )
+    context.agreement_slug = "gsp_standard"
+    context.agreement_name = "GSP Standard"
+
+    result = await determine_declaration_origin_preference(context)
+
+    assert result.status == DeclarationOriginPreferenceStatus.QUALIFIES
+    assert result.preference_eligible is True
+    assert result.origin_evidence_pack is not None
+    assert result.origin_evidence_pack.readiness == "filing_ready"
+
+
+async def test_metadata_only_agreement_keeps_declaration_in_review_fallback() -> None:
+    """Metadata-only source coverage prevents direct filing readiness."""
+
+    class MetadataOnlyRepository:
+        def get_agreement_coverage(self, agreement_slug: str):
+            from customs_assistant.core.content.models import AgreementCoverage
+
+            return AgreementCoverage(
+                agreement_slug=agreement_slug,
+                status="metadata-only",
+                missing_categories=["articles", "psr_rules", "core_rules"],
+            )
+
+        def get_origin_core_rules(self, agreement_slug: str):
+            from customs_assistant.core.content.models import OriginCoreRules
+
+            return OriginCoreRules(
+                agreement_slug=agreement_slug,
+                proof_requirements="Origin declaration required.",
+                direct_transport=None,
+                cumulation="Bilateral cumulation applies.",
+                insufficient_operations="Simple operations are insufficient.",
+            )
+
+        def get_manifest(self):
+            from types import SimpleNamespace
+
+            return SimpleNamespace(corpus_version="metadata-fixture")
+
+        def search_origin_chunks(self, *args: object, **kwargs: object) -> list[object]:
+            return []
+
+        def get_agreement_articles(self, *args: object, **kwargs: object) -> list[object]:
+            return []
+
+    context = _base_context(
+        rule=DeclarationOriginPsrRule(
+            agreement_slug="eu_korea",
+            agreement_name="EU-Korea FTA",
+            hs_range="8501",
+            rule_text="CTH.",
+            source_citation="EU-Korea origin rules, row 8501",
+        ),
+        source_country="South Korea",
+        proof_type="origin declaration",
+    )
+    context.agreement_slug = "eu_korea"
+    context.agreement_name = "EU-Korea FTA"
+
+    result = await determine_declaration_origin_preference(
+        context,
+        content_repository=MetadataOnlyRepository(),
+    )
+
+    assert result.status == DeclarationOriginPreferenceStatus.MISSING_EVIDENCE
+    assert result.preference_eligible is None
+    assert result.origin_evidence_pack is not None
+    assert result.origin_evidence_pack.readiness == "review_required"
+    assert "origin_corpus_coverage" in result.missing_evidence
+
+
 async def test_async_rule_provider_supplies_psr_when_context_has_no_rules() -> None:
     """Declaration origin can fetch PSRs through the async provider contract."""
 
