@@ -1,9 +1,12 @@
 """Focused tests for standardized source citation cards."""
 
+from collections.abc import Iterator
 from datetime import date, datetime
 
+import pytest
 from fasthtml.core import to_xml
 
+from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import ItemDetailPanel
 from app.pages.chat.fasthtml_routes import (
     ClassificationState,
@@ -14,6 +17,15 @@ from app.pages.shared.citations import (
     SourceCitationCard,
     render_source_citation_card,
 )
+
+
+@pytest.fixture(autouse=True)
+def _english_language() -> Iterator[None]:
+    """Render citation-card fixtures in English unless a test opts out."""
+
+    set_lang("en")
+    yield
+    set_lang("en")
 
 
 def test_source_citation_card_renders_standard_contract_fields() -> None:
@@ -181,8 +193,8 @@ def test_chat_states_render_standard_source_cards() -> None:
     ).lower()
 
     assert "source-citation-card" not in classification_html
-    assert "used 1 official taric document and 1 additional source." in classification_html
-    assert "view full legal sources" in classification_html
+    assert "sources: 1 taric, 1 citation" in classification_html
+    assert "view full legal sources" not in classification_html
 
     assert "source-citation-card" in origin_html
     assert "origin treaty" in origin_html

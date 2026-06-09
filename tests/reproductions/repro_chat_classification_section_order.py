@@ -92,10 +92,11 @@ def test_bulgarian_classification_sections_are_ordered_after_confidence(monkeypa
         "Класификационна йерархия",
         "Алтернативи разгледани",
         "ОТИ Решения",
-        "Източници и решения",
     ]
     positions = [html.index(label) for label in section_labels]
     assert positions == sorted(positions)
+    assert "Източници: 1 ОТИ, 1 TARIC" in html
+    assert "Източници и решения" not in html
 
     assert "Дървен материал и изделия от дървен материал; дървени въглища" in html
     assert "Wood and articles of wood; wood charcoal" in html
