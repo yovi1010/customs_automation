@@ -84,6 +84,7 @@ class ValuationSubStage(StrEnum):
     ASK_DEDUCTIONS = "ask_deductions"
     ASK_RELATIONSHIP = "ask_relationship"
     ASK_TRANSFER_PRICING = "ask_transfer_pricing"
+    ASK_ORIGIN_COUNTRY_CONFIRM = "ask_origin_country_confirm"
     ASK_ASSISTS_CHECK = "ask_assists_check"  # MVP-207: Art. 71(1)(b)(ii)
     ASK_ROYALTIES_CHECK = "ask_royalties_check"  # MVP-207: Art. 71(1)(c)
     ASK_RELATED_PARTY_CHECK = "ask_related_party_check"  # MVP-207: Art. 71(1)(a)
