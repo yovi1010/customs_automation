@@ -717,7 +717,8 @@ def test_ocr_text_panel_refreshes_document_evidence_after_edits():
     assert "/batch/document-evidence/preview" in html
     assert "refreshbatchdocumentevidence" in html
     assert "synchiddentext" in html
-    assert "&lt;table&gt;" in html
+    assert "ocr-text-hidden" in html
+    assert "vibe-ocr-source-drawer" not in html
 
 
 def test_confirmed_batch_context_includes_all_available_ocr_documents():

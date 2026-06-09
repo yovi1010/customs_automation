@@ -6,6 +6,7 @@ import pytest
 from fasthtml.core import to_xml
 from pydantic import ValidationError
 
+from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import ItemDetailPanel
 from customs_assistant.batch.models import ProcessedLineItem
 from customs_assistant.batch.taric_enrichment import (
@@ -137,6 +138,7 @@ async def test_missing_required_additional_code_blocks_declaration_enrichment() 
 
 
 def test_batch_ui_renders_taric_and_additional_codes_as_separate_fields() -> None:
+    set_lang("en")
     item = ProcessedLineItem(
         line_number=1,
         description="Threaded fasteners",

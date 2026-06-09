@@ -649,8 +649,8 @@ def test_ocr_summary_seller_buyer_use_textareas() -> None:
     assert "scrollbar-width: thin" in textarea_rule
 
 
-def test_ocr_raw_source_textarea_uses_code_editor_treatment() -> None:
-    """Raw OCR source should avoid spellcheck and read like a compact code editor."""
+def test_ocr_validation_panel_hides_source_drawer_but_preserves_text() -> None:
+    """OCR validation should focus on extracted fields while preserving submitted text."""
 
     set_lang("en")
     html = to_xml(
@@ -660,17 +660,13 @@ def test_ocr_raw_source_textarea_uses_code_editor_treatment() -> None:
             file_id=1,
         )
     )
-    css = (ROOT_DIR / "app" / "assets" / "custom.css").read_text(encoding="utf-8")
-    raw_textarea_rule = _css_rule(css, "#raw-view .extracted-text-area {")
 
-    raw_textarea = re.search(r"<textarea[^>]*id=\"ocr-text-raw\"[^>]*>", html)
-    assert raw_textarea is not None
-    assert 'spellcheck="false"' in raw_textarea.group(0)
-    assert "padding: 16px" in raw_textarea_rule
-    assert "JetBrains Mono" in raw_textarea_rule
-    assert "font-size: 12px" in raw_textarea_rule
-    assert "line-height: 1.5" in raw_textarea_rule
-    assert "resize: none" in raw_textarea_rule
+    assert "View OCR source" not in html
+    assert "vibe-ocr-source-drawer" not in html
+    assert "ocr-text-raw" not in html
+    assert "seg-btn" not in html
+    assert 'id="ocr-text-hidden"' in html
+    assert 'name="ocr_text"' in html
 
 
 def test_ocr_verify_css_enforces_workspace_compression() -> None:
@@ -732,11 +728,9 @@ def test_ocr_verify_interactions_preserve_state() -> None:
     assert "vibe-doc-evidence-origin-settings" not in evidence_html
     assert "vibe-doc-evidence-origin-settings" not in panel_html
     assert "verification-review-panels" in panel_html
-    assert "vibe-ocr-source-drawer" in panel_html
-    assert all(
-        'type="button"' in button
-        for button in re.findall(r'<button[^>]*class="seg-btn[^"]*"[^>]*>', panel_html)
-    )
+    assert "vibe-ocr-source-drawer" not in panel_html
+    assert "seg-btn" not in panel_html
+    assert 'name="ocr_text"' in panel_html
     assert "document.getElementById('vibe-verify-prev-btn')" not in main_source
     assert "prevBtn.setAttribute('data-target-id', prevOption.value)" not in main_source
     assert "nextBtn.setAttribute('data-target-id', nextOption.value)" not in main_source
@@ -1124,7 +1118,12 @@ def test_detail_panel_progressive_disclosure_and_display_sanitization() -> None:
         "currency": "CAD",
         "status": "success",
         "classification_confidence": "medium",
-        "missing_information": ["country_of_origin", "valuation_data"],
+        "missing_information": [
+            "partner_country",
+            "country_of_origin",
+            "country of origin is required for duty calculation",
+            "valuation_data",
+        ],
         "alternatives": [
             {
                 "code": "8704311000",
@@ -1143,12 +1142,42 @@ def test_detail_panel_progressive_disclosure_and_display_sanitization() -> None:
 
     assert "vibe-detail-review-reason-list" in panel_html
     assert "vibe-detail-review-reason-pill" in panel_html
-    assert "Country of origin" in panel_html
-    assert "Valuation data" in panel_html
+    decision_summary = panel_html.split('id="review-decision-summary"', 1)[1].split(
+        "vibe-detail-tab-nav",
+        1,
+    )[0]
+    reason_summary = decision_summary.split("Review Reasons", 1)[1].split("Origin", 1)[0]
+    assert "Missing Fields" not in decision_summary
+    assert "Country of origin is required for duty calculation" in reason_summary
+    assert reason_summary.count("Country of origin") == 1
+    assert "Partner country" not in reason_summary
+    assert "Valuation data" not in reason_summary
+    assert (
+        '<span class="vibe-detail-review-reason-pill">Country of origin is required for duty calculation</span>'
+        not in reason_summary
+    )
+    assert "vibe-detail-review-reason-detail" in reason_summary
+    assert "vibe-detail-review-reason-stack" in reason_summary
     assert "country_of_origin" not in panel_html
     assert "vibe-alt-reason-text" in panel_html
     assert "vibe-alt-show-more" in panel_html
     assert "Show more" in panel_html
+    assert "grid-template-columns: 140px minmax(0, 1fr)" in css
+    reason_list_rule = _css_rule(css, ".vibe-detail-review-reason-list")
+    reason_list_global_rule = _css_rule(
+        css, ".vibe-detail-global-summary .vibe-detail-review-reason-list"
+    )
+    reason_stack_rule = _css_rule(css, ".vibe-detail-review-reason-stack")
+    reason_detail_rule = _css_rule(css, ".vibe-detail-review-reason-detail")
+    reason_pill_rule = _css_rule(css, ".vibe-detail-review-reason-pill")
+    assert "gap: 8px !important;" in reason_list_rule
+    assert "gap: 8px !important;" in reason_list_global_rule
+    assert "width: 100% !important;" in reason_list_rule
+    assert "width: 100% !important;" in reason_list_global_rule
+    assert "width: 100% !important;" in reason_stack_rule
+    assert "color: #64748B !important;" in reason_detail_rule
+    assert "font-size: 12px !important;" in reason_detail_rule
+    assert "white-space: nowrap !important;" in reason_pill_rule
     assert "-webkit-line-clamp: 2 !important;" in css
     assert ".vibe-alt-reason-text.is-expanded" in css
 

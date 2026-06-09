@@ -4340,8 +4340,10 @@ button.vibe-collapsible-header {
     align-items: center !important;
     display: flex !important;
     flex-wrap: wrap !important;
-    gap: 4px !important;
-    justify-content: flex-end !important;
+    gap: 8px !important;
+    justify-content: flex-start !important;
+    min-width: 0 !important;
+    width: 100% !important;
 }
 
 .vibe-detail-tab-nav {
@@ -4534,10 +4536,29 @@ button.vibe-collapsible-header {
     border-bottom: 0 !important;
 }
 
+.vibe-detail-kv-row.vibe-detail-kv-row-stack {
+    align-items: flex-start !important;
+    display: block !important;
+}
+
+.vibe-detail-kv-row.vibe-detail-kv-row-stack .vibe-detail-summary-value {
+    display: block !important;
+    margin-left: 0 !important;
+    margin-top: 4px !important;
+    max-width: 100% !important;
+    text-align: left !important;
+    white-space: normal !important;
+}
+
 .vibe-batch-detail-panel .vibe-detail-kv-row .vibe-detail-summary-value {
     flex: 1 1 auto !important;
     margin-left: auto !important;
     text-align: right !important;
+}
+
+.vibe-batch-detail-panel .vibe-detail-kv-row.vibe-detail-kv-row-stack .vibe-detail-summary-value {
+    margin-left: 0 !important;
+    text-align: left !important;
 }
 
 .vibe-domain-override-title {
@@ -5128,6 +5149,76 @@ button.vibe-approve-selected-btn {
     height: 100% !important;
     background: #2563EB !important;
     border-radius: 6px !important;
+}
+
+.vibe-review-progress-panel {
+    background: #FFFFFF !important;
+    border-bottom: 1px solid #E2E8F0 !important;
+    padding: 16px 24px !important;
+}
+
+.vibe-review-progress-copy {
+    align-items: center !important;
+    display: flex !important;
+    gap: 16px !important;
+    justify-content: center !important;
+    margin-bottom: 8px !important;
+    min-height: 24px !important;
+    text-align: center !important;
+}
+
+.vibe-review-progress-text {
+    color: #0F172A !important;
+    font-size: 16px !important;
+    font-weight: 700 !important;
+    line-height: 1.4 !important;
+}
+
+.vibe-review-progress-percent {
+    color: #64748B !important;
+    font-family: "JetBrains Mono", "SF Mono", ui-monospace, monospace !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+}
+
+.vibe-review-progress-track {
+    background: #E2E8F0 !important;
+    border-radius: 6px !important;
+    height: 8px !important;
+    overflow: hidden !important;
+    width: 100% !important;
+}
+
+.vibe-review-progress-fill {
+    background: #2563EB !important;
+    border-radius: 6px !important;
+    display: block !important;
+    height: 100% !important;
+    min-width: 16px !important;
+    transition: width 0.3s ease !important;
+}
+
+.batch-review-cell-skeleton {
+    animation: vibe-skeleton-shimmer 1.4s ease-in-out infinite !important;
+    background: linear-gradient(90deg, #E2E8F0 0%, #F8FAFC 50%, #E2E8F0 100%) !important;
+    background-size: 200% 100% !important;
+    border-radius: 6px !important;
+    display: inline-block !important;
+    height: 12px !important;
+    max-width: 100% !important;
+    vertical-align: middle !important;
+}
+
+.batch-review-cell-skeleton.w-code {
+    width: 88px !important;
+}
+
+.batch-review-cell-skeleton.w-origin {
+    width: 40px !important;
+}
+
+.batch-review-cell-skeleton.w-money {
+    width: 96px !important;
 }
 
 .vibe-batch-progress-fill.animated {
@@ -7156,6 +7247,60 @@ button.vibe-approve-selected-btn {
     outline-offset: 0 !important;
 }
 
+.vibe-doc-summary-optional-drawer {
+    background: #F8FAFC !important;
+    margin-top: 8px !important;
+}
+
+.vibe-doc-summary-optional-summary {
+    align-items: center !important;
+    color: #64748B !important;
+    cursor: pointer !important;
+    display: flex !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    gap: 8px !important;
+    justify-content: flex-start !important;
+    line-height: 1.4 !important;
+    list-style: none !important;
+    min-height: 48px !important;
+    padding: 8px 16px !important;
+}
+
+.vibe-doc-summary-optional-summary::marker,
+.vibe-doc-summary-optional-summary::-webkit-details-marker {
+    content: "" !important;
+    display: none !important;
+}
+
+.vibe-doc-summary-optional-info {
+    color: #94A3B8 !important;
+    display: inline-flex !important;
+    font-size: 13px !important;
+    margin-left: 2px !important;
+}
+
+.vibe-doc-summary-optional-summary .bi-chevron-right {
+    color: #2563EB !important;
+    font-size: 12px !important;
+    transition: transform 0.15s ease !important;
+}
+
+.vibe-doc-summary-optional-drawer[open] .vibe-doc-summary-optional-summary .bi-chevron-right {
+    transform: rotate(90deg) !important;
+}
+
+.vibe-doc-summary-optional-drawer .vibe-doc-summary-grid {
+    padding: 0 16px 16px !important;
+}
+
+.vibe-doc-summary-optional-empty {
+    color: #64748B !important;
+    font-size: 13px !important;
+    line-height: 1.5 !important;
+    padding: 8px 0 0 !important;
+}
+
 .vibe-doc-line-grid {
     background: #FFFFFF !important;
     border: 1px solid #E2E8F0 !important;
@@ -7858,7 +8003,7 @@ button.vibe-approve-selected-btn {
 
 .vibe-ocr-warning-accordion {
     background: #FEF9C3 !important;
-    border: 1px solid #FDE68A !important;
+    border: 1px solid #FDE047 !important;
     color: #854D0E !important;
     border-radius: 6px !important;
     margin-top: 12px !important;
@@ -7876,6 +8021,7 @@ button.vibe-approve-selected-btn {
     display: flex !important;
     font-size: 12px !important;
     font-weight: 600 !important;
+    gap: 8px !important;
     list-style: none !important;
 }
 
@@ -7959,7 +8105,7 @@ button.vibe-approve-selected-btn {
 
 .vibe-detail-summary-grid {
     display: grid !important;
-    grid-template-columns: max-content minmax(0, 1fr) !important;
+    grid-template-columns: 140px minmax(0, 1fr) !important;
     align-items: flex-start !important;
     column-gap: 16px !important;
     row-gap: 8px !important;
@@ -7982,7 +8128,7 @@ button.vibe-approve-selected-btn {
     color: #0F172A !important;
     font-weight: 400 !important;
     line-height: 1.4 !important;
-    text-align: right !important;
+    text-align: left !important;
     min-width: 0 !important;
     overflow-wrap: anywhere !important;
 }
@@ -8033,12 +8179,31 @@ button.vibe-approve-selected-btn {
 }
 
 .vibe-detail-review-reason-list {
-    align-items: flex-end !important;
+    align-items: center !important;
     display: flex !important;
     flex-wrap: wrap !important;
-    gap: 4px !important;
-    justify-content: flex-end !important;
+    gap: 8px !important;
+    justify-content: flex-start !important;
     min-width: 0 !important;
+    width: 100% !important;
+}
+
+.vibe-detail-review-reason-stack {
+    align-items: flex-start !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 4px !important;
+    min-width: 0 !important;
+    width: 100% !important;
+}
+
+.vibe-detail-review-reason-detail {
+    color: #64748B !important;
+    font-size: 12px !important;
+    font-weight: 400 !important;
+    line-height: 1.5 !important;
+    max-width: 100% !important;
+    overflow-wrap: anywhere !important;
 }
 
 .vibe-detail-review-reason-pill {
@@ -8051,6 +8216,7 @@ button.vibe-approve-selected-btn {
     font-weight: 500 !important;
     line-height: 1.3 !important;
     padding: 2px 8px !important;
+    white-space: nowrap !important;
 }
 
 .vibe-review-field {
@@ -8103,6 +8269,50 @@ button.vibe-approve-selected-btn {
 .vibe-confidence-markdown-text strong {
     color: #0F172A !important;
     font-weight: 700 !important;
+}
+
+.vibe-legal-context-heading {
+    color: #64748B !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    line-height: 1.4 !important;
+    text-transform: uppercase !important;
+}
+
+.vibe-legal-context-list {
+    color: #334155 !important;
+    font-size: 14px !important;
+    line-height: 1.6 !important;
+    margin: 8px 0 0 !important;
+    padding-left: 18px !important;
+}
+
+.vibe-legal-context-list li {
+    color: #334155 !important;
+    margin-bottom: 4px !important;
+}
+
+.vibe-legal-context-list.is-collapsed {
+    display: -webkit-box !important;
+    -webkit-box-orient: vertical !important;
+    -webkit-line-clamp: 5 !important;
+    overflow: hidden !important;
+}
+
+.vibe-legal-context-list.is-expanded {
+    display: block !important;
+    -webkit-line-clamp: unset !important;
+}
+
+.vibe-legal-context-toggle {
+    background: transparent !important;
+    border: 0 !important;
+    color: #2563EB !important;
+    cursor: pointer !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    margin-top: 4px !important;
+    padding: 0 !important;
 }
 
 .vibe-gir-reasoning-block {
