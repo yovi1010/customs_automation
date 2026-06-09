@@ -1182,6 +1182,12 @@ class TARICClassifier:
         if not selected_code:
             return True
         candidate_code = cls._evidence_code(evidence)
+        if not cls._bti_code_related_to_selected(
+            selected_code,
+            candidate_code,
+            min_match_digits=8,
+        ):
+            return False
         if cls._codes_compatible(selected_code, candidate_code):
             return True
         return not cls._is_distinguishable_same_heading_part(
@@ -1189,6 +1195,35 @@ class TARICClassifier:
             candidate_code,
             evidence,
         )
+
+    @classmethod
+    def _bti_code_related_to_selected(
+        cls,
+        selected_code: str,
+        candidate_code: str,
+        *,
+        min_match_digits: int = 8,
+    ) -> bool:
+        """Return whether BTI evidence is related to the selected final code.
+
+        Args:
+            selected_code: Final selected HS/CN/TARIC code digits.
+            candidate_code: BTI evidence code digits.
+            min_match_digits: Minimum comparable specificity required.
+
+        Returns:
+            True when the evidence matches the selected code at CN/TARIC
+            specificity and can therefore drive a conflict warning.
+
+        Raises:
+            None.
+        """
+
+        selected_digits = cls._digits(selected_code)
+        candidate_digits = cls._digits(candidate_code)
+        if len(selected_digits) < min_match_digits or len(candidate_digits) < min_match_digits:
+            return False
+        return selected_digits[:min_match_digits] == candidate_digits[:min_match_digits]
 
     @classmethod
     def _is_distinguishable_same_heading_part(

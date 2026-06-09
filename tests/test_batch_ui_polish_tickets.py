@@ -1182,6 +1182,53 @@ def test_detail_panel_progressive_disclosure_and_display_sanitization() -> None:
     assert ".vibe-alt-reason-text.is-expanded" in css
 
 
+def test_decision_summary_hides_and_localizes_machine_blockers() -> None:
+    """Decision Summary details should hide raw status codes and localize blockers."""
+
+    item_data = {
+        "line_number": 1,
+        "description": "Ford Fusion 2017 accidented vehicle",
+        "taric_code": "8703249090",
+        "origin_country": "",
+        "invoice_value": 2100.0,
+        "currency": "CAD",
+        "status": "success",
+        "classification_confidence": "medium",
+        "missing_information": [
+            "origin evidence",
+            "country of origin is required for duty calculation",
+            (
+                "REQUIRES_MORE_INFO: The valuation flow still needs explicit "
+                "incoterm_named_place before a filing-ready customs value can "
+                "be calculated."
+            ),
+            "confirmed duty rate is required before landed cost is final",
+        ],
+    }
+
+    set_lang("en")
+    en_html = to_xml(ItemDetailPanel("machine-blocker-copy", 0, item_data))
+    en_summary = en_html.split('id="review-decision-summary"', 1)[1].split(
+        "vibe-detail-tab-nav",
+        1,
+    )[0]
+    assert "REQUIRES_MORE_INFO" not in en_summary
+    assert "The valuation flow still needs" not in en_summary
+    assert batch_routes.t("batch.valuation_incoterm_required_for_customs_value") in en_summary
+    assert batch_routes.t("batch.duty_rate_required_before_landed_cost_final") in en_summary
+
+    set_lang("bg")
+    bg_html = to_xml(ItemDetailPanel("machine-blocker-copy-bg", 0, item_data))
+    bg_summary = bg_html.split('id="review-decision-summary"', 1)[1].split(
+        "vibe-detail-tab-nav",
+        1,
+    )[0]
+    assert "REQUIRES_MORE_INFO" not in bg_summary
+    assert "The valuation flow still needs" not in bg_summary
+    assert batch_routes.t("batch.valuation_incoterm_required_for_customs_value") in bg_summary
+    assert batch_routes.t("batch.duty_rate_required_before_landed_cost_final") in bg_summary
+
+
 def test_provisional_valuation_inputs_have_persistent_labels() -> None:
     """Provisional valuation form should not rely on placeholders for meaning."""
 

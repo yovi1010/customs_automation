@@ -165,7 +165,7 @@ async def test_conflicting_persuasive_btis_create_review_warning_and_downgrade()
     bti_engine = MagicMock()
     bti_engine.search_by_product.return_value = [
         _bti("DE-A", "3926909790", "plastic toy-like article"),
-        _bti("FR-B", "9503007001", "plastic toy article for children"),
+        _bti("FR-B", "3926909791", "plastic toy-like article with a different TARIC split"),
     ]
     bti_engine.search_by_code.return_value = []
     bti_engine.corpus_version.return_value = "bti-fixture-v2"
@@ -189,7 +189,54 @@ async def test_conflicting_persuasive_btis_create_review_warning_and_downgrade()
     assert result.requires_final_confirmation
     assert result.classification_warnings[0].warning_type == "conflicting_bti"
     assert "3926909790" in result.classification_warnings[0].affected_codes
-    assert "9503007001" in result.classification_warnings[0].affected_codes
+    assert "3926909791" in result.classification_warnings[0].affected_codes
+
+
+def test_unrelated_bti_candidate_codes_do_not_create_conflict_warning() -> None:
+    """Different-code BTIs outside the selected CN code should not downgrade chat results."""
+
+    classifier = TARICClassifier(llm_provider=MagicMock())
+    result = ClassificationResult(
+        taric_code="8507600090",
+        taric_code_formatted="8507.60.00.90",
+        description="Lithium-ion accumulators",
+        confidence=ConfidenceLevel.HIGH,
+        reasoning="Heading 8507 covers lithium-ion accumulators.",
+        pre_classification_evidence=[
+            PreClassificationEvidence(
+                candidate_code="8507600090",
+                source_type="bti",
+                source_reference="BATTERY-BTI",
+                product_similarity_summary="Matched product terms: lithium, battery.",
+                product_overlap_terms=["lithium", "battery"],
+                product_overlap_score=0.8,
+                legal_status="persuasive_only",
+                reason_may_apply="Similar lithium battery goods.",
+                reason_may_not_apply="Third-party BTI.",
+                match_quality="strong",
+                bti_decision=_bti("BATTERY-BTI", "8507600090", "Lithium-ion battery pack"),
+            ),
+            PreClassificationEvidence(
+                candidate_code="85444290",
+                source_type="bti",
+                source_reference="CABLE-BTI",
+                product_similarity_summary="Matched product terms: lithium, battery.",
+                product_overlap_terms=["lithium", "battery"],
+                product_overlap_score=0.8,
+                legal_status="persuasive_only",
+                reason_may_apply="Shares battery terms.",
+                reason_may_not_apply="Cable assembly, not an accumulator.",
+                match_quality="strong",
+                bti_decision=_bti("CABLE-BTI", "85444290", "Cable with battery connector"),
+            ),
+        ],
+    )
+
+    classifier._apply_precedent_conflict_warnings(result, language="en")
+
+    assert result.confidence == ConfidenceLevel.HIGH
+    assert not result.requires_final_confirmation
+    assert result.classification_warnings == []
 
 
 @pytest.mark.asyncio

@@ -551,6 +551,8 @@
         "partner_country": "Partner country",
         "country_of_origin": "Country of origin",
         "origin_required_for_duty": "Country of origin is required for duty calculation",
+        "valuation_incoterm_required_for_customs_value": "Incoterm named place is required before the customs value can be finalized.",
+        "duty_rate_required_before_landed_cost_final": "Confirmed duty rate is required before landed cost is final.",
         "valuation_data_label": "Valuation data",
         "commercial_invoice_value_label": "Commercial invoice value",
         "invoice_value_label": "Invoice value",

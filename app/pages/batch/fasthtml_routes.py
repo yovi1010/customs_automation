@@ -210,6 +210,10 @@ def _review_value_text(value: object) -> str:
 
 
 _SNAKE_CASE_DISPLAY_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
+_MACHINE_STATUS_PREFIX_RE = re.compile(
+    r"^\s*(?:REQUIRES_MORE_INFO|BLOCKED|AWAITING_DATA)\s*:\s*",
+    re.IGNORECASE,
+)
 _REVIEW_LABEL_TRANSLATION_KEYS: dict[str, str] = {
     "additional taric code": "batch.additional_taric_code_label",
     "additional taric codes": "batch.additional_taric_codes_label",
@@ -230,6 +234,36 @@ _REVIEW_LABEL_TRANSLATION_KEYS: dict[str, str] = {
 }
 
 
+def _strip_machine_status_prefix(value: str) -> str:
+    """Return display copy without leading internal status labels."""
+
+    return _MACHINE_STATUS_PREFIX_RE.sub("", value).strip()
+
+
+def _review_copy_translation_key(value: str) -> str | None:
+    """Return a translation key for common reviewer-facing blocker details."""
+
+    lookup_key = _review_label_lookup_key(value)
+    exact_key = _REVIEW_LABEL_TRANSLATION_KEYS.get(lookup_key)
+    if exact_key:
+        return exact_key
+    if (
+        "valuation flow still needs explicit" in lookup_key
+        and (
+            "incoterm named place" in lookup_key
+            or "incoterm named destination" in lookup_key
+            or "destination port or place" in lookup_key
+        )
+        and "customs value" in lookup_key
+    ):
+        return "batch.valuation_incoterm_required_for_customs_value"
+    if "confirmed duty rate" in lookup_key and "landed cost" in lookup_key:
+        return "batch.duty_rate_required_before_landed_cost_final"
+    if "country of origin" in lookup_key and "duty calculation" in lookup_key:
+        return "batch.origin_required_for_duty"
+    return None
+
+
 def _review_label_lookup_key(value: str) -> str:
     """Return a normalized key for reviewer-facing label translation."""
 
@@ -239,16 +273,16 @@ def _review_label_lookup_key(value: str) -> str:
 def _humanize_snake_case_display(value: object) -> str:
     """Return reviewer-facing copy with raw snake_case tokens cleaned up."""
 
-    text = _review_value_text(value)
+    text = _strip_machine_status_prefix(_review_value_text(value))
     if not text:
         return ""
-    exact_key = _REVIEW_LABEL_TRANSLATION_KEYS.get(_review_label_lookup_key(text))
-    if exact_key:
-        return t(exact_key)
+    translation_key = _review_copy_translation_key(text)
+    if translation_key:
+        return t(translation_key)
 
     def _replace(match: re.Match[str]) -> str:
         words = match.group(0).replace("_", " ").lower()
-        translated_key = _REVIEW_LABEL_TRANSLATION_KEYS.get(_review_label_lookup_key(words))
+        translated_key = _review_copy_translation_key(words)
         if translated_key:
             return t(translated_key)
         return words[:1].upper() + words[1:]

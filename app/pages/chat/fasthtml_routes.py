@@ -117,6 +117,81 @@ def format_taric_code(value: object) -> str:
     return ".".join(group for group in groups if group) + suffix
 
 
+def _normalized_bti_code_digits(value: object) -> str:
+    """Return visible BTI/TARIC digits capped at TARIC code length.
+
+    Args:
+        value: Raw TARIC, CN, or masked eBTI nomenclature code.
+
+    Returns:
+        Up to ten visible digits, preserving masked BTI specificity.
+
+    Raises:
+        None.
+    """
+
+    text = str(value or "").strip().replace(" ", "").replace(".", "")
+    masked_match = re.match(r"^(\d{4,10})\*+", text)
+    if masked_match:
+        return masked_match.group(1)
+    return "".join(character for character in text if character.isdigit())[:10]
+
+
+def _bti_code_matches_selected(
+    selected_code: object,
+    candidate_code: object,
+    *,
+    min_match_digits: int = 8,
+) -> bool:
+    """Return whether a BTI code is display-compatible with the selected code.
+
+    Args:
+        selected_code: Final selected HS/CN/TARIC code.
+        candidate_code: BTI nomenclature code being considered for display.
+        min_match_digits: Minimum comparable specificity required.
+
+    Returns:
+        True when the codes match at the available CN/TARIC specificity.
+
+    Raises:
+        None.
+    """
+
+    target = _normalized_bti_code_digits(selected_code)
+    candidate = _normalized_bti_code_digits(candidate_code)
+    comparison_length = min(len(target), len(candidate), 10)
+    if comparison_length < min_match_digits:
+        return False
+    return target[:comparison_length] == candidate[:comparison_length]
+
+
+def _bti_code_related_to_selected(
+    selected_code: object,
+    candidate_code: object,
+    *,
+    min_match_digits: int = 8,
+) -> bool:
+    """Return whether a BTI code shares CN-level ancestry with the selected code.
+
+    Args:
+        selected_code: Final selected HS/CN/TARIC code.
+        candidate_code: BTI nomenclature or affected warning code.
+        min_match_digits: Prefix length used to define relatedness.
+
+    Returns:
+        True when both codes are specific enough and share the prefix.
+
+    Raises:
+        None.
+    """
+
+    target = _normalized_bti_code_digits(selected_code)
+    candidate = _normalized_bti_code_digits(candidate_code)
+    if len(target) < min_match_digits or len(candidate) < min_match_digits:
+        return False
+    return target[:min_match_digits] == candidate[:min_match_digits]
+
+
 def _render_inline_markdown(text: str) -> str:
     """Render inline markdown while escaping raw HTML."""
 
@@ -2137,11 +2212,32 @@ def _parse_iso_date(value):
     return None
 
 
-def _active_bti_references(refs):
-    active_refs = []
+def _active_bti_references(
+    refs: object,
+    selected_code: object | None = None,
+) -> list[Mapping[str, object]]:
+    """Return active BTIs compatible with the selected final TARIC code.
+
+    Args:
+        refs: Serialized BTI references attached to the classification result.
+        selected_code: Final selected HS/CN/TARIC code.
+
+    Returns:
+        Active BTI references, optionally filtered to the selected code.
+
+    Raises:
+        None.
+    """
+
+    active_refs: list[Mapping[str, object]] = []
     today = date.today()
     for ref in _as_list(refs):
         ref_data = _as_dict(ref) or {}
+        if selected_code and not _bti_code_matches_selected(
+            selected_code,
+            ref_data.get("nomenclature_code"),
+        ):
+            continue
         binding_status = (_present_text(ref_data.get("binding_status")) or "").strip().lower()
         source_status = (_present_text(ref_data.get("status")) or "").strip().lower()
         if binding_status == "expired" or source_status in BTI_INACTIVE_STATUSES:
@@ -2299,14 +2395,18 @@ def _render_classification_warning_panel(classification):
     )
 
 
-def _classification_warning_messages(classification):
+def _classification_warning_messages(classification: object) -> list[str]:
     """Return readable classification warning messages."""
+    classification_data = _as_dict(classification) or {}
+    selected_code = classification_data.get("taric_code") or classification_data.get("taric_code_formatted")
     warnings = [
-        _as_dict(warning) or {} for warning in _as_list((_as_dict(classification) or {}).get("classification_warnings"))
+        _as_dict(warning) or {} for warning in _as_list(classification_data.get("classification_warnings"))
     ]
     messages = []
     for warning in warnings:
         message = _present_text(warning.get("message"))
+        if _is_out_of_scope_bti_conflict_warning(warning, selected_code, message):
+            continue
         if message:
             source_refs = [
                 ref
@@ -2319,6 +2419,46 @@ def _classification_warning_messages(classification):
                     message = f"{message} {_ui_text('source_references', 'Source references')}: {refs}."
             messages.append(message)
     return messages
+
+
+def _is_out_of_scope_bti_conflict_warning(
+    warning: Mapping[str, object],
+    selected_code: object,
+    message: object,
+) -> bool:
+    """Return whether a BTI conflict warning should be hidden in chat.
+
+    Args:
+        warning: Serialized classification warning.
+        selected_code: Final selected HS/CN/TARIC code.
+        message: User-facing warning message.
+
+    Returns:
+        True when the warning only concerns BTI codes outside the final code.
+
+    Raises:
+        None.
+    """
+
+    warning_type = (_present_text(warning.get("warning_type")) or "").strip().lower()
+    is_bti_conflict = warning_type == "conflicting_bti" or _warning_message_contains_default_bti_conflict(message)
+    if not is_bti_conflict or not selected_code:
+        return False
+
+    affected_codes = [
+        code
+        for code in (_present_text(code) for code in _as_list(warning.get("affected_codes")))
+        if code
+    ]
+    if not affected_codes:
+        return False
+
+    related_codes = [
+        _normalized_bti_code_digits(code)
+        for code in affected_codes
+        if _bti_code_related_to_selected(selected_code, code)
+    ]
+    return len(set(related_codes)) < 2
 
 
 def _warning_message_contains_default_bti_conflict(message):
@@ -2335,8 +2475,12 @@ def _render_confidence_alert(classification, confidence_label):
     if confidence_label not in {"MEDIUM", "LOW"}:
         return None
 
+    classification_data = _as_dict(classification) or {}
+    raw_warnings = _as_list(classification_data.get("classification_warnings"))
     messages = _classification_warning_messages(classification)
     body_messages = list(messages)
+    if not body_messages and raw_warnings:
+        return None
     if not body_messages:
         body_messages = [
             _ui_text(
@@ -3094,13 +3238,12 @@ def _render_classification_source_meta(data: object, classification: object):
 
     taric = c.get("taric_code_formatted") or c.get("taric_code")
     legal_notes = [str(note) for note in _as_list(c.get("legal_notes_used")) if note]
-    bti_refs = _active_bti_references(c.get("bti_references"))
+    bti_refs = _active_bti_references(c.get("bti_references"), taric)
     pre_evidence = _as_list(c.get("pre_classification_evidence"))
-    pre_bti_candidates = _pre_classification_bti_candidates(pre_evidence)
     ecj_rulings = _displayable_ecj_rulings(page_data.get("ecj_rulings") or c.get("ecj_rulings"))
     citation_count = sum(len(_as_list(c.get(source_key))) for source_key in ("citations", "sources"))
     taric_document_count = int(bool(_present_text(taric))) + int(bool(legal_notes))
-    bti_count = len(bti_refs) + len(pre_bti_candidates)
+    bti_count = len(bti_refs)
     precedent_count = len(ecj_rulings)
     retrieval_count = len(pre_evidence)
 
@@ -4206,10 +4349,9 @@ def FeedbackWidget(decision_id: str, decision_type: str):
 def ClassificationState(data, include_header: bool = True):
     c = data.get("classification", {})
     ecj_rulings = _displayable_ecj_rulings(data.get("ecj_rulings", []))
-    bti_refs = _active_bti_references(c.get("bti_references", []))
-    pre_bti_candidates = _pre_classification_bti_candidates(c.get("pre_classification_evidence", []))
 
     raw_taric = c.get("taric_code_formatted") or c.get("taric_code", "N/A")
+    bti_refs = _active_bti_references(c.get("bti_references", []), raw_taric)
     taric = format_taric_code(raw_taric) or "N/A"
     desc = _ui_multiline_text(c.get("description", "N/A")) or "N/A"
     reasoning = c.get("reasoning", "")
@@ -4401,84 +4543,6 @@ def ClassificationState(data, include_header: bool = True):
                 "acc-bti",
                 icon=NotStr(
                     '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg>'
-                ),
-            )
-        )
-
-    if pre_bti_candidates:
-        pre_bti_content = Div(
-            *[
-                Div(
-                    A(
-                        r.get("bti_reference"),
-                        href=get_bti_url(r.get("bti_reference")) or "#",
-                        target="_blank",
-                        rel="noopener",
-                        cls="vibe-bti-link",
-                    )
-                    if r.get("bti_reference")
-                    else Span(_ui_text("bti_decision", "BTI decision"), cls="vibe-bti-link"),
-                    Div(
-                        Div(
-                            Span(_ui_text("country", "Country"), cls="vibe-evidence-meta-label"),
-                            Span(
-                                f"{r.get('issuing_country', 'N/A')}",
-                                cls="vibe-evidence-meta-value",
-                            ),
-                            cls="vibe-evidence-meta-row",
-                        )
-                        if r.get("issuing_country")
-                        else None,
-                        Div(
-                            Span(_ui_text("code", "Code"), cls="vibe-evidence-meta-label"),
-                            Span(
-                                format_taric_code(r.get("nomenclature_code", "")),
-                                cls="vibe-evidence-meta-value vibe-taric-inline-code",
-                            ),
-                            cls="vibe-evidence-meta-row",
-                        ),
-                        cls="vibe-evidence-meta-strip",
-                    ),
-                    Span(
-                        _bti_legal_status_label(r.get("binding_status")),
-                        style=f"{_bti_status_style(r.get('binding_status'))}",
-                        cls="vibe-bti-status-badge",
-                    ),
-                    P(
-                        _localized_source_excerpt(r.get("description_of_goods", "")[:200]),
-                        cls="vibe-evidence-body",
-                    )
-                    if r.get("description_of_goods")
-                    else None,
-                    P(
-                        Strong(_ui_text("justification", "Justification: ")),
-                        _localized_source_excerpt(r.get("classification_justification", "N/A")[:300]),
-                        cls="vibe-bti-justification",
-                    )
-                    if r.get("classification_justification")
-                    else None,
-                    P(
-                        _localized_source_excerpt(r.get("distinguishing_note", "")[:240]),
-                        cls="vibe-bti-disclaimer",
-                    )
-                    if r.get("distinguishing_note")
-                    else None,
-                    cls="vibe-evidence-card-lite vibe-bti-card",
-                )
-                for r in pre_bti_candidates
-            ],
-            cls="vibe-evidence-list",
-        )
-        bti_accordions.append(
-            Accordion(
-                (
-                    f"{_ui_text('pre_classification_bti_candidates', 'Pre-classification BTI candidates')} "
-                    f"— {len(pre_bti_candidates)}"
-                ),
-                pre_bti_content,
-                "acc-pre-bti",
-                icon=NotStr(
-                    '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>'
                 ),
             )
         )

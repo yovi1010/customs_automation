@@ -308,6 +308,85 @@ def test_chat_classification_state_filters_cached_low_ecj_and_inactive_bti() -> 
     assert "c-low/24" not in html
 
 
+def test_chat_classification_state_hides_preclassification_and_unrelated_bti() -> None:
+    """Chat rendering only shows active BTIs compatible with the selected TARIC code."""
+
+    previous_lang = get_lang()
+    try:
+        set_lang("en")
+        html = to_xml(
+            ClassificationState(
+                {
+                    "classification": {
+                        "taric_code": "8507600090",
+                        "taric_code_formatted": "8507.60.00.90",
+                        "description": "Lithium-ion accumulators",
+                        "confidence": "medium",
+                        "reasoning": "GIR 1; heading 8507 covers accumulators.",
+                        "classification_warnings": [
+                            {
+                                "warning_type": "conflicting_bti",
+                                "message": (
+                                    "Similar BTI precedents point to different candidate codes "
+                                    "(8507600090, 85444290). Manual review or an own BTI "
+                                    "application is recommended."
+                                ),
+                                "affected_codes": ["8507600090", "85444290"],
+                                "source_references": ["PRE-A", "PRE-B"],
+                            }
+                        ],
+                        "bti_references": [
+                            {
+                                "bti_reference": "FINAL-A",
+                                "issuing_country": "DE",
+                                "nomenclature_code": "8507600090",
+                                "description_of_goods": "Lithium-ion accumulator.",
+                                "classification_justification": "GIR 1 and GIR 6.",
+                                "status": "VALID",
+                                "binding_status": "persuasive_only",
+                            },
+                            {
+                                "bti_reference": "UNRELATED",
+                                "issuing_country": "FR",
+                                "nomenclature_code": "85444290",
+                                "description_of_goods": "Cable fitted with connectors.",
+                                "classification_justification": "GIR 1 and GIR 6.",
+                                "status": "VALID",
+                                "binding_status": "persuasive_only",
+                            },
+                        ],
+                        "pre_classification_evidence": [
+                            {
+                                "candidate_code": "8507600090",
+                                "source_type": "bti",
+                                "source_reference": "PRE-A",
+                                "product_similarity_summary": "Lithium-ion battery precedent.",
+                                "legal_status": "persuasive_only",
+                            },
+                            {
+                                "candidate_code": "85444290",
+                                "source_type": "bti",
+                                "source_reference": "PRE-B",
+                                "product_similarity_summary": "Cable with battery pack.",
+                                "legal_status": "persuasive_only",
+                            },
+                        ],
+                    },
+                }
+            )
+        )
+    finally:
+        set_lang(previous_lang)
+
+    html = html.lower()
+    assert "final-a" in html
+    assert "unrelated" not in html
+    assert "pre-classification bti candidates" not in html
+    assert "pre-a" not in html
+    assert "pre-b" not in html
+    assert "similar bti precedents point to different candidate codes" not in html
+
+
 def test_chat_bti_references_link_to_ebti_consultation_in_ui_language() -> None:
     """Displayed BTI references link to the official EBTI consultation page."""
 

@@ -1,4 +1,4 @@
-"""Reproduce BTI warning scope mismatch in chat classification UI."""
+"""Reproduce BTI warning and display scope in chat classification UI."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from app.pages.chat.fasthtml_routes import ClassificationState
 
 
 def render_fixture() -> str:
-    """Render a classification with conflicting pre-BTI and final-code BTIs."""
+    """Render a classification with final-code and pre-classification BTIs."""
 
     previous_lang = get_lang()
     try:
@@ -89,15 +89,15 @@ def render_fixture() -> str:
 
 
 def main() -> None:
-    """Assert warning and BTI sections do not blur evidence scopes."""
+    """Assert chat does not blur final-code BTIs with candidate-search evidence."""
 
     html = render_fixture().lower()
 
-    assert html.count("similar bti precedents point to different candidate codes") == 1
-    assert "final-code bti decisions" in html
-    assert "pre-classification bti candidates" in html
-    assert "pre-a" in html
-    assert "pre-b" in html
+    assert "similar bti precedents point to different candidate codes" not in html
+    assert "bti decision(s)" in html
+    assert "pre-classification bti candidates" not in html
+    assert "pre-a" not in html
+    assert "pre-b" not in html
     assert "final-a" in html
 
 
