@@ -6987,7 +6987,15 @@ def UploadZone():
         ),
         cls="upload-zone w-100 mb-0",
         style="cursor: pointer;",
-        ondrop="event.preventDefault(); const files = event.dataTransfer.files; const input = document.getElementById('file-input'); input.files = files; input.dispatchEvent(new Event('change'));",
+        ondrop="""
+            event.preventDefault();
+            this.classList.remove('dragover');
+            const files = event.dataTransfer.files;
+            if (!files.length) { return; }
+            const input = document.getElementById('file-input');
+            input.files = files;
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+        """,
         ondragover="event.preventDefault(); this.classList.add('dragover');",
         ondragleave="event.preventDefault(); this.classList.remove('dragover');",
         onclick="event.stopPropagation(); document.getElementById('file-input').click()",

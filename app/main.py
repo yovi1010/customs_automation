@@ -35,6 +35,7 @@ if not _SESSION_SECRET:
 import asyncio
 import base64
 import datetime
+import hashlib
 import io
 import json
 import uuid
@@ -2618,6 +2619,65 @@ def _batch_row_value(row: object, key: str, default: object = None) -> object:
     return getattr(row, key, default)
 
 
+def _batch_upload_key(filename: str, checksum_sha256: str) -> tuple[str, str] | None:
+    """Return a stable duplicate-detection key for an uploaded file.
+
+    Args:
+        filename: Uploaded file name after browser or validation handling.
+        checksum_sha256: SHA-256 checksum of the uploaded bytes.
+
+    Returns:
+        Normalized filename/checksum tuple, or None when either value is empty.
+    """
+
+    normalized_filename = filename.strip().casefold()
+    normalized_checksum = checksum_sha256.strip().lower()
+    if not normalized_filename or not normalized_checksum:
+        return None
+    return normalized_filename, normalized_checksum
+
+
+def _content_checksum(content: object) -> str:
+    """Return a SHA-256 checksum for byte-like content when available.
+
+    Args:
+        content: Stored file content from FastLite or a test double.
+
+    Returns:
+        SHA-256 hex digest, or an empty string when the content is not byte-like.
+    """
+
+    if isinstance(content, bytes):
+        return hashlib.sha256(content).hexdigest()
+    if isinstance(content, bytearray):
+        return hashlib.sha256(bytes(content)).hexdigest()
+    if isinstance(content, memoryview):
+        return hashlib.sha256(content.tobytes()).hexdigest()
+    return ""
+
+
+def _batch_upload_keys(rows: list[object]) -> set[tuple[str, str]]:
+    """Build duplicate-detection keys for existing session uploads.
+
+    Args:
+        rows: Existing batch-file rows scoped to the current session.
+
+    Returns:
+        Set of normalized filename/checksum identities.
+    """
+
+    keys: set[tuple[str, str]] = set()
+    for row in rows:
+        filename = str(_batch_row_value(row, "filename", "") or "")
+        checksum = str(_batch_row_value(row, "checksum_sha256", "") or "")
+        if not checksum:
+            checksum = _content_checksum(_batch_row_value(row, "content", b""))
+        key = _batch_upload_key(filename, checksum)
+        if key is not None:
+            keys.add(key)
+    return keys
+
+
 def _batch_row_id(row: object) -> int | None:
     """Return a batch row ID when it can be parsed.
 
@@ -3148,18 +3208,33 @@ async def post(files: list[UploadFile], session):
         upload_actor = declaration_upload_actor(session_id)
         existing = list(get_session_batch_files(session_id))
         current_session_bytes = sum(len(f.get("content", b"")) for f in existing)
+        existing_upload_keys = _batch_upload_keys(existing)
 
         upload_sequence = len(existing)
         uploaded_count = 0
         for f in files:
             if f.filename:
-                upload_sequence += 1
                 content = await f.read()
+                incoming_key = _batch_upload_key(
+                    f.filename,
+                    hashlib.sha256(content).hexdigest(),
+                )
+                if incoming_key is not None and incoming_key in existing_upload_keys:
+                    logger.info("Skipped duplicate batch upload for active session.")
+                    continue
                 try:
                     validated = validate_upload(f.filename, content, current_session_bytes)
                 except UploadValidationError as e:
                     logger.warning("Upload rejected: %s", e)
                     return ErrorState(str(e), "upload-error")
+                validated_key = _batch_upload_key(
+                    validated.filename,
+                    hashlib.sha256(validated.content).hexdigest(),
+                )
+                if validated_key is not None and validated_key in existing_upload_keys:
+                    logger.info("Skipped duplicate batch upload after validation.")
+                    continue
+                upload_sequence += 1
                 intake_record = create_declaration_intake_record(
                     filename=validated.filename,
                     content=validated.content,
@@ -3187,6 +3262,8 @@ async def post(files: list[UploadFile], session):
                     immutable_lineage_json=intake_record.lineage_json(),
                 )
                 existing.append({"filename": validated.filename, "content": validated.content})
+                if validated_key is not None:
+                    existing_upload_keys.add(validated_key)
                 uploaded_count += 1
         if uploaded_count:
             _emit_upload_analytics(
