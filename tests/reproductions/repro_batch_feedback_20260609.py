@@ -71,7 +71,18 @@ def _vehicle_item() -> dict[str, object]:
                     "description": "Passenger vehicle.",
                     "source": "model_primary",
                     "reasoning": "Selected under GIR 1.",
+                    "ecj_references": [
+                        "62006CJ0486: Judgment of the Court.#Reference for a preliminary ruling.#Case C-486/06."
+                    ],
                     "selected": True,
+                },
+                {
+                    "rank": 2,
+                    "taric_code": "8704310000",
+                    "description": "Goods transport vehicle.",
+                    "source": "model_alternative",
+                    "reasoning": "Rejected because the vehicle is described as a passenger vehicle, not a goods transport vehicle.",
+                    "selected": False,
                 }
             ],
         },
@@ -84,8 +95,7 @@ def _legal_context_is_readable() -> None:
 
     _assert("Класификация" in html, "detail tab is not localized")
     _assert("Classification" not in html, "English detail tab leaked into Bulgarian UI")
-    _assert("Юридически контекст" in html, "classification legal section is not localized")
-    _assert("Глава 87 Бележка 1" in html, "legal-note chunks are not rendered separately")
+    _assert("BTI/ECJ доказателства" in html, "selected candidate legal evidence is missing")
     _assert("#Reference" not in html, "hashed ECJ evidence is still glued together")
     _assert("vibe-legal-context-list" in html, "legal context does not use readable list styling")
     _assert("Партньорска държава" in html, "missing-info label is not localized")

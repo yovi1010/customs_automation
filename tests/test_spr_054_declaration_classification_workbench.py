@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from fasthtml.core import to_xml
 
+from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import ItemDetailPanel
 from customs_assistant.batch.declaration_classification import (
     approve_declaration_classification,
@@ -149,6 +150,7 @@ async def test_workbench_blocks_clarification_low_confidence_and_source_mismatch
 async def test_item_detail_panel_renders_classification_workbench() -> None:
     """Batch detail panel exposes candidates, legal notes, and review gate."""
 
+    set_lang("en")
     item = ProcessedLineItem(
         line_number=1,
         description="Laptop computer",

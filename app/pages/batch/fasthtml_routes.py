@@ -1364,21 +1364,10 @@ def _classification_workbench_data(item_data: dict[str, object]) -> dict[str, ob
             {
                 "rank": len(candidates) + 1,
                 "taric_code": reviewer_candidate_code,
-                "description": reviewer_candidate_description or "Reviewer-supplied classification candidate.",
+                "description": reviewer_candidate_description
+                or t("batch.reviewer_supplied_classification_candidate"),
                 "source": "reviewer_supplied",
                 "reasoning": reviewer_candidate_reasoning,
-                "selected": False,
-            }
-        )
-    elif len(candidates) > 1:
-        candidates.append(
-            {
-                "rank": len(candidates) + 1,
-                "taric_code": "",
-                "display_code": "Reviewer candidate pending",
-                "description": "Capture a reviewer-supplied candidate when the selected code or alternatives are not sufficient.",
-                "source": "reviewer_input",
-                "reasoning": "No reviewer-supplied candidate has been recorded yet.",
                 "selected": False,
             }
         )
@@ -1409,7 +1398,7 @@ def _classification_workbench_data(item_data: dict[str, object]) -> dict[str, ob
             domain="classification",
             label=str(confidence).lower(),
             explanation=_text_value(item_data, "confidence_reasoning"),
-            downgrade_reasons=_string_list(item_data.get("missing_information")),
+            downgrade_reasons=_classification_confidence_downgrade_reasons(item_data),
             source="mixed",
         ).model_dump(),
         "gir_reasoning": _text_value(item_data, "classification_reasoning"),
@@ -1430,7 +1419,57 @@ def _candidate_regulatory_exposure_text(item_data: dict[str, object]) -> str:
         return f"{len(risks)} exposure(s): {', '.join(categories)}"
     if warnings:
         return "; ".join(warnings[:2])
-    return "No regulatory exposure surfaced."
+    return ""
+
+
+def _candidate_regulatory_exposure_is_surfaceable(value: object) -> bool:
+    """Return whether a candidate has meaningful regulatory exposure copy."""
+
+    text = _review_value_text(value)
+    if not text:
+        return False
+    key = _review_label_lookup_key(text)
+    return key not in {
+        "no regulatory exposure surfaced.",
+        "no regulatory exposure surfaced",
+        "no surfaced regulatory exposure",
+        "няма изведена регулаторна експозиция.",
+        "няма изведена регулаторна експозиция",
+    }
+
+
+def _classification_confidence_downgrade_reasons(item_data: dict[str, object]) -> list[str]:
+    """Return confidence downgrade reasons scoped to classification only."""
+
+    classification_reasons = _string_list(
+        item_data.get("classification_missing_information")
+        or item_data.get("classification_downgrade_reasons")
+    )
+    if classification_reasons:
+        return classification_reasons
+
+    excluded_terms = (
+        "country of origin",
+        "customs value",
+        "duty",
+        "freight",
+        "incoterm",
+        "insurance",
+        "invoice",
+        "landed cost",
+        "origin",
+        "partner country",
+        "preferential",
+        "transport",
+        "valuation",
+        "value",
+    )
+    scoped_reasons: list[str] = []
+    for reason in _string_list(item_data.get("missing_information")):
+        key = _review_label_lookup_key(reason)
+        if not any(term in key for term in excluded_terms):
+            scoped_reasons.append(reason)
+    return scoped_reasons
 
 
 def _classification_confirmation_missing_for_data(item_data: dict[str, object]) -> bool:
@@ -1920,16 +1959,16 @@ def _classification_inline_taric_editor(
                     target="_blank" if taric_url else None,
                     rel="noopener" if taric_url else None,
                     cls="vibe-taric-icon-button vibe-taric-external-link",
-                    title="Open TARIC measures",
-                    aria_label="Open TARIC measures",
+                    title=t("batch.open_taric_measures"),
+                    aria_label=t("batch.open_taric_measures"),
                     tabindex="0" if taric_url else "-1",
                 ),
                 Button(
                     I(cls="bi bi-pencil"),
                     type="button",
                     cls="vibe-taric-icon-button vibe-taric-edit-button",
-                    title="Edit TARIC code",
-                    aria_label="Edit TARIC code",
+                    title=t("batch.edit_taric_code"),
+                    aria_label=t("batch.edit_taric_code"),
                     onclick=edit_onclick,
                 ),
                 cls="vibe-taric-action-icons",
@@ -1954,8 +1993,8 @@ def _classification_inline_taric_editor(
                 I(cls="bi bi-check-lg"),
                 type="button",
                 cls="vibe-taric-icon-button vibe-taric-inline-save",
-                title="Save TARIC override",
-                aria_label="Save TARIC override",
+                title=t("batch.save_taric_override"),
+                aria_label=t("batch.save_taric_override"),
                 onclick=save_onclick,
             ),
             Button(
@@ -2051,6 +2090,7 @@ def _detail_save_override_actions(job_id: str, idx: int) -> object:
         hx_indicator=f"#{indicator_id}",
         hx_disabled_elt="this",
         disabled=True,
+        title=t("batch.no_changes_made"),
     )
 
 
@@ -2177,6 +2217,9 @@ def _manual_override_script(job_id: str, idx: int) -> object:
 
     form_id = f"item-override-form-{job_id}-{idx}"
     button_id = f"save-override-{job_id}-{idx}"
+    invalid_taric_message = t("batch.taric_must_be_10_digits")
+    no_changes_title = t("batch.no_changes_made")
+    save_changes_title = t("batch.save_changes")
     return Script(f"""
 (function() {{
     const form = document.getElementById('{form_id}');
@@ -2192,7 +2235,7 @@ def _manual_override_script(job_id: str, idx: int) -> object:
         if (!input) return true;
         const value = String(input.value || '').trim();
         const valid = (!value && !isDirty(input)) || /^\\d{{10}}$/.test(value);
-        input.setCustomValidity(valid ? '' : 'TARIC must be exactly 10 digits.');
+        input.setCustomValidity(valid ? '' : '{invalid_taric_message}');
         return valid;
     }}
 
@@ -2203,6 +2246,7 @@ def _manual_override_script(job_id: str, idx: int) -> object:
             return input.checkValidity();
         }});
         button.disabled = !(dirty && valid);
+        button.title = button.disabled ? '{no_changes_title}' : '{save_changes_title}';
     }}
 
     controls.forEach(function(input) {{
@@ -2393,18 +2437,33 @@ def _classification_candidate_source_label(source: str) -> str:
         "model_primary": t("batch.model_primary"),
         "model_alternative": t("batch.model_alternative"),
         "reviewer_input": t("batch.reviewer_candidate"),
+        "reviewer_supplied": t("batch.reviewer_candidate"),
         "candidate": t("batch.candidate"),
     }
     return labels.get(source, _humanize_snake_case_display(source) or t("batch.candidate"))
 
 
-def _classification_workbench_panel(item_data: dict[str, object]) -> object | None:
+def _classification_confidence_label(value: object) -> str:
+    """Return localized confidence copy for the classification workbench pill."""
+
+    key = str(value or "medium").lower()
+    if key in {"high", "medium", "low"}:
+        return f"{t(f'table.{key}')} {t('lbl.confidence').lower()}"
+    return f"{_humanize_snake_case_display(key).upper()} {t('lbl.confidence').lower()}"
+
+
+def _classification_workbench_panel(
+    item_data: dict[str, object],
+) -> object | None:
     """Render the declaration classification workbench summary."""
 
     workbench = _classification_workbench_data(item_data)
     if not workbench:
         return None
 
+    workbench_bti_refs = _string_list(workbench.get("bti_references"))
+    workbench_ecj_refs = _string_list(workbench.get("ecj_references"))
+    workbench_legal_notes = _string_list(workbench.get("legal_notes"))
     candidates = workbench.get("candidates")
     candidate_cards: list[object] = []
     if isinstance(candidates, list):
@@ -2424,6 +2483,11 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
             regulatory_exposure = _text_value(candidate, "regulatory_exposure")
             bti_refs = _string_list(candidate.get("bti_references"))
             ecj_refs = _string_list(candidate.get("ecj_references"))
+            legal_notes = _string_list(candidate.get("legal_notes"))
+            if selected:
+                bti_refs = bti_refs or workbench_bti_refs
+                ecj_refs = ecj_refs or workbench_ecj_refs
+                legal_notes = legal_notes or workbench_legal_notes
             candidate_cards.append(
                 Div(
                     Div(
@@ -2498,17 +2562,38 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
                     if reasoning
                     else None,
                     Div(
-                        Span(t("table.duty_amount"), style="font-size:12px; font-weight:600; color:#64748B;"),
-                        Span(f"{duty_rate}%" if duty_rate else t("batch.not_surfaced"), style="font-size:12px; color:#334155;"),
-                        style="display:flex; justify-content:space-between; gap:8px; margin-top:8px;",
+                        Span(t("batch.candidate_duty"), cls="vibe-classification-kv-label"),
+                        Span(
+                            f"{duty_rate}%" if duty_rate else t("batch.not_surfaced"),
+                            cls="vibe-classification-kv-value",
+                        ),
+                        cls="vibe-classification-kv-row",
                     )
                     if selected or duty_rate
                     else None,
                     Div(
-                        Span(t("batch.regulatory_exposure"), style="font-size:12px; font-weight:600; color:#64748B;"),
-                        Span(regulatory_exposure or t("batch.no_regulatory_exposure"), style="font-size:12px; color:#334155; text-align:right;"),
-                        style="display:flex; justify-content:space-between; gap:8px; margin-top:4px;",
-                    ),
+                        Span(t("batch.regulatory_exposure"), cls="vibe-classification-kv-label"),
+                        Span(
+                            regulatory_exposure,
+                            cls="vibe-classification-kv-value",
+                        ),
+                        cls="vibe-classification-kv-row",
+                    )
+                    if _candidate_regulatory_exposure_is_surfaceable(regulatory_exposure)
+                    else None,
+                    Div(
+                        Div(t("batch.legal_basis"), cls="vibe-legal-context-heading"),
+                        Ul(
+                            *[
+                                Li(_humanize_snake_case_display(row))
+                                for row in _split_legal_context_rows(legal_notes[:5])
+                            ],
+                            cls="vibe-legal-context-list",
+                        ),
+                        style="margin-top:8px;",
+                    )
+                    if legal_notes
+                    else None,
                     Div(
                         Div(t("batch.bti_ecj_evidence"), cls="vibe-legal-context-heading"),
                         Ul(
@@ -2529,30 +2614,13 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
                 )
             )
 
-    legal_notes = _string_list(workbench.get("legal_notes"))
-    bti_refs = _string_list(workbench.get("bti_references"))
-    ecj_refs = _string_list(workbench.get("ecj_references"))
-    attribute_prompts = _string_list(workbench.get("chapter_attribute_prompts"))
-    review_actions = workbench.get("review_actions")
-    action_rows: list[object] = []
-    if isinstance(review_actions, list):
-        for raw_action in review_actions:
-            action = _item_to_dict(raw_action)
-            action_rows.append(
-                Li(
-                    Span(_text_value(action, "label"), style="font-weight:600; color:#0F172A;"),
-                    Span(f" - {_text_value(action, 'reason')}", style="color:#64748B;"),
-                    style="font-size:13px; margin-bottom:4px;",
-                )
-            )
-
     ready = bool(workbench.get("can_advance_to_taric_enrichment"))
     confidence_explanation = _item_to_dict(workbench.get("confidence_explanation"))
     return Div(
         Span(t("batch.classification_workbench"), cls="visually-hidden"),
         Div(
             Span(
-                f"{str(workbench.get('confidence') or 'unknown').upper()} confidence",
+                _classification_confidence_label(workbench.get("confidence")),
                 cls=f"vibe-conf-pill vibe-conf-{workbench.get('confidence') or 'medium'}",
             ),
             Span(
@@ -2572,28 +2640,6 @@ def _classification_workbench_panel(item_data: dict[str, object]) -> object | No
         if candidate_cards
         else Div(
             P(t("batch.no_candidate_codes"), style="font-size:13px; color:#64748B;"),
-        ),
-        Div(
-            Div(t("batch.gir_reasoning"), cls="vibe-gir-reasoning-label"),
-            P(
-                *_legal_term_bold_inline_nodes(
-                    workbench.get("gir_reasoning") or t("batch.no_reasoning_supplied")
-                ),
-                cls="vibe-gir-reasoning-text",
-            ),
-            cls="vibe-gir-reasoning-block",
-        ),
-        _classification_context_section(
-            t("batch.legal_context"),
-            [*legal_notes[:5], *[f"BTI: {ref}" for ref in bti_refs[:3]], *[f"ECJ: {ref}" for ref in ecj_refs[:3]]],
-        ),
-        _classification_context_section(t("batch.chapter_attributes_to_verify"), attribute_prompts[:6]),
-        Div(
-            Div(t("batch.reviewer_actions"), style="font-size:12px; font-weight:600; color:#64748B; text-transform:uppercase;"),
-            Ul(*action_rows, style="padding-left:18px; margin:4px 0 0;")
-            if action_rows
-            else P(t("batch.no_blocking_classification_actions"), style="font-size:13px; color:#64748B; margin:4px 0 0;"),
-            style="border-top:1px solid #F1F5F9; padding-top:12px; margin-top:12px;",
         ),
         style="padding:16px;",
     )
@@ -2625,7 +2671,7 @@ def _confidence_explanation_panel(explanation: dict[str, object]) -> object | No
         else None,
         Ul(
             *[
-                Li(_humanize_snake_case_display(reason), style="font-size:12px; color:#854D0E;")
+                Li(_humanize_snake_case_display(reason), style="font-size:12px; color:#334155;")
                 for reason in downgrade_reasons
             ],
             style="margin:4px 0 0; padding-left:18px;",
@@ -2845,11 +2891,11 @@ def RegulatoryReviewPanel(
     missing = _missing_regulatory_review_fields_for_data(item_data)
     guard_fields = approval_guard_fields or []
     guard_message = (
-        f"Approval blocked until completed: {_field_labels(guard_fields)}"
+        t("batch.approval_blocked_until_completed").format(fields=_field_labels(guard_fields))
         if guard_fields
-        else f"Required before approval: {_field_labels(missing)}"
+        else t("batch.required_before_approval").format(fields=_field_labels(missing))
         if missing
-        else "Regulatory review complete"
+        else t("batch.regulatory_review_complete")
     )
     guard_icon = "bi-shield-exclamation" if guard_fields or missing else "bi-shield-check"
     guard_color = "#854D0E" if guard_fields or missing else "#166534"
@@ -2860,7 +2906,7 @@ def RegulatoryReviewPanel(
     if RegulatoryReviewField.MANUFACTURER in required:
         controls.append(
             Div(
-                Label("Manufacturer", fr=f"regulatory-manufacturer-{idx}", cls="form-label mb-1", style="font-size:12px; color:#64748B; font-weight:500;"),
+                Label(t("batch.manufacturer_label"), fr=f"regulatory-manufacturer-{idx}", cls="form-label mb-1", style="font-size:12px; color:#64748B; font-weight:500;"),
                 Input(
                     type="text",
                     id=f"regulatory-manufacturer-{idx}",
@@ -2879,7 +2925,7 @@ def RegulatoryReviewPanel(
     if RegulatoryReviewField.ADDITIONAL_TARIC_CODE in required:
         controls.append(
             Div(
-                Label("Additional TARIC Code", fr=f"regulatory-additional-code-{idx}", cls="form-label mb-1", style="font-size:12px; color:#64748B; font-weight:500;"),
+                Label(t("batch.additional_taric_code_label"), fr=f"regulatory-additional-code-{idx}", cls="form-label mb-1", style="font-size:12px; color:#64748B; font-weight:500;"),
                 Input(
                     type="text",
                     id=f"regulatory-additional-code-{idx}",
@@ -2898,7 +2944,7 @@ def RegulatoryReviewPanel(
     if RegulatoryReviewField.PROOF_OR_LICENCE_PRESENT in required:
         controls.append(
             Div(
-                Label("Proof/Licence Present", fr=f"regulatory-proof-{idx}", cls="form-label mb-1", style="font-size:12px; color:#64748B; font-weight:500;"),
+                Label(t("batch.proof_licence_present_label"), fr=f"regulatory-proof-{idx}", cls="form-label mb-1", style="font-size:12px; color:#64748B; font-weight:500;"),
                 _boolean_review_select(
                     "regulatory_proof_or_licence_present",
                     f"regulatory-proof-{idx}",
@@ -2907,8 +2953,8 @@ def RegulatoryReviewPanel(
                         "regulatory_proof_or_licence_present",
                         "proof_or_licence_present",
                     ),
-                    "Present",
-                    "Not present",
+                    t("batch.present"),
+                    t("batch.not_present"),
                 ),
                 cls="mb-3",
             )
@@ -2916,7 +2962,7 @@ def RegulatoryReviewPanel(
     if RegulatoryReviewField.QUOTA_CLAIMED in required:
         controls.append(
             Div(
-                Label("Quota Claim", fr=f"regulatory-quota-{idx}", cls="form-label mb-1", style="font-size:12px; color:#64748B; font-weight:500;"),
+                Label(t("batch.quota_claim_label"), fr=f"regulatory-quota-{idx}", cls="form-label mb-1", style="font-size:12px; color:#64748B; font-weight:500;"),
                 _boolean_review_select(
                     "regulatory_quota_claimed",
                     f"regulatory-quota-{idx}",
@@ -2925,8 +2971,8 @@ def RegulatoryReviewPanel(
                         "regulatory_quota_claimed",
                         "quota_claim",
                     ),
-                    "Claimed",
-                    "Not claimed",
+                    t("batch.claimed"),
+                    t("batch.not_claimed"),
                 ),
                 cls="mb-3",
             )
@@ -2947,14 +2993,14 @@ def RegulatoryReviewPanel(
                     )
                     is True,
                 ),
-                Label("Manual Signoff", fr=f"regulatory-signoff-{idx}", cls="form-check-label", style="font-size:13px; color:#334155; font-weight:500;"),
+                Label(t("batch.manual_signoff_label"), fr=f"regulatory-signoff-{idx}", cls="form-check-label", style="font-size:13px; color:#334155; font-weight:500;"),
                 cls="form-check mb-3",
             )
         )
     if RegulatoryReviewField.REVIEW_COMMENT in required:
         controls.append(
             Div(
-                Label("Review Comment", fr=f"regulatory-comment-{idx}", cls="form-label mb-1", style="font-size:12px; color:#64748B; font-weight:500;"),
+                Label(t("batch.review_comment_label"), fr=f"regulatory-comment-{idx}", cls="form-label mb-1", style="font-size:12px; color:#64748B; font-weight:500;"),
                 Textarea(
                     _text_value_any(
                         item_data,
@@ -3187,7 +3233,7 @@ def ItemDetailPanel(
         if len(taric_code) >= 8:
             hierarchy_levels.append(_hierarchy_item(f"{t('batch.cn_code_label')} {taric_code[:4]}.{taric_code[4:6]}.{taric_code[6:8]}", taric_code[:8], taric_desc, is_last=len(taric_code) < 10))
         if len(taric_code) >= 10:
-            hierarchy_levels.append(_hierarchy_item(f"TARIC {taric_code}", taric_code, taric_desc, is_last=True))
+            hierarchy_levels.append(_hierarchy_item(f"{t('batch.taric_code_label')} {taric_code}", taric_code, taric_desc, is_last=True))
 
         hierarchy_content = Div(
             *hierarchy_levels,
@@ -3371,10 +3417,9 @@ def ItemDetailPanel(
             id=f"add-details-form-{job_id}-{idx}",
             cls="vibe-batch-add-details-alert",
         )
-        if needs_clarification
+        if show_add_details
         and not is_reviewed
         and not is_resolved
-        and show_add_details
         else None
     )
 

@@ -4523,6 +4523,28 @@ button.vibe-collapsible-header {
     font-weight: 600 !important;
 }
 
+.vibe-classification-kv-row {
+    align-items: baseline !important;
+    display: flex !important;
+    gap: 8px !important;
+    justify-content: space-between !important;
+    margin-top: 8px !important;
+}
+
+.vibe-classification-kv-label {
+    color: #0F172A !important;
+    flex: 0 0 auto !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+}
+
+.vibe-classification-kv-value {
+    color: #64748B !important;
+    flex: 1 1 auto !important;
+    font-size: 12px !important;
+    text-align: right !important;
+}
+
 .vibe-detail-kv-row {
     align-items: baseline !important;
     border-bottom: 1px solid #F1F5F9 !important;
@@ -4771,6 +4793,11 @@ button.vibe-collapsible-header {
     cursor: pointer !important;
     transition: all 0.15s ease !important;
     border: none !important;
+}
+
+.vibe-batch-action-btn:disabled {
+    cursor: not-allowed !important;
+    opacity: 0.5 !important;
 }
 
 .vibe-batch-action-primary {
@@ -5080,6 +5107,7 @@ button.vibe-approve-selected-btn {
     background: #2563EB !important;
     border: 1px solid #2563EB !important;
     color: #FFFFFF !important;
+    cursor: not-allowed !important;
     opacity: 1 !important;
 }
 

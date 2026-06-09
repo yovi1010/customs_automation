@@ -372,6 +372,7 @@ def test_candidate_workbench_blocks_approval_until_candidate_confirmed() -> None
 def test_candidate_workbench_supports_reviewer_candidate_and_strict_confirmation() -> None:
     """Workbench shows primary, alternatives, reviewer candidate and gates all TARIC choices."""
 
+    set_lang("en")
     item = ProcessedLineItem(
         line_number=1,
         description="Router",
@@ -395,13 +396,14 @@ def test_candidate_workbench_supports_reviewer_candidate_and_strict_confirmation
 
     assert _classification_confirmation_missing_for_data(item.model_dump()) is True
     assert candidate_codes == ["8517620000", "8471500000", "8517699000"]
-    assert "reviewer supplied" in html
+    assert "reviewer candidate" in html
     assert "8517699000" in html
 
 
 def test_candidate_workbench_shows_reviewer_candidate_placeholder_for_alternatives() -> None:
-    """Three-way comparison remains visible before the reviewer supplies a candidate."""
+    """Empty reviewer candidate controls stay hidden until the reviewer supplies one."""
 
+    set_lang("en")
     item = ProcessedLineItem(
         line_number=1,
         description="Router",
@@ -418,7 +420,8 @@ def test_candidate_workbench_shows_reviewer_candidate_placeholder_for_alternativ
 
     html = to_xml(ItemDetailPanel("job-1", 0, item)).lower()
 
-    assert "reviewer candidate pending" in html
+    assert "reviewer candidate pending" not in html
+    assert "enter alternative code" not in html
 
 
 @pytest.mark.asyncio

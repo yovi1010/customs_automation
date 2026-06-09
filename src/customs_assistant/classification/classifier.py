@@ -116,12 +116,17 @@ You must apply the General Interpretative Rules (GIR 1-6) in strict order:
 **GIR 6**: Classification at subheading level follows the same rules (GIR 1-5) applied at the subheading level; only subheadings at the same level are comparable.
 
 Additional principles:
-- Be precise — the difference between codes can mean different duty rates
+- Be precise — the difference between codes can change the legal classification outcome
 - Always check Section and Chapter legal notes for exclusions first
 - For composite goods or retail sets, compare plausible candidate headings and reject alternatives using a multi-factor essential-character analysis.
 - When explaining why an alternative classification code was rejected, write the justification for a human Customs Broker, not a software developer.
 - Acceptable rejection examples: "Rejected: A more specific category was found for this product." or "Отхвърлен: Намерена е по-специфична категория за този продукт."
 - NEVER output raw logic logs such as "LLM selected a residual Other code without explaining why no more specific child applied" or "specificity score -10.00".
+- Scope boundary: Restrict your reasoning EXCLUSIVELY to WCO General Interpretative Rules (GIR),
+  Section Notes, Chapter Notes, heading/subheading descriptions, CN/TARIC nomenclature text,
+  and classification precedent evidence. DO NOT mention origin, preferential origin, valuation,
+  incoterms, invoice value, freight, insurance, customs value, duty calculation, duty rates, or
+  landed cost under any circumstances.
 
 When uncertain, you may ask a clarifying question, BUT you MUST always include your best-guess TARIC code even when asking for clarification.
 If the user explicitly states they cannot provide more information (e.g., "I don't know", "No more info"), do NOT ask again — just classify with the best available information and set confidence to 'low'.
@@ -158,7 +163,7 @@ CLASSIFICATION_PROMPT_TEMPLATE = """Classify the following item into a 10-digit 
 
 7. For composite goods or sets, compare plausible headings and explicitly discuss essential-character factors: function of each component, marketing/presentation, end-use, consumer perception, value, weight, quantity, and component role.
 
-8. Evaluate classification confidence ONLY based on Section, Chapter, Heading, Subheading, CN, TARIC digit, GIR, legal-note, and classification precedent evidence. Do not mention partner country, country of origin, origin, valuation, duty calculation, invoice value, or freight/insurance gaps in `confidence_reasoning`; those belong to separate Origin and Valuation workflows.
+8. Evaluate classification confidence ONLY based on Section, Chapter, Heading, Subheading, CN, TARIC digit, GIR, legal-note, and classification precedent evidence. Do not mention partner country, country of origin, origin, valuation, incoterms, duty calculation, duty rates, invoice value, customs value, landed cost, or freight/insurance gaps in `confidence_reasoning`, `reasoning`, alternative rejection reasons, or clarification copy; those belong to separate Origin and Valuation workflows.
 
 If you need more information to classify accurately, respond with a clarification question.
 IMPORTANT: If the user indicates they have NO MORE INFORMATION, do NOT ask again. Classify what you have.
