@@ -2,6 +2,7 @@ import ast
 import html
 import json
 import re
+from collections.abc import Mapping
 from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import urlencode
@@ -328,7 +329,7 @@ _BG_UI_TEXT: dict[str, str] = {
     "country": "Държава",
     "currency": "Валута",
     "currency_conversion": "Валутно преобразуване",
-    "developer_logs": "Разработчицки дневник",
+    "developer_logs": "Разработчески дневник",
     "display_enrichment_citations": "Цитати за визуално обогатяване",
     "display_enrichment_detail": "{count} цитат(а), добавени след решението за класификация само за визуализация.",
     "duty_amount_pending": "Размер на митото: чака се - митническата ставка не е налична",
@@ -1790,6 +1791,62 @@ def _as_dict(value):
     return None
 
 
+_DEVELOPER_LOG_ROLES = frozenset({"admin", "developer"})
+
+
+def _role_names_from_value(value: object) -> set[str]:
+    """Return normalized role names from a scalar, iterable, enum, or mapping."""
+
+    if value is None:
+        return set()
+    if isinstance(value, str):
+        return {
+            role.strip().casefold()
+            for role in re.split(r"[,\s]+", value)
+            if role.strip()
+        }
+    enum_value = getattr(value, "value", None)
+    if isinstance(enum_value, str):
+        return _role_names_from_value(enum_value)
+    if isinstance(value, Mapping):
+        roles: set[str] = set()
+        for key in ("role", "roles", "user_role", "user_roles"):
+            roles.update(_role_names_from_value(value.get(key)))
+        return roles
+    if isinstance(value, (list, tuple, set, frozenset)):
+        roles = set()
+        for item in value:
+            roles.update(_role_names_from_value(item))
+        return roles
+    return set()
+
+
+def _viewer_roles_from_payload(payload: object) -> set[str]:
+    """Extract explicit viewer roles from chat render payloads."""
+
+    data = _as_dict(payload) or {}
+    roles: set[str] = set()
+    for key in (
+        "user_role",
+        "user_roles",
+        "viewer_role",
+        "viewer_roles",
+        "session_user_role",
+        "session_user_roles",
+    ):
+        roles.update(_role_names_from_value(data.get(key)))
+    for key in ("current_user", "user", "viewer"):
+        roles.update(_role_names_from_value(data.get(key)))
+    return roles
+
+
+def _can_view_developer_logs(data: object, classification: object) -> bool:
+    """Return whether the current render context may expose lineage details."""
+
+    roles = _viewer_roles_from_payload(data) | _viewer_roles_from_payload(classification)
+    return bool(roles & _DEVELOPER_LOG_ROLES)
+
+
 def _present_text(value):
     """Format a non-empty scalar value for compact UI rows."""
     if value is None:
@@ -2866,8 +2923,9 @@ def _render_regulatory_warnings_surface(
     return summary, _source_section(section_title, content_id, warning_rows)
 
 
-def _render_classification_sources(data, classification, taric_url):
-    """Render progressive-disclosure source summary for classification outputs."""
+def _render_classification_source_meta(data: object, classification: object):
+    """Render compact source-count metadata for classification outputs."""
+
     page_data = _as_dict(data) or {}
     c = _as_dict(classification) or {}
 
@@ -2886,46 +2944,73 @@ def _render_classification_sources(data, classification, taric_url):
     if not any((taric_document_count, bti_count, precedent_count, retrieval_count, citation_count)):
         return None
 
-    summary_text = _classification_source_summary_text(
-        bti_count=bti_count,
-        taric_document_count=taric_document_count,
-        precedent_count=precedent_count,
-        retrieval_count=retrieval_count,
-        citation_count=citation_count,
-    )
-    action_label = _ui_text(
-        "view_full_legal_sources",
-        "View full legal sources",
-    )
-    if get_lang() == "bg":
-        action_label = "Виж пълните правни източници"
-    source_link = taric_url or "#"
-
-    content = Div(
-        Div(
-            I(cls="bi bi-journal-check vibe-source-summary-icon"),
-            Div(
-                P(summary_text, cls="vibe-source-summary-text"),
-                A(
-                    I(cls="bi bi-box-arrow-up-right"),
-                    Span(action_label),
-                    href=source_link,
-                    target="_blank",
-                    rel="noopener",
-                    cls="vibe-source-summary-action",
-                ),
-                cls="vibe-source-summary-copy",
-            ),
-            cls="vibe-source-summary-card",
+    return Div(
+        _classification_source_meta_text(
+            bti_count=bti_count,
+            taric_document_count=taric_document_count,
+            precedent_count=precedent_count,
+            retrieval_count=retrieval_count,
+            citation_count=citation_count,
         ),
-        style="padding:16px;",
+        cls="vibe-source-meta",
     )
-    return CollapsibleSection(
-        _ui_text("sources_checks", "Sources & decisions"),
-        "sec-classification-sources",
-        content,
-        initially_open=False,
-    )
+
+
+def _source_meta_count_label(count: int, singular: str, plural: str | None = None) -> str:
+    """Return a compact count label with a singular/plural noun."""
+
+    label = singular if count == 1 else (plural or singular)
+    return f"{count} {label}"
+
+
+def _classification_source_meta_text(
+    *,
+    bti_count: int,
+    taric_document_count: int,
+    precedent_count: int,
+    retrieval_count: int,
+    citation_count: int,
+) -> str:
+    """Build muted source metadata copy for the Chat classification panel."""
+
+    if get_lang() == "bg":
+        parts = []
+        if bti_count:
+            parts.append(_source_meta_count_label(bti_count, "ОТИ"))
+        if taric_document_count:
+            parts.append(_source_meta_count_label(taric_document_count, "TARIC"))
+        if precedent_count:
+            parts.append(_source_meta_count_label(precedent_count, "СЕС"))
+        if retrieval_count:
+            parts.append(
+                _source_meta_count_label(
+                    retrieval_count,
+                    "предварителна справка",
+                    "предварителни справки",
+                )
+            )
+        if citation_count:
+            parts.append(
+                _source_meta_count_label(
+                    citation_count,
+                    "доп. източник",
+                    "доп. източника",
+                )
+            )
+        return "Източници: " + ", ".join(parts)
+
+    parts = []
+    if bti_count:
+        parts.append(_source_meta_count_label(bti_count, "BTI", "BTIs"))
+    if taric_document_count:
+        parts.append(_source_meta_count_label(taric_document_count, "TARIC"))
+    if precedent_count:
+        parts.append(_source_meta_count_label(precedent_count, "ECJ precedent", "ECJ precedents"))
+    if retrieval_count:
+        parts.append(_source_meta_count_label(retrieval_count, "preliminary lookup", "preliminary lookups"))
+    if citation_count:
+        parts.append(_source_meta_count_label(citation_count, "citation", "citations"))
+    return "Sources: " + ", ".join(parts)
 
 
 def _classification_source_summary_text(
@@ -2936,49 +3021,15 @@ def _classification_source_summary_text(
     retrieval_count,
     citation_count,
 ):
-    """Build concise legal-source copy for the Chat classification panel."""
+    """Build concise legal-source copy for legacy tests or callers."""
 
-    if get_lang() == "bg":
-        parts = []
-        if bti_count:
-            parts.append(f"{bti_count} ОТИ {'решение' if bti_count == 1 else 'решения'}")
-        if taric_document_count:
-            taric_label = "официален TARIC документ" if taric_document_count == 1 else "официални TARIC документа"
-            parts.append(f"{taric_document_count} {taric_label}")
-        if precedent_count:
-            parts.append(f"{precedent_count} съдебни {'решения' if precedent_count != 1 else 'решение'}")
-        if retrieval_count:
-            parts.append(f"{retrieval_count} предварителни справки")
-        if citation_count:
-            parts.append(f"{citation_count} допълнителни източника")
-        return "Използвани са " + _join_human_list(parts) + "."
-
-    parts = []
-    if bti_count:
-        parts.append(f"{bti_count} BTI decision{'s' if bti_count != 1 else ''}")
-    if taric_document_count:
-        parts.append(
-            f"{taric_document_count} official TARIC document"
-            f"{'s' if taric_document_count != 1 else ''}"
-        )
-    if precedent_count:
-        parts.append(f"{precedent_count} court precedent{'s' if precedent_count != 1 else ''}")
-    if retrieval_count:
-        parts.append(f"{retrieval_count} preliminary lookup{'s' if retrieval_count != 1 else ''}")
-    if citation_count:
-        parts.append(f"{citation_count} additional source{'s' if citation_count != 1 else ''}")
-    return "Used " + _join_human_list(parts) + "."
-
-
-def _join_human_list(parts):
-    """Join a short list for compact source summaries."""
-
-    if not parts:
-        return ""
-    if len(parts) == 1:
-        return parts[0]
-    conjunction = " и " if get_lang() == "bg" else " and "
-    return ", ".join(parts[:-1]) + conjunction + parts[-1]
+    return _classification_source_meta_text(
+        bti_count=bti_count,
+        taric_document_count=taric_document_count,
+        precedent_count=precedent_count,
+        retrieval_count=retrieval_count,
+        citation_count=citation_count,
+    )
 
 
 def _humanized_alternative_rejection(reason):
@@ -3958,7 +4009,7 @@ def ClassificationState(data, include_header: bool = True):
         if confidence_label in {"MEDIUM", "LOW"}
         else _render_classification_warning_panel(c)
     )
-    source_panel = _render_classification_sources(data, c, taric_url)
+    source_meta = _render_classification_source_meta(data, c)
 
     # Accordions (BTI + ECJ)
     bti_accordions = []
@@ -4251,6 +4302,7 @@ def ClassificationState(data, include_header: bool = True):
             confidence_pill,
             # Description text — Ticket 9: own block, aligns to container left edge
             P(desc, cls="vibe-taric-description"),
+            source_meta,
             classification_warning_panel,
             # Collapsible: Classification Reasoning
             CollapsibleSection(t("results.classification_reasoning"), "sec-reasoning", reasoning_body)
@@ -4270,9 +4322,10 @@ def ClassificationState(data, include_header: bool = True):
             if bti_accordions or ecj_accordions
             else None,
             regulatory_section,
-            source_panel,
             FeedbackWidget(decision_id=decision_id, decision_type="classification"),
-            LineageDetails(c, "Developer Logs", "sec-classification-lineage"),
+            LineageDetails(c, "Developer Logs", "sec-classification-lineage")
+            if _can_view_developer_logs(data, c)
+            else None,
             MetadataFooter(model_id, taric_version, decided_at),
             cls="vibe-result-inner animate-in",
         ),
@@ -4489,7 +4542,9 @@ def OriginState(data, include_header: bool = True):
                 decision_id=decision_id,
                 decision_type="origin",
             ),
-            LineageDetails(o, "Developer Logs", "sec-origin-lineage"),
+            LineageDetails(o, "Developer Logs", "sec-origin-lineage")
+            if _can_view_developer_logs(data, o)
+            else None,
             MetadataFooter(model_id, taric_version, decided_at),
             cls="vibe-result-inner animate-in",
         ),
@@ -4646,7 +4701,9 @@ def ValuationState(data, include_header: bool = True):
                 decision_id=decision_id,
                 decision_type="valuation",
             ),
-            LineageDetails(v, "Developer Logs", "sec-valuation-lineage"),
+            LineageDetails(v, "Developer Logs", "sec-valuation-lineage")
+            if _can_view_developer_logs(data, v)
+            else None,
             MetadataFooter(model_id, taric_version, decided_at),
             cls="vibe-result-inner animate-in",
         ),

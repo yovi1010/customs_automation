@@ -100,8 +100,8 @@ def test_input_bar_uses_action_blue_focus_and_slate_attachment_icon() -> None:
     assert "display: inline-flex !important;" in _css_block(css, ".vibe-send-btn")
 
 
-def test_panel_metadata_is_hidden_in_developer_logs_at_panel_bottom() -> None:
-    """Model/timestamp metadata should be hidden behind bottom developer logs."""
+def test_panel_metadata_is_hidden_from_standard_users() -> None:
+    """Model/timestamp metadata should not render for standard users."""
     try:
         set_lang("en")
         html = to_xml(
@@ -122,6 +122,33 @@ def test_panel_metadata_is_hidden_in_developer_logs_at_panel_bottom() -> None:
         set_lang("bg")
 
     assert "vibe-lineage-footer" not in html
+    assert "Developer Logs" not in html
+    assert "vibe-developer-logs" not in html
+    assert "sec-classification-lineage" not in html
+
+
+def test_panel_metadata_is_available_to_developer_roles_at_panel_bottom() -> None:
+    """Developer-role render payloads should retain support lineage details."""
+    try:
+        set_lang("en")
+        html = to_xml(
+            ClassificationState(
+                {
+                    "user_role": "developer",
+                    "classification": {
+                        "taric_code": "8471300000",
+                        "description": "Portable computer",
+                        "confidence": "high",
+                        "model_id": "deepseek-v4-flash",
+                        "taric_version": "2026-01-01",
+                        "decided_at": "2026-05-24T09:00:00",
+                    },
+                }
+            )
+        )
+    finally:
+        set_lang("bg")
+
     assert "Developer Logs" in html
     assert html.rfind("vibe-developer-logs") > html.rfind("vibe-feedback")
     assert html.rfind("sec-classification-lineage") > html.rfind("vibe-feedback")

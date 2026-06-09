@@ -163,7 +163,7 @@ def test_classification_state_feedback_uses_decision_id():
         "ecj_rulings": [],
     }))
     assert "classification-abc123" in html
-    assert "Developer Logs" in html
+    assert "Developer Logs" not in html
     assert "Decision Lineage" not in html
 
 
@@ -192,7 +192,7 @@ def test_origin_state_feedback_uses_decision_id_not_hs_code():
 
     assert "origin-abc123" in html
     assert "vibeFeedback('8471.30','origin'" not in html
-    assert "Decision ID" in html
+    assert "Decision ID" not in html
 
 
 def test_valuation_state_feedback_uses_decision_id_not_customs_value():
@@ -219,7 +219,7 @@ def test_valuation_state_feedback_uses_decision_id_not_customs_value():
 
     assert "valuation-abc123" in html
     assert "vibeFeedback('8925.0','valuation'" not in html
-    assert "Decision ID" in html
+    assert "Decision ID" not in html
 
 
 def test_insert_feedback_module_function(tmp_path):

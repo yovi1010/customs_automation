@@ -35,6 +35,11 @@ def test_bulgarian_classification_panel_uses_localized_chrome() -> None:
                             "title": "62008CJ0016",
                             "summary": "Summary of the Judgment Common Customs Tariff headings must be interpreted.",
                             "relevance": "Similarity score: 0.55",
+                            "relevance_score": 0.9,
+                            "product_overlap_score": 0.5,
+                            "official_source_verified": True,
+                            "heading_match": True,
+                            "classification_issue_match": True,
                         }
                     ],
                 },
@@ -43,7 +48,8 @@ def test_bulgarian_classification_panel_uses_localized_chrome() -> None:
         )
 
         assert "Средна увереност" in html
-        assert "Източници и решения" in html
+        assert "Източници: 1 TARIC" in html
+        assert "Източници и решения" not in html
         assert "Глава 85" in html
         assert "Позиция 85.07" in html
         assert "Подпозиция 8507.60" in html

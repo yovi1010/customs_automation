@@ -401,8 +401,9 @@ html, body {
 
 .ca-review-control:focus-visible,
 .ca-accordion-header:focus-visible {
-    outline: 2px solid var(--ca-action);
-    outline-offset: 2px;
+    border-radius: var(--ca-radius-control);
+    box-shadow: 0 0 0 2px var(--ca-action);
+    outline: none;
 }
 
 .ca-review-control--primary {
@@ -2028,9 +2029,17 @@ a.navbar-brand-custom {
     font-weight: 500 !important;
     color: #334155 !important;
     margin-top: 0 !important;
-    margin-bottom: 1rem !important;
+    margin-bottom: 8px !important;
     line-height: 1.6 !important;
     white-space: pre-wrap !important;
+}
+
+.vibe-source-meta {
+    color: #64748B !important;
+    font-size: 12px !important;
+    font-weight: 500 !important;
+    line-height: 1.4 !important;
+    margin: 0 0 16px 0 !important;
 }
 
 /* Ticket 1: TARIC code typography — monospace stack per DESIGN.md */
@@ -2693,6 +2702,14 @@ a.navbar-brand-custom {
     background: #FFFFFF !important;
 }
 
+.vibe-accordion-header:focus-visible,
+.vibe-collapsible-header:focus-visible,
+.vibe-developer-logs-summary:focus-visible {
+    border-radius: 4px !important;
+    box-shadow: 0 0 0 2px #2563EB !important;
+    outline: none !important;
+}
+
 .vibe-accordion-header span {
     color: inherit !important;
 }
@@ -2759,14 +2776,12 @@ button.vibe-collapsible-header {
 
 .vibe-collapsible-section.is-open > .vibe-collapsible-header,
 .vibe-collapsible-header:hover,
-.vibe-collapsible-header:focus,
 .vibe-collapsible-header:active,
 .vibe-collapsible-header[aria-expanded="true"] {
     background: #FFFFFF !important;
     background-color: #FFFFFF !important;
     border-color: #E2E8F0 !important;
     color: #0F172A !important;
-    box-shadow: none !important;
 }
 
 .vibe-collapsible-content {
