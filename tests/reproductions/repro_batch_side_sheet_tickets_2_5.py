@@ -123,7 +123,7 @@ def test_ticket_3_decision_summary_uses_aligned_grid_typography() -> None:
     assert ">—<" in html
     assert "2.10 EUR" in html
     assert ".vibe-detail-summary-grid" in css
-    assert "grid-template-columns: max-content minmax(0, 1fr)" in css
+    assert "grid-template-columns: 140px minmax(0, 1fr)" in css
     assert ".vibe-detail-summary-label" in css
     assert "text-align: left !important;" in css
     assert ".vibe-detail-summary-value" in css

@@ -357,11 +357,10 @@ def _ocr_verify_interaction_contract() -> None:
     assert "vibe-doc-evidence-origin-settings" not in html
     assert "vibe-doc-evidence-origin-settings" not in panel_html
     assert "verification-review-panels" in panel_html
-    assert "vibe-ocr-source-drawer" in panel_html
-    assert all(
-        'type="button"' in button
-        for button in re.findall(r'<button[^>]*class="seg-btn[^"]*"[^>]*>', panel_html)
-    )
+    assert "vibe-ocr-source-drawer" not in panel_html
+    assert "seg-btn" not in panel_html
+    assert 'name="ocr_text"' in panel_html
+    assert 'name="ocr_text_raw"' not in panel_html
     assert "document.getElementById('vibe-verify-prev-btn')" not in main_source
     assert "prevBtn.setAttribute('data-target-id', prevOption.value)" not in main_source
     assert "nextBtn.setAttribute('data-target-id', nextOption.value)" not in main_source
@@ -405,7 +404,7 @@ def _review_detail_contract() -> None:
     assert "suppressRowClickSelection: true" in grid_source
     assert "batch-review-active-row" in grid_source
     assert "window.refreshBatchReviewActiveRow" in grid_source
-    selection_section = grid_source.split("onSelectionChanged", 1)[1].split(
+    selection_section = grid_source.split("onSelectionChanged: function(event)", 1)[1].split(
         "onGridReady", 1
     )[0]
     assert "lastSelectedRowIdx = null" not in selection_section

@@ -47,7 +47,9 @@ def test_ocr_verification_does_not_nest_batch_view_and_submits_active_document(m
     assert 'hx-target="#batch-view"' in html
     assert 'hx-swap="innerHTML"' in html
     assert 'id="document-file-id"' in html
-    assert 'name="ocr_text_raw"' in html
+    assert 'name="ocr_text"' in html
+    assert 'name="ocr_text_raw"' not in html
+    assert "vibe-ocr-source-drawer" not in html
     assert "vibe-doc-evidence-origin-settings" not in html
     assert "batch-origin-controls" not in html
 

@@ -768,6 +768,10 @@ class GoodsExtractorMixin:
             alias.casefold() in header.casefold()
             for alias in line_item_aliases(language_codes, "unit_price")
         )
+        has_quantity = "quantity" in header.casefold() or "qty" in header.casefold() or any(
+            alias.casefold() in header.casefold()
+            for alias in line_item_aliases(language_codes, "quantity")
+        )
         candidates: list[GoodsLineCandidate] = []
         for row in table.rows[1:]:
             candidate = self._candidate_from_plain_row(
@@ -777,6 +781,7 @@ class GoodsExtractorMixin:
                 source_type=source_type,
                 currency=currency,
                 has_unit_price=has_unit_price,
+                has_quantity=has_quantity,
                 header=header,
                 table_id=table.table_id,
             )
@@ -796,6 +801,7 @@ class GoodsExtractorMixin:
         source_type: str,
         currency: str,
         has_unit_price: bool,
+        has_quantity: bool,
         header: str,
         table_id: str,
     ) -> GoodsLineCandidate | None:
@@ -852,6 +858,11 @@ class GoodsExtractorMixin:
         if quantity is not None:
             quantity_match = self._rightmost_quantity_unit_match(working)
             if quantity_match is not None:
+                working = f"{working[:quantity_match.start()]} {working[quantity_match.end():]}".strip()
+        elif has_quantity:
+            quantity_match = self._rightmost_amount_match(working)
+            if quantity_match is not None and any(char.isalpha() for char in working[: quantity_match.start()]):
+                quantity = self._numeric_amount_from_text(quantity_match.group(0))
                 working = f"{working[:quantity_match.start()]} {working[quantity_match.end():]}".strip()
         description = self._clean_product_description(working)
         if description is None or self._non_goods_description(description):
@@ -1155,6 +1166,14 @@ class GoodsExtractorMixin:
             "invoice total",
             "grand total",
             "total amount",
+            "total charges",
+            "total charge",
+            "total deduct",
+            "total deduction",
+            "total deductions",
+            "total to pay",
+            "deductions",
+            "packing",
             "vat",
             "gst",
             "qst",
@@ -1172,6 +1191,8 @@ class GoodsExtractorMixin:
             "terms",
             "container",
             "tax",
+            "say:",
+            "two thousand",
             "стойност на сделката",
             "сума за плащане",
             "данъчна основа",

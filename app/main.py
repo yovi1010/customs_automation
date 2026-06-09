@@ -1537,6 +1537,8 @@ def _primary_verified_invoice_text(
     active_ocr_text: str,
     ocr_cache: dict[int, str],
     shipment_bundle: DocumentBundle,
+    review_state: dict[int, dict[str, object]] | None = None,
+    submitted_summary: list[str] | None = None,
 ) -> str:
     """Return the primary goods document OCR text for batch item extraction.
 
@@ -1546,22 +1548,45 @@ def _primary_verified_invoice_text(
         active_ocr_text: Verified OCR text for the active file.
         ocr_cache: Server-side OCR cache keyed by file id.
         shipment_bundle: Reconciled shipment document intelligence bundle.
+        review_state: Per-document reviewer fields posted by the OCR UI.
+        submitted_summary: Summary fields from the currently active document.
 
     Returns:
-        Normalized OCR text for the primary goods document, or an empty string
-        when no primary goods document is available.
+        Verified primary goods document context. When reviewer line-item fields
+        are present, they are prepended as a verified summary so batch
+        extraction uses the human-reviewed lines as the source of truth.
     """
+
+    def verified_primary_context(file_record: dict) -> str:
+        file_id = int(file_record["id"])
+        text = _verified_ocr_text_for_file(
+            file_record,
+            active_file_id=active_file_id,
+            active_ocr_text=active_ocr_text,
+            ocr_cache=ocr_cache,
+        )
+        if not text:
+            return ""
+
+        summary_lines = _field_summary_lines_from_mapping(
+            (review_state or {}).get(file_id, {})
+        )
+        if not summary_lines and file_id == active_file_id and submitted_summary:
+            summary_lines = submitted_summary
+        if not summary_lines:
+            return text
+        filename = str(file_record["filename"])
+        return (
+            f"--- {filename} ---\n"
+            f"VERIFIED SUMMARY:\n{chr(10).join(summary_lines)}\n\n"
+            f"LINE ITEMS / RAW CONTENT:\n{text}"
+        )
 
     primary_name = shipment_bundle.primary_goods_document
     if primary_name:
         for file_record in files:
             if str(file_record["filename"]) == primary_name:
-                return _verified_ocr_text_for_file(
-                    file_record,
-                    active_file_id=active_file_id,
-                    active_ocr_text=active_ocr_text,
-                    ocr_cache=ocr_cache,
-                )
+                return verified_primary_context(file_record)
 
     user_primary = next(
         (file_record for file_record in files if file_record.get("is_primary")),
@@ -1571,12 +1596,7 @@ def _primary_verified_invoice_text(
         user_primary = files[0]
     if user_primary is None:
         return ""
-    return _verified_ocr_text_for_file(
-        user_primary,
-        active_file_id=active_file_id,
-        active_ocr_text=active_ocr_text,
-        ocr_cache=ocr_cache,
-    )
+    return verified_primary_context(user_primary)
 
 
 def _linked_supporting_verified_text(
@@ -3468,6 +3488,8 @@ async def post(request, session):
         active_ocr_text=ocr_text,
         ocr_cache=_ocr_cache,
         shipment_bundle=shipment_bundle,
+        review_state=_review_state_from_form(form),
+        submitted_summary=_form_summary_lines(form),
     )
     linked_support_context_text = _linked_supporting_verified_text(
         files,

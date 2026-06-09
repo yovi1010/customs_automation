@@ -82,14 +82,16 @@ def _assert_evidence_review_is_editable() -> None:
     assert "vibe-doc-add-line-item" in html
 
 
-def _assert_source_drawer_owns_raw_editor() -> None:
+def _assert_validation_panel_hides_source_drawer() -> None:
     html = _ocr_verify_html()
 
     assert 'id="verification-review-panels"' in html
-    assert 'class="vibe-ocr-source-drawer"' in html
+    assert 'class="vibe-ocr-source-drawer"' not in html
     assert 'id="verification-text-only-panel"' not in html
     assert "extracted-text-header" not in html
-    assert "View OCR Source" in html
+    assert "View OCR Source" not in html
+    assert 'name="ocr_text"' in html
+    assert 'name="ocr_text_raw"' not in html
     assert "removeBatchOcrGoodsCandidate" in html
     assert "setBatchGoodsReviewed" in html
     assert "reviewedCandidates" in html
@@ -105,7 +107,7 @@ def main() -> int:
         ("Upload origin toggle standard card", _assert_upload_toggle_is_standard_card),
         ("Verify screen excludes origin settings", _assert_verify_screen_has_no_global_origin_settings),
         ("Evidence review editable fields", _assert_evidence_review_is_editable),
-        ("Source drawer owns raw editor", _assert_source_drawer_owns_raw_editor),
+        ("Validation panel hides source drawer", _assert_validation_panel_hides_source_drawer),
     ]
 
     failures = 0

@@ -10,6 +10,7 @@ from pathlib import Path  # noqa: TC003
 import pytest
 from fasthtml.core import to_xml
 
+from app.i18n import set_lang
 from app.pages.batch.fasthtml_routes import (
     ItemDetailPanel,
     _classification_confirmation_missing_for_data,
@@ -344,6 +345,7 @@ def test_provisional_valuation_model_and_audit_pack_status() -> None:
 def test_candidate_workbench_blocks_approval_until_candidate_confirmed() -> None:
     """UI disables final approval for unconfirmed classification candidates."""
 
+    set_lang("en")
     item = ProcessedLineItem(
         line_number=1,
         description="Laptop computer",

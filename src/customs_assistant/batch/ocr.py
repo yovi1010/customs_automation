@@ -74,6 +74,7 @@ from customs_assistant.batch.trade_dates import (
 from customs_assistant.core.config import get_settings, get_valuation_config
 from customs_assistant.core.llm_providers import get_llm_provider
 from customs_assistant.core.localization import prompt_response_instruction
+from customs_assistant.core.money import parse_money_amount
 from customs_assistant.core.utils import retry_async
 from customs_assistant.observability import record_metric_tag
 
@@ -511,19 +512,34 @@ class DocumentExtractor:
             Tuple of numeric value, when present, and ISO currency code.
         """
 
-        currency = normalize_currency_code(value_text) or "EUR"
-        match = re.search(r"[-+]?\d[\d\s.,]*", value_text or "")
+        default_currency = normalize_currency_code(value_text) or "EUR"
+        parsed = parse_money_amount(value_text, default_currency=default_currency)
+        if parsed is None:
+            return None, default_currency
+        return float(parsed.amount), parsed.currency or default_currency
+
+    def _parse_reviewer_goods_quantity(self, quantity_text: str) -> float | None:
+        """Parse reviewer-entered goods quantity text.
+
+        Args:
+            quantity_text: Free-form quantity field from the OCR review table.
+
+        Returns:
+            Numeric quantity when present, otherwise None.
+        """
+
+        match = re.search(r"[-+]?\d[\d\s.,]*", quantity_text or "")
         if not match:
-            return None, currency
+            return None
         raw_number = match.group(0).replace(" ", "")
         if "," in raw_number and "." in raw_number:
             raw_number = raw_number.replace(".", "").replace(",", ".")
         elif "," in raw_number:
             raw_number = raw_number.replace(",", ".")
         try:
-            return float(raw_number), currency
+            return float(raw_number)
         except ValueError:
-            return None, currency
+            return None
 
     def _reviewer_goods_candidate_items(
         self,
@@ -541,6 +557,9 @@ class DocumentExtractor:
 
         candidates: dict[str, str] = {}
         values: dict[str, str] = {}
+        quantities: dict[str, str] = {}
+        units: dict[str, str] = {}
+        origins: dict[str, str] = {}
         decisions: dict[str, str] = {}
         removed_all_candidates = False
         for line in text_content.splitlines():
@@ -563,6 +582,30 @@ class DocumentExtractor:
             )
             if value_match:
                 values[value_match.group("idx")] = value_match.group("value").strip()
+                continue
+            quantity_match = re.match(
+                r"\s*GOODS CANDIDATE (?P<idx>\d+) QUANTITY\s*:\s*(?P<value>.*?)\s*$",
+                line,
+                flags=re.IGNORECASE,
+            )
+            if quantity_match:
+                quantities[quantity_match.group("idx")] = quantity_match.group("value").strip()
+                continue
+            unit_match = re.match(
+                r"\s*GOODS CANDIDATE (?P<idx>\d+) UNIT\s*:\s*(?P<value>.*?)\s*$",
+                line,
+                flags=re.IGNORECASE,
+            )
+            if unit_match:
+                units[unit_match.group("idx")] = unit_match.group("value").strip()
+                continue
+            origin_match = re.match(
+                r"\s*GOODS CANDIDATE (?P<idx>\d+) ORIGIN COUNTRY\s*:\s*(?P<value>.*?)\s*$",
+                line,
+                flags=re.IGNORECASE,
+            )
+            if origin_match:
+                origins[origin_match.group("idx")] = origin_match.group("value").strip()
                 continue
             decision_match = re.match(
                 r"\s*GOODS CANDIDATE (?P<idx>\d+) DECISION\s*:\s*(?P<value>.*?)\s*$",
@@ -597,13 +640,18 @@ class DocumentExtractor:
             missing_information = []
             if parsed_value is None:
                 missing_information.append("Reviewer did not provide goods value.")
+            quantity = self._parse_reviewer_goods_quantity(quantities.get(idx, ""))
+            unit = units.get(idx, "").strip() or None
+            origin_country = origins.get(idx, "").strip() or None
             items.append(
                 {
                     "description": description,
                     "value": parsed_value,
                     "currency": currency,
+                    "quantity": quantity,
+                    "unit": unit,
                     "incoterm": None,
-                    "origin_country": None,
+                    "origin_country": origin_country,
                     "missing_information": missing_information,
                     "manual_signoff_required": bool(missing_information),
                 }

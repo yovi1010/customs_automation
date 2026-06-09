@@ -158,6 +158,8 @@ CLASSIFICATION_PROMPT_TEMPLATE = """Classify the following item into a 10-digit 
 
 7. For composite goods or sets, compare plausible headings and explicitly discuss essential-character factors: function of each component, marketing/presentation, end-use, consumer perception, value, weight, quantity, and component role.
 
+8. Evaluate classification confidence ONLY based on Section, Chapter, Heading, Subheading, CN, TARIC digit, GIR, legal-note, and classification precedent evidence. Do not mention partner country, country of origin, origin, valuation, duty calculation, invoice value, or freight/insurance gaps in `confidence_reasoning`; those belong to separate Origin and Valuation workflows.
+
 If you need more information to classify accurately, respond with a clarification question.
 IMPORTANT: If the user indicates they have NO MORE INFORMATION, do NOT ask again. Classify what you have.
 
