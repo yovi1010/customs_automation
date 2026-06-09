@@ -203,6 +203,17 @@ def _clean_numeric_map(raw_values: object) -> dict[str, float]:
     return cleaned
 
 
+def _optional_float(raw_value: object) -> float | None:
+    """Return a positive/zero float from a scalar extraction value."""
+
+    if raw_value is None or isinstance(raw_value, bool):
+        return None
+    try:
+        return float(raw_value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _join_missing_fields(fields: list[str]) -> str:
     """Format missing valuation fields for a user-facing prompt."""
     if len(fields) == 1:
@@ -344,9 +355,38 @@ class ValuationOrchestrator:
             missing_fields = response_json.get("missing_fields", [])
             is_related = response_json.get("is_related_party", False)
             base_price = response_json.get("base_price")
+            net_goods_value = _optional_float(response_json.get("net_goods_value"))
+            tax_vat_amount = _optional_float(response_json.get("tax_vat_amount"))
+            invoice_total_payable = _optional_float(response_json.get("invoice_total_payable"))
+            invoice_total_includes_tax = response_json.get("invoice_total_includes_tax")
+            if not isinstance(invoice_total_includes_tax, bool):
+                invoice_total_includes_tax = None
             currency = response_json.get("currency")
             detected_additions = _clean_numeric_map(response_json.get("detected_additions", {}))
             detected_deductions = _clean_numeric_map(response_json.get("detected_deductions", {}))
+
+            if net_goods_value is not None and net_goods_value > 0:
+                base_price = net_goods_value
+            elif (
+                invoice_total_payable is not None
+                and invoice_total_payable > 0
+                and tax_vat_amount is not None
+                and tax_vat_amount > 0
+                and invoice_total_includes_tax is not False
+                and invoice_total_payable > tax_vat_amount
+            ):
+                base_price = invoice_total_payable - tax_vat_amount
+                net_goods_value = base_price
+                invoice_total_includes_tax = True
+            elif (
+                invoice_total_payable is not None
+                and invoice_total_includes_tax is True
+                and net_goods_value is None
+                and tax_vat_amount is None
+            ):
+                base_price = None
+                if "VAT-exclusive invoice value" not in missing_fields:
+                    missing_fields.append("VAT-exclusive invoice value")
 
             try:
                 base_price_missing = base_price is None or float(base_price) <= 0
@@ -379,6 +419,10 @@ class ValuationOrchestrator:
             confidence = ConfidenceLevel.HIGH if not missing_fields else ConfidenceLevel.MEDIUM
             analysis = InvoiceAnalysis(
                 base_price=base_price,
+                net_goods_value=net_goods_value,
+                tax_vat_amount=tax_vat_amount,
+                invoice_total_payable=invoice_total_payable,
+                invoice_total_includes_tax=invoice_total_includes_tax,
                 currency=currency,
                 invoice_date=invoice_date_raw,
                 incoterm=response_json.get("incoterm"),
@@ -591,9 +635,14 @@ class ValuationOrchestrator:
             update_data = {}
             for field in [
                 "base_price",
+                "net_goods_value",
+                "tax_vat_amount",
+                "invoice_total_payable",
+                "invoice_total_includes_tax",
                 "currency",
                 "invoice_date",
                 "incoterm",
+                "incoterm_named_place",
                 "quantity",
                 "unit",
                 "is_related_party",

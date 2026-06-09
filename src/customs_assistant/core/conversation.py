@@ -5139,6 +5139,69 @@ class ConversationHandler:
             ),
         ]
 
+    def _format_valuation_clarification_questions(
+        self,
+        question: str,
+        session: SessionState,
+        *,
+        include_origin_question: bool,
+    ) -> str:
+        """Return valuation questions with app-controlled numbering.
+
+        Args:
+            question: LLM-generated clarification text.
+            session: Current session state used for language.
+            include_origin_question: Whether to append country of origin.
+
+        Returns:
+            Markdown text with question numbering generated once.
+
+        Raises:
+            None.
+        """
+
+        intro_lines: list[str] = []
+        question_lines: list[str] = []
+        explanatory_lines: list[str] = []
+        current_target = intro_lines
+
+        for raw_line in question.splitlines():
+            line = raw_line.rstrip()
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if re.match(r"^\d+[\.)]\s+", stripped):
+                current_target = question_lines
+                cleaned_question = re.sub(r"^\d+[\.)]\s+", "", stripped).strip()
+                if cleaned_question:
+                    question_lines.append(cleaned_question)
+                continue
+            if stripped.endswith("?") or stripped.endswith("؟"):
+                current_target = question_lines
+                question_lines.append(stripped)
+                continue
+            if current_target is question_lines and stripped:
+                explanatory_lines.append(stripped)
+            else:
+                current_target.append(line)
+
+        if include_origin_question:
+            if session.language == "bg":
+                question_lines.append("Коя е държавата на произход на стоките? (напр. Китай, САЩ)")
+            else:
+                question_lines.append("What is the country of origin of the goods? (e.g. China, USA)")
+
+        output: list[str] = [line for line in intro_lines if line.strip()]
+        if question_lines:
+            if output:
+                output.append("")
+            output.extend(f"{idx}. {line}" for idx, line in enumerate(question_lines, 1))
+        if explanatory_lines:
+            if output:
+                output.append("")
+            output.extend(explanatory_lines)
+        return "\n".join(output).strip() or question
+
     async def _handle_valuation_origin_country_confirmation(
         self,
         session: SessionState,
@@ -5865,11 +5928,11 @@ class ConversationHandler:
             context_summary=context_summary,
             language=session.language,
         )
-        if not session.item.country_of_origin:
-            if session.language == "bg":
-                question += "\n\nМоля, посочете и **държавата на произход** (напр. Китай, САЩ)."
-            else:
-                question += "\n\nAlso, please specify the **Country of Origin** (e.g., China, USA)."
+        question = self._format_valuation_clarification_questions(
+            question,
+            session,
+            include_origin_question=not bool(session.item.country_of_origin),
+        )
         return AssistantResponse(
             stage=SessionStage.VALUATION,
             message=question,
@@ -6271,6 +6334,13 @@ class ConversationHandler:
             )
             if match:
                 return self._clean_incoterm_place(match.group(1))
+            stripped = message.strip()
+            if (
+                2 <= len(stripped) <= 80
+                and not re.search(r"\d", stripped)
+                and not re.search(r"\b(?:yes|no|да|не|country|origin|currency|invoice|date|incoterm)\b", stripped, flags=re.IGNORECASE)
+            ):
+                return self._clean_incoterm_place(stripped)
         return None
 
     def _clean_incoterm_place(self, value: str) -> str | None:
@@ -6282,8 +6352,17 @@ class ConversationHandler:
             value,
             flags=re.IGNORECASE,
         ).strip(" \t\r\n'\".,;:")
+        cleaned = re.sub(r"^(?:in|at|to|до|във|в)\s+", "", cleaned, flags=re.IGNORECASE).strip(" \t\r\n'\".,;:")
         if not cleaned:
             return None
+        normalized_aliases = {
+            "бургас": "Burgas",
+            "bourgas": "Burgas",
+            "burgas": "Burgas",
+        }
+        alias = normalized_aliases.get(cleaned.casefold())
+        if alias:
+            return alias
         if cleaned.upper() in INCOTERMS or cleaned.upper() in CURRENCY_CODES:
             return None
         return cleaned
@@ -6531,11 +6610,11 @@ class ConversationHandler:
                 )
             )
 
-            if not session.item.country_of_origin:
-                if session.language == "bg":
-                    question += "\n\nМоля, посочете и **държавата на произход** (напр. Китай, САЩ)."
-                else:
-                    question += "\n\nAlso, please specify the **Country of Origin** (e.g., China, USA)."
+            question = self._format_valuation_clarification_questions(
+                question,
+                session,
+                include_origin_question=not bool(session.item.country_of_origin),
+            )
 
             return AssistantResponse(
                 stage=SessionStage.VALUATION,

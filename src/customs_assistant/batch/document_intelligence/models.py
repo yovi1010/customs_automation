@@ -892,6 +892,7 @@ class InvoiceDeclarationFacts(BaseModel):
     invoice_number: DeclarationFact | None = None
     invoice_date: DeclarationFact | None = None
     goods_value: DeclarationFact | None = None
+    tax_amount: DeclarationFact | None = None
     total_amount: DeclarationFact | None = None
 
     def facts(self) -> list[DeclarationFact]:
@@ -905,6 +906,7 @@ class InvoiceDeclarationFacts(BaseModel):
             self.invoice_number,
             self.invoice_date,
             self.goods_value,
+            self.tax_amount,
             self.total_amount,
         )
 

@@ -1072,12 +1072,15 @@ OCR text:
                 bundle.valuation_evidence.goods_value = fact.to_evidence_fact()
             case "invoice.total_amount":
                 facts.invoice.total_amount = fact
+            case "invoice.tax_amount":
+                facts.invoice.tax_amount = fact
+                facts.alternatives.append(fact)
             case "valuation.freight_amount":
                 bundle.valuation_evidence.freight_amounts.append(fact.to_evidence_fact())
                 bundle.transport_evidence.freight_amounts.append(fact.to_evidence_fact())
             case "valuation.insurance_amount":
                 bundle.valuation_evidence.insurance_amounts.append(fact.to_evidence_fact())
-            case "invoice.tax_amount" | "invoice.discount_amount":
+            case "invoice.discount_amount":
                 facts.alternatives.append(fact)
             case "reference.transport_reference":
                 facts.reference_numbers.transport_reference = fact
