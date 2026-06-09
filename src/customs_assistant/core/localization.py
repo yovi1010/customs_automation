@@ -317,7 +317,26 @@ def prompt_response_instruction(language: str | None) -> str:
         None.
     """
 
-    name = language_name(language)
+    code = normalize_language_code(language)
+    name = language_name(code)
+    if code == "bg":
+        return (
+            "Respond in Bulgarian. CRITICAL UI CONSTRAINTS & TONE: "
+            "Strict Language Rule: output ALL user-facing text in Bulgarian (BG). "
+            "Never respond in English, even when the user uploads an English document "
+            "or mentions an English term; translate the context to Bulgarian. "
+            "Professional Persona: you are an Enterprise Customs Assistant. "
+            "Do NOT expose internal technical routing, AI mechanics, LLM mechanics, "
+            "specificity scores, raw status codes, or system logic to the user. "
+            "Never say phrases like 'I will move on to valuation', "
+            "'LLM selected a residual code', 'specificity score -10.00', or "
+            "'The valuation flow still needs'. Use professional customs-broker "
+            "wording such as 'Пристъпваме към оценка на митническата стойност.' "
+            "or 'Този код е отхвърлен, тъй като е твърде общ.' "
+            "Keep JSON keys, enum values, codes, currency codes, country codes, "
+            "and cited source excerpts exactly as requested. Translate user-facing "
+            "explanations, rationales, questions, descriptions, and panel text into Bulgarian."
+        )
     return (
         f"Respond in {name}. Keep JSON keys, enum values, codes, currency codes, "
         "country codes, and cited source excerpts exactly as requested. Translate "

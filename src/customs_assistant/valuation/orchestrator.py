@@ -106,6 +106,20 @@ _TRANSFER_PRICING_USER_PROMPT_BG = (
     "Разполагате ли с валидно трансферно-ценово проучване или документация, "
     "която доказва, че връзката не е повлияла на цената? (Да/Не)"
 )
+_INCOTERM_CODES = {
+    "EXW",
+    "FCA",
+    "FAS",
+    "FOB",
+    "CFR",
+    "CIF",
+    "CPT",
+    "CIP",
+    "DAP",
+    "DPU",
+    "DDP",
+    "DAT",
+}
 
 
 class ValuationLLMProvider(Protocol):
@@ -212,6 +226,58 @@ def _optional_float(raw_value: object) -> float | None:
         return float(raw_value)
     except (TypeError, ValueError):
         return None
+
+
+def _looks_conversational_value(text: str) -> bool:
+    """Return whether an extracted scalar includes conversational text."""
+
+    lowered = text.casefold()
+    markers = (
+        "?",
+        "какви данни",
+        "какво липсва",
+        "липсват",
+        "моля",
+        "please",
+        "provide",
+        "what data",
+        "missing",
+        "do you",
+        "can you",
+    )
+    return any(marker in lowered for marker in markers)
+
+
+def _clean_extracted_text(value: object) -> str | None:
+    """Return a clean scalar text value or None for conversational placeholders."""
+
+    if not isinstance(value, str):
+        return None
+    text = re.sub(r"\s+", " ", value).strip()
+    if not text or _looks_conversational_value(text):
+        return None
+    return text
+
+
+def _clean_incoterm_value(value: object) -> str | None:
+    """Return an Incoterm code without appended conversational text."""
+
+    if not isinstance(value, str):
+        return None
+    upper = value.strip().upper()
+    for code in _INCOTERM_CODES:
+        if re.match(rf"^{code}\b", upper):
+            return code
+    return None if _looks_conversational_value(value) else value.strip() or None
+
+
+def _clean_currency_value(value: object) -> str | None:
+    """Return a three-letter currency code from an extracted scalar."""
+
+    if not isinstance(value, str):
+        return None
+    match = re.search(r"\b[A-Z]{3}\b", value.strip().upper())
+    return match.group(0) if match else None
 
 
 def _join_missing_fields(fields: list[str]) -> str:
@@ -361,7 +427,9 @@ class ValuationOrchestrator:
             invoice_total_includes_tax = response_json.get("invoice_total_includes_tax")
             if not isinstance(invoice_total_includes_tax, bool):
                 invoice_total_includes_tax = None
-            currency = response_json.get("currency")
+            currency = _clean_currency_value(response_json.get("currency"))
+            incoterm = _clean_incoterm_value(response_json.get("incoterm"))
+            incoterm_named_place = _clean_extracted_text(response_json.get("incoterm_named_place"))
             detected_additions = _clean_numeric_map(response_json.get("detected_additions", {}))
             detected_deductions = _clean_numeric_map(response_json.get("detected_deductions", {}))
 
@@ -425,8 +493,8 @@ class ValuationOrchestrator:
                 invoice_total_includes_tax=invoice_total_includes_tax,
                 currency=currency,
                 invoice_date=invoice_date_raw,
-                incoterm=response_json.get("incoterm"),
-                incoterm_named_place=response_json.get("incoterm_named_place"),
+                incoterm=incoterm,
+                incoterm_named_place=incoterm_named_place,
                 detected_additions=detected_additions,
                 detected_deductions=detected_deductions,
                 is_related_party=is_related,
@@ -681,8 +749,19 @@ class ValuationOrchestrator:
                 "manual_customs_value",
                 "manual_method_details",
             ]:
-                if updates.get(field) is not None:
-                    update_data[field] = updates[field]
+                value = updates.get(field)
+                if value is None:
+                    continue
+                if field == "currency":
+                    value = _clean_currency_value(value)
+                elif field == "incoterm":
+                    value = _clean_incoterm_value(value)
+                elif field == "incoterm_named_place":
+                    value = _clean_extracted_text(value)
+                elif field in {"invoice_date", "unit", "manual_method_details"}:
+                    value = _clean_extracted_text(value)
+                if value is not None:
+                    update_data[field] = value
 
             # Merge nested dictionaries (additions/deductions)
             if updates.get("detected_additions"):
@@ -1287,6 +1366,10 @@ class ValuationOrchestrator:
             )
 
         fields = {k: v for k, v in response.items() if v is not None}
+        if "currency" in fields:
+            cleaned_currency = _clean_currency_value(fields["currency"])
+            if cleaned_currency is not None:
+                fields["currency"] = cleaned_currency
         fields["source_provenance"] = [
             EvidenceProvenance(
                 source_type="llm_extraction",
@@ -1322,6 +1405,10 @@ class ValuationOrchestrator:
             )
 
         fields = {k: v for k, v in response.items() if v is not None}
+        if "currency" in fields:
+            cleaned_currency = _clean_currency_value(fields["currency"])
+            if cleaned_currency is not None:
+                fields["currency"] = cleaned_currency
         fields["source_provenance"] = [
             EvidenceProvenance(
                 source_type="llm_extraction",

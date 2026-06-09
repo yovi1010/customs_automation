@@ -85,9 +85,10 @@ def test_origin_no_more_info_exits_to_reviewable_mfn_position() -> None:
 
     assert response.stage == SessionStage.VALUATION
     assert response.origin is not None
-    assert response.origin.status == "requires_more_info"
-    assert response.origin.qualifies_preferential is None
-    assert "do not claim preferential" in response.message.lower()
+    assert response.origin.status == "likely_does_not_qualify"
+    assert response.origin.finality == "requires_review"
+    assert response.origin.preference_eligible is False
+    assert "non-preferential treatment" in response.message.lower()
     assert session.conversation_context.bill_of_materials is None
     engine.determine_origin.assert_not_called()
 

@@ -119,6 +119,9 @@ Additional principles:
 - Be precise — the difference between codes can mean different duty rates
 - Always check Section and Chapter legal notes for exclusions first
 - For composite goods or retail sets, compare plausible candidate headings and reject alternatives using a multi-factor essential-character analysis.
+- When explaining why an alternative classification code was rejected, write the justification for a human Customs Broker, not a software developer.
+- Acceptable rejection examples: "Rejected: A more specific category was found for this product." or "Отхвърлен: Намерена е по-специфична категория за този продукт."
+- NEVER output raw logic logs such as "LLM selected a residual Other code without explaining why no more specific child applied" or "specificity score -10.00".
 
 When uncertain, you may ask a clarifying question, BUT you MUST always include your best-guess TARIC code even when asking for clarification.
 If the user explicitly states they cannot provide more information (e.g., "I don't know", "No more info"), do NOT ask again — just classify with the best available information and set confidence to 'low'.
@@ -2054,9 +2057,10 @@ Respond with JSON:
                                 code=resolved_code,
                                 description=resolved_desc,
                                 reason_rejected=(
-                                    "LLM selected a residual Other code without explaining why no "
-                                    f"more specific child applied; specificity score "
-                                    f"{self._score_candidate_specificity(resolved_code, resolved_desc, item.description):.2f}."
+                                    "Отхвърлен: Този код е твърде общ. Намерена е по-специфична "
+                                    "категория за този продукт."
+                                    if item.language == "bg"
+                                    else "Rejected: This code is too general. A more specific category was found for this product."
                                 ),
                             )
                         )
@@ -2099,10 +2103,9 @@ Respond with JSON:
             Alternative(
                 code=c,
                 description=d,
-                reason_rejected=(
-                    "Pending user selection; "
-                    f"specificity score {self._score_candidate_specificity(c, d, item.description):.2f}"
-                ),
+                reason_rejected="Нужен е избор от потребителя: сравнете кода с фактическите характеристики на продукта."
+                if item.language == "bg"
+                else "Pending user selection: compare this code against the product facts.",
             )
             for c, d in children
         ]
@@ -2652,13 +2655,17 @@ Respond with JSON:
         for code, description in candidates:
             if code == selected_code or code in existing_codes:
                 continue
-            score = cls._score_candidate_specificity(code, description, product_description)
-            residual_note = " residual candidate" if cls._is_residual_code(code, description) else ""
+            residual_note = cls._is_residual_code(code, description)
+            reason = (
+                "Rejected: This code is too general. A more specific category was selected for this product."
+                if residual_note
+                else "Rejected: A more specific category was selected for this product."
+            )
             result.alternatives.append(
                 Alternative(
                     code=code,
                     description=description,
-                    reason_rejected=f"{reason_prefix}{residual_note}; specificity score {score:.2f}.",
+                    reason_rejected=reason,
                 )
             )
 
@@ -2990,7 +2997,10 @@ Output ONLY a JSON list of strings, e.g.:
                     Alternative(
                         code=self._split_taric_and_additional_codes(alt.get("code", ""))[0],
                         description=alt.get("description", ""),
-                        reason_rejected=alt.get("reason_rejected", ""),
+                        reason_rejected=self._sanitize_alternative_rejection(
+                            alt.get("reason_rejected", ""),
+                            language,
+                        ),
                     )
                 )
 
@@ -3025,6 +3035,36 @@ Output ONLY a JSON list of strings, e.g.:
                 "additional_code_count": len(additional_codes),
             },
         )
+
+    @staticmethod
+    def _sanitize_alternative_rejection(reason: object, language: str | None = None) -> str:
+        """Return a customs-broker-facing alternative rejection reason.
+
+        Args:
+            reason: Raw model or deterministic rejection reason.
+            language: Optional output language code.
+
+        Returns:
+            User-facing rejection reason without internal scoring or model logs.
+
+        Raises:
+            None.
+        """
+
+        text = str(reason or "").strip()
+        lowered = text.casefold()
+        internal_markers = (
+            "llm",
+            "specificity score",
+            "residual other",
+            "more specific child",
+            "selected a residual",
+        )
+        if not text or any(marker in lowered for marker in internal_markers):
+            if (language or "").lower() == "bg":
+                return "Отхвърлен: Намерена е по-специфична категория за този продукт."
+            return "Rejected: A more specific category was found for this product."
+        return text
 
     @staticmethod
     def _generated_question_ignores_language(

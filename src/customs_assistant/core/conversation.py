@@ -2222,48 +2222,80 @@ class OriginConversationHandler:
     ) -> AssistantResponse:
         """Close an origin loop when the user has no more evidence."""
         missing_information = self._missing_information_for_substage(substage)
-        missing_text = ", ".join(missing_information)
+        missing_text = ", ".join(
+            self._origin_missing_information_label(item, session.language)
+            for item in missing_information
+        )
         partner = (
             session.conversation_context.source_country
             or session.conversation_context.target_market
             or "the partner country"
         )
+        is_bg = _is_bulgarian(session.language)
         try:
             hs_code = self._get_origin_hs_code(session)
         except ValueError:
             hs_code = "unknown"
 
-        explanation = (
-            "Preferential origin cannot be determined from the information "
-            f"currently available for {partner}. Missing evidence: {missing_text}. "
-            "Do not claim preferential treatment until the missing production "
-            "and origin evidence is available and reviewed."
-        )
+        if is_bg:
+            explanation = (
+                f"Преференциален произход не може да бъде подкрепен с наличната "
+                f"информация за {partner}. Липсват доказателства: {missing_text}. "
+                "За целите на митническата стойност третирайте позицията като "
+                "непреференциална, освен ако по-късно не бъде представено и "
+                "прегледано валидно доказателство."
+            )
+            warnings = [
+                "Преференциална претенция не е подкрепена без липсващите доказателства за произход.",
+                "За митническата стойност използвайте MFN/непреференциално третиране, освен ако доказателството не бъде представено по-късно.",
+            ]
+        else:
+            explanation = (
+                "Preferential origin cannot be supported from the information "
+                f"currently available for {partner}. Missing evidence: {missing_text}. "
+                "Use MFN/non-preferential treatment for valuation unless valid "
+                "evidence is later supplied and reviewed."
+            )
+            warnings = [
+                "Preference claim is unsupported without the missing origin evidence.",
+                "Use MFN/non-preferential treatment for valuation unless evidence is later supplied.",
+            ]
         session.origin = OriginResult(
             hs_code=hs_code,
             agreement=session.conversation_context.trade_agreement
             or "Applicable preferential agreement",
-            status="requires_more_info",
+            status="likely_does_not_qualify",
             confidence=ConfidenceLevel.LOW,
             explanation=explanation,
             missing_information=missing_information,
-            warnings=[
-                "Preference claim is unsupported without the missing origin evidence.",
-                "Use MFN/non-preferential treatment for valuation unless evidence is later supplied.",
-            ],
+            warnings=warnings,
             evidence=OriginEvidenceBundle(
                 missing_evidence=missing_information,
                 review_required=True,
             ),
+            advisory_origin_status="does_not_qualify",
+            filing_readiness="blocked",
+            preference_eligible=False,
+            finality="requires_review",
+            blocking_reasons=missing_information,
+            required_evidence=missing_information,
+            legal_basis=["preferential_origin_evidence_incomplete"],
             correlation_id=session.session_id,
         )
         session.origin_substage = OriginSubStage.DETERMINE
 
-        message = (
-            f"{explanation}\n\n"
-            "I will move on to valuation using this as a review-required origin "
-            "position. Duty calculations should not assume preferential rates."
-        )
+        if is_bg:
+            message = (
+                f"{explanation}\n\n"
+                "Пристъпваме към оценка на митническата стойност с "
+                "непреференциално третиране и без допускане за преференциална ставка."
+            )
+        else:
+            message = (
+                f"{explanation}\n\n"
+                "Proceeding to customs valuation using a non-preferential treatment assumption. "
+                "Duty calculations should not assume preferential rates."
+            )
         return self._transition_to_valuation(session, message)
 
     def _missing_information_for_substage(
@@ -2283,6 +2315,37 @@ class OriginConversationHandler:
             "bill of materials with component origin and value breakdown",
             "HS codes of non-originating input materials",
         ]
+
+    def _origin_missing_information_label(
+        self,
+        item: str,
+        language: str | None,
+    ) -> str:
+        """Return a localized missing-origin evidence label.
+
+        Args:
+            item: Canonical missing evidence description.
+            language: Session language code.
+
+        Returns:
+            Human-readable label in the session language.
+
+        Raises:
+            None.
+        """
+
+        if not _is_bulgarian(language):
+            return item
+        labels = {
+            "valid proof of origin": "валидно доказателство за произход",
+            "direct transport or non-manipulation evidence": "доказателство за директен транспорт или неманипулация",
+            "manufacturing operations": "описание на производствените операции",
+            "HS codes of non-originating input materials": "HS кодове на непроизхождащите материали",
+            "bill of materials with component origin and value breakdown": (
+                "BOM/списък на материалите с произход и стойност на компонентите"
+            ),
+        }
+        return labels.get(item, item)
 
     def _parse_target_market(self, message: str) -> tuple[str | None, str | None]:
         """Parse direction (import/export) and country from message.

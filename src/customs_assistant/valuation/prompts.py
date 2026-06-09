@@ -4,6 +4,18 @@ Prompts for LLM-based valuation orchestration.
 
 from customs_assistant.core.localization import prompt_response_instruction
 
+STRICT_DATA_SCHEMA_ENFORCEMENT = """
+STRICT DATA SCHEMA ENFORCEMENT:
+You are populating a strict database UI. You must separate conversational text from structured data.
+1. No Conversational Data: Data fields must contain ONLY the exact value. NEVER append questions or conversational text to a data field.
+   BAD: {{"incoterm": "CIF - Какви данни липсват?"}}
+   GOOD: {{"incoterm": "CIF"}}
+2. State Management: When a module like Origin is concluded without a successful preferential determination, use a terminal structured status instead of a pending state.
+   BAD: {{"origin_status": "REQUIRES_CLARIFICATION"}} when moving on to Valuation
+   GOOD: {{"origin_status": "NON_PREFERENTIAL"}} or {{"origin_status": "COMPLETED_WITH_RESERVATIONS"}}
+3. Handle Missing Data Gracefully: If a value is unknown, output null or a predefined enum such as "PENDING". Do not hallucinate strings such as "чака чака се - ставката не се".
+"""
+
 
 def with_language_instruction(prompt: str, language: str | None) -> str:
     """Append the shared language instruction to a valuation LLM prompt.
@@ -25,6 +37,8 @@ def with_language_instruction(prompt: str, language: str | None) -> str:
 
 INVOICE_ANALYSIS_PROMPT = """
 You are an expert customs valuation specialist. Your task is to analyze the following commercial invoice text and extract structured data relevant for customs valuation.
+
+""" + STRICT_DATA_SCHEMA_ENFORCEMENT + """
 
 Strict guardrails:
 - If the invoice text does not provide a specific invoice value, return "base_price": null and add "Total Invoice Value" to missing_fields. You MUST NOT invent or use sample invoice values.
@@ -150,6 +164,8 @@ TRANSFER_PRICING_USER_PROMPT = (
 MISSING_DATA_EXTRACTION_PROMPT = """
 You are a customs valuation expert. The user is providing missing information to complete a valuation assessment.
 
+""" + STRICT_DATA_SCHEMA_ENFORCEMENT + """
+
 Strict guardrails:
 - If the user's response does not provide a specific invoice value, freight cost, or insurance cost, YOU MUST NOT invent it. Return null for missing scalar fields and empty addition values unless the user explicitly states a zero amount or that the cost is included.
 - If the user's response does not provide a country of origin or manufacturing location, YOU MUST NOT assume one. Leave origin-related context unresolved so the assistant can ask where the goods were manufactured.
@@ -203,6 +219,9 @@ Only include fields that are explicitly mentioned or clarified in the user's res
 METHOD_D_EXTRACTION_PROMPT = """
 You are a customs valuation expert. The user is providing data for Method D (Deductive Value) under UCC Article 74(2)(a).
 
+STRICT DATA SCHEMA ENFORCEMENT:
+Return only exact structured Method D values. Do not append questions, comments, or conversational text to any field. If a required value cannot be determined, return null for that field.
+
 Method D derives the customs value from the unit price at which the imported goods (or identical/similar goods) are sold in the EU in the greatest aggregate quantity, minus deductions for commissions, transport within the EU, insurance within the EU, and import duties/taxes.
 
 Extract the following fields from the user's response:
@@ -225,6 +244,9 @@ The eu_unit_selling_price field is required — if it cannot be determined, retu
 
 METHOD_E_EXTRACTION_PROMPT = """
 You are a customs valuation expert. The user is providing data for Method E (Computed Value) under UCC Article 74(2)(b).
+
+STRICT DATA SCHEMA ENFORCEMENT:
+Return only exact structured Method E values. Do not append questions, comments, or conversational text to any field. If a required value cannot be determined, return null for that field.
 
 Method E builds up the customs value from the cost of production: cost of materials, fabrication cost, profit & general expenses, and transport/insurance to the EU border.
 

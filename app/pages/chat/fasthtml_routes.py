@@ -332,10 +332,10 @@ _BG_UI_TEXT: dict[str, str] = {
     "developer_logs": "Разработчески дневник",
     "display_enrichment_citations": "Цитати за визуално обогатяване",
     "display_enrichment_detail": "{count} цитат(а), добавени след решението за класификация само за визуализация.",
-    "duty_amount_pending": "Размер на митото: чака се - митническата ставка не е налична",
+    "duty_amount_pending": "Размер на митото: не е наличен без митническа ставка",
     "duty_expression": "Израз на митото",
     "duty_rate": "Митническа ставка",
-    "duty_rate_pending": "Митническа ставка: чака се - ставката не е налична",
+    "duty_rate_pending": "Митническа ставка: не е налична",
     "ecb_reference_rate_where_available": "Референтен курс на ЕЦБ, когато е наличен",
     "ecj_ruling": "Решение на СЕС",
     "ecj_rulings": "Решения на СЕС",
@@ -351,10 +351,12 @@ _BG_UI_TEXT: dict[str, str] = {
     "manual_review_recommended": "Подобни ОТИ прецеденти сочат към различни кандидат-кодове. Препоръчва се ръчен преглед.",
     "medium_confidence": "Средна увереност",
     "missing": "Липсва",
+    "missing_information": "Липсваща информация",
     "no_alternatives_recorded": "Няма записани алтернативи.",
     "no_calculation_steps": "Няма записани стъпки на изчисление.",
     "no_explanation": "Няма предоставено обяснение.",
     "official": "официален",
+    "origin_diagnostics": "Диагностика на произхода",
     "pending": "Чака се",
     "post_classification_display_only": "само визуално обогатяване след класификация",
     "pre_classification_candidate_search": "Предварително търсене на кандидат-кодове",
@@ -371,6 +373,7 @@ _BG_UI_TEXT: dict[str, str] = {
     "source_references": "Източници",
     "sources_checks": "Източници и решения",
     "status": "Статус",
+    "document_coverage": "Покритие на документите",
     "subheading": "Подпозиция",
     "taric_duty_measures": "TARIC мита и мерки",
     "taric_measures_nomenclature": "TARIC мерки и номенклатура",
@@ -410,8 +413,9 @@ def _localized_status_text(status: object) -> str:
     """Return a compact localized status label."""
 
     status_text = _present_text(status) or "not_applicable"
+    status_key = status_text.strip().lower()
     if not _is_bg():
-        return status_text.replace("_", " ").title()
+        return status_key.replace("_", " ").title()
     labels = {
         "selected": "Избрано",
         "present": "Налично",
@@ -428,8 +432,15 @@ def _localized_status_text(status: object) -> str:
         "binding_on_user": "обвързва потребителя",
         "persuasive_only": "само ориентировъчно",
         "expired": "изтекло",
+        "status_pending": "В процес",
+        "status_missing_info": "Изисква пояснение",
+        "status_closed_non_pref": "Непреференциален",
+        "status_completed_with_reservations": "Приключено с резерви",
+        "closed_non_pref": "Непреференциален",
+        "completed_with_reservations": "Приключено с резерви",
+        "non_preferential": "Непреференциален",
     }
-    return labels.get(status_text, status_text.replace("_", " "))
+    return labels.get(status_key, status_key.replace("_", " "))
 
 
 def _localized_relevance_text(value: object) -> str:
@@ -443,6 +454,116 @@ def _localized_relevance_text(value: object) -> str:
         "Оценка на сходство:",
         text,
     )
+
+
+def _localized_origin_panel_text(value: object) -> str:
+    """Return Bulgarian panel copy for known Origin fallback phrases."""
+
+    text = _present_text(value)
+    if not text or not _is_bg():
+        return text
+    lowered = text.casefold()
+    mappings = (
+        (
+            "bill of materials with component origin and value breakdown",
+            "BOM/списък на материалите с произход и стойност на компонентите",
+        ),
+        (
+            "hs codes of non-originating input materials",
+            "HS кодове на непроизхождащите материали",
+        ),
+        (
+            "direct transport or non-manipulation evidence",
+            "доказателство за директен транспорт или неманипулация",
+        ),
+        ("valid proof of origin", "валидно доказателство за произход"),
+        ("manufacturing operations", "описание на производствените операции"),
+        (
+            "preference claim is unsupported without the missing origin evidence",
+            "Преференциална претенция не е подкрепена без липсващите доказателства за произход",
+        ),
+        (
+            "use mfn/non-preferential treatment for valuation unless evidence is later supplied",
+            "За митническата стойност използвайте MFN/непреференциално третиране, освен ако доказателството не бъде представено по-късно",
+        ),
+        (
+            "this is a preliminary origin assessment until bom, production steps, and supplier evidence are complete",
+            "Това е предварителна оценка на произхода, докато BOM, производствените стъпки и доказателствата от доставчика не бъдат комплектовани",
+        ),
+        (
+            "preferential origin is not supportable without direct transport or non-manipulation evidence",
+            "Преференциален произход не е подкрепен без доказателство за директен транспорт или неманипулация",
+        ),
+        (
+            "use non-preferential origin unless valid evidence is later supplied and reviewed",
+            "Използвайте непреференциален произход, освен ако по-късно не бъде представено и прегледано валидно доказателство",
+        ),
+    )
+    translated = text
+    for raw, friendly in mappings:
+        translated = re.sub(re.escape(raw), friendly, translated, flags=re.IGNORECASE)
+    if translated != text:
+        return translated
+    if any(marker in lowered for marker in ("missing", "preference claim", "mfn", "supplier evidence")):
+        return "Нужно е допълнително доказателство за произход преди преференциално третиране."
+    return text
+
+
+_INCOTERM_CODES = {
+    "EXW",
+    "FCA",
+    "FAS",
+    "FOB",
+    "CFR",
+    "CIF",
+    "CPT",
+    "CIP",
+    "DAP",
+    "DPU",
+    "DDP",
+    "DAT",
+}
+
+
+def _looks_conversational_panel_value(text: str) -> bool:
+    """Return whether a supposed data value contains a prompt or question."""
+
+    lowered = text.casefold()
+    markers = (
+        "?",
+        "какви данни",
+        "какво липсва",
+        "липсват",
+        "моля",
+        "provide",
+        "please",
+        "missing",
+        "what data",
+        "do you",
+    )
+    return any(marker in lowered for marker in markers)
+
+
+def _clean_panel_incoterm(value: object) -> str:
+    """Return only an Incoterm code for draft valuation rows."""
+
+    text = _present_text(value)
+    if not text:
+        return ""
+    upper = text.upper()
+    for code in _INCOTERM_CODES:
+        if re.match(rf"^{code}\b", upper):
+            return code
+    return "" if _looks_conversational_panel_value(text) else text
+
+
+def _clean_panel_place(value: object) -> str:
+    """Return a named-place value only when it is not conversational text."""
+
+    text = _present_text(value)
+    if not text or _looks_conversational_panel_value(text):
+        return ""
+    return text
 
 
 _BG_HIERARCHY_DESCRIPTION_OVERRIDES: dict[str, str] = {
@@ -2355,8 +2476,16 @@ def _render_origin_banners(data, origin):
             transport_value = direct_transport
         normalized_transport_value = str(transport_value).strip().lower()
         if transport_value is True or normalized_transport_value in {"present", "confirmed", "yes", "true"}:
-            title, tone, icon = "Direct transport confirmed", "success", "bi-truck"
-            body = transport_note or "Goods are indicated as transported directly or under customs control."
+            title, tone, icon = (
+                ("Директният транспорт е потвърден" if _is_bg() else "Direct transport confirmed"),
+                "success",
+                "bi-truck",
+            )
+            body = transport_note or (
+                "Стоките са посочени като транспортирани директно или под митнически контрол."
+                if _is_bg()
+                else "Goods are indicated as transported directly or under customs control."
+            )
         elif transport_value is False or normalized_transport_value in {
             "missing",
             "needs_review",
@@ -2364,22 +2493,31 @@ def _render_origin_banners(data, origin):
             "no",
             "false",
         }:
-            title, tone, icon = "Direct transport not confirmed", "warning", "bi-exclamation-triangle"
+            title, tone, icon = (
+                "Директният транспорт не е потвърден" if _is_bg() else "Direct transport not confirmed",
+                "warning",
+                "bi-exclamation-triangle",
+            )
             body = (
                 transport_note
-                or "Preferential treatment may require evidence of non-manipulation or customs control during transit."
+                or (
+                    "Преференциалното третиране може да изисква доказателство за неманипулация "
+                    "или митнически контрол при транзит."
+                    if _is_bg()
+                    else "Preferential treatment may require evidence of non-manipulation or customs control during transit."
+                )
             )
         else:
-            title, tone, icon = "Direct transport", "info", "bi-truck"
+            title, tone, icon = "Директен транспорт" if _is_bg() else "Direct transport", "info", "bi-truck"
             body = str(transport_note or transport_value)
-        banners.append(_OriginBanner(title, body, icon_cls=icon, tone=tone))
+        banners.append(_OriginBanner(title, _localized_origin_panel_text(body), icon_cls=icon, tone=tone))
 
     missing = _origin_get(data, origin, "missing_information", [])
-    missing_items = [_display_name(item) for item in _as_list(missing) if item]
+    missing_items = [_localized_origin_panel_text(item) for item in _as_list(missing) if item]
     if missing_items:
         banners.append(
             _OriginBanner(
-                "Missing information",
+                _ui_text("missing_information", "Missing information"),
                 "; ".join(missing_items),
                 icon_cls="bi-list-check",
                 tone="warning",
@@ -2395,23 +2533,43 @@ def _render_origin_banners(data, origin):
         version = _present_text(coverage_report.get("content_manifest_version"))
         missing_categories = _unique_texts(_as_list(coverage_report.get("missing_categories")))
         if status == "full":
-            title, tone, icon = "Authoritative origin corpus", "success", "bi-patch-check"
-            body = f"{agreement or 'Agreement'} content is loaded{f' from corpus {version}' if version else ''}."
+            title, tone, icon = (
+                "Авторитетен корпус за произход" if _is_bg() else "Authoritative origin corpus",
+                "success",
+                "bi-patch-check",
+            )
+            body = (
+                f"Съдържанието за {agreement or 'споразумението'} е заредено."
+                if _is_bg()
+                else f"{agreement or 'Agreement'} content is loaded{f' from corpus {version}' if version else ''}."
+            )
         elif status == "partial":
-            title, tone, icon = "Partial origin corpus", "warning", "bi-exclamation-triangle"
+            title, tone, icon = (
+                "Частичен корпус за произход" if _is_bg() else "Partial origin corpus",
+                "warning",
+                "bi-exclamation-triangle",
+            )
             missing_text = f" Missing: {', '.join(missing_categories)}." if missing_categories else ""
             body = (
-                f"{agreement or 'Agreement'} content is partially loaded"
+                f"Съдържанието за {agreement or 'споразумението'} е частично заредено."
+                if _is_bg()
+                else f"{agreement or 'Agreement'} content is partially loaded"
                 f"{f' from corpus {version}' if version else ''}.{missing_text}"
             )
         else:
-            title, tone, icon = "Preliminary origin corpus", "warning", "bi-shield-exclamation"
+            title, tone, icon = (
+                "Предварителен корпус за произход" if _is_bg() else "Preliminary origin corpus",
+                "warning",
+                "bi-shield-exclamation",
+            )
             missing_text = f" Missing: {', '.join(missing_categories)}." if missing_categories else ""
             body = (
-                f"{agreement or 'Agreement'} content has {status or 'limited'} "
+                f"Съдържанието за {agreement or 'споразумението'} е с ограничено покритие."
+                if _is_bg()
+                else f"{agreement or 'Agreement'} content has {status or 'limited'} "
                 f"coverage{f' in corpus {version}' if version else ''}.{missing_text}"
             )
-        banners.append(_OriginBanner(title, body, icon_cls=icon, tone=tone))
+        banners.append(_OriginBanner(title, _localized_origin_panel_text(body), icon_cls=icon, tone=tone))
 
     warning_sources = []
     origin_data = _as_dict(origin) or {}
@@ -2426,10 +2584,15 @@ def _render_origin_banners(data, origin):
         "preliminary" in warning.lower() for warning in diagnostics
     ):
         diagnostics.append(
-            "This is a preliminary origin assessment until BOM, production steps, and supplier evidence are complete."
+            (
+                "Това е предварителна оценка на произхода, докато BOM, производствените стъпки "
+                "и доказателствата от доставчика не бъдат комплектовани."
+                if _is_bg()
+                else "This is a preliminary origin assessment until BOM, production steps, and supplier evidence are complete."
+            )
         )
     if diagnostics:
-        diagnostic_text = "; ".join(diagnostics)
+        diagnostic_text = "; ".join(_localized_origin_panel_text(item) for item in diagnostics)
         tone = (
             "warning"
             if any(term in diagnostic_text.lower() for term in ("partial", "preliminary", "missing", "unavailable"))
@@ -2437,7 +2600,7 @@ def _render_origin_banners(data, origin):
         )
         banners.append(
             _OriginBanner(
-                "Origin diagnostics",
+                _ui_text("origin_diagnostics", "Origin diagnostics"),
                 diagnostic_text,
                 icon_cls="bi-activity",
                 tone=tone,
@@ -2457,8 +2620,8 @@ def _render_origin_banners(data, origin):
     if coverage_parts:
         banners.append(
             _OriginBanner(
-                "Document coverage",
-                "; ".join(coverage_parts),
+                _ui_text("document_coverage", "Document coverage"),
+                "; ".join(_localized_origin_panel_text(item) for item in coverage_parts),
                 icon_cls="bi-shield-check",
                 tone="warning",
             )
@@ -3061,9 +3224,9 @@ def _render_valuation_sources(data, valuation):
         rows.append(
             _compact_source_row(
                 _ui_text("ucc_valuation_method", "UCC valuation method"),
-                detail=method,
+                detail=_localized_valuation_text(method),
                 source_family="ucc_valuation",
-                citation_anchor=v.get("valuation_article") or method,
+                citation_anchor=_localized_valuation_text(v.get("valuation_article") or method),
                 effective_date=v.get("effective_date") or v.get("ucc_effective_date"),
                 coverage_status=v.get("coverage_status") or _ui_text("official", "official"),
                 icon_cls="bi-journal-check",
@@ -3139,7 +3302,7 @@ def _render_valuation_regulatory_warnings(data, valuation):
 
 def _review_status_badge(status, *, muted: bool = False):
     """Render a compact review status badge."""
-    status_text = _present_text(status) or "not_applicable"
+    status_text = (_present_text(status) or "not_applicable").strip().lower()
     if muted:
         color = ("#F1F5F9", "#64748B")
     else:
@@ -3153,6 +3316,10 @@ def _review_status_badge(status, *, muted: bool = False):
             "blocked": ("#FEE2E2", "#991B1B"),
             "not_applicable": ("#F1F5F9", "#475569"),
             "skipped": ("#F1F5F9", "#475569"),
+            "status_pending": ("#FEF9C3", "#854D0E"),
+            "status_missing_info": ("#FEF9C3", "#854D0E"),
+            "status_closed_non_pref": ("#F1F5F9", "#475569"),
+            "status_completed_with_reservations": ("#FEF9C3", "#854D0E"),
         }.get(status_text, ("#F1F5F9", "#475569"))
     return Span(
         _localized_status_text(status_text),
@@ -3209,13 +3376,20 @@ def _render_valuation_cascade_review(valuation):
     ]
 
     return CollapsibleSection(
-        "Valuation cascade review",
+        "Преглед на каскадата за митническа стойност" if _is_bg() else "Valuation cascade review",
         "sec-valuation-cascade-review",
         Div(
             Div(
-                H6("UCC Article 70-74 cascade", style="font-size:16px; font-weight:600; color:#0F172A; margin:0;"),
+                H6(
+                    "Каскада по членове 70-74 от МКС" if _is_bg() else "UCC Article 70-74 cascade",
+                    style="font-size:16px; font-weight:600; color:#0F172A; margin:0;",
+                ),
                 P(
-                    "Review the selected valuation method, fallbacks, required data, and manual D/E/F inputs before filing.",
+                    (
+                        "Прегледайте избрания метод, резервните методи, нужните данни и ръчните входове за методи D/E/F преди подаване."
+                        if _is_bg()
+                        else "Review the selected valuation method, fallbacks, required data, and manual D/E/F inputs before filing."
+                    ),
                     style="font-size:13px; color:#64748B; margin:8px 0 0;",
                 ),
                 style="padding:16px; border-bottom:1px solid #E2E8F0;",
@@ -3225,7 +3399,11 @@ def _render_valuation_cascade_review(valuation):
                     Div(
                         Div(
                             Span(
-                                f"Method {method.get('method_code')} - {method.get('method_name')}",
+                                (
+                                    f"Метод {method.get('method_code')} - {_localized_valuation_text(method.get('method_name'))}"
+                                    if _is_bg()
+                                    else f"Method {method.get('method_code')} - {method.get('method_name')}"
+                                ),
                                 style="font-size:13px; font-weight:600; color:#0F172A;",
                             ),
                             _review_status_badge(method.get("status")),
@@ -3236,7 +3414,7 @@ def _render_valuation_cascade_review(valuation):
                             style="font-size:12px; color:#64748B; margin-top:4px;",
                         ),
                         Div(
-                            _present_text(method.get("fallback_reason")),
+                            _localized_valuation_text(method.get("fallback_reason")),
                             style="font-size:12px; color:#854D0E; margin-top:4px;",
                         )
                         if _present_text(method.get("fallback_reason"))
@@ -3251,35 +3429,36 @@ def _render_valuation_cascade_review(valuation):
             Div(
                 Div(
                     Span(
-                        "Currency rate",
+                        "Валутен курс" if _is_bg() else "Currency rate",
                         style="font-size:12px; color:#64748B; text-transform:uppercase; font-weight:600;",
                     ),
                     _review_status_badge(currency_rate.get("status")),
                     P(
-                        _present_text(currency_rate.get("note")) or "Currency conversion reviewed.",
+                        _localized_valuation_text(currency_rate.get("note"))
+                        or ("Валутното преобразуване е прегледано." if _is_bg() else "Currency conversion reviewed."),
                         style="font-size:13px; color:#334155; margin:8px 0 0;",
                     ),
                     style="padding:12px; border:1px solid #E2E8F0; border-radius:8px;",
                 ),
                 Div(
                     Span(
-                        "Incoterm logic",
+                        "Логика по Incoterm" if _is_bg() else "Incoterm logic",
                         style="font-size:12px; color:#64748B; text-transform:uppercase; font-weight:600;",
                     ),
                     P(
-                        _present_text(incoterm.get("logic")),
+                        _localized_valuation_text(incoterm.get("logic")),
                         style="font-size:13px; color:#334155; margin:8px 0 0;",
                     ),
                     style="padding:12px; border:1px solid #E2E8F0; border-radius:8px;",
                 ),
                 Div(
                     Span(
-                        "Related-party check",
+                        "Проверка за свързани лица" if _is_bg() else "Related-party check",
                         style="font-size:12px; color:#64748B; text-transform:uppercase; font-weight:600;",
                     ),
                     _review_status_badge(related_party.get("status")),
                     P(
-                        _present_text(related_party.get("note")),
+                        _localized_valuation_text(related_party.get("note")),
                         style="font-size:13px; color:#334155; margin:8px 0 0;",
                     ),
                     style="padding:12px; border:1px solid #E2E8F0; border-radius:8px;",
@@ -3287,11 +3466,14 @@ def _render_valuation_cascade_review(valuation):
                 style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:8px; padding:16px;",
             ),
             Div(
-                H6("Additions and deductions", style="font-size:14px; font-weight:600; color:#0F172A; margin:0 0 8px;"),
+                H6(
+                    "Добавки и приспадания" if _is_bg() else "Additions and deductions",
+                    style="font-size:14px; font-weight:600; color:#0F172A; margin:0 0 8px;",
+                ),
                 *[
                     Div(
                         Span(
-                            item.get("label"),
+                            _localized_valuation_text(item.get("label")),
                             style="font-size:13px; color:#334155;",
                         ),
                         _review_status_badge(item.get("status")),
@@ -3310,13 +3492,16 @@ def _render_valuation_cascade_review(valuation):
             else None,
             Div(
                 H6(
-                    "Manual Method D/E/F inputs",
+                    "Ръчни входове за методи D/E/F" if _is_bg() else "Manual Method D/E/F inputs",
                     style="font-size:14px; font-weight:600; color:#0F172A; margin:0 0 8px;",
                 ),
                 *[
                     Div(
                         Div(
-                            Span(manual_input.get("label"), style="font-size:13px; font-weight:600; color:#0F172A;"),
+                            Span(
+                                _localized_valuation_text(manual_input.get("label")),
+                                style="font-size:13px; font-weight:600; color:#0F172A;",
+                            ),
                             _review_status_badge(
                                 "present" if manual_input.get("provided") else "needs_review",
                                 muted=bool(
@@ -3461,9 +3646,36 @@ def _humanize_valuation_panel_item(value) -> str:
     if not text:
         return ""
     lowered = text.casefold()
+    if get_lang() == "bg":
+        bg_mappings = (
+            ("duty_rate", "митническа ставка"),
+            ("taric duty lookup", "потвърдена митническа ставка"),
+            ("confirmed duty rate", "потвърдена митническа ставка"),
+            ("manual_duty_calculation", "ръчно изчисление на специфично или комбинирано мито"),
+            ("specific or compound duty", "ръчно изчисление на специфично или комбинирано мито"),
+            ("incoterm_named_place", "място/пристанище по Incoterm"),
+            ("country_of_origin", "държава на произход"),
+            ("invoice_date", "дата на фактурата"),
+            ("invoice_value", "стойност по фактурата"),
+            ("method_d_data", "данни за Метод D"),
+            ("method_e_data", "данни за Метод E"),
+            ("related_party_justification", "обосновка за свързани лица"),
+            ("freight_to_eu_border", "транспорт до границата на ЕС"),
+            ("currency", "валута"),
+        )
+        for token, label in bg_mappings:
+            if token in lowered:
+                return label
+        if "valuation flow still needs" in lowered:
+            return "липсващи данни за митническата стойност"
+        if _looks_conversational_panel_value(text):
+            return ""
+
     replacements = {
         "requires_more_info:": "",
         "blocked:": "",
+        "duty_rate": "duty rate",
+        "manual_duty_calculation": "manual duty calculation",
         "incoterm_named_place": "destination port or place",
         "country_of_origin": "country of origin",
         "invoice_date": "invoice date",
@@ -3481,6 +3693,42 @@ def _humanize_valuation_panel_item(value) -> str:
     if "valuation flow still needs explicit" in lowered and "destination port or place" in cleaned:
         return "Destination port or place named in the Incoterm"
     return cleaned
+
+
+def _localized_valuation_text(value: object) -> str:
+    """Return localized text for common Valuation panel labels."""
+
+    text = _present_text(value)
+    if not text or get_lang() != "bg":
+        return text
+    replacements = {
+        "Method A - Transaction Value": "Метод A - стойност на сделката",
+        "Transaction Value": "стойност на сделката",
+        "Method B - Identical Goods": "Метод B - идентични стоки",
+        "Identical Goods": "идентични стоки",
+        "Method C - Similar Goods": "Метод C - сходни стоки",
+        "Similar Goods": "сходни стоки",
+        "Method D - Deductive Value": "Метод D - дедуктивна стойност",
+        "Deductive Value": "дедуктивна стойност",
+        "Method E - Computed Value": "Метод E - изчислена стойност",
+        "Computed Value": "изчислена стойност",
+        "Method F - Fall-back": "Метод F - резервен метод",
+        "Fall-back / Reasonable Means": "резервен метод / разумни средства",
+        "Requires More Information": "Нужна е още информация",
+        "Failed": "Неуспешно",
+        "Invoice value (transaction price)": "Стойност по фактурата (стойност на сделката)",
+        "Currency conversion": "Валутно преобразуване",
+        "Customs value (Art. 70 UCC)": "Митническа стойност (чл. 70 МКС)",
+        "base": "основа",
+        "conversion": "преобразуване",
+        "subtotal": "междинна сума",
+        "addition": "добавка",
+        "deduction": "приспадане",
+    }
+    localized = text
+    for raw, friendly in replacements.items():
+        localized = re.sub(re.escape(raw), friendly, localized, flags=re.IGNORECASE)
+    return localized
 
 
 def _session_evidence_module_label(module: str) -> str:
@@ -3617,8 +3865,8 @@ def _draft_valuation_rows(invoice_analysis, valuation):
     add_row("Currency", "Валута", currency)
     add_row("Invoice Date", "Дата на фактура", analysis.get("invoice_date"))
 
-    incoterm = _present_text(analysis.get("incoterm"))
-    named_place = _present_text(analysis.get("incoterm_named_place"))
+    incoterm = _clean_panel_incoterm(analysis.get("incoterm"))
+    named_place = _clean_panel_place(analysis.get("incoterm_named_place"))
     add_row(
         "Incoterm",
         "Incoterm",
@@ -3712,9 +3960,9 @@ def _render_draft_valuation_card(data, valuation):
 
     is_bg = get_lang() == "bg"
     missing_fields = [
-        _display_name(field)
+        _humanize_valuation_panel_item(field)
         for field in _as_list(analysis.get("missing_fields"))
-        if _display_name(field)
+        if _humanize_valuation_panel_item(field)
     ]
 
     return Div(
@@ -4357,14 +4605,16 @@ def _PendingOriginState(data, include_header: bool = True):
         if str(item).strip()
     ]
     prompt = str(data.get("input_prompt") or "").strip()
-    pending_summary = str(data.get("pending_question_summary") or prompt).strip()
+    pending_summary = _localized_origin_panel_text(
+        str(data.get("pending_question_summary") or prompt).strip()
+    )
     summary_lines = [
-        str(item).strip()
+        _localized_origin_panel_text(item)
         for item in _as_list((draft or {}).get("summary_lines"))
         if str(item).strip()
     ]
     warnings = [
-        str(item).strip()
+        _localized_origin_panel_text(item)
         for item in _as_list((draft or {}).get("warnings"))
         if str(item).strip()
     ]
@@ -4444,16 +4694,16 @@ def _origin_missing_summary(o: dict) -> str:
     """Return concise missing-evidence text for Origin panel summaries."""
 
     missing = [
-        _display_name(item).strip()
+        _localized_origin_panel_text(item).strip()
         for item in _as_list(o.get("missing_information") or o.get("required_evidence"))
-        if _display_name(item).strip()
+        if _localized_origin_panel_text(item).strip()
     ]
     if not missing:
         evidence = _as_dict(o.get("evidence")) or {}
         missing = [
-            _display_name(item).strip()
+            _localized_origin_panel_text(item).strip()
             for item in _as_list(evidence.get("missing_evidence"))
-            if _display_name(item).strip()
+            if _localized_origin_panel_text(item).strip()
         ]
     return "; ".join(missing) if missing else _ui_text(
         "additional_origin_evidence",
@@ -4475,7 +4725,9 @@ def _OriginPanelSummary(o: dict, status: str | None, qual_text: str):
         )
 
     return P(
-        o.get("explanation", _ui_text("no_explanation", "No explanation provided.")),
+        _localized_origin_panel_text(
+            o.get("explanation", _ui_text("no_explanation", "No explanation provided."))
+        ),
         cls="text-slate-700 mb-4",
     )
 
@@ -4590,7 +4842,7 @@ def ValuationState(data, include_header: bool = True):
     decided_at_raw = v.get("decided_at", "") or ""
     decided_at = str(decided_at_raw)[:19] if decided_at_raw else ""
 
-    valuation_method = _present_text(v.get("valuation_method")) or "N/A"
+    valuation_method = _localized_valuation_text(v.get("valuation_method")) or "N/A"
     finality = _present_text(v.get("finality")).lower()
     requires_input = finality in {"requires_input", "blocked"} or valuation_method.casefold() == "requires more information"
     customs_value_is_pending = requires_input and _valuation_has_zero_value(v.get("customs_value"))
@@ -4654,10 +4906,10 @@ def ValuationState(data, include_header: bool = True):
                     Tbody(
                         *[
                             Tr(
-                                Td(s.get("label"), cls="small"),
+                                Td(_localized_valuation_text(s.get("label")), cls="small"),
                                 Td(
                                     Span(
-                                        s.get("category"),
+                                        _localized_valuation_text(s.get("category")),
                                         cls=f"badge bg-{'blue-100 text-blue-700' if s.get('category') == 'addition' else 'slate-100 text-slate-700'}",
                                     )
                                 ),

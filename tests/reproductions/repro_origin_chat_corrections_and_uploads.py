@@ -434,8 +434,10 @@ async def test_repeated_direct_transport_prompt_closes_as_review_required() -> N
     assert "please answer" not in (second.input_prompt or "").lower()
     assert "whether the shipment was direct" in (second.input_prompt or "").lower()
     assert third.origin is not None
-    assert third.origin.status == "requires_more_info"
-    assert "do not claim preferential" in third.message.lower()
+    assert third.origin.status == "likely_does_not_qualify"
+    assert third.origin.finality == "requires_review"
+    assert third.origin.preference_eligible is False
+    assert "non-preferential treatment" in third.message.lower()
 
 
 @pytest.mark.asyncio

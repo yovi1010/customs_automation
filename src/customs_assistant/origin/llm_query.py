@@ -6,6 +6,8 @@ import json
 import re
 from typing import TYPE_CHECKING
 
+from customs_assistant.core.localization import prompt_response_instruction
+
 if TYPE_CHECKING:
     import logging
 
@@ -31,7 +33,7 @@ def build_origin_llm_prompt(
         Prompt text for the LLM provider.
     """
 
-    lang_name = "Bulgarian" if language == "bg" else "English"
+    language_instruction = prompt_response_instruction(language)
     return f"""Determine preferential origin eligibility using the strict four-step methodology below.
 
 ## Question
@@ -86,7 +88,7 @@ Tolerance NEVER applies to WO goods (Step 1 already resolved those).
 
 ---
 
-Respond in {lang_name}.
+Language instruction: {language_instruction}
 
 Output ONLY the following JSON (no markdown prose outside the code fence):
 
