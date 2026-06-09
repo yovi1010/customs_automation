@@ -45,6 +45,7 @@ def test_source_citation_card_renders_standard_contract_fields() -> None:
     assert "confidence" in html
     assert "88%" in html
     assert "official source" in html
+    assert "open official portal" in html
     assert "https://example.test/orig-2" in html
     assert "a change of tariff heading is required" in html
 
@@ -95,7 +96,7 @@ def test_source_citation_card_labels_llm_inferred_evidence() -> None:
 
 
 def test_chat_states_render_standard_source_cards() -> None:
-    """Classification, origin, and valuation chat panels share citation cards."""
+    """Origin and valuation use cards; classification starts with a source summary."""
     classification_html = to_xml(
         ClassificationState(
             {
@@ -179,12 +180,9 @@ def test_chat_states_render_standard_source_cards() -> None:
         )
     ).lower()
 
-    assert "source-citation-card" in classification_html
-    assert "taric official measures" in classification_html
-    assert "measure-7213911000" in classification_html
-    assert "2026-05-22" in classification_html
-    assert "92%" in classification_html
-    assert "taric-2026-05-22" in classification_html
+    assert "source-citation-card" not in classification_html
+    assert "used 1 official taric document and 1 additional source." in classification_html
+    assert "view full legal sources" in classification_html
 
     assert "source-citation-card" in origin_html
     assert "origin treaty" in origin_html

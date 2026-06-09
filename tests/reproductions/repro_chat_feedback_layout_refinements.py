@@ -236,13 +236,98 @@ def test_medium_confidence_alert_is_collapsed_progressive_disclosure() -> None:
     assert "margin-top: 4px !important;" in body_text
 
 
-def test_alternatives_considered_uses_neutral_review_style() -> None:
-    """Rejected alternatives should no longer use red alert styling."""
+def test_classification_description_normalizes_break_tags_and_status_order() -> None:
+    """Serialized line breaks should display as text flow, with confidence first."""
+    html = to_xml(
+        ClassificationState(
+            {
+                "classification": {
+                    "taric_code": "8507600015",
+                    "taric_code_formatted": "8507.60.00.15",
+                    "description": "Lithium-ion accumulators c:<br> <br>- Nominal capacity 8.8 Ah",
+                    "confidence": "high",
+                    "reasoning": "Clear heading match.",
+                }
+            }
+        )
+    )
+
+    assert "&lt;br&gt;" not in html
+    assert "c:&lt;br" not in html
+    assert "vibe-conf-pill vibe-conf-high" in html
+    assert html.index("vibe-conf-pill vibe-conf-high") < html.index("vibe-taric-description")
+
+
+def test_alternative_rejection_copy_is_humanized_for_bulgarian_chat() -> None:
+    """Developer-facing alternative reasons should become user-facing review copy."""
+    set_lang("bg")
+    html = to_xml(
+        ClassificationState(
+            {
+                "classification": {
+                    "taric_code": "8507600015",
+                    "taric_code_formatted": "8507.60.00.15",
+                    "description": "Литиево-йонни акумулатори",
+                    "confidence": "high",
+                    "alternatives": [
+                        {
+                            "code": "8507600090",
+                            "description": "Други",
+                            "reason_rejected": (
+                                "LLM selected a residual Other code without explaining why "
+                                "no more specific child applied; specificity score -10.00."
+                            ),
+                        }
+                    ],
+                }
+            }
+        )
+    )
+
+    assert "Отхвърлен" in html
+    assert "твърде общ" in html
+    assert "LLM selected" not in html
+    assert "specificity score" not in html
+
+
+def test_classification_sources_render_progressive_summary() -> None:
+    """Chat source details should start as a concise legal-source summary."""
+    set_lang("bg")
+    html = to_xml(
+        ClassificationState(
+            {
+                "classification": {
+                    "taric_code": "8507600015",
+                    "taric_code_formatted": "8507.60.00.15",
+                    "description": "Литиево-йонни акумулатори",
+                    "confidence": "high",
+                    "bti_references": [
+                        {
+                            "bti_reference": "LTBTI2025-DEC-0080/14",
+                            "nomenclature_code": "85076000",
+                            "binding_status": "binding_on_user",
+                            "status": "valid",
+                        }
+                    ],
+                }
+            }
+        )
+    )
+
+    assert "Използвани са" in html
+    assert "1 ОТИ решение" in html
+    assert "1 официален TARIC документ" in html
+    assert "Виж пълните правни източници" in html
+    assert "source-citation-card" not in html
+
+
+def test_alternatives_considered_uses_subtle_rejected_style() -> None:
+    """Rejected alternatives should use restrained warning styling."""
     block = _css_block(_source(), ".vibe-alt-rejection")
 
-    assert "background: #F8FAFC !important;" in block
-    assert "border: 1px solid #E2E8F0 !important;" in block
-    assert "color: #64748B !important;" in block
+    assert "background: #FFF7ED !important;" in block
+    assert "border: 1px solid #FED7AA !important;" in block
+    assert "color: #9A3412 !important;" in block
     assert "font-size: 12px !important;" in block
-    assert "#FEE2E2" not in block
-    assert "#991B1B" not in block
+    assert "display: flex !important;" in block
+    assert "gap: 8px !important;" in block

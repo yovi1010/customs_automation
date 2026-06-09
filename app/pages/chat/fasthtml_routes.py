@@ -1561,12 +1561,14 @@ def HierarchyItem(label, description=None, is_last=False):
     else:
         label_style = "font-size:0.875rem; font-weight:600; color:#0F172A;"
 
+    display_description = _ui_multiline_text(description)
     desc_el = (
         Span(
-            f" — {description}",
+            f" — {display_description}",
+            cls="vibe-hierarchy-description",
             style="color:#64748B; font-weight:400; font-size:0.875rem;",
         )
-        if description
+        if display_description
         else None
     )
 
@@ -1796,6 +1798,21 @@ def _present_text(value):
     if text.lower() in {"none", "null", "n/a"}:
         return ""
     return text
+
+
+_HTML_BREAK_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+
+
+def _ui_multiline_text(value):
+    """Return display-safe text with serialized HTML line breaks as newlines."""
+
+    text = _present_text(value)
+    if not text:
+        return ""
+    text = _HTML_BREAK_RE.sub("\n", text)
+    text = re.sub(r"[ \t]*\n[ \t]*", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return html.unescape(text).strip()
 
 
 def _present_scalar_text(value):
@@ -2850,180 +2867,138 @@ def _render_regulatory_warnings_surface(
 
 
 def _render_classification_sources(data, classification, taric_url):
-    """Render compact source rows for classification outputs."""
+    """Render progressive-disclosure source summary for classification outputs."""
     page_data = _as_dict(data) or {}
     c = _as_dict(classification) or {}
-    rows = []
 
     taric = c.get("taric_code_formatted") or c.get("taric_code")
-    if _present_text(taric):
-        rows.append(
-            _compact_source_row(
-                _ui_text("taric_measures_nomenclature", "TARIC measures and nomenclature"),
-                detail=_ui_text("eu_taric_source_for", "EU TARIC source for {value}.", value=taric),
-                url=taric_url,
-                source_family="taric_official_measures",
-                citation_anchor=taric,
-                effective_date=c.get("effective_date") or c.get("taric_effective_date"),
-                coverage_status=c.get("coverage_status") or _ui_text("official", "official"),
-                icon_cls="bi-box-arrow-up-right",
-            )
-        )
-
     legal_notes = [str(note) for note in _as_list(c.get("legal_notes_used")) if note]
-    if legal_notes:
-        rows.append(
-            _compact_source_row(
-                _ui_text("legal_notes_used", "Legal notes used"),
-                detail="; ".join(legal_notes[:5]),
-                source_family="classification_legal_note",
-                citation_anchor=legal_notes[0],
-                coverage_status=_localized_status_text("reviewed"),
-                icon_cls="bi-journal-text",
-            )
-        )
-
     bti_refs = _active_bti_references(c.get("bti_references"))
-    if bti_refs:
-        ref_labels = []
-        ref_urls = []
-        legal_statuses = []
-        legal_disclaimers = []
-        for ref in bti_refs[:5]:
-            ref_data = _as_dict(ref) or {}
-            reference = (
-                _present_text(ref_data.get("bti_reference"))
-                or _present_text(ref_data.get("reference"))
-            )
-            ref_labels.append(reference or _ui_text("bti_decision", "BTI decision"))
-            if reference:
-                ref_urls.append(get_bti_url(reference))
-            status = _present_text(ref_data.get("binding_status"))
-            if status:
-                legal_statuses.append(_bti_legal_status_label(status))
-            legal_disclaimers.append(_bti_legal_disclaimer(ref_data))
-        rows.append(
-            _compact_source_row(
-                _ui_text("final_code_bti_decisions", "Final-code BTI decisions"),
-                detail=f"{_ui_text('references', '{count} reference(s)', count=len(bti_refs))}: {', '.join(ref_labels)}",
-                url=ref_urls[0] if ref_urls else None,
-                source_family="bti_decision",
-                citation_anchor=", ".join(ref_labels),
-                coverage_status=_ui_text("references", "{count} references", count=len(bti_refs)),
-                legal_status=", ".join(dict.fromkeys(legal_statuses)) or None,
-                legal_disclaimer=legal_disclaimers[0] if legal_disclaimers else None,
-                icon_cls="bi-file-earmark-text",
-            )
-        )
-
     pre_evidence = _as_list(c.get("pre_classification_evidence"))
     pre_bti_candidates = _pre_classification_bti_candidates(pre_evidence)
-    if pre_bti_candidates:
-        candidate_refs = [
-            _present_text(candidate.get("bti_reference")) or _ui_text("bti_decision", "BTI decision")
-            for candidate in pre_bti_candidates[:5]
-        ]
-        candidate_codes = [
-            format_taric_code(candidate.get("nomenclature_code"))
-            for candidate in pre_bti_candidates[:8]
-            if _present_text(candidate.get("nomenclature_code"))
-        ]
-        rows.append(
-            _compact_source_row(
-                _ui_text("pre_classification_bti_candidates", "Pre-classification BTI candidates"),
-                detail=(
-                    f"{_ui_text('references', '{count} reference(s)', count=len(pre_bti_candidates))}: "
-                    f"{', '.join(candidate_refs)}"
-                    + (
-                        f" ({', '.join(dict.fromkeys(candidate_codes[:5]))})"
-                        if candidate_codes
-                        else ""
-                    )
-                ),
-                url=get_bti_url(candidate_refs[0]) if candidate_refs else None,
-                source_family="classification_precedent",
-                citation_anchor=", ".join(candidate_refs),
-                coverage_status=_ui_text(
-                    "precedent_items_before_reasoning",
-                    "{count} precedent item(s) retrieved before reasoning",
-                    count=len(pre_bti_candidates),
-                ),
-                legal_weight="persuasive_precedent",
-                icon_cls="bi-diagram-3",
-            )
-        )
-    if pre_evidence:
-        candidate_codes = []
-        for evidence in pre_evidence[:8]:
-            evidence_data = _as_dict(evidence) or {}
-            code = (
-                _present_text(evidence_data.get("normalized_candidate_code"))
-                or _present_text(evidence_data.get("candidate_code"))
-            )
-            if code:
-                candidate_codes.append(code)
-        unique_candidate_codes = list(dict.fromkeys(candidate_codes))
-        rows.append(
-            _compact_source_row(
-                _ui_text("pre_classification_candidate_search", "Pre-classification candidate search"),
-                detail=(
-                    _ui_text(
-                        "precedent_items_before_reasoning",
-                        "{count} candidate item(s) retrieved before reasoning",
-                        count=len(pre_evidence),
-                    )
-                    + ". "
-                    + _ui_text(
-                        "candidate_search_not_final_support",
-                        "Used as input to reasoning, not as final legal support.",
-                    )
-                    + _ui_text(
-                        "precedent_items_across",
-                        " Candidate codes: {codes}.",
-                        codes=", ".join(unique_candidate_codes),
-                    )
-                ),
-                source_family="classification_precedent",
-                citation_anchor=c.get("pre_classification_retrieval_query_hash"),
-                corpus_version=c.get("pre_classification_retrieval_corpus_version"),
-                legal_weight="persuasive_precedent",
-                icon_cls="bi-diagram-3",
-            )
-        )
-
     ecj_rulings = _displayable_ecj_rulings(page_data.get("ecj_rulings") or c.get("ecj_rulings"))
-    if ecj_rulings:
-        case_labels = []
-        for ruling in ecj_rulings[:5]:
-            ruling_data = _as_dict(ruling) or {}
-            case_labels.append(
-                _present_text(ruling_data.get("case_number"))
-                or _present_text(ruling_data.get("title"))
-                or _ui_text("ecj_ruling", "ECJ ruling")
-            )
-        rows.append(
-            _compact_source_row(
-                _ui_text("ecj_classification_precedents", "ECJ classification precedent(s)"),
-                detail=f"{_ui_text('references', '{count} reference(s)', count=len(ecj_rulings))}: {', '.join(case_labels)}",
-                source_family="ecj_case_law",
-                citation_anchor=", ".join(case_labels),
-                coverage_status=_ui_text("references", "{count} references", count=len(ecj_rulings)),
-                icon_cls="bi-bank",
-            )
+    citation_count = sum(len(_as_list(c.get(source_key))) for source_key in ("citations", "sources"))
+    taric_document_count = int(bool(_present_text(taric))) + int(bool(legal_notes))
+    bti_count = len(bti_refs) + len(pre_bti_candidates)
+    precedent_count = len(ecj_rulings)
+    retrieval_count = len(pre_evidence)
+
+    if not any((taric_document_count, bti_count, precedent_count, retrieval_count, citation_count)):
+        return None
+
+    summary_text = _classification_source_summary_text(
+        bti_count=bti_count,
+        taric_document_count=taric_document_count,
+        precedent_count=precedent_count,
+        retrieval_count=retrieval_count,
+        citation_count=citation_count,
+    )
+    action_label = _ui_text(
+        "view_full_legal_sources",
+        "View full legal sources",
+    )
+    if get_lang() == "bg":
+        action_label = "Виж пълните правни източници"
+    source_link = taric_url or "#"
+
+    content = Div(
+        Div(
+            I(cls="bi bi-journal-check vibe-source-summary-icon"),
+            Div(
+                P(summary_text, cls="vibe-source-summary-text"),
+                A(
+                    I(cls="bi bi-box-arrow-up-right"),
+                    Span(action_label),
+                    href=source_link,
+                    target="_blank",
+                    rel="noopener",
+                    cls="vibe-source-summary-action",
+                ),
+                cls="vibe-source-summary-copy",
+            ),
+            cls="vibe-source-summary-card",
+        ),
+        style="padding:16px;",
+    )
+    return CollapsibleSection(
+        _ui_text("sources_checks", "Sources & decisions"),
+        "sec-classification-sources",
+        content,
+        initially_open=False,
+    )
+
+
+def _classification_source_summary_text(
+    *,
+    bti_count,
+    taric_document_count,
+    precedent_count,
+    retrieval_count,
+    citation_count,
+):
+    """Build concise legal-source copy for the Chat classification panel."""
+
+    if get_lang() == "bg":
+        parts = []
+        if bti_count:
+            parts.append(f"{bti_count} ОТИ {'решение' if bti_count == 1 else 'решения'}")
+        if taric_document_count:
+            taric_label = "официален TARIC документ" if taric_document_count == 1 else "официални TARIC документа"
+            parts.append(f"{taric_document_count} {taric_label}")
+        if precedent_count:
+            parts.append(f"{precedent_count} съдебни {'решения' if precedent_count != 1 else 'решение'}")
+        if retrieval_count:
+            parts.append(f"{retrieval_count} предварителни справки")
+        if citation_count:
+            parts.append(f"{citation_count} допълнителни източника")
+        return "Използвани са " + _join_human_list(parts) + "."
+
+    parts = []
+    if bti_count:
+        parts.append(f"{bti_count} BTI decision{'s' if bti_count != 1 else ''}")
+    if taric_document_count:
+        parts.append(
+            f"{taric_document_count} official TARIC document"
+            f"{'s' if taric_document_count != 1 else ''}"
         )
+    if precedent_count:
+        parts.append(f"{precedent_count} court precedent{'s' if precedent_count != 1 else ''}")
+    if retrieval_count:
+        parts.append(f"{retrieval_count} preliminary lookup{'s' if retrieval_count != 1 else ''}")
+    if citation_count:
+        parts.append(f"{citation_count} additional source{'s' if citation_count != 1 else ''}")
+    return "Used " + _join_human_list(parts) + "."
 
-    for source_key in ("citations", "sources"):
-        for source in _as_list(c.get(source_key)):
-            rows.append(
-                _source_card_from_value(
-                    source,
-                    default_source_family="classification_source",
-                    default_title=_ui_text("source_citation", "Citation"),
-                    icon_cls="bi-link-45deg",
-                )
-            )
 
-    return _source_section(_ui_text("sources_checks", "Sources & decisions"), "sec-classification-sources", rows)
+def _join_human_list(parts):
+    """Join a short list for compact source summaries."""
+
+    if not parts:
+        return ""
+    if len(parts) == 1:
+        return parts[0]
+    conjunction = " и " if get_lang() == "bg" else " and "
+    return ", ".join(parts[:-1]) + conjunction + parts[-1]
+
+
+def _humanized_alternative_rejection(reason):
+    """Return user-facing copy for rejected classification alternatives."""
+
+    text = _ui_multiline_text(reason)
+    if not text:
+        return ""
+    developer_markers = (
+        "llm",
+        "residual other",
+        "specificity score",
+        "more specific child",
+        "selected a residual",
+    )
+    if any(marker in text.lower() for marker in developer_markers):
+        if get_lang() == "bg":
+            return "Отхвърлен: Този код е твърде общ. Намерена е по-специфична категория за този продукт."
+        return "Rejected: This code is too general. A more specific category was found for this product."
+    return text
 
 
 def _render_valuation_sources(data, valuation):
@@ -3915,7 +3890,7 @@ def ClassificationState(data, include_header: bool = True):
 
     raw_taric = c.get("taric_code_formatted") or c.get("taric_code", "N/A")
     taric = format_taric_code(raw_taric) or "N/A"
-    desc = c.get("description", "N/A")
+    desc = _ui_multiline_text(c.get("description", "N/A")) or "N/A"
     reasoning = c.get("reasoning", "")
     confidence = c.get("confidence", "low")
 
@@ -4202,6 +4177,7 @@ def ClassificationState(data, include_header: bool = True):
     # Alternatives body
     def _alt_item(alt, is_last):
         border = "" if is_last else "border-bottom:1px solid #E2E8F0;"
+        reason_rejected = _humanized_alternative_rejection(alt.get("reason_rejected"))
         return Div(
             Span(
                 format_taric_code(alt.get("code")),
@@ -4209,13 +4185,16 @@ def ClassificationState(data, include_header: bool = True):
                 style="font-weight:700; display:block; margin-bottom:8px; color:#0F172A;",
             ),
             P(
-                alt.get("description"),
+                _ui_multiline_text(alt.get("description")),
                 style="font-size:14px; color:#334155; margin-bottom:8px; line-height:1.5;",
             ),
             Div(
-                alt.get("reason_rejected"),
+                I(cls="bi bi-x-circle-fill"),
+                Span(reason_rejected),
                 cls="vibe-alt-rejection",
-            ),
+            )
+            if reason_rejected
+            else None,
             style=f"padding:16px; {border}",
         )
 
@@ -4268,10 +4247,10 @@ def ClassificationState(data, include_header: bool = True):
             ),
             confidence_alert,
             regulatory_summary,
+            # Confidence badge — placed before the description so the result status is visible immediately.
+            confidence_pill,
             # Description text — Ticket 9: own block, aligns to container left edge
             P(desc, cls="vibe-taric-description"),
-            # Confidence badge — Ticket 9: own block, 16px below description via CSS
-            confidence_pill,
             classification_warning_panel,
             # Collapsible: Classification Reasoning
             CollapsibleSection(t("results.classification_reasoning"), "sec-reasoning", reasoning_body)

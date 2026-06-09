@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from datetime import date, datetime
 from typing import Literal
 
-from fasthtml.common import A
+from fasthtml.common import A, Div, Span
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.i18n import get_lang
@@ -306,7 +306,7 @@ def render_source_citation_card(
         _meta_row(_ui_label("Legal status"), _status_label(citation.legal_status)),
         _meta_row(_ui_label("Legal disclaimer"), citation.legal_disclaimer),
         _meta_row(_ui_label("Confidence"), confidence_text),
-        _meta_row(_ui_label("Official source"), citation.official_url_or_path, link=True),
+        _official_source_row(source_path),
     ]
     visible_meta_rows = [row for row in meta_rows if row is not None]
 
@@ -390,6 +390,24 @@ def _is_linkable_source(value: str) -> bool:
     return value.startswith(("http://", "https://", "/"))
 
 
+def _official_source_row(source_path: str) -> object | None:
+    """Render the official source link without exposing a raw URL as text."""
+
+    if not _is_linkable_source(source_path):
+        return None
+    return Div(
+        Span(_ui_label("Official source"), cls="ca-meta-label"),
+        A(
+            _ui_label("Open official portal"),
+            href=source_path,
+            target="_blank",
+            rel="noopener",
+            cls="ca-meta-value ca-meta-link",
+        ),
+        cls="ca-meta-row",
+    )
+
+
 def _confidence_text(value: float | str | None) -> str | None:
     if value is None:
         return None
@@ -427,6 +445,7 @@ def _ui_label(english: str) -> str:
         "Legal status": "Правен статус",
         "Legal weight": "Правна тежест",
         "Official source": "Официален източник",
+        "Open official portal": "Отвори в официалния портал",
         "Retrieved": "Извлечено на",
         "Source family": "Тип източник",
         "Valid from": "Валидно от",

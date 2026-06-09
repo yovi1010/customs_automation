@@ -282,8 +282,8 @@ html, body {
 
 .ca-evidence-meta-grid {
     display: grid;
-    gap: var(--ca-space-1) var(--ca-space-2);
-    grid-template-columns: repeat(auto-fit, minmax(144px, 1fr));
+    gap: 8px 16px;
+    grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
     margin-top: var(--ca-space-2);
 }
 
@@ -295,8 +295,8 @@ html, body {
 .ca-evidence-excerpt-label {
     color: var(--ca-text-muted);
     display: block;
-    font-size: 11px;
-    font-weight: 700;
+    font-size: 12px;
+    font-weight: 600;
     letter-spacing: 0.025em;
     text-transform: uppercase;
 }
@@ -304,7 +304,7 @@ html, body {
 .ca-meta-value {
     color: var(--ca-text);
     display: inline-block;
-    font-size: 12px;
+    font-size: 14px;
     overflow-wrap: anywhere;
 }
 
@@ -2030,12 +2030,13 @@ a.navbar-brand-custom {
     margin-top: 0 !important;
     margin-bottom: 1rem !important;
     line-height: 1.6 !important;
+    white-space: pre-wrap !important;
 }
 
 /* Ticket 1: TARIC code typography — monospace stack per DESIGN.md */
 .vibe-taric-code-text {
     font-family: var(--font-mono) !important;
-    font-size: 24px !important;
+    font-size: 20px !important;
     font-weight: 700 !important;
     color: #0F172A !important;
     letter-spacing: 0 !important;
@@ -2782,13 +2783,69 @@ button.vibe-collapsible-header {
 }
 
 .vibe-alt-rejection {
+    align-items: flex-start !important;
+    background: #FFF7ED !important;
+    border: 1px solid #FED7AA !important;
+    border-radius: 6px !important;
+    color: #9A3412 !important;
+    display: flex !important;
+    font-size: 12px !important;
+    gap: 8px !important;
+    line-height: 1.5 !important;
+    padding: 8px 12px !important;
+}
+
+.vibe-alt-rejection i {
+    flex: 0 0 auto !important;
+    margin-top: 2px !important;
+}
+
+.vibe-hierarchy-description {
+    white-space: pre-wrap !important;
+}
+
+.vibe-source-summary-card {
+    align-items: flex-start !important;
     background: #F8FAFC !important;
     border: 1px solid #E2E8F0 !important;
     border-radius: 8px !important;
-    color: #64748B !important;
-    font-size: 12px !important;
+    display: flex !important;
+    gap: 12px !important;
+    padding: 12px !important;
+}
+
+.vibe-source-summary-icon {
+    color: #2563EB !important;
+    flex: 0 0 auto !important;
+    font-size: 16px !important;
+    line-height: 1 !important;
+    margin-top: 3px !important;
+}
+
+.vibe-source-summary-copy {
+    min-width: 0 !important;
+}
+
+.vibe-source-summary-text {
+    color: #334155 !important;
+    font-size: 14px !important;
     line-height: 1.5 !important;
-    padding: 16px !important;
+    margin: 0 0 8px 0 !important;
+}
+
+.vibe-source-summary-action {
+    align-items: center !important;
+    color: #2563EB !important;
+    display: inline-flex !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+    gap: 6px !important;
+    text-decoration: none !important;
+}
+
+.vibe-source-summary-action:hover {
+    color: #1D4ED8 !important;
+    text-decoration: underline !important;
 }
 
 .vibe-evidence-list {

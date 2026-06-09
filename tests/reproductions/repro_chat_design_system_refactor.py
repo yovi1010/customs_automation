@@ -112,7 +112,7 @@ def test_classification_detail_formats_codes_and_error_surface() -> None:
     assert "4415.20.20************" in html
     assert "vibe-taric-inline-code" in html
     assert "vibe-alt-rejection" in html
-    assert "bi-x-circle-fill" not in html
+    assert "bi-x-circle-fill" in html
     assert "vibe-legal-link" in html
     assert "vibe-bti-link" in html
     assert "vibe-evidence-meta-row" in html
@@ -148,9 +148,9 @@ def test_chat_design_system_css_contract() -> None:
     assert ".vibe-legal-link:hover" in css
     assert ".vibe-alt-rejection" in css
     alt_block = _css_block(css, ".vibe-alt-rejection")
-    assert "background: #F8FAFC !important;" in alt_block
-    assert "border: 1px solid #E2E8F0 !important;" in alt_block
-    assert "color: #64748B !important;" in alt_block
+    assert "background: #FFF7ED !important;" in alt_block
+    assert "border: 1px solid #FED7AA !important;" in alt_block
+    assert "color: #9A3412 !important;" in alt_block
     combined_without_quick_replies = re.sub(
         r"(?ms)^\.vibe-suggested-action \{.*?^\}",
         "",
