@@ -6,6 +6,7 @@ import re
 from decimal import Decimal
 
 from customs_assistant.core.config import get_classification_config
+from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import (
     AssistantResponse,
     ClassificationResult,
@@ -5264,7 +5265,7 @@ class ConversationHandler:
     ) -> AssistantResponse:
         """Ask for country of origin when no Origin-module candidate exists."""
 
-        session.valuation_substage = None
+        session.valuation_substage = ValuationSubStage.ASK_ORIGIN_COUNTRY
         if session.language == "bg":
             msg = (
                 "Трябва ми **държавата на произход**, за да изчисля митата коректно. "
@@ -5497,9 +5498,9 @@ class ConversationHandler:
             if session.item is not None:
                 session.item.country_of_origin = candidate
             session.conversation_context.source_country = candidate
-            session.valuation_substage = None
             if session.invoice_analysis is not None:
-                return await self._run_valuation_calculation(session)
+                return await self._continue_valuation_after_country_update(session, message)
+            session.valuation_substage = None
             return AssistantResponse(
                 stage=SessionStage.VALUATION,
                 message="",
@@ -5514,9 +5515,14 @@ class ConversationHandler:
             return self._ask_for_origin_country_from_scratch(session)
 
         if self._apply_valuation_country_hint(session, message):
-            session.valuation_substage = None
             if session.invoice_analysis is not None:
-                return await self._run_valuation_calculation(session)
+                return await self._continue_valuation_after_country_update(session, message)
+            session.valuation_substage = None
+
+        if self._apply_valuation_country_reply(session, message):
+            if session.invoice_analysis is not None:
+                return await self._continue_valuation_after_country_update(session, message)
+            session.valuation_substage = None
 
         return self._ask_for_origin(session)
 
@@ -5532,6 +5538,82 @@ class ConversationHandler:
         if re.search(r"\b(?:да|използвай|потвърждавам|правилно)\b", normalized):
             return True
         return None
+
+    async def _continue_valuation_after_country_update(
+        self,
+        session: SessionState,
+        message: str,
+    ) -> AssistantResponse:
+        """Continue valuation after country of origin has been collected.
+
+        Args:
+            session: Current Valuation chat session.
+            message: User message that supplied or confirmed country of origin.
+
+        Returns:
+            Next assistant response from missing-data collection or calculation.
+
+        Raises:
+            None.
+        """
+
+        session.valuation_substage = None
+        if session.invoice_analysis is not None:
+            session.invoice_analysis = session.invoice_analysis.model_copy(
+                update={
+                    "missing_fields": self._clear_invoice_missing_fields(
+                        session.invoice_analysis.missing_fields,
+                        ["country_of_origin"],
+                    )
+                }
+            )
+            if (
+                session.invoice_analysis.base_price is None
+                or not session.invoice_analysis.currency
+                or not session.invoice_analysis.invoice_date
+            ):
+                try:
+                    val_input = await self.valuation_service.collect_missing_data(
+                        session.invoice_analysis,
+                        message,
+                        language=session.language,
+                    )
+                except TransferPricingRequiredError as e:
+                    session.valuation_substage = ValuationSubStage.ASK_TRANSFER_PRICING
+                    session.pending_transfer_pricing_input = e.valuation_input
+                    prompt = self._valuation_structural_prompt(ValueError(str(e)), session.language)
+                    return AssistantResponse(
+                        stage=SessionStage.VALUATION,
+                        message=prompt,
+                        classification=session.classification,
+                        ecj_rulings=session.ecj_rulings,
+                        origin=session.origin,
+                        needs_input=True,
+                        input_prompt=prompt,
+                    )
+                except ValueError as e:
+                    prompt = self._valuation_structural_prompt(e, session.language)
+                    return AssistantResponse(
+                        stage=SessionStage.VALUATION,
+                        message=prompt,
+                        classification=session.classification,
+                        ecj_rulings=session.ecj_rulings,
+                        origin=session.origin,
+                        needs_input=True,
+                        input_prompt=prompt,
+                    )
+                return await self._run_valuation_calculation(session, val_input)
+            return await self._run_valuation_calculation(session)
+
+        return AssistantResponse(
+            stage=SessionStage.VALUATION,
+            message="",
+            classification=session.classification,
+            ecj_rulings=session.ecj_rulings,
+            origin=session.origin,
+            needs_input=True,
+            input_prompt=self._valuation_value_prompt(session.language),
+        )
 
     @staticmethod
     def _valuation_value_prompt(language: str) -> str:
@@ -6448,6 +6530,76 @@ class ConversationHandler:
         session.conversation_context.source_country = country
         return True
 
+    def _apply_valuation_country_reply(
+        self,
+        session: SessionState,
+        message: str,
+    ) -> bool:
+        """Apply a bare country reply when Valuation explicitly asked for origin.
+
+        Args:
+            session: Current Valuation chat session.
+            message: User reply that may contain only a country name.
+
+        Returns:
+            ``True`` when a supported country value was applied.
+
+        Raises:
+            None.
+        """
+
+        if session.item is None:
+            return False
+        country = self._parse_bare_country_reply(message)
+        if country is None:
+            return False
+        country_code = normalize_country_code(country) or country
+        if country_code == session.item.country_of_origin:
+            return False
+        session.item.country_of_origin = country_code
+        session.conversation_context.source_country = country_code
+        return True
+
+    def _parse_bare_country_reply(self, message: str) -> str | None:
+        """Return a country name from a compact reply, or ``None``.
+
+        Args:
+            message: User text from a Valuation turn.
+
+        Returns:
+            Cleaned user-facing country text when it resolves to a supported
+            country, otherwise ``None``.
+
+        Raises:
+            None.
+        """
+
+        text = message.strip(" \t\r\n'\".,;:")
+        if not text or len(text) > 80 or re.search(r"\d", text):
+            return None
+        if re.search(
+            r"\b(?:yes|no|да|не|incoterm|invoice|currency|date|freight|insurance|стойност|фактура)\b",
+            text,
+            flags=re.IGNORECASE,
+        ):
+            return None
+        phrase_patterns = (
+            r"\b(?:the\s+)?(?:goods|products|items|стоките)\s+(?:are|were|са)?\s*(?:from|made\s+in|произведени\s+в|от)\s+([A-Za-zА-Яа-я][A-Za-zА-Яа-я\s.'-]+)$",
+            r"\b(?:made\s+in|manufactured\s+in|produced\s+in|произведени\s+в|произведено\s+в)\s+([A-Za-zА-Яа-я][A-Za-zА-Яа-я\s.'-]+)$",
+            r"\b(?:from|от|във|в)\s+([A-Za-zА-Яа-я][A-Za-zА-Яа-я\s.'-]+)$",
+        )
+        for pattern in phrase_patterns:
+            match = re.search(pattern, text, flags=re.IGNORECASE)
+            if match:
+                candidate = match.group(1).strip(" \t\r\n'\".,;:")
+                if normalize_country_code(candidate) is not None:
+                    return candidate
+        cleaned = re.sub(r"^(?:in|from|made\s+in|произведени\s+в|произход\s+от|от|във|в)\s+", "", text, flags=re.IGNORECASE)
+        cleaned = cleaned.strip(" \t\r\n'\".,;:")
+        if not cleaned or normalize_country_code(cleaned) is None:
+            return None
+        return cleaned
+
     def _merge_invoice_analysis_correction(
         self,
         analysis: InvoiceAnalysis,
@@ -6609,6 +6761,7 @@ class ConversationHandler:
                 2 <= len(stripped) <= 80
                 and not re.search(r"\d", stripped)
                 and not re.search(r"\b(?:yes|no|да|не|country|origin|currency|invoice|date|incoterm)\b", stripped, flags=re.IGNORECASE)
+                and self._parse_bare_country_reply(stripped) is None
             ):
                 return self._clean_incoterm_place(stripped)
         return None
@@ -6634,6 +6787,8 @@ class ConversationHandler:
         if alias:
             return alias
         if cleaned.upper() in INCOTERMS or cleaned.upper() in CURRENCY_CODES:
+            return None
+        if self._parse_bare_country_reply(cleaned) is not None:
             return None
         return cleaned
 
@@ -6780,6 +6935,20 @@ class ConversationHandler:
             return self._valuation_fresh_start_response(session)
         if intent.turn_type == "disagreement_only" and session.valuation is not None:
             return self._build_valuation_disagreement_response(session, intent)
+
+        if session.valuation_substage == ValuationSubStage.ASK_ORIGIN_COUNTRY:
+            if not country_changed:
+                country_changed = self._apply_valuation_country_reply(session, message)
+            if country_changed:
+                return await self._continue_valuation_after_country_update(session, message)
+            return self._ask_for_origin_country_from_scratch(session)
+
+        if session.valuation_substage == ValuationSubStage.ASK_ORIGIN_COUNTRY_CONFIRM:
+            return await self._handle_valuation_origin_country_confirmation(
+                session,
+                message,
+            )
+
         if session.invoice_analysis is not None and intent.turn_type != "disagreement_only":
             revised_response = await self._handle_valuation_revision(
                 session,
@@ -6840,12 +7009,6 @@ class ConversationHandler:
 
         if current_substage == ValuationSubStage.ASK_TRANSFER_PRICING:
             return await self._handle_transfer_pricing_substage(session, message)
-
-        if current_substage == ValuationSubStage.ASK_ORIGIN_COUNTRY_CONFIRM:
-            return await self._handle_valuation_origin_country_confirmation(
-                session,
-                message,
-            )
 
         # MVP-207: Valuation condition substages
         if current_substage == ValuationSubStage.ASK_ASSISTS_CHECK:
@@ -7144,6 +7307,8 @@ class ConversationHandler:
 
         session.valuation = val_result
         session.stage = SessionStage.VALUATION
+        if self._valuation_result_needs_country(val_result):
+            session.valuation_substage = ValuationSubStage.ASK_ORIGIN_COUNTRY
         details = list(dict.fromkeys([
             *val_result.missing_information,
             *val_result.calculation_blockers,
@@ -7159,6 +7324,26 @@ class ConversationHandler:
             valuation=val_result,
             needs_input=True,
             input_prompt=prompt,
+        )
+
+    def _valuation_result_needs_country(self, val_result: ValuationResult) -> bool:
+        """Return whether a Valuation result is blocked by missing origin country.
+
+        Args:
+            val_result: Result returned from the valuation service.
+
+        Returns:
+            ``True`` when country of origin is one of the unresolved facts.
+
+        Raises:
+            None.
+        """
+
+        details = [*val_result.missing_information, *val_result.calculation_blockers]
+        return any(
+            "country_of_origin" in str(detail).casefold()
+            or "country of origin" in str(detail).casefold()
+            for detail in details
         )
 
     def _valuation_result_prompt(

@@ -3615,12 +3615,20 @@ def _valuation_pending_panel(valuation):
         return None
 
     is_bg = get_lang() == "bg"
+    has_advisory_customs_value = not _valuation_has_zero_value(v.get("customs_value"))
     title = "Необходима е още информация" if is_bg else "Information still needed"
-    body = (
-        "Попълнете тези факти, за да продължим с митническата стойност."
-        if is_bg
-        else "Provide these facts so the customs value can be completed."
-    )
+    if has_advisory_customs_value:
+        body = (
+            "Митническата стойност е изчислена консултативно, но тези факти липсват за готови за подаване мито и landed cost."
+            if is_bg
+            else "The customs value is calculated for advisory use; these facts are still needed before duty and landed cost are filing-ready."
+        )
+    else:
+        body = (
+            "Попълнете тези факти, за да продължим с митническата стойност."
+            if is_bg
+            else "Provide these facts so the customs value can be completed."
+        )
     return Div(
         Div(
             I(cls="bi bi-info-circle", style="color:#64748B; font-size:1rem;"),
@@ -3918,15 +3926,15 @@ def _draft_valuation_rows(invoice_analysis, valuation):
     finality = _present_text(valuation_data.get("finality")).lower()
     pending_value = (
         not valuation_data
-        or finality in {"requires_input", "blocked"}
         or _valuation_has_zero_value(customs_value)
     )
     customs_value_label = "Митническа стойност" if is_bg else "Customs " + "Value"
+    customs_value_state = "pending" if pending_value or finality in {"requires_input", "blocked", "requires_review"} else "present"
     rows.append(
         (
             customs_value_label,
             "Pending" if pending_value and not is_bg else ("Предстои" if pending_value else _format_valuation_amount(customs_value)),
-            "pending" if pending_value else "present",
+            customs_value_state,
         )
     )
     return rows
@@ -4846,6 +4854,11 @@ def ValuationState(data, include_header: bool = True):
     finality = _present_text(v.get("finality")).lower()
     requires_input = finality in {"requires_input", "blocked"} or valuation_method.casefold() == "requires more information"
     customs_value_is_pending = requires_input and _valuation_has_zero_value(v.get("customs_value"))
+    customs_value_label = (
+        ("Изчислена митническа стойност (EUR)" if get_lang() == "bg" else "Calculated Customs Value (EUR)")
+        if requires_input and not customs_value_is_pending
+        else t("panel.final_customs_value")
+    )
     customs_value_text = (
         _ui_text("pending", "Pending")
         if customs_value_is_pending
@@ -4853,7 +4866,7 @@ def ValuationState(data, include_header: bool = True):
     )
     customs_value_cls = (
         "vibe-valuation-value text-amber-700"
-        if customs_value_is_pending
+        if requires_input
         else "vibe-valuation-value text-blue-600"
     )
     breakdown = _as_dict(v.get("breakdown")) or {}
@@ -4877,7 +4890,7 @@ def ValuationState(data, include_header: bool = True):
                     cls="vibe-valuation-card",
                 ),
                 Div(
-                    Div(t("panel.final_customs_value"), cls="vibe-valuation-label"),
+                    Div(customs_value_label, cls="vibe-valuation-label"),
                     Div(
                         customs_value_text,
                         cls=customs_value_cls,

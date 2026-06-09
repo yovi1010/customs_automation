@@ -18,11 +18,14 @@ from customs_assistant.core.conversation import ConversationHandler
 from customs_assistant.core.localization import prompt_response_instruction
 from customs_assistant.core.models import (
     ConfidenceLevel,
+    InvoiceAnalysis,
     Item,
     OriginSubStage,
     SessionStage,
     SessionState,
+    ValuationSubStage,
 )
+from customs_assistant.valuation.method_common import normalize_country_of_origin
 from customs_assistant.valuation.orchestrator import ValuationOrchestrator
 from customs_assistant.valuation.prompts import INVOICE_ANALYSIS_PROMPT, MISSING_DATA_EXTRACTION_PROMPT
 
@@ -74,6 +77,48 @@ def test_draft_valuation_rows_strip_conversational_incoterm_place() -> None:
     assert "CIF" in values
 
 
+def test_valuation_bare_country_reply_is_not_incoterm_named_place() -> None:
+    """A compact country reply should satisfy origin, not pollute Incoterm data."""
+
+    handler = _conversation_handler()
+    analysis = InvoiceAnalysis(
+        base_price=9100,
+        currency="CAD",
+        invoice_date="2019-06-11",
+        incoterm="CIF",
+        missing_fields=["country_of_origin"],
+        confidence=ConfidenceLevel.HIGH,
+    )
+
+    updated, changed_fields = handler._merge_invoice_analysis_correction(analysis, "В Канада")
+
+    assert changed_fields == []
+    assert updated.incoterm_named_place is None
+    assert handler._parse_incoterm_named_place("CIF Burgas", "CIF") == "Burgas"
+
+    session = SessionState(
+        session_id="valuation-country-reply",
+        language="bg",
+        stage=SessionStage.VALUATION,
+        valuation_substage=ValuationSubStage.ASK_ORIGIN_COUNTRY,
+        item=Item(description="Литиево-йонна батерия", taric_code="8507600015", language="bg"),
+        invoice_analysis=analysis,
+    )
+
+    assert handler._apply_valuation_country_reply(session, "В Канада") is True
+    assert session.item is not None
+    assert session.item.country_of_origin == "CA"
+    assert handler._parse_bare_country_reply("The goods are from China") == "China"
+
+
+def test_valuation_country_normalization_uses_multilingual_country_aliases() -> None:
+    """Duty lookup normalization should understand the same aliases as core country parsing."""
+
+    assert normalize_country_of_origin("Канада") == "CA"
+    assert normalize_country_of_origin("Япония") == "JP"
+    assert normalize_country_of_origin("Canada") == "CA"
+
+
 def test_bg_right_panel_maps_origin_and_valuation_fallback_copy() -> None:
     """Right-panel degraded states should render Bulgarian broker-facing labels."""
 
@@ -121,6 +166,10 @@ def test_bg_right_panel_maps_origin_and_valuation_fallback_copy() -> None:
     assert "TARIC duty lookup returned no result" not in valuation_html
     assert "Method A - Transaction Value" not in valuation_html
     assert "Метод A - стойност на сделката" in valuation_html
+    assert "Окончателна митническа стойност" not in valuation_html
+    assert "Изчислена митническа стойност" in valuation_html
+    assert "консултативно" in valuation_html
+    assert "text-amber-700" in valuation_html
     assert _humanize_valuation_panel_item("duty_rate") == "митническа ставка"
 
 

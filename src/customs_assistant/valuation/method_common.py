@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
+from customs_assistant.core.countries import normalize_country_code
 from customs_assistant.core.models import ConfidenceLevel, ValuationResult
 
 METHOD_AWAITING_D = "Awaiting Method D Data"
@@ -150,6 +151,9 @@ def normalize_country_of_origin(value: object) -> str | None:
     mapped_code = _COUNTRY_NAME_TO_ISO2.get(lookup_key)
     if mapped_code:
         return mapped_code
+    shared_code = normalize_country_code(normalized)
+    if shared_code:
+        return shared_code
     return normalized.upper() if len(normalized) == 2 else normalized
 
 

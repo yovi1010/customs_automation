@@ -46,6 +46,34 @@ def _taric_measures_url(taric_code: str | None, language: str | None = None) -> 
     )
 
 
+def _valuation_missing_fields_from_error(message: str) -> list[str]:
+    """Return canonical valuation fields mentioned by a strict-mode error.
+
+    Args:
+        message: Human-readable strict valuation error.
+
+    Returns:
+        Canonical missing-field keys suitable for batch review queues.
+
+    Raises:
+        None.
+    """
+
+    lowered = message.casefold()
+    fields: list[str] = []
+    mappings = (
+        ("freight_to_eu_border", ("freight_to_eu_border", "freight cost to the eu border", "freight to the eu border")),
+        ("insurance_cost", ("insurance_cost", "insurance cost")),
+        ("incoterm_named_place", ("incoterm_named_place", "incoterm named place", "destination port", "destination place")),
+        ("country_of_origin", ("country_of_origin", "country of origin")),
+        ("duty_rate", ("duty_rate", "duty rate")),
+    )
+    for field, tokens in mappings:
+        if any(token in lowered for token in tokens):
+            fields.append(field)
+    return fields or ["valuation_explicit_costs"]
+
+
 class BatchValuator:
     """Handles valuation, duty calculation, and clarification for batch items."""
 
@@ -720,8 +748,9 @@ JSON ONLY. No markdown."""
             item.customs_value = None
             item.valuation_method_used = None
             item.valuation_confidence = ConfidenceLevel.LOW
-            if "valuation_explicit_costs" not in item.missing_information:
-                item.missing_information.append("valuation_explicit_costs")
+            for field in _valuation_missing_fields_from_error(str(exc)):
+                if field not in item.missing_information:
+                    item.missing_information.append(field)
             logger.warning(
                 "Item %s: strict batch valuation requires additional explicit cost data",
                 item.line_number,

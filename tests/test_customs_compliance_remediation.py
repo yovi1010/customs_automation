@@ -56,6 +56,7 @@ class RecordingValuationService(ValuationService):
         self.conversions: list[tuple[Decimal, str, str, date]] = []
         self.valuation_method = "Method A - Transaction Value"
         self.finality = "final"
+        self.raise_error: str | None = None
 
     async def calculate(
         self,
@@ -67,6 +68,8 @@ class RecordingValuationService(ValuationService):
 
         self.last_input = input_data
         self.last_strict_missing_data = strict_missing_data
+        if self.raise_error is not None:
+            raise ValueError(self.raise_error)
         return ValuationResult(
             transaction_value=input_data.base_price,
             currency="EUR",
@@ -228,6 +231,36 @@ async def test_batch_valuation_blocks_ambiguous_money_currency() -> None:
     assert result.valuation_confidence == ConfidenceLevel.LOW
     assert "freight_to_eu_border_currency" in result.missing_information
     assert service.last_input is None
+
+
+@pytest.mark.asyncio
+async def test_batch_valuation_preserves_specific_strict_missing_fields() -> None:
+    service = RecordingValuationService()
+    service.raise_error = (
+        "BLOCKED: The valuation flow still needs explicit freight cost to the EU border "
+        "and insurance cost. Please provide these details before we calculate the customs value."
+    )
+    item = ProcessedLineItem(
+        line_number=1,
+        description="Goods",
+        invoice_value=1000.0,
+        currency="EUR",
+        taric_code="8708990000",
+        origin_country="CA",
+    )
+    job = BatchJob(
+        job_id="strict-missing",
+        trade_direction="import",
+        invoice_date=date(2026, 6, 1),
+        supporting_context=SupportingDocContext(incoterm_mentioned="FOB"),
+    )
+
+    result = await BatchValuator(service).valuate_item(item, job=job)
+
+    assert result.status == ItemStatus.REQUIRES_INPUT
+    assert "freight_to_eu_border" in result.missing_information
+    assert "insurance_cost" in result.missing_information
+    assert "valuation_explicit_costs" not in result.missing_information
 
 
 def test_batch_valuation_confidence_is_medium_for_final_fallback_methods() -> None:
